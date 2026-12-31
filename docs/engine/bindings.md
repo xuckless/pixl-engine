@@ -6,8 +6,8 @@ engine call by name; C only carries JSON and objects across.
 
 Each release has the library for Mac, Windows, Linux, iPhone, iPad and Android
 ([shipping.md](shipping.md)); the web follows. `bindings/apple` (Swift) and
-`bindings/android` (Kotlin) are starts on wrappers over it, not supplied yet, and a
-Node wrapper comes later. Nothing has run on an iPhone, iPad or Android device yet.
+`bindings/android` (Kotlin) are starts on wrappers over it, not supplied yet, and so
+is `bindings/node` (below). Nothing has run on an iPhone, iPad or Android device yet.
 
 ## A call
 
@@ -163,6 +163,32 @@ A `program` goes to a player that makes blocks.
 A live event is refused when its value is out of its kind's range: a `NoteOn`
 velocity above 0 and at most 1, a finite bend:
 `pixl_player_process` answers `false` with a silent block.
+
+## Node
+
+`bindings/node` wraps `pixl.h` for Node 22 or later, on Linux and macOS. It is
+**not published** (`private`, no npm dependencies): it is built from a checkout,
+against a built library.
+
+```sh
+cargo build --profile ci -p pixl-c --features vendored
+node bindings/node/build.mjs target/ci/libpixl.so   # --include <Node's headers>
+(cd bindings/node && node --expose-gc --test)
+node bindings/node/generate.mjs --check             # generated.js against pixl.abi.json
+```
+
+- `call(name, request, objects, {signal})` runs on a thread of Node's pool and
+  rejects with a `PixlError` (`code`, `message`, `detail`, `field`);
+  `callSync` runs on the calling thread. An aborted `signal` cancels a call that
+  takes a `cancel` object; any other runs to its end.
+- Objects are opaque handles, freed by the garbage collector. Bytes and floats
+  are copied both ways (`object`, `data`).
+- A frame source's decoder is a JavaScript function that answers at once. The
+  engine asks from its own threads and waits for Node's, so `callSync` refuses
+  a frame source (by `frame_sources`) and, while a `call` that holds one is
+  pending, any call with objects (by `call`).
+- `Player` is used by the thread that made it. Node has no audio thread: it
+  fills the caller's `Float32Array`.
 
 ## What does not cross
 

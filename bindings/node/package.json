@@ -1,0 +1,20 @@
+{
+  "name": "pixl",
+  "version": "0.23.0",
+  "private": true,
+  "description": "PIXL's C interface for Node.",
+  "license": "MPL-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node generate.mjs --check && node --expose-gc --test"
+  }
+}
