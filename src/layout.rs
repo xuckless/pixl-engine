@@ -33,7 +33,8 @@
 //!   its reach on every side: its widest width (`width` × the profile's
 //!   largest multiplier) times 0, ½ or 1 for an `Inside`, `Center` or
 //!   `Outside` closed subpath, ½ for an open or dashed one (× √2 for an open
-//!   one with square caps). A text painter hugs its laid lines; an inverted fill, and any
+//!   one with square caps); a mitre's point past that is not counted. A text
+//!   painter hugs its laid lines; an inverted fill, and any
 //!   other picture, its extent. This box is also what placing puts on the
 //!   leaf's rectangle.
 //! - **Where a leaf is now** is its picture's top-left carried through its
@@ -574,7 +575,6 @@ fn text_bounds(view: &GraphView, laid: Uid, at: Time, field: &str) -> Result<Rec
 /// The two nodes a leaf names: the `Place` node's `image` input (the
 /// layer's picture) and its `transform` input, a `Transform3` that layout
 /// may edit.
-
 fn place_parts(
     graph: &Graph,
     place: Uid,

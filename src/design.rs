@@ -426,7 +426,6 @@ pub struct VectorNetwork {
     pub segments: Vec<NetSegment>,
 }
 
-
 /// Whether a network is well formed: every point finite, every segment's
 /// endpoints in range and distinct, every curve handle finite. A segment
 /// stated twice (in either direction) is allowed — parallel connections
