@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::curve::{self, Curve};
+use super::nodes::pipeline::reframed;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
     Arity, EvalCx, Graph, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value,
@@ -21,10 +22,11 @@ use super::{
 use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Slot, Transfer, validation_on};
-use crate::gpu::kernels::{GpuCx, GpuKernel, Layout, grades, refusal};
+use crate::gpu::kernels::{GpuCx, GpuKernel, Layout, grades, refusal, resized};
 use crate::gpu::spec::ParityClass;
 use crate::limits::{Cap, Limits};
-use crate::request::CheckReport;
+use crate::request::{CheckReport, Resampler};
+use crate::resize::{ResizeWindow, resize_f32_with_alpha};
 use crate::sanity::Checks;
 use crate::time::Time;
 
@@ -110,6 +112,9 @@ struct Extents {
     order: Vec<Rc<Inst>>,
     idx: BTreeMap<At, usize>,
     ext: Vec<Option<Rect>>,
+    /// The source's own extent, for a node whose picture the plan resamples
+    /// to `ext` (`Op::brings_picture` at a proxy scale).
+    brought: Vec<Option<Rect>>,
 }
 
 /// What planning decided for a set of targets (see `Run::plan`).
@@ -118,6 +123,7 @@ struct Planned {
     order: Vec<Rc<Inst>>,
     idx: BTreeMap<At, usize>,
     ext: Vec<Option<Rect>>,
+    brought: Vec<Option<Rect>>,
     rect: Vec<Option<Rect>>,
 }
 
@@ -452,7 +458,7 @@ impl<'r> Run<'r> {
         if !needs.is_empty() {
             return Ok(needs);
         }
-        let (op, payload, kind_of) = if node.curves.is_empty() {
+        let (mut op, payload, mut kind_of) = if node.curves.is_empty() {
             (
                 self.g.base[ni].clone(),
                 self.g.json[ni].clone(),
@@ -473,6 +479,15 @@ impl<'r> Run<'r> {
             )
         };
         op.validate().map_err(|e| under(e, &field))?;
+        let scale = self.req.scale;
+        if scale.num != scale.den
+            && let Some(kind) = op.at_scale(scale)
+        {
+            op = kind.op(&self.req.resources.plugins, &field)?;
+            // A scale above 1 widens a length past what was just validated.
+            op.validate().map_err(|e| under(e, &field))?;
+            kind_of = KindOf::Resolved(Box::new(kind));
+        }
         let mut edges = Vec::new();
         for (k, input) in node.inputs.iter().enumerate() {
             let port = self.g.ports[ni][k];
@@ -599,6 +614,7 @@ impl<'r> Run<'r> {
         let (res, scale) = (&req.resources, req.scale);
         // Extents, forward.
         let mut ext: Vec<Option<Rect>> = vec![None; len];
+        let mut brought: Vec<Option<Rect>> = vec![None; len];
         for (n, i) in order.iter().enumerate() {
             ext[n] =
                 i.op.extent(&plan_cx(
@@ -612,12 +628,20 @@ impl<'r> Run<'r> {
                     req.limits.as_ref(),
                 ))
                 .map_err(|e| under(e, &node_field(i.at.0)))?;
+            if i.op.brings_picture()
+                && let Some(own) = ext[n]
+                && own.scaled(scale) != own
+            {
+                brought[n] = Some(own);
+                ext[n] = Some(own.scaled(scale));
+            }
         }
         Ok(Extents {
             wanted,
             order,
             idx,
             ext,
+            brought,
         })
     }
 
@@ -630,6 +654,7 @@ impl<'r> Run<'r> {
             order,
             idx,
             ext,
+            brought,
         } = self.extents(targets)?;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
@@ -690,6 +715,7 @@ impl<'r> Run<'r> {
             order,
             idx,
             ext,
+            brought,
             rect,
         })
     }
@@ -705,6 +731,7 @@ impl<'r> Run<'r> {
             order,
             idx,
             ext,
+            brought,
             rect,
         } = self.plan(targets, roi)?;
         let len = order.len();
@@ -946,10 +973,12 @@ impl<'r> Run<'r> {
                                     "a GPU node with no device",
                                 ));
                             };
+                            // A source brings its picture at its own size.
+                            pcx.extent = brought[n].or(ext[n]);
                             let gcx = GpuCx {
                                 plan: pcx,
                                 field: &field,
-                                out,
+                                out: brought[n].unwrap_or(out),
                                 inputs: shapes,
                                 frames: &res.gpu_frames,
                                 session: &t.session,
@@ -963,9 +992,32 @@ impl<'r> Run<'r> {
                                 }
                             };
                             keep = !(passes[n] && work.one_pass());
-                            let (r, class) =
-                                x.run(n, uid, &field, out, work, &residents, &last, self.cancel)?;
+                            let made = brought[n].unwrap_or(out);
+                            let (mut r, class) =
+                                x.run(n, uid, &field, made, work, &residents, &last, self.cancel)?;
                             parity = class;
+                            if let (Some(own), Some(to)) = (brought[n], ext[n]) {
+                                let work = resized(
+                                    (0, r.shape),
+                                    (own.width, own.height),
+                                    (to.width, to.height),
+                                    out,
+                                    Resampler::Bilinear,
+                                    &field,
+                                )?;
+                                let (small, class) = x.run(
+                                    n,
+                                    uid,
+                                    &field,
+                                    out,
+                                    work,
+                                    &[&r],
+                                    &[true],
+                                    self.cancel,
+                                )?;
+                                r = small;
+                                parity = parity.max(class);
+                            }
                             self.checks.device(
                                 &field,
                                 r.shape.layout.samples(out.pixels() as u64) as usize,
@@ -985,10 +1037,12 @@ impl<'r> Run<'r> {
                                 pi.value = Some(v);
                                 items.push((*p, v));
                             }
+                            // A source is evaluated at its own size.
+                            pcx.extent = brought[n].or(ext[n]);
                             let mut ecx = EvalCx {
                                 uid,
                                 field: field.clone(),
-                                rect: rect[n],
+                                rect: brought[n].or(rect[n]),
                                 threads: threads.clone(),
                                 cancel: self.cancel,
                                 limits: req.limits.as_ref(),
@@ -998,8 +1052,33 @@ impl<'r> Run<'r> {
                                 detail: None,
                             };
                             let inputs = Inputs { items };
-                            let v = i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
-                            detail = ecx.detail;
+                            let mut v = i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
+                            detail = ecx.detail.take();
+                            if let Some(own) = brought[n] {
+                                let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a source made no picture",
+                                    ));
+                                };
+                                let alpha = match &img.alpha {
+                                    Some(a) => Some(a.cpu()?.to_vec()),
+                                    None => None,
+                                };
+                                let (rgb, alpha) = resize_f32_with_alpha(
+                                    img.rgb.cpu()?.to_vec(),
+                                    alpha,
+                                    (own.width, own.height),
+                                    img.channels,
+                                    (to.width, to.height),
+                                    ResizeWindow::whole(own.height, to.width),
+                                    Resampler::Bilinear,
+                                    threads.workers(),
+                                )?;
+                                ecx.rect = rect[n];
+                                let small = (rgb, alpha, to.width, to.height);
+                                v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                            }
                             sane(&self.checks, &field, &v, rect[n], threads)?;
                             Slot::Host(v)
                         }

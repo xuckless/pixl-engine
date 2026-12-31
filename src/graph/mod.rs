@@ -192,6 +192,20 @@ pub trait Op: Send + Sync {
     /// The input ports. Structure: must not depend on animatable numbers.
     fn ports(&self) -> Vec<PortSpec>;
 
+    /// This node with its pixel lengths at a proxy render's `scale`, which
+    /// the plan builds in its place. `None` when it states none, or reads
+    /// the scale where it uses them.
+    fn at_scale(&self, _scale: Rational) -> Option<NodeKind> {
+        None
+    }
+
+    /// Whether the node brings a picture in from outside the graph. It is
+    /// planned and evaluated at the source's own size, and the plan resamples
+    /// what it makes to the render's scale.
+    fn brings_picture(&self) -> bool {
+        false
+    }
+
     /// The one output's type.
     fn output(&self) -> ValueType;
 

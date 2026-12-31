@@ -287,18 +287,37 @@ over a translucent backdrop; its own `Dissolve` takes or keeps each pixel).
 A document layer's warp and liquify span its content's box: a picture's own
 extent, a vector layer's path grown by its widest stroke (the layer is cut to
 it), a text layer's glyph outlines, one pixel out (`GlyphOutlines` feeds the
-`box` port, the text being shaped only at evaluation), else the canvas.
+`box` port, the text being shaped only at evaluation), else the canvas. A
+styled layer's box is grown by its styles' reach (text's stays its letters).
 
-Proxy `scale`: the formula-painted nodes
+**Proxy `scale`: at a proxy scale every picture is made at that scale.**
+
+- A node that brings a picture in (`Still`, `PixelSource`, `MemoryFrameRead`,
+  `FrameSourceRead`, `GpuFrameRead`, `DecodeFile`, `JpegReconstruct`,
+  `RawEmbeddedPreview`, `MasterCacheSource`, `RasterImage`, and `RawDevelop`, a
+  mosaic's first picture: photosites are not resized) is evaluated at its own
+  size, and the plan resamples what it made to that size scaled (`Rect::scaled`:
+  edges rounded, a side keeping a pixel) with the `Bilinear` kernel, widened by
+  the scale, on the CPU or the device (`Op::brings_picture`). At 1/1 nothing is
+  touched. A mosaic itself keeps its photosites.
+- Pixel lengths a payload states are rescaled once, when the node is planned
+  (`Op::at_scale`): `Glow.radius`, `LightRays.length`, `FractalNoise.scale`,
+  `Displacement.scale`, `Resample`'s size, `Sequence`'s canvas and wipe
+  softness, `PlateProof.canvas`, the block and search sizes of `OpticalFlow`,
+  `FlowFrames`, `Stabilise`, `MaskStabilise`, `MaskTransport` and
+  `PlanarTrack`, the corners of `CornerPin` and `PlanarTrack`, and
+  `AlignTranslation.max_shift`. A measurement reads in the pixels of the
+  pictures measured; `Stabilise`'s Transform is in canvas pixels.
+
+The formula-painted nodes
 (gradient fills, `VectorFill`, `VectorStroke`, `PaintFill`) state the canvas
 scaled and sample at the canvas point a device pixel stands for
 (`document::Proxy`); `PlaneBlur.sigma`, `PlaneOffset.offset`,
-`PlaneStrokeBand.width`, `PlaneBevel.size`, `Glow.radius`, `LightRays.length`,
-`FractalNoise.scale` and `Displacement.scale` multiply by it; a `Solid`'s and a
+`PlaneStrokeBand.width` and `PlaneBevel.size` multiply by it; a `Solid`'s and a
 `Crop`'s rectangle scale edge by edge, each rounded (a side with pixels keeps
 one); `Place` scales its transform's and camera's canvas pixels on both sides
-of the map. The nodes that rasterise on the canvas grid (stroke family,
-`RasterImage`, `Liquify`, `WarpGrid`, `SeamCarve`) refuse any scale but 1/1 by
+of the map. The nodes that rasterise on the canvas grid (the stroke family,
+`TileImage`, `Liquify`, `WarpGrid`, `SeamCarve`) refuse any scale but 1/1 by
 `scale`. Each replaces the same-named `DocumentLayerKind` arm of
 `document.rs`.
 

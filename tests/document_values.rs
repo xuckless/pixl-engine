@@ -8,6 +8,7 @@ mod font;
 use pixl_engine::graph::cache::RenderCache;
 use pixl_engine::graph::lower::LowerBuilder;
 use pixl_engine::graph::lower::document::graph_from_document;
+use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
 use pixl_engine::graph::query::GraphView;
 use pixl_engine::graph::{
     Edit, Graph, ImageValue, NodeKind, Placement, Rect, RenderReport, RenderRequest, RenderSpan,
@@ -1476,6 +1477,97 @@ fn a_solid_layer_is_the_size_of_its_proxy() {
         assert_eq!(i.rect, Rect::new(0, 0, 5, 4));
         assert!(i.rgb.cpu().unwrap().chunks(3).all(|p| p == [1.0, 0.0, 0.0]));
     }
+}
+
+/// A white 12 × 8 picture 24 px right of and 12 px below the corner of a
+/// ramp `(x + ½) / 48`: at 1/2 it is 6 × 4 at (12, 6), the ramp still under it.
+#[test]
+fn a_picture_at_a_proxy_scale_keeps_its_place() {
+    let ramp = layer(
+        json!({"Gradient": {"from": [0.0, 0.0, 0.0], "to": [1.0, 1.0, 1.0],
+            "start": [0.0, 0.0], "end": [48.0, 0.0]}}),
+        json!({}),
+    );
+    let mut picture = layer(white(12, 8), json!({}));
+    picture["transform"] = moved([24.0, 12.0]);
+    for den in [1, 2] {
+        let layers = vec![ramp.clone(), picture.clone()];
+        let i = proxy(lower([48, 36], layers).expect("lowers"), den);
+        assert_eq!(i.rect, Rect::new(0, 0, 48 / den as u32, 36 / den as u32));
+        for y in 0..i64::from(i.rect.height) {
+            for x in 0..i64::from(i.rect.width) {
+                let at = |v: i64| v * den;
+                let inside = (24..36).contains(&at(x)) && (12..20).contains(&at(y));
+                let v = if inside {
+                    1.0
+                } else {
+                    (x as f32 + 0.5) * den as f32 / 48.0
+                };
+                close(&px(&i, x, y)[..3], &[v; 3], 1e-4);
+            }
+        }
+    }
+}
+
+/// The samples come through untouched at 1/1. At 1/3 the triangle filter,
+/// three samples either side, keeps a ramp a ramp where it stays inside.
+#[test]
+fn a_source_ramp_is_the_same_ramp_at_a_third() {
+    let samples: Vec<f32> = (0..48 * 12)
+        .flat_map(|i| [((i % 48) as f32 + 0.5) / 48.0; 3])
+        .collect();
+    let at = |den: i64| {
+        let source = json!({"PixelSource": {"key": "ramp", "range": "Full", "alpha": "None",
+            "colour": {"WorkingLinear": {"peak_nits": 203.0}}}});
+        let mut r = request(graph(&[("in", source, &[])]), None, None);
+        r.scale = Rational { num: 1, den };
+        r.resources.pixels.insert(
+            "ramp".into(),
+            Arc::new(CallerPixels {
+                width: 48,
+                height: 12,
+                channels: 3,
+                samples: PixelSamples::F32(samples.clone()),
+            }),
+        );
+        image(render(r).expect("renders").outputs.remove(0).1)
+    };
+    let full = at(1);
+    assert_eq!(full.rgb.cpu().expect("cpu"), &samples[..]);
+    let third = at(3);
+    assert_eq!(third.rect, Rect::new(0, 0, 16, 4));
+    for x in 1..15 {
+        let v = (x as f32 + 0.5) * 3.0 / 48.0;
+        close(&px(&third, x, 2)[..3], &[v; 3], 1e-5);
+    }
+}
+
+/// A shadow 4 px to the right: the warp of a styled shape reads the shape and
+/// what the shadow reaches, not the canvas.
+#[test]
+fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
+    let mut shape = boxed([8.0, 8.0, 24.0, 24.0], RED);
+    shape["styles"] = json!([{"DropShadow": {"colour": BLUE, "opacity": 1.0,
+        "offset": [4.0, 0.0], "radius": 0.0}}]);
+    shape["transform"]["warp"] = json!({"cols": 2, "rows": 2,
+        "offsets": [[0.0, 0.0], [8.0, 0.0], [0.0, 0.0], [8.0, 0.0]]});
+    let graph = lower([128, 64], vec![shape]).expect("lowers");
+    let warp = graph
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::WarpGrid(_)))
+        .expect("a warp");
+    let from = warp.inputs[0].from;
+    let cut = graph.nodes.iter().find(|n| n.uid == from).expect("its input");
+    let NodeKind::Crop(cut) = &cut.kind else {
+        panic!("the warp reads the canvas: {:?}", cut.kind);
+    };
+    // The shape's box is 7..25, its shadow ends at 28.
+    let r = cut.rect;
+    assert!(
+        r.x <= 8 && (28..64).contains(&r.right()) && (24..48).contains(&r.bottom()),
+        "{r:?}"
+    );
 }
 
 /// A ramp is `(x + ½) / 60` at canvas column `x`, so a proxy's column is

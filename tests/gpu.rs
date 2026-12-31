@@ -2133,6 +2133,41 @@ fn grade_ops_hold_parity() {
     check_cases(&s, case_grades());
 }
 
+/// A frame's ramp `(x + ½) / W` is brought to half its size on the device:
+/// `(x + ½) · 2 / W` where the filter stays inside.
+#[test]
+fn a_gpu_frame_at_a_proxy_scale_is_made_at_that_scale() {
+    let Some(s) = open() else { return };
+    let bytes: Vec<u8> = (0..W * H)
+        .flat_map(|i| [((i % W) as f32 + 0.5) / W as f32; 3])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let spec = GpuFrameSpec {
+        width: W,
+        height: H,
+        sample: GpuSample::F32,
+        alpha: false,
+    };
+    let frame = GpuFrame::upload(s.clone(), spec, &bytes).expect("upload");
+    let read = NodeKind::GpuFrameRead(gpu_frame_read::GpuFrameRead {
+        key: "frame".into(),
+        colour: sdr(),
+    });
+    let mut req = request_at(graph(vec![node(1, read, &[])], 1), on(&s), Time::ZERO);
+    req.scale = Rational { num: 1, den: 2 };
+    req.resources.gpu_frames.insert("frame".into(), frame);
+    let (got, _) = samples_of(req);
+    let (w, h) = (W as usize / 2, H as usize / 2);
+    assert_eq!(got.len(), w * h * 3);
+    for y in 0..h {
+        for x in 1..w - 1 {
+            let want = (x as f32 + 0.5) * 2.0 / W as f32;
+            let v = got[(y * w + x) * 3];
+            assert!((v - want).abs() < 1e-4, "({x}, {y}): {v} != {want}");
+        }
+    }
+}
+
 #[test]
 fn gpu_frame_read_equals_the_uploaded_pixels() {
     let Some(s) = open() else { return };

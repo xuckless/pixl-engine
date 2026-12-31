@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{image_in, reframed, samples_on};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::nodes::document::Proxy;
+use crate::graph::{
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::request::Resampler;
 use crate::resize::ResizeWindow;
+use crate::time::Rational;
 
 /// The image resized to `width × height` by `resampler`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +53,15 @@ impl Op for Resample {
 
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        let to = Proxy::of([self.width, self.height], scale).rect();
+        Some(NodeKind::Resample(Resample {
+            width: to.width,
+            height: to.height,
+            ..self.clone()
+        }))
     }
 
     fn validate(&self) -> Result<(), PixlError> {

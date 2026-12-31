@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::proxy_quad;
 use crate::error::PixlError;
 use crate::graph::nodes::effects::rgba_samples;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
+use crate::time::Rational;
 use crate::tracking::corner_pin;
 
 /// The four corners of a picture pinned to four others, in perspective.
@@ -30,6 +33,12 @@ impl Op for CornerPin {
     }
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::CornerPin(CornerPin {
+            src: proxy_quad(self.src, scale),
+            dst: proxy_quad(self.dst, scale),
+        }))
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(cx.input_extent(0))

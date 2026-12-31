@@ -6,8 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use super::luma_of;
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::nodes::motion::proxy_px;
+use crate::graph::{
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::multi::{AlignReport, align_luma};
+use crate::time::Rational;
 
 /// Search `max_shift` pixels either way for the translation with the best
 /// normalised cross-correlation between the two luma planes (coarse at most
@@ -21,7 +25,8 @@ use crate::multi::{AlignReport, align_luma};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AlignTranslation {
-    /// Per-axis search bound in pixels at full resolution, `[x, y]`.
+    /// Per-axis search bound in canvas pixels, `[x, y]`; the report's shift is
+    /// in the pixels of the pictures searched.
     /// `[0, 0]` scores only the identity.
     pub max_shift: [u32; 2],
 }
@@ -36,6 +41,12 @@ impl Op for AlignTranslation {
 
     fn output(&self) -> ValueType {
         ValueType::Measurement
+    }
+
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::AlignTranslation(AlignTranslation {
+            max_shift: self.max_shift.map(|v| proxy_px(v, scale) as u32),
+        }))
     }
 
     fn extent(&self, _cx: &PlanCx) -> Result<Option<Rect>, PixlError> {

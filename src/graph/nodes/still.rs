@@ -65,4 +65,8 @@ impl Op for Still {
         )?;
         source_value(value, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

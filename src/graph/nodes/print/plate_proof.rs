@@ -6,12 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use super::plates::{PlateInk, PlatesValue, ProcessInk, SpotAlternate};
 use crate::error::PixlError;
-use crate::graph::nodes::document::{DOCUMENT_COLOUR, canvas_rect, check_canvas};
+use crate::graph::nodes::document::{DOCUMENT_COLOUR, Proxy, canvas_rect, check_canvas};
 use crate::graph::nodes::pipeline::FileSource;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
 use crate::print::{cmyk_profile, inks_to_linear, lab_to_linear};
+use crate::time::Rational;
 
 /// A soft proof of plates. The process plates go through the CMYK `profile`
 /// (perceptual, with black-point compensation, as they were separated); each
@@ -92,6 +94,14 @@ impl Op for PlateProof {
 
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        let to = Proxy::of(self.canvas, scale).rect();
+        Some(NodeKind::PlateProof(PlateProof {
+            canvas: [to.width, to.height],
+            ..self.clone()
+        }))
     }
 
     fn validate(&self) -> Result<(), PixlError> {

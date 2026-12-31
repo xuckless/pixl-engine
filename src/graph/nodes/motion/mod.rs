@@ -41,6 +41,16 @@ pub(crate) fn check_window(frames: u32) -> Result<(), PixlError> {
     Ok(())
 }
 
+/// A pixel length at a proxy render's `scale`, to the whole pixel.
+pub(crate) fn proxy_px(n: impl Into<f64>, scale: Rational) -> f64 {
+    (n.into() * scale.to_f64()).round()
+}
+
+/// Points in canvas pixels at a proxy render's `scale`.
+pub(crate) fn proxy_quad(q: [[f32; 2]; 4], scale: Rational) -> [[f32; 2]; 4] {
+    q.map(|p| p.map(|v| (f64::from(v) * scale.to_f64()) as f32))
+}
+
 /// Refuse a search radius outside `0..=MAX_SEARCH`, by `field`.
 pub(crate) fn check_search(field: &str, search: i32) -> Result<(), PixlError> {
     if !(0..=MAX_SEARCH).contains(&search) {

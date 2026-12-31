@@ -66,4 +66,8 @@ impl Op for JpegReconstruct {
         let value = ingest(Decoded::Float(frame), &self.colour, "colour", cx)?;
         source_value(value, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

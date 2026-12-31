@@ -53,4 +53,8 @@ impl Op for GpuFrameRead {
             "a GpuFrameRead runs on the GPU only; place it on the frame's session",
         ))
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

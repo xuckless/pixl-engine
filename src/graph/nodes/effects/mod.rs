@@ -19,7 +19,7 @@ pub mod mesh_warp;
 use std::sync::Arc;
 
 use crate::error::PixlError;
-use crate::graph::{EvalCx, ImageValue, Pixels, Rect, Value};
+use crate::graph::{EvalCx, ImageValue, NodeKind, Pixels, Rect, Value};
 use crate::par;
 use crate::time::Rational;
 
@@ -149,13 +149,13 @@ pub(crate) type Painter<'a> = Box<dyn Fn(i64, i64) -> [f32; 4] + Sync + 'a>;
 /// A frame effect: a painter over the input's samples. `frame` is the
 /// input's whole extent, which fixes the coordinates the effect states as
 /// fractions of the picture.
-pub(crate) trait FrameEffect: Clone + Send + Sync {
+pub(crate) trait FrameEffect: Sized + Send + Sync {
     /// Refuse a bad payload, fields relative to it.
     fn check(&self) -> Result<(), PixlError>;
-    /// The payload of a proxy render: its pixel lengths by `scale`. An effect
-    /// that states none is the same payload.
-    fn at(&self, _scale: Rational) -> Self {
-        self.clone()
+    /// This effect with its pixel lengths at a proxy render's `scale`, when
+    /// it states any (`Op::at_scale`).
+    fn at_scale(&self, _scale: Rational) -> Option<NodeKind> {
+        None
     }
     /// The payload at which the node is a wire.
     fn is_identity(&self) -> bool;
@@ -271,12 +271,13 @@ macro_rules! frame_effect {
             fn time_varying(&self) -> bool {
                 super::FrameEffect::time_varying(self)
             }
+            fn at_scale(&self, scale: crate::time::Rational) -> Option<crate::graph::NodeKind> {
+                super::FrameEffect::at_scale(self, scale)
+            }
             fn extent(
                 &self,
                 cx: &crate::graph::PlanCx,
             ) -> Result<Option<crate::graph::Rect>, crate::error::PixlError> {
-                // A scale above 1 widens a length past what validate saw.
-                super::FrameEffect::check(&super::FrameEffect::at(self, cx.scale))?;
                 Ok(cx.input_extent(0))
             }
             fn reach(
@@ -287,8 +288,7 @@ macro_rules! frame_effect {
             ) -> crate::graph::Reach {
                 match cx.input_extent(0) {
                     Some(frame) => {
-                        let me = super::FrameEffect::at(self, cx.scale);
-                        crate::graph::Reach::Rect(super::FrameEffect::reach(&me, out, frame))
+                        crate::graph::Reach::Rect(super::FrameEffect::reach(self, out, frame))
                     }
                     None => crate::graph::Reach::Whole,
                 }
@@ -305,8 +305,7 @@ macro_rules! frame_effect {
                     return Err(crate::error::PixlError::invariant(&cx.field, "no image"));
                 };
                 let src = super::Rgba::new(img)?;
-                let me = super::FrameEffect::at(self, cx.plan.scale);
-                let paint = super::FrameEffect::painter(&me, cx, &src, frame)?;
+                let paint = super::FrameEffect::painter(self, cx, &src, frame)?;
                 super::render(cx, img, &*paint)
             }
         }

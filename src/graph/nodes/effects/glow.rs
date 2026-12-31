@@ -11,7 +11,7 @@ use super::{
 use crate::color::detail::{blurred, gaussian_reach};
 use crate::error::PixlError;
 use crate::graph::nodes::document::plane_blur::MAX_SIGMA;
-use crate::graph::{EvalCx, Rect};
+use crate::graph::{EvalCx, NodeKind, Rect};
 use crate::time::Rational;
 
 /// The glow's parameters.
@@ -37,11 +37,11 @@ impl FrameEffect for Glow {
         }
         Ok(())
     }
-    fn at(&self, scale: Rational) -> Glow {
-        Glow {
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::Glow(Glow {
             radius: (f64::from(self.radius) * scale.to_f64()) as f32,
-            ..*self
-        }
+            ..self.clone()
+        }))
     }
     fn is_identity(&self) -> bool {
         self.strength == 0.0 || self.radius == 0.0

@@ -6,13 +6,15 @@
 //! PixlRGB; the path starts at the window's first frame.
 use serde::{Deserialize, Serialize};
 
-use super::{images, rgb3_of, same_size, window_times};
+use super::{images, proxy_px, rgb3_of, same_size, window_times};
 use crate::clipfx::{block_flow, correction_path};
 use crate::error::PixlError;
 use crate::graph::nodes::transform3::IDENTITY;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::keying::dominant_shift;
-use crate::time::Time;
+use crate::time::{Rational, Time};
 
 /// The translation that steadies a shaky shot at the render's time, for a `Place`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +39,13 @@ impl Op for Stabilise {
     }
     fn output(&self) -> ValueType {
         ValueType::Transform
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::Stabilise(Stabilise {
+            block: proxy_px(self.block, scale).max(1.0) as u32,
+            search: proxy_px(self.search, scale) as i32,
+            ..self.clone()
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         self.step.validate("step")?;
@@ -82,8 +91,10 @@ impl Op for Stabilise {
         }
         let c = correction_path(&path, self.smoothing)[path.len() - 1];
         let mut m = IDENTITY;
-        m[12] = f64::from(c[0]);
-        m[13] = f64::from(c[1]);
+        // A Transform is in canvas pixels; the frames are the render's.
+        let scale = cx.plan.scale.to_f64();
+        m[12] = f64::from(c[0]) / scale;
+        m[13] = f64::from(c[1]) / scale;
         Ok(Value::Transform(m))
     }
 }

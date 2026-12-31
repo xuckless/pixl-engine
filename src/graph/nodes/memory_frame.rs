@@ -84,6 +84,10 @@ impl Op for MemoryFrameRead {
         let bytes = self.bytes(cx.plan.resources)?;
         memory_value(&self.frame, bytes, "frame", cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }
 
 /// A picture as an encoder's frame: its planes one after another

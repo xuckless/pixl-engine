@@ -635,13 +635,23 @@ fn content_and_kernel(
             &[("image", content)],
         );
     }
-    let mut out = styles_to_nodes(
+    let (mut out, styled) = styles_to_nodes(
         &layer.styles,
         (content, covers),
         canvas,
         &format!("{path}/styles"),
         b,
     )?;
+    // The tints are painted on the canvas: a warp and a push span only what
+    // the styles reach.
+    if (layer.transform.warp.is_some() || !layer.liquify.is_empty()) && !layer.styles.is_empty() {
+        out = add_image(
+            b,
+            &format!("{path}/styled"),
+            NodeKind::Crop(Crop { rect: styled }),
+            &[("image", out)],
+        );
+    }
     let outlines = letters.map(|u| ("box", u));
     let warped = |picture: Uid| -> Vec<(&'static str, Uid)> {
         [("image", picture)].into_iter().chain(outlines).collect()

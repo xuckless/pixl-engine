@@ -168,16 +168,17 @@ fn reach_of(style: &LayerStyle, field: &str) -> Result<usize, PixlError> {
 /// listed order (the document's stated order). `path` names the nodes. The
 /// silhouette the styles are made from is the content's alpha with zeros as
 /// far past `covers` as the widest style reaches, so a glow, band or shadow
-/// paints outside a small picture.
+/// paints outside a small picture. Returns the styled picture and the
+/// rectangle its styles reach: `covers` grown by the widest's.
 pub fn styles_to_nodes(
     styles: &[LayerStyle],
     (content, covers): (Uid, Rect),
     canvas: (u32, u32),
     path: &str,
     b: &mut LowerBuilder,
-) -> Result<Uid, PixlError> {
+) -> Result<(Uid, Rect), PixlError> {
     if styles.is_empty() {
-        return Ok(content);
+        return Ok((content, covers));
     }
     let field = field_of(path);
     let mut reach = 0;
@@ -345,5 +346,5 @@ pub fn styles_to_nodes(
             | LayerStyle::Stroke { .. } => out,
         };
     }
-    Ok(out)
+    Ok((out, covers.grow(reach)))
 }

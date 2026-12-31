@@ -295,6 +295,10 @@ impl Op for PixelSource {
         let p = self.pixels(cx.plan.resources)?;
         self.enter(p, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }
 
 impl PixelColour {

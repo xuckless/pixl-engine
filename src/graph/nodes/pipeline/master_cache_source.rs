@@ -130,4 +130,8 @@ impl Op for MasterCacheSource {
         }
         source_value(value, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

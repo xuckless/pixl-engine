@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{FrameEffect, Painter, Rgba, at_least, at_most, frame_effect, grown, screen};
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Rect};
+use crate::graph::{EvalCx, NodeKind, Rect};
 use crate::time::Rational;
 
 /// The longest streak: a tap a pixel of it at every pixel, the GPU's in one
@@ -60,11 +60,11 @@ impl FrameEffect for LightRays {
         }
         Ok(())
     }
-    fn at(&self, scale: Rational) -> LightRays {
-        LightRays {
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::LightRays(LightRays {
             length: (f64::from(self.length) * scale.to_f64()) as f32,
-            ..*self
-        }
+            ..self.clone()
+        }))
     }
     fn is_identity(&self) -> bool {
         self.length == 0.0 || self.strength == 0.0

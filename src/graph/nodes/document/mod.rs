@@ -22,8 +22,7 @@
 //! (`PlaneBlur.sigma`, `PlaneOffset.offset`, `PlaneStrokeBand.width`,
 //! `PlaneBevel.size`) multiply it by the scale. The nodes that rasterise on
 //! the canvas grid itself (`PaintStrokes`, `EraseStrokes`, `PatternPaint`,
-//! `Smudge`, `Mixer`, `RasterImage`, `TileImage`, `Liquify`, `WarpGrid`,
-//! `SeamCarve`)
+//! `Smudge`, `Mixer`, `TileImage`, `Liquify`, `WarpGrid`, `SeamCarve`)
 //! refuse any scale but 1/1 by `scale` ([`unit_scale`]): a proxy of a
 //! brush stroke is a different stroke, so render those at full size.
 //!

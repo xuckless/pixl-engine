@@ -11,11 +11,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{images, rgb3_of, same_size};
+use super::{images, proxy_px, rgb3_of, same_size};
 use crate::clipfx::block_flow;
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
 use crate::par;
 use crate::time::{FrameRate, Rational, Time};
@@ -57,6 +58,14 @@ impl Op for FlowFrames {
 
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::FlowFrames(FlowFrames {
+            block: proxy_px(self.block, scale).max(1.0) as u32,
+            search: proxy_px(self.search, scale) as u32,
+            ..self.clone()
+        }))
     }
 
     fn validate(&self) -> Result<(), PixlError> {
