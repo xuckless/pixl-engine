@@ -32,6 +32,35 @@ A `source` may be a path in the request or bytes attached as `source`; giving
 both is refused. Bytes elsewhere in a request (`RasterRef::PngBytes`, an ICC
 profile) cross as arrays of numbers: name a file instead.
 
+## The ABI
+
+`bindings/c/include/pixl.h` states every function's contract and numbers the ABI:
+`PIXL_ABI_VERSION`, which `pixl_abi_version` answers for the linked library
+(`pixl_version` answers its release). Within 0.x a removal or a change raises the
+number; from 1.0 there is none. An addition never does, nor growth at the end of
+a struct that starts with `size`. `pixl_frame_source` still takes one size only:
+the release that grows `PixlFrameSource` must accept the old one too.
+
+Two committed files describe it, and wrappers in other languages are generated
+from them:
+
+- `bindings/c/pixl.abi.json`: functions, structs with offsets and sizes on a
+  64-bit target, enums and macros. `bindings/c/abi.py` writes it from the header,
+  with `tests/abi.c`, and states its shape.
+- `bindings/c/pixl.calls.json`: the calls, with the object names each takes and
+  makes, as the `calls` example of `pixl-host` prints them.
+
+To change the interface:
+
+```sh
+cargo run -p pixl-host --example calls > /tmp/calls.json
+python3 bindings/c/abi.py --calls /tmp/calls.json
+```
+
+`abi.py` refuses a breaking change while the number stands. CI runs
+`abi.py --self-test` and `--check` (the header, `src/lib.rs` and the files agree),
+and `tests/run.sh` compares the calls and compiles the layout.
+
 ## The calls
 
 Names in brackets are optional. `resources` stands for `stills/<key>`,

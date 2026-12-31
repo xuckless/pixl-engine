@@ -47,21 +47,29 @@ pub fn call(name: &str, request: Json, objects: &Objects) -> Result<Reply, PixlE
         .iter()
         .find(|c| c.name == name)
         .ok_or_else(|| PixlError::invalid_public("call", format!("there is no call {name:?}")))?;
-    let known = |given: &str| {
-        row.takes.iter().any(|group| {
-            group.iter().any(|t| match t.strip_suffix('/') {
-                Some(_) => given.len() > t.len() && given.starts_with(t),
-                None => given == *t,
-            })
-        })
-    };
-    if let Some(extra) = objects.names().find(|n| !known(n)) {
+    let takes = |given: &str| row.takes.iter().any(|group| named(group, given));
+    if let Some(extra) = objects.names().find(|n| !takes(n)) {
         return Err(PixlError::invalid_public(
             extra,
             format!("{name} takes no object of this name"),
         ));
     }
-    (row.run)(request, objects)
+    let reply = (row.run)(request, objects)?;
+    // `makes` is part of the C interface's contract (bindings/c/pixl.calls.json).
+    debug_assert!(
+        reply.objects.iter().all(|(n, _)| named(row.makes, n)),
+        "{name} made an object its row does not list"
+    );
+    Ok(reply)
+}
+
+/// Whether `given` is one of `names`; one that ends in `/` stands for every
+/// name under it.
+fn named(names: &[&str], given: &str) -> bool {
+    names.iter().any(|n| match n.strip_suffix('/') {
+        Some(_) => given.len() > n.len() && given.starts_with(n),
+        None => given == *n,
+    })
 }
 
 /// An error as every binding hands it on: `{code, message, detail}`, with

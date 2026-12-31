@@ -61,11 +61,13 @@ use crate::values::to_json;
 
 type Answer = Result<Reply, PixlError>;
 
-/// One call: its name, the objects it takes and what it runs.
+/// One call: its name, the objects it takes and makes, and what it runs.
 pub struct Call {
     pub name: &'static str,
     /// Names, in groups; one that ends in `/` stands for every name under it.
     pub takes: &'static [&'static [&'static str]],
+    /// The names of the objects its reply may hold, a `/` as in `takes`.
+    pub makes: &'static [&'static str],
     pub(crate) run: fn(Json, &Objects) -> Answer,
 }
 
@@ -85,102 +87,107 @@ const RESOURCES: &[&str] = &[
 ];
 
 macro_rules! calls {
-    ($($name:literal, $takes:expr_2021, $run:expr_2021;)+) => {
+    ($($name:literal, $takes:expr_2021, $makes:expr_2021, $run:expr_2021;)+) => {
         /// Every call.
-        pub const CALLS: &[Call] = &[$(Call { name: $name, takes: $takes, run: $run },)+];
+        pub const CALLS: &[Call] = &[$(Call {
+            name: $name,
+            takes: $takes,
+            makes: &$makes,
+            run: $run,
+        },)+];
     };
 }
 
 calls! {
     // Files.
-    "probe", &[&["source"]], probe_call;
-    "convert", &[&["source", "models/", "cancel"]], convert_call;
-    "transcode", &[&["source", "cancel"]], transcode_call;
-    "suggest_encode", NONE, suggest_encode_call;
-    "read_camera_profile", &[&["bytes"]], read_camera_profile_call;
-    "dng_lens_correction", NONE, dng_lens_correction_call;
-    "lens_frame", NONE, lens_frame_call;
-    "framing_crop", NONE, framing_crop_call;
-    "upright_from_lines", NONE, upright_from_lines_call;
-    "white_balance_from_pixel", NONE, white_balance_call;
+    "probe", &[&["source"]], [], probe_call;
+    "convert", &[&["source", "models/", "cancel"]], ["file", "outputs/"], convert_call;
+    "transcode", &[&["source", "cancel"]], ["file"], transcode_call;
+    "suggest_encode", NONE, [], suggest_encode_call;
+    "read_camera_profile", &[&["bytes"]], [], read_camera_profile_call;
+    "dng_lens_correction", NONE, [], dng_lens_correction_call;
+    "lens_frame", NONE, [], lens_frame_call;
+    "framing_crop", NONE, [], framing_crop_call;
+    "upright_from_lines", NONE, [], upright_from_lines_call;
+    "white_balance_from_pixel", NONE, [], white_balance_call;
 
     // Graphs.
-    "graph", NONE, graph_call;
-    "graph_json", &[GRAPH], graph_json_call;
-    "node_ports", NONE, node_ports_call;
-    "apply_edits", &[GRAPH], apply_edits_call;
-    "render", &[GRAPH, RESOURCES, &["textures/", "gpu", "pool", "cache", "cancel"]], render_call;
-    "parity", &[GRAPH, RESOURCES, &["gpu", "pool", "cancel"]], parity_call;
-    "extent", &[GRAPH, RESOURCES], extent_call;
-    "hit_test_bounds", &[GRAPH, RESOURCES], hit_test_bounds_call;
-    "hit_test_exact", &[GRAPH, RESOURCES, &["cancel"]], hit_test_exact_call;
-    "snap_candidates", &[GRAPH, RESOURCES], snap_candidates_call;
-    "snap_point", NONE, snap_point_call;
-    "layout", &[GRAPH, RESOURCES], layout_call;
-    "layout_edits", &[GRAPH, RESOURCES], layout_edits_call;
-    "expand_canvas_edits", &[GRAPH], expand_canvas_call;
-    "token_edits", &[GRAPH], token_edits_call;
-    "instantiate_component", &[GRAPH], instantiate_call;
-    "reset_overrides", NONE, reset_overrides_call;
-    "push_overrides_to_main", &[GRAPH], push_overrides_call;
-    "detach_instance", &[GRAPH], detach_instance_call;
+    "graph", NONE, ["graph"], graph_call;
+    "graph_json", &[GRAPH], [], graph_json_call;
+    "node_ports", NONE, [], node_ports_call;
+    "apply_edits", &[GRAPH], ["graph"], apply_edits_call;
+    "render", &[GRAPH, RESOURCES, &["textures/", "gpu", "pool", "cache", "cancel"]], ["outputs/"], render_call;
+    "parity", &[GRAPH, RESOURCES, &["gpu", "pool", "cancel"]], [], parity_call;
+    "extent", &[GRAPH, RESOURCES], [], extent_call;
+    "hit_test_bounds", &[GRAPH, RESOURCES], [], hit_test_bounds_call;
+    "hit_test_exact", &[GRAPH, RESOURCES, &["cancel"]], [], hit_test_exact_call;
+    "snap_candidates", &[GRAPH, RESOURCES], [], snap_candidates_call;
+    "snap_point", NONE, [], snap_point_call;
+    "layout", &[GRAPH, RESOURCES], [], layout_call;
+    "layout_edits", &[GRAPH, RESOURCES], [], layout_edits_call;
+    "expand_canvas_edits", &[GRAPH], [], expand_canvas_call;
+    "token_edits", &[GRAPH], [], token_edits_call;
+    "instantiate_component", &[GRAPH], [], instantiate_call;
+    "reset_overrides", NONE, [], reset_overrides_call;
+    "push_overrides_to_main", &[GRAPH], ["graph"], push_overrides_call;
+    "detach_instance", &[GRAPH], [], detach_instance_call;
 
     // What makes a graph.
-    "graph_from_convert", &[&["source", "models/"]], from_convert_call;
-    "graph_from_document", NONE, from_document_call;
-    "graph_from_comp", NONE, from_comp_call;
-    "graph_from_timeline", NONE, from_timeline_call;
-    "export_manifest", NONE, export_manifest_call;
-    "graph_from_psd", &[&["file"]], from_psd_call;
-    "graph_from_gif", &[&["file"]], from_gif_call;
-    "graph_from_tiff", &[&["file"]], from_tiff_call;
-    "graph_from_eps", &[&["file"]], from_eps_call;
-    "graph_from_pdf", &[&["source", "cancel"]], from_pdf_call;
-    "graph_from_ai", &[&["source", "cancel"]], from_ai_call;
-    "graph_from_svg", &[&["source", "cancel"]], from_svg_call;
-    "graph_from_lottie", &[&["source", "cancel"]], from_lottie_call;
-    "graph_from_gltf", &[&["file", "external/"]], from_gltf_call;
-    "export_lottie", &[&["cancel"]], export_lottie_call;
+    "graph_from_convert", &[&["source", "models/"]], ["graph", "files/", "stills/"], from_convert_call;
+    "graph_from_document", NONE, ["graph"], from_document_call;
+    "graph_from_comp", NONE, ["graph"], from_comp_call;
+    "graph_from_timeline", NONE, ["graph"], from_timeline_call;
+    "export_manifest", NONE, [], export_manifest_call;
+    "graph_from_psd", &[&["file"]], ["graph", "stills/"], from_psd_call;
+    "graph_from_gif", &[&["file"]], ["graph", "stills/"], from_gif_call;
+    "graph_from_tiff", &[&["file"]], ["graph", "stills/"], from_tiff_call;
+    "graph_from_eps", &[&["file"]], ["graph", "stills/"], from_eps_call;
+    "graph_from_pdf", &[&["source", "cancel"]], ["pages/", "stills/", "fonts/"], from_pdf_call;
+    "graph_from_ai", &[&["source", "cancel"]], ["pages/", "stills/", "fonts/"], from_ai_call;
+    "graph_from_svg", &[&["source", "cancel"]], ["graph"], from_svg_call;
+    "graph_from_lottie", &[&["source", "cancel"]], ["graph", "stills/"], from_lottie_call;
+    "graph_from_gltf", &[&["file", "external/"]], ["graph", "stills/", "meshes/"], from_gltf_call;
+    "export_lottie", &[&["cancel"]], [], export_lottie_call;
 
     // Objects.
-    "still", &[&["samples", "icc"]], still_call;
-    "pixels", &[&["samples"]], pixels_call;
-    "font", &[&["file"]], font_call;
-    "cancel", NONE, cancel_call;
-    "pool", NONE, pool_call;
-    "cache", NONE, cache_call;
-    "cache_used", &[&["cache"]], cache_used_call;
-    "cache_clear", &[&["cache"]], cache_clear_call;
-    "cache_pin", &[&["cache", "value"]], cache_pin_call;
-    "cache_unpin", &[&["cache"]], cache_unpin_call;
-    "gpu", NONE, gpu_call;
-    "gpu_frame", &[&["gpu", "samples"]], gpu_frame_call;
-    "texture_frame", &[&["texture"]], texture_frame_call;
+    "still", &[&["samples", "icc"]], ["still"], still_call;
+    "pixels", &[&["samples"]], ["pixels"], pixels_call;
+    "font", &[&["file"]], ["font"], font_call;
+    "cancel", NONE, ["cancel"], cancel_call;
+    "pool", NONE, ["pool"], pool_call;
+    "cache", NONE, ["cache"], cache_call;
+    "cache_used", &[&["cache"]], [], cache_used_call;
+    "cache_clear", &[&["cache"]], [], cache_clear_call;
+    "cache_pin", &[&["cache", "value"]], [], cache_pin_call;
+    "cache_unpin", &[&["cache"]], [], cache_unpin_call;
+    "gpu", NONE, ["gpu"], gpu_call;
+    "gpu_frame", &[&["gpu", "samples"]], ["frame"], gpu_frame_call;
+    "texture_frame", &[&["texture"]], ["frame"], texture_frame_call;
 
     // Models.
-    "model", &[&["cancel"]], model_call;
-    "embedding", &[&["bytes"]], embedding_call;
-    "embedding_bytes", &[&["embedding"]], embedding_bytes_call;
-    "segment_prompt", &[&["embedding", "mask_input", "models/", "cancel"]], prompt_call;
-    "segment_concept", &[&["embedding", "models/", "cancel"]], concept_call;
-    "benchmark", &[&["cancel"]], benchmark_call;
+    "model", &[&["cancel"]], ["model"], model_call;
+    "embedding", &[&["bytes"]], ["embedding"], embedding_call;
+    "embedding_bytes", &[&["embedding"]], ["bytes"], embedding_bytes_call;
+    "segment_prompt", &[&["embedding", "mask_input", "models/", "cancel"]], ["planes/"], prompt_call;
+    "segment_concept", &[&["embedding", "models/", "cancel"]], ["instances/"], concept_call;
+    "benchmark", &[&["cancel"]], [], benchmark_call;
 
     // Live strokes.
-    "stroke_begin", &[&["backdrop", "mask", "pool", "gpu"]], stroke_begin_call;
-    "stroke_stamp", &[&["stroke", "pool", "cancel"]], stroke_stamp_call;
-    "stroke_image", &[&["stroke", "pool"]], stroke_image_call;
-    "stroke_finish", &[&["stroke"]], stroke_finish_call;
+    "stroke_begin", &[&["backdrop", "mask", "pool", "gpu"]], ["stroke"], stroke_begin_call;
+    "stroke_stamp", &[&["stroke", "pool", "cancel"]], ["image/"], stroke_stamp_call;
+    "stroke_image", &[&["stroke", "pool"]], ["image/"], stroke_image_call;
+    "stroke_finish", &[&["stroke"]], [], stroke_finish_call;
 
     // Sound.
-    "sound", &[&["samples"]], sound_call;
-    "sound_samples", &[&["sound"]], sound_samples_call;
-    "sound_from_pcm", &[&["samples"]], sound_from_pcm_call;
-    "pcm_from_sound", &[&["sound"]], pcm_from_sound_call;
-    "frame_planes", NONE, frame_planes_call;
-    "read_flac", &[&["file"]], read_flac_call;
-    "write_flac", &[&["sound"]], write_flac_call;
-    "compile_audio", &[GRAPH, &["audio_sources/"], &["cancel"]], compile_audio_call;
-    "bounce", &[&["program", "cancel"]], bounce_call;
+    "sound", &[&["samples"]], ["sound"], sound_call;
+    "sound_samples", &[&["sound"]], ["samples"], sound_samples_call;
+    "sound_from_pcm", &[&["samples"]], ["sound"], sound_from_pcm_call;
+    "pcm_from_sound", &[&["sound"]], ["samples"], pcm_from_sound_call;
+    "frame_planes", NONE, [], frame_planes_call;
+    "read_flac", &[&["file"]], ["sound"], read_flac_call;
+    "write_flac", &[&["sound"]], ["file"], write_flac_call;
+    "compile_audio", &[GRAPH, &["audio_sources/"], &["cancel"]], ["program"], compile_audio_call;
+    "bounce", &[&["program", "cancel"]], ["sound"], bounce_call;
 }
 
 /// Declares a request: every field is stated, none unknown.
