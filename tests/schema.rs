@@ -83,7 +83,7 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
         Graph, NodeKind, Placement, RenderRequest, RenderSpan, Resources, Value, render,
     };
     use pixl_engine::schema::hints::HINTS;
-    use pixl_engine::{Rational, Threads, Time};
+    use pixl_engine::{PixlError, Rational, Threads, Time};
     use serde_json::{Value as Json, json};
 
     /// `value`, a `ty`, with each hinted field at its identity.
