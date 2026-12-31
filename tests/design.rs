@@ -706,3 +706,341 @@ fn a_network_paints_its_strokes_under_its_junction_discs() {
         }
     }
 }
+
+fn refused_by<T: std::fmt::Debug>(result: Result<T, PixlError>) -> (String, String) {
+    match result {
+        Err(PixlError::InvalidRequest { field, detail }) => (field, detail),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn canvas_margins_grow_only_the_short_side() {
+    use CanvasAlign::{Centre, End, Start};
+    for (canvas, ratio, align, [left, top, right, bottom]) in [
+        // 1000 × 1000 to 16:9: ⌈16000 / 9⌉ = 1778 wide, 778 to add.
+        ([1000, 1000], [16, 9], [Centre, Centre], [389, 0, 389, 0]),
+        // 1001 × 1000 adds 777: the odd pixel goes right.
+        ([1001, 1000], [16, 9], [Centre, Start], [388, 0, 389, 0]),
+        ([1000, 1000], [16, 9], [Start, End], [0, 0, 778, 0]),
+        // 1920 × 1080 to square: 840 rows.
+        ([1920, 1080], [1, 1], [End, Start], [0, 0, 0, 840]),
+        ([1920, 1080], [1, 1], [Start, End], [0, 840, 0, 0]),
+        ([1920, 1080], [16, 9], [Centre, Centre], [0, 0, 0, 0]),
+    ] {
+        let want = Margins {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let got = aspect_margins(canvas, ratio, align).unwrap();
+        assert_eq!(got, want, "{canvas:?} to {ratio:?}");
+    }
+    for (canvas, ratio, field) in [
+        ([0, 10], [1, 1], "canvas[0]"),
+        ([10, 0], [1, 1], "canvas[1]"),
+        ([10, 10], [0, 1], "ratio[0]"),
+        ([10, 10], [1, 0], "ratio[1]"),
+        ([10, u32::MAX], [2, 1], "ratio"),
+    ] {
+        let got = refused_by(aspect_margins(canvas, ratio, [Start, Start]));
+        assert_eq!(got.0, field);
+    }
+}
+
+fn curve(a: [f32; 2], b: [f32; 2]) -> Option<NetCurve> {
+    Some(NetCurve {
+        ctrl_a: a,
+        ctrl_b: b,
+    })
+}
+
+fn segment(from: usize, to: usize, curve: Option<NetCurve>) -> NetSegment {
+    NetSegment { from, to, curve }
+}
+
+/// Point 1 is a junction of a curve, a straight segment and a curve.
+fn junction() -> VectorNetwork {
+    VectorNetwork {
+        points: vec![[0., 0.], [10., 0.], [10., 10.], [20., 0.]],
+        segments: vec![
+            segment(0, 1, curve([2., 4.], [8., 4.])),
+            segment(1, 2, None),
+            segment(3, 1, curve([18., 2.], [10., -10.])),
+        ],
+    }
+}
+
+fn network_graph(network: VectorNetwork) -> Graph {
+    let paths = VectorNetworkPaths {
+        network,
+        part: NetworkPart::Segments,
+    };
+    Graph {
+        nodes: vec![node(1, NodeKind::VectorNetworkPaths(paths), &[])],
+        outputs: Vec::new(),
+    }
+}
+
+/// `change` applied, checking that the inverse edits restore the input.
+fn changed(network: VectorNetwork, change: NetworkChange) -> VectorNetwork {
+    let graph = network_graph(network);
+    let edits = network_edits(&graph, &[Uid(1)], &change).unwrap();
+    let (after, undo) = apply_edits(&graph, &edits).unwrap();
+    assert_eq!(apply_edits(&after, &undo).unwrap().0, graph, "{change:?}");
+    match &after.nodes[0].kind {
+        NodeKind::VectorNetworkPaths(p) => p.network.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn network_edits_change_only_what_they_name() {
+    let handle = |segment, end, to, coupling| NetworkChange::MoveHandle {
+        segment,
+        end,
+        to,
+        coupling,
+    };
+    type Change = fn(&mut VectorNetwork);
+    let rows: [(NetworkChange, Change); 8] = [
+        (
+            NetworkChange::MovePoint {
+                point: 1,
+                to: [11., 2.],
+            },
+            |n| {
+                n.points[1] = [11., 2.];
+                n.segments[0].curve = curve([2., 4.], [9., 6.]);
+                n.segments[2].curve = curve([18., 2.], [11., -8.]);
+            },
+        ),
+        (
+            handle(0, SegmentEnd::To, [7., 4.], HandleCoupling::Free),
+            |n| n.segments[0].curve = curve([2., 4.], [7., 4.]),
+        ),
+        // The moved handle is (−3, 4) from point 1, so the other turns to
+        // (3, −4) at its own length 10, or takes the length 5.
+        (
+            handle(0, SegmentEnd::To, [7., 4.], HandleCoupling::Angle { with: 2 }),
+            |n| {
+                n.segments[0].curve = curve([2., 4.], [7., 4.]);
+                n.segments[2].curve = curve([18., 2.], [16., -8.]);
+            },
+        ),
+        (
+            handle(
+                0,
+                SegmentEnd::To,
+                [7., 4.],
+                HandleCoupling::AngleAndLength { with: 2 },
+            ),
+            |n| {
+                n.segments[0].curve = curve([2., 4.], [7., 4.]);
+                n.segments[2].curve = curve([18., 2.], [13., -4.]);
+            },
+        ),
+        // A straight neighbour has no handle length to turn: it stays straight.
+        (
+            handle(0, SegmentEnd::To, [7., 4.], HandleCoupling::Angle { with: 1 }),
+            |n| n.segments[0].curve = curve([2., 4.], [7., 4.]),
+        ),
+        (
+            NetworkChange::InsertPoint { segment: 1, t: 0.5 },
+            |n| {
+                n.points.push([10., 5.]);
+                n.segments[1] = segment(1, 4, None);
+                n.segments.push(segment(4, 2, None));
+            },
+        ),
+        (
+            NetworkChange::RemovePoint {
+                point: 2,
+                segments: PointRemoval::Delete,
+            },
+            |n| {
+                n.points.remove(2);
+                n.segments.remove(1);
+                n.segments[1].from = 2;
+            },
+        ),
+        (
+            NetworkChange::RemovePoint {
+                point: 1,
+                segments: PointRemoval::Delete,
+            },
+            |n| {
+                n.points.remove(1);
+                n.segments.clear();
+            },
+        ),
+    ];
+    for (change, expect) in rows {
+        let mut want = junction();
+        expect(&mut want);
+        assert_eq!(changed(junction(), change), want, "{change:?}");
+    }
+
+    // Degree 2: the two segments become one, with the neighbours' handles.
+    let mut two = junction();
+    two.segments.truncate(2);
+    let joined = changed(
+        two,
+        NetworkChange::RemovePoint {
+            point: 1,
+            segments: PointRemoval::Join,
+        },
+    );
+    assert_eq!(joined.points, [[0., 0.], [10., 10.], [20., 0.]]);
+    assert_eq!(
+        joined.segments,
+        [segment(0, 1, curve([2., 4.], [10., 10.]))]
+    );
+}
+
+/// De Casteljau leaves the curve where it was: each half, at any `u`, is the
+/// original at the matching parameter.
+#[test]
+fn an_inserted_point_does_not_change_the_shape() {
+    let at = |n: &VectorNetwork, s: usize, t: f64| {
+        let seg = n.segments[s];
+        let c = seg.curve.unwrap();
+        let p = [n.points[seg.from], c.ctrl_a, c.ctrl_b, n.points[seg.to]];
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        [0, 1].map(|axis| (0..4).map(|k| w[k] * f64::from(p[k][axis])).sum::<f64>())
+    };
+    let original = junction();
+    for split in [0.25f32, 0.5, 0.9] {
+        let change = NetworkChange::InsertPoint {
+            segment: 0,
+            t: split,
+        };
+        let net = changed(original.clone(), change);
+        assert_eq!(net.segments[1..3], original.segments[1..3]);
+        let split = f64::from(split);
+        for i in 0..=16 {
+            let u = f64::from(i) / 16.0;
+            for (half, t) in [(0, u * split), (3, split + u * (1.0 - split))] {
+                let (got, want) = (at(&net, half, u), at(&original, 0, t));
+                assert!(
+                    (got[0] - want[0]).hypot(got[1] - want[1]) < 1e-5,
+                    "split {split}, half {half}, u {u}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn network_edits_refuse_by_field() {
+    let graph = network_graph(junction());
+    let coupled = |with| NetworkChange::MoveHandle {
+        segment: 0,
+        end: SegmentEnd::To,
+        to: [1., 1.],
+        coupling: HandleCoupling::Angle { with },
+    };
+    let removed = |point, segments| NetworkChange::RemovePoint { point, segments };
+    for (node, change, field) in [
+        (
+            1,
+            NetworkChange::MovePoint {
+                point: 4,
+                to: [0., 0.],
+            },
+            "change.point",
+        ),
+        (
+            1,
+            NetworkChange::InsertPoint { segment: 3, t: 0.5 },
+            "change.segment",
+        ),
+        (
+            1,
+            NetworkChange::InsertPoint { segment: 0, t: 1.0 },
+            "change.t",
+        ),
+        (1, coupled(0), "change.coupling.with"),
+        (1, coupled(9), "change.coupling.with"),
+        (1, removed(9, PointRemoval::Delete), "change.point"),
+        (1, removed(1, PointRemoval::Join), "change.segments"),
+        (9, removed(1, PointRemoval::Delete), "nodes[0]"),
+    ] {
+        let got = refused_by(network_edits(&graph, &[Uid(node)], &change));
+        assert_eq!(got.0, field, "{change:?}");
+    }
+}
+
+#[test]
+fn a_token_lists_who_uses_it_and_its_value_per_mode() {
+    let theme = |o: &str| BTreeMap::from([("theme".to_string(), o.to_string())]);
+    let number = |name: &str, light: TokenValue, dark: TokenValue| {
+        let mut v = variable(name, light.clone(), None);
+        v.values = HashMap::from([
+            ("theme=light".to_string(), light),
+            ("theme=dark".to_string(), dark),
+        ]);
+        v
+    };
+    let n = TokenValue::Number;
+    let mut whole = variable("whole", n(0.0), None);
+    whole.alias = Some("accent".to_string());
+    let mut tokens = TokenSet {
+        modes: vec![ModeDef {
+            group: "theme".to_string(),
+            options: vec!["light".to_string(), "dark".to_string()],
+        }],
+        variables: vec![
+            number("base", n(0.25), n(0.5)),
+            // Aliases the base in the dark only.
+            number("accent", n(0.75), TokenValue::Alias("base".to_string())),
+            whole,
+            number("other", n(1.0), n(1.0)),
+        ],
+    };
+    let bindings: Vec<GraphBinding> = ["other", "base", "accent", "whole"]
+        .iter()
+        .map(|token| GraphBinding {
+            node: Uid(2),
+            path: "/opacity".to_string(),
+            token: token.to_string(),
+            scope: ScopeRule::Any,
+        })
+        .collect();
+    let graph = fill_graph();
+    for (modes, uses, values) in [
+        (vec![theme("light")], vec![(1, true)], vec![n(0.25)]),
+        (
+            vec![theme("light"), theme("dark")],
+            vec![(1, true), (2, false), (3, false)],
+            vec![n(0.25), n(0.5)],
+        ),
+    ] {
+        let usage = token_usage(&graph, &tokens, &modes, &bindings, "base").unwrap();
+        let got: Vec<(usize, bool)> = usage.uses.iter().map(|u| (u.binding, u.direct)).collect();
+        assert_eq!(got, uses, "{modes:?}");
+        assert_eq!(usage.values, values, "{modes:?}");
+    }
+    for (modes, token, field) in [
+        (vec![], "base", "modes"),
+        (vec![theme("light")], "none", "token"),
+        (vec![theme("neon")], "base", "modes[0]"),
+    ] {
+        let got = refused_by(token_usage(&graph, &tokens, &modes, &bindings, token));
+        assert_eq!(got.0, field);
+    }
+
+    // A second token of a name is refused, naming both.
+    tokens.variables.push(number("base", n(0.0), n(0.0)));
+    let light = theme("light");
+    let modes = [light.clone()];
+    for (field, detail) in [
+        refused_by(token_usage(&graph, &tokens, &modes, &bindings, "base")),
+        refused_by(token_edits(&graph, &tokens, &light, &bindings)),
+    ] {
+        assert_eq!(field, "tokens.variables[4].name");
+        assert!(detail.contains("tokens.variables[0]"), "{detail}");
+    }
+}

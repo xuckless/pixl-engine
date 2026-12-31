@@ -146,8 +146,8 @@ pub use ai::session::ModelSession;
 pub use cancel::{CancelToken, Progress};
 pub use color::white_balance::white_balance_from_pixel;
 pub use design::{
-    detach_instance, instantiate_component, network_to_nodes, push_overrides_to_main,
-    reset_overrides, token_edits,
+    aspect_margins, detach_instance, instantiate_component, network_edits, network_to_nodes,
+    push_overrides_to_main, reset_overrides, token_edits, token_usage,
 };
 pub use dng::lens::{DngLensSuggestion, dng_lens_correction};
 pub use error::PixlError;
@@ -236,8 +236,9 @@ pub use comp::{
     ParamBinding, ParamTarget, Shutter,
 };
 pub use design::{
-    DanglingOverride, GraphBinding, ModeDef, NetCurve, NetSegment, OverrideReport, ResetScope,
-    ScopeRule, TokenKind, TokenSet, TokenValue, Variable, VectorNetwork,
+    CanvasAlign, DanglingOverride, GraphBinding, HandleCoupling, ModeDef, NetCurve, NetSegment,
+    NetworkChange, OverrideReport, PointRemoval, ResetScope, ScopeRule, SegmentEnd, TokenKind,
+    TokenSet, TokenUsage, TokenUse, TokenValue, Variable, VectorNetwork,
 };
 pub use document::{
     BitmapTip, Document, DocumentLayer, DocumentLayerKind, GlyphDef, GlyphFont, GradientStopPaint,

@@ -638,9 +638,16 @@ out. `convert` keeps its own flat decode of PSD and TIFF
 | `design::token_edits(graph, tokens, mode, bindings)` | `Vec<Edit>` setting each bound leaf from a token | `apply_bindings` |
 | `design::instantiate_component(main, output, overrides)` | a `Subgraph` node + `OverrideReport { applied, dangling }` | `instantiate` |
 | `design::{reset_overrides, push_overrides_to_main, detach_instance}` | edits (pure) | the document-bound variants |
+| `design::token_usage(graph, tokens, modes, bindings, token)` | `TokenUsage`: the bindings using the token (`direct`, or by an alias in a stated mode) and its value in each mode | — |
+| `design::aspect_margins(canvas, ratio, [align; 2])` | the `Margins` that grow only the short side, to the other times the ratio rounded up; an odd spare pixel of `Centre` goes right or below | — |
+| `design::network_edits(graph, nodes, change)` | a `SetParam` of `/network` per node: move a point (handles with it) or a handle (`Free`, or `Angle` / `AngleAndLength` with a stated second segment), insert a point by de Casteljau, remove a point (`Delete` its segments, or `Join` its two) | — |
 | `design::network_to_nodes` | `VectorNetworkPaths` (+ fills/strokes) in a `LowerBuilder` | `network_to_layers` |
 | `expand::expand_canvas_edits(graph, old_canvas, margins)` | `Vec<Edit>` moving every positioned payload (table `MOVERS`); layer `Transform3`s behind a `Place` take the margins; origin pictures read by a non-`Place` get an inserted `Place`; `Subgraph`s inside (a `TileImage`'s cell keeps its own canvas and the lattice moves); `MaskDepthRange` and an expression-driven `translate` are refused by field | `expand_document` |
 | `query::GraphView`, `hit_test_bounds`, `hit_test_exact`, `snap_candidates`, `snap_point`, `artboard_roi` | bounds, hit tests, snapping and artboard crops from `plan::plan_only` | the session's queries (history, snapshots, project I/O stay with the host, decision D2) |
+
+`layout`'s `Hug` on a vector layer is its shape's box, not its canvas
+(`layout.rs`, "Stated rules"). A token set naming two variables alike is
+refused by the second's `name`.
 
 Components are `Graph`s; an instance is a `Subgraph` node, overrides are
 `Edit`s on its inner graph (`ProjectFile`/`Page` I/O is not migrated). Variants

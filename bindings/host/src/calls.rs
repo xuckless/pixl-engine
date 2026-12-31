@@ -42,16 +42,17 @@ use pixl_engine::pcm::PcmFormat;
 use pixl_engine::pixl_audio::flac::FlacEncode;
 use pixl_engine::pixl_audio::{AudioError, Config, Runtime, TempoMap};
 use pixl_engine::{
-    BenchmarkRequest, CancelToken, Cicp, ColorSpaceRef, Comp, CompLibrary, ConceptSegmentRequest,
-    ConvertRequest, Dab, Depth, Dither, Document, FontData, FontFormat, Framing, GpuFrame,
-    GpuFrameSpec, GpuSession, GpuSpec, GpuTexture, GradeSpace, GraphBinding, GuideLine, Image,
-    LayoutNode, LayoutRun, LayoutScene, LensCorrection, Limits, LottieExportRequest, Margins, Meta,
-    ModelRef, ModelSession, PenState, PixlError, Pool, PromptEmbedding, PromptSegmentRequest,
-    Rational, RawMode, ResetScope, Rgb, Source, SourceInfo, SvgImportRequest, Threads, Time,
-    Timeline, TokenSet, Written, benchmark, convert, detach_instance, dng_lens_correction,
-    expand_canvas_edits, export_lottie, framing_crop, import_svg, instantiate_component, layout,
-    layout_edits, lens_frame, parity, probe, push_overrides_to_main, read_camera_profile,
-    reset_overrides, segment_concept, segment_prompt, suggest_encode, token_edits, transcode,
+    BenchmarkRequest, CancelToken, CanvasAlign, Cicp, ColorSpaceRef, Comp, CompLibrary,
+    ConceptSegmentRequest, ConvertRequest, Dab, Depth, Dither, Document, FontData, FontFormat,
+    Framing, GpuFrame, GpuFrameSpec, GpuSession, GpuSpec, GpuTexture, GradeSpace, GraphBinding,
+    GuideLine, Image, LayoutNode, LayoutRun, LayoutScene, LensCorrection, Limits,
+    LottieExportRequest, Margins, Meta, ModelRef, ModelSession, NetworkChange, PenState, PixlError,
+    Pool, PromptEmbedding, PromptSegmentRequest, Rational, RawMode, ResetScope, Rgb, Source,
+    SourceInfo, SvgImportRequest, Threads, Time, Timeline, TokenSet, Written, aspect_margins,
+    benchmark, convert, detach_instance, dng_lens_correction, expand_canvas_edits, export_lottie,
+    framing_crop, import_svg, instantiate_component, layout, layout_edits, lens_frame,
+    network_edits, parity, probe, push_overrides_to_main, read_camera_profile, reset_overrides,
+    segment_concept, segment_prompt, suggest_encode, token_edits, token_usage, transcode,
     upright_from_lines, white_balance_from_pixel,
 };
 
@@ -120,6 +121,9 @@ calls! {
     "layout_edits", &[GRAPH, RESOURCES], layout_edits_call;
     "expand_canvas_edits", &[GRAPH], expand_canvas_call;
     "token_edits", &[GRAPH], token_edits_call;
+    "token_usage", &[GRAPH], token_usage_call;
+    "aspect_margins", NONE, aspect_margins_call;
+    "network_edits", &[GRAPH], network_edits_call;
     "instantiate_component", &[GRAPH], instantiate_call;
     "reset_overrides", NONE, reset_overrides_call;
     "push_overrides_to_main", &[GRAPH], push_overrides_call;
@@ -440,6 +444,14 @@ asks! {
         mode: std::collections::BTreeMap<String, String>,
         bindings: Vec<GraphBinding>,
     }
+    UsageAsk {
+        tokens: TokenSet,
+        modes: Vec<std::collections::BTreeMap<String, String>>,
+        bindings: Vec<GraphBinding>,
+        token: String,
+    }
+    AspectAsk { canvas: [u32; 2], ratio: [u32; 2], align: [CanvasAlign; 2] }
+    NetworkAsk { nodes: Vec<Uid>, change: NetworkChange }
     InstantiateAsk { output: String, overrides: Vec<Edit> }
     ResetAsk { overrides: Vec<Edit>, scope: ResetScope }
     OverridesAsk { overrides: Vec<Edit> }
@@ -647,6 +659,27 @@ fn token_edits_call(request: Json, o: &Objects) -> Answer {
         &r.mode,
         &r.bindings,
     )?)
+}
+
+fn token_usage_call(request: Json, o: &Objects) -> Answer {
+    let r: UsageAsk = read(request)?;
+    report(&token_usage(
+        &*graph_of(o)?,
+        &r.tokens,
+        &r.modes,
+        &r.bindings,
+        &r.token,
+    )?)
+}
+
+fn aspect_margins_call(request: Json, _: &Objects) -> Answer {
+    let r: AspectAsk = read(request)?;
+    report(&aspect_margins(r.canvas, r.ratio, r.align)?)
+}
+
+fn network_edits_call(request: Json, o: &Objects) -> Answer {
+    let r: NetworkAsk = read(request)?;
+    report(&network_edits(&*graph_of(o)?, &r.nodes, &r.change)?)
 }
 
 fn instantiate_call(request: Json, o: &Objects) -> Answer {
