@@ -275,12 +275,16 @@ fn a_texture_transform_and_an_emissive_strength_reach_the_material() {
             "texCoord": 1
         }}
     });
+    file["materials"][0]["normalTexture"] = json!({"index": 0, "texCoord": 2});
     // White is white in either set of primaries.
     file["materials"][0]["emissiveFactor"] = json!([1, 1, 1]);
     file["materials"][0]["extensions"] =
         json!({"KHR_materials_emissive_strength": {"emissiveStrength": 4}});
     let import = import(&file, GltfAnimation::None).unwrap();
-    assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+    assert_eq!(
+        import.skipped,
+        ["materials[0].normalTexture: texCoord 2 (only TEXCOORD_0 and TEXCOORD_1 are read); untextured"]
+    );
     let material = import
         .graph
         .nodes
