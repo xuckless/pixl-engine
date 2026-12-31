@@ -5,14 +5,14 @@
 //! component) make the field.
 use serde::{Deserialize, Serialize};
 
-use super::{rgb3_of, same_size};
+use super::{proxy_px, rgb3_of, same_size};
 use crate::clipfx::block_flow;
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
-    ValueType,
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
+    Value, ValueType,
 };
-use crate::time::Time;
+use crate::time::{Rational, Time};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,13 @@ impl Op for OpticalFlow {
     }
     fn output(&self) -> ValueType {
         ValueType::Plane
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::OpticalFlow(OpticalFlow {
+            block: proxy_px(self.block, scale).max(1.0) as u32,
+            search: proxy_px(self.search, scale) as i32,
+            ..self.clone()
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         self.step.validate("step")?;

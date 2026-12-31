@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Rgba, at_least, grown};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::time::Rational;
 
 /// The displacement's strength.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,6 +44,11 @@ impl Op for Displacement {
     }
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::Displacement(Displacement {
+            scale: (f64::from(self.scale) * scale.to_f64()) as f32,
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         at_least(self.scale, 0.0, "scale")

@@ -256,6 +256,10 @@ impl Op for RawDevelop {
         }
         super::source_value(value, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

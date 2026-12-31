@@ -24,6 +24,7 @@ use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::error::PixlError;
+use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{ColourState, ImagePlanes, PlanCx, PlaneRole, Rect};
@@ -1651,14 +1652,14 @@ pub(crate) fn liquify(
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
     let (k, s, _, _, _) = cx.image(0)?;
-    let Some(e) = cx.plan.input_extent(0) else {
+    let Some(content) = warp_box(&cx.plan) else {
         return Err(PixlError::invariant(cx.field, "no image to liquify"));
     };
     // `document::liquify_displacement`'s dabs, placed on the content box.
-    let [x0, y0, x1, y1] = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let [x0, y0, x1, y1] = content.rect();
     let (bw, bh) = (x1 - x0, y1 - y0);
     let shorter = bw.min(bh);
-    let dabs: Vec<f64> = if e.is_empty() || shorter <= 0.0 {
+    let dabs: Vec<f64> = if shorter <= 0.0 {
         Vec::new()
     } else {
         l.strokes
@@ -1703,10 +1704,10 @@ pub(crate) fn warp_grid(
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
     let (k, s, _, _, _) = cx.image(0)?;
-    let Some(e) = cx.plan.input_extent(0) else {
+    let Some(content) = warp_box(&cx.plan) else {
         return Err(PixlError::invariant(cx.field, "no image to warp"));
     };
-    let rect = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let rect = content.rect();
     let offsets: Vec<f32> = g.grid.offsets.iter().flatten().copied().collect();
     Ok(GpuWork::one(
         warped(s),
@@ -1945,22 +1946,49 @@ pub(crate) fn resample(
     r: &crate::graph::nodes::pipeline::resample::Resample,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let (k, s, ch, alpha, _) = cx.image(0)?;
+    let (k, s, _, _, _) = cx.image(0)?;
     let canvas = crate::graph::nodes::pipeline::canvas_at_origin(&cx.plan)?;
-    let units = u64::from(ch) + u64::from(alpha);
+    Ok(GpuKernel::Work(resized(
+        (k, s),
+        (canvas.width, canvas.height),
+        (r.width, r.height),
+        cx.out,
+        r.resampler,
+        cx.field,
+    )?))
+}
+
+/// Raster input `k`, of shape `s` over a `from` canvas at the origin, resampled
+/// to `to` and made on `out` of it: `Resample`'s work, and what brings a
+/// source's picture to a proxy's scale.
+pub(crate) fn resized(
+    (k, s): (usize, Shape),
+    from: (u32, u32),
+    to: (u32, u32),
+    out: Rect,
+    resampler: crate::request::Resampler,
+    field: &str,
+) -> Result<GpuWork, PixlError> {
+    let Layout::Image {
+        channels, alpha, ..
+    } = s.layout
+    else {
+        return Err(PixlError::invariant(field, "a resize of no image"));
+    };
+    let units = u64::from(channels) + u64::from(alpha);
     let fields = || {
         RESAMPLE
             .pack()
-            .u("kernel", kernel_word(r.resampler).unwrap_or(0))
-            .u("src_w", canvas.width)
-            .u("src_h", canvas.height)
-            .u("dst_w", r.width)
-            .u("dst_h", r.height)
+            .u("kernel", kernel_word(resampler).unwrap_or(0))
+            .u("src_w", from.0)
+            .u("src_h", from.1)
+            .u("dst_w", to.0)
+            .u("dst_h", to.1)
             .u("alpha_in", u32::from(alpha))
             .done()
     };
-    kernel_of(r.resampler, "resampler")?;
-    let across = cx.out.width.checked_mul(s.rect.height).ok_or_else(|| {
+    kernel_of(resampler, "resampler")?;
+    let across = out.width.checked_mul(s.rect.height).ok_or_else(|| {
         PixlError::invalid(
             "width",
             "the resize's across pass has more threads than a dispatch counts",
@@ -1976,14 +2004,14 @@ pub(crate) fn resample(
             fields: fields()?,
         }))
     };
-    Ok(GpuKernel::Work(GpuWork {
+    Ok(GpuWork {
         scratch: u64::from(across) * units,
         steps: vec![
             pass("pass_x", Threads::Count(across))?,
             pass("pass_y", Threads::Destination)?,
         ],
         ..GpuWork::of(s.layout)
-    }))
+    })
 }
 
 /// What a vector node's paint is multiplied by.

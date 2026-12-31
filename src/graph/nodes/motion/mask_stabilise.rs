@@ -7,14 +7,14 @@
 //! matched).
 use serde::{Deserialize, Serialize};
 
-use super::{check_flow, images, luma_of, same_size, window_times};
+use super::{check_flow, images, luma_of, proxy_px, same_size, window_times};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
-    ValueType,
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
+    Value, ValueType,
 };
 use crate::keying::{StabiliseParams, stabilise_masks};
-use crate::time::Time;
+use crate::time::{Rational, Time};
 use std::sync::Arc;
 
 /// Masks drawn frame by frame, held steady across a window of frames.
@@ -43,6 +43,13 @@ impl Op for MaskStabilise {
     }
     fn output(&self) -> ValueType {
         ValueType::Plane
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::MaskStabilise(MaskStabilise {
+            flow_block: proxy_px(self.flow_block, scale).max(1.0) as u32,
+            search: proxy_px(self.search, scale) as i32,
+            ..self.clone()
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         self.step.validate("step")?;

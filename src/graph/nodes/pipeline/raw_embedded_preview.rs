@@ -73,4 +73,8 @@ impl Op for RawEmbeddedPreview {
         let value = ingest(Decoded::Image(developed), &self.colour, "colour", cx)?;
         source_value(value, cx)
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

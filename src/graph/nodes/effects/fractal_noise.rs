@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use super::{FrameEffect, Painter, Rgba, at_least, at_most, frame_effect};
 use crate::error::PixlError;
 use crate::expr::{mix, unit};
-use crate::graph::{EvalCx, Rect};
-use crate::time::{FrameRate, Time};
+use crate::graph::{EvalCx, NodeKind, Rect};
+use crate::time::{FrameRate, Rational, Time};
 
 /// The most octaves: each doubles the frequency, so past a few dozen a cell
 /// is far under a pixel at any scale, and each is a table and a lookup at
@@ -94,6 +94,12 @@ impl FrameEffect for FractalNoise {
             return Err(PixlError::invalid("octaves", "must be at least 1"));
         }
         at_most(self.octaves, MAX_OCTAVES, "octaves")
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::FractalNoise(FractalNoise {
+            scale: (f64::from(self.scale) * scale.to_f64()) as f32,
+            ..self.clone()
+        }))
     }
     fn is_identity(&self) -> bool {
         false

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{FrameEffect, Painter, Rgba, at_least, at_most, frame_effect, grown, screen};
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Rect};
+use crate::graph::{EvalCx, NodeKind, Rect};
+use crate::time::Rational;
 
 /// The longest streak: a tap a pixel of it at every pixel, the GPU's in one
 /// dispatch.
@@ -20,7 +21,8 @@ const MAX_LENGTH: f32 = 4096.0;
 pub struct LightRays {
     /// The way the streak points in pixel axes; normalised by the kernel.
     pub direction: [f32; 2],
-    /// Streak length in pixels, `0..=4096`.
+    /// Streak length in pixels, `0..=4096`, before and after the render's
+    /// scale.
     pub length: f32,
     /// Screen amount, at least 0.
     pub strength: f32,
@@ -57,6 +59,12 @@ impl FrameEffect for LightRays {
             ));
         }
         Ok(())
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::LightRays(LightRays {
+            length: (f64::from(self.length) * scale.to_f64()) as f32,
+            ..self.clone()
+        }))
     }
     fn is_identity(&self) -> bool {
         self.length == 0.0 || self.strength == 0.0

@@ -19,8 +19,9 @@ pub mod mesh_warp;
 use std::sync::Arc;
 
 use crate::error::PixlError;
-use crate::graph::{EvalCx, ImageValue, Pixels, Rect, Value};
+use crate::graph::{EvalCx, ImageValue, NodeKind, Pixels, Rect, Value};
 use crate::par;
+use crate::time::Rational;
 
 /// An image's samples as straight RGBA (grey replicated, alpha 1 where
 /// absent), four per pixel.
@@ -151,6 +152,11 @@ pub(crate) type Painter<'a> = Box<dyn Fn(i64, i64) -> [f32; 4] + Sync + 'a>;
 pub(crate) trait FrameEffect: Sized + Send + Sync {
     /// Refuse a bad payload, fields relative to it.
     fn check(&self) -> Result<(), PixlError>;
+    /// This effect with its pixel lengths at a proxy render's `scale`, when
+    /// it states any (`Op::at_scale`).
+    fn at_scale(&self, _scale: Rational) -> Option<NodeKind> {
+        None
+    }
     /// The payload at which the node is a wire.
     fn is_identity(&self) -> bool;
     /// Whether the picture depends on the render's time.
@@ -264,6 +270,9 @@ macro_rules! frame_effect {
             }
             fn time_varying(&self) -> bool {
                 super::FrameEffect::time_varying(self)
+            }
+            fn at_scale(&self, scale: crate::time::Rational) -> Option<crate::graph::NodeKind> {
+                super::FrameEffect::at_scale(self, scale)
             }
             fn extent(
                 &self,

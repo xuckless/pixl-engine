@@ -100,4 +100,8 @@ impl Op for FrameSourceRead {
             Frame::Memory { frame, bytes } => memory_value(&frame, &bytes, "frame", cx),
         }
     }
+
+    fn brings_picture(&self) -> bool {
+        true
+    }
 }

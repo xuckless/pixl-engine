@@ -8,8 +8,10 @@ use crate::graph::{
 };
 
 /// The input's pixels inside `rect` (canvas pixels, may be anywhere; the part
-/// outside the input is not made). Extent is `rect` intersected with the
-/// input's; a rectangle with no area is an empty picture. The cut is exact:
+/// outside the input is not made). At a proxy `scale` the rectangle scales as
+/// a `Solid`'s does: each edge rounded, a side with pixels keeping one. Extent
+/// is that rectangle intersected with the input's; a rectangle with no area is
+/// an empty picture. The cut is exact:
 /// a region of a crop reads exactly that region of the input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -26,10 +28,11 @@ impl Op for Crop {
         ValueType::Image
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
-        Ok(cx.input_extent(0).map(|e| e.intersect(self.rect)))
+        let rect = self.rect.scaled(cx.scale);
+        Ok(cx.input_extent(0).map(|e| e.intersect(rect)))
     }
-    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
-        Reach::Rect(out.intersect(self.rect))
+    fn reach(&self, out: Rect, _port: usize, cx: &PlanCx) -> Reach {
+        Reach::Rect(out.intersect(self.rect.scaled(cx.scale)))
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(img), Some(out)) = (inputs.image(0), cx.rect) else {
@@ -37,7 +40,7 @@ impl Op for Crop {
         };
         Ok(Value::Image(ImageValue::cut(
             img,
-            out.intersect(self.rect),
+            out.intersect(self.rect.scaled(cx.plan.scale)),
         )?))
     }
 }

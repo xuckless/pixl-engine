@@ -27,6 +27,7 @@ use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::request::Resampler;
+use crate::time::Rational;
 use crate::warp::{self, Sample, WarpSource};
 
 /// A picture moved by a Transform into the canvas, seen through an optional camera.
@@ -86,6 +87,18 @@ impl PlaneMap {
         })
     }
 
+    /// This map between a proxy render's pictures, `scale` device pixels to
+    /// a canvas pixel on the input and the output.
+    fn scaled(self, scale: Rational) -> PlaneMap {
+        let s = scale.to_f64();
+        let by = [s, s, 1.0];
+        PlaneMap {
+            h: std::array::from_fn(|k| self.h[k] * by[k / 3] / by[k % 3]),
+            depth: std::array::from_fn(|k| self.depth[k] / by[k]),
+            clip: self.clip,
+        }
+    }
+
     /// The output is the input, sample for sample.
     pub(crate) fn is_identity(&self) -> bool {
         self.h == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
@@ -135,11 +148,12 @@ impl PlaneMap {
 }
 
 impl Place {
-    /// The plane's map from the plan's transform and camera.
+    /// The plane's map from the plan's transform and camera, whose pixels are
+    /// the canvas's: scaled to a proxy render's.
     pub(crate) fn map(&self, cx: &PlanCx) -> Result<PlaneMap, PixlError> {
         let model = cx.transform(TRANSFORM).unwrap_or(IDENTITY);
-        match camera_on(cx, CAMERA) {
-            None => Ok(PlaneMap::canvas(&model)),
+        let map = match camera_on(cx, CAMERA) {
+            None => PlaneMap::canvas(&model),
             Some(cam) => {
                 match cam.depth_of_field {
                     DepthOfField::Off => {}
@@ -150,9 +164,10 @@ impl Place {
                         ));
                     }
                 }
-                PlaneMap::through(cam, &super::transform3::mul(&CANVAS_TO_WORLD, &model))
+                PlaneMap::through(cam, &super::transform3::mul(&CANVAS_TO_WORLD, &model))?
             }
-        }
+        };
+        Ok(map.scaled(cx.scale))
     }
 }
 

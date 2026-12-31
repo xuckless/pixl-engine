@@ -25,13 +25,14 @@ use serde::{Deserialize, Serialize};
 use crate::color::grade::Blend;
 use crate::error::PixlError;
 use crate::graph::nodes::composite::Composite;
+use crate::graph::nodes::document::Proxy;
 use crate::graph::nodes::place::warp_image;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 use crate::request::Resampler;
-use crate::time::Time;
+use crate::time::{Rational, Time};
 use crate::video::Side;
 
 /// What happens at one end of a clip.
@@ -354,6 +355,20 @@ impl Op for Sequence {
 
     fn output(&self) -> ValueType {
         ValueType::Image
+    }
+
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        let mut scaled = self.clone();
+        let to = Proxy::of(self.canvas, scale).rect();
+        scaled.canvas = [to.width, to.height];
+        for c in &mut scaled.clips {
+            for t in [&mut c.transition_in, &mut c.transition_out] {
+                if let EdgeTransition::Wipe { softness, .. } = t {
+                    *softness = (f64::from(*softness) * scale.to_f64()) as f32;
+                }
+            }
+        }
+        Some(NodeKind::Sequence(scaled))
     }
 
     fn validate(&self) -> Result<(), PixlError> {

@@ -36,8 +36,7 @@ impl Op for RasterImage {
         }
         Ok(())
     }
-    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
-        super::unit_scale(cx.scale, "RasterImage")?;
+    fn extent(&self, _cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(Some(Rect::new(0, 0, self.size[0], self.size[1])))
     }
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
@@ -58,5 +57,9 @@ impl Op for RasterImage {
             ));
         }
         Ok(image_of_content(&content, rect))
+    }
+
+    fn brings_picture(&self) -> bool {
+        true
     }
 }

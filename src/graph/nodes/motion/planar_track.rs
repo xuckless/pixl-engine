@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{images, luma_of, same_size, window_times};
+use super::{images, luma_of, proxy_px, proxy_quad, same_size, window_times};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
-use crate::time::Time;
+use crate::graph::{
+    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::time::{Rational, Time};
 use crate::tracking::{PlanarTrackParams, track_corners};
 
 /// Four corners followed across a window of frames.
@@ -36,6 +38,13 @@ impl Op for PlanarTrack {
     }
     fn output(&self) -> ValueType {
         ValueType::Measurement
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::PlanarTrack(PlanarTrack {
+            initial: proxy_quad(self.initial, scale),
+            search_radius: proxy_px(self.search_radius, scale) as i32,
+            ..self.clone()
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         self.step.validate("step")?;
