@@ -1,0 +1,45 @@
+# The wiki is written from docs/ (ci/wiki.mjs): a change to a doc on main
+# republishes it, and a pull request only checks that every page and link holds.
+name: wiki
+
+on:
+  push:
+    branches: [main]
+    paths: ["**.md", "docs/**", "ci/wiki.mjs", ".github/workflows/wiki.yml"]
+  pull_request:
+    paths: ["**.md", "docs/**", "ci/wiki.mjs", ".github/workflows/wiki.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: node ci/wiki.mjs "$RUNNER_TEMP/wiki"
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the wiki is a git repository beside this one
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+          rm -f "$RUNNER_TEMP"/wiki/*.md
+          node ci/wiki.mjs "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || { git commit -qm "Docs at ${GITHUB_SHA::7}"; git push -q; }

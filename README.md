@@ -8,7 +8,7 @@
 
 Photo, video, sound, vector, type, design, 3D and effects, in one engine your app is built on.<br/>It does exactly what you ask, and tells you exactly what it did.
 
-[Website](https://engine.pixlfoundation.com) &nbsp;·&nbsp; [What you can build](docs/guide/what-you-can-build.md) &nbsp;·&nbsp; [How it works](docs/guide/how-it-works.md) &nbsp;·&nbsp; [Using it](docs/guide/using-it.md) &nbsp;·&nbsp; [Bring your own codec](docs/guide/bring-your-own-codec.md) &nbsp;·&nbsp; [Measured](docs/guide/measured.md) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
+[Website](https://engine.pixlfoundation.com) &nbsp;·&nbsp; [What you can build](docs/guide/what-you-can-build.md) &nbsp;·&nbsp; [How it works](docs/guide/how-it-works.md) &nbsp;·&nbsp; [Using it](docs/guide/using-it.md) &nbsp;·&nbsp; [Bring your own codec](docs/guide/bring-your-own-codec.md) &nbsp;·&nbsp; [Measured](docs/guide/measured.md) &nbsp;·&nbsp; [Wiki](https://github.com/xuckless/pixl-engine/wiki) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
 <img alt="Version 0.22.0" src="https://img.shields.io/badge/version-0.22.0-9d8bea?style=flat-square&labelColor=0b0816"/> <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ebe9f3?style=flat-square&logo=rust&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Binding for Node" src="https://img.shields.io/badge/binding-Node-ebe9f3?style=flat-square&logo=nodedotjs&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Ships on macOS and Windows" src="https://img.shields.io/badge/ships%20on-macOS%20%C2%B7%20Windows-ebe9f3?style=flat-square&labelColor=0b0816"/>
 
