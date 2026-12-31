@@ -1,12 +1,12 @@
 //! Encoders. Each one takes the buffer as it stands and the parameters the
 //! caller named — none of them resize, convert or "fix" anything on their own.
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub mod heif;
-#[cfg(target_os = "ios")]
+#[cfg(not(feature = "libheif"))]
 #[path = "heif_absent.rs"]
 pub mod heif;
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) mod heif_sys;
 pub mod jpeg;
 pub mod jxl;
@@ -76,12 +76,11 @@ pub(crate) struct TmapGainMap<'a> {
     pub alternate_transfer: u8,
 }
 
-/// Refuses an encoding whose encoder this platform's build does not have,
-/// before any pixel is made for it: AVIF on iOS and iPadOS, where libheif is
-/// not linked.
+/// Refuses an encoding whose encoder this build does not have, before any
+/// pixel is made for it: AVIF without the `libheif` feature.
 pub(crate) fn available(encode: &Encode) -> Result<(), PixlError> {
     match encode {
-        Encode::Avif { .. } if cfg!(target_os = "ios") => Err(no_avif()),
+        Encode::Avif { .. } if !cfg!(feature = "libheif") => Err(no_avif()),
         _ => Ok(()),
     }
 }
@@ -89,7 +88,7 @@ pub(crate) fn available(encode: &Encode) -> Result<(), PixlError> {
 fn no_avif() -> PixlError {
     PixlError::EncoderUnavailable {
         encoder: "avif".into(),
-        detail: "libheif is not part of PIXL on iOS and iPadOS, and no other AVIF encoder is: \
+        detail: "this build has no AVIF encoder (the `libheif` feature): \
                  write JPEG XL, JPEG or PNG"
             .into(),
     }

@@ -15,7 +15,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 3. **libjxl wants distance 0 *before* the lossless flag.** That ordering is why
    this crate wraps libjxl's C API directly instead of `jpegxl-rs` (which also
    cannot embed an ICC profile). The C API is declared by `src/jxl_sys.rs`,
-   PIXL's own bindgen output (Pass 5, replacing the GPL-3.0 `jpegxl-sys`).
+   PIXL's own bindgen output (replacing the GPL-3.0 `jpegxl-sys`).
 4. **libjxl box and JPEG buffers must not be grown while set.** The only correct
    sequence is release → resize → set again with the remaining tail. Doing it the
    obvious way is a use-after-free.
@@ -33,14 +33,14 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
    through is stated.** Image models are trained on encoded pixels, so a
    model is shown sRGB `f32` (`ModelSpace::Srgb`) or the working space's
    linear samples through a curve the request states (`PixlRgb { encoding:
-   Log { gain, peak } }`, Pass 137: odd, `−1..=1`, clamped at the peak and
+   Log { gain, peak } }`: odd, `−1..=1`, clamped at the peak and
    counted), and the answer is brought back the same way; the report's
    `model_space` says which. No curve is a default: a graph trained through
    one states it in its metadata (`pixl.model_space`), and a request that
    states another is refused by `model_space` when the graph loads. A
    learned demosaic states its own the same way
    (`DemosaicModel.encoding`, `pixl.mosaic_encoding`). An unbounded frame
-   (a `RawMode::Scene` develop; a float file, from 0.21.0) is shown only
+   (a `RawMode::Scene` develop; a float file) is shown only
    through a `PixlRgb` curve: a step in an encoded space would clip it to
    `0..1`, so it is refused by its field (`enhance::unbounded_refused_by`).
 10. **ONNX Runtime is loaded once per process.** `ort` binds to one library for
@@ -100,10 +100,8 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     It pads its support by `PlannedOp::reach`. A new spatial op must sum exactly
     (a fixed tap order, or fixed point) and state its reach, or report
     `usize::MAX` (as a denoiser does, because it *measures* what it is shown).
-    Before Pass 9 the box mean's `f64` running sum could drift, so only
-    pointwise groups cropped. The group's ops run one after another, so the
-    pad is their reaches **added**; until Pass 129 it was the widest alone,
-    and a second spatial op read the first one's values from the crop's edge
+    An `f64` running sum in a box mean drifts, which would let only pointwise groups crop. The group's ops run one after another, so the
+    pad is their reaches **added**; with the widest alone, a second spatial op would read the first one's values from the crop's edge
     (`a_masked_groups_crop_holds_its_operations_reaches_added`).
 19. **A region is the full render, cut — for the operations that can promise
     it.** Masks are evaluated in frame coordinates over the region's window, the
@@ -150,7 +148,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 22. **8-bit egress places samples among 255 step points** rather than evaluating
     the output curve (`cms::Steps`); exact because the packed code is monotone in
     the curve's input inside its domain.
-    Into an embedded profile (Pass 124b, `cms::Coder`) the steps are per
+    Into an embedded profile (`cms::Coder`) the steps are per
     monotone piece, split at Little CMS's breakpoint (`R >= disc`): a
     reverse with s15.16-rounded parameters can step *down* there. A reverse
     Little CMS tabulated needs no monotonicity: its float evaluation reads
@@ -172,7 +170,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     `ai::runtime` opens and checks the library itself before ort sees it,
     remembers an ort load failure for the process, and asks for DirectML once
     (`DIRECTML`), answering every later request itself (a second failed
-    registration used to SIGSEGV;
+    registration can SIGSEGV;
     `a_provider_the_device_lacks_is_reported_not_thrown` asks twice). Recheck
     both when bumping `ort`.
 26. **On Windows the runtime's DLLs come from beside it.** A DLL's imports are
@@ -180,11 +178,9 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     `DirectML.dll` by name only when the provider is first used — System32's
     older copy would win. `ai::runtime::open_runtime` loads a `DirectML.dll`
     beside the runtime first, by full path, then the runtime with
-    `LOAD_WITH_ALTERED_SEARCH_PATH`, and keeps both open. Only the Windows CI
-    job and the release load step run it.
-27. **A model package's version is its content's.** Change a file or a `ref` in
-    `roster.json` and bump that entry's `version`; `pack.mjs` fails a release
-    that would publish other files under a version the registry has.
+    `LOAD_WITH_ALTERED_SEARCH_PATH`, and keeps both open. Nothing
+    but a Windows machine runs it.
+27. **A roster entry's version is its content's.** Change a file or a `ref` in `tests/models/roster.json` and bump that entry's `version`.
 28. **A cancel check is never inside a codec, and never changes a sample.**
     `Cancel::check` is one relaxed load between steps; the sink is written after
     the last one, so a cancelled call leaves nothing behind. A new long loop
@@ -208,14 +204,13 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     Anything that treats R, G and B as separate planes (CA, a per-plane DNG
     warp) must move into the source's linear primaries first
     (`cms::primaries_to_working`) — the working space's channels are mixtures of
-    the picture's. A developed RAW also has its camera's planes (Pass 61): the
+    the picture's. A developed RAW also has its camera's planes: the
     develop sets `Meta::camera_planes` to the matrix it applied; DNG per-plane
     warps always use them, and lateral CA and an RGB flat-field do when `planes`
     says `Camera` (`lens::LensPlan::planes_to_working(primaries, camera)`). A
     new develop path must set it to the matrix it really applies, and a new
-    per-plane stage must take a `ChannelPlanes` of its own (`Frame` the 0.16.0
-    behaviour) and go through `planes_to_working`.
-33. **Straighten runs through `warp::warp` now, byte for byte what it was.**
+    per-plane stage must take a `ChannelPlanes` of its own (`Frame` the source's own primaries) and go through `planes_to_working`.
+33. **Straighten runs through `warp::warp`.**
     Gate 2 moved `rotate_crop_f32` onto the general warp (colour and alpha in one
     pass, each channel divided by the alpha it gathered — the same arithmetic as
     premultiply → rotate → unpremultiply); eleven rotated renders hashed before
@@ -276,7 +271,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 43. **Scene's demosaic is checked against rawler's to the photosite.** With
     rawler's two PPG slips put back into `demosaic::ppg`, `Scene` reproduces its
     pre-Pass-5 figure against `Develop` exactly (mean 218.0, p99 1985). rawler
-    left the tree in Pass 6b, so the experiment now needs rawler 0.7.2 in a
+    is not in the tree, so the experiment needs rawler 0.7.2 in a
     scratch crate; `tests/raw_sensors.rs` holds the phases and black level
     against a known scene, and `tests/dng.rs` the CFA's anchor against LibRaw.
 44. **Markesteijn's tiles never read each other.** dcraw works in place, so its
@@ -295,7 +290,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     object, which lets concurrent `convert`s decode at once (`tests/libraw.rs`
     holds four). A handle is opened per call and never shared (`Handle` is
     neither `Send` nor `Sync`). The one exception is `pixl_raw_cancel`
-    (0.21.0, E6): it only raises two atomic flags, and `Handle::unpack`'s
+    (E6): it only raises two atomic flags, and `Handle::unpack`'s
     scoped watcher calls it on the handle while the calling thread unpacks.
 47. **LibRaw's levels are final only after `unpack`.** It measures many cameras'
     black from masked photosites inside `unpack`, so `Sensor` is built after it;
@@ -303,9 +298,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     pattern (`cblack[6..]`) and `xtrans`/`filters` are in visible-area
     coordinates: `Sensor` turns both into tiles anchored at the stored image's
     (0, 0) with a positive modulo.
-48. **LibRaw reads no DNG outside the tests.** Its DNG reading (Pass 6a's
-    stopgap) missed IFD0's colour tags, averaged BlackLevelDeltaH/V into one
-    black and could not decode JPEG XL, deflate or lossy DNGs;
+48. **LibRaw reads no DNG outside the tests.** Its DNG reading misses IFD0's colour tags, averages BlackLevelDeltaH/V into one black and cannot decode JPEG XL, deflate or lossy DNGs;
     `raw::sensor`'s DNG branch (`dng_matrices`) stays only for the
     reader-against-LibRaw test (`dng::read::tests`). CFAPattern holds TIFF/EP colour codes, which
     CFAPlaneColor maps to planes.
@@ -326,13 +319,12 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 51. **Value maps always run; the rest of OpcodeList1/2 runs on request;
     OpcodeList3 never does.** MapTable and MapPolynomial define a DNG's values,
     so they run under `OpcodeUse::Skip` too; the other mosaic opcodes run under
-    `Apply` (Pass 60). The DNG writer reads with none of them and copies the
+    `Apply`. The DNG writer reads with none of them and copies the
     lists, so nothing runs twice; keep that split when adding an opcode.
 52. **A JPEG XL tile's bit depth is set after its buffer.**
     `JxlDecoderSetImageOutBitDepth` before `JxlDecoderSetImageOutBuffer` is a
     `JXL_DEC_ERROR`; without it a 12-bit tile reads 0–65535, not 0–4095.
-53. **`par::map_ranges_min` spawns no empty runs.** It used to spawn the
-    thread count's runs and leave the last ones empty (`count == 0`, starting
+53. **`par::map_ranges_min` spawns no empty runs.** Spawning the thread count's runs leaves the last ones empty (`count == 0`, starting
     at `units`; a caller slicing at it panicked at 28 threads, and
     `resize_f32` handed a zero-width band to fast-image-resize, failing by
     thread count). Runs are now cut to the coarsest `per` that covers the
@@ -352,7 +344,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     its reach (`2 × (2^K − 1)` rows, 62 at five levels) beyond itself, which
     must still be the noisy input: `apply_rows` writes a band only after the
     following band has read its margin. Every band's σ is measured first over
-    the whole frame's tiles, with the same reach of margin (Pass 94c); a band
+    the whole frame's tiles, with the same reach of margin; a band
     is a multiple of the 32-row tile, so its tiles are the whole frame's.
 57. **The shim owns LibRaw's stream.** `PixlRaw::stream` is declared before
     `raw` so it outlives it; LibRaw deletes only a stream it opened itself and
@@ -361,13 +353,11 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 58. **The fuzzers need LibRaw built by clang with their flags.** cargo-fuzz
     instruments only Rust; `CXX=clang++ CXXFLAGS="-fsanitize=address
     -fsanitize=fuzzer-no-link"` puts ASan and coverage into LibRaw and the shim
-    (CMake reads both through the `cmake` crate). The fuzzers link pixl_libraw
-    statically (`static-libraw`, which only `fuzz/Cargo.toml` turns on), and the
-    static build's CMake compiler check archives instead of linking
+    (CMake reads both through the `cmake` crate). LibRaw is a static archive, and its CMake compiler check archives instead of linking
     (`CMAKE_TRY_COMPILE_TARGET_TYPE`): the sanitizer runtime is rustc's.
 59. **A model run is stopped only through `run_until_cancelled`.** It is the one
     place a token reaches inside a model: `segment`, the prompt calls,
-    `benchmark` and (0.21.0, E6) every model of `convert` — the enhance
+    `benchmark` and (E6) every model of `convert` — the enhance
     chain's and `Resampler::Ai`'s tiles (`ImageModel`), the RAW denoiser and
     learned demosaic (`PlanesModel`), the inpainter — run through it. ONNX
     Runtime reads the terminate flag between graph
@@ -378,20 +368,11 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     matter: ONNX Runtime takes no flag for `CreateSession`, so a load is
     checked only between its steps (`build_session`) and never abandoned on
     a thread (nothing of a call may outlive it).
-60. **pixl_libraw is built one way, by `libraw-src/CMakeLists.txt`.** Cargo
-    drives it (the `cmake` crate) and the same file ships as the rebuild recipe,
-    so a user's rebuild is CI's build. It exports the shim's eleven `pixl_raw_*`
-    functions and nothing else (hidden visibility, `PIXL_RAW_API`,
-    `LIBRAW_NODLL`); macOS install name `@rpath/libpixl_libraw.dylib`.
-    `libraw-src/build.rs` copies it into `target/[<triple>/]<profile>/` (tests
-    and examples find it by rpath `$ORIGIN/..`, `cargo test`'s PATH on Windows);
-    the Node `postbuild` copies it beside the `.node`
-    (`scripts/copy-libraw.mjs`); release.yml stages it with
-    `bundle-shared-libs.mjs --own-dir` (install name `@loader_path/…`, re-signed
-    ad hoc). `scripts/rebuild-libraw.mjs` rebuilds it from the shipped archives
-    and swaps it in; `__test__/raw.test.mjs` then develops a CR2 through it. A
-    change to the shim's header: regenerate `src/libraw_sys.rs` and say so in
-    `REBUILD.md`.
+60. **LibRaw is built one way, by `libraw-src/CMakeLists.txt`.** Cargo
+    drives it (the `cmake` crate) into a static archive compiled into the
+    library (`LIBRAW_NODLL`), and every package carries `libraw-src` whole
+    (`libraw-src/REBUILD.md`). A change to the shim's header: regenerate
+    `src/libraw_sys.rs`.
 61. **A warp's sampler answers as if each pixel were alone.** `warp::warp` makes
     one sampler per run and asks for the run's pixels in raster order (a run can
     begin mid-row). `lens::Sampler` reuses green's boundary points only when one
@@ -427,8 +408,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     `the_arithmetic_is_libheifs_but_for_the_sampling` passing.
 66. **libavif reads ISO 21496-1 with a denominator per value.** libavif 1.3.0
     takes flag 0x08 (one common denominator) for a reserved bit, so a
-    common-denominator block makes the whole AVIF fail to open. PIXL wrote that
-    form until Pass 73. `iso::serialize` writes the iPhone's form
+    common-denominator block makes the whole AVIF fail to open. PIXL does not write that form. `iso::serialize` writes the iPhone's form
     (`what_is_written_is_the_iphones_form`); the reader takes either.
 67. **libheif writes the Exif item's offset itself.**
     `heif_context_add_exif_metadata` finds the TIFF header and writes the 4-byte
@@ -467,7 +447,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     negatives moved dark reds by 300 16-bit codes). Below white no display tone
     map runs at all: a per-channel clip at white in the working space is not the
     SDR space's clip, and only the latter keeps an unedited photograph the plain
-    conversion. Since Pass 78 `hold` states colours in the output's primaries
+    conversion. `hold` states colours in the output's primaries
     and holds them from PixlRGB; the rule is the same.
 72. **A field that changes the frame before the seam joins the cache's record.**
     A render from a master cache starts at `MasterCacheSource` and skips
@@ -498,8 +478,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 75. **A camera database version is frozen, and names match exactly.** A host
     stating `Pixl { version: 1 }` must get the same colour from every engine
     that holds v1: `every_version_is_the_file_it_was` pins each file's SHA-256,
-    and CI's lint job writes the newest again from the pinned data and fails on
-    a byte. Anything that would change what `colorfit database` writes moves
+    and the newest, written again from the pinned data, must match to the byte. Anything that would change what `colorfit database` writes moves
     `colorfit::database::VERSION` on, and the new file goes beside the old in
     `database::VERSIONS`; an old file is never edited. Names match as stated,
     trailing NULs and spaces trimmed and nothing else: another body's colour is
@@ -544,8 +523,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     that moves the tensor inside the graph so the trained pattern starts the
     net (`pixltrain.export.EngineDemosaic`: one column for Bayer, two rows
     and columns for X-Trans; the engine and the exporter hold the same pattern vectors). A graph exported without that
-    move runs, and is wrong the way a wrong phase is. **A noise map** (Pass
-    138, `DemosaicModel.noise`) is each photosite's own value (reach 0), made
+    move runs, and is wrong the way a wrong phase is. **A noise map** (`DemosaicModel.noise`) is each photosite's own value (reach 0), made
     from the rows a band asks for, from what the model reads *after* the
     white balance with the noise stated *before* it (`g · √(k · x / g + σ²)`
     times the curve's slope: without the multiplier red and blue are told
@@ -558,7 +536,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     verified from its own truth, and state it beside the plane, as item 37
     states polarity. BiSeNet's `l_*` and Face Mesh's `LEFT_*` are the
     subject's left (the image's right). Against LaPa, whose "left" is the
-    image's, BiSeNet's sided classes scored about 0 (Pass 95e). `faces`'s
+    image's, BiSeNet's sided classes scored about 0. `faces`'s
     `left_*` outlines say so on the field, and `tests/faces.rs` checks it on
     upright faces. A wrong side still runs and still looks like a mask;
     only the side is wrong.
@@ -576,7 +554,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     path that carries a profile without a transform is the one to watch
     (`tests/profile_mismatch.rs`).
 80. **A caller's file is written through `atomic_write`, never `fs::write`.**
-    Playroom puts engine hosts to sleep by killing them (Pass 114); a kill
+    Playroom puts engine hosts to sleep by killing them; a kill
     mid-`fs::write` leaves a truncated file over the old one. Every path the
     engine writes for a caller goes through `atomic_write::write_atomic` (a
     flushed temp beside the target, renamed over it), which also keeps what
@@ -589,7 +567,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     and a remainder `Δc = out − in·2^ℓ`; the remainder carries `in_k / Y_in`,
     bounded by `1/w_k` only while no channel is negative. With mixed signs
     `Y_in` cancels to 0 or below and the field becomes 16 stops and 1e4,
-    which the filter spreads into blobs (Pass 126, a photo of a tree). So
+    which the filter spreads into blobs (a photo of a tree). So
     where the input has a channel below 0, `apply` takes ℓ = 0 and
     `transfer` measures both lumas as `Σ w·|v|` (`Site`), and the Decision
     copy (`smooth_chroma`) uses the same luma rule as `field` and
@@ -599,15 +577,14 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     reads HSV decides on the in-gamut copy (`grade_run::in_gamut`) and
     passes the part below 0 through, never clamps the sample: a clamp
     is a per-pixel step the smoothing cannot represent, and it removes
-    colour Full HDR's gamut step should see. Since Pass 126b that is every
-    HSV round trip (Vibrance, HslBands, Primary's hue shift, the Curves hue
+    colour Full HDR's gamut step should see. That is every HSV round trip (Vibrance, HslBands, Primary's hue shift, the Curves hue
     curves; a rotation adds the part back unrotated, `rotate_in_gamut`), and
     Primary's gamma is the identity below 0. **Deliberate, not to be
     "fixed":** Qualifier's key (`key_weight`) and Defringe read HSV of the
     *signed* sample. Nothing is floored there, and an out-of-gamut colour
     reading `s > 1` is "more saturated than any in-gamut colour", which is
     honest for a selection.
-    **And near zero (E63, 0.21.0):** the same gate takes a pixel whose
+    **And near zero:** the same gate takes a pixel whose
     output has a channel below 0, whose `Y_in` or `Y_out` lies below
     2^−12, or whose luma moved more than `NEAR_STOPS` (4) stops — `ℓ = 0`,
     the whole change as remainder, at `Site::Apply` and `Site::Transfer`
@@ -624,7 +601,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     An op reads the previous op's output, so two spatial ops in a stage, two
     stages or two layers need their reaches summed; a layer's (or group's)
     mask reads the same input as its ops, so the wider of the two counts. A
-    masked group's crop and `GradeReach` both follow this (Pass 129). A
+    masked group's crop and `GradeReach` both follow this. A
     measured op (`usize::MAX` in `reach`) has a finite `window` too, which
     `Reach::pixels` counts while `Reach::measured` names it.
 83. **Metal compiles WGSL with fast math; an error-free transform needs the
@@ -632,7 +609,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     `MTLCompileOptions::new()`, setting only `preserveInvariance`, so Apple's
     default fast math is on, and the compiler may reassociate. Knuth's
     `two_sum` error `(a − (s − bb)) + (b − bb)` can then become `a + b − s`,
-    exactly 0. The master's guard in double-single (Pass 116d) lost its low
+    exactly 0. The master's guard in double-single lost its low
     words that way: the Mac decided ~116 hard cases apart, worse than plain
     f32, while the same code in Rust f32 decided none apart
     (`gpu::tests::the_shaders_decision_in_f32_decides_the_hard_cases_as_the_guard`).

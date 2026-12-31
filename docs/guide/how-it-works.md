@@ -24,7 +24,7 @@ belongs to the app that knows its users:
 - Drop your alpha channel or halve your bit depth to make a request succeed
 
 Batching, concurrency, progress and the decision to cancel belong to the
-caller — an HTTP service or a Node host. Both wrap the same calls.
+caller — an HTTP service or a desktop app. Both wrap the same calls.
 
 ## The pipeline
 
@@ -82,7 +82,7 @@ Colour is resolved, carried, and — only when asked — transformed.
   documented default. `SourceInfo::color_source` says which one answered.
 - **CICP** (ITU-T H.273 code points) is modelled alongside the ICC profile,
   because on a phone HEIC it is frequently the *only* colour description present.
-  AVIF carries it as a real `nclx` box; JPEG XL as its colour encoding.
+  AVIF (the `libheif` feature) carries it as a real `nclx` box; JPEG XL as its colour encoding.
   For sinks with no native slot, the colour stage synthesises an equivalent ICC
   profile so the colorimetry survives anyway. The matrix coefficients are the
   one code point a sink overrides: PNG stores RGB and says identity, while
@@ -170,48 +170,19 @@ no log-and-continue in a conversion path, and every `unsafe` block carries a
 |---|---|
 | JPEG | `turbojpeg` (libjpeg-turbo, SIMD, built from vendored source) |
 | PNG | `png` 0.18 — native depth and colour type preserved |
-| HEIF / HEIC / AVIF | `libheif`, 8/10/12-bit: HEIC is read (libde265) but never written; AVIF is read and written (aom) |
+| HEIF / HEIC / AVIF | `libheif`, an off-by-default [feature](../engine/formats.md#libheif-is-a-feature), 8/10/12-bit: HEIC is read (libde265) but never written; AVIF is read and written (aom) |
 | JPEG XL | libjxl 0.11, through PIXL's own bindings (generated once with bindgen, committed) |
 | TIFF | `tiff` 0.11 in and out (the directory), `weezl`/`flate2` for the strips |
 | WebP | `libwebp` |
-| RAW | LibRaw 0.22.2, built from its unmodified source with PIXL's own C++ shim into one shared library, pixl_libraw (CDDL-1.0; the shim MIT), beside the addon; everything after the decode (levels, white balance, demosaic, colour) is PIXL's |
+| RAW | LibRaw 0.22.2, built from its unmodified source with PIXL's own C++ shim into a static archive compiled into the library (CDDL-1.0; the shim MIT); everything after the decode (levels, white balance, demosaic, colour) is PIXL's |
 | DNG | PIXL's own reader and writer, from the DNG 1.7.1 specification (lossless JPEG both ways, deflate through `flate2`, lossy JPEG and JPEG XL tiles through libjpeg-turbo and libjxl) |
 | Colour management | Little CMS via `lcms2`, vendored |
 | Resampling | `fast_image_resize` (SIMD, 8- and 16-bit) |
-| Bindings | `napi-rs` 3 — the Node-API binding in `bindings/node` |
+| Other languages | a C interface, `bindings/c` |
 | Upscaling | `ort` / ONNX Runtime, loaded dynamically |
 
 LibRaw is C++ parsing untrusted files inside the host's process. PIXL's shim
 (`libraw-src/shim`) catches every exception at its boundary — one unwinding
 into Rust would be undefined behaviour — and hands Rust fixed-width plain data
 only. Truncated and corrupted files are tested to come back as errors, and the
-RAW decoders are fuzzed under AddressSanitizer. LibRaw and the shim are one
-shared library, **pixl_libraw**, beside the addon, and its sources travel with
-it: LibRaw's release, the shim (MIT), and the `CMakeLists.txt` the engine is
-built with, with `REBUILD.md` on how to rebuild the library and put it in
-place. Every release rebuilds it that way from what it ships and reads a RAW
-through the rebuild.
-
-## Not in 0.9.0 (as written then)
-
-Honest about its own edges, same as everywhere else. [`TODO.md`](../../TODO.md) carries the
-detail.
-
-- **Nothing *produces* HDR from an SDR source.** PQ/HLG files survive into
-  HDR-capable sinks untouched, and can be tone-mapped down, but there is no
-  policy for going up.
-- **Grading an HDR source** is refused except after a tone map (`ToneMap` +
-  grade is the supported route, and works).
-- **A grade or a tone map cannot be combined with `Resampler::Ai`** in one call —
-  the model wants display-referred sRGB, which both produce last. Run them as
-  two conversions. The same goes for PQ/HLG pixels: tone map to SDR first,
-  then upscale.
-- **Upscaler memory**: the output accumulator is `f32 × 3` per output pixel
-  (the tiles cross-fade as an exact partition of unity, so there is no weight
-  plane), so a 24 MP source needs about 1.2 GB for the output alone at ×2 and
-  4.6 GB at ×4. Tiling bounds what the *model* sees, not the accumulator.
-- **Writing `cICP` into PNG** does not yet reach the file: the `png` crate
-  decodes the chunk but has no encoder path for it, so the colour description
-  survives via the embedded ICC profile instead. `ConvertReport` currently
-  reports this optimistically. AVIF and JPEG XL are unaffected and are
-  covered by tests.
+RAW decoders are fuzzed under AddressSanitizer. LibRaw and the shim are compiled into the library, and each package carries `libraw-src` whole, with `REBUILD.md`.

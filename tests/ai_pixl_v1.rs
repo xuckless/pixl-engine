@@ -93,10 +93,9 @@ fn fill(value: &Value, host: &Value) -> Value {
 
 /// Model `id`'s roster entry.
 fn entry(id: &str) -> Value {
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     roster["models"]
         .as_array()
         .unwrap()

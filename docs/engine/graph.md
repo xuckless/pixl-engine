@@ -110,8 +110,7 @@ pub trait Op: Send + Sync {
 `Timeline` are kept only as the input types of `graph_from_convert_request`,
 `graph_from_document`, `graph_from_comp` and `graph_from_timeline` (and of
 the importers that go through them): plain data that holds no behaviour.
-Their evaluators (`composite_document`, `render_comp`, `render_at`,
-`render_range`, the old `convert` executor) are deleted; every field the
+They have no evaluators of their own; every field the
 lowering does not read is gone or refused by name. Whether the four types
 stay is decided: they do (TODO.md D10, 2026-12-23). A caller may also write
 the graph directly.
@@ -227,9 +226,7 @@ placement. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md
 ## Not yet
 
 Region exactness is per node (`exact`); the report does not yet name the
-measured nodes on a region's cone. `analyze`'s Pass 97 culling measures
-(focus per region, motion structure, the perceptual hash) and its `weights`
-plane had no node and were deleted with `analyze`; `Measure` carries the
+measured nodes on a region's cone. There are no culling measures (focus per region, motion structure, perceptual hash) or `weights` plane; `Measure` carries the
 histograms, noise and scopes.
 
 ## Planes, masks, Subgraph and document content (nodes)
@@ -241,7 +238,7 @@ these nodes (component order shape, smooth, feather, refine, contrast, shift,
 invert, opacity, mode; whole-mask edge grow, smooth, feather, refine, contrast,
 shift, invert). Generators wrap `mask_run::plan` + `evaluate` on a one-component
 mask, shapers call the `mask_raster` primitives, refine calls `refine_plane`:
-the old maths, called, not copied. A generator takes a `frame` Image port whose
+the same maths, called, not copied. A generator takes a `frame` Image port whose
 extent is the mask frame (geometry-only shapes ask nothing of it).
 
 | Node kind | Ports | Payload | Reach / exact | Replaces |
@@ -260,7 +257,7 @@ extent is the mask frame (geometry-only shapes ask nothing of it).
 | PlaneBlur, PlaneOffset, PlaneStrokeBand, PlaneBevel | plane(s) | sigma (0..=1000) / offset / width / size | 3 sigma / shift / whole / 1 | layer-style maths of `apply_styles` |
 | Subgraph, SubgraphInput | derived from inner inputs | `graph`, `output` / `name`, `value_type` | delegates to the inner plan (`plan::plan_only`) | nested comps and isolated groups |
 
-Deviations from the old path: refines compute the whole frame and cut, so they
+Refines compute the whole frame and cut, so they
 are exact (the brief allowed inexact); a Subgraph binds each outer input through
 a held plug-in seam and refuses an inner time shift on an input, and a
 parameter the plan must evaluate from a non-parameter input (CPU placements). Its
@@ -380,7 +377,7 @@ frame rate's frames are whole numbers).
 A hold is `Retime` with speed 0. A `Sequence` row's transitions are its two
 `EdgeTransition`s: a linear ramp from each end (the alpha is the lower of the
 two ramps) and a dip shows its colour at `1 − ramp` of its **own end only**
-(a dip at one end and a crossfade at the other no longer dip at both).
+(a dip at one end and a crossfade at the other do not dip at both).
 A `Wipe` runs a straight edge over the canvas and touches only alpha, a
 `Slide` moves the clip in from a side by whole pixels, and a `Zoom` scales it
 about the canvas's centre while it fades. At a tail each runs backwards. **A
@@ -651,10 +648,8 @@ are separate component graphs or a `Switch`; slots are `SubgraphInput`s.
 
 ### Multi-still and print nodes (`nodes/multi/`, `nodes/print/`)
 
-Inputs are the graph's linear PixlRGB `f32` images (the old calls decoded
-8/16-bit rasters themselves; `FocusStack` therefore compares linear luma and
-copies `f32`, not the file's codes). The maths is the old `multi`/`print`
-modules' kernels (`align_luma`, `merge_linear`, `stack_energy`,
+Inputs are the graph's linear PixlRGB `f32` images (`FocusStack` therefore compares linear luma and
+copies `f32`, not the file's codes). The maths is the `multi`/`print` modules' kernels (`align_luma`, `merge_linear`, `stack_energy`,
 `linear_to_inks`, `ink_stats`), shared, not copied.
 
 | Kind | Ports → output | Payload | Reach | Exact | Replaces |
@@ -731,7 +726,7 @@ The CPU executor is the oracle: bit-exact, the same at any thread count. A
 GPU render is held to a stated tolerance against it. Backends: Metal
 (Apple's systems) and Vulkan (Linux, Windows, Android). The graph family's
 kernels bind 7 storage buffers a dispatch and the grade family's 8. There
-is no wasm build, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
+is no web build yet, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
 
 **Placement** (`render.rs`), one enum, caller-stated, no fallback:
 `Cpu`; `Gpu(GpuTarget { session, device_outputs })`; `PerNode { gpu,
@@ -792,7 +787,7 @@ and its line in `node_kinds!` names the packer: `Kind(Payload) =>
 crate::gpu::kernels::packer`. A line with no packer is `GpuKernel::None`.
 `NodeKind::gpu_coverage()` lists them.
 
-**Checks.** After every GPU node, Pass 98's check runs on the device:
+**Checks.** After every GPU node, the float check runs on the device:
 the `check` reduce writes the first sample that is not a number (or an
 alpha or coverage sample outside `0..=1`) into the node's counter. The
 counters are read before any readback and at the end. The first bad node
@@ -959,13 +954,10 @@ The "80–90%" estimate is met: 91 of 108 (84%), and `tests/documents/cases.rs`
 (every layer kind, comps, a timeline) runs on the device but for the nodes
 that read a file.
 
-**What remains of the old path** (`gpu/mod.rs`). The convert-only entry
-(`gpu::render`, its frame `Scratch`, the `ingest`/`check`/`alpha` kernels)
-is deleted; a graph render states `RenderRequest::placement`
+**Placement** (`gpu/mod.rs`). A graph render states `RenderRequest::placement`
 (`Placement::{Cpu, Gpu, PerNode}`), and a GPU node with no kernel is refused
 by `nodes[<uid>]`. The nodes plan through `grading.rs`;
-`plan_grade_held` (`plan.rs`), the whole guarded program, is built for the
-unit tests alone, and its device hooks are deleted (2026-12-26). The
+`plan_grade_held` (`plan.rs`), the whole guarded program, is built for the unit tests alone. The
 Primary, Tone, HslBands and SpaceMove words now come from their specs'
 packers. Dehaze and the local Laplacian keep their own word layouts
 (`dehaze.rs`, `laplacian.rs`): each is a multi-step program with
@@ -1004,7 +996,7 @@ texture's device, size and format, and nothing of the other two.
 - Not taken: 8- and 10-bit formats, YUV planes, texture arrays, NT handles and
   Android's `AHardwareBuffer` (wgpu has no import for it).
 
-**Carried over from the 0.20.0 GPU design:**
+**The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
 adapter }` (415 ms on the M2 Pro); a backend or adapter that is not there,
 a software one included, is refused by `gpu.backend` / `gpu.adapter`. A

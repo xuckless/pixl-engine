@@ -1,8 +1,7 @@
 //! Advisory hints on the fields a person (or an agent) moves (decision 46,
 //! C2): per type and field, the unit, the value that changes nothing, the
 //! typical range and a step, emitted into the schema as an `x-pixl` keyword
-//! beside the field's own description. `@xuckless/pixl-agent`'s controls
-//! read them, so there is one source.
+//! beside the field's own description.
 //!
 //! **A hint never refuses anything.** No op field is bounded past finite
 //! (item 15, Pass 98): a value outside `typical` is applied as stated, and a

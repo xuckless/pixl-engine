@@ -247,7 +247,7 @@ fn item_data(data: &[u8], children: &[BoxAt], item: u32) -> Option<Vec<u8>> {
 }
 
 /// The images `item` is described by (`auxl`), each with its auxiliary type.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(not(feature = "libheif"), test))]
 pub(crate) fn auxiliaries(data: &[u8], item: u32) -> Vec<(u32, String)> {
     let of = || {
         let (_, children) = meta(data)?;
@@ -267,7 +267,7 @@ pub(crate) fn auxiliaries(data: &[u8], item: u32) -> Vec<(u32, String)> {
 }
 
 /// The metadata items that describe `item` (`cdsc`), in the file's order.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(not(feature = "libheif"), test))]
 pub(crate) fn metadata_of(data: &[u8], item: u32) -> Vec<crate::decode::heif::Block> {
     let of = || {
         let (_, children) = meta(data)?;
@@ -304,7 +304,7 @@ pub(crate) fn metadata_of(data: &[u8], item: u32) -> Vec<crate::decode::heif::Bl
 }
 
 /// The text before the first zero byte.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(not(feature = "libheif"), test))]
 fn c_string(bytes: &[u8]) -> Option<String> {
     let end = bytes.iter().position(|&b| b == 0)?;
     String::from_utf8(bytes[..end].to_vec()).ok()
@@ -556,7 +556,7 @@ mod tests {
 
     /// The walk iOS reads with, held to what libheif reads of an iPhone's file.
     #[test]
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(feature = "libheif")]
     fn the_boxes_name_the_metadata_and_the_apple_map_as_libheif_does() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),

@@ -10,7 +10,7 @@ with nothing else running.
 | `avif-quality.csv` | AVIF (libheif 1.21.2, aom 3.13.3) at speed 6, 8 encoder threads: quality 30–95 in steps of 5 × `psnr`, `ssim`, `iq` × 4:2:0 and 4:4:4 × five inputs (420 rows). The curves the tunings and HEIC are compared on. |
 | `avif-speed.csv` | Quality 50, 60, 70, 80, 90, 95 × speed 0–9, 4:2:0, `iq`, five inputs; and the same grid with `ssim` on the 24 MP photograph (360 rows). |
 | `avif-tiling.csv` | The 24 MP photograph, 4:2:0, `iq`, speed 6, quality 50/70/90: one coded image against grids of 512, 1024, 2048 and 4096-pixel tiles (the `tile` column; empty is one image). Made with per-tile encoders. |
-| `heic-x265.csv` | x265 through libheif 1.21.2 (x265 4.1, libheif's own preset and tuning: `slow`, `ssim`), measured at `cd420c0`, before the HEIC sink was removed. Quality 30–95 in steps of 5, 4:2:0 and 4:4:4, five inputs. The curve AVIF is compared with at equal quality. Its Butteraugli columns were added afterwards (`--stage rescore` with the archived `cd420c0` CLI: the same bytes, scored). |
+| `heic-x265.csv` | x265 through libheif 1.21.2 (x265 4.1, libheif's own preset and tuning: `slow`, `ssim`), measured at `cd420c0`, with an x265 HEIC sink PIXL does not have. Quality 30–95 in steps of 5, 4:2:0 and 4:4:4, five inputs. The curve AVIF is compared with at equal quality. Its Butteraugli columns were added afterwards (`--stage rescore` with the archived `cd420c0` CLI: the same bytes, scored). |
 
 Columns: `bytes` is the file; `encode_ms` the engine's `encode` stage;
 `peak_rss_mb` the whole conversion's peak resident memory (the reference
@@ -21,7 +21,7 @@ better, 0 identical) are libjxl 0.11.2's `ssimulacra2` and
 the encoder was given. Two metrics, because aom tuned `iq` against
 SSIMULACRA2 itself.
 
-How they were run: the AVIF encodes with the Pass 71 CLI (single images) and its per-tile-encoder build (grids), pinned to
+How they were run: the AVIF encodes with the CLI (single images) and its per-tile-encoder build (grids), pinned to
 CPUs 0, 2, …, 14; scoring afterwards, one scorer at a time, in a container
 capped at 10 GB (`--memory=10g --memory-swap=10g`: Butteraugli takes
 5.5 GB at 24 MP). The three `tile = 512` rows were scored with

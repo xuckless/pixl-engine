@@ -1,22 +1,19 @@
-//! The committed `bindings/agent/manifest/engine.schema.json` is the engine's
+//! The committed `bindings/c/engine.schema.json` is the engine's
 //! types as they are (Pass 99): a changed request, grade or report type fails
 //! here until the file is regenerated with
-//! `cargo run --example schema --features schema -- bindings/agent/manifest/engine.schema.json`.
+//! `cargo run --example schema --features schema -- bindings/c/engine.schema.json`.
 
 #![cfg(feature = "schema")]
 
 #[test]
 fn the_committed_schema_is_the_types() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/bindings/agent/manifest/engine.schema.json"
-    );
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/bindings/c/engine.schema.json");
     let committed = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("{path}: {e}; generate it with the example"));
     assert!(
         committed == pixl_engine::schema::engine_schema_text(),
         "{path} is not the engine's types: regenerate it with \
-         `cargo run --example schema --features schema -- bindings/agent/manifest/engine.schema.json`"
+         `cargo run --example schema --features schema -- bindings/c/engine.schema.json`"
     );
 }
 

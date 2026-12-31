@@ -1,5 +1,5 @@
 //! The shipped roster's models, pinned by their bytes (Pass 137): each model
-//! of `bindings/models/roster.json`'s `models` that states a `model_space`,
+//! of `tests/models/roster.json`'s `models` that states a `model_space`,
 //! and the two learned demosaics through a Scene develop, runs through the
 //! public API on a fixed input at fixed threads, and the SHA-256 of what it
 //! answers is compared with the value recorded here before Pass 137 touched
@@ -1113,10 +1113,9 @@ fn answer(id: &str, kind: &str, filled: Value) -> Option<Vec<u8>> {
 #[test]
 #[ignore = "bytes recorded on the Linux dev box (x86-64, ONNX Runtime 1.28.2's CPU kernels): run with --ignored there"]
 fn the_roster_models_bytes_are_what_they_were() {
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     let host = host();
     let mut seen = Vec::new();
     let mut moved = Vec::new();

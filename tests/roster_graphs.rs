@@ -14,7 +14,7 @@ fn repo(path: &str) -> PathBuf {
 }
 
 fn roster() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap())
+    serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
         .unwrap()
 }
 

@@ -6,15 +6,15 @@
 //! request fails loudly; none of them quietly substitute a different format,
 //! depth or channel count.
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(all(target_os = "ios", not(feature = "libheif")), test))]
 mod cg_pixels;
 pub mod gif;
 pub mod heif;
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", not(feature = "libheif")))]
 mod heif_image_io;
 mod heif_stream;
 mod heif_transform;
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 mod heif_ycbcr;
 pub mod jpeg;
 pub mod jxl;

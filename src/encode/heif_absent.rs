@@ -1,4 +1,4 @@
-//! The HEIF sink on iOS and iPadOS, where libheif is not linked: every call is
+//! The HEIF sink of a build without the `libheif` feature: every call is
 //! refused as `super::available` refuses it before a render starts.
 
 pub use super::Params;

@@ -13,10 +13,10 @@ use super::{GainMapInfo, GainMapKind, MapImage, Metadata, apple, heif_boxes, iso
 use crate::error::PixlError;
 use crate::request::InputFormat;
 
-#[cfg(target_os = "ios")]
+#[cfg(not(feature = "libheif"))]
 #[path = "items_by_boxes.rs"]
 mod items;
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 #[path = "items_by_libheif.rs"]
 mod items;
 use items::{apple_heif, decode_item, item_size};
@@ -227,7 +227,7 @@ pub(crate) fn decode_map(
     }
 }
 
-#[cfg(all(test, not(target_os = "ios")))]
+#[cfg(all(test, feature = "libheif"))]
 mod tests {
     use super::*;
 

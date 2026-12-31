@@ -30,7 +30,7 @@ the whole chain and the plan cuts its output):
 - In: clipped into `0..=1` and counted (`input_clipped`); out: clamped and
   counted (`output_clamped`); a `Model` step blends `x + strength·(model(x) −
   x)` against the unclipped input.
-- **Under `ModelSpace::PixlRgb`** (Pass 137; below) the step is shown the
+- **Under `ModelSpace::PixlRgb`** (below) the step is shown the
   linear frame through its stated curve: in, a sample past the peak is
   clamped to it and counted and a NaN shown as 0 and counted
   (`input_clipped`); out, an answer past `−1..=1` is clamped and counted
@@ -39,8 +39,7 @@ the whole chain and the plan cuts its output):
   undone. A `MeasuredNoise` conditioning is refused there
   (`enhance[i].conditioning[j].value`: the estimator reads an encoded
   picture's noise), and so is an `Upscale` step (`enhance[i].model_space`).
-- **An unbounded frame** — a `RawMode::Scene` develop (Pass 137) or, from
-  0.21.0, a float file (a 32-bit float TIFF, EXR, JPEG XL …; E70) — enters
+- **An unbounded frame** — a `RawMode::Scene` develop or a float file (a 32-bit float TIFF, EXR, JPEG XL …) — enters
   the graph as linear PixlRGB with headroom (`ColourState::headroom_nits`)
   and goes through the chain when every step is a `Model` step in `PixlRgb`,
   with what lies above white and below black kept as far as each curve's
@@ -56,7 +55,7 @@ the whole chain and the plan cuts its output):
   with headroom before a non-`PixlRgb` step is refused too. The `Enhance`
   node's `Reach::Whole` means a region is the full render cut as on a Scene
   develop.
-- **A PQ/HLG source through the chain stays HDR (F7, decision 46; 0.22.0).**
+- **A PQ/HLG source through the chain stays HDR.**
   Under `Preserve` or an `Assign` to `Rec2100Pq`/`Rec2100Hlg`, with `hdr`,
   a chain whose every step is a `Model` step shown `ModelSpace::PixlRgb`
   runs on it: the source node moves the signal into linear PixlRGB through
@@ -102,7 +101,7 @@ the whole chain and the plan cuts its output):
   strength, conditioning). A model step estimates detail beyond what the file
   holds; the graph report has no `LossReport.synthesised` flag.
 
-**A region with a chain** (Pass 15) is the full render cut, byte for byte: the
+**A region with a chain** is the full render cut, byte for byte: the
 chain runs as the `Enhance` node with `Reach::Whole` (it makes the whole
 output and the graph cuts the asked rectangle), so every window of every
 step runs and `tiles` and the clip counts report the whole run's counts.
@@ -129,17 +128,14 @@ CPU `GlobalAveragePool` sums a frame in one `f32` run, 36 codes off at
 crop) over libjpeg's decode; **give FBCNN the plain decode** (after a
 reconstruction it gains less, having been trained on ordinary decodes). NAFNet
 on a 9-px blur: 30.19 → 34.89 dB (median crop), 0.35 s per 512×384 on 8 CPU
-threads. **Retired** (2026-10-04; `bindings/models/roster.json`'s
-`retired` list, each with its reason and measurements; nothing packs, fetches or
-tests them; remote copies kept until Playroom moves): FBCNN with QF (scores the
+threads. **Retired** (2026-10-04; `tests/models/roster.json`'s `retired` list, each with its reason and measurements; nothing fetches or tests them): FBCNN with QF (scores the
 same as blind and needs the JPEG's quality), U²-Net (U²-Netp is nearly as good at
 half the time and 1/38 the size), SAM 2.1 Small (no faster than Tiny, lower IoU,
 ranks the wrong candidate first on the sky box), the x4v3 fp16 weights (slower on
 x86, saves 2.5 MB). **SCUNet** went the same way for its
 speed (about 10–15 min a photo in practice; 11.7× NAFNet SIDD's
 time on RawNIND for +0.5 to +2.0 dB): NAFNet SIDD through CoreML with static
-shapes is the shipped denoiser until Pass 103's student (in `models` since
-Pass 95's rest, beside DRUNet, and PMRID for a RAW in Scene; demosaicnet
+shapes is the shipped denoiser (in the roster's `models`, beside DRUNet, and PMRID for a RAW in Scene; demosaicnet
 Bayer and X-Trans are Scene's learned demosaic, raw.md). Every retired model is
 kept as a distillation teacher outside this repository (the roster's `kept_as_teacher`).
 
@@ -147,7 +143,7 @@ kept as a distillation teacher outside this repository (the roster's `kept_as_te
 X-Trans photo cameras. It is not for raw video or any other media: it saw none
 in training, and nothing holds it steady from frame to frame.
 
-**PIXL's own models** (0.20.0, decision 35): `pixl-demosaic-v1-bayer`
+**PIXL's own models**: `pixl-demosaic-v1-bayer`
 and `pixl-demosaic-v1-xtrans` (Scene's learned demosaic with a noise map,
 raw.md) and `pixl-enhance-v1` (one `Model` step under `ModelSpace::PixlRgb`,
 three trained `levels` that a host spreads into its `conditioning` and
@@ -216,7 +212,7 @@ holds the shared request types (always compiled):
   `ModelRan.provider` names the provider asked for), and `session` (`SessionSpec { threads,
   optimisation, deterministic, intra_op_spinning, dimensions, cpu_arena }`). ONNX Runtime's own defaults, CoreML's fp16
   included, are stated instead of inherited.
-- **`CoreMl.cache: Option<CoreMlCache { dir, sha256 }>`** (0.21.0, OBS-4):
+- **`CoreMl.cache: Option<CoreMlCache { dir, sha256 }>`**:
   ONNX Runtime's CoreML `ModelCacheDirectory`, so a compile happens once.
   The host owns `dir` (an existing, writable, absolute directory) and clears
   it; the engine never picks one. `sha256` is the model file's (the roster's
@@ -242,17 +238,17 @@ holds the shared request types (always compiled):
   rewrite in place that keeps both is not caught (the host owns the file and
   must not rewrite it while it loads). Never changes a sample. Reported as
   `CoreMlCacheUse { key, path, existed, hash_ms }` on
-  `ModelSession::coreml_cache()` (Node `coremlCache`) and a benchmark case's
+  `ModelSession::coreml_cache()` and a benchmark case's
   `coreml_cache`; `existed` says an earlier compile was there, whether CoreML
   read it is ONNX Runtime's (the load time tells). Part of `ModelRef`'s
-  equality. `ExecutionProvider` is no longer `Copy`. Tests:
+  equality. `ExecutionProvider` is not `Copy`. Tests:
   `ai::tests::the_coreml_cache_key_names_the_file_and_the_compile`,
   `tests/coreml_cache.rs` (refusals, `a_cache_field_is_refused_before_the_runtime_loads`
   and the keyed subdirectory on Linux;
   cold then warm, another file another key, and the same bytes on macOS).
   **Not yet measured on the Mac** (the cold and warm compile of NAFNet or
-  SAM 3; OBS-7 rides on it).
-- **`SessionSpec.cpu_arena`** (Pass 130): ONNX Runtime's CPU memory arena
+  SAM 3).
+- **`SessionSpec.cpu_arena`**: ONNX Runtime's CPU memory arena
   (`EnableCpuMemArena`), stated, for every provider (a CoreML, CUDA or
   DirectML session keeps its CPU-side tensors there; PIXL registers the CPU
   provider after the caller's with this setting, as ONNX Runtime appends it
@@ -260,7 +256,7 @@ holds the shared request types (always compiled):
   a run has needed until the session drops; `false` frees it after each run.
   Never changes a sample (`tests/ai_session.rs`). Part of `ModelRef`'s
   equality.
-- **A dropped session gives its memory back** (Pass 130). glibc keeps what a
+- **A dropped session gives its memory back**. glibc keeps what a
   dropped session freed until asked; each session PIXL builds (a
   `ModelSession`, or one a request builds for itself) calls `malloc_trim(0)`
   once it is gone (Linux, glibc), `malloc_zone_pressure_relief` on macOS
@@ -280,9 +276,8 @@ holds the shared request types (always compiled):
     `MALLOC_ARENA_MAX=2` made the drop worse (0.22–2.22). The bar, RSS after
     the drop within 10% of before the load over cycles 2–5, holds with the
     trim at either arena setting (`tests/ai_session_memory.rs`, ignored).
-  - **B1's ratchet in Node** (0.05 → 4.84 → 5.63 GB) is the same two
-    effects: the binding's `close()` drops its `Arc` at once.
-- **`SessionSpec.intra_op_spinning`** (Pass 114): ONNX Runtime's
+  
+- **`SessionSpec.intra_op_spinning`**: ONNX Runtime's
   `session.intra_op.allow_spinning`, stated. `true` (ONNX Runtime's default)
   keeps the intra-op workers spinning after a run for lower latency between
   back-to-back runs; `false` lets an idle host sleep. Never changes a sample
@@ -291,7 +286,7 @@ holds the shared request types (always compiled):
   ONNX Runtime builds no inter-op pool and there is no inter-op setting. Part
   of `ModelRef`'s equality, so a session loaded one way is not reused for a
   request asking the other.
-- **`SessionSpec.dimensions`** (Pass 95c): free input dimensions fixed by name
+- **`SessionSpec.dimensions`**: free input dimensions fixed by name
   (`DimensionOverride { name, value }`) through ONNX Runtime's
   `AddFreeDimensionOverrideByName` before the session is built, on any
   provider. The caller derives the values (a tiled model's from its
@@ -313,9 +308,9 @@ holds the shared request types (always compiled):
   `ModelSession`'s identity. **Why:** with free H × W, CoreML splits NAFNet
   into 80 partitions and leaves 155 nodes on the CPU, slower than the CPU
   alone; with them fixed it takes the graph whole: 393–488 ms/MP at 512² on
-  the GPU, a 24 MP denoise in 16.2 s on the M2 Pro 16 GB (Pass 95a, ONNX
+  the GPU, a 24 MP denoise in 16.2 s on the M2 Pro 16 GB (ONNX
   Runtime alone, `tests/mac_timing.rs`). Through the engine with
-  `dimensions` (Pass 95c, `nafnet_coreml_static_through_the_engine`, M2 Pro
+  `dimensions` (`nafnet_coreml_static_through_the_engine`, M2 Pro
   16 GB): 88 ms per 512² tile against the CPU's 738 ms at 8 threads; 24 MP
   (126 tiles) in **15.2 s** against 96.8 s, 101.6 dB from the CPU's output;
   the M1 8 GB unmeasured. The refusal fired there as on Linux, before
@@ -348,8 +343,7 @@ holds the shared request types (always compiled):
   counted in `input_clipped` — 9% of the P3 fixture's samples) or
   `PixlRgb` (below). `SourceEncoding` is gone (D17): every image a model is
   shown is linear PixlRGB, with no file encoding behind it.
-- **`ModelSpace::PixlRgb { encoding: ModelEncoding::Log { gain, peak } }`**
-  (Pass 137): the working space's linear
+- **`ModelSpace::PixlRgb { encoding: ModelEncoding::Log { gain, peak } }`**: the working space's linear
   samples through a stated curve, for a model trained on scene-linear
   pictures. With `n = ln(1 + gain·peak)`: in, `y = sign(x)·ln(1 +
   gain·min(|x|, peak))/n` in `−1..=1`; out, `x = sign(y)·(exp(min(|y|, 1)·n) −
@@ -447,16 +441,14 @@ naming how; GPU/ANE memory is not resident), `output_shapes`, `repeatable`
 only a request that cannot be measured at all is an error (validation, no
 runtime, a second runtime — every case must name `cases[0]`'s). Nothing is kept
 between calls, and it takes no loaded ONNX model (`sessions[i]`: load time is
-measured); a client's model runs on its session in `sessions`, `load_ms` 0. `cancel`
-(Pass 8) stops it between cases and runs and mid-run; a cancelled benchmark
+measured); a client's model runs on its session in `sessions`, `load_ms` 0. `cancel` stops it between cases and runs and mid-run; a cancelled benchmark
 reports nothing. **The memory figure depends on order** (freed memory is reused
 without growing the resident set: x4v3 read +44 MB after x2plus, +113 MB alone;
 SCUNet +1363 and +1736 MB in two runs): measure a model first in a fresh process
 for its whole footprint. Without `enhance` an ONNX case is
 `NotImplemented`. CLI `pixl
 benchmark <model>… --ai-runtime … [--ai-provider p]… [--size N] [--repeats N]
-[--ai-in name] [--declared | --shape name=AxBxC…] [--condition v | name=v]…`;
-Node `benchmark(request)`.
+[--ai-in name] [--declared | --shape name=AxBxC…] [--condition v | name=v]…`.
 
 Each model in its own process, at 256² on the CPU (i7-14700F, 8 threads, ONNX
 Runtime 1.28.2, 5 runs; every one repeated bit for bit; rows marked retired are
@@ -489,8 +481,7 @@ by name (another input refused by `….model`, a missing one by `….input.name`
 layout's axis (`….input.layout` / `….mask.layout`), of the declared element; the
 same spatial size, equal to a fixed grid (`….size`); the named output of its
 element. The synthetic `inpaint_const_nchw_f32` / `_fixed64` models prove it
-exactly (`tests/ai_remove.rs`). LaMa (`lama_fp32.onnx`, Carve/LaMa-ONNX, 512²
-fixed, output 0–255) ships as `@xuckless/pixl-model-lama` (Pass 14: the weights
+exactly (`tests/ai_remove.rs`). LaMa (`lama_fp32.onnx`, Carve/LaMa-ONNX, 512² fixed, output 0–255) is in the roster (the weights
 are Apache-2.0 and the weights' licence governs, the model policy of 2026-10-02
 — Places2's non-commercial terms recorded as provenance in its NOTICE): mean
 error 0.047 in a pasted disc against content-aware fill's 0.051; softer than the
@@ -524,12 +515,12 @@ letterbox excluded; the divisor reported), then packed through the
 Each `PlaneSource` names an output tensor (batch one, rank 4, `f32`/`f16`, its
 class axis by `layout`), an `Activation` (`None` clamps and counts, `Sigmoid`,
 `Softmax` across the class axis, `MinMax` = U²-Net's `normPRED` over the grid
-pixels the frame covers), a **`quantity`** (Pass 95a: `PlaneQuantity::
+pixels the frame covers), a **`quantity`** (`PlaneQuantity::
 Coverage`, `Depth` larger farther, or `Disparity` larger nearer; stated, echoed
 on each `SegmentPlane`, no sample moved; `depth()` gives the `DepthQuantity` a
 `DepthRange` reading the plane states; with `Softmax`, anything but `Coverage`
 is refused by `….activation`) and the planes to keep, each named (unique across
-the request). **`PlaneName.indices`** (0.19.0, Pass 95e) names one class or
+the request). **`PlaneName.indices`** names one class or
 several: several are summed after the activation into one plane (ADE20K's
 tree, grass, plant, flower and palm as `vegetation`), allowed only with
 `Softmax` or `None`, refused by `….planes[j].indices` otherwise or when
@@ -544,7 +535,7 @@ grid pixel, refused by `upsample.radius`), resampled bilinearly, the plane `a ·
 Y + b` with the frame's own luminance; clamped and counted. Every plane is
 bit-identical at any `threads`.
 
-**`refine: Option<Refine>`** (Pass 127b; `SegmentFrame` only) then snaps
+**`refine: Option<Refine>`** (`SegmentFrame` only) then snaps
 each plane to the frame's edges with any of the masks' methods
 (grading.md, Refine), at the plane's size, guided by the frame as the model
 was shown it (its model space, RGB `0..=1`; under `PixlRgb` the curve-encoded
@@ -560,7 +551,7 @@ would cost 144 MB at 24 MP an embedding, so a host refines their planes in a
 `MaskComponent::Raster`
 (`a_refined_plane_snaps_a_coarse_edge_onto_the_frames_edge`).
 
-**`plane_longest: Option<u32>`** (Pass 8; `SegmentFrame` and
+**`plane_longest: Option<u32>`** (`SegmentFrame` and
 `PromptSegmentRequest`) makes every plane at that longer side: the shorter
 `round(short × L / long)` in exact integers, halves up, at least 1
 (`segment::plane_size`), so the plane passes the raster aspect check. `Guided`
@@ -572,7 +563,7 @@ side is refused by `plane_longest` (at validate in `SegmentFrame` and
 byte. Bounds stay in frame pixels (`frame::in_frame`); the reports state
 `plane_width`/`plane_height`.
 
-**`region: Option<Region>`** (0.21.0, OBS-6; `SegmentFrame`) shows the
+**`region: Option<Region>`** (`SegmentFrame`) shows the
 segmenter only that rectangle of the frame, as `FacesFrame` does: frame
 pixels, inside the frame, `margin` 0 (`region.margin`), at least a pixel each
 way (`region`). The rectangle goes onto the grid as a frame would (its pixels
@@ -635,7 +626,7 @@ within 0.001; a disc on a 32×24 grid comes back at mean error 0.030 bilinear,
  roster `retired`): U²-Netp is nearly as good at half the time and
 1/38 the size. The tests run U²-Netp only.
 
-### Faces: `ImageAnalysisKind::Faces` (Pass 95e)
+### Faces: `ImageAnalysisKind::Faces`
 
 `ImageAnalysis { analysis: Faces(FacesFrame { region, detector, landmarks }) }`
 (`src/ai/faces.rs`, behind `enhance`) finds faces and reads each one; its
@@ -653,7 +644,7 @@ stay in frame pixels, and the landmark crops read the whole frame.
 - **It is the route to small faces.** The detector sees the shown rectangle
   fitted into its grid. **The smallest face it finds reliably is 1/8 of
   the rectangle's longer side:** recall 0.99 at 1/8, 0.89 at 1/16, 0.22 at
-  1/32 (CelebAMask-HQ faces pasted on a 6000 × 4000 canvas, Pass 95e).
+  1/32 (CelebAMask-HQ faces pasted on a 6000 × 4000 canvas).
 - For smaller faces, a host runs a `Faces` analysis again on a region or tile
   of the frame. **The engine never tiles on its own judgement.**
 
@@ -712,8 +703,7 @@ right of a face looking at the camera (measured on CelebAMask-HQ). The
 blendshapes keep ARKit's names; **which eye `eyeBlinkLeft` means is
 unverified, and blink is unmeasured**.
 
-**The figures,** a stated stopgap; the detector and face-parts students are
-Pass 103's:
+**The figures,** a stated stopgap; the detector and face-parts students are still to be trained:
 
 | Measure | Set | Figure | Verdict |
 |---|---|---|---|
@@ -784,7 +774,7 @@ types).
 - **Prompt refusals:** no box and no click (`prompt`); a box not inside `0..=1`
   or empty (`prompt.rect`); a click outside (`prompt.points[i].at.x`); more than
   64 clicks (`prompt.points`); a non-finite mask value.
-- Both nodes take the render's `cancel` (Pass 8): the encoder or decoder is
+- Both nodes take the render's `cancel`: the encoder or decoder is
   stopped mid-run. A decode reads no source, so a decode against another frame
   cannot be refused there; `convert`'s raster aspect check is where a mismatch
   is caught.
@@ -802,7 +792,7 @@ types).
   retired** (2026-10-04; roster `retired`): no faster than Tiny, a
   lower IoU, and the wrong candidate first on the sky box; the sky test asks
   Tiny and Base+ to rank the sky first. Retired entries keep their pins and
-  refs; nothing packs, fetches or tests them, and `models-r1`'s copies stay.
+  refs; nothing fetches or tests them, and `models-r1`'s copies stay.
 - **Measured** (`tests/segment_prompt.rs`): the synthetic pair
   (`tests/models/synthetic/sam_*`) holds the geometry, labels, mask input,
   candidates, the byte format, 1 = 7 threads, orientation and every refusal
@@ -820,8 +810,7 @@ types).
 
 **Concept segmentation and the pending models** (`src/ai/concept.rs`
 `segment_concept` for SAM 3 and EfficientSAM3, `src/ai/clip_bpe.rs`,
-`tests/segment_concept.rs`, `tests/ai_pending.rs`, the roster's `pending` list;
-Pass 91). It moved to 0.19.0.
+`tests/segment_concept.rs`, `tests/ai_pending.rs`, the roster's `pending` list).
 
 ### Keeping a model loaded: `ModelSession`
 
@@ -829,8 +818,7 @@ Pass 91). It moved to 0.19.0.
 (`src/ai/session.rs`, caller-owned; an ONNX model's, `NotImplemented` without
 `enhance` after `model.*` is validated; a client's is made by
 `ModelSession::client(id, version, runtime)`) builds the session as a request would and keeps it
-until the caller drops it. `cancel` (0.21.0, OBS-5; a clean break, `None`
-where a host has no token) is checked between the load's steps and gives
+until the caller drops it. `cancel` (`None` where a host has no token) is checked between the load's steps and gives
 `Cancelled { stage: "load" }`; ONNX Runtime's build of the session (a
 CoreML compile included) cannot be stopped and finishes first — see
 [surface.md](surface.md) "A model's load".
@@ -851,7 +839,7 @@ takes them in `Resources::model_sessions` (matching either way is by exact
 - **One run at a time**, a client's runtime too. A mutex; calls queue and each model report
   says `session_wait_ms: Some(ms)` with `model_load_ms: 0` (`None` when the call
   loaded its own). A waiting call with a token stops waiting when it is
-  cancelled (the lock tried every 5 ms; 0.21.0, OBS-5). A poisoned
+  cancelled (the lock tried every 5 ms). A poisoned
   lock is refused by `sessions[i]`. Item 39 keeps it deadlock-free.
 - The graph is still checked on every call (a ×1 model's session handed to a ×2
   upscaler is refused by `upscaler.scale`).

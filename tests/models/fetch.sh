@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetch what the model tests (tests/ai.rs) need and nothing else, each file
 # pinned to an upstream revision and checked against its SHA-256. The pins are
-# bindings/models/roster.json's; tests/models_manifest.rs holds the two equal:
+# tests/models/roster.json's; tests/models_manifest.rs holds the two equal:
 #   * realesr_general_x4v3.onnx realesr-general-x4v3 (CoderViking/realesr-general-x4v3-onnx, BSD-3-Clause)
 #   * drunet_color.onnx         DRUNet colour denoiser, RGB + a σ/255 plane
 #                               (synthscript/drunet-color-onnx, MIT; weights KAIR, MIT)
@@ -55,7 +55,6 @@
 #
 #   sh tests/models/fetch.sh             everything but the opt-in phrase models
 #   sh tests/models/fetch.sh --runtime   ONNX Runtime only (the synthetic tests)
-#   sh tests/models/fetch.sh --unit      what `cargo test --lib --features enhance` reads
 set -eu
 cd "$(dirname "$0")"
 
@@ -110,14 +109,7 @@ if [ ! -f "onnxruntime/VERSION_NUMBER" ] || [ "$(cat onnxruntime/VERSION_NUMBER)
   rm ort.tgz
 fi
 
-fetch_bayer() {
-  fetch_release demosaicnet_bayer.onnx 61ca592a53d996a843f7c7354e0b681ae10079347f9441fb3c8419bbebbba8bf
-}
-
-if [ "${1:-}" = "--unit" ]; then
-  fetch_vocabulary
-  fetch_bayer
-elif [ "${1:-}" != "--runtime" ]; then
+if [ "${1:-}" != "--runtime" ]; then
   fetch_vocabulary
   fetch realesr_general_x4v3.onnx \
     "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx" \
@@ -145,7 +137,7 @@ elif [ "${1:-}" != "--runtime" ]; then
   fetch_release span_x4_ch48.onnx 320753a09ce0ac477d0dc1e033aef6263ff3ba4f53f0e9dfaa0e5410dcd47038
   fetch_release migan_512_places2.onnx 819afffb1c32df2973116378cba7f72311b6841b90323ef07f55b5f5785c7487
   fetch_release pmrid.onnx 22d319e8246f5b10ecda9e0ab01e3abf05eb1084e5bba6a8be3a274045806a89
-  fetch_bayer
+  fetch_release demosaicnet_bayer.onnx 61ca592a53d996a843f7c7354e0b681ae10079347f9441fb3c8419bbebbba8bf
   fetch_release demosaicnet_xtrans.onnx 0304768201eb14f3a93fb236b6a7375d9ec393541b5f9c1f2e1e97d3755b3477
   # PIXL's own v1 models (0.20.0), exported from its training runs.
   fetch_release pixl_demosaic_v1_bayer.onnx c31ca11b71f43f8a3a212229bcc1d0f9d63cd157879c8a68dc3bd3db6be99945

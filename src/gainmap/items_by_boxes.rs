@@ -60,7 +60,7 @@ pub(super) fn apple_heif(data: &[u8]) -> Result<Option<Found>, PixlError> {
 pub(super) fn decode_item(_: &[u8], _: u32, _: u8) -> Result<MapImage, PixlError> {
     Err(PixlError::unsupported(
         "a HEIF's gain map",
-        "HEIF is decoded by ImageIO on iOS and iPadOS, which gives no gain map by its item — \
+        "only the `libheif` feature decodes a gain map by its item — \
          set gain_map to GainMapMode::Base",
     ))
 }

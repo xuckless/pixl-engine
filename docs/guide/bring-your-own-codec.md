@@ -125,7 +125,7 @@ sample (also `F16` and `F32`) and its alpha: `Straight`, `Premultiplied`, or
 | Interlaced fields | Not built | Deinterlace first |
 | Negative strides | An offset and a stride here are never negative | Point at the last row and flip with `Framing`, or copy |
 | Containers (MP4, MOV, MKV), timestamps, subtitles | PIXL has no demuxer or muxer | Your framework's |
-| Frame sources from Node, Swift and Kotlin | Only Rust and C can be called back | Decode ahead and pass each frame under `files/` or `pixels/` |
+| Frame sources from Swift and Kotlin | Only Rust and C can be called back | Decode ahead and pass each frame under `files/` or `pixels/` |
 | Dithered or resampled audio to a codec's rate, by itself | Nothing is implied | State the dither; add an `AudioResample` node (Opus wants 48 kHz) |
 
 ## Decoders and encoders by platform
@@ -139,7 +139,7 @@ match on paper and nobody has run it: if you do, tell us and we will mark it.
 | FFmpeg, decoding and encoding in software | any row above | **Tested** 2026-12-29, FFmpeg 8.1.4 on Linux: 8- and 10-bit 4:2:0, 4:2:2 and 4:4:4, 12-bit 4:2:0 and 16-bit 4:4:4, planar, two-plane and packed, `Rec709` and `Rec2100Pq`, both ranges, both ways (`tests/ffmpeg.rs`). By the same names its codecs use; v210, RGB and alpha were checked against worked values only |
 | dav1d, SVT-AV1, rav1e, x264, x265, libvpx, OpenH264 | `Planar` | Should work; FFmpeg's use of some of them is what was tested |
 | GStreamer | NV12, P010, I420 by `GstVideoMeta`'s offsets and strides | Should work |
-| WebCodecs, in Electron | `VideoFrame.copyTo` gives planes and strides; it states no siting | Should work |
+| WebCodecs | `VideoFrame.copyTo` gives planes and strides; it states no siting | Should work |
 | Symphonia, libsndfile, libopus, LAME | `F32` or `I16` | Should work |
 | **Apple** | | |
 | VideoToolbox, `AVAssetReader`, `AVAssetWriter` | `420v`, `x420`, `x422`, `y416`, by each plane's bytes per row | Should work |

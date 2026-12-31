@@ -9,8 +9,8 @@ the same files from this repository's `raws-r1` release. They are not committed 
 are git-ignored, CI caches them on `fetch.sh`, and a test whose file is
 missing fails, naming the script.
 
-They are what `tests/libraw.rs` (Pass 6a) decodes with LibRaw and
-`tests/dng.rs` (Pass 6b) with PIXL's own DNG reader: one or more files per
+They are what `tests/libraw.rs` decodes with LibRaw and
+`tests/dng.rs` with PIXL's own DNG reader: one or more files per
 maker LibRaw reads, two portrait shots from two makers, and DNGs of every kind
 PIXL's reader takes (the five LibRaw also reads are held to it, sample for
 sample).
@@ -36,8 +36,8 @@ sample).
 | `fujifilm_gfx100s.RAF` | 4497 | Fujifilm GFX100S, 14-bit compressed (4:3) | 102 MP, Bayer: the 2 GB budget at 100 MP; `tests/images/jpeg_test.jpeg` is its develop |
 | `canon_r5_dualpixel.CR3` | 4691 | Canon EOS R5, RAW, 1.6 crop, dual-pixel (3:2) | two frames (dual pixel RAW): refused by name in the pixel modes, each frame to DNG by `Encode::Dng::index` |
 | `sigma_fp_12bit.DNG` | 7278 | Sigma fp, 12-bit (16:9) | a cinema-style DNG, packed 12-bit, a rational black, OpcodeList3 (WarpRectilinear, GainMap), no preview |
-| `google_pixel6pro.dng` | 5961 | Google Pixel 6 Pro, 16-bit (4:3) | a phone's lens shading: four GainMaps in OpcodeList2 (one per photosite of the 2 × 2 tile, 1.0–4.7); OpcodeList3's WarpRectilinear (Pass 60) |
-| `canon_sx130_chdk.DNG` | 5126 | Canon PowerShot SX130 IS, 12-bit, CHDK 1.5.1 (4:3) | CHDK's DNG: 9 591 bad photosites marked 0 and an optional FixBadPixelsConstant in OpcodeList1 (Pass 60) |
+| `google_pixel6pro.dng` | 5961 | Google Pixel 6 Pro, 16-bit (4:3) | a phone's lens shading: four GainMaps in OpcodeList2 (one per photosite of the 2 × 2 tile, 1.0–4.7); OpcodeList3's WarpRectilinear |
+| `canon_sx130_chdk.DNG` | 5126 | Canon PowerShot SX130 IS, 12-bit, CHDK 1.5.1 (4:3) | CHDK's DNG: 9 591 bad photosites marked 0 and an optional FixBadPixelsConstant in OpcodeList1 |
 
 The SHA-256 of each is in `fetch.sh`, beside its id and the name raw.pixls.us
 gives it.

@@ -1,4 +1,4 @@
-# The iPhone HEIC corpus (Pass 72)
+# The iPhone HEIC corpus
 
 Eleven HEICs from iPhones, which `tests/heic.rs` and a few other tests read.
 HEIC is an input only (PIXL writes AVIF), so it has to be read exactly.
@@ -11,7 +11,7 @@ beside this README (they are git-ignored), checks them against the SHA-256
 table at the end, and runs:
 
 ```sh
-cargo test --profile ci -- --ignored
+cargo test --profile ci --features libheif -- --ignored
 ```
 
 A test whose file is missing fails and names the file; it never skips.
@@ -78,11 +78,10 @@ What each file covers, beyond its row:
 
 ## What the corpus showed about the reader
 
-Each feature Pass 72 named, checked on these files:
+Each feature, checked on these files:
 - **Orientation** (`irot`/`imir`): libheif applies both at decode, so
   `probe` reports orientation 1 and the file's value in `exif_orientation`,
-  and a file is written upright under EXIF Orientation 1 (0.16.1). Since
-  this pass a RAW reports the same way: orientation 1, the upright size.
+  and a file is written upright under EXIF Orientation 1. A RAW reports the same way: orientation 1, the upright size.
 - **Grids**: every primary and all but one map are grids. libheif cuts the last
   column and row to the grid's output size (`IMG_1361`'s 3743 × 2807).
 - **`clap`**: no file in the corpus has one, so the crop path is untested
@@ -110,12 +109,10 @@ what can show one.
 
 ## Gaps
 
-The pass asked for these, and the corpus does not have them. The pass was
-closed without them (2026-10-03):
-- a Portrait with a depth map (`IMG_1309` has the mattes, no depth): Pass
-  22's, which already asks for one;
+The corpus does not have these:
+- a Portrait with a depth map (`IMG_1309` has the mattes, no depth);
 - an SDR HEIC (no gain map), a 24 MP frame and a HEIC from an Android
-  phone: Pass 74's.
+  phone: not covered.
 
 ## Renders
 

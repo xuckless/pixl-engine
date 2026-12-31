@@ -34,11 +34,9 @@ Thumbs.db
 !/tests/models/synthetic/
 !/tests/models/export/
 !/tests/models/sam3_tokens.json
+!/tests/models/roster.json
+!/tests/models/licences/
 
-# Node binding (bindings/node)
-node_modules/
-*.node
-/bindings/node/npm/
 
 # Real RAW/DNG fixtures, fetched by tests/raws/fetch.sh
 /tests/raws/*

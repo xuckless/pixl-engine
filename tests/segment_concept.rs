@@ -1,5 +1,5 @@
 //! `segment_concept` on SAM 3 and EfficientSAM3 EV-M, by the refs
-//! `bindings/models/roster.json` carries (Pass 91): a red disc pasted onto
+//! `tests/models/roster.json` carries (Pass 91): a red disc pasted onto
 //! the road photograph, found by name and by an exemplar box, a phrase that
 //! is not there found nowhere, and the box beside SAM 2.1 Tiny's answer to
 //! the same box (where the two overlap).
@@ -614,10 +614,9 @@ fn runtime_library() -> String {
 }
 
 fn entry(id: &str) -> Value {
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     ["models", "pending", "on_demand"]
         .iter()
         .flat_map(|l| roster[*l].as_array().unwrap().clone())

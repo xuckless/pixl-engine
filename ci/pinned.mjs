@@ -4,7 +4,7 @@
 // puts GNU tar first on PATH, and GNU tar cannot read a zip.
 //
 // Nothing here chooses anything: every URL and digest comes from a pins file
-// (ci/onnxruntime.json, bindings/models/roster.json).
+// (ci/libraw.json).
 
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'

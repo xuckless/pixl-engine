@@ -16,11 +16,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# LibRaw linked statically (`static-libraw`): AddressSanitizer and libFuzzer's
-# coverage see it inside the one fuzz binary. Shipped builds link it as a
-# shared library.
 # libjxl built from source (`vendored-jxl`) so it is instrumented too.
-pixl-engine = { path = "..", features = ["static-libraw", "vendored-jxl"] }
+pixl-engine = { path = "..", features = ["libheif", "vendored-jxl"] }
 # The `grade`, `cube` and `icc` targets' small frames; the engine's own
 # version.
 tiff = "0.11"
@@ -35,9 +32,8 @@ libheif-sys = { version = "5.2", features = ["v1_21"] }
 default = ["embedded-libheif"]
 # libheif built from its vendored source, statically, against the
 # instrumented libde265 and aom the fuzz image installs in /usr/local
-# (ci/fuzz.Containerfile): the release run's way. CI's fuzz job turns it off
-# (`--no-default-features`) and links the dev image's own libheif,
-# uninstrumented (Pass 92a).
+# (ci/fuzz.Containerfile): `--no-default-features` links the
+# system's own, uninstrumented.
 embedded-libheif = ["libheif-sys/embedded-libheif"]
 
 [lib]

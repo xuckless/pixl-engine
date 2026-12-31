@@ -193,10 +193,9 @@ fn rescore() {
     let longest = std::env::var("PIXL_RESCORE_LONGEST")
         .ok()
         .map(|v| v.parse::<u32>().unwrap());
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(root("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(root("tests/models/roster.json")).unwrap())
+            .unwrap();
     let entry = roster["models"]
         .as_array()
         .unwrap()

@@ -1,5 +1,5 @@
-# Read by every cargo build in this tree: the engine, the Node binding
-# (bindings/node) and the fuzzers (fuzz/).
+# Read by every cargo build in this tree: the engine, the C library
+# and the fuzzers (fuzz/).
 
 [env]
 # Little CMS is compiled without floating-point contraction on Apple Silicon
@@ -16,6 +16,9 @@
 # libwebp, libjpeg-turbo, a vendored libjxl's C). C++ (`CXXFLAGS`) is not
 # touched. A caller's own `CFLAGS_aarch64_apple_darwin` wins over this one.
 CFLAGS_aarch64_apple_darwin = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CFLAGS_aarch64_linux_android = "-ffp-contract=off"
 
 # Every x86-64 build uses AVX2's 256-bit registers (x86-64-v3: AVX2, FMA, BMI),
 # the shipped ones and the tests alike, so what is tested is what ships. It

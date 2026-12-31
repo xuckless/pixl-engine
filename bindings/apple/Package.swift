@@ -6,8 +6,8 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [.library(name: "Pixl", targets: ["Pixl"])],
     targets: [
-        // Built by build.sh from ../c.
-        .binaryTarget(name: "PixlC", path: "PixlC.xcframework"),
+        // From a release, or `ci/package.sh ios`.
+        .binaryTarget(name: "PixlC", path: "Pixl.xcframework"),
         .target(
             name: "Pixl",
             dependencies: ["PixlC"],

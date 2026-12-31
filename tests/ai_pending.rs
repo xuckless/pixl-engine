@@ -1,6 +1,6 @@
 //! The roster's `pending` models (Pass 91), run through the engine on the
 //! test photograph beside the shipped model each could replace, by the refs
-//! `bindings/models/roster.json` carries for both: quality against the
+//! `tests/models/roster.json` carries for both: quality against the
 //! truth, the model's time, the file's size. Each prints its rows of the
 //! comparison table and asserts the model does
 //! what it is for.
@@ -587,10 +587,9 @@ fn runtime_library() -> String {
 
 /// The roster entry `id`, from `models`, `pending` or `on_demand`.
 fn entry(id: &str) -> Value {
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     ["models", "pending", "on_demand"]
         .iter()
         .flat_map(|l| roster[*l].as_array().unwrap().clone())

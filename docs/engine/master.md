@@ -4,19 +4,17 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 
 ### The master (`src/color/master.rs`)
 
-Pass 75 (the HDR engine; decided 2026-10-03).
 `ColorPolicy::Master { headroom: bool, peak: MasterPeak, ceiling:
 Option<Ceiling>, reach: MasterReach, look: RawLook }` is the one built-in path
-(`reach` is Pass 80's, `look` Pass 70's). Its numbers are the engine's own,
+Its numbers are the engine's own,
 every one in `master.rs`; the master's node lines (`HeadroomCeiling`,
 `DisplayToneMap`, `GamutCompression`, `MasterLook`) report the figures each
 step used.
 - **The numbers.** White 203 cd/m², the top 10 000 (PQ's), HLG's display 1000
   cd/m², the peak's percentile 99.9, the SDR space Display P3, the display tone
-  map's version 2 (Pass 77) with its roll-off mix 0.5 and its path to white
-  0.2, the effects' scale to 1000 cd/m², the gamut compression's version 2
-  (Pass 88) with its zone width 0.2 (final) and power 1.2, and the gain
-  map at full size (Pass 90), three channels (one for grey), gamma 1 and
+  map's version 2 with its roll-off mix 0.5 and its path to white
+  0.2, the effects' scale to 1000 cd/m², the gamut compression's version 2 with its zone width 0.2 (final) and power 1.2, and the gain
+  map at full size, three channels (one for grey), gamma 1 and
   offsets 1/64. The working primaries are PixlRGB's
   ([PixlRGB](colour.md#pixlrgb-the-working-space-srccolorpixlrgbrs)).
 - **The way in** (the lowering's `Master` arm and the source nodes): white
@@ -39,7 +37,7 @@ step used.
   (`master::hold`): a peak above it rolls off from the peak
   (`HdrLimit::Rolloff`, BT.2390's largest knee), otherwise a clip at it. It is
   what `color.limit` reports.
-- **The display tone map v2** (Pass 77, `master::hold`; v0 was BT.2390 per
+- **The display tone map v2** (`master::hold`; v0 was BT.2390 per
   channel, v1 the roll-off on luminance alone, which cost chroma near white).
   The roll-off runs on `n = Y + 0.5 × (max(o, Y) − Y)` in the output's
   primaries (`ROLL_OFF_MIX`; half was chosen after looking at none, half and all, 2026-10-03), every channel scaled by `limit(n)/n`: a
@@ -65,7 +63,7 @@ step used.
 - **The way out** lowers to the graph's `HeadroomCeiling` (when headroom is
   on), `DisplayToneMap`, `GamutCompression`, `EncodeFile` and
   `EncodeGainMapFile` nodes ([graph.md](graph.md#the-convert-pipeline-nodespipeline-lowerconvertrs));
-  the old executor's 8-bit copy shortcut is gone. The master's own look and
+   The master's own look and
   display steps report their lines in `RenderReport::nodes`. By sink:
   - **Headroom off, every sink:** the display tone map v2 to white in Display
     P3's primaries, then into Display P3 with its ICC profile (grey profile for
@@ -81,15 +79,13 @@ step used.
     need over the colours the base can hold, a flat range opened by 1/256 stop,
     every gain clamped into it). **Each channel's top is the gain that takes the
     base's white to the ceiling** (`gainmap::write::Fit`, `log2((C + o) / (1 +
-    o))`, Pass 90), so no map code rebuilds past the ceiling however a lossy
+    o))`), so no map code rebuilds past the ceiling however a lossy
     codec moved base or map. `hdr_capacity_max` is the held master's MaxCLL in
     stops over white; quality is the encode's. Nothing above white: no map,
     noted.
   - **On, a float sink** (`Depth::F32`: TIFF, `Pixels`): the held master
-    unrounded, linear PixlRGB described by its ICC profile, no CICP (
-    Pass 78; it was linear Rec.2020, 9/8). Read back, the same bits
-    (`with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb`). 0.17.0's
-    migration notes: a float reader needs ICC support.
+    unrounded, linear PixlRGB described by its ICC profile, no CICP. Read back, the same bits
+    (`with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb`). A float reader needs ICC support.
   - **On, an SDR-only sink** (WebP, integer TIFF): the base, noted.
 - **Refused beside it** (`request::validate_master`): `hdr`, `sdr`, `gain_map`
   (the policy reads a map itself), `encode.gain_map`, the DNG sinks (`color`),
@@ -100,8 +96,7 @@ step used.
   headroom on (`encode.tiling`). Resampling is always in linear light in the
   graph. `inspect` works: the mask planes, and `Headroom` with white 203, after
   the ceiling.
-- **The full-size map and the cap** (Pass 90:
-  "Full-size map", replacing 2026-10-03's scale 2; "Yes, the cap", in place of
+- **The full-size map and the cap** ("Full-size map", replacing 2026-10-03's scale 2; "Yes, the cap", in place of
   a measured codec margin). At half size a reader's rebuild of a lossless file
   missed the held master by up to 1.3 stops (the base changes as sharply as the
   picture's edges); full size it is within 0.04 stops, files 23–39% larger.
@@ -112,16 +107,14 @@ step used.
   `Iq` q40–100 and lossless, on four pictures: within 0.4 cd/m², no pixel past
   1%; libultrahdr 2.0.2 and libavif 1.3.0 read them the same way.
   `tests/master.rs::a_rebuilt_lossy_file_never_passes_the_ceiling`.
-- **The final guard** (Pass 80, `master::final_guard`, first in the egress,
+- **The final guard** (`master::final_guard`, first in the egress,
   before the peak): every pixel still not a colour (a camera matrix's error, a
   resize's ringing, noise below black) onto the visible range's edge, hue and
-  luminance kept, `Y ≤ 0` (or a pull `f32` cannot hold) to black (`pixlrgb::Guard::clip`, Pass 78's
-  tolerance, so a real colour keeps its bits). Not at the ingest, on purpose: a RAW's shadow noise is half below black, and clipping it
+  luminance kept, `Y ≤ 0` (or a pull `f32` cannot hold) to black (`pixlrgb::Guard::clip`, the guard's tolerance, so a real colour keeps its bits). Not at the ingest, on purpose: a RAW's shadow noise is half below black, and clipping it
   before noise reduction or a downscale lifts the blacks. A float output holds
   nothing below black. `DisplayToneMap` and `HeadroomCeiling` node details
   count the pixels guarded and rolled off.
-- **Gamut compression** (Pass 80, version 2 since Pass 88:
-  one PIXL step per output, never chained, ours in ICtCp, a
+- **Gamut compression** (version 2: one PIXL step per output, never chained, ours in ICtCp, a
   soft zone near the edge, only when needed). The maths is on
   `master::Compression` and `compress_gamut`:
   - **Where:** after the hold (the ceiling or the display tone map), into
@@ -161,7 +154,7 @@ step used.
     non-colours and colours outside P3 from an all-P3 photo, which the
     guard and the compression ease where a plain conversion clips (the P3
     JPEG at an eighth: 2 339 pixels differ, by up to 20 574 16-bit codes).
-    So Pass 75's "an unedited photograph is its conversion to Display P3"
+    So "an unedited photograph is its conversion to Display P3"
     holds unresized, or under a kernel of positive weights (the tests
     resize with Bilinear: `convex`).
 - **Measured** (`tests/master.rs`): flag off, an unedited photograph is
@@ -183,7 +176,7 @@ step used.
   2.98 s; into 16-bit PQ JXL 0.88 s.
 - The cache's seam is a graph seam: `MasterCacheSink` writes and
   `MasterCacheSource` resumes ([graph.md](graph.md#the-convert-pipeline-nodespipeline-lowerconvertrs)).
-- **The display target** (Pass 96, Playroom's E46–E50):
+- **The display target** (for Playroom):
 
   - **`Ceiling::Display { white_nits, peak_nits }`** resolves in
     `ceiling_nits` to `WHITE_NITS · (P/W)`, exactly `Nits` of it, byte for
@@ -194,13 +187,12 @@ step used.
     effects' scale never move: only the ceiling does.
   - **The gain map's `hdr_capacity_max`** is
     `log2(min(MaxCLL, ceiling) / 203)`: at most `log2 H` under `Display`,
-    so a reader at that display applies it at weight 1. Under `Nits` or
-    `Peak` it differs from 0.17.0's by at most an `f32` ulp of MaxCLL,
+    so a reader at that display applies it at weight 1. Under `Nits` or `Peak` it differs from the plain MaxCLL's by at most an `f32` ulp of MaxCLL,
     about 1e-7 stops (MaxCLL 300.00003 under `Nits(300)`, the move into
     Rec.2020's rounding);
     `tests/master.rs::under_a_display_the_maps_capacity_is_at_most_its_headroom`.
   - **`Master.float: MasterFloat`**, required.
-    - `LinearPixlRgb` is 0.17.0's float output (`Output::Linear`; with
+    - `LinearPixlRgb` is the plain float output (`Output::Linear`; with
       headroom off, SDR Display P3 floats).
     - `ExtendedLinearDisplayP3` is `Output::LinearP3 { headroom }` for any
       float sink: linear P3, `1.0` = white, CICP 12/8 plus the
@@ -216,7 +208,7 @@ step used.
     - Measured: F32 back to PixlRGB = the `LinearPixlRgb` output within
       5.8e-8; F16 within 4.8e-4 relative; headroom off = the SDR output
       linearised within 3e-7 (`extended_linear_p3_is_the_master_in_display_p3`).
-  - **The SDR companion** (E50, `SdrCompanion { longest_side, resampler }`,
+  - **The SDR companion** (`SdrCompanion { longest_side, resampler }`,
     the render's extra `companion` output in `RenderReport::outputs`; chosen over a second render):
     - The steps, in order:
       - taken from the master after the ceiling's hold, before any output
@@ -233,11 +225,11 @@ step used.
     - Refused: grey, `inspect`, making a cache (`color.companion`), size 0,
       `Ai`, a region with a measured reach (`color.reach`).
     - `MasterPlan::may_copy` is false with a companion.
-  - **E34 checked**: PNG (`cICP`, `cLLI`), JXL, AVIF (base nclx 12/13, the
+  - **Checked**: PNG (`cICP`, `cLLI`), JXL, AVIF (base nclx 12/13, the
     tmap's alternate 9/16) and `Pixels` (the report) state CICP. TIFF has
     no place for it: an integer TIFF gets the base, a float TIFF the master
     under its profile (`every_sink_that_can_states_the_masters_cicp`).
-  - **E48 measured** (`pq_jxl_encode_time_per_effort_measured`, `#[ignore]`,
+  - **Measured** (`pq_jxl_encode_time_per_effort_measured`, `#[ignore]`,
     run alone, `--cpus=8`): PQ JXL at 2560 × 1707, distance 1.0, 8
     encoder threads. Effort 5 encodes in 146 ms (1476 KB), effort 6 in
     234 ms (1475 KB), efforts 1–4 in 73–87 ms (1677–1758 KB), efforts 8–9 in
@@ -251,7 +243,7 @@ step used.
 
 ### The look (`src/raw/look.rs`, `data/look/`)
 
-Pass 70 (Colour V). **v1 and v2 are approved and both ship** (2026-10-04,
+**v1 and v2 are approved and both ship** (2026-10-04,
  from renders: v2 is the closer to colorimetric, v1 brings out more reflections and highlights, and the host decides).
 `RawLook::Pixl { version }` has no default, so the host chooses.
 - **The table engine** (DNG chapter 6): `HueSatMap` (a ProfileHueSatMap or
@@ -260,7 +252,7 @@ Pass 70 (Colour V). **v1 and v2 are approved and both ship** (2026-10-04,
   then saturation, as the DNG SDK reads it) and `ToneCurve` (DNG's RGB
   tone). Refused by `HueSatMap::check`: 0 hue or value divisions, fewer
   than 2 saturation divisions, the wrong entry count, a non-finite entry.
-  Pass 54 can read a `.dcp` into them.
+  A `.dcp` can be read into them.
 - **Named, never defaulted:** `ColorPolicy::Master { look: RawLook::
   Colorimetric | Pixl { version } }` (an unknown version refused by
   `color.look`), Playroom choosing per photo (RAW on,
@@ -284,8 +276,7 @@ Pass 70 (Colour V). **v1 and v2 are approved and both ship** (2026-10-04,
   4.33, the RAF 1.76 / 2.92, HEICs 0.76–1.15 / 2.0–3.9, the P3 JPEG 1.70 /
   4.27) could not be reproduced. Any change is a new version, so a recipe
   reproduces.
-- **v2** (`data/look/pixl-v2.json`, Pass 84: "(b)
-  Two-sided"): v1 with a tone curve that keeps white (`ToneShape::
+- **v2** (`data/look/pixl-v2.json`, two-sided): v1 with a tone curve that keeps white (`ToneShape::
   TwoSided`, the maths on `LookTone`): v1's curve below the pivot, above it
   `x' = x + c·x_w·t(1 − t)²` back to the identity at white, white and above
   untouched. v1's curve lifted white 0.227 stop (`Y' = 1.17`), sending more
@@ -301,7 +292,7 @@ Pass 70 (Colour V). **v1 and v2 are approved and both ship** (2026-10-04,
 
 ### The master cache (`src/master_cache.rs`)
 
-Pass 76 (2026-10-03): **one request, two sources.** A
+**One request, two sources.** A
 host renders an edited photo many times; everything before the grade (the
 decode, a gain map applied, orientation, the enhance chain, the lens) is the
 same each time, and costs most on a RAW or a 48 MP HEIC. The cache holds the
@@ -333,11 +324,11 @@ byte for byte.**
   field: "engine" }`, so a fix never leaves a stale master behind), then `raw`,
   `enhance`, `lens`, `framing.orientation` (unstated = `Normal`) and
   `pixel.channels` (unless an inspection that outputs one plane; `GradeInput`
-  and `Beside` hold it since 0.21.0), each the SHA-256 of its value's `Debug`
+  and `Beside` hold it), each the SHA-256 of its value's `Debug`
   form (`master_cache::settings`). A mismatch is `PixlError::StaleCache {
-  field, detail }`, Node code `StaleCache`: the host makes the cache again. The
+  field, detail }`: the host makes the cache again. The
   EXIF orientation tag is kept as decoded and reset by the render as one from
-  the original is. The lens's camera → frame matrix (Pass 61) is a function of
+  the original is. The lens's camera → frame matrix is a function of
   the held `raw` and source, so the box does not carry it (`Meta::camera_planes`
   is `None` on read).
 - **What it cannot check:** that a cache belongs to this original, and files a

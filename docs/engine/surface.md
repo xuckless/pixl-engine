@@ -146,7 +146,7 @@ touch no image bytes: `suggest_encode`, `white_balance_from_pixel`, `lens_frame`
 `framing_crop`, `upright_from_lines`, `dng_lens_correction`, `read_camera_profile`,
 `import_svg`, `export_lottie`, `layout`, `layout_edits`, `expand_canvas_edits`,
 the `design` edit builders and `parity`. `read_camera_profile` reads the `.dcp`
-bytes it is handed into the `DcpProfile` a request states (E21; [raw.md](raw.md#dng-camera-profiles-srcrawdcprs-e21-0210)).
+bytes it is handed into the `DcpProfile` a request states ([raw.md](raw.md#dng-camera-profiles-srcrawdcprs)).
 `segment_concept` runs a concept segmenter on an embedding. All are synchronous.
 Four objects outlive a call, and all are the caller's: a `ModelSession`, a
 `PromptEmbedding` (from an `ImageAnalysis::PromptEmbedding` or
@@ -170,8 +170,7 @@ fixed chunking independent of the thread count. Encoders keep their own
 is handed the `Threads` value; a helper still on a worker count (many graph
 nodes, `Resample` among them) spawns that many scoped threads instead.
 
-**A `Sink::Path` is written whole or not at all** (Pass 114,
-`src/atomic_write.rs`; `write_encoded_file` is the one path). The bytes go to
+**A `Sink::Path` is written whole or not at all** (`src/atomic_write.rs`; `write_encoded_file` is the one path). The bytes go to
 `.<name>.pixl-<pid>-<n>.tmp` in the target's directory (same filesystem;
 `create_new`, so nothing is clobbered; a long `<name>` is cut so the temp fits
 255 bytes; over an existing file it is created no more open than that file), are flushed to the disk (`sync_all`, so
@@ -206,7 +205,7 @@ that wants the GPU builds or lowers a graph and calls `render` itself
 per-graph tolerance table in `gpu::spec::TOLERANCES` and reports its class in
 `NodeReport::parity`. Nothing falls back to the CPU.
 
-**The checks after every node** (`src/sanity.rs`, Pass 98;
+**The checks after every node** (`src/sanity.rs`;
 [sanity-audit.md](sanity-audit.md)). The CPU executor checks after every node,
 and the GPU executor checks on the device after every GPU node (and reads the
 counters before any readback): the value covers exactly its planned rectangle,
@@ -278,7 +277,7 @@ node (CoreML) finishes the tile first. A cancelled benchmark reports nothing.
   stopped — every watcher is a scoped thread, nothing is left running — so
   `Cancelled` *is* the acknowledgement that the engine has let go.
 
-**Progress** (E68; `src/cancel.rs`). PIXL decides nothing about progress — no
+**Progress** (`src/cancel.rs`). PIXL decides nothing about progress — no
 callback, no event — and **counts** on the caller's token, which the caller
 reads when it likes (`CancelToken::progress() -> Progress { done, total }`).
 - **What is counted.** Where the engine already loops over steps it lays out
@@ -303,7 +302,7 @@ reads when it likes (`CancelToken::progress() -> Progress { done, total }`).
   transcode) reads `0 / 0`. A reused
   token keeps adding; make one per call.
 
-**Limits** (`src/limits.rs`, Pass 58). `limits: Option<Limits { max_pixels:
+**Limits** (`src/limits.rs`). `limits: Option<Limits { max_pixels:
 u64, max_side: u32 }>` on `ConvertRequest`, `RenderRequest` (so every graph
 render), and payloads that read their own file (`RawNoiseRequest`) is the
 largest picture a request may decode or make; `None` checks nothing. Without it
@@ -313,8 +312,7 @@ a forged header asks for tens of GB and the OS kills the host.
   refused (`limits.max_pixels` / `limits.max_side`).
 - **From the header, before a pixel buffer is allocated**: each decoder has a
   capped form (`decode::decode_capped`, `decode_jpeg_capped` …;
-  `decode_source` in lib.rs): turbojpeg's header, PNG's IHDR, libheif's
-  handle, WebP's features, TIFF's dimensions, JXL at `BASIC_INFO`, a RAW at
+  `decode_source` in lib.rs): turbojpeg's header, PNG's IHDR, libheif's handle (the `libheif` feature), WebP's features, TIFF's dimensions, JXL at `BASIC_INFO`, a RAW at
   LibRaw's `raw_width × raw_height` before `unpack`, a DNG's raw directory and
   first strip or tile (`Dng::check_size`), either reader's preview. The
   bitstream copies and a reconstruction are held to it.
@@ -368,9 +366,7 @@ The file-reading calls are gone. Measurements are graph nodes whose output is
   range the image's headroom. `at: Output` with `Encoded` takes the values a
   sink would write in the node's `signal`, before they are rounded to its
   depth: a histogram panel's. `ConvertRequest::measure` lowers to either as the
-  `measure` output, with the conversion's own signal. The Pass 97 culling measures (focus, motion
-  structure, perceptual hash) and weighted means were deleted with the old file
-  call; see [graph.md](graph.md#not-yet).
+  `measure` output, with the conversion's own signal. There are no culling measures (focus, motion structure, perceptual hash) or weighted means; see [graph.md](graph.md#not-yet).
 - **`MaskMeasure { threshold, compare, boundary_tolerance, depth }`**
   (mask Plane + optional compare planes + optional depth plane →
   `MaskMeasureReport`): shape, IoU, boundary F-score and depth-edge figures on
@@ -416,7 +412,7 @@ linear image (or planes). `upright_from_lines`, `white_balance_from_pixel` and
 
 ## The graph, not a decision
 
-Everything that used to be a separate evaluator is a node kind in
+Every kind of evaluation is a node kind in
 [graph.md](graph.md): the convert pipeline, documents and layer kinds, masks
 and planes, comps, timelines, effects, motion, audio, keying, tracking, text,
 scenes, multi-still and print. Edits are pure (`apply_edits` with an exact

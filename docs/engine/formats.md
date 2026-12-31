@@ -12,14 +12,14 @@ DNG (`Encode::LinearDng`) from any rendered frame in linear light.
 |---|---|---|
 | JPEG | `turbojpeg` (libjpeg-turbo, SIMD) | greyscale stays 1 channel, everything else RGB |
 | PNG | `png` 0.18 | palette, sub-byte grey and tRNS expanded, 8/16-bit kept (`probe` states the decoded channels); reads `cICP`; `eXIf`/`iTXt` before or after the image; an animated PNG is refused |
-| HEIF/HEIC/AVIF | `libheif-rs`; a 4:2:0/4:2:2 picture's colour made by PIXL from libheif's coded planes ([below](#heifs-subsampled-colour-srcdecodeheif_ycbcrrs)) | 8/10/12-bit, RGB/RGBA, reads the `nclx` colour box. **On iOS and iPadOS, Apple's ImageIO** ([below](#heif-on-ios-and-ipados-srcdecodeheif_image_iors)) |
+| HEIF/HEIC/AVIF | `libheif-rs`, with the `libheif` feature ([below](#libheif-is-a-feature)); a 4:2:0/4:2:2 picture's colour made by PIXL from libheif's coded planes ([below](#heifs-subsampled-colour-srcdecodeheif_ycbcrrs)) | 8/10/12-bit, RGB/RGBA, reads the `nclx` colour box. **On iOS and iPadOS, Apple's ImageIO** ([below](#heif-on-ios-and-ipados-srcdecodeheif_image_iors)) |
 | JPEG XL | in-house wrapper over libjxl (PIXL's own bindings, `src/jxl_sys.rs`) | 8/16-bit integer and 32-bit float, 1–4 channels; its colour as CICP or the ICC profile the file holds ([CICP](colour.md#colour)); `Exif`/`xml ` boxes; integers above 16 bits refused; a codestream orientation is applied by libjxl, so `orientation` is 1 and the Exif tag stays in `exif_orientation`, as HEIF's; decoded on the request's threads |
 | Master cache | the JPEG XL reader, then the `pixl` box ([The master cache](master.md#the-master-cache-srcmaster_cachers)) | `convert` only: a render resumed at the seam |
 | TIFF | `tiff` 0.11 | 8/16-bit integer and 32-bit float (`Depth::F32`) grey/greyA/RGB/RGBA; EXIF lifted out of the directory; a multipage file composites its pages (below) |
 | PSD | PIXL's own reader (`src/decode/psd.rs`) | 8BPS versions 1 (PSD) and 2 (PSB), 8-bit RGB/grey only; layers composited (below), else the merged image; the `ICCP` resource (1039) is the ICC |
 | GIF | PIXL's own reader (`src/decode/gif.rs`) | GIF87a/89a, 8-bit; an animated GIF decodes as its final composited frame (below); no ICC in GIF, so the meta is default |
 | WebP | `libwebp` | 8-bit; animations refused rather than silently reduced to a frame |
-| RAW (CR2/CR3/ARW/NEF/RAF/RW2/ORF…) | LibRaw 0.22.2 with PIXL's shim, the shared library pixl_libraw (`libraw-src`) | mosaic, or developed via [`RawMode`](raw.md#raw-to-pixels) |
+| RAW (CR2/CR3/ARW/NEF/RAF/RW2/ORF…) | LibRaw 0.22.2 with PIXL's shim, compiled into the library (`libraw-src`) | mosaic, or developed via [`RawMode`](raw.md#raw-to-pixels) |
 | DNG | PIXL's own reader (`src/dng/read.rs`, DNG 1.7.1) | every compression DNG defines: uncompressed and packed, lossless JPEG, deflate (integers and 16/24/32-bit floats), lossy JPEG, JPEG XL; see [DNG](dng.md#dng-srcdng) |
 
 | Sink | Encoder | Accepts |
@@ -30,16 +30,14 @@ DNG (`Encode::LinearDng`) from any rendered frame in linear light.
 | `JpegFromJxl` | libjxl JPEG reconstruction | JXL source that carries reconstruction data |
 | `Jpeg` | libjpeg-turbo | 8-bit, 1 or 3 channels |
 | `Png` | `png` 0.18 | 8 or 16-bit, 1–4 channels |
-| `Avif` | libheif + aom; none on iOS and iPadOS (`EncoderUnavailable`, before anything is rendered) | 8/10/12-bit, 3 or 4 channels |
+| `Avif` | libheif + aom (the `libheif` feature); `EncoderUnavailable` without it, before anything is rendered | 8/10/12-bit, 3 or 4 channels |
 | `Tiff` | the `tiff` crate's directory encoder + `weezl`/`flate2` | 8 or 16-bit, or 32-bit float (SampleFormat 3), 1–4 channels, EXIF as a real sub-IFD |
 | `WebP` | libwebp | 8-bit, 3 or 4 channels, ≤ 16383 px per side |
 | `Dng` | PIXL's own writer (`src/dng/write.rs`) | RAW source only |
 | `LinearDng` | PIXL's own writer | 3 channels, 16-bit or 32-bit float, a linear output description with known primaries |
 | `Pixels { sample }` | none: raw samples, little-endian, rows packed | `Sink::Bytes` only, 1–4 channels, `U8`/`U16`/`F16`/`F32` matching the depth; the colour description is the sink's stated signal (`EncodeFile`'s `SdrSignal`/`Hdr`/`Linear`), and the write is reported by the `EncodeFile` node's detail |
 
-**Removed:** the HEIC sink (`Encode::Heic`, `src/encode/heif.rs` through
-x265) — cut with `feat!: AVIF is the one HEIF export` (Passes 71–74): HEIC is
-read through libde265 and never written, so no GPL x265 ships.
+HEIC is read through libde265 and never written, so no GPL x265 ships.
 
 A buffer the encoder cannot take is `Unsupported`, naming the `pixel` field that
 would fix it. PIXL will not drop your alpha channel or halve your bit depth to
@@ -122,9 +120,24 @@ and a DNG's JPEG XL tile is no larger than its tile. Each is refused by name,
 whatever `Limits` states. A TIFF's planes (`PlanarConfiguration` 2) are
 interleaved on reading, and one strip may be as large as the file.
 
+### libheif is a feature
+
+`libheif` is an off-by-default Cargo feature, and it is in no binary PIXL
+ships. Without it:
+
+- iPhone and iPad read HEIC and AVIF through Apple's ImageIO
+  ([below](#heif-on-ios-and-ipados-srcdecodeheif_image_iors)).
+- Everywhere else the host decodes HEIC and AVIF with the system's decoder and
+  passes the pixels; PIXL refuses the file as `Unsupported` ("HEIF pixels").
+- `probe` still reads a HEIF's header.
+- Writing AVIF is `EncoderUnavailable`.
+- A HEIF gain map by its item needs the feature.
+
+With the feature, everything this page says of libheif holds.
+
 ### HEIF's subsampled colour (`src/decode/heif_ycbcr.rs`)
 
-Pass 72. libheif turns 4:2:0 and 4:2:2
+libheif turns 4:2:0 and 4:2:2
 into RGB with nearest-neighbour chroma by default, and its bilinear option
 indexes the chroma at `cx / 2` in its border loops (up to 154 codes on the
 iPhone corpus); Core Image upsamples bilinearly from centre-sited chroma, edge
@@ -175,11 +188,8 @@ itself:
 
 ### HEIF on iOS and iPadOS (`src/decode/heif_image_io.rs`)
 
-Decided 2026-12-23. The compile target decides: iOS and iPadOS
-decode HEIC and AVIF with ImageIO and link neither libheif nor libde265; every
-other platform, macOS included, uses libheif. Neither stands in for the other. The
-`DecodeFile` node's line in the report names which one ran. Written against
-Apple's documented calls and **not compiled or run**.
+Without the `libheif` feature, iOS and iPadOS decode HEIC and AVIF with ImageIO and link neither libheif nor libde265. The
+`DecodeFile` node's line in the report names which one ran. Written against Apple's documented calls; **nothing has run on an iPhone or iPad yet**.
 
 - **The samples are the image's stored ones**, copied out of the `CGImage`'s data
   provider: nothing is drawn, so nothing is converted. A layout that shows a
@@ -208,7 +218,7 @@ Apple's documented calls and **not compiled or run**.
 
 Apple's AVIF encoder is not used; changing that needs its own decision.
 
-### A reduced JPEG decode (`decode_reduce`, 0.21.0)
+### A reduced JPEG decode (`decode_reduce`)
 
 `ConvertRequest::decode_reduce: Option<DecodeReduce>` (`Half`, `Quarter`,
 `Eighth`) decodes a JPEG through libjpeg-turbo's scaled inverse DCT
@@ -273,7 +283,7 @@ YCbCrMatrix::Identity`: any other matrix rounds RGB → Y/Cb/Cr before the codec
 
 ### AVIF (`src/encode/heif.rs`)
 
-The one HEIF-family export (Pass 71; HEIC is read, never written). Every knob
+The one HEIF-family export (HEIC is read, never written), and only with the `libheif` feature. Every knob
 the AV1 encoder has is the caller's, each required with no default, and each
 refused by its field: `Encode::Avif { quality, lossless, bit_depth, chroma,
 speed, matrix, gain_map, threads, tune, tiling }`.
@@ -290,7 +300,7 @@ speed, matrix, gain_map, threads, tune, tiling }`.
   (aom ≥ 3.12); an encoder without it, or a plug-in that is not aom (no
   `speed`, `threads` or `tune` parameter), is `EncoderUnavailable` naming
   `encode.tune` — PIXL never skips a stated parameter. `Iq` with `lossless` is
-  refused by `encode.tune` (Pass 73: aom refuses its chroma delta quantisation
+  refused by `encode.tune` (aom refuses its chroma delta quantisation
   beside lossless). The three put `quality` on different scales, so a host's
   presets are pairs of (tune, quality).
 - **`tiling: AvifTiling::Single | Grid { tile }`** — one coded image, or a
@@ -308,7 +318,7 @@ speed, matrix, gain_map, threads, tune, tiling }`.
 - **`Single` is refused past what AV1 decoders take by default**
   (`encode.tiling`): more than `AVIF_SINGLE_MAX_PIXELS` (16384², 268 MP) or a
   side over `AVIF_SINGLE_MAX_SIDE` (32768) — libavif 1.3.0's defaults (2026-10-03;
-   Pass 73's Apple check showed Apple's limits are not
+   the Apple check showed Apple's limits are not
   lower, so they stay). The 102 MP GFX100S frame is under both; its odd height
   makes a 4:2:0 grid impossible.
 - **How the grid is written** (`heif_sys`, item 62): `heif_context_add_grid_image`,
@@ -333,7 +343,7 @@ speed, matrix, gain_map, threads, tune, tiling }`.
   4:4:4 grid of 4096 comes back at 44.2 dB (q90 speed 9); every layout refusal
   by field; a cancel between tiles leaves no file; a grid of 247 tiles reads
   back exactly or is a decode error, never another picture.
-- **Read by others** (Pass 73, `ci/avif-interop/`, by hand; its README has the
+- **Read by others** (`ci/avif-interop/`, by hand; its README has the
   figures): every file (sRGB, P3 by ICC and by `nclx`, 10/12-bit, 4:4:4 and
   4:2:0, lossless identity, grid, alpha, PQ, HLG, one- and three-channel
   `tmap`, 102 MP, 16384², 32768 wide) opens in libavif 1.3.0 and libheif
@@ -348,7 +358,7 @@ speed, matrix, gain_map, threads, tune, tiling }`.
   headroom; ISO gain maps applied as PIXL does (0.017 stops); the one-channel
   map looked faded (see Gain maps, Writing). ImageIO ignores the `iptc` item;
   PIXL keeps writing it and reporting `iptc: true`.
-- **Measured** (Pass 71, `ci/avif-measure.py` → `docs/avif/*.csv`, 800
+- **Measured** (`ci/avif-measure.py` → `docs/avif/*.csv`, 800
   encodes, SSIMULACRA2 and Butteraugli; `docs/avif/README.md` names the
   binaries). Conclusions:
   - `Iq` is the smallest at a given quality on photographs, by 7–13%

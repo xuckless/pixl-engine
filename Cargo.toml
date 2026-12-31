@@ -2,18 +2,17 @@
 name = "pixl-engine"
 version = "0.23.0"
 edition = "2024"
-description = "PIXL — a caller-driven image conversion engine. Decodes, resamples, re-encodes and preserves metadata exactly as instructed."
+description = "PIXL: a media engine that makes no decisions. Photo, video, sound, vector, type, design, 3D and effects as one typed graph."
 license = "MPL-2.0"
 repository = "https://github.com/xuckless/pixl-engine"
-# Not on crates.io: it is used from git, or compiled inside the Node addon.
+# Not on crates.io: it is used from git, or through the C interface.
 publish = false
 
 [workspace]
 # libraw-src is deliberately not listed: a path dependency inside the workspace
-# directory is a member anyway, and release-please's Rust strategy bumps every
-# *listed* member to the release version, while libraw-src's version is
-# LibRaw's own (0.22.2).
-members = ["bindings/node", "bindings/c"]
+# directory is a member anyway. Listed members carry the release's version;
+# libraw-src's is LibRaw's own (0.22.2).
+members = ["bindings/c"]
 
 [lib]
 crate-type = ["rlib"]
@@ -26,7 +25,7 @@ log = "0.4"
 # Decoders
 turbojpeg = "1.4.0"          # JPEG via libjpeg-turbo (SIMD, builds from vendored source)
 png = "0.18"                 # PNG decode + encode, keeps native depth/colour and iCCP/eXIf
-libraw-src = { version = "0.22.2", path = "libraw-src" }  # LibRaw 0.22.2 from source (CDDL-1.0) with PIXL's shim (MIT): the pixl_libraw shared library, camera RAW decode
+libraw-src = { version = "0.22.2", path = "libraw-src" }  # LibRaw 0.22.2 from source (CDDL-1.0) with PIXL's shim (MIT): compiled in, camera RAW decode
 
 # Encoders: libjxl through PIXL's own declarations (src/jxl_sys.rs, generated
 # once by ci/jxl-bindgen.sh), linked by build.rs.
@@ -69,7 +68,7 @@ brotli-decompressor = "5"
 # Every request, grade, graph and report type is JSON, so a host can save a
 # look and load it back; the camera database is JSON too (Pass 68).
 serde = { version = "1", features = ["derive"] }
-schemars = { version = "1.2", optional = true }  # `schema` only: the JSON Schema of every serde type, for @xuckless/pixl-agent's controls and checks; in no shipped build
+schemars = { version = "1.2", optional = true }  # `schema` only: the JSON Schema of every serde type, in no shipped build
 serde_json = "1"             # PIXL's camera database (src/raw/database.rs, data/camera-colour/), and the requests' JSON
 
 # Generative upscaling (behind `enhance`): ONNX Runtime, loaded at runtime from a
@@ -84,18 +83,17 @@ libloading = { version = "0.9", optional = true }
 memory-stats = "1.2"
 # The GPU executor (behind `gpu`): wgpu compute on Metal (Apple's systems) and
 # Vulkan (Linux, Windows, Android); DX12 is dropped (D24). Every shader is
-# WebGPU-conformant WGSL; no wasm build.
+# WebGPU-conformant WGSL, for the web build to come.
 # Nothing native ships with it: Metal and the Vulkan loader are the
-# system's (the licence and linking check, TODO's Pass 105).
+# system's.
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 pollster = { version = "1", optional = true }
 
-# HEIF everywhere but iOS and iPadOS, where Apple's own decoder reads HEIC and
-# neither libheif nor libde265 is linked (src/decode/heif_image_io.rs).
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-libheif-rs = "2.7.0"         # HEIF/HEIC decode via system libheif
-libheif-sys = { version = "5.2", features = ["v1_21"] }  # HEIF encode through the C API (src/encode/heif_sys.rs): the output nclx and clli have no setter in libheif-rs; the same crate libheif-rs links
-four-cc = "0.4"              # the FourCC type libheif-rs uses for box and item types
+# Behind `libheif`: HEIC and AVIF through the system's libheif (LGPL). In no binary
+# PIXL ships: the host decodes them and passes the pixels.
+libheif-rs = { version = "2.7.0", optional = true }         # HEIF/HEIC decode via system libheif
+libheif-sys = { version = "5.2", optional = true, features = ["v1_21"] }  # HEIF encode through the C API (src/encode/heif_sys.rs): the output nclx and clli have no setter in libheif-rs; the same crate libheif-rs links
+four-cc = { version = "0.4", optional = true }              # the FourCC type libheif-rs uses for box and item types
 
 # What names a platform's texture to the executor (src/gpu/texture.rs): the
 # versions and features wgpu already builds.
@@ -131,10 +129,10 @@ needless_range_loop = "allow"  # a formula reads its index
 
 [features]
 default = []
+libheif = ["dep:libheif-rs", "dep:libheif-sys", "dep:four-cc"]  # read HEIC and AVIF, write AVIF, through the system's libheif
 enhance = ["ort", "ort/coreml", "ort/cuda", "ort/directml", "ort/half", "dep:libloading"]  # ONNX Runtime for `ModelRef::Onnx` (src/ai/onnx.rs); a client's own runtime needs no feature
-schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/agent/manifest/engine.schema.json (pixl-agent reads it); in no default, binding or release feature set
+schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/c/engine.schema.json; in no default, binding or release feature set
 vendored-jxl = ["dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
-static-libraw = ["libraw-src/static"]  # link pixl_libraw statically: the fuzzers' build only (fuzz/), never shipped
 gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default, binding or release feature set
 
 [[example]]
@@ -153,19 +151,11 @@ strip = "symbols"
 # Build scripts, proc macros and their dependencies are host tools that never
 # ship, so stripping them buys nothing — and on macOS it breaks the build.
 # Xcode 27's `strip`, applied to an arm64 dylib compiled with a
-# MACOSX_DEPLOYMENT_TARGET below the SDK (release.yml pins 12.0), leaves a
+# MACOSX_DEPLOYMENT_TARGET below the SDK (12.0, say), leaves a
 # mis-aligned LINKEDIT string pool that dyld on macOS 26+ refuses to load;
 # rustc then reports the proc macro as `error[E0463]: can't find crate`.
 # Older Xcode on the GitHub-hosted macOS images did not do this.
 [profile.release.build-override]
-strip = false
-
-# The shipped .node is an arm64 dylib too, so the same `strip` breaks it: the
-# 0.11.0 release built one that dlopen refused with that exact error. The
-# binding's build.rs has the linker drop the symbols instead (`-x -S` on
-# macOS, `--strip-all` on Linux), which is what `strip = "symbols"` asked of
-# the external tool, without a second program rewriting the file.
-[profile.release.package.pixl-node]
 strip = false
 
 # What tests are built with (`cargo test --profile ci`, `npm run build:ci`):
@@ -175,7 +165,7 @@ strip = false
 # Level 2, because the suites run whole camera files: they take 384 s at
 # level 2, 375 s at 3 and 436 s at 1. No level changes a sample. Unstripped, so
 # a failing test's backtrace names its functions, and no external `strip` runs.
-# release.yml builds what ships with the full release profile.
+# What ships is built with the full release profile.
 [profile.ci]
 inherits = "release"
 opt-level = 2

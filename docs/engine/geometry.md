@@ -21,24 +21,23 @@ shot, and PIXL applies exactly that. The maths is on the types.
   distorted one (the inverse map a resample needs; nothing is inverted).
   `amount` `0..=2` scales each displacement (`q + a(D(q) − q)`) or gain (`1 +
   a(g − 1)`).
-- **Fisheye** (Pass 17): `Fisheye { projection, focal, polynomial }`: `θ =
+- **Fisheye**: `Fisheye { projection, focal, polynomial }`: `θ =
   atan(r/f)`, `r_f = f g(θ)` with `Equidistant` θ, `Equisolid` 2 sin(θ/2),
   `Orthographic` sin θ, `Stereographic` 2 tan(θ/2), `Thoby { k1, k2 }` k1
   sin(k2 θ); then Lensfun's `polynomial` on `r_f`. A `Radial` with an analytic
   slope, so the exact 1D fold check covers it; a projection that turns back
   (Thoby past `k2 θ = 90°`) is refused by `lens.distortion.model`. `focal > 0`,
   Thoby `k1, k2 > 0`.
-- **DNG's WarpFisheye** (Pass 61, decision 1): `WarpFisheye { kr0,
+- **DNG's WarpFisheye**: `WarpFisheye { kr0,
   kr1, kr2, kr3 }` is the spec's `r_d = kr0 θ + kr1 θ³ + kr2 θ⁵ + kr3 θ⁷`, `θ =
   atan r`, exactly; `WarpFisheyePlanes` one set per plane (refused beside
-  `lateral_ca` and on grey). Without `kr3` it equals Pass 17's Equidistant +
-  Poly5 at scale `1/kr0` (3e-14 px at `kr0 = 1`, unit test).
-- **`Distortion::scale`** (Pass 17, every model, `0.1..=10`, the user's
+  `lateral_ca` and on grey). Without `kr3` it equals the Equidistant fisheye + Poly5 at scale `1/kr0` (3e-14 px at `kr0 = 1`, unit test).
+- **`Distortion::scale`** (every model, `0.1..=10`, the user's
   choice): `q' = C + (q − C)/scale` before the model. At exactly 1 the point is
   `q` itself, so a render without it is byte-identical; below 1 shows more of
   the field, corners to `outside`. `moves()` is true for any scale ≠ 1, even at
   amount 0.
-- **Flat-field** (Pass 17, `flat_field: Option<FlatField { plane: RasterRef,
+- **Flat-field** (`flat_field: Option<FlatField { plane: RasterRef,
   resampler, apply: Divide | Multiply, full_scale, amount, planes }>`): a
   caller's gain plane (a flat shot, or a camera's gain grid), read at plan time
   (`lens::plan_flat`): an 8/16-bit grey or RGB raster in any `RasterRef`
@@ -75,7 +74,7 @@ shot, and PIXL applies exactly that. The maths is on the types.
   α, output α green's. Taps widen by the local minification `f = ‖∇p‖` when
   `f > 1 + 1e-6` (weights `K(d/f)`, capped at 8×, refused above by
   `lens.distortion`); at `f ≤ 1` the taps are straighten's, bit for bit (item
-  33). **The sampler** (Pass 19, `lens::Sampler`, item 61) reuses green's
+  33). **The sampler** (`lens::Sampler`, item 61) reuses green's
   boundary points between neighbouring pixels (three evaluations a pixel
   instead of five); byte for byte what it was
   (`the_sampler_is_positions_and_scale_at_bit_for_bit`), and a quarter to two
@@ -87,9 +86,8 @@ shot, and PIXL applies exactly that. The maths is on the types.
   back (in PixlRGB, sRGB's green is half of red: shifting red would drag green).
   An ICC profile that is not matrix/TRC names no primaries: refused by
   `lens.lateral_ca`.
-- **Whose planes: `ChannelPlanes { Frame, Camera }`** (Pass 61, option 1; item 32). `LateralCa::planes` and `FlatField::planes` are required.
-  `Frame` is the source's own primaries (a developed RAW's rendered ones), and
-  is 0.16.0 byte for byte (18 renders hashed against `dev` 133d41e). `Camera`
+- **Whose planes: `ChannelPlanes { Frame, Camera }`** (option 1; item 32). `LateralCa::planes` and `FlatField::planes` are required.
+  `Frame` is the source's own primaries (a developed RAW's rendered ones), . `Camera`
   is a developed RAW's camera planes, where Lensfun's TCA is calibrated: the
   develop hands its camera → frame matrix to the lens stage
   (`Meta::camera_planes`, `metadata::CameraPlanes { to_frame, clipped_pixels
@@ -112,7 +110,7 @@ shot, and PIXL applies exactly that. The maths is on the types.
     measured in the camera's planes too (residual red/blue px, uncorrected
     → `Frame` → `Camera`: CR2 0.81/0.16 → 0.20/0.16 → 0.33/0.16, Df
     0.66/0.24 → 0.36/0.16 → 0.41/0.17, LX7 and E-410 level, two with
-    little CA the same). The cause is not found; it is parked on Pass 61.
+    little CA the same). The cause is not found; it is parked.
 - **Plan-time checks** (`lens::plan`, in the `LensCorrection` node's plan
   before pixels move): a radial model folding (exact in 1D, out to the farthest
   corner over the scale), any map folding on a 4-px grid (`det J ≤ 0`),
@@ -124,7 +122,7 @@ shot, and PIXL applies exactly that. The maths is on the types.
   `LensPlan::source_rect` (every tap of every channel of every context pixel)
   and the graph plan cuts its input to that rectangle; the warp clamps taps to
   the canvas, so a region is the full render cut, byte for byte (`Transparent`
-  and CA included). An `Enhance` chain's reach follows too (Pass 15).
+  and CA included). An `Enhance` chain's reach follows too.
 - **Elsewhere.** `ImageAnalysis` runs on the graph image, so its chain can
   include `LensCorrection` before it; `lens_frame` is still the plan's report
   without pixels (a host's "constrain crop"); `dng_lens_correction` is a DNG's
@@ -166,7 +164,7 @@ scene (road lanes converge like verticals). A mode the lines cannot support is
 refused (`Unsupported "upright"`, naming what was found) — never answered with
 less; angles past the `Transform` ranges likewise. `Vertical` has no
 cross-check (it suggests a 27.9° pitch on the road JPEG); real-photo judgement
-is Pass 4's. `upright_from_lines(lines, w, h, focal)` is the guided free
+is still to come. `upright_from_lines(lines, w, h, focal)` is the guided free
 function: lines within 45° of vertical should be vertical, else horizontal; ≥ 2
 of each → full, ≥ 2 verticals → pitch + roll, ≥ 2 horizontals → yaw + roll,
 else roll (mean); one of a kind beside ≥ 2 of the other is refused by `lines`;
@@ -197,7 +195,7 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   `4r + 1`, so `w` is the same in a region and the full frame. The source offset
   is rounded to whole pixels, and the source (plus a one-pixel ring for a heal)
   must lie inside the frame (`retouch.steps[i].source_offset`).
-- **A refine** (Pass 127b): `refine: Option<Refine>` on `Spot`, `ContentFill`,
+- **A refine**: `refine: Option<Refine>` on `Spot`, `ContentFill`,
   `AiRemove`, `RedEye` and `PetEye` (the pupils, not the catchlights), refused
   by `retouch.steps[i].refine.<Method>.<field>`, runs after the feather (shape
   → feather → refine → opacity), reading the picture as the step receives it,
@@ -214,7 +212,7 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   it.
   `a_refined_hole_snaps_to_the_pictures_edge`: a clone crossing a hard edge by
   6 px, snapped with EdgeSnap 0.05, leaves the far side's every sample.
-- **A refine can select nothing** (E60, 0.21.0): EdgeSnap where the shape's
+- **A refine can select nothing**: EdgeSnap where the shape's
   core is narrower than twice its distance (inside seeds are the plane
   shrunk by `d`: a disc of radius `R` with feather `f` has none once `d ≥ R −
   f`, so the band floods from outside), Matting where no known pixel lies
@@ -238,12 +236,12 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   1` writes the source's working-space value with no move through `space`.
   Alpha untouched. Identities (opacity 0, an offset rounding to 0 px, amounts 0)
   do not run and say why.
-- **Catchlights** (Pass 19, the user's choice: a list on the frame).
+- **Catchlights** (the user's choice: a list on the frame).
   `PetEye::catchlights: Vec<Catchlight { centre, radius, level, feather }>`,
   0–32, each a disc planned as a spot's circle; one pass in `space` (pupil fill
   by `w`, then each catchlight `v + c (level − v)`), painted where the caller
   put it; `level` `0..=16` (above 1 reaches headroom in an HDR pipeline). An
-  empty list is the old output byte for byte. `StepPlan::writes` decides
+  empty list changes no byte. `StepPlan::writes` decides
   whether a region needs the step
   (`a_region_with_catchlights_is_the_full_render_cut_at_any_thread_count`).
   Refused by `….catchlights` (more than 32), `….catchlights[k].centre.x`,
@@ -392,7 +390,7 @@ context itself; graph.md). `MaskReport.bounds`/`ran_over` are frame pixels;
 coverage fractions are of the evaluated window. Refused with `Resampler::Ai`,
 and out of the frame (`region`).
 
-**A region of a framed photo** (Pass 13; the user decided it is measured in the
+**A region of a framed photo** (the user decided it is measured in the
 framed output): with a straighten, transform or crop, `region` is a rectangle of
 the kept crop's own pixels. `Framing`'s reach is `FramingPlan::source_rect(out)`;
 the graph decodes and grades only the rectangle that reach asks for, and the
@@ -410,14 +408,14 @@ region and resized like the picture; one grey channel, rounded once. Requires
 - **`LayerMask { layer }`, `GroupMask { layer, group }`** — a layer's mask or
   the `group`-th `Masked` op of a layer counted stage by stage, evaluated where
   the grade evaluates it (the layer's or group's input). **Any colour policy**
-  (0.21.0, E39; it used to need `Preserve` or `Master`): the plane is evaluated
+  : the plane is evaluated
   on the layer's input of the pipeline the request states, so under a `ToneMap`
   a Range mask keys the tone-mapped picture the grade sees, and an HDR
   `ToneMap`'s plane goes into any one-channel sink (it is never PQ). Test:
   `tests/hdr.rs` `a_mask_plane_under_a_tone_map_is_the_one_the_picture_applied`
   (a hard luma band: the picture moves exactly where the plane is full; the
   HDR-working plane differs; 1 thread = 4).
-- **`QualifierKey { layer, qualifier }`** (0.21.0, E77) — the `qualifier`-th
+- **`QualifierKey { layer, qualifier }`** — the `qualifier`-th
   `Qualifier` of the layer, counted in evaluation order with a group's own ops
   in their place: `key_weight` on the op's input in its stage's space, inverted,
   blurred (`grade_run::qualifier_key`, which `apply_qualifier` applies the
@@ -433,8 +431,7 @@ region and resized like the picture; one grey channel, rounded once. Requires
   hue shift the shifted key, within one 8-bit code; inside a corner, empty or
   transparent group the lone qualifier's key byte for byte; region = cut,
   1 thread = 4 = 7).
-- **`GamutWarning { to, intent, black_point_compensation, scale }`** (0.21.0,
-  E22) — soft proofing: `clamp(ΔE00 / scale, 0, 1)` per pixel, measured on the
+- **`GamutWarning { to, intent, black_point_compensation, scale }`** — soft proofing: `clamp(ΔE00 / scale, 0, 1)` per pixel, measured on the
   working buffer the egress receives (after grade, framing, resize, output
   sharpening, overlays), with ΔE00 between the pixel's CIELAB (D50) and that
   of what `to` makes of it (`cms::gamut_distance`: out with `intent` and
@@ -454,7 +451,7 @@ region and resized like the picture; one grey channel, rounded once. Requires
   0..100 % branch) and a perceptual table that moves in-gamut colours (a
   matrix-shaper has none: every intent is its matrix) — no fixture holds
   either.
-- **`Beside { mask: MaskProbe, depth }`** (0.21.0, E38) — the picture under a
+- **`Beside { mask: MaskProbe, depth }`** — the picture under a
   normal render's rules (colour, metadata, dither, channels, sink, the output
   checks), byte for byte the render with `inspect: None`, and the plane
   output as `RenderReport::outputs`'s `beside` entry (`PlaneImage` →
@@ -473,7 +470,7 @@ region and resized like the picture; one grey channel, rounded once. Requires
   with an SDR look, the plane is the picture's size and the full plane cut;
   F32 rounds nothing; 1 thread = 4).
 - **`Headroom`** is the HDR plane (see Colour); **`GradeInput`** the GPU
-  frame (Pass 116b; `pixel.channels` honoured since 0.21.0, E61: `Some(4)`
+  frame (`pixel.channels` is honoured: `Some(4)`
   adds an opaque alpha, `Some(3)` drops one, either expands grey;
   `tests/grade_input.rs`).
 
@@ -482,7 +479,7 @@ mask; the GPU), `inspect.layer`, `inspect.group` and `inspect.qualifier` past
 the layer's count (checked before a pixel moves; the run keeps a backstop).
 
 **The eyedropper.** `white_balance_from_pixel(rgb, space)`
-(`src/color/white_balance.rs`, Node `whiteBalanceFromPixel`) is pure and
+(`src/color/white_balance.rs`, `white_balance_from_pixel`) is pure and
 advisory: the `WhiteBalance` under which one colour the caller calls neutral
 becomes `R = G = B`. `rgb` is stated in a `GradeSpace` (encoded values of a
 preview's space; linear PixlRGB for `LinearWorking` — the `Linear` measurement

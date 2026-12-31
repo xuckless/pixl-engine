@@ -4,36 +4,31 @@ The index is [CLAUDE.md](../../CLAUDE.md). Item numbers ("item 33") refer to [pi
 
 ## Building and testing
 
-Prerequisites: `cmake` (turbojpeg builds libjpeg-turbo from source), a C++
-compiler (LibRaw and its shim are compiled from source), plus `brew install
-libheif jpeg-xl` (or the distro equivalents). Little CMS, libwebp, LibRaw and
-the TIFF codec are vendored — nothing extra to install. `sh tests/raws/fetch.sh`
-fetches the real RAW and DNG files `tests/libraw.rs`, `tests/dng.rs` and `tests/raw_memory.rs` read (CC0, SHA-pinned, about 360 MB,
-git-ignored). `sh tests/colour/fetch.sh` fetches the spectral data
-`tests/colour_accuracy.rs` reads (rawtoaces-data, the CIE's tables, about
-435 kB, SHA-pinned, git-ignored).
-libjxl is found by pkg-config (0.11 or later; `build.rs`), or built from
-source with `--features vendored-jxl` (jpegxl-src, libjxl 0.11.2: what every
-release ships). No build runs bindgen: `src/jxl_sys.rs` is committed, and
-`ci/jxl-bindgen.sh` regenerates it in the dev image when libjxl moves. CI's
-licences job runs `cargo deny check licenses advisories` (`deny.toml`) over every feature of
-every workspace member. serde and serde_json are always built: every
-request, grade, graph and report type is JSON, and so is the camera database.
+Needs Rust 1.101, `cmake`, `nasm` on x86-64 and a C++ compiler. libjxl 0.11 or
+later comes from the system (`brew install jpeg-xl`, `dnf install libjxl-devel`), or
+from source with `--features vendored-jxl`. Every other C library is vendored.
+`--features libheif` also reads HEIC and AVIF and writes AVIF, and needs the system's
+libheif 1.21 or later; the HEIC and AVIF tests need it.
 
-**Keep `.cargo/config.toml`** (Pass 92a). It sets `CFLAGS_aarch64_apple_darwin
+No build runs bindgen: `src/jxl_sys.rs` is committed, and `ci/jxl-bindgen.sh`
+regenerates it when libjxl moves. `sh tests/raws/fetch.sh` fetches the real RAW and
+DNG files the RAW tests read (CC0, SHA-pinned, about 360 MB, git-ignored);
+`sh tests/colour/fetch.sh` the spectral data of `tests/colour_accuracy.rs`.
+`cargo deny check licenses advisories` holds every crate to `deny.toml`.
+
+**Keep `.cargo/config.toml`**. It sets `CFLAGS_aarch64_apple_darwin
 = -ffp-contract=off`, so clang never fuses Little CMS's multiply-adds on Apple
 Silicon. Without it the macOS arm64 build leaves the analytic path (item 21:
 `the_analytic_path_is_what_little_cms_computes` failed on Adobe RGB's 8-bit
 ingest). x86-64 never contracted. The cc crate has no per-crate setting, so
 the flag reaches every C file compiled for that target; C++ is untouched.
-CI's macOS job runs the unit tests there, on a GitHub-hosted runner.
 
 ```sh
 cargo build                      # engine
 cargo build --features enhance   # + the generative upscaler (ort, load-dynamic)
-cargo run --example schema --features schema -- bindings/agent/manifest/engine.schema.json   # Pass 99: the types' JSON Schema for pixl-agent (schemars; in no shipped build); tests/schema.rs holds the file to the types
-cargo test --release   # unit tests + the four scenario suites (~40 s)
-cargo test --profile ci # the same, as CI builds it: incremental, no LTO, a fraction of the build time
+cargo run --example schema --features schema -- bindings/c/engine.schema.json   # the types' JSON Schema; tests/schema.rs holds the file to them
+cargo test --profile ci --lib                  # the unit tests, as CI runs them
+cargo test --profile ci --features libheif     # every suite
 sh tests/models/fetch.sh         # once: ONNX Runtime 1.28.2 + the real models, SHA-pinned (`gh` for PIXL's own exports)
 cargo test --profile ci --features enhance   # + tests/ai.rs, tests/ai_exported.rs
 cargo clippy --all-targets --features enhance
@@ -72,15 +67,6 @@ cargo run --release --features enhance --example pixl -- convert in.png out.png 
     --ai-runtime tests/models/onnxruntime/lib/libonnxruntime.dylib --ai-provider coreml --ai-tile 512
 ```
 
-Measured on the fixtures: CR2 35.6 MB → 28.3 MB DNG in 0.31 s (i7-14700F,
-8 threads, the whole sensor, PIXL's writer since Pass 6b; rawler's made 30.8 MB
-in 0.5 s on an M2 Pro) with the mosaic bit-identical through PIXL's reader and
-LibRaw; JPEG 8.0 MB →
-6.5 MB via repack, reconstructing the original byte-for-byte; 104 MB 16-bit PNG →
-10.8 MB 10-bit 4:4:4 AVIF (`Iq` q90, 3.6 s; x265 HEIC made 16.9 MB at its q90); P3 → sRGB matching ImageMagick's own transform to
-within ±1 of 255 (median 0); Real-ESRGAN x2 on a 480×210 source in 3.0 s on the
-CPU (8 threads) and 1.1 s on CoreML after a 1.9 s model load.
-
 ### In a container
 
 `ci/linux-dev.Containerfile` is a complete Linux build environment. Cap a
@@ -93,22 +79,24 @@ podman run --rm --memory=10g --memory-swap=10g --cpus=8 -e CARGO_BUILD_JOBS=8 \
   cargo test --profile ci
 ```
 
-GPU tests skip in a container with no GPU. CI runs them on software Vulkan
-(`PIXL_GPU_REQUIRED=1 PIXL_GPU_SOFTWARE=1`). To run them on a real GPU, run
+GPU tests skip in a container with no GPU; `PIXL_GPU_SOFTWARE=1` accepts software
+Vulkan. To run them on a real GPU, run
 `cargo test --profile ci --features gpu --test gpu` on a machine that has one,
 with `PIXL_GPU_REQUIRED=1` so that a missing GPU fails instead of skipping.
 `--profile ci` turns validation off; `PIXL_GPU_VALIDATE=1` turns it on.
 
 ### What CI runs
 
-- A pull request (`ci.yml`) runs only the jobs whose files changed: format and
-  clippy, licences and notices, the Linux tests, GPU parity on software Vulkan,
-  the Node binding and agent, and the unit tests on macOS and Windows.
-- `full.yml` runs every suite with the models on Linux, macOS and Windows, and
-  fuzzes each parser. It runs weekly, by hand, and before a release publishes.
-- All runners are hosted by GitHub.
+- `ci.yml`, one Linux check on a pull request: format, licences and known flaws,
+  clippy, the unit tests, and two C programs against the C library.
+- `binaries.yml`, by hand: the C library for every platform ([shipping.md](shipping.md)).
+- `wiki.yml`, on a push that changes a doc: the wiki.
 
-### Profiling (the flame-graph audit, 2026-10-08)
+Everything else is run by hand before a release that changes what it covers: the
+full suite, a real GPU on Vulkan and Metal, real models, the fuzzers. All runners
+are hosted by GitHub.
+
+### Profiling
 
 For anyone timing or profiling the engine on Linux:
 - **Pin inside the container.** `taskset -c 0-7 podman run …` does not pin

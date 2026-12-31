@@ -16,7 +16,7 @@ engine has:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../sizes-dark.svg">
-  <img alt="One 8.04 MB JPEG re-encoded eight ways: AVIF 2.58 MB, WebP 3.26 MB, JPEG XL distance 1 5.53 MB, JPEG XL repack 6.55 MB, HEIC 9.66 MB (x265, measured before the HEIC sink was removed), JPEG XL lossless 22.93 MB, PNG 38.70 MB, TIFF 56.06 MB" src="../sizes-light.svg">
+  <img alt="One 8.04 MB JPEG re-encoded eight ways: AVIF 2.58 MB, WebP 3.26 MB, JPEG XL distance 1 5.53 MB, JPEG XL repack 6.55 MB, HEIC 9.66 MB (x265; PIXL has no HEIC sink), JPEG XL lossless 22.93 MB, PNG 38.70 MB, TIFF 56.06 MB" src="../sizes-light.svg">
 </picture>
 
 Three things worth noticing, all of which are your app's problem and not the
@@ -31,8 +31,7 @@ engine's:
   (4–10% smaller by one metric, level to 7% larger by another) and AV1 is
   10–20% smaller on screen captures ([measured below](measured.md#avif-measured)). A storage
   optimiser that compares quality numbers across codecs will either grow a
-  user's library or quietly soften it. (PIXL no longer writes HEIC, only
-  reads it; the bar is there for the comparison.)
+  user's library or quietly soften it. (PIXL writes no HEIC, only reads it; the bar is there for the comparison.)
 - **The lossless sinks exploded** — up to 7× the original. That is correct: a JPEG
   is already lossy-compressed, and storing its decoded pixels losslessly costs
   more than the JPEG did. PIXL does it without comment because you asked.
@@ -545,7 +544,7 @@ takes its answer back, keeps only the hole and blends it with the feather.
 A synthetic model that fills with a known colour proves the plumbing
 exactly: the colour lands in the hole and nothing else moves, the stated
 polarity is the one sent, and a region is the full render cut. MI-GAN is
-how it is tested, and it ships as `@xuckless/pixl-model-migan-512`: PIXL's
+how it is tested, and it is in the model roster as `migan-512`: PIXL's
 own export of Picsart's MIT weights, which is what the model policy goes
 by (it was trained on Places2, whose terms are non-commercial). On a
 photograph with an object pasted in it leaves a mean error of 0.046
@@ -598,8 +597,7 @@ call `cancel()` from anywhere when a slider moves on; the call stops at its
 next check (between stages, grade operations, reconstruction iterations and
 model tiles — never inside a codec) with `PixlError::Cancelled`, and writes
 nothing. A graph render and `benchmark` take one too, and a cancel also stops the model that is running: SAM's
-encoder, cancelled halfway through its 0.9 s, returns within 30 ms. From Node
-it is an `AbortSignal`.
+encoder, cancelled halfway through its 0.9 s, returns within 30 ms. 
 
 ### Presets are just JSON
 
@@ -839,7 +837,7 @@ HDR untouched. The other three directions are just as explicit:
     and `sdr` all work on it.
 
   Writing is the other half. With `sdr` set over an HDR master, `gain_map:
-  Some(GainMapEncode { .. })` on `Encode::Jpeg` or `Avif` writes the
+  Some(GainMapEncode { .. })` on `Encode::Jpeg` or `Avif` (AVIF needs the `libheif` feature) writes the
   SDR rendition as the base, with the map that lifts it back to the master:
   an UltraHDR JPEG, or a HEIF with a `tmap` item. Read back, a q100 JPEG with
   a full-size three-channel map comes within a mean of 0.9 ten-bit PQ codes
@@ -1056,4 +1054,4 @@ Every pixel format converts to every other one:
 
 …with resizing (nearest, bilinear, Catmull-Rom, Lanczos3, or a model), explicit
 bit-depth and channel control, optional linear-light resampling, and metadata
-carried across container boundaries.
+carried across container boundaries. HEIF, HEIC and AVIF files go through the off-by-default [`libheif` feature](../engine/formats.md#libheif-is-a-feature); without it only iPhone and iPad read them.

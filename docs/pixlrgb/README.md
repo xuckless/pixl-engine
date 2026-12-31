@@ -7,7 +7,7 @@ International licence (CC BY-SA 4.0,
 <https://creativecommons.org/licenses/by-sa/4.0/>). A picture that embeds a
 profile is free of those terms: see [NOTICE.txt](NOTICE.txt).
 
-PixlRGB is the working space of PIXL, PixlFoundation's image engine: linear
+PixlRGB is the working space of PIXL, PixlFoundation's media engine: linear
 RGB light whose primaries hold every colour there is. A camera's colours, and
 the colours of every standard RGB space, are positive in it. It exists so that
 an edit sees every colour a photograph holds, and an output is made from it

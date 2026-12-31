@@ -24,6 +24,8 @@ not read. The map's channels are the map image's own (1 for monochrome, 3 for
 colour), whatever the metadata's channel flag says. The box walk compares each
 size with the room left, and an item is never longer than its file.
 
+Applying a HEIF's gain map by its item needs the [`libheif` feature](formats.md#libheif-is-a-feature).
+
 **Apple's legacy map is applied as Core Image applies it** (decided
 2026-10-03, measured against macOS 27.0's renders): headroom
 `2^stops` with stops from MakerNote tags 33/48 by Apple's piecewise formula
@@ -71,7 +73,7 @@ map when nothing lies above the base's white, and refused
 (`map.hdr_capacity_min`) when not above the stated minimum. The `EncodeGainMapFile` node's `NodeReport.detail` reports the map's
 size, channel count and bytes; the master's built-in map is made the same way
 with `fit`. The ISO block has a denominator per value (item 66).
-- **A one-channel map restores luminance and nothing else** (Pass 73, the
+- **A one-channel map restores luminance and nothing else** (the
   device check): its HDR keeps the base's colour, which beside a per-channel
   tone-mapped base looked faded on a Mac (sky colourfulness 0.041
   against the master's 0.066; three channels give back 0.066). The iPhone's own
@@ -96,7 +98,7 @@ three-channel map mean 0.86, a lossless AVIF base mean 0.38. The base of a
 written file is the rendition exactly (lossless AVIF) or the same JPEG. DNG
 1.7.1 gain maps (§4.6) wait for a ProRAW fixture and §12.
 
-**The iPhone corpus** (Pass 72, `tests/heic/`, `tests/heic.rs`): eleven private
+**The iPhone corpus** (`tests/heic/`, `tests/heic.rs`): eleven private
 HEICs, not distributed, so their tests are `#[ignore]`d and public CI does not
 run them (`tests/heic/README.md` is the manifest and lists what that leaves
 unproven): an iPhone 17 on iOS 26.4/27.0 (ISO
@@ -122,7 +124,6 @@ unproven): an iPhone 17 on iOS 26.4/27.0 (ISO
   `#[ignore]`d and run by hand. A disagreement is a reader fix on its own
   branch. `IMG_1222`'s `hdr_expand` is left out (Apple's own two readings
   differ; `EXPAND_DIFFERS`).
-- **Gaps** (Pass 72 closed without them): a Portrait with depth is Pass
-  22's; an SDR HEIC, 24 MP and an Android HEIC are Pass 74's.
+- **Gaps** : a Portrait with depth, an SDR HEIC, 24 MP and an Android HEIC are untested.
 - The tests take turns (`ONE_AT_A_TIME`) and measure through histograms (the
   48 MP rendition is 585 MB of `f32`).

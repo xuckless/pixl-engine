@@ -1,6 +1,0 @@
-# The microsoft/vcpkg commit the Windows builds (ci.yml and release.yml,
-# through .github/actions/vcpkg-windows) install libheif from. It is the one
-# the windows-2025-vs2026 runner image 20260907.229 carried as C:\vcpkg, so
-# pinning it changed no library: libheif 1.23.2, aom 3.15.0, libde265 1.1.1.
-# Moving it changes what ships, and the first build after it is a cold one.
-04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4

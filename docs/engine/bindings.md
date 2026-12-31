@@ -1,16 +1,13 @@
 # The bindings
 
-Three bindings, one shape. `bindings/host` (the crate `pixl-host`) holds every
-engine call by name, and the rest only carry JSON and objects across:
-`bindings/node` (Node and Electron); `bindings/c` (the crate `pixl-c`, a C
-interface), and on it `bindings/apple` (a Swift package for iOS, iPadOS and
-macOS) and `bindings/android` (JNI and Kotlin).
+**PIXL supplies C.** `bindings/c` (the crate `pixl-c`) is the one interface for
+every language but Rust. `bindings/host` (the crate `pixl-host`) holds every
+engine call by name; C only carries JSON and objects across.
 
-What has run (2026-12-26, Linux x64): the Node addon with `enhance` and `gpu`,
-under its own tests, Vulkan included; the C library, called from a C program;
-the Android JNI and Kotlin, compiled, and a call made through them on a desktop
-JVM. Not yet: the Swift package, the Android library on a device, the Node
-addon of this version on macOS and Windows.
+Each release has the library for Mac, Windows, Linux, iPhone, iPad and Android
+([shipping.md](shipping.md)); the web follows. `bindings/apple` (Swift) and
+`bindings/android` (Kotlin) are starts on wrappers over it, not supplied yet, and a
+Node wrapper comes later. Nothing has run on an iPhone, iPad or Android device yet.
 
 ## A call
 
@@ -116,10 +113,7 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `compile_audio` | `output`, `tempo`, `config` | `graph`, [`audio_sources/<key>`, `cancel`] | `program` |
 | `bounce` | `from`, `frames` | `program` (used up), [`cancel`] | `sound` |
 
-Everything that was a call of its own before the one graph (`analyze`,
-`segment`, `faces`, `promptEmbedding`, `rawNoise`,
-`measureMask`, the `suggest` calls) is a node, and its report an output of a
-`render`.
+A measurement or an analysis is a node, and its report an output of a `render`.
 
 ### `render`
 
@@ -141,54 +135,41 @@ engine's `RenderRequest`, with three differences:
 
 ## What differs by platform
 
-On iOS and iPadOS a HEIC or an AVIF is decoded by Apple's ImageIO, everywhere else
-by libheif; the `DecodeFile` node's line in a render's report says which. There an
-`Avif` encoding is refused as `EncoderUnavailable`, and applying a HEIF's gain map as
-`Unsupported` ([formats.md](formats.md#heif-on-ios-and-ipados-srcdecodeheif_image_iors)).
-
-Android runs on the CPU and Vulkan and reads HEIF through libheif. The native
-libraries it still needs built are listed in
-[bindings/android/README.md](../../bindings/android/README.md).
+On iPhone and iPad a HEIC or an AVIF is decoded by Apple's ImageIO. Everywhere else
+the app decodes it with the system's own decoder and passes the pixels: the file
+itself is refused as `Unsupported`. An `Avif` encoding is refused as
+`EncoderUnavailable` ([formats.md](formats.md)). A build with the `libheif` feature
+does both itself, and the `DecodeFile` node's line in a render's report says which
+decoder ran.
 
 ## Threads
 
-- A call runs to its end on the thread that makes it. Node runs it on the libuv
-  pool (`UV_THREADPOOL_SIZE`, 4 unless set).
+- A call runs to its end on the thread that makes it.
 - A stroke and a program serve one call at a time. A second one that comes
   meanwhile is refused by `stroke` or `program`, never queued: await each.
 - Every other object can be used by any number of calls at once.
 - Closing an object lets go of the caller's hold; a call that has it finishes.
-  Swift does it by itself; Node and Kotlin ask for it.
 
 ## Playing sound
 
-Each binding hands a `program` to a player that makes blocks.
+A `program` goes to a player that makes blocks.
 
-- **Node:** `AudioPlayer`, on the thread that owns it. JavaScript is no audio
-  thread, so the host keeps blocks ahead of its device or bounces.
-- **Apple:** `pixl_player_process` allocates nothing, takes no lock and waits
+- `pixl_player_process` allocates nothing, takes no lock and waits
   for nothing, so an `AVAudioSourceNode`'s render block may call it. The host
   brings a new program to that thread and takes the old one off it
   (`pixl_player_swap`, `pixl_player_retired`), as `docs/engine/audio.md` says
-  of the `Runtime`.
-
-- **Android:** `PixlPlayer.process` fills a direct `FloatBuffer` from any thread
-  that feeds an `AudioTrack`; the garbage collector may pause that thread. An
-  AAudio callback in C calls the same functions as Apple's.
+  of the `Runtime`. An AAudio callback on Android calls the same functions.
 
 A live event is refused when its value is out of its kind's range: a `NoteOn`
-velocity above 0 and at most 1, a finite bend. Node refuses `events[i]`; the C
+velocity above 0 and at most 1, a finite bend:
 `pixl_player_process` answers `false` with a silent block.
 
 ## What does not cross
 
 - **Host callbacks from a render**, but one: `Resources::plugins` and audio
-  plug-ins cross to no binding; a graph that names a plug-in is refused by its
+  plug-ins do not cross to C; a graph that names a plug-in is refused by its
   node. A frame source crosses to C (`pixl_frame_source`), which the engine
-  calls from its own threads. Node, Swift and Kotlin give frames as `files/`,
-  `pixels/` or `gpu_frames/`.
+  calls from its own threads.
 - **`network_to_nodes`** and the lowering's builders, which take a Rust builder.
-- **Textures into Node.** An `IOSurface` or a DMA-BUF has no handle in a Node
-  addon yet: a render's pixels are read back there. PIXL has no import of
-  Android's `AHardwareBuffer`.
+- **Android's `AHardwareBuffer`**: PIXL has no import of it.
 - **Types.** `types.d.ts` is loose; `engine.schema.json` is the full shape.

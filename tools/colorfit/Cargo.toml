@@ -7,7 +7,7 @@ description = "PIXL's camera-colour tooling: spectra, CIE illuminants, CIELab an
 # Never published and never shipped: the engine's tests use it as a
 # dev-dependency, and only the matrices it fits reach the engine. It is a
 # workspace member by being a path dependency inside the workspace directory,
-# and is deliberately not listed (release-please bumps every listed member).
+# and is deliberately not listed (listed members carry the release's version).
 publish = false
 
 [dependencies]

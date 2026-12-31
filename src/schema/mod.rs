@@ -1,10 +1,8 @@
-//! The JSON Schema of the engine's request, grade and report types (Pass 99),
+//! The JSON Schema of the engine's request, grade and report types,
 //! behind the `schema` feature, which no shipped build compiles.
 //!
-//! `@xuckless/pixl-agent` reads it as its controls' ground truth: every grade
-//! op and field a tool or a control names must be one of these `$defs`, so an
-//! agent can only name what exists. `examples/schema.rs` writes it to
-//! `bindings/agent/manifest/engine.schema.json`; `tests/schema.rs` fails when the
+//! `examples/schema.rs` writes it to
+//! `bindings/c/engine.schema.json`; `tests/schema.rs` fails when the
 //! committed file and the types disagree.
 //!
 //! The schema describes the serde JSON the presets read and write (the same

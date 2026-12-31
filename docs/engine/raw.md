@@ -9,23 +9,19 @@ A sensor mosaic is not an image, so turning one into pixels is always explicit:
 forbidden otherwise.
 
 **Two decoders.** A DNG (a TIFF structure whose IFD0 states a DNGVersion) is
-read by PIXL's own DNG reader (Pass 6b, [DNG](dng.md#dng-srcdng)); every other RAW by
-**LibRaw 0.22.2** (Pass 6a), built from its unmodified source
+read by PIXL's own DNG reader ([DNG](dng.md#dng-srcdng)); every other RAW by
+**LibRaw 0.22.2**, built from its unmodified source
 (`libraw-src/LibRaw`, the release `ci/libraw.json` pins) with PIXL's C++ shim
 (`libraw-src/shim/pixl_libraw.{h,cpp}`, MIT, declared by `src/libraw_sys.rs`,
-wrapped by `src/raw/libraw.rs`) into one shared library, **pixl_libraw**, linked
-dynamically and taken under CDDL-1.0 (Pass 10; item 60). The reader states the
+wrapped by `src/raw/libraw.rs`) into one static archive compiled into the library, taken under CDDL-1.0 (item 60). The reader states the
 levels, layout, matrix, white balance, orientation and EXIF; **everything after
 the decode is PIXL's**, on the caller's threads, from one view of the frame,
 `raw::sensor::Sensor` (samples — 16-bit, or a float DNG's `f32` — the CFA
 anchored at the stored image's (0, 0), black per position and sample with a
 DNG's row and column deltas, white, active area and default crop, matrices,
-as-shot neutral). **Removed:** rawler (the RAW decoder and DNG writer through
-Passes 2–5) left the tree in Passes 6a/6b, replaced by LibRaw and PIXL's own DNG
-reader and writer, so no LGPL code remains; Pass 6a's LibRaw-vs-rawler
-renders differed by at most 2.1e-3 mean in linear light.
+as-shot neutral). 
 
-**In bands** (Pass 6c, `src/raw/bands.rs`, item 55). Develop and Scene never
+**In bands** (`src/raw/bands.rs`, item 55). Develop and Scene never
 hold a second full frame: `bands::run` takes the area in bands of 256 rows, each
 read with the rows its rebuild reaches (PPG 8, neighbour mean 4,
 `InpaintOpposed` 2 more), scaled, balanced and stepped on the mosaic, rebuilt,
@@ -61,7 +57,7 @@ crop); the report reads e.g. `"cell means 2 × 2, Bayer RGGB"`. Develop with
 every Bayer phase and X-Trans shift (`tests/raw_sensors.rs`); on the CR2 channel
 means within 0.1% of the full develop (`tests/raw_scene.rs`). CLI `--raw-half`.
 
-**Binned** (`RawResolution::Binned { factor }`, Pass 106a; a thumbnail,
+**Binned** (`RawResolution::Binned { factor }`; a thumbnail,
 filmstrip and high-MP proxy option): one pixel per `factor × factor` block of photosites,
 each colour the mean of its photosites in the block: `Cell`'s means over a
 block of whole cells on the cell's grid (`CellGrid::blocks`), after the same
@@ -75,7 +71,7 @@ the block means on every Bayer phase and four X-Trans shifts, at any thread
 count (`tests/raw_sensors.rs`). It pays where a cell is still bigger than the
 proxy: 61 and 102 MP bodies at factor 4 (2388, 2904 px), and thumbnails at
 factor 8 on any body; a 24 MP 2560 px proxy is `Cell` then a resize. B0's
-timings are recorded (Pass 106a); B1
+timings are recorded; B1
 (`tests/denoise_export.rs`, 94c's bar on a binned preview) is ignored, run
 run alone. **A binned frame's noise isn't
 the export's** (B1: chroma 19–22% apart on a 24 MP CR2, the a7R IV's luma 25%,
@@ -101,7 +97,7 @@ refused (`raw.resolution`).
   is refused (its fourth channel is not alpha). A monochrome sensor gives one
   grey channel; a linear frame skips the demosaic. **Develop = Scene → sRGB to a
   code** where nothing clips (CR2: mean |Δ| 0.0013, max 1 of 65535).
-- **Develop's highlight knee** (Pass 94b, 0.18.0; `develop::highlight`).
+- **Develop's highlight knee** (`develop::highlight`).
   Negatives go to 0. A pixel whose largest channel `m` is at or below
   `DEVELOP_KNEE_START` (0.8) is untouched, bit for bit. Above it:
   `shoulder(x) = S + (1 − S)(1 − e^{−(x − S)/(1 − S)})`,
@@ -115,8 +111,7 @@ refused (`raw.resolution`).
     steep gain turns noise into steps).
   - Every output is non-decreasing in every input channel and never above
     1. Code 65535 is reached only for `m` ≳ 2.83, in the max channel.
-  - It replaced 0.17.0's hard switch at `max = 1`
-    (`(v/max + ‖v‖/√3)/2` above it). That switch jumped up to 0.25 linear,
+  - A hard switch at `max = 1` (`(v/max + ‖v‖/√3)/2` above it) jumped up to 0.25 linear,
     so noise flipped neighbours across it (the red sofa's speckle: 6.4% of the sofa crop's pixels had a 3 × 3
     neighbourhood straddling it; 3.10% of it speckled by
     `tests/develop_knee.rs`'s measure, 0.021% with the knee) and bright
@@ -126,7 +121,7 @@ refused (`raw.resolution`).
     drift toward yellow.** Each channel past 0.8 is shouldered on its
     own, so a channel near the max is pulled toward it. OKLab hue, out
     against in: skin `(1, .78, .62)` +10.7° at `m` 1.0 and +29° at 1.5;
-    orange (HSV 30°) +19° at 1.5; yellow (60°) within 2°. This was chosen (2026-10-07, Pass 94b's P1 and P2) over:
+    orange (HSV 30°) +19° at 1.5; yellow (60°) within 2°. This was chosen (2026-10-07) over:
     - the ratio form, the max's shoulder on the pixel's chromaticity,
       which keeps hue within 5° but kept the sensor's false colour where
       green clipped (the sofa's cream pillow went pink: chroma 0.031
@@ -140,7 +135,7 @@ refused (`raw.resolution`).
     leave 1.0 untouched. Develop, a clamped display render, gives up
     exactness for unclipped highlights between 0.8 and 1 so that it has no
     hard switch. `RawMode::Scene` into F32 keeps every highlight as it is
-    (the 0.18.0 host rule for a RAW master).
+    (the host rule for a RAW master).
   - `CameraPlanes::clipped_pixels` counts the pixels the knee changed,
     every `m > 0.8`.
   - Tests: the unit tests in `develop.rs` (K1 untouched below 0.8; K2
@@ -156,7 +151,7 @@ refused (`raw.resolution`).
   8-bit RGB or grey), described by its PreviewColorSpace (sRGB, Adobe RGB, grey
   gamma 2.2; ProPhoto skipped) and turned by IFD0's Orientation. No decodable
   preview is `Unsupported "raw embedded preview"`.
-  **Reduced (0.21.0, OBS-1):** `ConvertRequest::decode_reduce` (`Half`,
+  **Reduced:** `ConvertRequest::decode_reduce` (`Half`,
   `Quarter`, `Eighth`) decodes a camera format's JPEG preview through
   libjpeg-turbo's scaled IDCT, `ceil(w / d) × ceil(h / d)` before it is
   turned; the same bytes at any `threads`. The preview chosen is the same one
@@ -185,7 +180,7 @@ refused (`raw.resolution`).
     is dcraw's `blend_highlights` after the demosaic; `InpaintOpposed` is
     darktable's on the mosaic (clip at 0.987, a reference from the other two
     colours' 3×3 means, each colour's chrominance summed in `f64` near clip, in
-    fixed 64-row blocks); `Diffused` (Pass 107a, lightcraft study #5
+    fixed 64-row blocks); `Diffused` (lightcraft study #5
     reimplemented) rebuilds a clipped channel from the colour around it,
     carried from any distance.
     - **Diffused's first pass** runs over the whole area before the bands,
@@ -213,7 +208,7 @@ refused (`raw.resolution`).
     that never read each other — item 44 — all four directions' green blocks
     filled). Any other RGB layout is `Unsupported "raw scene develop"`. Rows or
     512 px tiles on the request's threads, bit-identical at any count.
-    - **`SceneDemosaic::Ahd`** (Pass 107b, `src/demosaic/ahd.rs`): AHD
+    - **`SceneDemosaic::Ahd`** (`src/demosaic/ahd.rs`): AHD
       (Hirakawa & Parks 2005) for a Bayer sensor in any phase, ported from
       LightCraft's `ahd.rs` at 5cee0c0 (MIT, of its MIT OR Apache-2.0; the
       notice ships as `licences/craft-NOTICE.txt`), with the paper's
@@ -230,8 +225,7 @@ refused (`raw.resolution`).
       0.1 dB of R2's `ahd_median` (40.06 / 40.03 / 40.04 / 40.00 dB at RGGB /
       GRBG / GBRG / BGGR, against PPG's 33.76), held by
       `r2_ahd_is_the_reference` (by hand) as bit-identity to R2's outputs
-      given sRGB's matrix. Not measured on the engine's linear white-balanced mosaics (by rule: Pass 103's student may replace the classic demosaics in
-      0.20.0).
+      given sRGB's matrix. Not measured on the engine's linear white-balanced mosaics (by rule: a learned demosaic may replace the classic ones).
   - **the crop** (`Best`): LibRaw's default crop (`raw_inset_crops[0]`; unset is
     no crop), kept where it lies inside the active area (LibRaw shifts edges by
     up to the CFA period; a CR3's overhangs by a photosite). A crop wholly
@@ -278,7 +272,7 @@ refused (`raw.resolution`).
   `Unsupported "raw scene develop"` — an RGB filter array that is neither
   Bayer nor X-Trans, a monochrome sensor, a linear frame.
 
-### The mosaic denoiser (`src/raw/mosaic_denoise.rs`, Pass 95b)
+### The mosaic denoiser (`src/raw/mosaic_denoise.rs`)
 
 `RawMode::Scene.mosaic_denoise` runs a RAW denoiser (PMRID, Apache-2.0) on
 the Bayer mosaic of the area the develop reads, after the scale and before
@@ -303,8 +297,7 @@ in place of the sensor's, so bands and regions are the whole develop. The
 whole area's mosaic is held as `f32` while it runs (96 MB at 24 MP), beside
 the decoder's. The model sees only planes; `threads` changes no sample. A
 caller's `ModelSession` whose `ModelRef` equals `raw.mosaic_denoise.model.model`
-serves it (`model_load_ms` 0; until Pass 95's rest `validate` refused one as
-matching no model, `a_session_serves_the_mosaic_denoiser`). Tests: `tests/mosaic_denoise.rs`, the module's unit tests (the transform
+serves it (`model_load_ms` 0; `a_session_serves_the_mosaic_denoiser`). Tests: `tests/mosaic_denoise.rs`, the module's unit tests (the transform
 against upstream's numbers, every Bayer phase, the estimator on a known
 line).
 
@@ -316,16 +309,15 @@ reach 0.03) / PMRID with `Measured`: ISO 1600 30.54 / 33.33 / **35.83**,
 21.93 / 25.29 / **30.61** dB. On fine texture (Bark) it ties the wavelet.
 `Measured`'s `k` is within ~10 % of the GT pair's fit on most frames and
 +25–45 % on the 500D, where it still wins by 2.5–3.6 dB. A 7D frame: 2.2 s
-with PMRID, 2.9 s with the wavelet, 1.1 s with neither (Linux, CPU, 8
-threads). **PMRID ships as a RAW option (2026-10-07)** (the
-roster's `pmrid`, 0.19.0); the wavelet stays.
+with PMRID, 2.9 s with the wavelet, 1.1 s with neither (Linux, CPU, 8 threads). **PMRID ships as a RAW option (2026-10-07)** (the
+roster's `pmrid`); the wavelet stays.
 
-### The learned demosaic (`src/raw/demosaic_model.rs`, Pass 95's rest)
+### The learned demosaic (`src/raw/demosaic_model.rs`)
 
 For raw **photos** only (Bayer and X-Trans), never video: its models saw no
 video, and nothing holds them steady from frame to frame.
 
-`RawMode::Scene.demosaic` is `Classic` (PPG, Markesteijn: 0.18.0's bytes) or
+`RawMode::Scene.demosaic` is `Classic` (PPG, Markesteijn) or
 `Model(DemosaicModel { model, cfa, input, output, tiling, encoding, noise })`, demosaicnet
 (Gharbi et al. 2016, MIT; the roster's `demosaicnet-bayer` and
 `demosaicnet-xtrans`; chosen by eye on R2's strips). `probe`'s
@@ -358,7 +350,7 @@ video, and nothing holds them steady from frame to frame.
    it, and runs only then). The develop's model report states `k`
    (`input_scale`) and counts them (`above_scale_cap_pixels`).
 
-**`DemosaicModel.encoding`** (Pass 137, required) says which arithmetic the
+**`DemosaicModel.encoding`** (required) says which arithmetic the
 graph was trained through. `MosaicEncoding::Demosaicnet` is the above, byte
 for byte, and what both roster refs state. `Curve { encoding:
 ModelEncoding::Log { gain, peak } }` is for PIXL's own students: there is no
@@ -373,10 +365,9 @@ field's own JSON): a request that states another is refused by
 that states nothing; the curve's numbers by
 `raw.demosaic.encoding.encoding.gain`/`.peak`.
 
-**`DemosaicModel.noise`** (Pass 138, required) says whether the model is told
+**`DemosaicModel.noise`** (required) says whether the model is told
 the frame's noise. `DemosaicNoise::None` is the three colour planes alone
-(`[1, 3, H, W]`): 0.19.0's input, byte for byte, and what both roster refs
-state. `Map { noise: MosaicNoise }` feeds a fourth plane (`[1, 4, H, W]`):
+(`[1, 3, H, W]`): what both roster refs state. `Map { noise: MosaicNoise }` feeds a fourth plane (`[1, 4, H, W]`):
 each photosite's noise standard deviation in the curve's units, as PIXL's
 trainer makes it.
 
@@ -400,7 +391,7 @@ trainer makes it.
   `DngNoiseProfile` (the file's pair per colour; both greens take green's),
   `Measured`, `MeasuredFloor` or `MeasuredGreenFloor`. A Bayer sensor has
   the planes R, Gr, Gb, B; an X-Trans sensor R, G, B.
-- **`Measured` on X-Trans (Pass 143) reads green alone**, from the filter's
+- **`Measured` on X-Trans reads green alone**, from the filter's
   2 × 2 green blocks (`mosaic_denoise::measure_blocks`): a block
   `a b / c d` gives one contrast `(a − b − c + d) / 2`, which the scene's
   level and slope leave; tiles of 12 × 12 blocks (36 × 36 photosites) clear
@@ -409,17 +400,15 @@ trainer makes it.
   143 degrees of freedom); the weighted line through at least three bins
   spanning 0.01. Red and blue have no neighbour of their colour nearer
   than two photosites (same-colour lattices read the scene on X-Trans,
-  measured in Pass 140), so they are told green's line: `(k, σ²)` are in
+  measured), so they are told green's line: `(k, σ²)` are in
   sensor units before the balance, where the filter over a photosite does
   not change them. The report's G carries the fit, R and B `fit: None`.
   Read 288 photosite rows at a time, tiles in the whole mosaic's order
   (`x_trans_noise_is_read_from_greens_blocks_and_in_bands_as_whole`, to
   the bit). A filter that is neither Bayer nor X-Trans is refused.
-- **`MeasuredFloor` is `Measured` with `σ²` also read near black (Pass
-  143): two readings the caller chooses between, differing in `σ²`
+- **`MeasuredFloor` is `Measured` with `σ²` also read near black: two readings the caller chooses between, differing in `σ²`
   alone.** `Measured` gives the line's own `σ²`, held at 0 where the line
-  puts it below; its bytes are what they were before Pass 143, for the
-  mosaic denoiser and for a noise map alike. `MeasuredFloor` reads the
+  puts it below; for the mosaic denoiser and for a noise map alike. `MeasuredFloor` reads the
   same tiles and the same line, **the same `k` to the bit**, and a `σ²`
   that is never less. Either is accepted in either place
   (`raw.mosaic_denoise.noise`, `raw.demosaic.noise.noise`); the report
@@ -443,7 +432,7 @@ trainer makes it.
   stood on (0: the line's own `σ²` stood, and always under `Measured`);
   under `MeasuredFloor` `sigma2_held_at_zero` is left for a frame whose
   line and dark tiles both read no floor.
-- **`MeasuredGreenFloor` (0.21.0, E64) is `MeasuredFloor` read from green
+- **`MeasuredGreenFloor` is `MeasuredFloor` read from green
   alone, its line told to red and blue, as X-Trans's is.** On a Bayer
   mosaic each bin holds Gr's and Gb's tiles together (Gr's sum plus Gb's,
   Gr's variances then Gb's: each plane's own are added in the same order
@@ -453,7 +442,7 @@ trainer makes it.
   and all four planes are told it. A frame is refused only when green has
   no line (`the green planes have …`), where `Measured` and
   `MeasuredFloor` refuse a frame any one plane cannot be read from (a
-  photo with little flat blue or red: 3 of 41 Rebel SL2 frames, E64). The report's Gr and Gb carry the (same) fit, R and B
+  photo with little flat blue or red: 3 of 41 Rebel SL2 frames). The report's Gr and Gb carry the (same) fit, R and B
   `fit: None`; `noise_from` is `"measured from green, with the floor"`. On
   an X-Trans mosaic it is `MeasuredFloor`, to the bit (green is all
   either reads). `MeasuredFloor` and `Measured` are unchanged, refusals
@@ -462,9 +451,8 @@ trainer makes it.
   bit**: under `MeasuredGreenFloor` every plane holds one line, so one
   stated pair is the whole reading
   (`a_frame_blue_cannot_be_read_from_is_read_from_green`). The roster's
-  `pixl-demosaic-v1-bayer` and `-xtrans` refs state it from 0.21.0 (the
-  models' files unchanged; each package's version 1.0.1).
-- **Which reading for which model (measured, Pass 143; RawNIND's 16
+  `pixl-demosaic-v1-bayer` and `-xtrans` refs state it.
+- **Which reading for which model (measured; RawNIND's 16
   held-out Bayer scenes, 81 noisy frames, PSNR in dB, `Measured` →
   `MeasuredFloor`; `k` identical on every plane of every frame, `σ²` rose
   on 66 frames and fell on none).** PIXL's Bayer teacher (step 300,000)
@@ -522,7 +510,7 @@ trainer makes it.
   bit; every refusal) and `src/raw/demosaic_model.rs`
   (`a_noise_map_reaches_the_model_as_the_trainer_makes_it`,
   `bands_are_the_whole_run_with_a_noise_map`: items 55 and 56).
-- **The noise read by itself (0.21.0, E65): the `RawNoise` graph node
+- **The noise read by itself: the `RawNoise` graph node
   (`RawNoise { request: RawNoiseRequest { source, crop, dng_opcodes, noise,
   threads, cancel, limits } }`, output `Measurement(RawNoiseReport)`).** It
   opens the RAW as a develop does (`raw::with_sensor`: PIXL's DNG reader
@@ -540,8 +528,8 @@ trainer makes it.
   read from the frame), `DngNoiseProfile` on a file with none, a filter
   that is neither Bayer nor X-Trans; by `threads`, `limits`, and the cap
   from the header. It runs no mosaic denoiser: a develop with one reads
-  what the denoiser left. The engine keeps no table of cameras' noise (decision 38): a host that wants one fills it from this node.
-- **A region of a model develop runs only its windows (0.21.0, E66).**
+  what the denoiser left. The engine keeps no table of cameras' noise: a host that wants one fills it from this node.
+- **A region of a model develop runs only its windows.**
   The graph plans the render's rectangle backwards from the requested
   output through every node's reach ([graph.md](graph.md#planning-order-planrs)):
   a region's context, grown by retouch's `RetouchGeometry::needs` and the
@@ -581,7 +569,7 @@ period), `raw.demosaic.model`/`input`/`output`; an ONNX model without the
 `tests/raw_demosaic_model.rs` and the module's unit tests; R2's harness by
 hand (`r2_engine_demosaicnet_is_the_harness`).
 
-**How it was chosen (2026-10-07; the record is in TODO's Pass 95 block).**
+**How it was chosen (2026-10-07).**
 The first version clamped at 1 and gave the classic value near any sample
 at or above 1 (a fixed rule). On a red sofa that left a patch of
 PPG's grain inside the model's smoother surround; it was retired. Scale-to-fit replaced it, chosen by eye on the sofa; the cap at 4 is a guard (a sun in
@@ -623,15 +611,15 @@ skipping the unkept ones would change a region's counts).
 
 ### The camera's colour (`src/raw/profile.rs`)
 
-Pass 66, DNG 1.7.1 chapter 6. `RawMode::Develop` and `Scene` take `colour:
-CameraColour`, required (a break; 0.17.0's migration notes): `Container` (the
+DNG 1.7.1 chapter 6. `RawMode::Develop` and `Scene` take `colour:
+CameraColour`, required: `Container` (the
 file's own: LibRaw's table, one Adobe D65 matrix, for a camera format; a DNG's
 ColorMatrix 1–3, CameraCalibration where the signatures match, AnalogBalance
 and ForwardMatrix 1–3), `Stated(CameraProfile { illuminants: 1–3 ×
 ProfileIlluminant { light, color_matrix, camera_calibration, forward_matrix },
-analog_balance })`, or (Pass 68) `Pixl { version }`, PIXL's own fit for the body
+analog_balance })`, or `Pixl { version }`, PIXL's own fit for the body
 ([PIXL's camera database](#pixls-camera-database-srcrawdatabasers-datacamera-colour)).
-`RawMode` is no longer `Copy`.
+`RawMode` is not `Copy`.
 - **The maths** is on `CameraProfile`. Calibrations are weighted in inverse
   temperature at the white, and the white is found through the colour matrices
   either way (`raw_scene::white_of_neutral`), so `as_shot_white` never moves
@@ -674,7 +662,7 @@ analog_balance })`, or (Pass 68) `Pixl { version }`, PIXL's own fit for the body
   field. Unit tests hold the spec form to 1e-12.
 - CLI: `--raw-colour <profile.json>`, `probe --profile-json`.
 
-### DNG camera profiles (`src/raw/dcp.rs`, E21, 0.21.0)
+### DNG camera profiles (`src/raw/dcp.rs`)
 
 `read_camera_profile(bytes) -> DcpProfile` reads a `.dcp` (TIFF structure
 with the magic `IIRC`/`MMCR`, accepted on this path alone:
@@ -700,8 +688,7 @@ reproduces without the file):
   ProPhoto D50: the HueSatMap (one per calibration weighted entry by entry
   with the matrices' own weights at the white, `raw_scene::weights_of`; one
   alone at every white), then the LookTable, each in its value encoding
-  (`Srgb`: indexed by `srgb(v)`, `v' = srgb⁻¹(srgb(v) × scale)`). Pass 86's
-  rule keeps a negative channel. An all-identity table is not run, and a
+  (`Srgb`: indexed by `srgb(v)`, `v' = srgb⁻¹(srgb(v) × scale)`). A negative channel is kept. An all-identity table is not run, and a
   colour no entry changes keeps its bits (item 15). After a table the frame
   has no camera planes (`ChannelPlanes::Camera` refused by its field).
   The profile-tables report names what ran and the weights. DNG puts the
@@ -719,7 +706,7 @@ reproduces without the file):
   `tone_curve` it cannot run (`mode.colour.tone_curve`: state it as
   `MasterLookKind::ProfileTone`); `RawDecode` checks its resolution.
 - **Not applied**: ProfileEmbedPolicy, DefaultBlackRender. Adobe's `.xmp`
-  profiles (Pass 56) are not read (decision 38: DCP only).
+  profiles are not read (DCP only).
 
 #### BaselineExposureOffset is the host's to add (a behaviour difference)
 
@@ -748,7 +735,7 @@ one brighter or darker than Adobe's by exactly that many stops. Read back by
 
 ### Measuring the camera's colour (`tools/colorfit`, `tests/colour_accuracy.rs`)
 
-Pass 67: the spectral harness. `tools/colorfit` is a dev-only crate (a path
+The spectral harness. `tools/colorfit` is a dev-only crate (a path
 dev-dependency, `publish = false`, not a listed member); only matrices fitted
 with it ever reach the engine.
 - **The data** (`tests/colour/fetch.sh`, SHA-pinned, git-ignored, cached in CI;
@@ -786,9 +773,9 @@ with it ever reach the engine.
   the colour epic exists for, which the test holds (D65 mean < 2; tungsten mean
   > 3, p95 > 5). LibRaw's Adobe matrix is worse than the fit under daylight and
   tungsten but better under LED and fluorescent light (F2 on the Sonys: 1.64
-  against 3.54). Pass 69 holds "never worse" against LibRaw's matrix, per light.
+  against 3.54). The fitter holds "never worse" against LibRaw's matrix, per light.
 
-### Fitting the camera's colour (`tools/colorfit/src/fit.rs`, Pass 69)
+### Fitting the camera's colour (`tools/colorfit/src/fit.rs`)
 
 The fitter, written from the Academy's P-2013-001 §4.7, not ported from
 rawtoaces.
@@ -821,7 +808,7 @@ the eight lights beside LibRaw's Adobe matrix (the engine is the closed form to
 4.5e-5 ΔE).
 - **The admission bar** (2026-10-03):
   - held-out mean ≤ 2 under A and D65, and p95 ≤ 4 under D65. A's p95 is
-    reported, and gated again (≤ 4) once Pass 70's accuracy table lands;
+    reported, and gated again (≤ 4) once the per-camera accuracy table lands;
   - never behind today's colour on the held-out mean, under any light;
   - a body behind only under LED or fluorescent light gets the third
     calibration first;
@@ -840,8 +827,7 @@ the eight lights beside LibRaw's Adobe matrix (the engine is the closed form to
 - **Against today's colour** (49 bodies with a matrix): held-out mean better by
   a median 2.31 under A and 1.07 under D65.
 - **A's p95** is 2.75–7.96 (median 4.29), over 4 for 34 bodies; minimising ΔE²
-  or ΔE⁴ lowers it by at most 0.5. That is the limit of a 3 × 3; Pass 70's
-  table is the fix.
+  or ΔE⁴ lowers it by at most 0.5. That is the limit of a 3 × 3; the per-camera table is the fix.
 
 **The cross-check** (`rawtoaces_fits_every_camera_alike`,
 `tools/colorfit/rawtoaces/`): rawtoaces 2.2.2's own solver on the same cameras,
@@ -855,25 +841,25 @@ those cases; reporting upstream is open.
 
 **The per-camera data** (`colorfit cameras <data dir> <colordata.cpp>
 <out.json>`, ~12.5 MB, regenerable, not committed), kept for PixlRGB's gamut
-and Pass 70's table: sensitivities, raw responses and neutral under every
+and the per-camera table: sensitivities, raw responses and neutral under every
 light, the A, D65, D50 and third calibrations, where each puts each 5 nm band,
 LibRaw's matrix. `colorfit lights <data dir> <out dir>` writes the eight lights
 in rawtoaces-data's format.
 
 ### PIXL's camera database (`src/raw/database.rs`, `data/camera-colour/`)
 
-Pass 68 (Colour III). `CameraColour::Pixl { version }` develops a RAW with the
+`CameraColour::Pixl { version }` develops a RAW with the
 profile PIXL fitted for its body, from the named version of the database.
 - **The file.** `data/camera-colour/v<N>.json`, written by `colorfit database
   tests/colour data/camera-colour` from the pinned data and the decisions in
   `tools/colorfit/src/database.rs` (`REFUSED`, `WITH_THE_THIRD`,
   `BEHIND_UNDER_LED_B5`, `EXIF_NAMES`). The engine embeds every version
   (`include_bytes!`) and parses it on each call that needs it (serde_json, no
-  longer optional). CI's lint job writes the newest again and fails on a byte of
-  difference. **A version is frozen once committed** (item 75): the engine pins
+  longer optional). Before a release that touches it, write the newest again: not a byte
+  may differ. **A version is frozen once committed** (item 75): the engine pins
   each file's SHA-256 (`every_version_is_the_file_it_was`), so a new fit, other
   data, another name or layout is a new version beside the old.
-- **v1** holds 46 bodies (the 52 less Pass 69's six, listed with reasons under
+- **v1** holds 46 bodies (the 52 less the fitter's six, listed with reasons under
   `not_held`): A and D65 calibrations, and for 24 bodies the third
   (CoolWhiteFluorescent), each a ColorMatrix and ForwardMatrix rounded to 10⁻⁶
   with its fit's training and held-out ΔE2000; the spectral file and its
@@ -905,10 +891,9 @@ profile PIXL fitted for its body, from the named version of the database.
   on the chart PIXL finds A's and D65's white exactly and D50's within 0.0005
   in xy, where LibRaw's Adobe matrix is off by 0.014–0.025 (10–18% warm); real
   black and white levels move no held-out mean by 0.01.
-- CLI `--raw-colour pixl:<version>`; `probe` prints a `pixl colour` line. Node:
-  `SourceInfo.camera_colour` (types.d.ts).
+- CLI `--raw-colour pixl:<version>`; `probe` prints a `pixl colour` line (`SourceInfo.camera_colour`).
 - **Credits**: `data/camera-colour/NOTICE.txt` and rawtoaces-data's Apache-2.0
-  text are in every platform package's THIRD-PARTY-NOTICES.txt. The matrices are
+  text are in every package's THIRD-PARTY-NOTICES.txt. The matrices are
   PIXL's fits.
 
 **What LibRaw is not asked to do, refused by name** (`Unsupported "raw
@@ -931,7 +916,7 @@ tail, so the shim hands LibRaw its own stream (`CountingStream`, item 57) and
 (`PIXL_RAW_TRUNCATED`; whole files ask for none but the E-410 ORF's 818 bytes;
 `tests/libraw.rs`).
 
-**Cancelling inside `unpack`** (0.21.0, E6). A request's token reaches into
+**Cancelling inside `unpack`** (E6). A request's token reaches into
 LibRaw's decode: `raw::unpack` hands it to `Handle::unpack`, whose scoped
 watcher (5 ms) calls the shim's `pixl_raw_cancel` once it is set. That raises
 LibRaw's own flag (`setCancelFlag`; its dcraw-derived decoders read it between
@@ -953,17 +938,15 @@ quiet), so its progress ends at its report's `tiles`.
 **Orientation.** LibRaw's `flip` mapped to EXIF by LibRaw's own
 `"12435867"[flip]` (`sensor::exif_orientation`); the pixels are turned
 (`framing::orient`) in every mode, and the frame's EXIF carries no Orientation.
-`probe` says so as for a HEIF (Pass 72, breaking): orientation 1, the upright
+`probe` says so as for a HEIF (breaking): orientation 1, the upright
 size, the camera's value in `exif_orientation`. Every node that reads a RAW
 sees that upright frame: `ImageAnalysis` (all its kinds) answers on a portrait
 RAW exactly what it answers on the PNG `convert` wrote of it
 (`tests/raw_orientation.rs`, `tests/segment.rs`).
 
-**Fuzzed** (`fuzz/`, CI's `fuzz` job, every target two minutes on every pull
-request and push to `main`, Pass 92a): `raw_probe` and `raw_develop` under
+**Fuzzed** (`fuzz/`, by hand): `raw_probe` and `raw_develop` under
 AddressSanitizer, LibRaw and the shim compiled by clang with ASan and
-libFuzzer's coverage (item 58; `PIXL_LIBRAW_CXX`/`PIXL_LIBRAW_CXXFLAGS` in
-CI); seeds are every fetched RAW's first MiB. No
+libFuzzer's coverage (item 58; `PIXL_LIBRAW_CXX`/`PIXL_LIBRAW_CXXFLAGS`); seeds are every fetched RAW's first MiB. No
 crash so far; the RAW test suites under ASan with leak detection, clean.
 
 **The frame's EXIF** (`src/raw/exif.rs`; the shim holds at most 64 MiB of
@@ -984,7 +967,7 @@ sending an unknown file to LibRaw. A TIFF-rooted file whose IFD0 is an ordinary
 full-size image (no DNGVersion, SubIFDs or CFA, not a CR2) is probed as a TIFF
 first (`exif::looks_like_plain_tiff`); a DNG is always probed as a RAW.
 
-**The previews, probed (0.21.0, OBS-1).** `SourceInfo::raw_previews` lists a
+**The previews, probed.** `SourceInfo::raw_previews` lists a
 RAW's embedded previews in the order `EmbeddedPreview` tries them (LibRaw's
 listing by area, then length; a DNG's NewSubfileType-1 directories by area),
 without decoding a pixel: `format` (`Jpeg`, `Bitmap`, `JpegXl`, `Other`), the

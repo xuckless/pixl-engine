@@ -1,10 +1,10 @@
 //! # PIXL
 //!
-//! An image conversion engine that makes no decisions.
+//! A media engine that makes no decisions: photo, video, sound, vector, type,
+//! design, 3D and effects, as one typed [`graph`].
 //!
-//! The caller states the input format, the target geometry, the resampling
-//! kernel, the codec, every encoder parameter, the colour target, the thread
-//! count and which metadata to carry over. PIXL executes exactly that and
+//! The caller states everything: formats, geometry, kernels, codecs, every
+//! encoder parameter, colour, threads and metadata. PIXL executes exactly that and
 //! reports what it did, or returns an error naming the field to change. There is
 //! no routing heuristic, no device probing, no platform clamping, no silent
 //! fallback and no background work — batching, concurrency, progress and the
@@ -56,6 +56,8 @@
 
 // A type reachable from the public surface must be nameable from it.
 #![warn(unnameable_types)]
+// What only the AVIF encoder and libheif's decoder call.
+#![cfg_attr(not(feature = "libheif"), allow(dead_code))]
 use std::time::Instant;
 
 use crate::color::apply::Pixels;

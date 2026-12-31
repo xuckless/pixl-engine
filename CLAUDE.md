@@ -5,7 +5,8 @@ The index for anyone, human or AI, working on this crate. The roadmap is
 
 ## What PIXL is
 
-An imaging engine that **makes no decisions**. The caller states everything
+A media engine (photo, video, sound, vector, type, design, 3D, effects) that
+**makes no decisions**. The caller states everything
 (format, geometry, kernel or model, codec, every encoder parameter, colour
 target, threads, metadata). PIXL does exactly that and reports what it did, or
 returns an error naming the field to change. It will not write a file whose
@@ -33,8 +34,10 @@ evaluation paths.
 - **The CPU is the oracle**: bit-exact, the same at any thread count. **The
   GPU is the workhorse** (80–90% of visual work), held to a stated tolerance
   per op and per graph, not to bit-identity. `wgpu` on **Metal and Vulkan**,
-  then tuning for both. **WebGPU is dropped as a hard constraint** (no wasm /
-  storage-buffer-only / 7-binding ceiling).
+  then tuning for both; WebGPU comes with the web.
+- **Platforms:** Mac, Windows, Linux, iPhone, iPad and Android, all first-class,
+  each with binaries. The web is next, first-class too: every kernel stays
+  WebGPU-conformant WGSL. No code or doc treats one of them as a lesser target.
 - **SIMD waits** (2026-12-23). It is added only where a CPU path is measured to
   hold back 120 Hz, a high frame rate or an audio deadline.
 - **FLAC is the engine's audio format**, as JXL is its picture format. There is
@@ -46,10 +49,8 @@ evaluation paths.
 
 ## State of the tree
 
-- 0.23.0 (2026-12-30) is the one graph and the feature sprint (F1–F12), in
-  Rust and C.
-  `convert`, documents, comps and timelines all lower onto `src/graph/`; the
-  old evaluators are deleted.
+- 0.23.0 (2026-12-30) is the first public release: one graph, in Rust and C.
+  `convert`, documents, comps and timelines all lower onto `src/graph/`.
 - The order now is music, vectors and the host's own effects, then 1.0 (TODO.md
   M4, M5), with what 0.23.0 left out (M3). Apps are built in their own projects.
 - The GPU executor holds parity on Vulkan (RTX 5060) and Metal (M2 Pro). DX12
@@ -58,9 +59,10 @@ evaluation paths.
   not "proven".
 - One crate (D34). No model is built into it: a client brings its own through
   three ports ([model-ports.md](docs/engine/model-ports.md)).
-- Node, C and the agent package build and pass their tests on Linux. Apple's
-  Swift has not been compiled; Android ran in part on a JVM. The published
-  packages are 0.22.0.
+- **PIXL supplies Rust and C only** (D42): the source, and one C library for each
+  platform ([shipping.md](docs/engine/shipping.md)). A Node wrapper over C comes
+  later. Nothing has run on an iPhone, iPad or Android device yet.
+- **libheif is an off-by-default feature** (D45): the host decodes HEIC and AVIF.
 
 ## Contracts
 
@@ -96,8 +98,7 @@ evaluation paths.
   file, never from PIXL's own output.
 - A replaced path is deleted, not deprecated.
 - Keep the topic doc current when its code changes: settled work as its
-  contract, removed things in a line. Docs and the skill follow the code in the
-  same commit.
+  contract, removed things in a line. Docs follow the code in the same commit.
 - In a container, cap memory (`--memory=10g --memory-swap=10g`): an uncapped
   build or test run can freeze the machine.
 
@@ -105,21 +106,23 @@ evaluation paths.
 
 ```sh
 cargo build                                             # the engine
-cargo test --profile ci                                 # as CI builds it
+cargo test --profile ci --lib                           # the unit tests, as CI runs them
+cargo test --profile ci --features libheif              # every suite
 #   --features enhance              + the model suites (sh tests/models/fetch.sh once)
 #   --features schema --test schema             engine.schema.json is the types
 cargo check --profile ci --all-targets --features enhance   # between changes
 cargo clippy --all-targets --features enhance
-cargo run --profile ci --example schema --features schema -- bindings/agent/manifest/engine.schema.json
+cargo run --profile ci --example schema --features schema -- bindings/c/engine.schema.json
 cargo run --release --example pixl -- probe tests/images/jpeg_test.jpeg
-node skills/check.mjs            # after any change to the surface
+ci/package.sh linux-x64                                 # the C library as it ships
 ```
 
 - A Linux build environment is `ci/linux-dev.Containerfile`.
 - Fixtures: `sh tests/raws/fetch.sh`, `sh tests/colour/fetch.sh`. A missing
   fixture fails the test, it never skips.
 - Tests write into a temp directory; `tests/images/` holds sources only.
-- Shipping is Node (macOS arm64/x64, Windows x64). Linux is CI and dev.
+- CI is minimal (D43): one Linux check on a pull request, the wiki, and
+  `binaries.yml` by hand for a release. Never add to it without the owner.
 
 ## Map
 
@@ -147,9 +150,8 @@ node skills/check.mjs            # after any change to the surface
 | Sanity checks | [sanity-audit.md](docs/engine/sanity-audit.md) | `src/sanity.rs` |
 | Pitfalls, items 1–83 | [pitfalls.md](docs/engine/pitfalls.md) | — |
 | The audio runtime, FLAC | [audio.md](docs/engine/audio.md) | `audio/`, `src/graph/audio.rs` |
-| Bindings: Node, Electron, Apple, Android | [bindings.md](docs/engine/bindings.md) | `bindings/{host,node,c,apple,android}/` |
+| The C interface, and later bindings | [bindings.md](docs/engine/bindings.md) | `bindings/{host,c,apple,android}/` |
 | Building, shipping | [building.md](docs/engine/building.md), [shipping.md](docs/engine/shipping.md) | `ci/` |
-| The agent path | [agent README](bindings/agent/README.md), [refusals.md](docs/agent/refusals.md) | `bindings/agent/`, `skills/pixl-engine/` |
 | A host's guide | [integration.md](docs/integration.md) | — |
 
 

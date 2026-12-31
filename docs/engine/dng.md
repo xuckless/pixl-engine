@@ -4,7 +4,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 
 ## DNG (`src/dng/`)
 
-PIXL reads and writes DNG itself (Pass 6b), written from Adobe's Digital
+PIXL reads and writes DNG itself, written from Adobe's Digital
 Negative specification 1.7.1.0 (September 2023): `container.rs` walks the TIFF
 structure in place, `ljpeg.rs` is lossless JPEG both ways, `read.rs` the reader,
 `write.rs` the writer and the linear sink.
@@ -52,7 +52,7 @@ structure in place, `ljpeg.rs` is lossless JPEG both ways, `read.rs` the reader,
   in `Sensor` re-anchored at the stored image's (0, 0); DefaultCropOrigin is
   relative to the ActiveArea; planes in another order (CFAPlaneColor) are put
   back in order with the matrices' rows and the neutral.
-  **RowInterleaveFactor and ColumnInterleaveFactor** (E46, 0.21.0): the stored
+  **RowInterleaveFactor and ColumnInterleaveFactor**: the stored
   image (every strip or tile placed) is read as that many fields each way, the
   DNG SDK's row-interleaved image (`read::field_order`: field `f` holds rows
   `f, f + n, f + 2n, …`, the fields one after another), and every sample moved
@@ -67,7 +67,7 @@ structure in place, `ljpeg.rs` is lossless JPEG both ways, `read.rs` the reader,
   (`read::deinterleave`) copies the stored image into a second buffer of
   the same size, so an interleaved file's raw frame briefly holds two
   copies (a 45 MP 16-bit mosaic: about 90 MB each); a factor of 1 copies
-  nothing. Such files were refused as Unsupported before 0.21.0. Refused by name: staggered CFA layouts,
+  nothing.  Refused by name: staggered CFA layouts,
   SubTileBlockSize other than 1, signed or 32-bit integers, a
   LinearizationTable over floats; in the pixel modes, non-square photosites
   (DefaultScale).
@@ -90,7 +90,7 @@ structure in place, `ljpeg.rs` is lossless JPEG both ways, `read.rs` the reader,
 
 ### The opcode lists on the mosaic (`src/dng/opcode.rs`)
 
-Pass 60 (DNG 1.7.1 chapter 7).
+DNG 1.7.1 chapter 7.
 `RawMode::Develop` and `Scene` take `dng_opcodes: DngOpcodes { list1, list2:
 OpcodeUse::{Apply, Skip} }`, required (a break; Playroom applies both). A camera
 format ignores it. The maths of each opcode is on `OpcodeUse::Apply`.
@@ -139,8 +139,7 @@ format ignores it. The maths of each opcode is on `OpcodeUse::Apply`.
 - **Reported:** the `RawDecode` node's `MosaicValue::opcodes`, one
   `DngOpcodeLine` per opcode of both lists (list, index, ID, name, flags, ran,
   what it did or why not, the area).
-- **Measured:** `Skip` is the old reader byte for byte (14 renders of the nine
-  fetched DNGs hashed against `dev` 421ef3b); `Apply` changes only the two with
+- **Measured** on the nine fetched DNGs: `Apply` changes only the two with
   List1/2 corrections: the Pixel 6 Pro's four GainMaps take its sky's top
   corners from 0.36 of the top centre to 0.71–0.73 (the camera's own preview
   0.78–0.80), and the CHDK Canon's 9 591 photosites at 0 are patched, nothing
@@ -151,7 +150,7 @@ format ignores it. The maths of each opcode is on `OpcodeUse::Apply`.
 
 ### OpcodeList3 as a LensCorrection (`src/dng/lens.rs`)
 
-Pass 61. `dng_lens_correction(source: SourceInfo, raw: RawMode) ->
+`dng_lens_correction(source: SourceInfo, raw: RawMode) ->
 DngLensSuggestion { lens: Option<LensCorrection>, lines: Vec<DngOpcodeLine> }`,
 pure and advisory: it reads what `probe` returned and nothing else, and PIXL
 never runs OpcodeList3 on its own. `raw` is the develop the picture will have
@@ -198,7 +197,7 @@ file) or the reader's (a DNG):
 - 256 × 256 tiles, uncompressed or lossless JPEG with the caller's predictor
   (two components for a two-wide CFA, one per sample otherwise); a float frame
   uncompressed only (`encode.compression`).
-- **`DngCompression::JxlLossless { effort, interleave }`** (E46, 0.21.0):
+- **`DngCompression::JxlLossless { effort, interleave }`**:
   Compression 52546, each tile one lossless modular JPEG XL codestream (16 bits
   per sample, one channel, or three for a LinearRaw frame; libjxl's `effort`
   1–9, `encode.compression.effort`; encoded on one thread each, the tiles on
@@ -276,14 +275,12 @@ matrices and neutrals equal to LibRaw's single precision
 ProRAW 118 ms against 405); the lossy DNGs LibRaw cannot read develop. The CR2 →
 DNG, whole sensor: 28.27 MB in 0.31 s, the embedded original back byte for byte.
 The mosaic back bit for bit through PIXL's reader and LibRaw at every predictor
-was measured before the graph port and is **not pinned by a test now**. The X-E1 RAF's DNG: Scene of
+was measured and is **not pinned by a test now**. The X-E1 RAF's DNG: Scene of
 the DNG = Scene of the RAF within 1e-5. `LinearDng`: a Scene frame read back × `2^k`
-is the frame bit for bit. JPEG XL tiles (E46): the CR2's and the RAF's mosaic
+is the frame bit for bit. JPEG XL tiles: the CR2's and the RAF's mosaic
 back bit for bit through PIXL's reader at interleave 1 and the CFA's repeat,
 bytes identical at 1 and 5 threads (`tests/dng.rs`); the size and encode/decode
 time against lossless JPEG on the 25.5 MP CR2 and a 45 MP RAW is the by-hand
-`jpeg_xl_tiles_against_lossless_jpeg_timing` (`PIXL_DNG_JXL_RAWS`), **not yet
-run; E46 stays open until its figures are here** (Playroom measured whole-plane JPEG XL about 10% under LJ92 on three
-CR2s). **Removed:** rawler's DNG writer (Passes 2–5); its
-0.7.2 hashes the uncompressed file for OriginalRawFileDigest, so its check
+`jpeg_xl_tiles_against_lossless_jpeg_timing` (`PIXL_DNG_JXL_RAWS`), **not yet run; open until its figures are here** (Playroom measured whole-plane JPEG XL about 10% under LJ92 on three
+CR2s). rawler 0.7.2 hashes the uncompressed file for OriginalRawFileDigest, so its check
 refuses PIXL's (and the DNG SDK's) spec-conforming digest.

@@ -355,10 +355,9 @@ fn encoder(arena: bool) -> PromptEncoder {
             other => other.clone(),
         }
     }
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     let entry = ["models", "pending", "on_demand"]
         .iter()
         .flat_map(|l| roster[*l].as_array().unwrap().clone())

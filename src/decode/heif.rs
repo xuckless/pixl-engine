@@ -1,7 +1,7 @@
-//! HEIF / HEIC / AVIF decoding: via libheif, and on iOS and iPadOS via Apple's
-//! own decoder (`heif_image_io`, the decision of 2026-12-23), where
-//! libheif is not linked. The compile target decides; neither stands in for the
-//! other. What the container states is read here, the same on every platform.
+//! HEIF / HEIC / AVIF decoding: via libheif in a build with the `libheif`
+//! feature; without it, via Apple's own decoder on iOS and iPadOS
+//! (`heif_image_io`) and by the host everywhere else. The build decides, never a
+//! fallback. What the container states is read here, in every build.
 //!
 //! Handles 8-bit and high-bit-depth (10/12) sources. libheif hands back
 //! high-depth samples **right-aligned** in a `u16` — a 12-bit sample occupies
@@ -9,29 +9,45 @@
 //! scaling is exact and reverses exactly, because `(2^n - 1)` divides into
 //! 65535's range cleanly by construction.
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 use libheif_rs::{ColorSpace, DecodingOptions, HeifContext, ImageHandle, LibHeif, RgbChroma};
 
 use crate::color::Cicp;
 use crate::error::PixlError;
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 use crate::image::Image;
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 use crate::limits::Cap;
 use crate::metadata::{self, Meta};
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 use crate::request::Depth;
 use crate::request::InputFormat;
 use crate::source_info::{self, HeifCodec, HeifInfo};
 
 /// What decodes a HEIF on this platform, as reports name it.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) const DECODER: &str = "libheif";
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", not(feature = "libheif")))]
 pub(crate) const DECODER: &str = "ImageIO";
+#[cfg(not(any(target_os = "ios", feature = "libheif")))]
+pub(crate) const DECODER: &str = "nothing: the host decodes HEIF";
 
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", not(feature = "libheif")))]
 pub(crate) use super::heif_image_io::decode_heif_capped;
+
+/// Without libheif a HEIF's pixels are the host's to decode.
+#[cfg(not(any(target_os = "ios", feature = "libheif")))]
+pub(crate) fn decode_heif_capped(
+    _: &[u8],
+    _: usize,
+    _: crate::limits::Cap<'_>,
+) -> Result<crate::image::Image, PixlError> {
+    Err(PixlError::unsupported(
+        "HEIF pixels",
+        "this build has no HEIC or AVIF decoder: decode the file with the system's own and pass \
+         its pixels, or build PIXL with the `libheif` feature",
+    ))
+}
 
 /// What a file says of its primary image before any pixel of it is decoded:
 /// the size and channels a decode gives, and its metadata.
@@ -46,7 +62,7 @@ pub(crate) struct Header {
 
 /// The primary image's [`Header`]. Decoding a 48-megapixel HEIC to report its
 /// size would make `probe` cost as much as a conversion.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) fn header(data: &[u8]) -> Result<Header, PixlError> {
     let ctx = HeifContext::read_from_bytes(data)
         .map_err(|e| PixlError::decode(InputFormat::Heif, format!("libheif read: {e}")))?;
@@ -63,7 +79,7 @@ pub(crate) fn header(data: &[u8]) -> Result<Header, PixlError> {
 }
 
 /// The same from the container's boxes alone, which need no decoder.
-#[cfg(target_os = "ios")]
+#[cfg(not(feature = "libheif"))]
 pub(crate) fn header(data: &[u8]) -> Result<Header, PixlError> {
     use crate::gainmap::heif_boxes;
 
@@ -92,7 +108,7 @@ pub(crate) fn header(data: &[u8]) -> Result<Header, PixlError> {
 }
 
 /// The auxiliary types that say "alpha", for HEVC and for every other codec.
-#[cfg(target_os = "ios")]
+#[cfg(not(feature = "libheif"))]
 const ALPHA_TYPES: [&str; 2] = [
     "urn:mpeg:hevc:2015:auxid:1",
     "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha",
@@ -105,7 +121,7 @@ pub(crate) fn stored_size(props: &[([u8; 4], &[u8])]) -> Option<(u32, u32)> {
 }
 
 /// The size `item` is shown at: stored, then turned and cut as it states.
-#[cfg(target_os = "ios")]
+#[cfg(not(feature = "libheif"))]
 pub(crate) fn shown_size(data: &[u8], item: u32) -> Result<(u32, u32), PixlError> {
     let missing = || PixlError::decode(InputFormat::Heif, "an image states no size");
     let props = item_properties(data, item).ok_or_else(missing)?;
@@ -119,7 +135,7 @@ pub(crate) fn shown_size(data: &[u8], item: u32) -> Result<(u32, u32), PixlError
 /// (green, once converted) and the call succeeds. PIXL returns the error —
 /// and if the options cannot even be created, that is an error too, never
 /// a silent fall back to the non-strict default.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) fn strict() -> Result<DecodingOptions, PixlError> {
     let mut options = DecodingOptions::new().ok_or_else(|| {
         PixlError::decode(
@@ -138,7 +154,7 @@ pub(crate) fn strict() -> Result<DecodingOptions, PixlError> {
 /// threads say: `tiles × cores` threads at once. Past the process's thread
 /// limit (2 048 in a container by default: 73 tiles on 28 cores) the next
 /// tile's decoder cannot start.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(super) fn grid_hint(data: &[u8]) -> String {
     match heif_info(data) {
         Ok(Some(HeifInfo { grid: Some(g), .. })) => format!(
@@ -153,7 +169,7 @@ pub(super) fn grid_hint(data: &[u8]) -> String {
 /// [`decode_heif`], refusing the primary image the cap does not admit from
 /// its handle, before libheif decodes it. A subsampled picture's colour is
 /// made on `threads` (`heif_ycbcr`; the same samples at any count).
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) fn decode_heif_capped(
     data: &[u8],
     threads: usize,
@@ -287,7 +303,7 @@ pub(super) fn scale_to_full_range(data: &mut [u8], bits: u8) {
 }
 
 /// The inverse of [`scale_to_full_range`], for writing high-depth output.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub(crate) fn scale_from_full_range(data: &mut [u8], bits: u8) {
     if bits >= 16 {
         return;
@@ -305,7 +321,7 @@ pub(crate) fn scale_from_full_range(data: &mut [u8], bits: u8) {
 ///
 /// `data` is the whole file: libheif exposes no accessor for the `clli` and
 /// `mdcv` luminance boxes, so those are read from the container directly.
-#[cfg(not(target_os = "ios"))]
+#[cfg(feature = "libheif")]
 pub fn heif_meta(handle: &ImageHandle, data: &[u8]) -> Meta {
     use libheif_rs::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics};
 
@@ -677,7 +693,7 @@ pub(crate) fn item_properties(data: &[u8], primary: u32) -> Option<Vec<([u8; 4],
     )
 }
 
-#[cfg(all(test, not(target_os = "ios")))]
+#[cfg(all(test, feature = "libheif"))]
 mod tests {
     use super::*;
 

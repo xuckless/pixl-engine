@@ -1,8 +1,7 @@
-# Pass 98: the checks between stages, and the NaN-source audit
+# The checks between stages, and the NaN-source audit
 
 What PIXL guarantees about the numbers in its float pass, what checks it,
-and every place a non-finite value could come from with what Pass 98 did
-about it. The audit was made by reading the code on dev 27df207 (two
+and every place a non-finite value could come from with what was done about it. The audit was made by reading the code on dev 27df207 (two
 audits, one of `src/color/` and one of everything else, plus a hand check
 of the rows marked ✓); its line numbers are 27df207's.
 
@@ -67,8 +66,7 @@ reported and the same at any thread count; the file refusals.
 ## How the audit was decided
 
 **Tiers:**
-- **T1:** reachable with a legal request or a well-formed file. Fixed in
-  Pass 98, each by a stated clamp or a refusal by field.
+- **T1:** reachable with a legal request or a well-formed file. Fixed, each by a stated clamp or a refusal by field.
 - **T2:** an op or request parameter checked only for finiteness, where a
   finite but extreme value overflows. **No bound was added** (2026-10-07:
    refuse only what is already broken today). A saved Playroom
@@ -88,8 +86,7 @@ reported and the same at any thread count; the file refusals.
 **The enhance chain** needs no row of its own: a model step's input is
 clipped into `0..=1` (`clamp_unit`, counted in `input_clipped`), its
 output clamped into `0..=1` with NaN → 0 (`output_clamped`), and the
-stage's ingest and egress checks surround it. Since Pass 98 the step's
-report also counts what the model answered that was not a number
+stage's ingest and egress checks surround it. The step's report also counts what the model answered that was not a number
 (`ModelStepReport::non_finite`, row E1).
 
 ## Files: non-finite data accepted silently
@@ -172,7 +169,7 @@ report also counts what the model answered that was not a number
 | C9 | grade_run.rs:2168, 2605, 2746 | `2^exposure`, Inf at ≥ 128 | finite-only | T2 | covered by the per-op check, no bound |
 | C10 | grade_run.rs:2608–2629 | lift/gain, gamma, contrast, saturation overflow | finite-only | T2 | covered by the per-op check, no bound (Playroom's contrast −0.2 stays legal) |
 | C11 | grade_run.rs:3148, 3167; grade.rs:976 | spline Δx subnormal; **ParametricCurve splits 1.4e-45 / 1−2⁻²⁴ give 0/0** | legal values | T1 | refused: control points closer than 1e-6 (`CURVE_DX_MIN`), and splits whose points come that close. 1e-6, not the 1e-4 proposed: Playroom spaces points 1e-4 apart, and 35% of its pairs are below f32(1e-4); no bound on `y` |
-| C12 | grade_run.rs `luminance_move` | refine `(s(y) − f0)/y`, y → 0⁺ (and `LumaPrimary`'s, 0.21.0, the same function) | negative blue luma | T1 | y floored at 1e-6, counted in `clamped_samples` |
+| C12 | grade_run.rs `luminance_move` | refine `(s(y) − f0)/y`, y → 0⁺ (and `LumaPrimary`'s, the same function) | negative blue luma | T1 | y floored at 1e-6, counted in `clamped_samples` |
 | C13 | grade_run.rs:3336, 3342, 2439, 2398 | CDL, mixer rows, AddColor unbounded | finite-only | T2 | covered by the per-op check, no bound (Playroom's mixer saves up to 28 696) |
 | C14 | effects.rs:221–272 | Vignette centre/half_size overflow | finite-only | T2 | covered by the per-op check, no bound |
 | C15 | hdr.rs:94–202 | HLG γ ≤ 0 below ~2.2 nits | `hdr.peak_nits` in (0, 10 000] | T1 | γ held at ≥ 0.5 (`HLG_GAMMA_MIN`), the formula's value at about 21.5 nits; nothing changes above that. No refusal: a peak from a file's clli or a typed export peak must not become one |
@@ -180,22 +177,22 @@ report also counts what the model answered that was not a number
 | C17 | hdr.rs:397, 458 | Hable Inf/Inf at x > 4.8e19 | extreme | T3 | check |
 | C18 | perceptual.rs:148 | `pq_nits` denominator ≤ 0 for ICtCp ≳ 1.99 | extreme | T3 | check |
 | C19 | pixlrgb.rs:303 | the step guard's `after` left NaN | upstream NaN | T1 | zeroed, as `clip` does |
-| C19g | gpu/guard.wgsl (Pass 116d) | the step guard on a GPU session | upstream NaN | — | left as it is, uncounted, for the final `grade (gpu)` check to refuse: on the CPU the op's own check refuses a NaN before the guard sees it, so zeroing it on the device would render what the CPU refuses. The guard's decision (colour or not) runs in double-single (about 48 bits), the CPU's f64 decision but within about 1e-14 of the tolerance line; its pull is f32 |
+| C19g | gpu/guard.wgsl | the step guard on a GPU session | upstream NaN | — | left as it is, uncounted, for the final `grade (gpu)` check to refuse: on the CPU the op's own check refuses a NaN before the guard sees it, so zeroing it on the device would render what the CPU refuses. The guard's decision (colour or not) runs in double-single (about 48 bits), the CPU's f64 decision but within about 1e-14 of the tolerance line; its pull is f32 |
 | C20 | lut.rs:378, 448 | subnormal domain range: inv = Inf | a .cube DOMAIN | T1 | a domain narrower than 1e-6 refused (`lut`, `DOMAIN_MIN_RANGE`) |
 | C21 | lut.rs:415–710 | ScaleHeadroom tiny DOMAIN_MAX; ExtendSlope `t` unclamped | .cube | T1 | DOMAIN_MAX below 1e-6 refused for ScaleHeadroom; ExtendSlope's `t` held at ±2^14 domains (already counted in `beyond`) |
 | C22 | cms.rs:1313, 1358 | out-of-segment → −1e22 (lcms parity) | r > 1e16 | T3 | check |
 | C23 | dither.rs:43–75 ✓ | NaN → code 0; F32 written as is | upstream NaN | T1 | check (egress checks before `quantise`; the F32 output is checked) |
 | C24 | hdr.rs, denoise.rs, detail.rs, master.rs | overflow near f32::MAX only | extreme | T3 | check |
 | C25 | encode/pixels.rs:41 | F16 of \|v\| > 65504 → ±Inf | unbounded F32 | T1 | refused (`encode.sample`), naming the pixel and channel |
-| C26 | smoothing.rs `field` | `in_k / Y_in` unbounded once `Y_in` cancels (mixed signs): ℓ ≈ 16 stops at the floor, `Δc` ≈ 1e4, finite but spread a reach wide as blobs | a wider source's saturated colour in a P3 stage | T1 | Pass 126: at an input with a channel below 0, `apply` takes ℓ = 0 (`Δc = out − in`, the guide `Σ w·\|v\|`), `transfer` measures both lumas as `Σ w·\|v\|`, and the Decision copy (`smooth_chroma`) takes its chroma about the same; counted in the line ("N with a negative channel"); every other pixel bit for bit |
-| C26b | smoothing.rs `field`, `apply` | a pixel near zero (an additive op takes `Y_out` to 0 from a positive input: Tone's Shadows/Blacks, a negative lift): ℓ ≈ −17 stops beside −1; the guided filter's fit, not a convex mean, extrapolated `ℓ'` to about +5 stops on the pixels around it (gains of 26–31, Playroom's measure), finite but white (E63: 798–19 019 whitened pixels on a test photo) | Tone, ColorGrade, Qualifier with Shadows/Blacks/lift below 0; a lift from near black | T1 | E63 (0.21.0): at an output channel below 0, a luma below 2^−12 or a change past 4 stops, `apply` (ℓ filtered) and `transfer` take ℓ = 0 (`Δc = out − in`); the filtered `ℓ'` is held in the range of `ℓ` over the filter's footprint (frame-anchored cells, inside `reach`); counted in the line ("N near zero", "N with the smoothed gain held"); Dehaze (ℓ never filtered) unchanged |
-| C27 | grade_run.rs `apply_vibrance`, `apply_hsl_bands` | clamped their input at 0 for the HSV read (counted in `clamped_samples`), so the out-of-gamut part was lost before Full HDR's gamut step, and a smoothed op handed it back | negative input | T1 | Pass 126: the clamp removed. Both decide on the in-gamut copy; Vibrance scales the signed sample about its luma, HslBands adds `gain · min(v_k, 0)` back. Nothing is floored, so nothing is counted |
+| C26 | smoothing.rs `field` | `in_k / Y_in` unbounded once `Y_in` cancels (mixed signs): ℓ ≈ 16 stops at the floor, `Δc` ≈ 1e4, finite but spread a reach wide as blobs | a wider source's saturated colour in a P3 stage | T1 | at an input with a channel below 0, `apply` takes ℓ = 0 (`Δc = out − in`, the guide `Σ w·\|v\|`), `transfer` measures both lumas as `Σ w·\|v\|`, and the Decision copy (`smooth_chroma`) takes its chroma about the same; counted in the line ("N with a negative channel"); every other pixel bit for bit |
+| C26b | smoothing.rs `field`, `apply` | a pixel near zero (an additive op takes `Y_out` to 0 from a positive input: Tone's Shadows/Blacks, a negative lift): ℓ ≈ −17 stops beside −1; the guided filter's fit, not a convex mean, extrapolated `ℓ'` to about +5 stops on the pixels around it (gains of 26–31, Playroom's measure), finite but white (E63: 798–19 019 whitened pixels on a test photo) | Tone, ColorGrade, Qualifier with Shadows/Blacks/lift below 0; a lift from near black | T1 | E63: at an output channel below 0, a luma below 2^−12 or a change past 4 stops, `apply` (ℓ filtered) and `transfer` take ℓ = 0 (`Δc = out − in`); the filtered `ℓ'` is held in the range of `ℓ` over the filter's footprint (frame-anchored cells, inside `reach`); counted in the line ("N near zero", "N with the smoothed gain held"); Dehaze (ℓ never filtered) unchanged |
+| C27 | grade_run.rs `apply_vibrance`, `apply_hsl_bands` | clamped their input at 0 for the HSV read (counted in `clamped_samples`), so the out-of-gamut part was lost before Full HDR's gamut step, and a smoothed op handed it back | negative input | T1 | the clamp removed. Both decide on the in-gamut copy; Vibrance scales the signed sample about its luma, HslBands adds `gain · min(v_k, 0)` back. Nothing is floored, so nothing is counted |
 | C29 | glow.rs `halation`, `bloom` (E41, E42) | a huge excitation or picture through three box means | an HDR highlight or a float source's 1e4 | T1 | the box mean's samples are held at ±2^28 (C5), so the glow is at most `amount × c × 2^28`: finite. The knee's `smoothstep` at `softness` 0 is a step, never 0/0. Covered by the per-op check; `tests/sanity.rs` runs both at their range ends |
 | C30 | effects.rs `grain` (E43) | a stated response curve's weight; the colour axes' `unit` | a curve with `y` past 2; a luma whose axis has length 0 | T1 | `y` refused outside `0..=2` (`….response.Curve.points[i].y`), the curve monotone between points, so `w` stays in `0..=2`; an axis of length 0 (no RGB luma does that) is taken as 0, never divided by |
 | C31 | perceptual.rs `PlannedDensity::apply` (E44) | `pq_nits(i) × 2^(−stops)`, `stops` within ±1 | extreme, as C18 | T3 | as PerceptualHsl: a non-finite result leaves the pixel as it was; a chroma below 1e-4 is not moved |
-| C28 | grade_run.rs `apply_primary` (gamma, hue shift), `apply_curves` (hue curves) | the hue steps clamped their input at 0 for the HSV round trip, and the gamma floored a negative before its power (both counted in `clamped_samples`) | negative input, or a negative made earlier in the op (saturation, contrast) | T1 | Pass 126b: the hue steps rotate the in-gamut copy and add the part below 0 back (`rotate_in_gamut`); `hue_vs_saturation` scales the signed sample; the gamma is the identity below 0. `Ctx::clamp_non_negative` is gone. NaN-free: no power or HSV read sees a negative |
+| C28 | grade_run.rs `apply_primary` (gamma, hue shift), `apply_curves` (hue curves) | the hue steps clamped their input at 0 for the HSV round trip, and the gamma floored a negative before its power (both counted in `clamped_samples`) | negative input, or a negative made earlier in the op (saturation, contrast) | T1 | the hue steps rotate the in-gamut copy and add the part below 0 back (`rotate_in_gamut`); `hue_vs_saturation` scales the signed sample; the gamma is the identity below 0. `Ctx::clamp_non_negative` is gone. NaN-free: no power or HSV read sees a negative |
 | C29 | grade_run.rs `apply_curves` (`hue_vs_luma`, 0.21.0, E71) | `2^(y·w)` overflows to ∞ for a finite `y` ≳ 128 stops | finite-only | T2 | covered by the per-op check, no bound (as C9) |
-| C30 | grade_run.rs `apply_luma_primary`, `gain_balance_gains` (0.21.0, E78, E75) | lift/gain/gamma overflow (as C10); a gain balance's white outside the stage's primaries (sRGB at 1667 K: blue −0.07) would make a negative or infinite gain | finite-only; legal Kelvin and tint | T2 / T1 | lift/gain/gamma: covered by the per-op check, no bound. The gain balance: refused at plan by `….temperature_kelvin` (or `….tint` when the untinted white is inside) when a channel of the stated white is ≤ 1e-6 |
+| C30 | grade_run.rs `apply_luma_primary`, `gain_balance_gains` | lift/gain/gamma overflow (as C10); a gain balance's white outside the stage's primaries (sRGB at 1667 K: blue −0.07) would make a negative or infinite gain | finite-only; legal Kelvin and tint | T2 / T1 | lift/gain/gamma: covered by the per-op check, no bound. The gain balance: refused at plan by `….temperature_kelvin` (or `….tint` when the untinted white is inside) when a channel of the stated white is ≤ 1e-6 |
 
 ## Enhance
 

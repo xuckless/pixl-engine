@@ -10,9 +10,9 @@ gives the same picture every time.
 
 | | Milestone | What it gives | Size |
 |---|---|---|---|
-| **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | **Public 2026-12-30.** Left: CI green, values, a fuzz soak: S |
+| **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | **Public 2026-12-30.** Left: values, a fuzz soak: S |
 | **[M2](#m2--the-gpu-tested)** | The GPU, tested | The same picture on Vulkan and Metal | **Passed 2026-12-30** on both drivers |
-| **[M3](#m3--0230)** | 0.23.0, then 0.24.0 | Depend on a released version | 0.23.0: ready, tagged when CI is green. 0.24.0: M |
+| **[M3](#m3--0230)** | 0.23.0, then 0.24.0 | Depend on a released version | 0.23.0: 2026-12-30. 0.24.0: M |
 | **[M4](#m4--music-vectors-and-your-own-effects)** | Music, vectors and your own effects | Tested as they are, then their gaps closed | L |
 | **[M5](#m5--the-road-to-10)** | The road to 1.0 | Fast by measured numbers, on every platform, with an API that holds | L |
 
@@ -30,12 +30,12 @@ find comes back as fixes.
 | Proofs | 248 theorems in Lean 4: the working space, the curves, the tone maps, the grade's formulas, Rec.709 and Y′CbCr |
 | GPU against CPU | 2026-12-30: every case passes on an RTX 5060 (Vulkan, driver 620.85.02) and an M2 Pro (Metal, macOS 27.3), whole camera files included, and again with validation on |
 | Your decoder and encoder | From Rust and C. FFmpeg tested, every other one on paper only ([the list](docs/guide/bring-your-own-codec.md#decoders-and-encoders-by-platform)) |
-| Public CI | The licence check and the lints pass. The test jobs have not run to the end yet: they wait for the RAW files' mirror (`raws-r1`), which is uploading |
+| Public CI | One Linux check on a pull request, and the C library for every platform by hand (D43) |
 | Known flaws in dependencies | None in what the engine links, 2026-12-30: serde_json updated. rustybuzz and ttf-parser are sound but no longer maintained (M4). Dependabot watches the rest |
 | Fuzzing |
-| Windows, iOS, Android, wasm | The current engine has never run there |
+| Platforms (D44) | Linux: every suite. Mac: every suite but the model ones, and Metal. Windows: the unit tests. iPhone, iPad and Android: built, never run on a device. Web: not started |
 | Speed at 120 Hz, 4K playback, live sound | Never measured |
-| An app on the graph API | None. The two published apps are on 0.22.0 |
+| An app on it | None yet |
 
 ## M1 — Proven and public
 
@@ -48,16 +48,13 @@ a font's looping charstrings are bounded; every orientation has its values.
 
 **Left:**
 
-1. **CI green on the public repository**, every job. raw.pixls.us does not answer
-   GitHub's machines, so the test files come from the `raws-r1` release.
-2. **The model suites in the weekly run**, once `models-r1` is up.
-3. **Values for what still has none.** Expected values come from a closed form, a
+1. **Values for what still has none.** Expected values come from a closed form, a
    specification or a reference file, never from what the engine prints.
-4. **One overnight fuzz soak**, every target.
+2. **One overnight fuzz soak**, every target, and every suite with real models.
 
-**Not in it:** a release, new features, GPU parity (M2), any platform but Linux.
+**Not in it:** a release, new features, GPU parity (M2).
 
-**Done when:** 0 failures, CI green on the public repository, and every node
+**Done when:** 0 failures, and every node
 family has a test that fails when its numbers are wrong.
 
 ## M2 — The GPU, tested
@@ -70,32 +67,29 @@ every orientation and the whole camera files included, and again with
 `PIXL_GPU_VALIDATE=1`. What a kernel got wrong (PQ, the PPG demosaic on Metal)
 was fixed in the kernel; no tolerance was widened.
 
-**It stays true by:** a run on both before every release that changed a kernel,
-and software Vulkan in CI, which has yet to pass there once (M1).
+**It stays true by:** a run on both before every release that changed a kernel.
 
-**Not in it:** tuning for speed (M5), Windows, iPad and Android.
+**Not in it:** tuning for speed (M5); Windows, iPhone, iPad and Android, which are M5's.
 
 ## M3 — 0.23.0
 
-**0.23.0** is the first release of the one graph, as source, in Rust and C (D41).
-The npm packages stay at 0.22.0. Everything is in the tree; it is tagged when
-M1's CI is green and the full suite has passed on that commit.
+**0.23.0** is the first public release, in Rust and C, with a library for every
+platform (D44).
 
 **0.24.0** is what 0.23.0 left out:
 
 1. **The API pass:** one name per idea; units and refusals on every public item;
    nothing public that need not be.
 2. **What builds where** (D30): codecs, RAW, ONNX and GPU as Cargo features with a
-   named set per platform. wasm gets one day's trial first: Little CMS is C, and
-   the answer decides the rest.
+   named set per platform (D44). The web's needs Little CMS, which is C, built
+   for wasm.
 3. **The C header is a contract:** versioned, documented, checked for breaks in
    CI. Other languages are generated from it, not written by hand.
 4. **A worked example for every port:** a decoder, an encoder, an effect in Rust, a model,
    and a generative model whose answer lands as layers.
-5. **A migration guide from 0.22.0** for the published apps, then the npm packages
-   on the graph.
+5. **A Node wrapper over the C interface.**
 
-**Not in it:** new features; new bindings; the frozen API (that is 1.0).
+**Not in it:** new features; bindings beyond Node's; the frozen API (that is 1.0).
 
 **0.24.0 is done when** each declared set builds in CI, a break in the header
 fails it, and M2's parity holds on the released commit.
@@ -217,8 +211,8 @@ So that an app can put a picture on screen without copying it:
 
 ### Every platform
 
-1. **Windows** on Vulkan. **Metal on an iPad** (the Mac is M2's). **Android** on
-   a device. **wasm** if M3's trial held.
+1. Parity on a device for each of D44's: **Windows** and **Android** on Vulkan,
+   **iPhone** and **iPad** on Metal. Then the **web**, on WebGPU and wasm.
 2. **The codec table's "should work" becomes "tested"**, one platform's own
    decoder and encoder at a time: VideoToolbox, Media Foundation, MediaCodec,
    VA-API.
@@ -278,11 +272,9 @@ Locked 2026-12-14 and 15:
 |---|---|
 | D1 | Every feature of the port moves onto the graph; none is dropped |
 | D2 | History, snapshots, project files, the render queue and the playback clock are the host's. The engine has `Edit` by UID, a pure `apply_edits` with inverses, and pure queries |
-| D3 | WebGPU dropped. `wgpu` on Metal and Vulkan (DX12 was here until D24), then tuning for both |
-| D4 | Bindings come after the refactor; a released host stays on 0.22.0 until then |
+| D3 | `wgpu` on Metal and Vulkan first (DX12 was here until D24), then tuning for both. WebGPU with the web (D44) |
 | D4a | A clean break: `convert`'s request and bytes are not held; a moved output is recorded with its reason |
 | D5 | PDF/AI through a pure-Rust reader, a stated subset, the rest in `skipped`. EPS is refused beyond its preview |
-| D6 | pixl-agent moves to UID edits over the graph calls |
 | D9 | Two crates: a core with no C dependency (graph, nodes, CPU oracle, GPU executor) and a codecs crate (decoders, encoders, RAW, DNG, gain maps, transcodes), on by default for desktop. The core's `PixelSource` takes decoded pixels with their colour stated (see D34) |
 | D12 | No blanket CPU SIMD; narrow SIMD on CPU-only paths |
 | D13 | The scope is a True Media Engine, Lightroom to FL Studio; real-time audio has its own runtime (S12) |
@@ -303,9 +295,9 @@ Locked 2026-12-14 and 15:
 
 | # | Decision |
 |---|---|
-| D28 | **The first graph release is Rust only.** The bindings (Node, Apple, Android) come after it; they stay in the tree and compile, and are not release gates (narrows D18 and gate 10) |
+| D28 | **Rust first, then the C library** (D42, D44) |
 | D29 | **Many crates, split before that release**, so a project takes what it uses (widens D9's two). Withdrawn by D34 |
-| D30 | **Every platform has a declared subset that builds for it**: macOS, iOS, iPadOS, Windows, Linux, Android and wasm. What a platform cannot have is left out of its subset by name, never at run time. wasm is a build target again for its subset (narrows D3, which dropped WebGPU as a constraint on every kernel: those stay unconstrained) |
+| D30 | **Every platform has a declared subset that builds for it**: macOS, iOS, iPadOS, Windows, Linux, Android and wasm. What a platform cannot have is left out of its subset by name, never at run time. wasm is a build target again for its subset (widened by D44) |
 | D31 | **No model ships with the engine, and none is chosen.** Every feature a model can drive (demosaic, denoise, enhance, upscale, segment, prompt, concept, inpaint, faces, depth, flow) has a port that a client's own implementation plugs into; ONNX Runtime becomes one implementation of it |
 | D32 | **Generative models plug in the same way** (pictures and layers, video, audio): the engine defines what is asked and what comes back, as layers of the graph under UIDs. The client makes the call; the engine makes no network request |
 | D33 | **The agent path reaches the whole engine**, not the photo alone: any graph, by edits under UIDs |
@@ -316,12 +308,16 @@ Locked 2026-12-14 and 15:
 | # | Decision |
 |---|---|
 | D35 | **The engine is public under MPL-2.0.** A badge is asked for in the README, never required |
-| D36 | **The C interface is the one foundation for other languages.** The Node addon keeps building and is not extended |
+| D36 | **The C interface is the one foundation for other languages.** (D42) |
 | D37 | **Every decoder and encoder can be the host's own**, for pictures, video and sound. What does not work is written down ([bring-your-own-codec.md](docs/guide/bring-your-own-codec.md)). What is plugged in is the host's to license |
 | D38 | **`pixl-demosaic-v1` is for raw photographs only**, Bayer and X-Trans |
 | D39 | **Formulas follow their proofs.** A change to a proved formula changes the proof with it, and a new one is proved |
 | D40 | **After going public: the GPU tested, 0.23.0, then music, vector export and the host's own effects, then 1.0. Apps are built in their own projects** (2026-12-30). This ends "no new features until the release" of 2026-12-27 |
-| D41 | **0.23.0 goes out right after the repository is public, as source for Rust and C** (2026-12-30). The API pass, the per-platform feature sets, the header check, the examples and the migration guide follow in 0.24.0 |
+| D41 | **A release is the source and one C library for each platform**, on GitHub (the owner, 2026-12-30) |
+| D42 | **Rust and C are what PIXL supplies** (the owner, 2026-12-30). A Node wrapper over C comes later |
+| D43 | **CI is the minimum** (the owner, 2026-12-30): one Linux check on a pull request, the wiki, and the libraries by hand for a release. Nothing is added without the owner |
+| D44 | **The platforms are Mac, Windows, Linux, iPhone, iPad and Android, each first-class with binaries of the C library. The web follows, first-class too** (the owner, 2026-12-30). Replaces every earlier line that made one of them lesser |
+| D45 | **The host decodes HEIC and AVIF** (the owner, 2026-12-30). libheif is an off-by-default feature and in no library PIXL ships; iPhone and iPad use Apple's ImageIO (D27) |
 
 Made 2026-12-23, and open to revision:
 
@@ -343,7 +339,7 @@ Made 2026-12-23, and open to revision:
 - No implicit state: a mode is one enum, its data on its variant, every match
   exhaustive.
 - Every public item has a doc comment: what it does, units, what is refused.
-- Docs and the skill follow the code in the same commit.
+- Docs follow the code in the same commit.
 - "Present in the tree" is not a status. A row is done when its gate has run,
   with the date.
 

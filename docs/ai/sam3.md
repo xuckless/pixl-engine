@@ -3,7 +3,7 @@
 The engine side is `src/ai/concept.rs` and `src/ai/clip_bpe.rs`. SAM 3 and
 EfficientSAM3 EV-M have run through it against upstream on the same pixels;
 the figures are each roster entry's `measured`
-(`bindings/models/roster.json`). This page says what exists, what an export
+(`tests/models/roster.json`). This page says what exists, what an export
 looks like, and how to run the model test.
 
 ## What it does
@@ -62,7 +62,7 @@ it runs, as is a missing one.
 | `sam3_text_encoder.onnx` | `tokens` int64 [1,32] | `language_features` [32,1,256], `language_padding` [1,32] (1.0 = padding), `language_embeds` [32,1,1024] |
 | `sam3_decoder.onnx` | the encoder's and text encoder's outputs, `exemplar_boxes` [N,1,4], `exemplar_labels` int64 [N,1] | `pred_logits` [1,Q,1], `pred_boxes` [1,Q,4], `pred_masks` [1,Q,h,w], `presence_logit` [1,1] |
 
-The ref in `bindings/models/roster.json` (`on_demand`, id `sam3`; `pending` until Pass 95a) names these
+The ref in `tests/models/roster.json` (`on_demand`, id `sam3`) names these
 and deserialises into the engine's types. Community exports exist
 (greenjava/sam3-onnx on Hugging Face: a 644² FP16 vision encoder, a text
 encoder on `[nc,32]` tokens and a decoder with `text_features [32,nc,256]`,
@@ -103,7 +103,7 @@ The export is `tests/models/export/export_sam3.py`, verified against torch;
 
 ## Licence
 
-The SAM License (Meta, last updated 2025-11-19), `bindings/models/licences/sam3.txt`:
+The SAM License (Meta, last updated 2025-11-19), `tests/models/licences/sam3.txt`:
 use, reproduction, distribution and modification are allowed, commercial use
 included. Redistribution carries a copy of the licence and Meta's
 attribution, and trade controls (sanctions) apply. PIXL's use falls under its terms (2026-10-03). The tokenizer's merges are OpenAI CLIP's

@@ -4906,6 +4906,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "libheif")]
     fn encoder_parameter_ranges_name_the_field_that_is_wrong() {
         let req = base(
             InputFormat::Png,

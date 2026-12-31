@@ -16,7 +16,7 @@ The roster's ``scunet_color_real_psnr.onnx`` (Heliosoph's export) has 6-D
 and 5-D transposes and 56 Einsums; CoreML stops at rank 5 and refuses it at
 load (Pass 95a). The architecture below is upstream's
 ``models/network_scunet.py``, transcribed under its licence (Apache-2.0,
-Copyright Kai Zhang; the full text is ``bindings/models/licences/scunet.txt``)
+Copyright Kai Zhang; the full text is ``tests/models/licences/scunet.txt``)
 with one change, as Apache-2.0 §4(b) asks to be stated: **the window
 attention is rewritten at rank ≤ 4** (batch 1 folded; the window partition
 through 4-D reshapes and transposes; matmul for the two Einsums; the shifted

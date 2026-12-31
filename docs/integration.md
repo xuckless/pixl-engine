@@ -1,6 +1,6 @@
 # Integrating PIXL
 
-Current host guide for the graph-era engine (2026-12-15). The full API and
+A host's guide. The full API and
 contracts are in [docs/engine/surface.md](engine/surface.md), the graph and node
 kinds in [docs/engine/graph.md](engine/graph.md), and the other topic docs are
 indexed in [CLAUDE.md](../CLAUDE.md).
@@ -16,14 +16,17 @@ pixl-engine = { git = "https://github.com/xuckless/pixl-engine", tag = "v0.23.0"
 
 [building.md](engine/building.md) lists the native prerequisites.
 
-**Node.** `@xuckless/pixl-engine` is on GitHub Packages, which asks for a token
-to install, even for a public package. See
-[bindings/node/README.md](../bindings/node/README.md#install). The published
-0.22.0 package has the pre-graph API.
+**C.** Each [release](https://github.com/xuckless/pixl-engine/releases) has the
+library for Linux, Windows, Mac, iPhone and iPad, and Android, with its header
+[pixl.h](../bindings/c/include/pixl.h) ([shipping.md](engine/shipping.md)). Every
+other language goes through it; a Node wrapper comes later.
+
+**HEIC and AVIF are yours to decode** with the system's own decoder: pass PIXL the
+pixels. iPhone and iPad builds read them through Apple's.
 
 The engine is licensed under the [Mozilla Public License 2.0](../LICENSE).
 
-## What the engine is now
+## What the engine is
 
 - **The graph is the engine (`src/graph/`).** `convert` is
   the request-shaped convenience: it probes the source, lowers a
@@ -37,51 +40,40 @@ The engine is licensed under the [Mozilla Public License 2.0](../LICENSE).
   }
   ```
 
-  There is no `ConvertReport` on this path: read `ConvertGraphReport::written`
+  Read `ConvertGraphReport::written`
   for what was written, `render.outputs` for the named outputs (`file`,
   `inspect`, `measure`, `companion`, `beside`), `render.nodes` for each
   `NodeReport` (`kind`, `rect`, `exact`, `detail`, `micros`, `device`,
   `parity`), `render.checks` for `CheckReport`s and `render.transfers` for
-  CPU↔GPU moves. The old stage report fields (`report.color`, `report.loss`,
-  `report.raw`, `report.retouch`, `report.held`, `ConvertReport::pixels` and
-  the like) are gone.
-- **The clean break is intentional (decision D4a).** The old `linear_resample`,
-  `grade_device`, `held`, `mask_planes` and `hold_refines` request fields are
-  gone; the graph always works in linear PixlRGB with straight alpha in its
+  CPU↔GPU moves.
+- **The graph always works in linear PixlRGB with straight alpha in its
   own plane and one rounding at the sink. A field the lowering does not carry
   is refused by name. `probe` still reads the container and its colour
   metadata without decoding pixels; `transcode` still holds the byte-exact
   DNG write and JPEG↔JXL repacks outside the graph.
 - **Measurements and analyses are nodes.** `Measure`, `MaskMeasure`,
   `RawNoise`, `PromptSegment` and `ImageAnalysis` output `Value::Measurement`;
-  `InspectPlane`/`GradeProbe` output planes. The former file-reading calls
-  (`analyze`, `segment`, `faces`, `measure_mask`, `raw_noise`, `region_reach`,
-  `prompt_embedding`, `segment_prompt`, `suggest_upright`,
-  `suggest_lateral_ca`, `suggest_heal_source`) are gone from the Rust surface.
+  `InspectPlane`/`GradeProbe` output planes.
 - **Documents, comps, timelines, effects, text and scenes are on the graph.**
   Their data models lower through `graph::lower` (`graph_from_document`,
   `graph_from_comp`, `graph_from_timeline`, importers for PSD/GIF/TIFF, PDF/AI,
   EPS preview, SVG, glTF). History, snapshots, project I/O, the render queue
   and the playback clock belong to the host (decision D2); `apply_edits` with an
-  inverse and pure queries (`hit_test_bounds`, `snap_candidates`, …) replace
-  the old session evaluators. Impure host state lives in the caller's
+  inverse and pure queries (`hit_test_bounds`, `snap_candidates`, …) are
+  the engine's part. Impure host state lives in the caller's
   `RenderCache`.
 - **The CPU is the oracle and the GPU is the workhorse.** CPU output is
   bit-identical at any `threads` count. A graph render chooses `Placement`
   (`Cpu`, `Gpu(GpuTarget)`, `PerNode { gpu, cpu_nodes }`); GPU nodes are held
   to the stated per-op/per-graph parity classes, a node with no kernel is
   refused by `nodes[<uid>]`, and nothing falls back to the CPU. See
-  [graph.md](engine/graph.md#the-gpu-executor-srcgpu-s6) for the 45 of 104
-  kinds that have kernels (Vulkan verified on Linux; Metal not yet run; Windows runs on Vulkan, DX12 is dropped).
+  [graph.md](engine/graph.md#the-gpu-executor-srcgpu-s6) for the
+  kinds that have kernels (verified on Vulkan and Metal; Windows is to run on Vulkan).
 
 ## Bindings
 
-The bindings on `main` (`bindings/node`, `bindings/c`, `bindings/apple`,
-`bindings/android`) and the agent tools (`bindings/agent`) are on the graph API;
-[bindings.md](engine/bindings.md) says what has run. None of this is in a
-published release: `@xuckless/pixl-engine`, `@xuckless/pixl-models` and
-`@xuckless/pixl-agent` 0.22.0 have the earlier `convert` request and report.
-Decision D4 keeps a released host on 0.22.0 until the next release.
+PIXL supplies Rust and C ([bindings.md](engine/bindings.md)). A Node wrapper
+over the C interface comes later.
 
 ## First calls
 

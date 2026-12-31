@@ -86,10 +86,9 @@ fn fill(value: &Value, host: &Value) -> Value {
 
 /// Model `id`'s ref from the roster (`models` or `pending`), on the CPU.
 fn model(id: &str) -> DemosaicModel {
-    let roster: Value = serde_json::from_str(
-        &std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap(),
-    )
-    .unwrap();
+    let roster: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
+            .unwrap();
     let entry = ["models", "pending"]
         .iter()
         .flat_map(|list| roster[*list].as_array().unwrap())

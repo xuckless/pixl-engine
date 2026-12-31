@@ -1,7 +1,6 @@
 # Pixl for iOS, iPadOS and macOS
 
-The engine's calls in Swift, on Metal. Nothing here has been compiled or run
-yet, and the last section says what stands between it and a device.
+The engine's calls in Swift, on Metal. Nothing here has run on an iPhone or iPad yet.
 
 ```swift
 let graph = try Pixl.call("graph", ["graph": json]).objects["graph"]!
@@ -26,15 +25,12 @@ made.objects["outputs/picture/rgb"]!.withFloats { … }   // linear PixlRGB
 
 ## Building
 
-`./build.sh` on a Mac makes `PixlC.xcframework` from `bindings/c`, the C interface
-Android shares; then `swift test`, or add this
-directory to an app as a package.
+`ci/package.sh ios` on a Mac makes `Pixl.xcframework` (device and simulator)
+from `bindings/c`, the C interface Android shares. `Package.swift` here still
+names it `PixlC.xcframework`.
 
-## Before a device build
+LibRaw is compiled into the library. iOS and iPadOS link no libheif: HEIC and
+AVIF are read by ImageIO, and AVIF is not written there
+([formats.md](../../docs/engine/formats.md#libheif-is-a-feature)).
 
-- pixl_libraw is a shared library: an app must embed it as a signed framework,
-  which `build.sh` does not make. A build of the engine without the codecs would
-  not need it.
-- iOS and iPadOS link no libheif: HEIC and AVIF are read by ImageIO, and AVIF is not
-  written there ([formats.md](../../docs/engine/formats.md)). macOS still links
-  libheif and libde265 (LGPL-3.0) as shared libraries.
+**Nothing has run on an iPhone or iPad yet.**

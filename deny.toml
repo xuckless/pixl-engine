@@ -41,14 +41,10 @@ allow = [
 ]
 confidence-threshold = 0.93
 exceptions = [
-    # LibRaw 0.22.2 (libraw-src: its unmodified source, PIXL's MIT shim and
-    # the CMakeLists.txt that builds both into pixl_libraw), dual LGPL-2.1 /
-    # CDDL-1.0, taken under CDDL-1.0 and linked dynamically: pixl_libraw is a
-    # shared library beside the addon, and its sources (LibRaw's release, the
-    # shim, the build recipe) and notice ship with it
-    # (bindings/node/scripts/bundle-libraw-source.mjs), so it can be rebuilt
-    # and replaced as LGPL-2.1 §6(b) would also ask. The crate is not marked
-    # private so that this entry is what lets it through.
+    # LibRaw 0.22.2 with PIXL's MIT shim, dual LGPL-2.1 / CDDL-1.0, taken under
+    # CDDL-1.0 and compiled in; its source ships beside every library
+    # (ci/package.sh). The crate is not marked private so that this entry is what
+    # lets it through.
     { allow = ["CDDL-1.0"], crate = "libraw-src" },
 ]
 

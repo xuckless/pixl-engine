@@ -6,18 +6,14 @@ Current tree after the graph refactor (2026-12-15). The engine's contracts live 
 
 ## Top level
 
-- `Cargo.toml` / `Cargo.lock` — the engine crate; `bindings/node` is the other
-  workspace member; `libraw-src` is a workspace crate linked through the shim.
-- `build.rs` — links libjxl (pkg-config or `vendored-jxl`) and sets the rpaths
-  that find `pixl_libraw`.
+- `Cargo.toml` / `Cargo.lock` — the engine crate; `bindings/c` is the other listed workspace member; `libraw-src` (LibRaw and the shim, compiled in) and `audio` are path dependencies.
+- `build.rs` — links libjxl (pkg-config or `vendored-jxl`).
 - Sources `src/`, tests `tests/`, examples `examples/`, fuzz targets `fuzz/`,
-  dev tools `tools/`, CI `ci/` and `.github/workflows/`, docs `docs/`, agent
-  skill `skills/`, Node/model/agent packages `bindings/`.
+  dev tools `tools/`, CI `ci/` and `.github/workflows/`, docs `docs/`, the C interface and what is built on it `bindings/`.
 - `data/camera-colour/` — PIXL's compiled camera database and its notices;
   `data/look/` — the PIXL looks (`pixl-v1.json`, `pixl-v2.json`).
 - `examples/pixl.rs` — the CLI over the engine (`probe`, `convert`, `transcode`,
-  `suggest` and the graph-era commands); `examples/schema.rs` writes
-  `bindings/agent/manifest/engine.schema.json`;
+  `suggest` and the graph-era commands); `examples/schema.rs` writes `bindings/c/engine.schema.json`;
   `examples/make_hdr_fixture.rs` made the PQ/HLG fixtures.
 
 ## `src/`
@@ -73,8 +69,7 @@ Current tree after the graph refactor (2026-12-15). The engine's contracts live 
   a free function).
 - `mask_measure.rs` — the mask/depth agreement maths (node `MaskMeasure`).
 - `analyze.rs`, `analyze/scopes.rs` — `Measure`/`ImageStats`, the `Measure`
-  request type and scopes; the old free `analyze`, `focus` and `phash` are
-  gone (see `graph.md` "Not yet").
+  request type and scopes (see `graph.md` "Not yet").
 - `resize.rs` — resampling, alpha split/merge, depth/channel conversion.
 
 ### Formats and codecs
@@ -103,8 +98,7 @@ Current tree after the graph refactor (2026-12-15). The engine's contracts live 
 
 ### Port data models and other domain modules
 
-The ported document/comp/video features keep their data models and lower onto
-the graph (`graph/lower/`); their old evaluators are deleted:
+The document/comp/video features keep their data models and lower onto the graph (`graph/lower/`):
 `document.rs`, `comp.rs`, `video.rs`, `anim.rs`, `design.rs`, `expand.rs`,
 `layout.rs`, `lottie.rs`, `svg_import.rs`, `keying.rs`, `tracking.rs`,
 `clipfx.rs`, `multi.rs`, `print.rs`, `vector_ops.rs`, `pdf/` (pure-Rust PDF
@@ -117,7 +111,7 @@ reader used by the importer), and `text/` (fonts, shaping, layout, outlines).
   `parity.rs`, `texture.rs` (a platform's textures in and out), `master.rs`, `dehaze.rs`, `laplacian.rs`, `effects.rs`, the
   `*.wgsl` templates and kernels, and the generated `prelude.rs`/`prelude.wgsl`.
   Kernels are behind the `gpu` feature; Metal and Vulkan are selected by
-  `GpuBackend` (WebGPU is refused).
+  `GpuBackend` (WebGPU is refused until the web build).
 - `schema/` — `mod.rs` (`engine_schema`) and `hints.rs` (`x-pixl` hints).
 - `jxl_sys.rs`, `libraw_sys.rs` — committed bindgen declarations.
 
@@ -139,7 +133,7 @@ by subject:
   `transform`, `lens`, `fringe`, `upright`, `retouch`, `ai_remove`,
   `denoise_export`.
 - Analysis and nodes: `analyze`, `measure`, `scopes`, `mask_measure`,
-  `focus` (retired; explains the deleted culling measures), `cancel`.
+  `cancel`.
 - Models: `ai`, `ai_*`, `segment*`, `faces`, `named_masks_rescore`,
   `roster_*`, `models_manifest`, `session_dimensions`, `coreml_cache`,
   `mac_timing`.
@@ -151,22 +145,18 @@ by subject:
 
 A missing fixture fails a test, never skips.
 
-## Docs, skill and bindings
+## Docs and bindings
 
 - `docs/engine/` — the living contracts (`graph.md`, `surface.md`,
   `colour.md`, `grading.md`, `geometry.md`, `raw.md`, `dng.md`, `formats.md`,
   `text.md`, `scene.md`, `import.md`, `master.md`, `gain-maps.md`,
   `enhance-ai.md`, `errors.md`, `pitfalls.md`, `building.md`, `shipping.md`,
-  `sanity-audit.md`, `plugins.md`, `layout.md`).
+  `sanity-audit.md`, `plugins.md`, `layout.md`, `audio.md`, `bindings.md`, `model-ports.md`).
 - `docs/integration.md` — a host's entry point into those docs.
-- `docs/agent/`, `docs/ai/`, `docs/pixlrgb/`, `docs/avif/`,
+- `docs/ai/`, `docs/pixlrgb/`, `docs/avif/`,
 `docs/guide/` — topic material and long-form guides.
-- `skills/pixl-engine/` — the agent skill (`SKILL.md`, references by topic,
-  `apis.txt`); `skills/check.mjs` checks links/anchors and `apis.txt`.
-- `bindings/node/` — the Node binding and its platform package stubs
-  (`bindings/node/npm/*/package.json`). The published 0.22.0 package has the
-  pre-graph API. `bindings/models/` (`roster.json`, resolver) and `bindings/agent/`
-  (`@xuckless/pixl-agent`) share the engine version held by
-  `check-versions.mjs`.
+- `bindings/c/` — the C interface (`include/pixl.h`, `engine.schema.json`);
+  `bindings/host/` — the calls every binding shares; `bindings/apple/`,
+  `bindings/android/` — Swift and Kotlin over the C interface.
 - `ci/`, `.github/`, `fuzz/` — build image and CI workflows, fuzz targets and
   seeds, and the release/packaging scripts.

@@ -15,18 +15,17 @@ Nothing is copied from a datasheet.
 | JPEG → WebP q80 method 6 | 8.04 MB | 3.26 MB | 3.44 s |
 | JPEG → JPEG XL distance 1, effort 7 | 8.04 MB | 5.53 MB | 3.11 s |
 | 16-bit PNG → AVIF 10-bit 4:4:4 q75 | 104.05 MB | 4.92 MB | 2.28 s |
-| 16-bit PNG → HEIC 10-bit 4:4:4 q90 (x265; the sink has since been removed) | 104.05 MB | 16.93 MB | 8.49 s |
+| 16-bit PNG → HEIC 10-bit 4:4:4 q90 (x265; PIXL has no HEIC sink) | 104.05 MB | 16.93 MB | 8.49 s |
 | 16-bit PNG → JPEG XL lossless, effort 7 | 104.05 MB | 65.80 MB | 9.84 s |
 | CR2 → DNG (lossless JPEG, PIXL's writer) | 35.67 MB | 28.27 MB | 0.31 s¹ |
 | CR2 → develop → JPEG q92 | 35.67 MB | 5.40 MB | 0.83 s |
 | CR2 → embedded preview → JPEG q92 | 35.67 MB | 5.79 MB | 0.42 s |
 
-¹ Measured on an i7-14700F, 8 threads, when PIXL's own DNG writer replaced
-rawler's (Pass 6b); rawler's made 30.77 MB in 0.51 s on the machine above.
+¹ Measured on an i7-14700F, 8 threads, with PIXL's own DNG writer.
 
 ## AVIF, measured
 
-AVIF is the one HEIF-family format PIXL writes, so it is the one measured
+AVIF is the one HEIF-family format PIXL writes (with the [`libheif` feature](../engine/formats.md#libheif-is-a-feature)), so it is the one measured
 properly: 800 encodes of five inputs, each scored against its source with
 two metrics (SSIMULACRA2 and Butteraugli, libjxl's reference tools). An
 **i7-14700F, the encoder on 8 threads**, libheif 1.21.2 with aom 3.13.3. The
@@ -51,7 +50,7 @@ agrees in direction and by less — 3–7% smaller at the same 3-norm on the
 photograph, 3% on its 16-bit version (and 2% *larger* at its lowest
 quality), and no better than `Ssim` on a screen capture.
 
-**Against x265 HEIC** (what PIXL wrote before; libheif's own `slow` preset),
+**Against x265 HEIC** (libheif's own `slow` preset),
 at the same SSIMULACRA2, 4:2:0:
 
 | Input, score | AVIF `Iq`, speed 6 | x265 HEIC | |
@@ -138,17 +137,14 @@ x86-64 Fedora box, whole `convert` call, median of 7:
 
 | threads | 1 | 4 | 16 | 28 |
 |---|---|---|---|---|
-| 0.11 (single-threaded Little CMS) | 1321 ms | 1315 ms | — | — |
-| now | 478 ms | 185 ms | 83 ms | 75 ms |
 
-The output is byte-identical at every thread count, and to the previous
-engine: the analytic colour moves reproduce Little CMS's float pipeline bit for
+| PIXL | 478 ms | 185 ms | 83 ms | 75 ms |
+
+The output is byte-identical at every thread count: the analytic colour moves reproduce Little CMS's float pipeline bit for
 bit (a test compares every 8-bit triple and a dense float sample).
 
 All source images are 6000×4000 except the CR2, whose mosaic is 6288×4056.
 
-**221 tests pass** — 149 unit, 37 conversion scenarios, 21 grading, 9
-`suggest_encode`, 4 `analyze`, 1 doctest — in about 34 s on the same machine.
 The suite runs real requests against real files and re-reads every output with
 the engine's own decoders: **a missing fixture fails the test, it never skips.**
 Among the things it asserts: a 42-cell matrix of every input format

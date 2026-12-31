@@ -46,12 +46,12 @@ asset API (`gh api repos/microsoft/onnxruntime/releases/tags/<tag>`). Hashes mar
 
 Also: 4 (export restrictions), 6 (updates only from Microsoft or authorized sources), 7 (US binding arbitration).
 
-### Verdict for an Electron app distributed without its source
+### Verdict for an app distributed without its source
 **Yes, it may ship `DirectML.dll` beside its binaries**, on these conditions, all stated in the licence:
 1. Windows only (and Xbox) — "solely for use on Windows and Xbox". Do not put it in macOS/Linux packages
    (the `x64-linux/libdirectml.so` in the same nupkg is under the same Windows/Xbox-only grant).
 2. Only as part of the application ("in applications and services you develop"), never as a
-   stand-alone offering (3e). An npm platform package that exists only to deliver the app's native
+   stand-alone offering (3e). A platform package that exists only to deliver the app's native
    binaries is arguably part of the app; publishing it publicly as a general "DirectML runtime" package
    would be closer to a stand-alone offering — keep it in the app's private/scoped package set. (Interpretation, not legal advice.)
 3. Keep Microsoft's notices (3c): ship `LICENSE.txt` and `ThirdPartyNotices.txt` from the nupkg with it.
@@ -171,5 +171,5 @@ macOS/iOS". The tgz inclusion above is established by binary inspection, not by 
 - macOS Intel: only ORT ≤ 1.23.2 prebuilt; min macOS 13.4 for that dylib vs 14.0 for arm64 1.28.2.
 - The osx-arm64 1.28.2 tgz contains `libonnxruntime.dylib` as a full copy (39 MB) plus a 48 MB dSYM — ship only
   `libonnxruntime.1.28.2.dylib` (or one copy) to avoid +87 MB.
-- DirectML licence "stand-alone offering" clause: whether a separately published npm platform package carrying
+- DirectML licence "stand-alone offering" clause: whether a separately published platform package carrying
   DirectML.dll counts as part of the application is an interpretation (unverified legally).

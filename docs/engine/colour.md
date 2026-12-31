@@ -15,8 +15,7 @@ or an RGB source reduced with `pixel.channels: Some(1)`) are described by a grey
 profile with that space's curve (`cms::source_profile`), which is also what
 `Preserve` writes for grey; lcms2 refuses an RGB profile over a `GRAY` buffer.
 
-**An embedded profile must describe the pixels' colour model** (item 79,
-Pass 112; `cms::embedded_mismatch`). Its data colour space is the pixels'
+**An embedded profile must describe the pixels' colour model** (item 79; `cms::embedded_mismatch`). Its data colour space is the pixels'
 (Gray for one colour channel, RGB for three) and its class a source's;
 PIXL's linear PixlRGB profile describes a grey frame too. Anything else (an
 RGB JPEG with a grey profile, a grey PNG with an RGB one, a CMYK or Lab
@@ -52,8 +51,7 @@ writes neither); other sinks get an equivalent synthesised ICC profile. JXL
 holds one description, so with both the profile is written and `cicp_written`
 says `false`; PNG and HEIF carry both.
 
-**A JXL's ICC profile is the file's only when the file holds one** (Pass 76,
-`decode::jxl::read_colour`). libjxl synthesises a profile
+**A JXL's ICC profile is the file's only when the file holds one** (`decode::jxl::read_colour`). libjxl synthesises a profile
 for any codestream. An enumerated encoding (every lossy JXL, every PQ/HLG JXL,
 any JXL written from code points) is read as CICP alone; the file's profile is
 carried byte for byte when it holds one and the pixels are in it (lossless,
@@ -97,7 +95,7 @@ it is the caller's:
 
 - `operator`: `Bt2390` (the EETF, a Hermite knee in the PQ domain), `Hable`
   (filmic), `Reinhard` (extended), `Clip`, in linear light.
-- `mode` (Pass 77, `ToneMapMode`, required): `PerChannel` is each channel on
+- `mode` (`ToneMapMode`, required): `PerChannel` is each channel on
   its own (the pre-77 behaviour bit for bit,
   `hdr::tests::per_channel_is_the_tone_map_as_it_was_bit_for_bit`; a bright
   saturated colour desaturates and turns hue). `MaxRgb` and `Luminance` scale
@@ -230,7 +228,7 @@ exact identity (`cms::tests::linear_pixlrgb_enters_the_working_space_unchanged`)
 and `Expand` takes the f32 frame through `ingest_float`. The CR2 lifted a stop
 reaches MaxCLL 368 cd/m², rounded once
 (`tests/raw_hdr.rs::a_raw_in_headroom_reaches_every_pq_and_hlg_container`). It reaches every HDR
-output family (`tests/raw_hdr.rs`, Pass 6c): PQ and HLG in PNG and JXL (read
+output family (`tests/raw_hdr.rs`): PQ and HLG in PNG and JXL (read
 back exactly) and AVIF (10-bit lossless identity, within 0.515 of a code),
 each with its CICP and MaxCLL; gain maps beside an SDR rendition (UltraHDR
 JPEG, AVIF `tmap`); float (`Depth::F32` into a float TIFF and `Encode::Pixels`
@@ -238,17 +236,13 @@ F32, linear PixlRGB, nothing rounded).
 
 ### PixlRGB, the working space (`src/color/pixlrgb.rs`)
 
-Pass 78 (Colour VI). Every float stage works
+Every float stage works
 in **linear PixlRGB**: red (0.7360, 0.2644), green (−0.3256, 1.3204), blue
 (0.1414, −0.0105), white D65. `pixlrgb::PRIMARIES_XY` is the one place they are
 named; `cms::linear_working`, the master and colorfit's `harness::WORKING`
 follow it. `docs/pixlrgb/` publishes the specification and both ICC profiles
 (CC BY-SA 4.0, the CIE credited; its NOTICE goes into every package's
-THIRD-PARTY-NOTICES). **Replaced:** linear Rec.2020 was the working space until
-Pass 78 (`cms::linear_working`; the camera matrix is now `camera_to_working`),
-replaced so that every colour of every standard space
-is positive in the working space (not every PixlRGB colour is positive in
-Rec.2020); old master caches are refused by the engine version.
+THIRD-PARTY-NOTICES). Every colour of every standard space is positive in the working space (not every PixlRGB colour is positive in Rec.2020); the camera matrix is `camera_to_working`.
 - **Why these.** The smallest triangle in u′v′ around the visible range (the
   hull of the CIE 1931 2° table, 360–830 nm) and the published primaries of
   sRGB, Display P3, Adobe RGB and Rec.2020, rounded outward to four decimals,
@@ -307,9 +301,7 @@ Rec.2020); old master caches are refused by the engine version.
   same light (they differ only by rounding, the guard and the clamps); what
   acts on the channels themselves renders differently: per-channel gamma,
   unequal lift and gain, RGB curves, CDL slope and power per channel, the HSV
-  hue shift, `HslBands`, the channel mixer and per-channel blends. Measured in
-  the end run for 0.17.0's migration notes (`target/p78cmp/run.sh`, dev 133d41e
-  against 0.17.0, ΔE2000 mean / p99 / largest, 16-bit): master renders of
+  hue shift, `HslBands`, the channel mixer and per-channel blends. Measured against a linear Rec.2020 working space (ΔE2000 mean / p99 / largest, 16-bit): master renders of
   every source within 0.0003 mean (0.06 largest); white balance with exposure,
   saturation ×0.5–2 and contrast within 0.007 largest; per-channel gain 1.93 /
   4.8 / 6.5, red gain 2.34 / 5.8 / 8.5, gamma 3.04 / 5.5 / 8.9, an RGB S-curve
@@ -364,8 +356,7 @@ against Little CMS (`cms::tests::every_export_is_its_standard`;
   colorimetric, so a colour the target cannot hold keeps its negative channel.
   In F32, sRGB's and P3's curve carries it on the linear toe, while a pure
   gamma (Adobe RGB, Rec.2020, PixlRGB's file) sends it to 0. Integer output
-  clamps per channel, which shifts hue. Under `gamut: Compress { reach }` the master's gamut compression (Pass 80,
-  [master.md](master.md)) runs first, as a `color/gamut` node
+  clamps per channel, which shifts hue. Under `gamut: Compress { reach }` the master's gamut compression ([master.md](master.md)) runs first, as a `color/gamut` node
   (`GamutCompressionTarget::Stated`) aimed at `to`'s primaries. The final
   guard takes non-colours onto the visible range's edge. Then every pixel past
   a knee set by the picture's reach is eased in along ICtCp's constant-hue line
@@ -384,7 +375,7 @@ against Little CMS (`cms::tests::every_export_is_its_standard`;
   each hold a colour the other cannot. All of them are inside PixlRGB, and no
   PixlRGB → target matrix is all positive, so every export can leave its gamut.
 
-### Linear Display P3 (Pass 96)
+### Linear Display P3
 
 `ColorSpaceRef::LinearDisplayP3`: Display P3's primaries, D65, a linear
 transfer, CICP 12/8.
@@ -396,11 +387,11 @@ transfer, CICP 12/8.
   they stand, or for a `float16` canvas once the host applies the sRGB curve.
 - The CLI names it `linear-p3`.
 
-### The log grading spaces (0.21.0, E73; `src/color/log.rs`)
+### The log grading spaces (`src/color/log.rs`)
 
 `ColorSpaceRef::AcesCct`, `DavinciIntermediate` and `PixlLog`: a
 scene-referred log encoding with stated primaries, for grading only (the
-maths is in [grading.md](grading.md#log-spaces-and-log-wheels-e73-e74)).
+maths is in [grading.md](grading.md#log-spaces-and-log-wheels)).
 - **No ICC form.** `profile_for`, `grey_profile_for` and
   `linear_profile_of` refuse them; `cicp()` is `None`; `primaries_of_space`
   is `None` (ACEScct's white is not D65, and nothing reading chromaticities
@@ -418,7 +409,7 @@ maths is in [grading.md](grading.md#log-spaces-and-log-wheels-e73-e74)).
 - **Refused as a file's space**, by field: `color.to` under `Assign`,
   `ConvertTo`, `ToneMap` and `Expand`, and `sdr.to`
   (`ConvertRequest::validate_log_spaces`).
-- **ACEScct** adapts D65 to the ACES white with Bradford (decision 38 left the choice open; Bradford is what Little CMS and every
+- **ACEScct** adapts D65 to the ACES white with Bradford (Bradford is what Little CMS and every
   other PIXL move use; CAT02, the ACES CSCs', differs by about 2·10⁻⁴).
   Its way out stops at 65504 as S-2016-001 does. **PixlLog** is the models'
   `ModelEncoding::Log { gain: 64, peak: 8 }` bit for bit up to the peak and
@@ -429,7 +420,7 @@ maths is in [grading.md](grading.md#log-spaces-and-log-wheels-e73-e74)).
   primaries' `Y` rows, neutrality, round trips), `grade_run::log_space_tests`,
   `tests/log_space.rs`.
 
-### An embedded profile's ingest, and the no-grade conversion into F32 (Passes 108, 110)
+### An embedded profile's ingest, and the no-grade conversion into F32
 
 Two Little CMS float transforms are now run analytically when the profile
 allows it, behind a guard. **Both give Little CMS's floats:** where the
@@ -440,13 +431,13 @@ guard finds one bit apart, Little CMS runs.
   - The matrix: the profile's own colorants joined as `_MultiplyMatrix` joins them (`joined_matrix`), evaluated as `EvaluateMatrix` (`cmslut.c` 312–336: an `f64` running sum from zero in column order, then `f32`), which `Analytic::finish` transcribes (item 21).
 - **Eligible:** an RGB matrix-shaper (or grey) with an XYZ connection space and no `A2B*`/`D2B*` tag (Little CMS reads those in place of the matrix), from 8- or 16-bit samples. An F32 source stays on Little CMS.
 - **The guard** (`guarded`): every code of every channel (`(v, 0, 0)`, `(0, v, 0)`, `(0, 0, v)`; every code for grey) plus 65 536 mixed pixels against Little CMS's own transform. So **the curves are exhaustively equal, and the matrix arithmetic is Little CMS's transcribed and sampled.** It runs on every convert (PIXL keeps nothing between calls).
-- **Pass 108, the ingest** (`embedded_to_linear_f32`, called by the source node's ingest when the source's space isn't built in). The P3-tagged 2560 × 1707 proxy, 16-bit, 8 threads: Little CMS's ingest 79.6 ms; the guarded analytic ingest 21.2 ms, of which the guard alone is 9.4 ms; the convert's ingest time 89 → 17 ms.
-- **Pass 110, the no-grade direct move into F32** (`direct_int_to_f32`): one direct move, as Little CMS builds it — the source's tabulated curves, the one joined matrix `from → to`, then a built-in destination's reversed curve, behind the same guard against Little CMS's direct transform with the request's intent and black-point setting. The graph's ingest and egress call it through `cms::{embedded_to_linear_f32, to_srgb_f32, linear_f32_to_space, from_linear_f32}`; an embedded destination, an F32 source and every 8- or 16-bit output stay on Little CMS. At the graph's sink the same one-transform move (`cms::direct_int_move`, guarded as above with its Little CMS fallback) also serves a linear destination (`LinearDisplayP3`, `LinearPixlRgb`) at F32 output — the caller's intent and black-point setting ride on `DirectSource`, which the linear signal cannot carry — while an integer linear output stays on the staged egress and its quantise. Measured over 3 346 cases (sources × 7 destinations × 4 intents × black-point compensation): every one bit-equal; 406 kept on Little CMS by eligibility or the guard.
+- **The ingest** (`embedded_to_linear_f32`, called by the source node's ingest when the source's space isn't built in). The P3-tagged 2560 × 1707 proxy, 16-bit, 8 threads: Little CMS's ingest 79.6 ms; the guarded analytic ingest 21.2 ms, of which the guard alone is 9.4 ms; the convert's ingest time 89 → 17 ms.
+- **The no-grade direct move into F32** (`direct_int_to_f32`): one direct move, as Little CMS builds it — the source's tabulated curves, the one joined matrix `from → to`, then a built-in destination's reversed curve, behind the same guard against Little CMS's direct transform with the request's intent and black-point setting. The graph's ingest and egress call it through `cms::{embedded_to_linear_f32, to_srgb_f32, linear_f32_to_space, from_linear_f32}`; an embedded destination, an F32 source and every 8- or 16-bit output stay on Little CMS. At the graph's sink the same one-transform move (`cms::direct_int_move`, guarded as above with its Little CMS fallback) also serves a linear destination (`LinearDisplayP3`, `LinearPixlRgb`) at F32 output — the caller's intent and black-point setting ride on `DirectSource`, which the linear signal cannot carry — while an integer linear output stays on the staged egress and its quantise. Measured over 3 346 cases (sources × 7 destinations × 4 intents × black-point compensation): every one bit-equal; 406 kept on Little CMS by eligibility or the guard.
 - **Engagement isn't a bar** (the guard decides). One case it refuses: a **lifted black**. A curve whose black sits above 0 (lcms2's parametric type 3, `(aX + b)^g + c`) makes the ingest's black-point compensation add an offset stage the analytic path doesn't have, so it stays on Little CMS. Run 1 met it by accident: the in-test "ITU curve" had been written as type 3. The ITU curve proper (type 4) engages. `where_the_itu_curve_differs` (ignored, `calibrate`) prints the codes apart.
-- **Pass 110's measurement:** a `grade: None` conversion of the 2560 × 1707 proxy into F32 Display P3 pixels, 8 threads, 173 → 122 ms (P3-tagged) and 124 ms (untagged), of which the guard alone is 11.6–12.5 ms.
+- **The direct move's measurement:** a `grade: None` conversion of the 2560 × 1707 proxy into F32 Display P3 pixels, 8 threads, 173 → 122 ms (P3-tagged) and 124 ms (untagged), of which the guard alone is 11.6–12.5 ms.
 - Tests: `tests/profile_ingest.rs`.
 
-### The model's sRGB ingest, and 8-bit egress into an embedded profile (Pass 124b)
+### The model's sRGB ingest, and 8-bit egress into an embedded profile
 
 Two more Little CMS float transforms run analytically, behind a guard. **Both
 give Little CMS's own floats or bytes;** a refusal is the one Little CMS's
@@ -455,7 +446,7 @@ transform.
 
 - **P3, the model's sRGB ingest** (`to_srgb_f32`, the model input in
   `ai/frame`, `enhance`, `upright` and the enhance chain's colour step): an
-  RGB matrix-shaper at 8 or 16 bits takes Pass 110's direct move
+  RGB matrix-shaper at 8 or 16 bits takes the direct move above
   (`direct_int_to_f32`) into Little CMS's own sRGB, guarded against
   `to_srgb_f32`'s own transform (`RGB_FLT`, relative colorimetric,
   black-point compensation). Grey (one channel in, three out), float input
@@ -493,7 +484,7 @@ transform.
     v2").
   - **Stays on Little CMS:** `para` functions 1 and 2, a `B2A*`/`B2D*` tag,
     16-bit and float output.
-- **The guards, on every call.** P3: Pass 110's (`guarded`). P2: (a) each
+- **The guards, on every call.** P3: the direct move's (`guarded`). P2: (a) each
   coder against Little CMS's curve and packing at every step ±2 `f32`s,
   the breakpoint ±4 096 and a scatter; (b) the whole move against Little
   CMS's own transform for the request (intent, black-point compensation) on

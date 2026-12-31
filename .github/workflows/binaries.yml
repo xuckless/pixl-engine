@@ -1,0 +1,52 @@
+# The C library for every platform, by hand. ci/package.sh does the work.
+name: binaries
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu GitHub hosts: what it links runs on every newer Linux.
+          - { platform: linux-x64, host: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          - { platform: windows-x64, host: windows-latest, targets: x86_64-pc-windows-msvc }
+          - { platform: macos-arm64, host: macos-15, targets: aarch64-apple-darwin }
+          - { platform: ios, host: macos-15, targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
+          - { platform: android-arm64, host: ubuntu-22.04, targets: aarch64-linux-android }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: "1.101", targets: "${{ matrix.targets }}" }
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        with: { tool: cargo-about@0.9.2 }
+      - if: matrix.platform == 'linux-x64'
+        run: sudo apt-get install -qy nasm
+      - if: matrix.platform == 'windows-x64'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
+      - run: ci/package.sh ${{ matrix.platform }}
+      - name: A C program links it and opens a photo
+        if: contains('linux-x64 windows-x64 macos-arm64', matrix.platform)
+        run: |
+          stage=$(echo "$PWD"/dist/pixl-*-${{ matrix.platform }})
+          if [ "$RUNNER_OS" = Windows ]; then
+            clang bindings/c/tests/probe.c "$stage/pixl.dll.lib" -o "$stage/probe.exe"
+          else
+            cc bindings/c/tests/probe.c -L"$stage" -lpixl -Wl,-rpath,"$stage" -o "$stage/probe"
+          fi
+          "$stage/probe" tests/images/jpeg_test.jpeg
+      # Even when that program fails: the library can be looked at.
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/pixl-*.*z*

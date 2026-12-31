@@ -147,7 +147,7 @@ let request = ConvertRequest {
 - **What the model states** (`ModelDescription::metadata`) is held to the request
   as an ONNX graph's metadata is: `pixl.model_space`, `pixl.mosaic_encoding`,
   `pixl.mosaic_noise`.
-- The Node, C, Apple and Android bindings cannot make a client session yet: a
+- The C, Apple and Android bindings cannot make a client session yet: a
   runtime is a Rust object.
 
 Held by `tests/model_runtime.rs`: every feature on a runtime of arithmetic, with
@@ -200,7 +200,6 @@ placed.supply(&mut resources);                                 // what the new n
 
 ## What this frees PIXL from
 
-- No model is trained, exported, hosted or licensed for a release. The roster
-  (`bindings/models`) becomes an example of clients' choices, outside the engine.
+- No model is trained, exported, hosted or licensed for a release. The roster (`tests/models/roster.json`) is an example of clients' choices, outside the engine.
 - Tests use small authored models and a runtime written in the test, so no
   suite needs a download.

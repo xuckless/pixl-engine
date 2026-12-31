@@ -86,7 +86,7 @@ fp16-storage encoders and the decoder) and `xuckless/pixl-efficientsam3-onnx` at
 `7e9f0f6857d8cdf22c3baabd41e04750defa59c9` (the three EV-M graphs), each file at
 the size and sha256 above. The float32 SAM 3 encoders are not hosted.
 
-**SAM 3 and EfficientSAM3 (Pass 93, 2026-10-06).**
+**SAM 3 and EfficientSAM3 (2026-10-06).**
 - **EfficientSAM3's text encoder.** Every export before 2026-10-06 built
   MobileCLIP-S1 against EV-M's checkpoint, which holds S0. The builder loads
   with `strict=False`, so 96 keys went missing without an error, the text
@@ -103,8 +103,7 @@ the size and sha256 above. The float32 SAM 3 encoders are not hosted.
   neck (upstream's `necks.py:99`), built only with
   `enable_inst_interactivity=True`. They are accepted by that prefix and that
   count only.
-- **The checks feed the road photograph** (`photograph()`), not noise, since
-  Pass 93. `--check-existing` checks the files already in OUT and exports
+- **The checks feed the road photograph** (`photograph()`), not noise. `--check-existing` checks the files already in OUT and exports
   nothing.
 - **Reproducible bytes, later.** A graph whose weights are all loaded has
   reproduced its bytes so far; one that did not had random weights. A future
@@ -261,7 +260,7 @@ deprecation warning. `common.py` holds the helpers the three scripts share.
 
 ## Float16 storage (`fp16_storage.py`)
 
-GitHub Packages caps a package at 256 MB, and FBCNN's float32 weights are
+FBCNN's float32 weights are
 288 MB. `fp16_storage.py IN OUT --input input [--extra qf_input=0.8]` stores
 every float32 initializer of at least 1024 elements as float16 and casts it
 back to float32 inside the graph, so the arithmetic stays float32 (ONNX Runtime
@@ -278,7 +277,7 @@ Both are assets of the `models-r1` release; they are what the tests run and
 what ships. Their gains over libjpeg's decode are the float32 export's to
 0.01 dB, and they run as fast (445 vs 434 ms per 256² tile).
 
-**SAM 2.1 Hiera-Base+'s encoder** (Pass 14) is the same treatment of a graph
+**SAM 2.1 Hiera-Base+'s encoder** is the same treatment of a graph
 PIXL did not export: `sam2.1_hiera_base_plus.encoder.onnx` from vietanhdev's
 `sam2.1_hiera_base_plus_20260221.zip` (277,472,669 bytes, `c4623a45…`). Its
 outputs are features, not a picture, so it is checked with `--features

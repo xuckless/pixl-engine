@@ -90,7 +90,7 @@ Sources:
 | https://huggingface.co/SharpAI/sam2-hiera-tiny-onnx (SAM 2.0, rev `2b467a10bfd7d49ba5fe6a00fbee4351f0b1a739`) | SharpAI, Apache-2.0. Converted from `facebook/sam2-hiera-tiny` (per `config.json`). | `encoder.onnx` 134,261,315 `df265cb552475e1b3a6cb57c939e57c95ed849bfc2f985c06efab85d8bca6db9`; `decoder.onnx` 20,639,854 `63198f1f1e273d8f2f4a9d1baf926e53a01d78dc50e0674640e1513dc00d9927`; `encoder.with_runtime_opt.ort` | Same samexporter-style contract (encoder `image` → `image_embed`, `high_res_feats_0/1`; decoder identical to vietanhdev's). Opset 18. | Redundant with vietanhdev. Do not ship both. |
 | onnx-community/sam2-hiera-tiny-ONNX (rev `36fb6790…a571`) and onnx-community/sam2-hiera-tiny (rev `f5d8fb73…118a`, apache-2.0, 2024 layout) | onnx-community | See the HF trees. The graphs have the same I/O as the 2.1 row (checked for `-ONNX`). | — | Superseded by 2.1. |
 
-**Confirmed 2026-10-01 (Pass 4, S7), from the graphs themselves** (python
+**Confirmed 2026-10-01 (S7), from the graphs themselves** (python
 `onnx` 1.23, the zip downloaded at the pinned revision and every SHA above
 re-checked):
 

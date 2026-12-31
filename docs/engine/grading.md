@@ -91,7 +91,7 @@ hue/saturation/colour/luminosity modes; where values can
 leave it is stated, not clamped quietly:
 - **refused** by name where values exceed 1 by design: the linear spaces
   (`LinearWorking`, `Encoded { LinearSrgb }`, at `validate`);
-- **on the effects' tone scale** (Pass 77) in an SDR `Encoded` space of an HDR
+- **on the effects' tone scale** in an SDR `Encoded` space of an HDR
   pipeline with headroom (`HdrScale::has_headroom`: the master,
   Preserve/Assign + `hdr`, `Expand`; `grade_run::plan_blend`): each channel's
   linear light as `PQ⁻¹(v × white) / PQ⁻¹(effects peak)`, the formula, and
@@ -128,9 +128,9 @@ a curve ending at `x = 1` clips a linear stage's highlights (documented on
 `Curves`). Stages move between spaces without touching an integer, so pixels
 are quantised **once**, at the output depth.
 
-### Log spaces and log wheels (E73, E74)
+### Log spaces and log wheels
 
-**A log stage** (0.21.0, E73) is `Encoded { space: AcesCct |
+**A log stage** is `Encoded { space: AcesCct |
 DavinciIntermediate | PixlLog, .. }`, entered from the working space and left
 for it by the published formulas in `src/color/log.rs` (no profile;
 `intent` and `black_point_compensation` change nothing):
@@ -181,7 +181,7 @@ v = v + Δ          (a zero Δ is skipped, so −0.0 stays)
 
 which is `offset + w_s shadow + w_m midtone + w_h highlight` with `w_m = 1 −
 w_s − w_h`, written so that **equal wheels are an offset bit for bit**
-(decision 38: a stated partition of
+(a stated partition of
 unity, matched to Resolve by eye — Resolve's maths is unpublished). The
 weights sum to 1, so no tone moves twice or is missed (the three-qualifier
 workaround's flaw). Refused by field: a non-finite value, `transition < 0`,
@@ -206,7 +206,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
 `src/color/denoise.rs` the wavelet, `src/color/detail.rs` and
 `src/color/effects.rs` the detail and effects ops. In brief:
 - `Primary`: exposure → lift/gain → gamma → contrast about a pivot →
-  saturation → hue, in that order. Pass 126b: below 0 the gamma curve is
+  saturation → hue, in that order. Below 0 the gamma curve is
   the identity (a negative sample passes through, continuous at
   0); the hue shift rotates the pixel's in-gamut colour and adds the part
   below 0 back unrotated (a rotation has no gain), so a hue change does not
@@ -216,7 +216,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   shifted to meet its neighbour at 2222 K, 4000 K and 7000 K, so the slider
   has no step, proofs/pixlrgb `Joins.lean`) to D65, so 6504 K
   / tint 0 is exactly the identity; refused outside a linear-light stage.
-  `GainBalance` (0.21.0, E75): the same temperature and tint as one gain
+  `GainBalance`: the same temperature and tint as one gain
   per channel on the stage's values as they stand — a grading panel's
   Temp/Tint, which sits with the primaries after the display transform.
   `g_c = D_c / W_c`, `W` the stated white and `D` 6504 K / tint 0 (the
@@ -234,15 +234,13 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   and Δuv; the engine owns the Kelvin → gain maths.
   `Vibrance`: saturation weighted toward the least saturated, a hue bump
   protecting skin; decided on the pixel's in-gamut colour, applied to the
-  signed sample about its own luma (Pass 126: a channel below 0 passes
+  signed sample about its own luma (a channel below 0 passes
   through, scaled like the others, never floored). `Curves`: monotone cubic (Fritsch–Carlson);
   `refine_saturation` mixes in a luminance-ratio result `f(0) + v × (f(y) −
-  f(0)) / y` (`None` or 1 is the plain curve bit for bit). The hue curves
-  (Pass 126b) decide the hue on the in-gamut colour; `hue_vs_saturation`
+  f(0)) / y` (`None` or 1 is the plain curve bit for bit). The hue curves decide the hue on the in-gamut colour; `hue_vs_saturation`
   scales the signed sample about its own luma, `hue_vs_hue` rotates the
-  in-gamut part as Primary's hue shift does. 0.21.0 adds
-  `saturation_vs_saturation` (E72: `x` the HSV saturation, `0..=1`, `y` a
-  multiplier scaled about luma) and `hue_vs_luma` (E71: periodic, `y` in
+  in-gamut part as Primary's hue shift does. Also `saturation_vs_saturation` ( `x` the HSV saturation, `0..=1`, `y` a
+  multiplier scaled about luma) and `hue_vs_luma` (periodic, `y` in
   stops, every channel `× 2^(y × smoothstep(0, 0.25, s))`, so a neutral is
   untouched and in a linear stage hue and saturation are kept — classic
   HslBands' luminance rule). The four read one key, the in-gamut HSV hue
@@ -250,15 +248,14 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   hue→hue, hue→luma (hue→luma follows the hue the pixel had). Flat at
   their identities (0 stops, ×1) they are dropped at plan time. A `y` so
   large that `2^y` overflows is left to the float check (`Invariant`).
-  `LumaPrimary` (0.21.0, E78): one lift/gamma/gain (`Primary`'s steps 2
+  `LumaPrimary`: one lift/gamma/gain (`Primary`'s steps 2
   and 3) applied as `refine_saturation`'s luminance move, `v = m_lr + (1 −
   mix) × (m_pc − m_lr)` — `mix` 1 moves luminance alone (a grading panel's
   Y ring), 0 is per channel, bit for bit the `Primary` with that value on
   each channel; luma held at 1e-6 and counted; one channel runs per
   channel. Place it beside the `Primary` it goes with. `HslBands`:
   Lightroom's eight bands, periodic piecewise-linear in hue, weighted by
-  saturation, in HSV on the pixel's in-gamut colour. **Pass 126: the part
-  below 0, which HSV cannot hold, is added back scaled by the band's
+  saturation, in HSV on the pixel's in-gamut colour. **The part below 0, which HSV cannot hold, is added back scaled by the band's
   luminance gain — a hue or saturation change acts on the in-gamut part and
   does not rotate the out-of-gamut part.** `Cdl`: the ASC formula, Rec.709 luma by specification.
   `Qualifier`: hue/saturation/luma bands with a smoothstep ramp, the mask
@@ -285,14 +282,14 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   strength. **Near white, a clamped or compressed highlight reads less
   noise and is denoised less — by measurement, not a fault** (a 24 MP RAW's top two bins read half the mid-tones'). The line prints `K`, the reach in
   pixels, each plane's shape and bins, and every held value as `(read r)`.
-  Pass 94c; `tests/denoise_export.rs` holds a preview and its export to the
+  `tests/denoise_export.rs` holds a preview and its export to the
   same noise, and the bright sofa's 1:1 drop to the dark tee's.
 - `Sharpen`: unsharp mask on luminance, Gaussian σ = `radius` *pixels*,
   `⌈3σ⌉` taps a side, halo limiter `h / √(1 + (h/T)²)` with `T = 0.02 ×
   50^detail`, gated by `smoothstep(0.5t, 1.5t, |∇G₁(L)|)`, `t = 0.05 ×
   masking`. `LocalContrast`: a self-guided filter base (box radius
   `round(radius × shorter side)`, ε = 0.01), `amount × w_mid × detail` with
-  `w_mid = 1 − midtones × (1 − 4l(1 − l))`. `Dehaze` (v2, Pass 94d): He/Sun/Tang's dark
+  `w_mid = 1 − midtones × (1 − 4l(1 − l))`. `Dehaze` (v2): He/Sun/Tang's dark
   channel; `A` the mean colour of the 0.1% largest dark-channel pixels (exact
   selection, pixel order), transmission `1 − 0.95 × min-patch min_c(I)/Y_A`
   (against `A`'s luminance: a neutral light) refined by the fast guided
@@ -305,14 +302,14 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   frame is not subtracted** (on purpose, 2026-10-07).
   v1 (about `A`
   itself, ε 1e-4) turned a pink sea green, darkened it ×3 and
-  inverted small dark subjects: D0–D3, Pass 94d;
+  inverted small dark subjects (D0–D3);
   `tests/smoothing.rs::dehaze_v2_keeps_a_hazy_sea` (every run) and
   `dehaze_v2_keeps_the_owners_sea` (by hand).
 - `Vignette`: `× 2^(2 × amount × f)`, `f` a smoothstep on a superellipse
   distance fitted to a caller-placed rotated rectangle. Three styles
   (`VignetteStyle`): `Exposure { highlights }` is Highlight Priority, the
   gain with `highlights` reducing a darkening on bright pixels;
-  `ColorPriority` (E24, 0.21.0) is the gain unprotected, a darkening
+  `ColorPriority` is the gain unprotected, a darkening
   `Exposure { highlights: 0 }`'s bits, a lightening held per pixel at
   `m = min(2^e, max(1, 1/max_c v_c))` so every channel scales alike and none
   is pushed through white (a colour already at or past white is not
@@ -324,15 +321,15 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   noise on a lattice of `size × shorter side` pixels over the *frame*,
   SplitMix64 of `(seed, lattice point)`, a second octave 2.5× coarser by
   `roughness`, `amount × 0.1 × n × w(l)` on luminance, `w` the stated
-  `response` (0.21.0, E43; `Midtones` = `4l(1 − l)`), plus an optional
+  `response` (E43; `Midtones` = `4l(1 − l)`), plus an optional
   colour grain (below). `ColorGrade`:
   `l^(2^−balance)` split at 1/3 and 2/3 with crossovers `0.05 + 0.28 ×
   blending`; each wheel adds `0.2 × saturation` × its hue's zero-luminance tint
   plus `0.2 × luminance`, so tints never move luminance. `ChannelMixer`: a 3 ×
   3 per pixel. `ParametricCurve`: four region sliders over three splits into a
   monotone master curve, identity outside `0..=1`, refused in a linear
-  stage. Its `reach` is required (0.21.0, E19): `HalfGap` moves a point by
-  `a × ½ min(gap)`, never crossing (the curve before 0.21.0, bit for bit);
+  stage. Its `reach` is required: `HalfGap` moves a point by
+  `a × ½ min(gap)`, never crossing;
   `Range(r)`, `r` in `(0, 0.5]`, moves it by `a × r`, held into `[previous
   point, 1]` so the curve stays monotone and pinned (0.25 is a 17-point
   slider curve's reach; at the default splits `Range(0.0625)` is
@@ -346,7 +343,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   `GradeReport::clamped_samples`; `qualifier_coverage` says what each key
   selected.
 
-**`GradeOp::PerceptualHsl(HslBands)`** (Pass 82, `src/color/perceptual.rs`,
+**`GradeOp::PerceptualHsl(HslBands)`** (`src/color/perceptual.rs`,
 the maths on `PerceptualHsl`: "30% increase in green
 might not work exactly as 30 percent in red"). Beside `HslBands`, which
 stays bit for bit for saved presets, the same eight bands in ICtCp, the hue
@@ -372,7 +369,7 @@ to ICtCp at white = 203 cd/m² in every stage, and back:
   unscaled 3.88–6.87 (1.8×), calibrated 4.19 in every band. Presets carry
   it as a new variant; the CLI through `--grade`.
 
-### Looks: halation, bloom, film grain, density (0.21.0, E41–E44)
+### Looks: halation, bloom, film grain, density
 
 Playroom's look catalog waited on four things its sliders cannot make. The
 maths is on each type (`grade.rs`) and in the file named; all four are CPU
@@ -392,7 +389,7 @@ frame's shorter side` — the `r` whose `√(r(r + 1))` is nearest `σ`.
   amount × c_c × B³(s_c)` (a flat field under a white `c` keeps its level),
   `Highlights` adds `v_c += amount × c_c × B³(s_c)`. A channel at a time,
   after a knee plane read from the input: three planes at most.
-- **Linear or encoded** (decision 38): in a linear stage the glow
+- **Linear or encoded**: in a linear stage the glow
   is light (`e` is linear luminance, a highlight 4× white glows 4×); in an
   encoded stage the same arithmetic runs on encoded values, an editor's
   blurred-copy Add/mix. Nothing is clamped either way. `l` is the effects'
@@ -408,8 +405,8 @@ frame's shorter side` — the `r` whose `√(r(r + 1))` is nearest `σ`.
   reach, threads, a sub-window with its reach is the frame cut),
   `tests/looks.rs` (both stages through `convert`, identities, threads).
 
-**`Grain`, 0.21.0** (E43, a clean break: both fields required). `response:
-GrainResponse` is `Midtones` (`4l(1 − l)`, 0.20.0's) or `Curve(Curve)` (`x`
+**`Grain`** (both fields required). `response:
+GrainResponse` is `Midtones` (`4l(1 − l)`) or `Curve(Curve)` (`x`
 the tone in `0..=1`, `y` the weight in `0..=2`, a monotone cubic flat past
 the ends). `chroma: ChromaGrain { amount 0..=1, size 1..=4 }` adds two more
 noises (each built as the luminance one, from its own two streams of the
@@ -418,12 +415,12 @@ seed, on cells `size ×` the luminance cell) along `a = unit((1,0,0) − luma_r
 `a`: both in the plane `Σ luma_i v_i = 0`, so the colour grain adds no
 luminance. `v_c += chroma.amount × 0.1 × w × (n_a a_c + n_b b_c)`. A colour
 grain is refused on one channel (`….chroma.amount`). `Midtones` with
-`chroma.amount` 0 is 0.20.0's arithmetic, so its bytes
+`chroma.amount` 0 is the colourless grain's arithmetic, so its bytes
 (`effects::tests::the_midtone_grain_without_colour_is_0_20s_to_the_bit`,
 against the old loop transcribed). Playroom's premise "one strength
 everywhere" was wrong: the grain was always midtone-weighted.
 
-**`GradeOp::Density`** (E44, `perceptual::PlannedDensity`): in ICtCp as
+**`GradeOp::Density`** (`perceptual::PlannedDensity`): in ICtCp as
 PerceptualHsl, `I` moved as linear light by `2^(−amount × d(h) × min(C /
 0.25, 1))`, `d(h)` the eight `DensityBands` blended between PerceptualHsl's
 centres; `Ct, Cp` kept, so a colour reads denser, not greyer. One stop at
@@ -566,7 +563,7 @@ executor gets a `Window` (the buffer's rectangle in the frame). Fractional radii
 shorter side, and `Vignette`/`Grain` compute positions as frame pixels, so a
 region render and a cropped masked group give a positional op exactly the
 full-frame value (`effects::tests::a_sub_window_gets_exactly_the_values_the_full_frame_gets`).
-The spatial ops stop at the buffer's edge; their sums are exact (Pass 9), so `Sharpen` and
+The spatial ops stop at the buffer's edge; their sums are exact, so `Sharpen` and
 `LocalContrast` give a region the full render cut once its margin covers their
 reach (`detail::sharpen_reach`, `local_contrast_reach` = `2 × round(radius ×
 shorter side)`, `glow::halation_reach`/`bloom_reach` = `3r`). `Dehaze` measures `A` over the buffer it is shown and stays
@@ -586,7 +583,7 @@ sharpens highlights relatively less; `LocalContrast`'s and `Grain`'s weights,
 `Dehaze`'s `A` can be a specular highlight; `ChannelMixer` is linear; a `Lut`
 does what its `out_of_domain` names.
 
-**Effects above white** (Pass 77, decision 1;
+**Effects above white** (
 `grade_run::ToneScale`). In an HDR pipeline with headroom (the master,
 Preserve/Assign + `hdr`, `Expand`) the four tonal weights read, per pixel, `l =
 clamp(PQ⁻¹(Y × white) / PQ⁻¹(peak), 0, 1)`, `Y` the working luminance whatever
@@ -600,7 +597,7 @@ the clamp bit for bit. The line ends "tones on PQ's scale to … cd/m²". E.g.
 grain and clarity at 2× white weigh 0 in an SDR stage and 0.45 in the master.
 `tests/master.rs::grain_carries_on_above_white_in_the_master`.
 
-**A LUT outside its domain** (`OutOfDomain`, Pass 9, maths on the type):
+**A LUT outside its domain** (`OutOfDomain`, maths on the type):
 `Clamp` is the table as it was, bit for bit
 (`clamp_is_the_lut_as_it_was_bit_for_bit`), clamps counted; `ScaleHeadroom` is
 `m × T(v / m)` with `m = max(1, max_c v_c / DOMAIN_MAX_c)`, per pixel, channel
@@ -611,12 +608,11 @@ clamps and counts); `ExtendSlope` continues the edge cell's interpolant
 counts. `tests/grading.rs`: a PQ frame at MaxCLL 405.8 through an `x^0.9` cube
 comes out at 203.0 / 406.1 / 382.5.
 
-**The box mean is exact** (`detail::box_mean`, Pass 9): samples clamped to
+**The box mean is exact** (`detail::box_mean`): samples clamped to
 `±2^28` (the guided filter's squares of ±16384) on a `2^48` fixed-point grid, `i128` running sums, the mean rounded
-once to `f32`, so a mean is a function of its taps alone (the old `f64` running
-sum carried a passed highlight's rounding into dim means). Every caller uses it:
+once to `f32`, so a mean is a function of its taps alone (an `f64` running sum carries a passed highlight's rounding into dim means). Every caller uses it:
 the guided filters, `segment`'s Guided planes, JPEG `LumaGuided`. `BOX_F64`
-(`cfg(test)`) keeps the old sums as the reference.
+(`cfg(test)`) keeps the `f64` sums as the reference.
 
 Tests: `tests/grading.rs` (a swapping LUT swaps, an identity LUT within a code,
 a blue key leaves skin alone, grade and conversion compose in order, a 16-bit
@@ -627,14 +623,14 @@ added noise and halves the error); `tests/detail.rs` and `tests/effects.rs`
 bit-identical at 1 and 7 threads; every identity returns before allocating
 anything but its report line, counted by a per-thread allocator).
 
-### Adjustment smoothing (`src/color/smoothing.rs`, Pass 94a)
+### Adjustment smoothing (`src/color/smoothing.rs`)
 
 `smoothing: Option<AdjustmentSmoothing { radius, strength }>` sits on
 Dehaze, HslBands and PerceptualHsl (one `HslBands` type), Tone, Qualifier,
-ColorGrade, LogWheels (0.21.0) and Vibrance. `None`, or `strength` 0, is the
+ColorGrade, LogWheels and Vibrance. `None`, or `strength` 0, is the
 op's own bytes.
 
-**Why.** Pass 92 measured two reports.
+**Why.** Two reports were measured.
 - A strong dehaze turns a hazy sea's flat water into blotches. Dehaze's 1/t
   multiplies chroma: 44–51× its luminance-only effect at the blotch scale.
 - Darker blue/aqua turns clouds into blocks. Classic HSL's weight and band
@@ -703,11 +699,11 @@ edge it goes to 1 and the field is kept.
 
 **The floor.** A pixel whose `Y_in` or `Y_out` lies below 1e-6 (deep shadow,
 or a channel the op took to 0) is counted in the op's report line ("N at the
-floor"), as the engine counts every clamp. Since E63 only Dehaze's field
+floor"), as the engine counts every clamp. Only Dehaze's field
 reaches the floor; every other op takes such a pixel as near zero (below). The gain is taken against the
-floor, so nothing is Inf or NaN (Pass 98's checks).
+floor, so nothing is Inf or NaN (the float checks).
 
-**A pixel with a negative channel** (Pass 126; a wider source's saturated
+**A pixel with a negative channel** (a wider source's saturated
 colours in a Display P3 stage). `in_k · 2^ℓ` carries `in_k / Y_in`, which is
 at most `1/w_k` only while no channel is negative; with mixed signs `Y_in`
 cancels to 0 or below, the floor made `ℓ` about 16 stops and `Δc` about 1e4,
@@ -737,7 +733,7 @@ adds ", N with a negative channel (…)" when N > 0. Tests:
 `negative_samples_smooth_as_the_floored_gradient_does`,
 `a_dark_tree_against_the_sky_keeps_its_colours` (`tests/smoothing.rs`).
 
-**A pixel near zero, and the hold** (E63, 0.21.0; a fix in place). Tone is an additive offset,
+**A pixel near zero, and the hold** (E63). Tone is an additive offset,
 so Shadows or Blacks below 0 take dark and mid pixels to 0 or past it from
 a positive input. There `ℓ` was about −17 stops (`Y_out` at the floor)
 beside neighbours at −1; the fast guided filter is not a convex mean, and
@@ -819,9 +815,8 @@ for this.
   17 ms is that case: a stage in an encoded space (Playroom's look stage is
   `Encoded` Display P3) pays its way in and out on any draft.
 
-**Classic HSL's luminance is in stops** (Pass 94a).
-- It is `v · 2^(k · L · w)`, as PerceptualHsl's already is. Until 0.18.0 it
-  was `v · (1 + L · w)`, which at −1 took a fully weighted colour (a
+**Classic HSL's luminance is in stops**.
+- It is `v · 2^(k · L · w)`, as PerceptualHsl's already is. `v · (1 + L · w)` would not do: it at −1 took a fully weighted colour (a
   pale-blue sky, s ≈ 0.42) to black.
 - `k` = `HSL_LUMINANCE_STOPS` = 1 (+1 is ×2). Chosen by eye on 2026-10-07: k = 2's look was liked and
   its noise was not; smoothed, k = 2's cloud noise was a quarter of k = 1's
@@ -833,17 +828,16 @@ for this.
 (sharpness ≥ 0.9, the balloon ≥ 90%), `no_smoothing_is_the_ops_own_bytes`,
 `smoothing_is_regional_and_thread_free`; by hand on private photos,
 `dehaze_v2_keeps_the_owners_sea` and `smoothed_hsl_keeps_the_owners_clouds`.
-The calibration runs are numbered 1–1e, 2, R3, R4 and R4b (Pass 94a).
+The calibration runs are numbered 1–1e, 2, R3, R4 and R4b.
 
-### Tone's base (`Tone.base`: Pass 106b's guided filter, Pass 118a's local Laplacian)
+### Tone's base (`Tone.base`: a guided filter or a local Laplacian)
 
 `base: Option<ToneBase>`, `ToneBase::{Guided(GuidedBase { radius, epsilon }),
 LocalLaplacian(LocalLaplacianBase { radius, sigma, spacing })}`, every field
 required, refused by `….base.<Method>.<field>`. Both stay selectable until a comparison by eye decides. The local Laplacian is below the
 guided base's section.
 
-**The guided base: provisional: a stopgap; a GPU
-local Laplacian replaces it in 0.20.0.** Seen by eye: `base` spills or
+**The guided base is provisional, a stopgap.** Seen by eye: `base` spills or
 halos around large colour blobs, while today's Tone loses fine detail (the
 branches on the beach photo). So it ships as a temporary fix, with
 correctness tests only; no more measurement is spent on it.
@@ -853,7 +847,7 @@ measured (0.02), so a halo stays narrow while twigs and branches stay
 texture. **This radius is not measured**; the figures below are radius 0.02.
 
 `base: Some(ToneBase::Guided(GuidedBase { radius, epsilon }))` on `Tone`
-(0.19's bare `{ radius, epsilon }` is refused at deserialize since 118a).
+(a bare `{ radius, epsilon }` is refused at deserialize).
 `None` is the op as it always ran.
 
 **Why.** Tone adds `delta(l)` to every channel, with `l` the pixel's luma.
@@ -889,22 +883,20 @@ a log₂ base would put a second curve on the luma (2026-10-07).
 Tests (`tests/tone_base.rs`): bands at 0 leave the bytes whatever the base;
 no base is the formula and its line; threads 1, 3, 8 and with smoothing;
 a region (encoded, linear, a masked group) is the full render cut; the
-masked group's inside is the whole-frame op; refusals by field; a 0.18.0
-Tone reads with `base: None`. T0 measured texture kept, the halo and the
+masked group's inside is the whole-frame op; refusals by field; a Tone without `base` reads with `base: None`. T0 measured texture kept, the halo and the
 cost per op in an `Encoded` P3 stage and a `LinearWorking` one; its ignored
 test was removed once the figures below were recorded.
 
-**T0 (2026-10-07; Pass 106b).** In an encoded P3 stage, texture
+**T0 (2026-10-07).** In an encoded P3 stage, texture
 kept goes from 0.03–0.74 to 0.95–1.0 in a highlights ramp, and from 0.20–0.33
 to 0.48–0.85 on three real photos. The cost is about 12 ms an op at
 2560 × 1707. But a halo beside a large edge stays above 2% of the output's
 step at every ε tried: 79.6% at ε 0.01, 13.7% at 0.0003, on a 0.6 / 0.15
 step. A blend toward the pixel's own weights near an edge was tried on a
 grid declared beforehand and changed nothing (the filter's smear is the
-size of texture's own deviation), so it isn't in the code. The record:
-Pass 106b.
+size of texture's own deviation), so it isn't in the code.
 
-**The local Laplacian base** (Pass 118a; `src/color/laplacian.rs`; design
+**The local Laplacian base** (`src/color/laplacian.rs`; design
 §4). `b` is the local Laplacian filter of the same luma plane `l` (Paris,
 Hasinoff & Kautz 2011, in Aubry et al.'s fast form, 2014), then `v_c +=
 delta(b)` as above.
@@ -940,11 +932,11 @@ delta(b)` as above.
   more and builds more;** a host that wants speed there sets a larger
   `spacing`. Memory is constant in the levels: the luma's Gaussian pyramid,
   the output's Laplacian pyramid and one level's pyramid, about 5 luma
-  planes × 4/3. The time per level at 24 MP was measured in Pass 118a.
+  planes × 4/3. The time per level at 24 MP was measured.
 - **Report:** `"…; weights from a local Laplacian base (depth 5 of 5, 32
   px, σ 0.1, spacing 0.05; <N> levels over luma <lo>..<hi>)"`: the levels
   built and the luma's range.
-- **On the GPU (Pass 118b):** the same base on a GPU session, a
+- **On the GPU:** the same base on a GPU session, a
   straight f32 transcription (`src/gpu/laplacian.{rs,wgsl}`) held to this
   CPU reference by the parity bar; the guided base is refused there by
   `….base`. The lattices are this file's (`laplacian::grids`); the luma's
@@ -1005,8 +997,7 @@ Intersect  m ← m · c
 
 The plane starts empty, so a first component that is not `Add` is refused by
 name. Each component runs **shape → smooth → feather → refine → contrast →
-shift → invert → opacity → mode** (Photoshop's Select and Mask order, Pass
-125); inverting after the edge controls makes a feathered `Subtract` an eraser
+shift → invert → opacity → mode** (Photoshop's Select and Mask order); inverting after the edge controls makes a feathered `Subtract` an eraser
 with a soft edge. `Mask::edge: Option<MaskEdge>` runs the same edge controls
 (grow → smooth → feather → refine → contrast → shift) once more on the whole mask,
 after the algebra and before `Mask::invert`, as Photoshop applies them to the
@@ -1040,7 +1031,7 @@ holds no seed pixel
 (`a_wand_cut_from_its_cached_plane_is_the_full_render_cut`,
 `a_wand_selects_the_seed_colour_contiguous_or_everywhere`).
 
-**Brush strokes** (`MaskShape::Strokes(BrushStrokes)`, E36, 0.21.0;
+**Brush strokes** (`MaskShape::Strokes(BrushStrokes)`;
 `src/color/mask_stroke.rs`, maths on `BrushStrokes`). A brush as vectors,
 rasterised at the frame's own size, so a stroke painted on a proxy is as
 sharp on the export. `BrushStrokes { strokes: [BrushStroke { dabs: [Dab { x,
@@ -1079,9 +1070,9 @@ y, radius, pressure }], softness, flow }] }`, every field required:
 lowered by `mask_to_nodes`): it reads the `RasterRef`, checks aspect, resamples
 to the frame on the render's threads and clamps to `0..=1`. There is no
 caller-prepared plane object or prepared-plane request field in the graph-era
-surface; the old cache retired with those fields.
+surface.
 
-**Rasters** (`RasterRef`, 0.21.0's formats from Playroom's E33/E47). One
+**Rasters** (`RasterRef`). One
 reader, `mask_run::read_raster_image`, serves every raster a request carries
 (a mask's plane, a depth map, an overlay, a flat-field), so each takes
 `Png`/`PngBytes`, `Tiff`/`TiffBytes` and `Jxl`/`JxlBytes`. The variant names
@@ -1102,13 +1093,12 @@ the decoder's own `Decode`/`Unsupported`; `TooLarge` and `Io` keep their
 own. The caller's
 own checks are unchanged (a mask is one channel, an overlay's item 79 and
 HDR refusals, a flat-field's grey or RGB), worded for the format in hand.
-The graph's raster nodes read through the same reader; the old file analysis's
-weighted means were deleted with it. `tests/raster_formats.rs`: every variant
+The graph's raster nodes read through the same reader;  `tests/raster_formats.rs`: every variant
 through all four readers matches the PNG; the refusals (float TIFF and JPEG
 XL, two pages, a RAW container, a cut file in each format, `limits` before
 the page check).
 
-**Gradients and a depth range** (Pass 7, maths on the types). These read no
+**Gradients and a depth range** (maths on the types). These read no
 picture pixels (no `Mask::space`), so a region is the full render cut and 1
 thread = 7 by construction:
 - **The gradients**, analytic in `f64` at each pixel centre in frame pixels
@@ -1128,17 +1118,16 @@ thread = 7 by construction:
   far` for disparity (`….near`); keyed on **the map's own pixels, then the
   coverage resampled** (resampling the map first outlines a subject in a
   mid-range band: `a_depth_range_is_keyed_before_it_is_resampled`); errors name
-  `….DepthRange.depth.Raster`. `Auxiliary` (an iPhone's map) is Pass 22's.
+  `….DepthRange.depth.Raster`. `Auxiliary` (an iPhone's map) is not built.
 
-**Refine** (`MaskComponent::refine` and `MaskEdge::refine`: `Option<Refine>`,
-Pass 11, four methods since Pass 127; maths on each type). After the feather,
+**Refine** (`MaskComponent::refine` and `MaskEdge::refine`: `Option<Refine>`, four methods; maths on each type). After the feather,
 the plane is snapped to the picture's edges, read in `Mask::space` (so the
 space is required), and closed to `0..=1`. `Refine` is an enum, every field
 required, refused by field (`….refine.EdgeSnap.distance`):
 
 | Method | What it does | Output | Reach |
 |---|---|---|---|
-| `Guided(GuidedRefine { radius, epsilon, guide })` | He & Sun's fast guided filter, by the luminance (`RefineGuide::Luma`, Pass 11's) or the three channels with their 3×3 covariance (`Colour`, `detail::fast_guided_colour`, same cells) | soft | `fast_guided_reach(r)` |
+| `Guided(GuidedRefine { radius, epsilon, guide })` | He & Sun's fast guided filter, by the luminance (`RefineGuide::Luma`) or the three channels with their 3×3 covariance (`Colour`, `detail::fast_guided_colour`, same cells) | soft | `fast_guided_reach(r)` |
 | `EdgeSnap { distance }` | a marker-controlled watershed: seeds where the disc of `d` px is all selected (or none), Meyer's flood of the band by the colour Scharr gradient, first come first served on a tie, one thread | hard | `usize::MAX` |
 | `BilateralSolver { sigma_spatial, sigma_luma, sigma_chroma, lambda, iterations }` | Barron & Poole on a hashed 5-D grid, nearest splat and slice, confidence `|2c − 1|`, bistochastised, Jacobi-PCG for exactly `iterations` rounds | soft | `usize::MAX` |
 | `Matting { band, epsilon, iterations }` | Levin's closed form on the band `band` px either side of the 0.5 contour, 3×3 windows, CG for exactly `iterations` rounds with the rest held | soft | `usize::MAX` |
@@ -1179,8 +1168,7 @@ required, refused by field (`….refine.EdgeSnap.distance`):
   (`PlaneValue`) the caller can keep and `RenderCache::pin(uid, value)` stands
   for that node's output in every render. Pinning changes no sample; a
   re-pin changes the key, so everything downstream recomputes
-  ([graph.md](graph.md#cache-cachers)). The old request's holding fields and
-  its held-refine key check retired with the old grade planner.
+  ([graph.md](graph.md#cache-cachers)). 
 - Every method is the same on any thread count, its output finite and in
   `0..=1` (`every_refine_is_the_same_on_any_thread_count_finite_and_in_range`):
   the floods and splats run on one thread in index order, every other step
@@ -1190,14 +1178,14 @@ required, refused by field (`….refine.EdgeSnap.distance`):
   over the shape's own 113 ms at 24 MP and 4 ms at 1.5 MP): Guided luma +43 /
   +10 ms, Guided colour +106 / +42, EdgeSnap 0.005 +500 / +28, the solver
   (0.004, 25 rounds) +888 / +91, matting (band 0.005, 100 rounds) +980 / +70.
-- **On COCO-Stuff** (Pass 127's 16 images from Pass 115's 300, 4 a class; the
+- **On COCO-Stuff** (16 images from a set of 300, 4 a class; the
   building's input is the truth at 1/16, a proxy plane): every method lifts the
   sky (boundary F 0.309 → 0.400–0.463, IoU +0.02) and vegetation (0.347 →
   0.481–0.542, IoU +0.02–0.03), EdgeSnap the most; on people Guided colour,
   the solver and matting pass by a little, Guided luma and EdgeSnap miss on
   boundary F; on the building proxy every method misses (IoU −0.010 to
   −0.045), mostly on one picture of thin fragments.
-- **Everywhere a mask enters** (Pass 127b, the request: "per mask,
+- **Everywhere a mask enters** (the request: "per mask,
   segmentation mask, brush, and pretty much everything else"): every grade
   mask (above); every retouch step's hole and the eye steps' pupils
   (`refine` on `Spot`, `ContentFill`, `AiRemove`, `RedEye`, `PetEye`, and on
@@ -1211,10 +1199,9 @@ required, refused by field (`….refine.EdgeSnap.distance`):
   entry is `mask_run::refine_plane`; `mask_run::refine_bound` is how far a
   method can select past a plane's support (the guided reach, EdgeSnap's
   distance + 1, matting's band + 2, the solver's `⌈3 σ_s⌉`).
-- Its old `contract` (a `(2k + 1)²` square minimum or maximum) is Shift Edge's
-  since Pass 125.
+- `contract` (a `(2k + 1)²` square minimum or maximum) is Shift Edge's.
 
-**The edge controls** (Pass 125, "Photoshop style masks"; maths on
+**The edge controls** ("Photoshop style masks"; maths on
 `MaskComponent`'s fields, `mask_raster::{smooth, contrast, shift}`). Each is
 required, `0` its identity, which touches no sample (item 15):
 - **Grow** (`MaskEdge::grow` only, `−0.5..=0.5` of the shorter side): dilate
@@ -1255,11 +1242,10 @@ required, `0` its identity, which touches no sample (item 15):
   (`every_edge_control_over_a_window_is_the_frames_at_any_thread_count`).
 - `MaskReport::edge` is the whole mask's line; a component's line names each
   control that is not at its identity.
-- Decontaminate colours (Photoshop's edge colour clean-up) is not in 0.20.0.
+- Decontaminate colours (Photoshop's edge colour clean-up) is not built.
 
 
-**The fast guided filter** (`detail::fast_guided`, Pass 11, the user's
-choices), He & Sun's, shared by Refine and Dehaze: `s = max(1, ⌊r/4⌋)`, coarse
+**The fast guided filter** (`detail::fast_guided`, the user's choices), He & Sun's, shared by Refine and Dehaze: `s = max(1, ⌊r/4⌋)`, coarse
 radius `max(1, round(r/s))`; cells are `s × s` squares on **frame** multiples of
 `s` (means in `f64`, row-major); `guided_coefficients` on the cells, `a` and `b`
 bilinear between cell centres, `q = â·I + b̂` at full resolution. Beyond
@@ -1270,9 +1256,9 @@ frame's bit for bit
 Playroom bumps its recipe version); `DEHAZE_FULL_GUIDE` (`cfg(test)`)
 keeps the full filter as the reference. At 24 MP the fast one took +187 MB and
 264 ms against +575 MB and 593 ms (`dehaze_peak_memory_at_24_mp`, ignored, run
-run alone; before v2 and E24).
+run alone; before v2 and the in-place passes).
 
-**Dehaze's memory (E24, 0.21.0), the same bits.** v2 held three frame-sized
+**Dehaze's memory, the same bits.** v2 held three frame-sized
 planes at its peak (the transmission, a channel and the box mean's scratch;
 before that the dark channel and the minimum's transposed scratch, then the
 transmission and a luminance plane). Now: the dark channel measured for `A`
@@ -1294,9 +1280,7 @@ shorter and taller than the ring, regions at odd offsets, values outside
 `0..=1`, a held light and any thread count;
 `the_minimum_in_place_is_the_transposing_minimum`). The 24 MP figure is
 `dehaze_peak_memory_at_24_mp` (now `full`, `planes`, `lean`), run by hand
-run alone; **not yet run for 0.21.0**: the 1.2–1.5 planes is an
-estimate from the allocations until it is, and E24 (a) is not settled
-before the figure is recorded here.
+run alone; **not yet run**: the 1.2–1.5 planes is an estimate from the allocations until it is.
 
 **`Mask::space`** is required exactly when a component reads pixels (`Range`,
 `Wand`, `Edges`, a refine) and refused otherwise — "blue" is different numbers in
@@ -1319,7 +1303,7 @@ is exact — which lets masked grades be compared byte for byte with unmasked
 ones. **The feather sums exactly**: three box passes per axis in fixed point
 (`i64` over 2^28, one rounding per pass), so a sample is a function of its taps
 alone (not of where the line began, the thread count, or frame versus region);
-within 1e-6 of the old running-`f32` filter (kept as a test reference); values
+within 1e-6 of the running-`f32` filter (kept as a test reference); values
 below `1e-6` snap to zero, so a plane's support is exactly the filter's reach.
 
 **Memory.** One `f32` plane per mask plus one scratch plane (two `i32` planes
@@ -1336,7 +1320,7 @@ spatial op sums exactly, item 18):
 keep a group on the whole frame. `MaskReport::ran_over` says which rectangle
 the work covered.
 
-**A masked layer crops too** (E37, 0.21.0; `LayerPlan::work_rect` in
+**A masked layer crops too** ( `LayerPlan::work_rect` in
 `grade_run.rs`). A layer with a mask runs its stages, its composite and the
 guard's steps only over its mask's exact support grown by its stages' reaches
 added (stages and ops one after another), by the group's rule
@@ -1398,7 +1382,7 @@ sharpened and the result rounds once at the sink ([graph.md](graph.md#the-conver
 Its line is the node's `NodeReport.detail` (radius in output pixels). Refused:
 `region`, `inspect`, `Resampler::Ai` (`Unsupported "output sharpening"`), the
 bitstream copies and RAW → DNG. Amount 0 does not enter the stage at all, so
-it is byte-identical to `None` on the same float path (Pass 78: the sRGB round
+it is byte-identical to `None` on the same float path (the sRGB round
 trip from PixlRGB is not the identity in `f32`). `tests/output_sharpen.rs`:
 after a 4× downscale it raises fine detail > 1.3×.
 
@@ -1447,7 +1431,7 @@ PixlRGB, whole, at the origin, SDR; an HDR image is refused by `inputs`).
 Measured where `LensCorrection` applies CA: the *uncorrected* picture in the
 planes `planes` names (stated in the answer). `Frame`: the graph image's own
 primaries (PixlRGB; a developed RAW on Develop or EmbeddedPreview; Scene refused
-by `raw`). `Camera` (Pass 61): a developed RAW's camera planes carried on the
+by `raw`). `Camera`: a developed RAW's camera planes carried on the
 image (`ImagePlanes::Camera`), Develop and Scene; refused by `planes` on any
 image in `ImagePlanes::Frame`. Non-matrix ICC, HDR, grey and an applied gain map
 are refused either way.

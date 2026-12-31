@@ -10,7 +10,7 @@ Photo, video, sound, vector, type, design, 3D and effects, in one engine your ap
 
 [Website](https://engine.pixlfoundation.com) &nbsp;·&nbsp; [What you can build](docs/guide/what-you-can-build.md) &nbsp;·&nbsp; [How it works](docs/guide/how-it-works.md) &nbsp;·&nbsp; [Using it](docs/guide/using-it.md) &nbsp;·&nbsp; [Bring your own codec](docs/guide/bring-your-own-codec.md) &nbsp;·&nbsp; [Measured](docs/guide/measured.md) &nbsp;·&nbsp; [Wiki](https://github.com/xuckless/pixl-engine/wiki) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
-<img alt="Version 0.23.0" src="https://img.shields.io/badge/version-0.23.0-9d8bea?style=flat-square&labelColor=0b0816"/> <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ebe9f3?style=flat-square&logo=rust&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Binding for Node" src="https://img.shields.io/badge/binding-Node-ebe9f3?style=flat-square&logo=nodedotjs&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Ships on macOS and Windows" src="https://img.shields.io/badge/ships%20on-macOS%20%C2%B7%20Windows-ebe9f3?style=flat-square&labelColor=0b0816"/>
+<img alt="Version 0.23.0" src="https://img.shields.io/badge/version-0.23.0-9d8bea?style=flat-square&labelColor=0b0816"/> <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ebe9f3?style=flat-square&logo=rust&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Rust and C" src="https://img.shields.io/badge/use%20from-Rust%20%C2%B7%20C-ebe9f3?style=flat-square&labelColor=0b0816"/> <img alt="Mac, Windows, Linux, iPhone, iPad, Android" src="https://img.shields.io/badge/runs%20on-Mac%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20iPhone%20%C2%B7%20iPad%20%C2%B7%20Android-ebe9f3?style=flat-square&labelColor=0b0816"/>
 
 </div>
 
@@ -20,15 +20,15 @@ PIXL is a media engine: the part of a creative app that makes the picture and th
 
 <img src="docs/readme/media.svg" alt="One mountain lake in six panels: a photograph, frames of film from dawn to night, a waveform mirrored in the water, vector paths with their handles, a lit 3D mesh, and a phone design." width="100%"/>
 
-| Medium | What it covers | Status |
-|:--|:--|:--|
-| **Photo** | RAW development, grading, masks, HDR, retouching, on-device models, every modern format | **Released**, and in two shipping apps |
-| **Video and effects** | clips, speed ramps, transitions, comps, keying, tracking, stabilising, effects | New in 0.23.0 |
-| **Sound** | synth, sampler, effects, patterns, automation, live playback, FLAC | New in 0.23.0 |
-| **Design, vector and type** | paths, brushes, OpenType, auto layout, components, print; PSD, PDF, AI, SVG and Lottie in | New in 0.23.0 |
-| **3D and simulation** | scenes, lights, shadows, glTF, particles, cloth, fluid, deep compositing | New in 0.23.0 |
+| Medium | What it covers |
+|:--|:--|
+| **Photo** | RAW development, grading, masks, HDR, retouching, on-device models, every modern format |
+| **Video and effects** | clips, speed ramps, transitions, comps, keying, tracking, stabilising, effects |
+| **Sound** | synth, sampler, effects, patterns, automation, live playback, FLAC |
+| **Design, vector and type** | paths, brushes, OpenType, auto layout, components, print; PSD, PDF, AI, SVG and Lottie in |
+| **3D and simulation** | scenes, lights, shadows, glTF, particles, cloth, fluid, deep compositing |
 
-**Where things stand:** the photo engine is released, and runs inside [Pixl Playroom](https://github.com/xuckless/pixl-playroom) and [Space Pixl](https://github.com/xuckless/space-pixl). The other four are new in 0.23.0, tested on Linux and a Mac, with the GPU held to the CPU on Vulkan and Metal. No app has shipped on them yet. The [roadmap](TODO.md) has the state.
+**Where things stand:** 0.23.0 is the first public release. It is tested on Linux and a Mac, with the GPU held to the CPU on Vulkan and Metal. The iPhone, iPad and Android libraries are built and have not run on a device yet, and no app has shipped on the video, sound, design or 3D parts. The [roadmap](TODO.md) has the state.
 
 <br/>
 
@@ -102,9 +102,9 @@ The colour underneath is [proved, not just tested](proofs/pixlrgb/README.md): th
 
 <br/>
 
-## What's inside the photo engine
+## What's inside
 
-| Formats | Reads JPEG, PNG, HEIC, AVIF, JPEG XL, TIFF, WebP, RAW and DNG. Writes all but HEIC and camera RAW. |
+| Formats | Reads and writes JPEG, PNG, JPEG XL, TIFF, WebP and DNG, and reads camera RAW. HEIC and AVIF come from the system's decoder, or from PIXL's `libheif` build. |
 |:--|:--|
 | **[RAW](docs/engine/raw.md)** | Camera colour of its own, a [DNG reader and writer](docs/engine/dng.md), and a learned demosaic for raw photos (Bayer and X-Trans, not video). |
 | **[Grading](docs/engine/grading.md)** | Layers, masks, curves, HSL, colour wheels, LUTs, detail, grain and haze. |
@@ -120,21 +120,21 @@ And one free lunch: a JPEG repacked as JPEG XL came out **19% smaller in a third
 
 ## A first conversion
 
-```js
-const pixl = require('@xuckless/pixl-engine')
+```c
+#include "pixl.h"
 
-const { report } = await pixl.probe({ source: { Path: 'IMG_0042.jpg' } })
+const char *request = "{\"source\":{\"Path\":\"IMG_0042.jpg\"}}";
+PixlReply *reply = pixl_call("probe", (const uint8_t *)request, strlen(request), NULL, 0);
 
-await pixl.transcode({
-  source: { Path: 'IMG_0042.jpg' },
-  sink:   { Path: 'IMG_0042.jxl' },
-  input:  'Jpeg',
-  encode: { JxlJpegRepack: { effort: 7, threads: 8 } },
-  /* … every other field, stated: there are no defaults */
-})
+size_t len;
+const uint8_t *json = pixl_reply_json(reply, &len);
+printf("%.*s\n", (int)len, (const char *)json); // what the file is, or which field to change
+pixl_reply_free(reply);
 ```
 
-This is 0.23.0's API, for Rust and C and built from source. The last Node package is 0.22.0, with the earlier API; it ships as compiled binaries on GitHub Packages, for macOS (arm64 and x64) and Windows (x64). GitHub Packages asks for a [token to install](bindings/node/README.md#install). [Using it](docs/guide/using-it.md) covers Rust, C, Node and the command line. [The full surface](docs/engine/surface.md) lists every field, and [a host's guide](docs/integration.md) walks through building an app on it.
+PIXL comes in **Rust and C**. [Download the library](https://github.com/xuckless/pixl-engine/releases) for Linux, Windows, Mac, iPhone and iPad, or Android: one file and its header, everything compiled in. The web is next. The C interface is one small header, [`pixl.h`](bindings/c/include/pixl.h): every call is a name and a JSON request, so any language that can call C can use the whole engine. Wrappers for other languages, Node first, come later and sit on top of it.
+
+[Using it](docs/guide/using-it.md) covers Rust, C and the command line. [The full surface](docs/engine/surface.md) lists every field, and [a host's guide](docs/integration.md) walks through building an app on it.
 
 <br/>
 
@@ -157,19 +157,18 @@ More versions are in the press kit at [engine.pixlfoundation.com](https://engine
 
 <br/>
 
-The crate is not on crates.io. To use it from git, pin a commit:
+The crate is not on crates.io. Use it from git, at a release:
 
 ```toml
 [dependencies]
-pixl-engine = { git = "https://github.com/xuckless/pixl-engine", rev = "<commit>" }
+pixl-engine = { git = "https://github.com/xuckless/pixl-engine", tag = "v0.23.0" }
 ```
 
 To work on it:
 
 ```sh
 cargo build                       # the engine
-cargo test --profile ci           # as CI builds it
-sh tests/models/fetch.sh && cargo test --profile ci --features enhance
+cargo test --profile ci --lib     # the unit tests, as CI runs them
 cargo clippy --all-targets --features enhance
 ```
 
@@ -186,7 +185,7 @@ The pictures on this page are drawn by [`gen_hero.py`](docs/readme/gen_hero.py) 
 
 Copyright © 2026 Syed Ali (xuckless), PixlFoundation. The engine is open source under the [Mozilla Public License 2.0](LICENSE): use it in anything, closed or commercial included. If you distribute a build that contains changed engine files, share those files under the same licence. Your own code stays yours.
 
-PIXL's own models (`pixl-demosaic-v1`, `pixl-enhance-v1`) are Apache-2.0. [PixlRGB](docs/pixlrgb/README.md) is CC BY-SA 4.0, and [pictures that embed its profile carry no conditions](docs/pixlrgb/NOTICE.txt). Code adapted from other projects is credited in [`licences/`](licences/); LibRaw (CDDL-1.0) is in `libraw-src/`; every library in a platform package is listed in its `THIRD-PARTY-NOTICES.txt`.
+PIXL's own models (`pixl-demosaic-v1`, `pixl-enhance-v1`) are Apache-2.0. [PixlRGB](docs/pixlrgb/README.md) is CC BY-SA 4.0, and [pictures that embed its profile carry no conditions](docs/pixlrgb/NOTICE.txt). Code adapted from other projects is credited in [`licences/`](licences/); LibRaw (CDDL-1.0) is in `libraw-src/`; every library inside a release is listed in its `THIRD-PARTY-NOTICES.txt`.
 
 </details>
 

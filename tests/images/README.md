@@ -158,8 +158,7 @@ stops. PIXL follows Apple's document (see `src/gainmap/apple.rs`).
   4952×3288, default crop 4896×3264 at 28, 12), 12-bit, black 255, white 4094,
   orientation 1, the camera's embedded JPEG (1920×1280); no GPS. It is the one
   X-Trans fixture: `tests/raw_sensors.rs` develops it with `RawMode::Scene`
-  and with `RawMode::Develop` (refused before Pass 6a, when Develop was
-  rawler's). LibRaw moves the default crop's left edge up to the X-Trans
+  and with `RawMode::Develop`. LibRaw moves the default crop's left edge up to the X-Trans
   period, so the develop reads it as 4894×3264 at 30, 12.
 - **SHA-256:** `0fa01fa1a674bcfa40f659225b4e66c5bedf15d2f78407ca1966dc8f38cd0e9f`
   (the checksum raw.pixls.us publishes for it).

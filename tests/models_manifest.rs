@@ -1,4 +1,4 @@
-//! `bindings/models/roster.json` against the engine: every model's `ref` is
+//! `tests/models/roster.json` against the engine: every model's `ref` is
 //! the engine's own request type, filled with a host's values it deserialises
 //! and passes validation; every file is pinned the same in
 //! `tests/models/fetch.sh`; every licence text is there. So the manifest a
@@ -27,7 +27,7 @@ fn repo(path: &str) -> PathBuf {
 }
 
 fn roster() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(repo("bindings/models/roster.json")).unwrap())
+    serde_json::from_str(&std::fs::read_to_string(repo("tests/models/roster.json")).unwrap())
         .unwrap()
 }
 
@@ -437,12 +437,12 @@ fn every_ref_is_the_engines_own_request_and_validates() {
             .collect();
         let text = m["licence"]["text"].as_str().unwrap();
         assert!(
-            repo("bindings/models/licences").join(text).exists(),
+            repo("tests/models/licences").join(text).exists(),
             "{id}: no licence text {text}"
         );
         if let Some(also) = m["licence"]["also"].as_str() {
             assert!(
-                repo("bindings/models/licences").join(also).exists(),
+                repo("tests/models/licences").join(also).exists(),
                 "{id}: no {also}"
             );
         }
@@ -926,7 +926,7 @@ fn an_on_demand_model_is_pinned_listed_once_and_says_where_it_is_hosted() {
     }
     let on_demand = r["on_demand"].as_array().unwrap();
     assert!(!on_demand.is_empty());
-    let licences = repo("bindings/models/licences");
+    let licences = repo("tests/models/licences");
     for m in on_demand {
         let id = m["id"].as_str().unwrap();
         assert!(seen.insert(id.to_string()), "{id} is listed twice");

@@ -23,7 +23,7 @@ Install its fork of `sam3` from that repository.
 **Unverified.** Written in a cloud session from upstream's code with no
 torch, no checkpoint and no GPU (2026-10-03); run it on a machine with the
 checkpoint, expect to fix tracing details, and pin what it writes in
-docs/ai/sam3.md and bindings/models/roster.json (`pending` → `models`).
+docs/ai/sam3.md and tests/models/roster.json (`pending` → `models`).
 
 Upstream: facebookresearch/sam3 at 2345a4ad109ac29c569da749c91d84f10dc08c40,
 SAM License (Meta; commercial use and redistribution allowed with the
@@ -51,7 +51,7 @@ The graphs, every tensor float32 unless said, batch 1, one prompt a run:
   (cxcywh, fractions of the grid), ``pred_masks`` [1,Q,h,w] (logits) and
   ``presence_logit`` [1,1].
 
-PIXL's ConceptSegmentRequest for these names is in bindings/models/roster.json
+PIXL's ConceptSegmentRequest for these names is in tests/models/roster.json
 (`pending`, id `sam3`).
 """
 

@@ -1,8 +1,7 @@
-//! Writes the engine types' JSON Schema (`pixl_engine::schema`) for
-//! `@xuckless/pixl-agent`:
+//! Writes the engine types' JSON Schema (`pixl_engine::schema`):
 //!
 //! ```sh
-//! cargo run --example schema --features schema -- bindings/agent/manifest/engine.schema.json
+//! cargo run --example schema --features schema -- bindings/c/engine.schema.json
 //! ```
 
 fn main() {

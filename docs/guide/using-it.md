@@ -73,27 +73,22 @@ for node in &report.render.nodes {
 ```
 
 Every field is required. There is no `Default`, no `Auto` variant anywhere, and
-no generics or lifetimes in the request, so it crosses into C and Node as JSON.
+no generics or lifetimes in the request, so it crosses into C as JSON.
 Work that is more than one file in and one file out is a
 [graph](../engine/graph.md).
 
 ## From C, and any language that calls C
 
-`cargo build --release -p pixl-c` makes `libpixl`, shared and static. Its header
-is [`pixl.h`](../../bindings/c/include/pixl.h), and
-[`codec.c`](../../bindings/c/tests/codec.c) is a program that uses it. Ship
-`libpixl_libraw` beside the shared library. The calls, by name with JSON
-requests, are in [bindings.md](../engine/bindings.md).
+Take the library for your platform from the
+[release](https://github.com/xuckless/pixl-engine/releases): Linux, Windows, Mac,
+iPhone and iPad, or Android. It is one file and its header,
+[`pixl.h`](../../bindings/c/include/pixl.h).
+[`codec.c`](../../bindings/c/tests/codec.c) is a program that uses it, and the calls,
+by name with JSON requests, are in [bindings.md](../engine/bindings.md).
+`cargo build --release -p pixl-c` builds it from source. What it needs to run is in
+[shipping.md](../engine/shipping.md).
 
-## From Node or Electron
-
-```js
-const pixl = require('@xuckless/pixl-engine')
-const { report } = await pixl.probe({ source: { Path: 'IMG_0042.jpg' } })
-```
-
-Installing it, rendering a graph, cancelling and packaging it with Electron are
-in [its own README](../../bindings/node/README.md).
+A Node wrapper over the C interface comes later.
 
 ## From the command line
 
@@ -159,21 +154,8 @@ pixl convert in.jpg out.jpg --input jpeg --encode jpeg --scale 0.25 \
     --sharpen-output 0.8,1.0,0.4,0.3 --measure output
 ```
 
+The HEIC and AVIF lines need a build with `--features libheif`.
+
 ## Building
 
-Needs `cmake` (turbojpeg builds libjpeg-turbo from source, and
-`libraw-src/CMakeLists.txt` builds pixl_libraw), a C++ compiler (LibRaw is
-compiled from `libraw-src/LibRaw`), plus `brew install libheif
-jpeg-xl`, or the distro equivalents (libjxl 0.11 or later, found by pkg-config;
-`--features vendored-jxl` builds it from source instead). Little CMS, libwebp,
-LibRaw and the TIFF codec are vendored. No build needs libclang: the libjxl and
-LibRaw-shim bindings are committed (`ci/jxl-bindgen.sh`, `ci/libraw-bindgen.sh`
-regenerate them). `sh tests/raws/fetch.sh` fetches the real RAW files the
-LibRaw tests read (CC0, SHA-pinned). CI holds every crate any build links to
-a permissive licence list (`cargo deny check licenses advisories`, `deny.toml`).
-
-```sh
-cargo build                               # the engine
-cargo build --features enhance            # + the generative upscaler
-cargo test  --release  # the full suite
-```
+[building.md](../engine/building.md) has what a build needs and the commands.

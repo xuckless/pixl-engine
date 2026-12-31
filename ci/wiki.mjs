@@ -17,7 +17,7 @@ const SECTIONS = [
   ['Start here', [
     ['What you can build', 'docs/guide/what-you-can-build.md', 'Every medium and every node, by what you want to make'],
     ['How it works', 'docs/guide/how-it-works.md', 'The graph, colour, rounding, the GPU and the reports, in plain words'],
-    ['Using it', 'docs/guide/using-it.md', 'Building it, and calling it from Rust, C, Node and the command line'],
+    ['Using it', 'docs/guide/using-it.md', 'Building it, and calling it from Rust, C and the command line'],
     ['Building an app on it', 'docs/integration.md', "A host's guide: what the engine does and what stays yours"],
     ['Measured', 'docs/guide/measured.md', 'Speed and file sizes, and how they were measured'],
   ]],
@@ -58,13 +58,7 @@ const SECTIONS = [
     ['SAM 2.1 and depth', 'docs/ai/sam_depth.md', 'Selecting by click, and depth'],
   ]],
   ['Bindings', [
-    ['Bindings', 'docs/engine/bindings.md', 'How every language reaches the engine'],
-    ['Node', 'bindings/node/README.md', 'Installing and calling the Node package'],
-    ['Model packages', 'bindings/models/README.md', 'The model files as npm packages'],
-    ['Agent tools', 'bindings/agent/README.md', 'The engine as tools for an AI agent'],
-    ['Agent refusals', 'docs/agent/refusals.md', 'What an agent is refused, and what it does next'],
-    ['Apple', 'bindings/apple/README.md', 'Swift on macOS and iOS'],
-    ['Android', 'bindings/android/README.md', 'Kotlin'],
+    ['Bindings', 'docs/engine/bindings.md', 'The C interface: every call, what it takes and makes'],
   ]],
   ['Working on PIXL', [
     ['Contributing', 'CONTRIBUTING.md', 'Before you open a pull request'],

@@ -41,7 +41,7 @@ pub(super) fn transformed(
 }
 
 /// The size `transformed` answers for a `w × h` picture.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(not(feature = "libheif"), test))]
 pub(super) fn transformed_size(
     (mut w, mut h): (usize, usize),
     props: &[([u8; 4], &[u8])],
