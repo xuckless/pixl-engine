@@ -1,6 +1,6 @@
 # Roadmap — PIXL engine
 
-The live roadmap, written 2026-12-30. The contracts and rules are in
+The live roadmap, written 2026-12-30, reordered 2026-12-31 (D46). The contracts and rules are in
 [CLAUDE.md](CLAUDE.md); how to contribute is in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -13,11 +13,13 @@ gives the same picture every time.
 | **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | **Public 2026-12-30.** Left: values, a fuzz soak: S |
 | **[M2](#m2--the-gpu-tested)** | The GPU, tested | The same picture on Vulkan and Metal | **Passed 2026-12-30** on both drivers |
 | **[M3](#m3--0230)** | 0.23.0, then 0.24.0 | Depend on a released version | 0.23.0: 2026-12-30. 0.24.0: M |
-| **[M4](#m4--music-vectors-and-your-own-effects)** | Music, vectors and your own effects | Tested as they are, then their gaps closed | L |
+| **[2D and 3D](#2d-and-3d-complete)** | The known rendering gaps, closed | Nothing a picture needs is missing | M |
 | **[M5](#m5--the-road-to-10)** | The road to 1.0 | Fast by measured numbers, on every platform, with an API that holds | L |
+| **[M4](#m4--music-vectors-and-your-own-effects)** | Music, vectors and your own effects | Their gaps closed | L. Later |
 
-They close in this order. S, M and L compare the milestones with each other;
-they are not dates. Apps are built in their own projects, not here: what they
+**Now, in this order (D46):** what is left of M1, 0.24.0, the 2D and 3D gaps, then
+M5's sessions timed on the RTX 5060. S, M and L compare the milestones with each
+other; they are not dates. Apps are built in their own projects, not here: what they
 find comes back as fixes.
 
 ## Where it stands, 2026-12-30
@@ -32,7 +34,7 @@ find comes back as fixes.
 | Your decoder and encoder | From Rust and C. FFmpeg tested, every other one on paper only ([the list](docs/guide/bring-your-own-codec.md#decoders-and-encoders-by-platform)) |
 | Public CI | One Linux check on a pull request, and the C library for every platform by hand (D43) |
 | Known flaws in dependencies | None in what the engine links, 2026-12-30: serde_json updated. rustybuzz and ttf-parser are sound but no longer maintained (M4). Dependabot watches the rest |
-| Fuzzing |
+| Fuzzing | 31 targets. The last soak was before the repository was public; the next is M1's |
 | Platforms (D44) | Linux: every suite. Mac: every suite but the model ones, and Metal. Windows: the unit tests. iPhone, iPad and Android: built, never run on a device. Web: not started |
 | Speed at 120 Hz, 4K playback, live sound | Never measured |
 | An app on it | None yet |
@@ -94,15 +96,33 @@ platform (D44).
 **0.24.0 is done when** each declared set builds in CI, a break in the header
 fails it, and M2's parity holds on the released commit.
 
+## 2D and 3D, complete
+
+**Goal:** no known gap is left in what a picture, a layout or a scene can show.
+
+**3D**
+
+1. **The environment as the background**, seen through the camera's lens.
+2. **Reflections of the scene in itself.**
+3. **glTF:** the second set of texture coordinates, `KHR_texture_transform`,
+   `KHR_materials_emissive_strength` and sparse accessors.
+
+**2D**
+
+1. **Previews:** `Crop` at a proxy scale. A warp or push on text spans the letters.
+2. **Layout:** a vector layer hugs its shape, not its canvas.
+3. **Design:** canvas margins for an aspect ratio; editing a vector network's
+   points; shared style look-ups; a second token of one name refused.
+4. **SVG in:** `refX` and `refY`.
+5. **GPU:** the count of clamped samples.
+
+**Done when** each has a test of its values, and what draws has GPU parity on the
+RTX 5060.
+
 ## M4 — Music, vectors and your own effects
 
-**Goal:** what is there is tested as a person would use it, then the gaps that
-stop a creative app from being built on it are closed. The parts are
-independent: each can land alone.
-
-**First, test what is there.** A song, an illustration and a custom effect are
-made start to finish with 0.23.0, and what breaks or is missing is written
-down. That list, not this page, decides the order below.
+**Goal:** the gaps that stop a creative app from being built on it are closed. The
+parts are independent: each can land alone. Not started until M5's numbers are in.
 
 ### Music
 
@@ -238,12 +258,6 @@ request with its own test.
 | Time | Reading a timecode back; equal-power fades |
 | Merging | HDR merge and focus stack say how much of each frame they used |
 | Frames | Camera log curves by name (Apple Log, S-Log3, V-Log, LogC). Planar RGB; Y410, `r210`; interlaced fields |
-| Scenes | The environment as the background; reflections of the scene in itself |
-| Previews | `Crop` keeps its full size at a proxy scale. A warp or push on text spans the canvas, not the letters; on a shape it spans the shape |
-| Layout | A vector layer hugs its canvas, not its shape |
-| Design | Canvas margins for an aspect ratio; editing a vector network's points; shared style look-ups. A second token of the same name is taken silently |
-| GPU | The count of clamped samples |
-| SVG in | `refX` and `refY` |
 | Camera colour | A per-camera accuracy table |
 
 ## Never
@@ -313,6 +327,7 @@ Locked 2026-12-14 and 15:
 | D38 | **`pixl-demosaic-v1` is for raw photographs only**, Bayer and X-Trans |
 | D39 | **Formulas follow their proofs.** A change to a proved formula changes the proof with it, and a new one is proved |
 | D40 | **After going public: the GPU tested, 0.23.0, then music, vector export and the host's own effects, then 1.0. Apps are built in their own projects** (2026-12-30). This ends "no new features until the release" of 2026-12-27 |
+| D46 | **The order is M1, 0.24.0, the 2D and 3D gaps, then M5's sessions timed on the development PC; M4 after them. No song, illustration or effect is made to try the engine out: that comes later** (the owner, 2026-12-31). Replaces D40's order |
 | D41 | **A release is the source and one C library for each platform**, on GitHub (the owner, 2026-12-30) |
 | D42 | **Rust and C are what PIXL supplies** (the owner, 2026-12-30). A Node wrapper over C comes later |
 | D43 | **CI is the minimum** (the owner, 2026-12-30): one Linux check on a pull request, the wiki, and the libraries by hand for a release. Nothing is added without the owner |
