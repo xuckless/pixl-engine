@@ -37,8 +37,8 @@ profile) cross as arrays of numbers: name a file instead.
 `bindings/c/include/pixl.h` states every function's contract and numbers the ABI:
 `PIXL_ABI_VERSION`, which `pixl_abi_version` answers for the linked library
 (`pixl_version` answers its release). Within 0.x a removal or a change raises the
-number; from 1.0 there is none. An addition never does, nor growth at the end of
-a struct that starts with `size`. `pixl_frame_source` still takes one size only:
+number; from 1.0 nothing is removed or changed. An addition raises nothing, nor
+does growth at the end of a struct that starts with `size`. `pixl_frame_source` still takes one size only:
 the release that grows `PixlFrameSource` must accept the old one too.
 
 Two committed files describe it, and wrappers in other languages are generated
