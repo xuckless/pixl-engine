@@ -179,7 +179,7 @@ impl Op for SceneRender {
         let (Some(scene), Some(out)) = (scene_on(inputs, SCENE), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no scene"));
         };
-        let camera = camera_at(&cx.plan, CAMERA)?.clone();
+        let camera = camera_at(&cx.plan, CAMERA)?;
         let gain = self.exposure_stops.exp2() as f32;
         if let Some((p, map)) = self.placed(scene, &camera)? {
             let placed = map.place(&p.image, out, p.resampler, &cx.threads)?;

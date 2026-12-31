@@ -104,10 +104,15 @@ fn pose(uid: u64, translate: [f64; 3], rotate: [f64; 3]) -> Node {
 
 /// An orthographic camera at the origin looking along −Z, four units high.
 fn camera(uid: u64, at: u64) -> Node {
+    camera_over(uid, at, SIDE)
+}
+
+/// That camera, its frame `side` pixels across.
+fn camera_over(uid: u64, at: u64, side: u32) -> Node {
     node(
         uid,
         json!({"Camera": {"projection": {"Orthographic": {"height": 4.0, "depth": "Unclipped"}},
-            "depth_of_field": "Off", "frame": {"x": 0, "y": 0, "width": SIDE, "height": SIDE}}}),
+            "depth_of_field": "Off", "frame": {"x": 0, "y": 0, "width": side, "height": side}}}),
         &[("transform", at)],
     )
 }
@@ -1249,5 +1254,53 @@ fn reflections_are_refused_by_field() {
             }
             other => panic!("{field}: {:?}", other.map(|_| ())),
         }
+    }
+}
+
+/// A scene at a proxy scale is the scene through a camera of that many pixels:
+/// a picture in it stands where it stood, placed alone or beside a mesh.
+#[test]
+fn a_scene_at_a_proxy_scale_is_its_cameras_smaller_frame() {
+    for of in [11, 12] {
+        let nodes = |side: u32| {
+            vec![
+                pose(1, [0.0; 3], [0.0; 3]),
+                pose(2, [-1.5, -1.0, 0.0], [0.0; 3]),
+                node(
+                    3,
+                    json!({"Solid": {"rgb": [0.9, 0.3, 0.1], "alpha": 1.0,
+                        "rect": {"x": 0, "y": 0, "width": 2, "height": 2}}}),
+                    &[],
+                ),
+                node(
+                    4,
+                    json!({"SceneImagePlane": {"resampler": "Nearest", "opacity": 1.0,
+                        "shading": "Unlit"}}),
+                    &[("image", 3), ("transform", 2)],
+                ),
+                pose(5, [1.0, 0.5, -1.0], [0.0, 0.0, 20.0]),
+                mesh(
+                    6,
+                    json!({"Primitive": {"Box": {"size": [1.0, 1.0, 1.0]}}}),
+                    material(json!("Unlit"), 1.0),
+                    5,
+                ),
+                node(7, json!({"SceneMerge": {}}), &[("scenes", 4), ("scenes", 6)]),
+                camera_over(9, 1, side),
+                scene_render(11, 4, 9, json!("None")),
+                scene_render(12, 7, 9, json!("None")),
+            ]
+        };
+        let report = render(RenderRequest {
+            scale: Rational { num: 1, den: 2 },
+            ..request(&nodes(SIDE), of, None, None)
+        });
+        let Value::Image(half) = &report.unwrap().outputs[0].1 else {
+            panic!("a picture")
+        };
+        let want = picture(&nodes(SIDE / 2), of, None);
+        assert_eq!(half.rect, want.rect);
+        assert_eq!(samples(half), samples(&want), "node {of}");
+        assert!(samples(half).1.contains(&1.0));
     }
 }

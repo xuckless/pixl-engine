@@ -67,7 +67,7 @@ impl Op for SceneDeep {
         let (Some(scene), Some(rect)) = (scene_on(inputs, SCENE), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no scene"));
         };
-        let camera = camera_at(&cx.plan, CAMERA)?.clone();
+        let camera = camera_at(&cx.plan, CAMERA)?;
         let samples = raster::deep(
             scene,
             &camera,

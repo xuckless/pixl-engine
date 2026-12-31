@@ -361,13 +361,15 @@ pub(crate) fn scene_on<'a>(inputs: &Inputs<'a>, port: usize) -> Option<&'a Arc<S
     }
 }
 
-/// The camera on `port` at plan time (a parameter value).
-pub(crate) fn camera_at<'a>(
-    cx: &PlanCx<'a>,
-    port: usize,
-) -> Result<&'a Arc<CameraValue>, PixlError> {
-    super::place::camera_on(cx, port)
-        .ok_or_else(|| PixlError::invariant("camera", "no camera value on the camera port"))
+/// The camera on `port` at plan time (a parameter value), its frame at the
+/// render's scale.
+pub(crate) fn camera_at(cx: &PlanCx, port: usize) -> Result<CameraValue, PixlError> {
+    let camera = super::place::camera_on(cx, port)
+        .ok_or_else(|| PixlError::invariant("camera", "no camera value on the camera port"))?;
+    Ok(CameraValue {
+        frame: camera.frame.scaled(cx.scale),
+        ..CameraValue::clone(camera)
+    })
 }
 
 /// An image's texels as the sampler reads them: colour premultiplied by

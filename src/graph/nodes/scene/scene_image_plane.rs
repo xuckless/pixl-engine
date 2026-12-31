@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::super::transform3::mul;
+use super::super::transform3::{IDENTITY, mul};
 use super::{one_node, validate_resampler, validate_shading};
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, ImagePlane, SceneContent, Shading};
@@ -64,8 +64,12 @@ impl Op for SceneImagePlane {
         let (Some(image), Some(pose)) = (inputs.image(IMAGE), inputs.transform(TRANSFORM)) else {
             return Err(PixlError::invariant(&cx.field, "no image or no transform"));
         };
+        // A proxy's picture has fewer pixels, each as much of the canvas wider.
+        let wide = 1.0 / cx.plan.scale.to_f64();
+        let mut pixels = IDENTITY;
+        (pixels[0], pixels[5]) = (wide, wide);
         Ok(one_node(
-            mul(&CANVAS_TO_WORLD, &pose),
+            mul(&mul(&CANVAS_TO_WORLD, &pose), &pixels),
             SceneContent::ImagePlane(ImagePlane {
                 image: image.clone(),
                 resampler: self.resampler,

@@ -188,7 +188,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
     let colour = r.colour;
     let drawn = Buf::Work(0);
     let mut work = GpuWork::of(painted(colour, true));
-    let (premultiplied, opacity, line) = match r.placed(scene, camera)? {
+    let (premultiplied, opacity, line) = match r.placed(scene, &camera)? {
         Some((p, map)) => {
             let source = picture(p)?;
             let (step, layout) = placed(
@@ -228,7 +228,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             let (pattern, shadows) = (r.antialiasing, r.shadows);
             let mut on = device(
                 scene,
-                camera,
+                &camera,
                 cx.out,
                 pattern,
                 shadows,
@@ -367,7 +367,7 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     };
     let mut on = device(
         scene_of(cx)?,
-        camera,
+        &camera,
         cx.out,
         SamplePattern::Centre,
         Shadows::None,

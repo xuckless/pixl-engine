@@ -308,6 +308,8 @@ styled layer's box is grown by its styles' reach (text's stays its letters).
   `PlanarTrack`, the corners of `CornerPin` and `PlanarTrack`, and
   `AlignTranslation.max_shift`. A measurement reads in the pixels of the
   pictures measured; `Stabilise`'s Transform is in canvas pixels.
+- A scene's camera takes its frame scaled, and a `SceneImagePlane` stands as
+  large in the world as its picture does at 1/1.
 
 The formula-painted nodes
 (gradient fills, `VectorFill`, `VectorStroke`, `PaintFill`) state the canvas

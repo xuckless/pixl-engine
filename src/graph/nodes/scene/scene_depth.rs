@@ -63,7 +63,7 @@ impl Op for SceneDepth {
         let (Some(scene), Some(out)) = (scene_on(inputs, SCENE), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no scene"));
         };
-        let camera = camera_at(&cx.plan, CAMERA)?.clone();
+        let camera = camera_at(&cx.plan, CAMERA)?;
         let (data, _) = raster::render(
             scene,
             &camera,
