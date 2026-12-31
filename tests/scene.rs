@@ -852,8 +852,9 @@ fn the_background_is_the_panorama_along_the_ray() {
 }
 
 /// A mirror at 45° looks straight up at an unlit box above the view: the box
-/// shows where its reflection stands, scaled by the split sum; a blended
-/// sheet between them composites; beside it the mirror shows nothing.
+/// shows where its reflection stands, scaled by the split sum, and beside it
+/// the mirror shows nothing. A sheet between them composites when it blends,
+/// and is not there when its mask cuts it or only its back is met.
 #[test]
 fn a_mirror_shows_what_it_faces() {
     let own = |rgb: [f32; 3], alpha: f32| {
@@ -865,8 +866,17 @@ fn a_mirror_shows_what_it_faces() {
     let (box_, sheet) = ([0.2f32, 0.7, 0.9], [0.9f32, 0.1, 0.5]);
     let n_v = std::f64::consts::FRAC_1_SQRT_2;
     let (scale, offset) = split_sum(n_v, 0.0);
-    for blended in [false, true] {
-        let mut nodes = vec![
+    let masked = json!({"Mask": {"cutoff": 0.6}});
+    // The sheet's alpha mode and faces, and how much of it is there.
+    for (name, mode, faces, cover) in [
+        ("blended", json!("Blend"), "Both", 0.5),
+        ("masked out", masked, "Both", 0.0),
+        ("met from behind", json!("Blend"), "Front", 0.0),
+    ] {
+        let mut glass = own(sheet, 0.5);
+        glass["alpha_mode"] = mode;
+        glass["faces"] = json!(faces);
+        let nodes = vec![
             pose(1, [0.0; 3], [0.0; 3]),
             pose(2, [0.0, 0.0, -5.0], [-45.0, 0.0, 0.0]),
             pose(3, [0.0, 3.0, -5.0], [0.0; 3]),
@@ -878,13 +888,15 @@ fn a_mirror_shows_what_it_faces() {
                 own(box_, 1.0),
                 3,
             ),
-            mesh(7, plane(6.0), own(sheet, 0.5), 4),
+            mesh(7, plane(6.0), glass, 4),
             camera(9, 1),
+            node(
+                10,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 5), ("scenes", 6), ("scenes", 7)],
+            ),
             mirroring(11, 10, 9, traced(1)),
         ];
-        let mut scenes = vec![("scenes", 5), ("scenes", 6)];
-        scenes.extend(blended.then_some(("scenes", 7)));
-        nodes.push(node(10, json!({"SceneMerge": {}}), &scenes));
         let (rgb, _) = samples(&picture(&nodes, 11, None));
         let at = |x: f64, y: f64| {
             let px = |v: f64| ((v + 2.0) / 4.0 * f64::from(SIDE)) as usize;
@@ -893,15 +905,12 @@ fn a_mirror_shows_what_it_faces() {
         for (x, y, on_box) in [(0.0, 0.0, true), (1.2, 0.0, false), (0.0, 1.0, false)] {
             for ch in 0..3 {
                 let behind = if on_box { f64::from(box_[ch]) } else { 0.0 };
-                let seen = match blended {
-                    true => 0.5 * f64::from(sheet[ch]) + 0.5 * behind,
-                    false => behind,
-                };
+                let seen = cover * f64::from(sheet[ch]) + (1.0 - cover) * behind;
                 let want = (f64::from(mirror[ch]) * scale + offset) * seen;
                 let got = f64::from(rgb[at(x, y) + ch]);
                 assert!(
                     (got - want).abs() < 1e-5,
-                    "blended {blended}, {x},{y}: {got} for {want}"
+                    "{name}, {x},{y}: {got} for {want}"
                 );
             }
         }
