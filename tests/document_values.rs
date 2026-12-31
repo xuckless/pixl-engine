@@ -42,12 +42,8 @@ fn resources() -> Resources {
     }
 }
 
-fn report(
-    graph: Graph,
-    roi: Option<Rect>,
-    cache: Option<Arc<RenderCache>>,
-) -> Result<RenderReport, PixlError> {
-    render(RenderRequest {
+fn request(graph: Graph, roi: Option<Rect>, cache: Option<Arc<RenderCache>>) -> RenderRequest {
+    RenderRequest {
         graph,
         outputs: vec!["out".into()],
         at: Time::ZERO,
@@ -60,7 +56,24 @@ fn report(
         cancel: None,
         cache,
         resources: resources(),
-    })
+    }
+}
+
+fn report(
+    graph: Graph,
+    roi: Option<Rect>,
+    cache: Option<Arc<RenderCache>>,
+) -> Result<RenderReport, PixlError> {
+    render(request(graph, roi, cache))
+}
+
+/// The picture at the proxy scale `1 / den`.
+fn proxy(graph: Graph, den: i64) -> Arc<ImageValue> {
+    let done = render(RenderRequest {
+        scale: Rational { num: 1, den },
+        ..request(graph, None, None)
+    });
+    image(done.expect("renders").outputs.remove(0).1)
 }
 
 fn run(graph: Graph, roi: Option<Rect>) -> Result<Value, PixlError> {
@@ -1456,34 +1469,141 @@ fn a_placed_picture_is_bounded_by_where_it_lies() {
 /// A solid is its rectangle at the render's scale, as every canvas is.
 #[test]
 fn a_solid_layer_is_the_size_of_its_proxy() {
-    let half = |layers: Vec<Json>| {
-        let d = serde_json::from_value(json!({"width": 9, "height": 8, "layers": layers})).unwrap();
-        let graph = graph_from_document(&d, Uid(0), None).unwrap();
-        let outputs = graph.outputs.iter().map(|o| o.name.clone()).collect();
-        let done = render(RenderRequest {
-            graph,
-            outputs,
-            at: Time::ZERO,
-            span: RenderSpan::Instant,
-            roi: None,
-            scale: Rational { num: 1, den: 2 },
-            placement: Placement::Cpu,
-            threads: Threads::Scoped(3),
-            limits: None,
-            cancel: None,
-            cache: None,
-            resources: resources(),
-        });
-        let Value::Image(i) = done.unwrap().outputs.remove(0).1 else {
-            panic!("a document is a picture");
-        };
-        i
-    };
     let red = || layer(json!({"Solid": {"colour": [1.0, 0.0, 0.0]}}), json!({}));
     // 4.5 rounds away from zero.
     for layers in [vec![red()], vec![red(), red()]] {
-        let i = half(layers);
+        let i = proxy(lower([9, 8], layers).expect("lowers"), 2);
         assert_eq!(i.rect, Rect::new(0, 0, 5, 4));
         assert!(i.rgb.cpu().unwrap().chunks(3).all(|p| p == [1.0, 0.0, 0.0]));
+    }
+}
+
+/// A ramp is `(x + ½) / 60` at canvas column `x`, so a proxy's column is
+/// `(x + ½) · den / 60`.
+#[test]
+fn a_crop_at_a_proxy_scale_cuts_the_scaled_rectangle() {
+    let ramp = json!({"LinearGradientFill": {"canvas": [60, 36], "start": [0.0, 0.0], "end": [60.0, 0.0],
+        "stops": [{"position": 0.0, "colour": [0.0, 0.0, 0.0]},
+            {"position": 1.0, "colour": [1.0, 1.0, 1.0]}]}});
+    let crop = json!({"Crop": {"rect": {"x": 12, "y": 6, "width": 24, "height": 18}}});
+    for (den, rect) in [(2, Rect::new(6, 3, 12, 9)), (3, Rect::new(4, 2, 8, 6))] {
+        let g = graph(&[
+            ("ramp", ramp.clone(), &[]),
+            ("crop", crop.clone(), &[("image", "ramp")]),
+        ]);
+        let i = proxy(g, den);
+        assert_eq!(i.rect, rect, "1/{den}");
+        for x in rect.x..rect.right() {
+            let v = (x as f32 + 0.5) * den as f32 / 60.0;
+            close(&px(&i, x, rect.y)[..3], &[v; 3], 1e-6);
+        }
+    }
+}
+
+fn lit(rect: [i64; 4], v: f32) -> Json {
+    let mut s = blank(rect, 1.0);
+    s["Solid"]["rgb"] = json!([v, v, v]);
+    s
+}
+
+#[test]
+fn a_placement_moves_by_its_scaled_offset_at_a_proxy_scale() {
+    let t = json!({"Transform3": {"translate": [8.0, 4.0, 0.0], "rotate": [0.0, 0.0, 0.0],
+        "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}});
+    let g = graph(&[
+        ("in", lit([0, 0, 12, 8], 1.0), &[]),
+        ("t", t, &[]),
+        (
+            "place",
+            json!({"Place": {"resampler": "Nearest"}}),
+            &[("image", "in"), ("transform", "t")],
+        ),
+    ]);
+    let i = proxy(g, 2);
+    assert_eq!(i.rect, Rect::new(4, 2, 6, 4));
+    close(&px(&i, 4, 2), &[1.0; 4], 1e-6);
+    close(&px(&i, 9, 5), &[1.0; 4], 1e-6);
+}
+
+/// An effect's pixel lengths are the canvas's: at 1/2 it is the half-size
+/// picture under half the lengths.
+#[test]
+fn effect_lengths_scale_with_a_proxy() {
+    let one: &[(&str, &str)] = &[("image", "both")];
+    let glow = |radius: f64| json!({"Glow": {"radius": radius, "strength": 1.0, "colour": null}});
+    let rays = |length: f64| json!({"LightRays": {"direction": [1.0, 0.0], "length": length, "strength": 1.0}});
+    let noise = |scale: f64| {
+        json!({"FractalNoise": {"seed": 1, "octaves": 2, "scale": scale, "gain": 0.5,
+            "animation": "Still"}})
+    };
+    let shift = |scale: f64| json!({"Displacement": {"scale": scale}});
+    for (name, full, halved, ports) in [
+        ("glow", glow(4.0), glow(2.0), one),
+        ("light rays", rays(6.0), rays(3.0), one),
+        ("noise", noise(8.0), noise(4.0), one),
+        (
+            "displacement",
+            shift(6.0),
+            shift(3.0),
+            &[("image", "both"), ("map", "both")],
+        ),
+    ] {
+        let made = |k: i64, payload: Json| {
+            graph(&[
+                ("under", lit([0, 0, 8 * k, 8 * k], 0.1), &[]),
+                ("over", lit([2 * k, 2 * k, 4 * k, 4 * k], 0.9), &[]),
+                (
+                    "both",
+                    json!({"Composite": {"blend": blend("Normal"), "opacity": 1.0}}),
+                    &[("under", "under"), ("over", "over")],
+                ),
+                ("effect", payload, ports),
+            ])
+        };
+        let small = proxy(made(2, full), 2);
+        let want = proxy(made(1, halved), 1);
+        assert_eq!(small.rect, want.rect, "{name}");
+        let rgb = |i: &ImageValue| i.rgb.cpu().expect("cpu").to_vec();
+        close(&rgb(&small), &rgb(&want), 1e-6);
+    }
+}
+
+/// At 125 px "A" on a level path at y = 120 is the square 12.5..112.5 ×
+/// 20..120, so the box a warp and a push span is 11..114 × 19..121. Its left
+/// edge ramps in coverage from 0 at 11.5 to 1 at 13.5: an output pixel shows
+/// the ramp at the source point the stated formula sends it to. (Over the
+/// canvas, not the letters, each row below would read otherwise.)
+#[test]
+fn a_warp_and_a_push_on_text_span_its_letters() {
+    let text = json!({"TextOnPath": {"text": "A", "size_px": 125.0, "colour": RED,
+        "font": {"Resource": {"key": "made", "fallback_fonts": []}}, "start_offset": 0.0,
+        "path": path_of(vec![json!({"closed": false, "op": "Combine",
+            "knots": [corner(0.0, 120.0), corner(128.0, 120.0)]})], "NonZero")}});
+    let mut warped = moved([0.0, 0.0]);
+    warped["warp"] = json!({"cols": 2, "rows": 2,
+        "offsets": [[0.0, 0.0], [51.5, 0.0], [0.0, 0.0], [51.5, 0.0]]});
+    let dabs = json!([{"dabs": [{"x": 0.0, "y": 0.5, "radius": 0.5, "push": [20.0, 0.0]}]}]);
+    // The grid's offset runs 0..51.5 across the box's 103 px.
+    let warp: fn(f64) -> f64 = |p| p - 51.5 * ((p - 11.0) / 103.0).clamp(0.0, 1.0);
+    // The dab: at the box's left middle (11, 70), radius half its 102 px side.
+    let push: fn(f64) -> f64 = |p| {
+        let u = (1.0 - (p - 11.0).hypot(0.5) / 51.0).clamp(0.0, 1.0);
+        p - 20.0 * u * u * (3.0 - 2.0 * u)
+    };
+    for (name, fields, source, xs) in [
+        (
+            "warp",
+            json!({"transform": warped}),
+            warp,
+            [13, 14, 17, 40],
+        ),
+        ("push", json!({"liquify": dabs}), push, [26, 27, 28, 40]),
+    ] {
+        let i = drawn([128, 128], vec![layer(text.clone(), fields)]);
+        for x in xs {
+            let want = ((source(f64::from(x) + 0.5) - 11.5) / 2.0).clamp(0.0, 1.0) as f32;
+            let got = px(&i, i64::from(x), 70)[3];
+            assert!((got - want).abs() < 1e-4, "{name} x {x}: {got} != {want}");
+        }
     }
 }

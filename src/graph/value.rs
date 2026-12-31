@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::VectorPath;
 use crate::error::PixlError;
-use crate::time::Time;
+use crate::time::{Rational, Time};
 
 /// An integer pixel rectangle on the render's one canvas grid. It may lie
 /// partly or wholly at negative coordinates or past any canvas; an empty
@@ -94,6 +94,23 @@ impl Rect {
             self.y.max(o.y),
             self.right().min(o.right()),
             self.bottom().min(o.bottom()),
+        )
+    }
+
+    /// At a proxy render's `scale`: both edges rounded, so abutting
+    /// rectangles still abut, and a side with pixels keeps at least one.
+    pub(crate) fn scaled(self, scale: Rational) -> Rect {
+        let s = scale.to_f64();
+        let edge = |v: i64| (v as f64 * s).round() as i64;
+        let side = |start: i64, len: u32| {
+            let end = edge(start + i64::from(len));
+            (end - edge(start)).clamp(i64::from(len.min(1)), i64::from(u32::MAX)) as u32
+        };
+        Rect::new(
+            edge(self.x),
+            edge(self.y),
+            side(self.x, self.width),
+            side(self.y, self.height),
         )
     }
 

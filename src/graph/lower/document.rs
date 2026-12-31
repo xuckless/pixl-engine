@@ -22,10 +22,19 @@ use crate::graph::nodes::composite::Composite;
 use crate::graph::nodes::crop::Crop;
 use crate::graph::nodes::document::{DOCUMENT_COLOUR, canvas_rect};
 use crate::graph::nodes::document::{
-    adjustment::Adjustment, erase_strokes::EraseStrokes, linear_gradient_fill::LinearGradientFill,
-    liquify::Liquify, mixer::Mixer, paint_strokes::PaintStrokes, path_literal::PathLiteral,
-    pattern_paint::PatternPaint, raster_image::RasterImage, smudge::Smudge,
-    vector_fill::VectorFill, vector_stroke::VectorStroke, warp_grid::WarpGrid,
+    adjustment::Adjustment,
+    erase_strokes::EraseStrokes,
+    linear_gradient_fill::LinearGradientFill,
+    liquify::{Liquify, path_box},
+    mixer::Mixer,
+    paint_strokes::PaintStrokes,
+    path_literal::PathLiteral,
+    pattern_paint::PatternPaint,
+    raster_image::RasterImage,
+    smudge::Smudge,
+    vector_fill::VectorFill,
+    vector_stroke::VectorStroke,
+    warp_grid::WarpGrid,
 };
 use crate::graph::nodes::grade_ops::GradeOps;
 use crate::graph::nodes::mix::Mix;
@@ -135,14 +144,15 @@ fn stroke_node(g: Uid, stroke: &Stroke, canvas: (u32, u32), at: &str, b: &mut Lo
 /// `FromText`, no features, axes, spacing or language), `at` / `frames` into
 /// a point or a chain of boxes (overflow `Clip`, as the old layer clipped),
 /// the frames' alignment into `align`, lines `Multiple(1.25)` tall (the old
-/// stacking), tabs every four ems, `colour` into a solid fill.
+/// stacking), tabs every four ems, `colour` into a solid fill. Returns the
+/// fill and the glyph outlines it fills.
 pub(crate) fn text_nodes(
     (span, colour): (Span, [f32; 3]),
     (frame, align, path): (Frame, Alignment, Option<Uid>),
     canvas: (u32, u32),
     at: &str,
     b: &mut LowerBuilder,
-) -> Uid {
+) -> (Uid, Uid) {
     let outline = text_outline(
         vec![span],
         (frame, align, path),
@@ -150,7 +160,8 @@ pub(crate) fn text_nodes(
         at,
         b,
     );
-    fill_node(outline, &VectorPaint::Solid(colour), canvas, at, b)
+    let fill = fill_node(outline, &VectorPaint::Solid(colour), canvas, at, b);
+    (fill, outline)
 }
 
 /// `span` laid out in `frame` with lines `line_height` tall, as a path.
@@ -239,8 +250,9 @@ fn add_image<T: Into<NodeKind>>(
 }
 
 /// The layer kind's own picture, the kernel its sampling uses and the
-/// rectangle it covers (the picture's own for an image, else the canvas).
-/// `backdrop` is read by the kinds that read it (Smudge, Mixer).
+/// rectangle it covers (the picture's own for an image, else the canvas),
+/// and for text the node of its glyph outlines. `backdrop` is read by the
+/// kinds that read it (Smudge, Mixer).
 fn kind_content(
     layer: &DocumentLayer,
     canvas: (u32, u32),
@@ -248,12 +260,13 @@ fn kind_content(
     path: &str,
     limits: Option<&Limits>,
     b: &mut LowerBuilder,
-) -> Result<(Uid, Resampler, Rect), PixlError> {
+) -> Result<(Uid, Resampler, Rect, Option<Uid>), PixlError> {
     let c = [canvas.0, canvas.1];
     let at = format!("{path}/content");
     let field = format!("{}.kind", field_of(path));
     let mut kernel = Resampler::Bilinear;
     let mut covers = canvas_rect(c);
+    let mut letters = None;
     let uid = match &layer.kind {
         K::Image { source, resampler }
         | K::SmartImage {
@@ -399,13 +412,15 @@ fn kind_content(
                         .collect(),
                 }
             };
-            text_nodes(
+            let (fill, outlines) = text_nodes(
                 (layer_span(text, *size_px, font, &field)?, *colour),
                 (frame, align, None),
                 canvas,
                 &at,
                 b,
-            )
+            );
+            letters = Some(outlines);
+            fill
         }
         K::TextOnPath {
             text,
@@ -416,7 +431,7 @@ fn kind_content(
             start_offset,
         } => {
             let line = geometry(p, &format!("{at}/path"), b);
-            text_nodes(
+            let (fill, outlines) = text_nodes(
                 (layer_span(text, *size_px, font, &field)?, *colour),
                 (
                     Frame::Path {
@@ -428,7 +443,9 @@ fn kind_content(
                 canvas,
                 &at,
                 b,
-            )
+            );
+            letters = Some(outlines);
+            fill
         }
         K::Paint {
             colour,
@@ -523,7 +540,7 @@ fn kind_content(
             ));
         }
     };
-    Ok((uid, kernel, covers))
+    Ok((uid, kernel, covers, letters))
 }
 
 fn backdrop_or_blank(
@@ -592,18 +609,7 @@ fn shape_box(kind: &K, canvas: (u32, u32)) -> Option<Rect> {
             f64::from(s.width) * widest * tip + 1.0
         })
         .fold(1.0, f64::max);
-    let points = || {
-        let knots = path.subpaths.iter().flat_map(|sp| &sp.knots);
-        knots.flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl])
-    };
-    let side = |axis: usize| {
-        let at = || points().map(|p| f64::from(p[axis]));
-        let low = (at().fold(f64::INFINITY, f64::min) - grow).floor();
-        let high = (at().fold(f64::NEG_INFINITY, f64::max) + grow).ceil();
-        (low as i64, (high - low).max(0.0) as u32)
-    };
-    let ((x, w), (y, h)) = (side(0), side(1));
-    Some(Rect::new(x, y, w, h).intersect(whole))
+    Some(path_box(path, grow).intersect(whole))
 }
 
 fn content_and_kernel(
@@ -614,8 +620,10 @@ fn content_and_kernel(
     limits: Option<&Limits>,
     b: &mut LowerBuilder,
 ) -> Result<(Uid, Resampler), PixlError> {
-    let (mut content, kernel, mut covers) = kind_content(layer, canvas, backdrop, path, limits, b)?;
+    let (mut content, kernel, mut covers, letters) =
+        kind_content(layer, canvas, backdrop, path, limits, b)?;
     // A warp and a push span the shape, so the shape is cut to its own box.
+    // Text is shaped only at evaluation: they are handed its outlines.
     if (layer.transform.warp.is_some() || !layer.liquify.is_empty())
         && let Some(shape) = shape_box(&layer.kind, canvas)
     {
@@ -634,6 +642,10 @@ fn content_and_kernel(
         &format!("{path}/styles"),
         b,
     )?;
+    let outlines = letters.map(|u| ("box", u));
+    let warped = |picture: Uid| -> Vec<(&'static str, Uid)> {
+        [("image", picture)].into_iter().chain(outlines).collect()
+    };
     if let Some(grid) = &layer.transform.warp {
         out = add_image(
             b,
@@ -642,7 +654,7 @@ fn content_and_kernel(
                 grid: grid.clone(),
                 resampler: kernel,
             }),
-            &[("image", out)],
+            &warped(out),
         );
     }
     if !layer.liquify.is_empty() {
@@ -653,7 +665,7 @@ fn content_and_kernel(
                 strokes: layer.liquify.clone(),
                 resampler: kernel,
             }),
-            &[("image", out)],
+            &warped(out),
         );
     }
     Ok((out, kernel))

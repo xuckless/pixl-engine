@@ -24,6 +24,7 @@ use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::error::PixlError;
+use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{ColourState, ImagePlanes, PlanCx, PlaneRole, Rect};
@@ -1651,14 +1652,14 @@ pub(crate) fn liquify(
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
     let (k, s, _, _, _) = cx.image(0)?;
-    let Some(e) = cx.plan.input_extent(0) else {
+    let Some(content) = warp_box(&cx.plan) else {
         return Err(PixlError::invariant(cx.field, "no image to liquify"));
     };
     // `document::liquify_displacement`'s dabs, placed on the content box.
-    let [x0, y0, x1, y1] = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let [x0, y0, x1, y1] = content.rect();
     let (bw, bh) = (x1 - x0, y1 - y0);
     let shorter = bw.min(bh);
-    let dabs: Vec<f64> = if e.is_empty() || shorter <= 0.0 {
+    let dabs: Vec<f64> = if shorter <= 0.0 {
         Vec::new()
     } else {
         l.strokes
@@ -1703,10 +1704,10 @@ pub(crate) fn warp_grid(
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
     let (k, s, _, _, _) = cx.image(0)?;
-    let Some(e) = cx.plan.input_extent(0) else {
+    let Some(content) = warp_box(&cx.plan) else {
         return Err(PixlError::invariant(cx.field, "no image to warp"));
     };
-    let rect = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let rect = content.rect();
     let offsets: Vec<f32> = g.grid.offsets.iter().flatten().copied().collect();
     Ok(GpuWork::one(
         warped(s),
@@ -1788,7 +1789,7 @@ pub(crate) fn displacement(
             |f| {
                 f.array("frame", &rect(frame))
                     .array("map", &rect(map))
-                    .f("scale", d.scale)
+                    .f("scale", d.pixels(cx.plan.scale))
             },
         )?,
     ))

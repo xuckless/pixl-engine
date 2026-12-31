@@ -16,6 +16,7 @@ use crate::color::pixlrgb;
 use crate::error::PixlError;
 use crate::expr::{hash64, mix};
 use crate::graph::nodes::effects::{
+    FrameEffect,
     fractal_noise::{FractalNoise, cell},
     glitch::Glitch,
     glow::Glow,
@@ -311,6 +312,7 @@ pub(crate) fn focus_stack(_: &FocusStack, cx: &GpuCx) -> Result<GpuKernel, PixlE
 }
 
 pub(crate) fn fractal_noise(f: &FractalNoise, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let f = f.at(cx.plan.scale);
     let (k, _, _, alpha, colour) = cx.image(0)?;
     let frame = frame_of(cx)?;
     let seeds = f.seeds(cx.plan.at);
@@ -378,6 +380,7 @@ pub(crate) fn glitch(g: &Glitch, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
 }
 
 pub(crate) fn light_rays(l: &LightRays, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let l = l.at(cx.plan.scale);
     let (k, _, _, alpha, colour) = cx.image(0)?;
     let (taps, by) = l.taps();
     let fields = LIGHT_RAYS
@@ -451,6 +454,7 @@ pub(super) fn blur(sigma: f32, [from, by, to]: [Buf; 3]) -> Result<[Step; 2], Pi
 }
 
 pub(crate) fn glow(g: &Glow, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let g = g.at(cx.plan.scale);
     let (k, s, _, alpha, colour) = cx.image(0)?;
     let mut steps = Vec::from(blur(g.radius, [Buf::Input(k), Buf::Work(0), Buf::Work(1)])?);
     steps.push(Step::Kernel(step(

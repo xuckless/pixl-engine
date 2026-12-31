@@ -2,20 +2,20 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::liquify::{box_of, kernel_reach};
+use super::liquify::{kernel_reach, warp_box, warp_ports};
 use crate::document::WarpGrid as Grid;
 use crate::document::{validate_warp, warp_displacement};
 use crate::error::PixlError;
 use crate::graph::nodes::place::warp_image;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::request::Resampler;
 use crate::warp;
 
 /// Each output pixel reads the input at `p − d(p)`, `d` the bilinear
 /// interpolation of `grid.offsets` (canvas pixels; `cols × rows` nodes
-/// spanning the input's extent, clamped at its edges), through
-/// `crate::warp`. Refused by `grid` as the document model refuses a layer's
-/// warp (at least 2 × 2, exactly `cols × rows` finite offsets).
+/// spanning the input's extent, or within it the geometry's box on `box`,
+/// clamped at the edges), through `crate::warp`. Refused by `grid` as the
+/// document model refuses a layer's warp (at least 2 × 2, exactly `cols × rows` finite offsets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -38,7 +38,7 @@ impl WarpGrid {
 
 impl Op for WarpGrid {
     fn ports(&self) -> Vec<PortSpec> {
-        vec![PortSpec::new("image", ValueType::Image, Arity::Required)]
+        warp_ports()
     }
     fn output(&self) -> ValueType {
         ValueType::Image
@@ -60,11 +60,11 @@ impl Op for WarpGrid {
         Reach::Rect(out.grow(self.bound() + kernel_reach(self.resampler)))
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let (Some(img), Some(out), Some(e)) = (inputs.image(0), cx.rect, cx.plan.input_extent(0))
+        let (Some(img), Some(out), Some(content)) = (inputs.image(0), cx.rect, warp_box(&cx.plan))
         else {
             return Err(PixlError::invariant(&cx.field, "no image to warp"));
         };
-        let rect = box_of(e).rect();
+        let rect = content.rect();
         let grid = &self.grid;
         Ok(Value::Image(warp_image(
             img,

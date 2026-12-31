@@ -17,7 +17,8 @@
 //! `VectorStroke`, `PaintFill`) state the canvas scaled (each side rounded,
 //! at least 1) as their extent and sample the formula at the canvas point a
 //! device pixel stands for ([`Proxy`]), so every width, radius and offset
-//! scales by itself. The plane operations that carry a pixel quantity
+//! scales by itself. A `Solid`'s and a `Crop`'s rectangle scale, and a
+//! `Place` moves by scaled pixels. The plane operations that carry a pixel quantity
 //! (`PlaneBlur.sigma`, `PlaneOffset.offset`, `PlaneStrokeBand.width`,
 //! `PlaneBevel.size`) multiply it by the scale. The nodes that rasterise on
 //! the canvas grid itself (`PaintStrokes`, `EraseStrokes`, `PatternPaint`,

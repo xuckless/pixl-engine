@@ -45,19 +45,7 @@ impl Op for Solid {
     /// The rectangle at the render's scale: a canvas-sized one is the canvas
     /// every document node makes.
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
-        let scale = cx.scale.to_f64();
-        let edge = |v: i64| (v as f64 * scale).round() as i64;
-        let side = |start: i64, len: u32| {
-            let end = edge(start + i64::from(len));
-            (end - edge(start)).clamp(i64::from(len.min(1)), i64::from(u32::MAX)) as u32
-        };
-        let r = self.rect;
-        Ok(Some(Rect::new(
-            edge(r.x),
-            edge(r.y),
-            side(r.x, r.width),
-            side(r.y, r.height),
-        )))
+        Ok(Some(self.rect.scaled(cx.scale)))
     }
 
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {

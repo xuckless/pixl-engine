@@ -12,13 +12,14 @@ use crate::color::detail::{blurred, gaussian_reach};
 use crate::error::PixlError;
 use crate::graph::nodes::document::plane_blur::MAX_SIGMA;
 use crate::graph::{EvalCx, Rect};
+use crate::time::Rational;
 
 /// The glow's parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Glow {
-    /// σ in pixels, `0..=1000`.
+    /// σ in pixels, `0..=1000`, before and after the render's scale.
     pub radius: f32,
     /// Screen amount, at least 0.
     pub strength: f32,
@@ -35,6 +36,12 @@ impl FrameEffect for Glow {
             at_least(*v, f32::MIN, &format!("colour[{i}]"))?;
         }
         Ok(())
+    }
+    fn at(&self, scale: Rational) -> Glow {
+        Glow {
+            radius: (f64::from(self.radius) * scale.to_f64()) as f32,
+            ..*self
+        }
     }
     fn is_identity(&self) -> bool {
         self.strength == 0.0 || self.radius == 0.0

@@ -4336,6 +4336,115 @@ fn plane_shapers_hold_parity() {
     check_over_pictures(&s, case_shapers());
 }
 
+/// A proxy's scaled lengths and placement, and a warp over a path's box.
+#[test]
+fn proxy_lengths_and_warp_boxes_hold_parity() {
+    let Some(s) = open() else { return };
+    let half = |name: &str, mut nodes: Vec<Node>, kind: NodeKind, ports: &[(&str, u64)]| {
+        nodes.extend([gradient_node(1), node(2, kind, ports)]);
+        let request = RenderRequest {
+            scale: Rational { num: 1, den: 2 },
+            ..request_at(graph(nodes, 2), on(&s), Time::ZERO)
+        };
+        (name.to_string(), request)
+    };
+    let image: &[(&str, u64)] = &[("image", 1)];
+    let mut cases = vec![
+        half(
+            "proxy glow",
+            Vec::new(),
+            NodeKind::Glow(glow::Glow {
+                radius: 3.0,
+                strength: 0.7,
+                colour: None,
+            }),
+            image,
+        ),
+        half(
+            "proxy light rays",
+            Vec::new(),
+            NodeKind::LightRays(light_rays::LightRays {
+                direction: [0.8, -0.5],
+                length: 6.0,
+                strength: 0.6,
+            }),
+            image,
+        ),
+        half(
+            "proxy noise",
+            Vec::new(),
+            NodeKind::FractalNoise(fractal_noise::FractalNoise {
+                seed: 3,
+                octaves: 2,
+                scale: 6.0,
+                gain: 0.5,
+                animation: fractal_noise::NoiseAnimation::Still,
+            }),
+            image,
+        ),
+        half(
+            "proxy displacement",
+            Vec::new(),
+            NodeKind::Displacement(displacement::Displacement { scale: 4.0 }),
+            &[("image", 1), ("map", 1)],
+        ),
+        half(
+            "proxy place",
+            vec![node(
+                3,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [3.0, 2.0, 0.0],
+                    rotate: [0.0; 3],
+                    scale: [1.0; 3],
+                    anchor: [0.0; 3],
+                }),
+                &[],
+            )],
+            NodeKind::Place(place::Place {
+                resampler: Resampler::Bilinear,
+            }),
+            &[("image", 1), ("transform", 3)],
+        ),
+        half(
+            "proxy crop",
+            Vec::new(),
+            NodeKind::Crop(crop_node::Crop {
+                rect: Rect::new(2, 2, 10, 8),
+            }),
+            image,
+        ),
+    ];
+    let warp = NodeKind::WarpGrid(warp_grid::WarpGrid {
+        grid: pixl_engine::WarpGrid {
+            cols: 2,
+            rows: 2,
+            offsets: vec![[0.0, 0.0], [2.5, 0.0], [0.0, -1.0], [0.5, 0.5]],
+        },
+        resampler: Resampler::Bilinear,
+    });
+    let push = NodeKind::Liquify(liquify::Liquify {
+        strokes: vec![LiquifyStroke {
+            dabs: vec![LiquifyDab {
+                x: 0.5,
+                y: 0.5,
+                radius: 0.6,
+                push: [2.0, -1.4],
+            }],
+        }],
+        resampler: Resampler::Bilinear,
+    });
+    for (name, kind) in [("warp over a path", warp), ("push over a path", push)] {
+        let nodes = vec![
+            gradient_node(1),
+            path_rect(3),
+            node(2, kind, &[("image", 1), ("box", 3)]),
+        ];
+        let request = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        cases.push((name.to_string(), request));
+    }
+    check_requests(cases);
+}
+
 #[test]
 fn frame_effects_and_keys_hold_parity() {
     let Some(s) = open() else { return };

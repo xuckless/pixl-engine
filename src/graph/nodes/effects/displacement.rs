@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Rgba, at_least, grown};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::time::Rational;
 
 /// The displacement's strength.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,11 @@ const IMAGE: usize = 0;
 const MAP: usize = 1;
 
 impl Displacement {
+    /// The shift in a proxy render's device pixels.
+    pub(crate) fn pixels(&self, scale: Rational) -> f32 {
+        (f64::from(self.scale) * scale.to_f64()) as f32
+    }
+
     /// The map pixel (canvas of the map's extent) under the frame pixel `x`
     /// of a frame `frame_len` long and a map `map_len` long starting at
     /// `map_start`; `local` is `x`'s offset from the frame's corner.
@@ -53,7 +59,7 @@ impl Op for Displacement {
             return Reach::Whole;
         };
         if port == IMAGE {
-            let k = ((self.scale / 2.0).ceil() as usize).saturating_add(1);
+            let k = ((self.pixels(cx.scale) / 2.0).ceil() as usize).saturating_add(1);
             return Reach::Rect(grown(out, k, k));
         }
         let at = |x: i64, y: i64| {
@@ -79,7 +85,7 @@ impl Op for Displacement {
             return Err(PixlError::invariant(&cx.field, "image and map needed"));
         };
         let (src, map) = (Rgba::new(img)?, Rgba::new(map_img)?);
-        let scale = f64::from(self.scale);
+        let scale = f64::from(self.pixels(cx.plan.scale));
         let paint = move |x: i64, y: i64| {
             let m = map.at(
                 Displacement::map_index(x - frame.x, frame.width, map_rect.width, map_rect.x),
