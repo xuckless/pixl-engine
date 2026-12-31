@@ -2322,7 +2322,7 @@ fn a_refused_gpu_render_is_refused_again() {
         node(
             5,
             of(
-                json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": "None",
+                json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": "None", "reflections": "None",
                 "exposure_stops": 10.0, "colour": {"headroom_nits": null,
                 "referred": "Display", "unbounded": false}}}),
             ),
@@ -3631,7 +3631,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ),
         node(
             44,
-            of(json!({"SceneEnvironment": {"brightness": 0.6}})),
+            of(json!({"SceneEnvironment": {"brightness": 0.6, "background": "Hidden"}})),
             &[("image", 2), ("transform", 25)],
         ),
         node(
@@ -3643,7 +3643,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
     let maps = |size: u32, softness: u32| json!({"Maps": {"size": size, "bias": 0.01, "softness": softness}});
     let drawn = |antialiasing: Value, shadows: Value| {
         of(
-            json!({"SceneRender": {"antialiasing": antialiasing, "shadows": shadows, "exposure_stops": 0.5,
+            json!({"SceneRender": {"antialiasing": antialiasing, "shadows": shadows, "reflections": "None", "exposure_stops": 0.5,
             "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}}),
         )
     };
@@ -3662,6 +3662,45 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
         nodes.push(camera(61, projection.clone(), dof, 60));
         nodes.push(node(70, last, &[("scene", 50), ("camera", 61)]));
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    // The room in front of a shown panorama, mirrored: sharp, rough, shadowed
+    // and through a lens.
+    let traced = |name: &str, max_roughness: f32, sphere: f32, shadows: Value, dof: Value| {
+        let mut nodes = room.clone();
+        nodes.extend([
+            mesh(
+                36,
+                json!({"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}),
+                plain.clone(),
+                lit(0.9, sphere),
+                json!("Opaque"),
+                1.0,
+                &[("transform", 24)],
+            ),
+            node(
+                44,
+                of(json!({"SceneEnvironment": {"brightness": 0.6, "background": "Shown"}})),
+                &[("image", 2), ("transform", 25)],
+            ),
+            node(
+                51,
+                of(json!({"SceneMerge": {}})),
+                &[50, 36, 44].map(|k| ("scenes", k)),
+            ),
+            pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]),
+            camera(61, wide.clone(), dof, 60),
+            node(
+                70,
+                of(json!({"SceneRender": {"antialiasing": "Centre", "shadows": shadows,
+                    "reflections": {"Traced": {"samples": 8, "max_roughness": max_roughness,
+                        "bias": 0.01}},
+                    "exposure_stops": 0.0,
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                        "unbounded": true}}})),
+                &[("scene", 51), ("camera", 61)],
+            ),
+        ]);
         over_pictures(session, &format!("scene_{name}"), nodes)
     };
     // One picture in the canvas's own frame.
@@ -3702,7 +3741,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         nodes.extend([
             node(
                 62,
-                of(json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None"}})),
+                of(json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None", "reflections": "None"}})),
                 &[("scene", 50), ("camera", 61)],
             ),
             node(
@@ -3735,7 +3774,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             json!("Off"),
             render(json!({"OrderedGrid": {"per_side": 3}})),
         ),
-        seen("thin_lens", &wide, lens, render(json!("RotatedGrid4"))),
+        seen("thin_lens", &wide, lens.clone(), render(json!("RotatedGrid4"))),
         shone("maps_and_panorama", &wide, json!("None")),
         shone("shadows", &wide, maps(256, 0)),
         shone("soft_shadows_flat", &flat, maps(128, 2)),
@@ -3751,6 +3790,10 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             json!("Off"),
             of(json!({"SceneDepth": {"empty_depth": -1.0}})),
         ),
+        traced("background", 0.0, 0.4, json!("None"), json!("Off")),
+        traced("mirrors", 1.0, 0.0, maps(128, 0), json!("Off")),
+        traced("rough_mirrors", 1.0, 0.4, json!("None"), json!("Off")),
+        traced("lens_mirrors", 0.6, 0.2, json!("None"), lens),
         alone("placed", 12.0, 0.6, json!("Unlit")),
         alone("placed_square", 0.0, 1.0, json!("Unlit")),
         alone("lit_plane", 12.0, 0.6, lit(0.0, 1.0)),

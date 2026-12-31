@@ -12,7 +12,8 @@
 //! `SceneMerge`, `SceneTransform`. Seeing: `Camera`, `SceneRender`,
 //! `SceneDepth`. The maths: `primitives` (built-in meshes), `extrude`
 //! (filled paths to solids), `raster` (the deterministic rasteriser),
-//! `shade` (glTF's BRDF).
+//! `shade` (glTF's BRDF), `shadow` and `reflections` (what a light and a
+//! mirroring surface see).
 
 pub mod camera;
 pub mod deform;
@@ -20,6 +21,7 @@ pub mod environment;
 pub mod extrude;
 pub mod primitives;
 pub mod raster;
+pub mod reflections;
 pub mod scene_depth;
 pub mod scene_environment;
 pub mod scene_extrude;

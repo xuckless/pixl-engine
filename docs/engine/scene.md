@@ -54,12 +54,12 @@ lands on pixel `(u, v)` exactly (the homography is the identity matrix, so
 | `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera { focal_px, position }`, `place::Projection` |
 | `SceneMesh` | transform?, joints (variadic), the material's textures → Scene | geometry (`Primitive(Plane \| Box \| Sphere \| Cylinder)` with its tessellation, or `Resource { key }` in `Resources::meshes`), morph (a weight per target), skin (`AsBound \| Posed { inverse_bind }`), material (`MaterialSpec`) | — | `value::Mesh` |
 | `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — (the image comes whole) | a 2D layer in 3D |
-| `SceneEnvironment` | image, transform? → Scene | brightness | — (the image comes whole) | — |
+| `SceneEnvironment` | image, transform? → Scene | brightness, background (`Hidden \| Shown`) | — (the image comes whole) | — |
 | `SceneExtrude` | geometry, transform?, the material's textures → Scene | depth, bevel (`None`, `Round { radius, segments }`, `Chamfer { size }`), sides (`Flat`, `Smooth { max_degrees }`), material | — | extruded text and shapes |
 | `SceneLight` | transform? → Scene | light (`SceneLight { colour, kind }`) | — | `value::Light` |
 | `SceneMerge` | scenes (variadic) → Scene | — | — (a wire with one input) | — |
 | `SceneTransform` | scene, transform → Scene | — | — (a wire at the identity) | a scene's parent |
-| `SceneRender` | scene, camera → Image | antialiasing, shadows (`None`, `Maps { size, bias, softness }`), exposure_stops, colour | extent = the camera's frame; exact | the comp camera's 2.5D parallax |
+| `SceneRender` | scene, camera → Image | antialiasing, shadows (`None`, `Maps { size, bias, softness }`), reflections (`None`, `Traced { samples, max_roughness, bias }`), exposure_stops, colour | extent = the camera's frame; exact | the comp camera's 2.5D parallax |
 | `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | extent = the camera's frame; exact | — |
 
 `MaterialSpec { base_colour, alpha, base_colour_texture: Untextured | Port {
@@ -125,6 +125,36 @@ transparent black. The output is 3-channel linear PixlRGB with alpha, its
 `ColourState` the payload's; a value past the stated headroom (past 1.0 when
 `headroom_nits` is `None`) is refused by `colour.headroom_nits` with the
 peak it reached.
+
+**Background** (`EnvironmentBackground::Shown`): every coverage sample and
+lens point reads the panorama's sharp map along its own world ray
+(perspective: through the lens point's sheared centre; orthographic: the view
+direction) and lays it behind everything, alpha 1; several shown environments
+add. A `SceneDeep` keeps it as a solid fragment at depth `f32::MAX`, so
+flattening is still the render. `SceneDepth` ignores it. `Hidden` ones only
+light.
+
+**Reflections** (`reflections.rs`): with `Reflections::Traced`, a
+`MetallicRoughness` fragment no rougher than `max_roughness` mirrors, in place
+of the environments' blurred maps, the mean of `samples` rays (`1..=256`; one
+at roughness 0): half vectors of GGX (`α = roughness²`) round the mirror
+direction, on a golden-angle pattern that is the same at every pixel, each ray
+weighed by its cosine to that direction and counting nothing under the
+surface. With nothing to meet this converges to the integral the blurred maps
+are made by. A ray starts `bias` world units off the surface along its normal
+and composites what it meets front to back (`Blend` by its alpha, `Mask` by
+its cutoff) down to the first solid surface; past them it sees every
+environment's sharp map, shown or hidden. A hit is shaded as a fragment, with
+the lights, shadow maps, environments and textures (read at their own texels),
+and is not traced again: one bounce. `Faces::Front` is not met from behind.
+The mirrored light takes the split sum's fit and the occlusion as the
+environments' does, so a scene with none reflects too; the diffuse part is as
+before. Rays meet every triangle in the world, unclipped, through a tree of
+boxes built once a render and halved by count, with Woop's watertight test (a
+shared edge is one triangle's; equal distances go to the earlier triangle), so
+neither the tree's order nor the thread count changes a sample. The GPU's
+points are all relative to one origin, the camera's eye (a flat view's first
+corner).
 
 **Working memory** is bounded, refused by the node's `scene`: at most 2^24
 triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples
@@ -280,4 +310,4 @@ with. Pictures made apart then interleave in depth.
 
 ## Not yet
 
-An environment drawn as the background; reflections of the scene in itself.
+A second bounce, and refraction.

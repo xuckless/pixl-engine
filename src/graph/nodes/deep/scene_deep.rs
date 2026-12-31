@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::scene::raster::{self, SamplePattern};
+use super::super::scene::reflections::Reflections;
 use super::super::scene::shadow::Shadows;
 use super::super::scene::{camera_at, scene_on};
 use super::DeepValue;
@@ -23,6 +24,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 pub struct SceneDeep {
     pub antialiasing: SamplePattern,
     pub shadows: Shadows,
+    pub reflections: Reflections,
 }
 
 const SCENE: usize = 0;
@@ -42,7 +44,8 @@ impl Op for SceneDeep {
 
     fn validate(&self) -> Result<(), PixlError> {
         self.antialiasing.validate("antialiasing")?;
-        self.shadows.validate("shadows")
+        self.shadows.validate("shadows")?;
+        self.reflections.validate("reflections")
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
@@ -71,6 +74,7 @@ impl Op for SceneDeep {
             rect,
             self.antialiasing,
             self.shadows,
+            self.reflections,
             &cx.threads,
             cx.cancel,
             cx.limits,

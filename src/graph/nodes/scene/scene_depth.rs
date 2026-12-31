@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::raster::{self, Output, SamplePattern};
+use super::reflections::Reflections;
 use super::shadow::Shadows;
 use super::{camera_at, scene_on};
 use crate::error::PixlError;
@@ -69,6 +70,7 @@ impl Op for SceneDepth {
             out,
             SamplePattern::Centre,
             Shadows::None,
+            Reflections::None,
             Output::Depth {
                 empty: self.empty_depth,
             },

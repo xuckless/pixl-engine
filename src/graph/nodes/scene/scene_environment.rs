@@ -10,11 +10,24 @@ use crate::error::PixlError;
 use crate::graph::value::SceneContent;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
+/// Whether an environment's panorama is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum EnvironmentBackground {
+    /// It only lights the scene.
+    Hidden,
+    /// It also lies behind everything, alpha 1: every coverage sample reads
+    /// the panorama along its own ray. Several shown ones add, as their light
+    /// does.
+    Shown,
+}
+
 /// Ports `image` (an equirectangular panorama of light, linear PixlRGB: its
 /// middle toward −Z, its top +Y), `transform` (optional: only its turn
 /// counts). It lights `MetallicRoughness` surfaces, diffuse and mirrored; it
-/// throws no shadow and is not drawn: composite the background under the
-/// render.
+/// throws no shadow. `background` states whether it is drawn too
+/// (`SceneDepth` sees nothing of it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -22,6 +35,7 @@ pub struct SceneEnvironment {
     /// Multiplies the picture's light, at least 0: at 1 a white patch of it
     /// shines like SDR white.
     pub brightness: f32,
+    pub background: EnvironmentBackground,
 }
 
 const IMAGE: usize = 0;
@@ -65,7 +79,10 @@ impl Op for SceneEnvironment {
             Environment::new(image, self.brightness, &cx.threads, (cx.cancel, &cx.field))?;
         Ok(one_node(
             placement(inputs, TRANSFORM),
-            SceneContent::Environment(Arc::new(environment)),
+            SceneContent::Environment {
+                light: Arc::new(environment),
+                background: self.background,
+            },
             Vec::new(),
         ))
     }

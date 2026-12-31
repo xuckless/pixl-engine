@@ -12,6 +12,7 @@ use crate::error::PixlError;
 use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::raster::{DeviceScene, DeviceView, Output, SamplePattern, device};
+use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
 use crate::graph::nodes::scene::scene_render::{PLACED, SceneRender, hold_peak};
 use crate::graph::nodes::scene::shadow::Shadows;
@@ -81,6 +82,10 @@ fn fields(
             softness,
         } => (size, bias, softness),
     };
+    let (samples, max_roughness, mirror_bias, tree, leaves) =
+        scene.mirror.as_ref().map_or((0, 0.0, 0.0, 0, 0), |m| {
+            (m.samples, m.max_roughness, m.bias, m.tree, m.leaves)
+        });
     SCENE
         .pack()
         .u("mode", mode)
@@ -100,6 +105,12 @@ fn fields(
         .u("first", first)
         .u("around", scene.around[0])
         .u("environments", scene.around[1])
+        .u("samples", samples)
+        .f("max_roughness", max_roughness)
+        .f("mirror_bias", mirror_bias)
+        .u("tree", tree)
+        .u("leaves", leaves)
+        .u("rays", view.rays)
 }
 
 /// The materials and view `k`'s lists, as `SCENE` binds them.
@@ -221,6 +232,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 cx.out,
                 pattern,
                 shadows,
+                r.reflections,
                 Output::Colour,
                 cx.plan.limits,
                 cx.field,
@@ -359,6 +371,7 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
         cx.out,
         SamplePattern::Centre,
         Shadows::None,
+        Reflections::None,
         output,
         cx.plan.limits,
         cx.field,

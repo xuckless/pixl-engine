@@ -2228,7 +2228,8 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// One coverage sample of `raster::render` a pixel: source 0 the materials and
 /// their texels, source 1 the view's lights, triangles and tile lists
 /// (`raster::DeviceView`), `lists` where the lists start and `entries` their
-/// entries. `weight` of the sample is added to the output, or its depth
+/// entries, `rays` the background's ways; `samples` is 0 where nothing is
+/// traced. `weight` of the sample is added to the output, or its depth
 /// written. `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
     name: "scene",
@@ -2252,6 +2253,12 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("first", FieldKind::U32),
         field("around", FieldKind::U32),
         field("environments", FieldKind::U32),
+        field("samples", FieldKind::U32),
+        field("max_roughness", FieldKind::F32),
+        field("mirror_bias", FieldKind::F32),
+        field("tree", FieldKind::U32),
+        field("leaves", FieldKind::U32),
+        field("rays", FieldKind::U32),
     ],
     parity: ParityClass::Vote,
 };
