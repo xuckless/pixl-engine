@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::transform3::{inv_affine, mul};
+use super::shade::direction;
 use crate::error::PixlError;
 use crate::graph::value::{
     CameraValue, DepthOfField, FarPlane, FieldOfView, OrthographicDepth, Projection,
@@ -144,11 +145,26 @@ pub(crate) struct Projector {
     /// The eye in the world (the lens point); for orthographic views the
     /// direction the camera looks from (its +Z).
     pub eye: [f64; 3],
+    /// Camera → world.
+    pub world: [f64; 16],
     pub near: f64,
     pub far: f64,
 }
 
 impl Projector {
+    /// The way through the pixel point `q`, in view space, not unit.
+    pub(crate) fn through(&self, q: [f64; 2]) -> [f64; 3] {
+        if self.perspective {
+            [
+                (q[0] - self.centre[0]) / self.k,
+                -(q[1] - self.centre[1]) / self.k,
+                -1.0,
+            ]
+        } else {
+            [0.0, 0.0, -1.0]
+        }
+    }
+
     /// A view-space point → `(x, y)` in output pixels, `w` (the depth for a
     /// perspective view, 1 otherwise) and the depth along −Z.
     pub(crate) fn project(&self, v: [f64; 3]) -> ([f64; 2], f64, f64) {
@@ -280,6 +296,7 @@ impl CameraValue {
                 self.frame.y as f64 + f64::from(self.frame.height) / 2.0 + shear[1],
             ],
             eye,
+            world: self.world,
             near,
             far,
         })

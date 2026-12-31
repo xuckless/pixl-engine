@@ -18,7 +18,7 @@ const BLURRED: (usize, usize) = (64, 32);
 const SOURCE: (usize, usize) = (128, 64);
 
 /// The words of [`Environment::words`].
-pub(crate) const RECORD: usize = 42;
+pub(crate) const RECORD: usize = 43;
 
 /// A panorama ready to light with, in its own frame: its middle is −Z, its
 /// top +Y, its right +X.
@@ -48,13 +48,17 @@ impl Environment {
     }
 }
 
-/// What reaches a surface from all round, in output units.
-pub(crate) struct Around {
-    pub diffuse: V3,
-    pub mirrored: V3,
-    /// The mirrored light is times `f0 · scale + offset`.
-    pub scale: f64,
-    pub offset: f64,
+/// The BRDF's part of the split sum at the cosine `n_v`: the mirrored light
+/// is times `f0 · scale + offset`.
+pub(crate) fn split_sum(n_v: f64, roughness: f64) -> (f64, f64) {
+    let r = [
+        1.0 - roughness,
+        0.0425 - 0.0275 * roughness,
+        1.04 - 0.572 * roughness,
+        0.022 * roughness - 0.04,
+    ];
+    let glance = (r[0] * r[0]).min((-9.28 * n_v).exp2()) * r[0] + r[1];
+    (r[2] - 1.04 * glance, r[3] + 1.04 * glance)
 }
 
 impl Map {
@@ -253,11 +257,13 @@ impl Environment {
 
     /// As `ops/scene.wgsl` reads it: the way `into` its frame by rows, the
     /// nine numbers, then where the sharp map lies and its size, and the same
-    /// for the first blurred one, the rest after it. The maps join `texels`
-    /// and will lie from word `first`.
+    /// for the first blurred one, the rest after it, then 1 where it is drawn
+    /// behind everything. The maps join `texels` and will lie from word
+    /// `first`.
     pub(crate) fn words(
         &self,
         into: &[f64; 16],
+        shown: bool,
         first: usize,
         texels: &mut Vec<u32>,
     ) -> [u32; RECORD] {
@@ -270,7 +276,8 @@ impl Environment {
             *w = (v as f32).to_bits();
         }
         let sharp = self.sharp.rgb.len() * 3;
-        words[36..].copy_from_slice(&[
+        words[42] = u32::from(shown);
+        words[36..42].copy_from_slice(&[
             first as u32,
             self.sharp.width as u32,
             self.sharp.height as u32,
@@ -283,41 +290,39 @@ impl Environment {
         words
     }
 
-    /// The light on a surface facing `normal` that mirrors `off` (both unit,
-    /// in this frame), seen at the cosine `n_v`.
-    pub(crate) fn light(&self, normal: V3, off: V3, n_v: f64, roughness: f64) -> Around {
+    /// The panorama itself toward `d` (unit, in this frame).
+    pub(crate) fn sharp(&self, d: V3) -> V3 {
+        self.sharp.read(d)
+    }
+
+    /// The diffuse light on a surface facing `normal` (unit, in this frame),
+    /// in output units.
+    pub(crate) fn diffuse(&self, normal: V3) -> V3 {
         let mut diffuse = [0.0f64; 3];
         for (light, h) in self.diffuse.iter().zip(harmonics(normal)) {
             for (d, l) in diffuse.iter_mut().zip(light) {
                 *d += h * l;
             }
         }
+        diffuse.map(|d| d.max(0.0))
+    }
+
+    /// The light a surface of `roughness` mirrors toward `off` (unit, in
+    /// this frame), in output units.
+    pub(crate) fn mirror(&self, off: V3, roughness: f64) -> V3 {
         let above = ROUGHNESSES.partition_point(|r| *r <= roughness);
         let map = |k: usize| match k {
             0 => (0.0, &self.sharp),
             k => (ROUGHNESSES[k - 1], &self.blurred[k - 1]),
         };
         let (low, below) = map(above);
-        let mirrored = if above == ROUGHNESSES.len() {
+        if above == ROUGHNESSES.len() {
             below.read(off)
         } else {
             let (high, next) = map(above + 1);
             let t = (roughness - low) / (high - low);
             let (a, b) = (below.read(off), next.read(off));
             [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * t)
-        };
-        let r = [
-            1.0 - roughness,
-            0.0425 - 0.0275 * roughness,
-            1.04 - 0.572 * roughness,
-            0.022 * roughness - 0.04,
-        ];
-        let glance = (r[0] * r[0]).min((-9.28 * n_v).exp2()) * r[0] + r[1];
-        Around {
-            diffuse: diffuse.map(|d| d.max(0.0)),
-            mirrored,
-            scale: r[2] - 1.04 * glance,
-            offset: r[3] + 1.04 * glance,
         }
     }
 }

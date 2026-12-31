@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::place::PlaneMap;
 use super::raster::{self, Output, SamplePattern};
+use super::reflections::Reflections;
 use super::shadow::Shadows;
 use super::{camera_at, scene_on};
 use crate::error::PixlError;
@@ -37,6 +38,7 @@ use crate::par;
 pub struct SceneRender {
     pub antialiasing: SamplePattern,
     pub shadows: Shadows,
+    pub reflections: Reflections,
     /// Every output value times `2^exposure_stops` (lights, emission and
     /// unlit colour alike); finite.
     pub exposure_stops: f64,
@@ -121,7 +123,7 @@ impl SceneRender {
                 SceneContent::ImagePlane(_)
                 | SceneContent::Mesh { .. }
                 | SceneContent::Light(_)
-                | SceneContent::Environment(_) => None,
+                | SceneContent::Environment { .. } => None,
             },
             _ => None,
         })
@@ -148,6 +150,7 @@ impl Op for SceneRender {
     fn validate(&self) -> Result<(), PixlError> {
         self.antialiasing.validate("antialiasing")?;
         self.shadows.validate("shadows")?;
+        self.reflections.validate("reflections")?;
         if !self.exposure_stops.is_finite() {
             return Err(PixlError::invalid("exposure_stops", "must be finite"));
         }
@@ -208,6 +211,7 @@ impl Op for SceneRender {
             out,
             self.antialiasing,
             self.shadows,
+            self.reflections,
             Output::Colour,
             &cx.threads,
             cx.cancel,

@@ -56,7 +56,7 @@ impl Op for SceneMerge {
                     },
                     other @ (SceneContent::ImagePlane(_)
                     | SceneContent::Light(_)
-                    | SceneContent::Environment(_)) => other.clone(),
+                    | SceneContent::Environment { .. }) => other.clone(),
                 },
             }));
         }

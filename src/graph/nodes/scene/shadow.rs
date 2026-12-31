@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::transform3::IDENTITY;
 use super::camera::Projector;
-use super::shade::{Throw, V3, dot, point, sub, unit};
+use super::shade::{Throw, V3, cross, dot, point, sub, unit};
 use crate::error::PixlError;
 use crate::graph::Rect;
 use crate::graph::value::{
@@ -77,13 +77,6 @@ pub(crate) struct ShadowView {
 /// A camera at `at` looking along `axis`, over `size × size` texels.
 fn looking(at: V3, axis: V3, projection: Projection, size: u32) -> CameraValue {
     let back = axis.map(|c| -c);
-    let cross = |a: V3, b: V3| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let up = if back[1].abs() < 0.99 {
         [0.0, 1.0, 0.0]
     } else {

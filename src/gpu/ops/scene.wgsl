@@ -6,6 +6,10 @@
 // farthest first (equal depths in scene order), each found by a pass over the
 // tile's list, so no fragment is stored. A shadow map is drawn the same way,
 // its depths kept in `tmp`, map after map.
+//
+// A traced reflection is `reflections.rs` and `TileCx::along`, the tree and its
+// triangles in `src0`. A ray's hit is shaded as a fragment but traces nothing:
+// WGSL has no recursion.
 
 const SCENE_TILE: u32 = 16u;
 // Where a material's textures begin, fifteen words each (the texels' place,
@@ -20,7 +24,9 @@ const SCENE_GLOW: u32 = 72u;
 const SCENE_BEND: u32 = 87u;
 const SCENE_DARKEN: u32 = 88u;
 const SCENE_VIEW: u32 = 17u;
-const SCENE_AROUND: u32 = 42u;
+const SCENE_AROUND: u32 = 43u;
+const SCENE_BOX: u32 = 8u;
+const SCENE_FACE: u32 = 33u;
 const SCENE_LIGHT: u32 = 16u;
 const SCENE_TRIANGLE: u32 = 44u;
 const SCENE_PI: f32 = 3.14159265358979;
@@ -44,6 +50,20 @@ struct Hit {
     w: vec3<f32>, // perspective-correct
     sum: f32,
     depth: f32,
+    back: bool, // its back is seen
+    // Met by a ray: the record is in `src0`, its corners where a view's are.
+    traced: bool,
+}
+
+fn scene_t(h: Hit, k: u32) -> f32 {
+    if (h.traced) {
+        return scene_m(h.tri + k);
+    }
+    return scene_v(h.tri + k);
+}
+
+fn scene_t3(h: Hit, k: u32) -> vec3<f32> {
+    return vec3<f32>(scene_t(h, k), scene_t(h, k + 1u), scene_t(h, k + 2u));
 }
 
 // The triangle of list entry `e` at `d`, the sample's offset in its tile.
@@ -59,7 +79,7 @@ fn scene_hit(e: u32, d: vec2<f32>) -> Hit {
     let w = v * scene_v3(t + 8u);
     let sum = w.x + w.y + w.z;
     let at = w / sum;
-    return Hit(t, src1[t], covered, at, sum, dot(at, scene_v3(t + 11u)));
+    return Hit(t, src1[t], covered, at, sum, dot(at, scene_v3(t + 11u)), ((owns >> 3u) & 1u) == 1u, false);
 }
 
 fn scene_texel(m: u32, x: i32, y: i32, c: u32) -> f32 {
@@ -137,11 +157,11 @@ fn scene_wrap(v: f32, len: f32, mode: u32) -> f32 {
     }
 }
 
-// Corner `k` of triangle `t` in the set the texture at `m` reads, scaled and
+// Corner `k` of the hit's triangle in the set the texture at `m` reads, scaled and
 // turned into its texels but not yet moved.
-fn scene_turned(t: u32, m: u32, k: u32) -> vec2<f32> {
-    let at = t + 32u + 4u * k + 2u * src0[m + 14u];
-    let p = vec2<f32>(scene_v(at), scene_v(at + 1u));
+fn scene_turned(h: Hit, m: u32, k: u32) -> vec2<f32> {
+    let at = 32u + 4u * k + 2u * src0[m + 14u];
+    let p = vec2<f32>(scene_t(h, at), scene_t(h, at + 1u));
     return vec2<f32>(
         scene_m(m + 8u) * p.x + scene_m(m + 9u) * p.y,
         scene_m(m + 11u) * p.x + scene_m(m + 12u) * p.y,
@@ -149,8 +169,8 @@ fn scene_turned(t: u32, m: u32, k: u32) -> vec2<f32> {
 }
 
 // That corner where it is read (`raster::coordinates`, in texels).
-fn scene_corner(t: u32, m: u32, k: u32) -> vec2<f32> {
-    return scene_turned(t, m, k) + vec2<f32>(scene_m(m + 10u), scene_m(m + 13u));
+fn scene_corner(h: Hit, m: u32, k: u32) -> vec2<f32> {
+    return scene_turned(h, m, k) + vec2<f32>(scene_m(m + 10u), scene_m(m + 13u));
 }
 
 // The texture whose words are `place` past its material's at a fragment
@@ -162,23 +182,27 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
     }
     let t = h.tri;
     let size = vec2<f32>(f32(src0[m + 1u]), f32(src0[m + 2u]));
-    let a = scene_corner(t, m, 0u);
-    let b = scene_corner(t, m, 1u);
-    let c = scene_corner(t, m, 2u);
+    let a = scene_corner(h, m, 0u);
+    let b = scene_corner(h, m, 1u);
+    let c = scene_corner(h, m, 2u);
     let u = vec3<f32>(a.x, b.x, c.x);
     let v = vec3<f32>(a.y, b.y, c.y);
-    let iw = scene_v3(t + 8u);
-    // The weights a pixel right and a pixel down, less these: worked out as
-    // the change itself.
-    let px = vec3<f32>(scene_v(t + 2u), scene_v(t + 4u), scene_v(t + 6u)) * iw;
-    let py = vec3<f32>(scene_v(t + 3u), scene_v(t + 5u), scene_v(t + 7u)) * iw;
-    let sx = px.x + px.y + px.z;
-    let sy = py.x + py.y + py.z;
-    let wx = (px - h.w * sx) / (h.sum + sx);
-    let wy = (py - h.w * sy) / (h.sum + sy);
-    var scale = vec2<f32>(length(vec2<f32>(dot(wx, u), dot(wy, u))), length(vec2<f32>(dot(wx, v), dot(wy, v))));
-    // Not finite is 1, as the CPU's.
-    scale = select(vec2<f32>(1.0, 1.0), scale, scale < vec2<f32>(3.4e38, 3.4e38));
+    // A ray reads textures at their own texels: it has no next pixel.
+    var scale = vec2<f32>(1.0, 1.0);
+    if (!h.traced) {
+        let iw = scene_v3(t + 8u);
+        // The weights a pixel right and a pixel down, less these: worked out
+        // as the change itself.
+        let px = vec3<f32>(scene_v(t + 2u), scene_v(t + 4u), scene_v(t + 6u)) * iw;
+        let py = vec3<f32>(scene_v(t + 3u), scene_v(t + 5u), scene_v(t + 7u)) * iw;
+        let sx = px.x + px.y + px.z;
+        let sy = py.x + py.y + py.z;
+        let wx = (px - h.w * sx) / (h.sum + sx);
+        let wy = (py - h.w * sy) / (h.sum + sy);
+        scale = vec2<f32>(length(vec2<f32>(dot(wx, u), dot(wy, u))), length(vec2<f32>(dot(wx, v), dot(wy, v))));
+        // Not finite is 1, as the CPU's.
+        scale = select(vec2<f32>(1.0, 1.0), scale, scale < vec2<f32>(3.4e38, 3.4e38));
+    }
     let at = vec2<f32>(
         scene_wrap(dot(h.w, u), size.x, src0[m + 6u]),
         scene_wrap(dot(h.w, v), size.y, src0[m + 7u]),
@@ -210,12 +234,12 @@ fn scene_window(reach: f32, d: f32) -> f32 {
 // `raster::bent`: `n` bent by the tangent-space `map`, whose words are at `m`.
 // Texture points may be in any positive scale along each axis: only their
 // directions count. The offset is left out, where f32 would lose a difference.
-fn scene_bent(t: u32, m: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
-    let e1 = scene_v3(t + 17u) - scene_v3(t + 14u);
-    let e2 = scene_v3(t + 20u) - scene_v3(t + 14u);
-    let first = scene_turned(t, m, 0u);
-    let d1 = scene_turned(t, m, 1u) - first;
-    let d2 = scene_turned(t, m, 2u) - first;
+fn scene_bent(h: Hit, m: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
+    let e1 = scene_t3(h, 17u) - scene_t3(h, 14u);
+    let e2 = scene_t3(h, 20u) - scene_t3(h, 14u);
+    let first = scene_turned(h, m, 0u);
+    let d1 = scene_turned(h, m, 1u) - first;
+    let d2 = scene_turned(h, m, 2u) - first;
     let turn = d1.x * d2.y - d2.x * d1.y;
     if (turn == 0.0) {
         return n;
@@ -307,15 +331,37 @@ fn scene_map(e: u32, k: u32, d: vec3<f32>) -> vec3<f32> {
     return scene_toward(src0[e + 39u] + (k - 1u) * w * h * 3u, i32(w), i32(h), d);
 }
 
-// `environment::Environment::light` of environment `e` on a surface: what it
-// sends back of the light all round.
-fn scene_around_light(e: u32, n: vec3<f32>, v: vec3<f32>, n_v: f32, roughness: f32, diffuse: vec3<f32>, f0: vec3<f32>) -> vec3<f32> {
+// The world way `d` in environment `e`'s frame, unit.
+fn scene_turn(e: u32, d: vec3<f32>) -> vec3<f32> {
     let rx = vec3<f32>(scene_m(e), scene_m(e + 1u), scene_m(e + 2u));
     let ry = vec3<f32>(scene_m(e + 3u), scene_m(e + 4u), scene_m(e + 5u));
     let rz = vec3<f32>(scene_m(e + 6u), scene_m(e + 7u), scene_m(e + 8u));
-    let d = scene_unit(vec3<f32>(dot(rx, n), dot(ry, n), dot(rz, n)));
-    let off = 2.0 * n_v * n - v;
-    let mirror = scene_unit(vec3<f32>(dot(rx, off), dot(ry, off), dot(rz, off)));
+    return scene_unit(vec3<f32>(dot(rx, d), dot(ry, d), dot(rz, d)));
+}
+
+// `environment::split_sum`: the scale and offset of the mirrored light.
+fn scene_fit(n_v: f32, roughness: f32) -> vec2<f32> {
+    let r = vec4<f32>(1.0 - roughness, 0.0425 - 0.0275 * roughness, 1.04 - 0.572 * roughness, 0.022 * roughness - 0.04);
+    let glance = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
+    return vec2<f32>(r.z - 1.04 * glance, r.w + 1.04 * glance);
+}
+
+// A point of a surface, ready to light (`shade::Surface`).
+struct SceneSurface {
+    at: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    glow: vec3<f32>,
+    open: f32,
+}
+
+// What environment `e` sends back of the light all round: its mirrored part
+// only where the surface is not `traced`.
+fn scene_around_light(e: u32, n: vec3<f32>, off: vec3<f32>, roughness: f32, diffuse: vec3<f32>, mirrored: vec3<f32>, traced: bool) -> vec3<f32> {
+    let d = scene_turn(e, n);
     var h = array<f32, 9>(
         0.28209479,
         0.48860251 * d.y,
@@ -333,6 +379,10 @@ fn scene_around_light(e: u32, n: vec3<f32>, v: vec3<f32>, n_v: f32, roughness: f
         soft += h[k] * vec3<f32>(scene_m(at), scene_m(at + 1u), scene_m(at + 2u));
     }
     soft = max(soft, vec3<f32>(0.0, 0.0, 0.0));
+    if (traced) {
+        return diffuse * soft;
+    }
+    let mirror = scene_turn(e, off);
     // The maps stand at a fifth of roughness each, the sharp one at 0.
     let place = roughness * 5.0;
     let k = min(u32(place), 5u);
@@ -340,28 +390,39 @@ fn scene_around_light(e: u32, n: vec3<f32>, v: vec3<f32>, n_v: f32, roughness: f
     if (k < 5u) {
         back += (scene_map(e, k + 1u, mirror) - back) * (place - f32(k));
     }
-    let r = vec4<f32>(1.0 - roughness, 0.0425 - 0.0275 * roughness, 1.04 - 0.572 * roughness, 0.022 * roughness - 0.04);
-    let glance = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
-    return diffuse * soft + (f0 * (r.z - 1.04 * glance) + r.w + 1.04 * glance) * back;
+    return diffuse * soft + mirrored * back;
 }
 
-// `shade::shade`, every point relative to the eye (or the camera).
-fn scene_shade(h: Hit, base: vec3<f32>) -> vec3<f32> {
-    let t = h.tri;
+// The surface at a hit, seen from the point `eye`, or everywhere along it;
+// every point relative to the views' one origin.
+fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> SceneSurface {
     let m = h.mat;
-    let at = h.w.x * scene_v3(t + 14u) + h.w.y * scene_v3(t + 17u) + h.w.z * scene_v3(t + 20u);
-    var n = scene_unit(h.w.x * scene_v3(t + 23u) + h.w.y * scene_v3(t + 26u) + h.w.z * scene_v3(t + 29u));
+    let at = h.w.x * scene_t3(h, 14u) + h.w.y * scene_t3(h, 17u) + h.w.z * scene_t3(h, 20u);
+    var n = scene_unit(h.w.x * scene_t3(h, 23u) + h.w.y * scene_t3(h, 26u) + h.w.z * scene_t3(h, 29u));
     if (src0[m + SCENE_NORMAL + 1u] != 0u) {
-        n = scene_bent(t, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
+        n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
-    if (((src1[t + 1u] >> 3u) & 1u) == 1u) {
+    if (h.back) {
         n = -n;
     }
-    let v = select(scene_to_eye(), scene_unit(-at), scene_perspective() == 1u);
+    let v = select(eye, scene_unit(eye - at), from_point);
     let steer = scene_texture(h, SCENE_STEER);
     let metallic = clamp(scene_m(m + 7u) * steer.z, 0.0, 1.0);
     let roughness = clamp(scene_m(m + 8u) * steer.y, 0.0, 1.0);
     let open = 1.0 + scene_m(m + SCENE_DARKEN) * (clamp(scene_texture(h, SCENE_OPEN).x, 0.0, 1.0) - 1.0);
+    let glow = vec3<f32>(scene_m(m + 9u), scene_m(m + 10u), scene_m(m + 11u)) * scene_texture(h, SCENE_GLOW).xyz;
+    return SceneSurface(at, n, v, base, metallic, roughness, glow, open);
+}
+
+// `shade::shade`: `seen` is what the surface mirrors where it is `traced`.
+fn scene_shade(s: SceneSurface, traced: bool, seen: vec3<f32>) -> vec3<f32> {
+    let at = s.at;
+    let n = s.n;
+    let v = s.v;
+    let base = s.base;
+    let metallic = s.metallic;
+    let roughness = s.roughness;
+    let open = s.open;
     let diffuse = base * (1.0 - metallic);
     let f0 = 0.04 + (base - 0.04) * metallic;
     let alpha = max(roughness * roughness, 1e-3);
@@ -410,13 +471,185 @@ fn scene_shade(h: Hit, base: vec3<f32>) -> vec3<f32> {
         out += ((1.0 - f) * diffuse / SCENE_PI + f * d * vis) * e * n_l * colour;
     }
     // 203 cd/m² is 1.0.
-    let glow = scene_texture(h, SCENE_GLOW).xyz;
-    out = out / 203.0 + vec3<f32>(scene_m(m + 9u), scene_m(m + 10u), scene_m(m + 11u)) * glow;
+    out = out / 203.0 + s.glow;
+    let fit = scene_fit(n_v, roughness);
+    let mirrored = f0 * fit.x + fit.y;
+    let off = 2.0 * n_v * n - v;
     for (var k = 0u; k < scene_environments(); k++) {
         let e = scene_around() + k * SCENE_AROUND;
-        out += scene_around_light(e, n, v, n_v, roughness, diffuse, f0) * open;
+        out += scene_around_light(e, n, off, roughness, diffuse, mirrored, traced) * open;
+    }
+    if (traced) {
+        out += mirrored * seen * open;
     }
     return out;
+}
+
+struct SceneMet {
+    found: bool,
+    t: f32,
+    face: u32, // its number among the scene's triangles
+    record: u32,
+    w: vec3<f32>,
+    back: bool,
+}
+
+// `reflections::Ray::nearest`: the first triangle past `(after_t,
+// after_face)` where `after`, equal distances by number.
+fn scene_nearest(origin: vec3<f32>, way: vec3<f32>, after: bool, after_t: f32, after_face: u32) -> SceneMet {
+    let size = abs(way);
+    var kz = select(0u, 1u, size.y > size.x);
+    if (size.z > size[kz]) {
+        kz = 2u;
+    }
+    var kx = (kz + 1u) % 3u;
+    var ky = (kz + 2u) % 3u;
+    if (way[kz] < 0.0) {
+        let swap = kx;
+        kx = ky;
+        ky = swap;
+    }
+    let shear = vec3<f32>(way[kx] / way[kz], way[ky] / way[kz], 1.0 / way[kz]);
+    let inverse_way = select(vec3<f32>(1e20, 1e20, 1e20), 1.0 / way, size > vec3<f32>(1e-20, 1e-20, 1e-20));
+    var best = SceneMet(false, 3.4e38, 0u, 0u, vec3<f32>(0.0, 0.0, 0.0), false);
+    var stack: array<u32, 32>;
+    var top = select(1u, 0u, scene_tree() == scene_leaves());
+    stack[0] = 0u;
+    while (top > 0u) {
+        top -= 1u;
+        let b = scene_tree() + stack[top] * SCENE_BOX;
+        let a = (vec3<f32>(scene_m(b), scene_m(b + 1u), scene_m(b + 2u)) - origin) * inverse_way;
+        let z = (vec3<f32>(scene_m(b + 4u), scene_m(b + 5u), scene_m(b + 6u)) - origin) * inverse_way;
+        let low = min(a, z);
+        let high = max(a, z);
+        let near = max(max(low.x, low.y), max(low.z, 0.0));
+        let far = min(min(high.x, high.y), min(high.z, best.t));
+        if (!(near <= far)) {
+            continue;
+        }
+        let first = src0[b + 3u];
+        let count = src0[b + 7u];
+        if (count == 0u) {
+            stack[top] = first;
+            stack[top + 1u] = first + 1u;
+            top += 2u;
+            continue;
+        }
+        for (var k = first; k < first + count; k++) {
+            let record = scene_leaves() + k * SCENE_FACE;
+            var s: array<vec2<f32>, 3>;
+            var along: vec3<f32>;
+            for (var c = 0u; c < 3u; c++) {
+                let at = record + 3u + 3u * c;
+                let p = vec3<f32>(scene_m(at), scene_m(at + 1u), scene_m(at + 2u)) - origin;
+                s[c] = vec2<f32>(p[kx] - shear.x * p[kz], p[ky] - shear.y * p[kz]);
+                along[c] = p[kz];
+            }
+            // Each corner's opposite edge.
+            var v: vec3<f32>;
+            for (var c = 0u; c < 3u; c++) {
+                let i = (c + 1u) % 3u;
+                let j = (c + 2u) % 3u;
+                v[c] = s[j].x * s[i].y - s[j].y * s[i].x;
+            }
+            let det = v.x + v.y + v.z;
+            if (det == 0.0) {
+                continue;
+            }
+            let side = sign(det);
+            var inside = true;
+            for (var c = 0u; c < 3u; c++) {
+                let edge = side * (s[(c + 2u) % 3u] - s[(c + 1u) % 3u]);
+                let owns = edge.y < 0.0 || (edge.y == 0.0 && edge.x > 0.0);
+                inside = inside && (v[c] * side > 0.0 || (v[c] == 0.0 && owns));
+            }
+            if (!inside) {
+                continue;
+            }
+            let w = v / det;
+            let t = shear.z * dot(w, along);
+            let face = src0[record + 1u];
+            let back = det < 0.0;
+            if (!(t > 0.0) || (back && src0[record + 2u] == 1u)) {
+                continue;
+            }
+            if (after && (t < after_t || (t == after_t && face <= after_face))) {
+                continue;
+            }
+            if (best.found && (best.t < t || (best.t == t && best.face < face))) {
+                continue;
+            }
+            best = SceneMet(true, t, face, record, w, back);
+        }
+    }
+    return best;
+}
+
+// Environment `e`'s panorama itself toward the world way `d`.
+fn scene_sharp(e: u32, d: vec3<f32>) -> vec3<f32> {
+    return scene_map(e, 0u, scene_turn(e, d));
+}
+
+// `TileCx::along`: what a ray sees.
+fn scene_along(origin: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    var through = 1.0;
+    var met = SceneMet(false, 0.0, 0u, 0u, vec3<f32>(0.0, 0.0, 0.0), false);
+    while (through > 0.0) {
+        met = scene_nearest(origin, way, met.found, met.t, met.face);
+        if (!met.found) {
+            for (var k = 0u; k < scene_environments(); k++) {
+                sum += through * scene_sharp(scene_around() + k * SCENE_AROUND, way);
+            }
+            break;
+        }
+        // A leaf's corners, normals and texture points lie 11 words before
+        // where a view's record has them.
+        let h = Hit(met.record - 11u, src0[met.record], true, met.w, 1.0, met.t, met.back, true);
+        let mode = src0[h.mat + 4u];
+        let c = scene_colour(h);
+        if (mode == 1u && c.w < scene_m(h.mat + 5u)) {
+            continue;
+        }
+        var light = c.xyz;
+        if (src0[h.mat + 6u] != 0u) {
+            light = scene_shade(scene_surface(h, c.xyz, -way, false), false, vec3<f32>(0.0, 0.0, 0.0));
+        }
+        let cover = select(1.0, c.w, mode == 2u);
+        sum += through * cover * light;
+        through *= 1.0 - cover;
+    }
+    return sum;
+}
+
+// `reflections::mirrored`: the light the surface mirrors.
+fn scene_mirrored(s: SceneSurface) -> vec3<f32> {
+    let a2 = s.roughness * s.roughness * s.roughness * s.roughness;
+    let count = select(scene_samples(), 1u, a2 == 0.0);
+    let off = scene_unit(2.0 * max(dot(s.n, s.v), 1e-4) * s.n - s.v);
+    let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(off.z) < 0.999);
+    let right = scene_unit(cross(helper, off));
+    let up = cross(off, right);
+    let start = s.at + s.n * scene_mirror_bias();
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    var whole = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let u = (f32(i) + 0.5) / f32(count);
+        let denom = (1.0 - u) + a2 * u;
+        let along = sqrt((1.0 - u) / denom);
+        let spread = sqrt(a2 * u / denom);
+        // The golden angle, as turns: kept inside one.
+        let turn = 2.0 * SCENE_PI * fract(f32(i) * 0.3819660112501051);
+        let mid = (right * cos(turn) + up * sin(turn)) * spread + off * along;
+        let way = 2.0 * along * mid - off;
+        let weight = dot(off, way);
+        if (weight <= 0.0 || dot(s.n, way) <= 0.0) {
+            continue;
+        }
+        sum += weight * scene_along(start, way);
+        whole += weight;
+    }
+    return select(sum, sum / whole, whole > 0.0);
 }
 
 fn scene_fragment(h: Hit) -> vec4<f32> {
@@ -424,7 +657,28 @@ fn scene_fragment(h: Hit) -> vec4<f32> {
     if (src0[h.mat + 6u] == 0u) {
         return c;
     }
-    return vec4<f32>(scene_shade(h, c.xyz), c.w);
+    let s = scene_surface(h, c.xyz, scene_to_eye(), scene_perspective() == 1u);
+    let traced = scene_samples() > 0u && s.roughness <= scene_max_roughness();
+    var seen = vec3<f32>(0.0, 0.0, 0.0);
+    if (traced) {
+        seen = scene_mirrored(s);
+    }
+    return vec4<f32>(scene_shade(s, traced, seen), c.w);
+}
+
+// `TileCx::behind`: the shown panoramas at `q`, the offset in the output's
+// rectangle, alpha 1; nothing where none is shown.
+fn scene_behind(q: vec2<f32>) -> vec4<f32> {
+    let r = scene_rays();
+    let way = scene_v3(r) + q.x * scene_v3(r + 3u) + q.y * scene_v3(r + 6u);
+    var back = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    for (var k = 0u; k < scene_environments(); k++) {
+        let e = scene_around() + k * SCENE_AROUND;
+        if (src0[e + 42u] == 1u) {
+            back = vec4<f32>(back.xyz + scene_sharp(e, way), 1.0);
+        }
+    }
+    return back;
 }
 
 fn body(i: u32, x: i32, y: i32) {
@@ -462,9 +716,11 @@ fn body(i: u32, x: i32, y: i32) {
         }
         return;
     }
-    var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    var c: vec4<f32>;
     if (found) {
         c = vec4<f32>(scene_fragment(nearest).xyz, 1.0);
+    } else {
+        c = scene_behind(vec2<f32>(px) + scene_offset());
     }
     // Lists are in scene order, so of equal depths the first entry not yet
     // laid is next.

@@ -114,7 +114,7 @@ fn bits(scene: &SceneValue) -> Vec<u32> {
                 let alpha = p.image.alpha.as_ref().unwrap();
                 out.extend(alpha.cpu().unwrap().iter().map(|v| v.to_bits()));
             }
-            SceneContent::Light(_) | SceneContent::Environment(_) => {}
+            SceneContent::Light(_) | SceneContent::Environment { .. } => {}
         }
     }
     out

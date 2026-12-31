@@ -1317,7 +1317,13 @@ fn mesh(shape: Json, transform: u64) -> Json {
 /// A camera, then `things` (the scene's rows, from uid `FIRST + 2`), two
 /// lights, all merged and rendered. `merged` names the things that are
 /// scenes.
-fn scene(w: u32, h: u32, things: Vec<Json>, merged: &[u64], shadows: Json) -> Res<Graph> {
+fn scene(
+    w: u32,
+    h: u32,
+    things: Vec<Json>,
+    merged: &[u64],
+    [shadows, reflections]: [Json; 2],
+) -> Res<Graph> {
     let mut rows = vec![
         still_transform([0.0; 3], [0.0; 3], 1.0, [0.0; 3]),
         json!([{"Camera": {"projection": {"Perspective": {"field_of_view":
@@ -1343,14 +1349,14 @@ fn scene(w: u32, h: u32, things: Vec<Json>, merged: &[u64], shadows: Json) -> Re
         .map(|uid| json!(["scenes", uid]))
         .collect();
     rows.push(json!([{"SceneMerge": {}}, all]));
-    rows.push(json!([{"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
+    rows.push(json!([{"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows, "reflections": reflections,
         "exposure_stops": 0.0, "colour": {"headroom_nits": null, "referred": "Display",
         "unbounded": false}}}, [["scene", aim + 3], ["camera", FIRST + 1]]]));
     nodes(Json::Array(rows))
 }
 
 /// A sphere of about 100,000 triangles over a floor.
-fn sphere_scene(w: u32, h: u32, shadows: Json) -> Res<Graph> {
+fn sphere_scene(w: u32, h: u32, seen: [Json; 2]) -> Res<Graph> {
     let sphere = json!({"Sphere": {"radius": 1.0, "segments": 320, "rings": 160}});
     let floor = json!({"Plane": {"width": 8.0, "height": 8.0}});
     let things = vec![
@@ -1359,7 +1365,7 @@ fn sphere_scene(w: u32, h: u32, shadows: Json) -> Res<Graph> {
         still_transform([0.0, -1.3, -4.0], [-90.0, 0.0, 0.0], 1.0, [0.0; 3]),
         mesh(floor, FIRST + 4),
     ];
-    scene(w, h, things, &[FIRST + 3, FIRST + 5], shadows)
+    scene(w, h, things, &[FIRST + 3, FIRST + 5], seen)
 }
 
 /// The one thing a simulation row draws, at three units from the camera.
@@ -1368,7 +1374,7 @@ fn simulated(w: u32, h: u32, kind: Json) -> Res<Graph> {
         still_transform([0.0, 0.0, -3.0], [0.0; 3], 1.0, [0.0; 3]),
         json!([kind, [["transform", FIRST + 2]]]),
     ];
-    scene(w, h, things, &[FIRST + 3], json!("None"))
+    scene(w, h, things, &[FIRST + 3], ["None", "None"].map(Json::from))
 }
 
 /// `(name, what changes, its graph at a size)`.
@@ -1510,10 +1516,15 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
             "centre": [w / 2, h / 2], "radius": h}}, []]]))
     }),
     ("3D 100k triangles lit", STILL, |w, h| {
-        sphere_scene(w, h, json!("None"))
+        sphere_scene(w, h, ["None", "None"].map(Json::from))
     }),
     ("3D 100k triangles shadows", STILL, |w, h| {
-        sphere_scene(w, h, json!({"Maps": {"size": 2048, "bias": 0.005, "softness": 1}}))
+        let maps = json!({"Maps": {"size": 2048, "bias": 0.005, "softness": 1}});
+        sphere_scene(w, h, [maps, json!("None")])
+    }),
+    ("3D 100k triangles reflections", STILL, |w, h| {
+        let traced = json!({"Traced": {"samples": 8, "max_roughness": 0.6, "bias": 0.001}});
+        sphere_scene(w, h, [json!("None"), traced])
     }),
     ("particles", PLAYS, |w, h| {
         simulated(

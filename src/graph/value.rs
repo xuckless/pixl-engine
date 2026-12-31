@@ -301,7 +301,7 @@ impl SceneValue {
             .map(|n| match &n.content {
                 SceneContent::Mesh { geometry, .. } => geometry.bytes(),
                 SceneContent::ImagePlane(p) => p.image.bytes(),
-                SceneContent::Environment(e) => e.bytes(),
+                SceneContent::Environment { light, .. } => light.bytes(),
                 SceneContent::Light(_) => 0,
             })
             .sum();
@@ -631,8 +631,10 @@ pub enum SceneContent {
     /// A light at the node's position, shining down its local −Z.
     Light(SceneLight),
     /// A picture of the surroundings, at infinity, that lights everything.
-    /// Not itself drawn.
-    Environment(Arc<crate::graph::nodes::scene::environment::Environment>),
+    Environment {
+        light: Arc<crate::graph::nodes::scene::environment::Environment>,
+        background: crate::graph::nodes::scene::scene_environment::EnvironmentBackground,
+    },
 }
 
 /// A picture placed as a plane (see [`SceneContent::ImagePlane`]).

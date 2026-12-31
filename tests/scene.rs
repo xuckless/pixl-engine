@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
 use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SkinVertex};
 use pixl_engine::graph::{
-    Graph, ImageValue, Input, Node, NodeKind, Output, Placement, RenderRequest, RenderSpan,
+    Graph, ImageValue, Input, Node, NodeKind, Output, Placement, Rect, RenderRequest, RenderSpan,
     Resources, Uid, Value, render,
 };
 use pixl_engine::{Limits, PixlError, Rational, Threads, Time};
@@ -138,7 +138,7 @@ fn scene_render(uid: u64, scene: u64, camera: u64, shadows: Json) -> Node {
     node(
         uid,
         json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
-            "exposure_stops": 0.0, "colour": colour()}}),
+            "reflections": "None", "exposure_stops": 0.0, "colour": colour()}}),
         &[("scene", scene), ("camera", camera)],
     )
 }
@@ -150,7 +150,8 @@ fn deep_is_the_render_and_merges_by_depth() {
     let deep = |uid, scene| {
         node(
             uid,
-            json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None"}}),
+            json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None",
+                "reflections": "None"}}),
             &[("scene", scene), ("camera", 9)],
         )
     };
@@ -887,5 +888,366 @@ fn second_coordinates_a_mesh_does_not_have_are_refused() {
             assert!(field.ends_with("material.base_colour_texture"), "{field}")
         }
         other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// The panorama size the tests make.
+const PANORAMA: (u32, u32) = (256, 128);
+
+/// The panorama `of` a direction, at its texels' centres: its middle −Z, its
+/// top +Y.
+fn panorama(of: impl Fn([f64; 3]) -> [f64; 3]) -> CallerPixels {
+    let (w, h) = PANORAMA;
+    let samples = (0..w * h)
+        .flat_map(|i| {
+            let round = ((f64::from(i % w) + 0.5) / f64::from(w) - 0.5) * std::f64::consts::TAU;
+            let down = (f64::from(i / w) + 0.5) / f64::from(h) * std::f64::consts::PI;
+            of([
+                down.sin() * round.sin(),
+                down.cos(),
+                -down.sin() * round.cos(),
+            ])
+            .map(|v| v as f32)
+        })
+        .collect();
+    CallerPixels {
+        width: w,
+        height: h,
+        channels: 3,
+        samples: PixelSamples::F32(samples),
+    }
+}
+
+/// Node `uid` reads `Resources::pixels["pano"]`, and `uid + 1` is its
+/// environment.
+fn environment(uid: u64, brightness: f32, background: &str) -> [Node; 2] {
+    [
+        node(
+            uid,
+            json!({"PixelSource": {"key": "pano", "range": "Full", "alpha": "None",
+                "colour": {"WorkingLinear": {"peak_nits": 1000.0}}}}),
+            &[],
+        ),
+        node(
+            uid + 1,
+            json!({"SceneEnvironment": {"brightness": brightness, "background": background}}),
+            &[("image", uid)],
+        ),
+    ]
+}
+
+/// Node `of`'s picture over the panorama, as `change` states the request.
+fn lit_by(
+    nodes: &[Node],
+    of: u64,
+    pano: &CallerPixels,
+    change: impl FnOnce(&mut RenderRequest),
+) -> Arc<ImageValue> {
+    let mut req = request(nodes, of, None, None);
+    req.resources
+        .pixels
+        .insert("pano".into(), Arc::new(pano.clone()));
+    change(&mut req);
+    match &render(req).unwrap().outputs[0].1 {
+        Value::Image(i) => i.clone(),
+        other => panic!("expected an image, got {other:?}"),
+    }
+}
+
+/// The split sum's analytic fit (Karis 2014): the scale and offset on `f0`.
+fn split_sum(n_v: f64, roughness: f64) -> (f64, f64) {
+    let r = [
+        1.0 - roughness,
+        0.0425 - 0.0275 * roughness,
+        1.04 - 0.572 * roughness,
+        0.022 * roughness - 0.04,
+    ];
+    let glance = (r[0] * r[0]).min((-9.28 * n_v).exp2()) * r[0] + r[1];
+    (r[2] - 1.04 * glance, r[3] + 1.04 * glance)
+}
+
+fn traced(samples: u32) -> Json {
+    json!({"Traced": {"samples": samples, "max_roughness": 1.0, "bias": 0.001}})
+}
+
+fn mirroring(uid: u64, scene: u64, camera: u64, reflections: Json) -> Node {
+    node(
+        uid,
+        json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": "None",
+            "reflections": reflections, "exposure_stops": 0.0, "colour": colour()}}),
+        &[("scene", scene), ("camera", camera)],
+    )
+}
+
+fn metal(roughness: f32) -> Json {
+    json!({"MetallicRoughness": {"metallic": 1.0, "roughness": roughness,
+        "emissive": [0.0, 0.0, 0.0]}})
+}
+
+fn plane(side: f64) -> Json {
+    json!({"Primitive": {"Plane": {"width": side, "height": side}}})
+}
+
+/// A shown panorama is read along each pixel's ray, turned with the camera;
+/// shown ones add, a hidden one is not seen.
+#[test]
+fn the_background_is_the_panorama_along_the_ray() {
+    // Ramps in longitude and latitude, so a bilinear read is exact.
+    let pano = panorama(|d| {
+        [
+            d[0].atan2(-d[2]) / std::f64::consts::TAU + 0.5,
+            d[1].acos() / std::f64::consts::PI,
+            0.25,
+        ]
+    });
+    let yaw = 30f64;
+    let mut nodes = vec![
+        pose(1, [0.0; 3], [0.0, yaw, 0.0]),
+        node(
+            9,
+            json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 60.0}},
+                    "near": 0.1, "far": "Infinite"}},
+                "depth_of_field": "Off",
+                "frame": {"x": 0, "y": 0, "width": SIDE, "height": SIDE}}}),
+            &[("transform", 1)],
+        ),
+        node(
+            10,
+            json!({"SceneMerge": {}}),
+            &[("scenes", 3), ("scenes", 5), ("scenes", 7)],
+        ),
+        node(
+            11,
+            json!({"SceneRender": {"antialiasing": "Centre", "shadows": "None",
+                "reflections": "None", "exposure_stops": 0.0, "colour": colour()}}),
+            &[("scene", 10), ("camera", 9)],
+        ),
+    ];
+    nodes.extend(environment(2, 0.5, "Shown"));
+    nodes.extend(environment(4, 0.25, "Shown"));
+    nodes.extend(environment(6, 3.0, "Hidden"));
+    let (rgb, alpha) = samples(&lit_by(&nodes, 11, &pano, |_| {}));
+    assert!(alpha.iter().all(|a| *a == 1.0));
+    let k = f64::from(SIDE) / 2.0 / 30f64.to_radians().tan();
+    let (s, c) = yaw.to_radians().sin_cos();
+    for (x, y) in [(0, 0), (24, 24), (47, 5), (9, 40)] {
+        let at = |v: u32| (f64::from(v) + 0.5 - f64::from(SIDE) / 2.0) / k;
+        // The ray (dx, −dy, −1), turned about +Y.
+        let d = [at(x) * c - s, -at(y), -at(x) * s - c];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let want = [
+            d[0].atan2(-d[2]) / std::f64::consts::TAU + 0.5,
+            (d[1] / length).acos() / std::f64::consts::PI,
+            0.25,
+        ];
+        let i = (y * SIDE + x) as usize * 3;
+        for (got, want) in rgb[i..i + 3].iter().zip(want) {
+            let want = 0.75 * want;
+            assert!((f64::from(*got) - want).abs() < 1e-4, "{x},{y}: {got} for {want}");
+        }
+    }
+}
+
+/// A mirror at 45° looks straight up at an unlit box above the view: the box
+/// shows where its reflection stands, scaled by the split sum, and beside it
+/// the mirror shows nothing. A sheet between them composites when it blends,
+/// and is not there when its mask cuts it or only its back is met.
+#[test]
+fn a_mirror_shows_what_it_faces() {
+    let own = |rgb: [f32; 3], alpha: f32| {
+        let mut m = material(json!("Unlit"), alpha);
+        m["base_colour"] = json!(rgb);
+        m
+    };
+    let mirror = [0.8f32, 0.6, 0.4];
+    let (box_, sheet) = ([0.2f32, 0.7, 0.9], [0.9f32, 0.1, 0.5]);
+    let n_v = std::f64::consts::FRAC_1_SQRT_2;
+    let (scale, offset) = split_sum(n_v, 0.0);
+    let masked = json!({"Mask": {"cutoff": 0.6}});
+    // The sheet's alpha mode and faces, and how much of it is there.
+    for (name, mode, faces, cover) in [
+        ("blended", json!("Blend"), "Both", 0.5),
+        ("masked out", masked, "Both", 0.0),
+        ("met from behind", json!("Blend"), "Front", 0.0),
+    ] {
+        let mut glass = own(sheet, 0.5);
+        glass["alpha_mode"] = mode;
+        glass["faces"] = json!(faces);
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            pose(2, [0.0, 0.0, -5.0], [-45.0, 0.0, 0.0]),
+            pose(3, [0.0, 3.0, -5.0], [0.0; 3]),
+            pose(4, [0.0, 2.5, -5.0], [-90.0, 0.0, 0.0]),
+            mesh(5, plane(4.0), material(metal(0.0), 1.0), 2),
+            mesh(
+                6,
+                json!({"Primitive": {"Box": {"size": [1.0, 0.2, 1.0]}}}),
+                own(box_, 1.0),
+                3,
+            ),
+            mesh(7, plane(6.0), glass, 4),
+            camera(9, 1),
+            node(
+                10,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 5), ("scenes", 6), ("scenes", 7)],
+            ),
+            mirroring(11, 10, 9, traced(1)),
+        ];
+        let (rgb, _) = samples(&picture(&nodes, 11, None));
+        let at = |x: f64, y: f64| {
+            let px = |v: f64| ((v + 2.0) / 4.0 * f64::from(SIDE)) as usize;
+            (px(-y) * SIDE as usize + px(x)) * 3
+        };
+        for (x, y, on_box) in [(0.0, 0.0, true), (1.2, 0.0, false), (0.0, 1.0, false)] {
+            for ch in 0..3 {
+                let behind = if on_box { f64::from(box_[ch]) } else { 0.0 };
+                let seen = cover * f64::from(sheet[ch]) + (1.0 - cover) * behind;
+                let want = (f64::from(mirror[ch]) * scale + offset) * seen;
+                let got = f64::from(rgb[at(x, y) + ch]);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{name}, {x},{y}: {got} for {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A rough mirror with nothing to meet but a panorama converges to the
+/// integral its blurred maps are of: ∫ L D n·l / ∫ D n·l over the
+/// hemisphere, GGX with n = v.
+#[test]
+fn traced_roughness_is_the_prefiltered_integral() {
+    let light = |d: [f64; 3]| [d[2] * d[2], 0.5 + 0.5 * d[0], d[1].max(0.0)];
+    let roughness = 0.6f32;
+    let mut nodes = vec![
+        pose(1, [0.0; 3], [0.0; 3]),
+        pose(2, [0.0, 0.0, -5.0], [0.0; 3]),
+        mesh(5, plane(3.0), material(metal(roughness), 1.0), 2),
+        camera(9, 1),
+        node(
+            10,
+            json!({"SceneMerge": {}}),
+            &[("scenes", 5), ("scenes", 4)],
+        ),
+        mirroring(11, 10, 9, traced(256)),
+    ];
+    nodes.extend(environment(3, 1.0, "Hidden"));
+    let (rgb, _) = samples(&lit_by(&nodes, 11, &panorama(light), |_| {}));
+
+    let a2 = f64::from(roughness).powi(4);
+    let (rings, round) = (400, 400);
+    let (mut sum, mut whole) = ([0.0f64; 3], 0.0f64);
+    for i in 0..rings {
+        let theta = (f64::from(i) + 0.5) / f64::from(rings) * std::f64::consts::FRAC_PI_2;
+        let n_h = (theta / 2.0).cos();
+        let w = a2 / (n_h * n_h * (a2 - 1.0) + 1.0).powi(2) * theta.cos() * theta.sin();
+        for j in 0..round {
+            let phi = (f64::from(j) + 0.5) / f64::from(round) * std::f64::consts::TAU;
+            let l = light([
+                theta.sin() * phi.cos(),
+                theta.sin() * phi.sin(),
+                theta.cos(),
+            ]);
+            for (s, l) in sum.iter_mut().zip(l) {
+                *s += w * l;
+            }
+            whole += w;
+        }
+    }
+    let (scale, offset) = split_sum(1.0, f64::from(roughness));
+    let middle = (SIDE / 2 * SIDE + SIDE / 2) as usize * 3;
+    for ((got, sum), f0) in rgb[middle..middle + 3]
+        .iter()
+        .zip(sum)
+        .zip([0.8, 0.6, 0.4])
+    {
+        let want = (f0 * scale + offset) * sum / whole;
+        assert!(
+            (f64::from(*got) - want).abs() < 0.01,
+            "{got} for {want}"
+        );
+    }
+}
+
+/// With a background and traced reflections: deep and flattened is the
+/// render, one thread is eight, and a region is the full render cut.
+#[test]
+fn reflections_and_background_are_exact() {
+    let pano = panorama(|d| [0.5 + 0.4 * d[0], 0.5 + 0.4 * d[1], 0.5 + 0.4 * d[2]]);
+    let mut nodes = vec![
+        pose(1, [0.0; 3], [0.0; 3]),
+        pose(2, [-0.3, 0.0, -5.0], [-20.0, 35.0, 0.0]),
+        pose(3, [0.8, 0.4, -4.0], [15.0, 20.0, 0.0]),
+        mesh(5, plane(2.5), material(metal(0.3), 1.0), 2),
+        mesh(
+            6,
+            json!({"Primitive": {"Box": {"size": [0.8, 0.8, 0.8]}}}),
+            material(metal(0.0), 0.6),
+            3,
+        ),
+        camera(9, 1),
+        node(
+            10,
+            json!({"SceneMerge": {}}),
+            &[("scenes", 5), ("scenes", 6), ("scenes", 8)],
+        ),
+        mirroring(11, 10, 9, traced(8)),
+        node(
+            12,
+            json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None",
+                "reflections": traced(8)}}),
+            &[("scene", 10), ("camera", 9)],
+        ),
+        node(
+            13,
+            json!({"DeepFlatten": {"colour": colour()}}),
+            &[("deep", 12)],
+        ),
+    ];
+    nodes.extend(environment(7, 1.0, "Shown"));
+    let of = |uid, threads, roi| {
+        samples(&lit_by(&nodes, uid, &pano, |r| {
+            r.threads = Threads::Scoped(threads);
+            r.roi = roi;
+        }))
+    };
+    let whole = of(11, 1, None);
+    assert_eq!(whole, of(11, 8, None));
+    assert_eq!(whole, of(13, 3, None));
+    let cut = Rect::new(7, 11, 23, 19);
+    let (rgb, alpha) = of(11, 3, Some(cut));
+    for j in 0..19 {
+        let at = (11 + j) * SIDE as usize + 7;
+        assert_eq!(rgb[j * 23 * 3..(j + 1) * 23 * 3], whole.0[at * 3..(at + 23) * 3]);
+        assert_eq!(alpha[j * 23..(j + 1) * 23], whole.1[at..at + 23]);
+    }
+}
+
+/// A traced reflection's numbers are refused by their fields.
+#[test]
+fn reflections_are_refused_by_field() {
+    for (samples, max_roughness, bias, field) in [
+        (0, 0.5, 0.0, "reflections.Traced.samples"),
+        (257, 0.5, 0.0, "reflections.Traced.samples"),
+        (1, 1.5, 0.0, "reflections.Traced.max_roughness"),
+        (1, 0.5, -1.0, "reflections.Traced.bias"),
+    ] {
+        let reflections = json!({"Traced": {"samples": samples,
+            "max_roughness": max_roughness, "bias": bias}});
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            mesh(5, plane(1.0), material(metal(0.0), 1.0), 1),
+            camera(9, 1),
+            mirroring(11, 5, 9, reflections),
+        ];
+        match render(request(&nodes, 11, None, None)) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => {
+                assert!(got.ends_with(field), "{got}")
+            }
+            other => panic!("{field}: {:?}", other.map(|_| ())),
+        }
     }
 }

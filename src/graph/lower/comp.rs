@@ -67,8 +67,9 @@ use crate::graph::nodes::{
     planes::plane_combine::PlaneCombine,
     planes::plane_invert::PlaneInvert,
     scene::{
-        camera::Camera as CameraNode, raster::SamplePattern, scene_image_plane::SceneImagePlane,
-        scene_merge::SceneMerge, scene_render::SceneRender, shadow::Shadows,
+        camera::Camera as CameraNode, raster::SamplePattern, reflections::Reflections,
+        scene_image_plane::SceneImagePlane, scene_merge::SceneMerge, scene_render::SceneRender,
+        shadow::Shadows,
     },
     solid::Solid,
     subgraph::Subgraph,
@@ -686,6 +687,7 @@ impl<'a> Lowering<'a> {
             NodeKind::SceneRender(SceneRender {
                 antialiasing: SamplePattern::RotatedGrid4,
                 shadows: Shadows::None,
+                reflections: Reflections::None,
                 exposure_stops: 0.0,
                 colour: DISPLAY,
             }),
@@ -722,6 +724,7 @@ impl<'a> Lowering<'a> {
                 NodeKind::SceneDeep(SceneDeep {
                     antialiasing: SamplePattern::RotatedGrid4,
                     shadows: Shadows::None,
+                    reflections: Reflections::None,
                 }),
                 &[("scene", *plane), ("camera", camera)],
                 Vec::new(),

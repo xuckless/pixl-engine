@@ -4,7 +4,8 @@
 //! is divided by 203 (1.0 = SDR white, `crate::color::master::WHITE_NITS`).
 
 use super::super::transform3::{IDENTITY, inv_affine};
-use super::environment::Environment;
+use super::environment::{Environment, split_sum};
+use super::scene_environment::EnvironmentBackground;
 use super::shadow::Shadow;
 use crate::graph::value::{LightKind, LightRange, SceneContent, SceneValue};
 
@@ -23,6 +24,14 @@ pub(crate) fn sub(a: V3, b: V3) -> V3 {
 
 pub(crate) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// `a` at unit length (`a` itself when it has none).
@@ -53,13 +62,28 @@ pub(crate) fn direction(m: &[f64; 16], d: V3) -> V3 {
     ]
 }
 
+/// An environment round a scene.
+pub(crate) struct Around<'a> {
+    pub light: &'a Environment,
+    /// The way back from the world into its frame.
+    pub into: [f64; 16],
+    pub background: EnvironmentBackground,
+}
+
+impl Around<'_> {
+    /// The world way `d` in the environment's frame, unit.
+    pub(crate) fn turned(&self, d: V3) -> V3 {
+        unit(direction(&self.into, d))
+    }
+}
+
 /// Everything that lights a scene.
 pub(crate) struct Lighting<'a> {
     pub lights: Vec<WorldLight>,
     /// One a light: what hides it, where that was asked for.
     pub shadows: Vec<Option<Shadow>>,
-    /// Each environment and the way back from the world into its frame.
-    pub around: Vec<(&'a Environment, [f64; 16])>,
+    /// Each environment.
+    pub around: Vec<Around<'a>>,
 }
 
 impl<'a> Lighting<'a> {
@@ -73,9 +97,11 @@ impl<'a> Lighting<'a> {
                 .nodes
                 .iter()
                 .filter_map(|n| match &n.content {
-                    SceneContent::Environment(e) => {
-                        Some((e.as_ref(), inv_affine(&n.world).unwrap_or(IDENTITY)))
-                    }
+                    SceneContent::Environment { light, background } => Some(Around {
+                        light: light.as_ref(),
+                        into: inv_affine(&n.world).unwrap_or(IDENTITY),
+                        background: *background,
+                    }),
                     SceneContent::Mesh { .. }
                     | SceneContent::ImagePlane(_)
                     | SceneContent::Light(_) => None,
@@ -139,7 +165,7 @@ pub(crate) fn world_lights(scene: &SceneValue) -> Vec<WorldLight> {
             SceneContent::Light(l) => Some((n.world, *l)),
             SceneContent::Mesh { .. }
             | SceneContent::ImagePlane(_)
-            | SceneContent::Environment(_) => None,
+            | SceneContent::Environment { .. } => None,
         })
         .map(|(w, l)| {
             let at = point(&w, [0.0; 3]);
@@ -275,9 +301,23 @@ pub(crate) struct Surface {
     pub open: f64,
 }
 
+impl Surface {
+    /// The cosine to the eye, above 0.
+    fn n_v(&self) -> f64 {
+        dot(self.normal, self.to_eye).max(1e-4)
+    }
+
+    /// The way it mirrors the eye's ray.
+    pub(crate) fn off(&self) -> V3 {
+        let n_v = self.n_v();
+        [0, 1, 2].map(|c| 2.0 * n_v * self.normal[c] - self.to_eye[c])
+    }
+}
+
 /// The surface's outgoing light in output units (1.0 = SDR white), before
-/// the render's exposure.
-pub(crate) fn shade(s: &Surface, by: &Lighting) -> [f32; 3] {
+/// the render's exposure. `seen` is what the surface mirrors when it was
+/// traced; else it mirrors the environments' blurred maps.
+pub(crate) fn shade(s: &Surface, by: &Lighting, seen: Option<V3>) -> [f32; 3] {
     let (metallic, roughness) = (s.metallic, s.roughness);
     let base = s.base.map(f64::from);
     let c_diff = base.map(|b| b * (1.0 - metallic));
@@ -285,7 +325,7 @@ pub(crate) fn shade(s: &Surface, by: &Lighting) -> [f32; 3] {
     let alpha = (roughness * roughness).max(ALPHA_FLOOR);
     let a2 = alpha * alpha;
     let (n, v) = (s.normal, s.to_eye);
-    let n_v = dot(n, v).max(1e-4);
+    let n_v = s.n_v();
     let mut out = [0f64; 3];
     for (light, shadow) in by.lights.iter().zip(&by.shadows) {
         let (to_light, e) = match light.kind {
@@ -343,14 +383,21 @@ pub(crate) fn shade(s: &Surface, by: &Lighting) -> [f32; 3] {
         }
     }
     let mut lit = [0, 1, 2].map(|c| (out[c] / WHITE) as f32 + s.emissive[c]);
-    for (environment, into) in &by.around {
-        let turned = |d: V3| unit(direction(into, d));
-        let off = [0, 1, 2].map(|c| 2.0 * n_v * n[c] - v[c]);
-        let around = environment.light(turned(n), turned(off), n_v, roughness);
+    let (scale, offset) = split_sum(n_v, roughness);
+    let mirrored = f0.map(|f| f * scale + offset);
+    for around in &by.around {
+        let diffuse = around.light.diffuse(around.turned(n));
+        let back = match seen {
+            Some(_) => [0.0; 3],
+            None => around.light.mirror(around.turned(s.off()), roughness),
+        };
         for c in 0..3 {
-            let mirrored = f0[c] * around.scale + around.offset;
-            let diffuse = c_diff[c] * around.diffuse[c];
-            lit[c] += ((diffuse + mirrored * around.mirrored[c]) * s.open) as f32;
+            lit[c] += ((c_diff[c] * diffuse[c] + mirrored[c] * back[c]) * s.open) as f32;
+        }
+    }
+    if let Some(seen) = seen {
+        for c in 0..3 {
+            lit[c] += (mirrored[c] * seen[c] * s.open) as f32;
         }
     }
     lit

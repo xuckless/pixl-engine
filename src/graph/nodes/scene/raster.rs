@@ -16,8 +16,11 @@
 //! textures are read through the engine's one sampler
 //! (`warp::PointSampler`), its kernel widened by the fragment's screen
 //! derivatives. A pixel is the mean of its samples (premultiplied), the
-//! mean over lens points for a thin lens. Nothing is drawn where nothing
-//! is: transparent black.
+//! mean over lens points for a thin lens. Behind everything lie the shown
+//! environments; where nothing is and none is shown, transparent black.
+//!
+//! A traced reflection (`reflections`) meets the same triangles where they
+//! stand in the world, and shades what it meets as a fragment.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,12 +29,14 @@ use std::sync::atomic::AtomicU64;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::transform3::{inv3, mul};
+use super::super::transform3::{IDENTITY, inv3, mul};
 use super::Texels;
 use super::camera::Projector;
 use super::deform;
 use super::environment;
-use super::shade::{self, Lighting, Surface, V3, WorldLight, dot, point, sub, unit};
+use super::reflections::{self, Bvh, Ray, Reflections};
+use super::scene_environment::EnvironmentBackground;
+use super::shade::{self, Lighting, Surface, V3, WorldLight, direction, dot, point, sub, unit};
 use super::shadow::{self, Shadow, ShadowView, Shadows};
 use crate::error::PixlError;
 use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
@@ -145,20 +150,25 @@ struct Maps {
     emissive: Option<usize>,
 }
 
-/// A projected triangle.
-struct Tri {
-    xy: [[f64; 2]; 3],
-    /// 1 / w per vertex (perspective-correct weights).
-    inv_w: [f64; 3],
-    depth: [f64; 3],
+/// A triangle's surface, in the world.
+struct Face {
     world: [V3; 3],
     normal: [V3; 3],
     /// Per vertex, per [`CoordinateSet`].
     uv: [[[f64; 2]; 2]; 3],
+    mat: usize,
+}
+
+/// A projected triangle.
+struct Tri {
+    face: Face,
+    xy: [[f64; 2]; 3],
+    /// 1 / w per vertex (perspective-correct weights).
+    inv_w: [f64; 3],
+    depth: [f64; 3],
     /// Twice the signed screen area. Screen y runs down, so the front, which
     /// is counter-clockwise in the world, is negative.
     area: f64,
-    mat: usize,
     /// The scene node it came from (ties between blended fragments).
     order: usize,
 }
@@ -297,7 +307,7 @@ fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
                     i,
                 ));
             }
-            SceneContent::Light(_) | SceneContent::Environment(_) => {}
+            SceneContent::Light(_) | SceneContent::Environment { .. } => {}
         }
     }
     let triangles: u64 = draws.iter().map(|d| d.1.indices.len() as u64 / 3).sum();
@@ -340,36 +350,98 @@ fn material<'a>(m: &'a SceneMaterial, pool: &mut Pool) -> Result<Mat<'a>, PixlEr
     })
 }
 
+/// A mesh's triangles, wound as the world has them; `to_view` takes its
+/// points into a view.
+fn vertices<'a>(
+    world: &'a [f64; 16],
+    to_view: [f64; 16],
+    g: &'a MeshGeometry,
+) -> impl Iterator<Item = [Vert; 3]> + 'a {
+    let nm = normal_matrix(world);
+    let flip = deform::mirrored(world);
+    let vert = move |i: u32| {
+        let i = i as usize;
+        let pos = g.positions[i].map(f64::from);
+        let n = g.normals[i].map(f64::from);
+        Vert {
+            view: point(&to_view, pos),
+            world: point(world, pos),
+            normal: [
+                nm[0] * n[0] + nm[1] * n[1] + nm[2] * n[2],
+                nm[3] * n[0] + nm[4] * n[1] + nm[5] * n[2],
+                nm[6] * n[0] + nm[7] * n[1] + nm[8] * n[2],
+            ],
+            // A mesh without a second set is never asked for it
+            // (`MaterialSpec::coordinates_on`).
+            uv: [
+                g.uvs[i].map(f64::from),
+                g.second_uvs.get(i).map_or([0.0; 2], |v| v.map(f64::from)),
+            ],
+        }
+    };
+    g.indices.as_chunks::<3>().0.iter().map(move |t| {
+        let (b, c) = if flip { (t[2], t[1]) } else { (t[1], t[2]) };
+        [vert(t[0]), vert(b), vert(c)]
+    })
+}
+
+fn face(v: [Vert; 3], mat: usize) -> Face {
+    Face {
+        world: v.map(|v| v.world),
+        normal: v.map(|v| v.normal),
+        uv: v.map(|v| v.uv),
+        mat,
+    }
+}
+
+/// What a traced reflection meets: every triangle where it stands, under a
+/// tree of boxes.
+struct Mirror {
+    samples: u32,
+    max_roughness: f64,
+    bias: f64,
+    faces: Vec<Face>,
+    bvh: Bvh,
+}
+
+/// The tree a render traces; none where nothing is.
+fn mirror(reflections: Reflections, draws: &[Draw]) -> Option<Mirror> {
+    let Reflections::Traced {
+        samples,
+        max_roughness,
+        bias,
+    } = reflections
+    else {
+        return None;
+    };
+    let faces: Vec<Face> = draws
+        .iter()
+        .flat_map(|(world, g, mat, _)| vertices(world, IDENTITY, g).map(move |v| face(v, *mat)))
+        .collect();
+    let bvh = Bvh::of(faces.len(), |i| faces[i as usize].world);
+    Some(Mirror {
+        samples,
+        max_roughness: f64::from(max_roughness),
+        bias,
+        faces,
+        bvh,
+    })
+}
+
+/// Where a surface is seen from: a point, or everywhere along one way (unit,
+/// toward the eye).
+#[derive(Clone, Copy)]
+enum Eye {
+    At(V3),
+    Along(V3),
+}
+
 /// Every triangle of `draws` seen through `p`, clipped, culled, projected.
 fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector) -> Vec<Tri> {
     let mut tris = Vec::new();
     for (world, g, mat, order) in draws {
-        let to_view = mul(&p.view, world);
-        let nm = normal_matrix(world);
-        let flip = deform::mirrored(world);
-        let vert = |i: u32| {
-            let i = i as usize;
-            let pos = g.positions[i].map(f64::from);
-            let n = g.normals[i].map(f64::from);
-            Vert {
-                view: point(&to_view, pos),
-                world: point(world, pos),
-                normal: [
-                    nm[0] * n[0] + nm[1] * n[1] + nm[2] * n[2],
-                    nm[3] * n[0] + nm[4] * n[1] + nm[5] * n[2],
-                    nm[6] * n[0] + nm[7] * n[1] + nm[8] * n[2],
-                ],
-                // A mesh without a second set is never asked for it
-                // (`MaterialSpec::coordinates_on`).
-                uv: [
-                    g.uvs[i].map(f64::from),
-                    g.second_uvs.get(i).map_or([0.0; 2], |v| v.map(f64::from)),
-                ],
-            }
-        };
-        for t in g.indices.as_chunks::<3>().0 {
-            let (b, c) = if flip { (t[2], t[1]) } else { (t[1], t[2]) };
-            let mut poly = vec![vert(t[0]), vert(b), vert(c)];
+        for t in vertices(world, mul(&p.view, world), g) {
+            let mut poly = t.to_vec();
             if p.near.is_finite() {
                 poly = clip(poly, |d| d - p.near);
             }
@@ -393,14 +465,11 @@ fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector) -> Vec<Tri> {
                     continue;
                 }
                 tris.push(Tri {
+                    face: face(idx.map(|i| poly[i]), *mat),
                     xy,
                     inv_w: idx.map(|i| 1.0 / projected[i].1),
                     depth: idx.map(|i| projected[i].2),
-                    world: idx.map(|i| poly[i].world),
-                    normal: idx.map(|i| poly[i].normal),
-                    uv: idx.map(|i| poly[i].uv),
                     area,
-                    mat: *mat,
                     order: *order,
                 });
             }
@@ -455,6 +524,11 @@ fn weights(t: &Tri, q: [f64; 2]) -> ([f64; 3], bool) {
     (p.map(|v| v / sum), inside)
 }
 
+/// The weights a pixel right of `q` and a pixel down.
+fn beside(t: &Tri, q: [f64; 2]) -> [[f64; 3]; 2] {
+    [[q[0] + 1.0, q[1]], [q[0], q[1] + 1.0]].map(|q| weights(t, q).0)
+}
+
 /// The fragment of `t` at `q`: depth, and (for shading) its weights.
 fn depth_at(t: &Tri, w: &[f64; 3]) -> f64 {
     w[0] * t.depth[0] + w[1] * t.depth[1] + w[2] * t.depth[2]
@@ -471,18 +545,19 @@ fn wrap(v: f64, mode: TextureWrap) -> f64 {
     }
 }
 
-/// The material's colour and alpha at the fragment of `t` at `q`.
+/// The material's colour and alpha on `f` at the weights `w`; `near` are the
+/// weights a pixel right and down.
 fn surface_colour(
-    t: &Tri,
+    f: &Face,
     m: &Mat,
-    q: [f64; 2],
+    near: &[[f64; 3]; 2],
     w: &[f64; 3],
     samplers: &mut [PointSampler],
 ) -> ([f32; 3], f32) {
     let Some(k) = m.base_texture else {
         return (m.base, m.alpha);
     };
-    let (rgb, a) = texture_at(t, &m.textures[k], q, w, &mut samplers[k]);
+    let (rgb, a) = texture_at(f, &m.textures[k], near, w, &mut samplers[k]);
     (
         [m.base[0] * rgb[0], m.base[1] * rgb[1], m.base[2] * rgb[2]],
         m.alpha * a,
@@ -490,7 +565,7 @@ fn surface_colour(
 }
 
 /// The corners of `t` in the coordinates `s` reads.
-fn coordinates(t: &Tri, s: &TextureSampler) -> [[f64; 2]; 3] {
+fn coordinates(t: &Face, s: &TextureSampler) -> [[f64; 2]; 3] {
     let rows = s.coordinates.rows();
     t.uv.map(|v| {
         let [u, v] = v[s.coordinates.set as usize];
@@ -498,11 +573,12 @@ fn coordinates(t: &Tri, s: &TextureSampler) -> [[f64; 2]; 3] {
     })
 }
 
-/// A texture at the fragment of `t` at `q` (premultiplied) and its alpha.
+/// A texture on `t` at the weights `w` (premultiplied) and its alpha, its
+/// kernel widened by how far `near` lies (not at all where `near` is `w`).
 fn texture_at(
-    t: &Tri,
+    t: &Face,
     (tex, s): &(Arc<Texels>, TextureSampler),
-    q: [f64; 2],
+    near: &[[f64; 3]; 2],
     w: &[f64; 3],
     sampler: &mut PointSampler,
 ) -> ([f32; 3], f32) {
@@ -512,8 +588,8 @@ fn texture_at(
         [0, 1].map(|c| w[0] * corners[0][c] + w[1] * corners[1][c] + w[2] * corners[2][c])
     };
     let uv = uv_at(w);
-    let ux = uv_at(&weights(t, [q[0] + 1.0, q[1]]).0);
-    let uy = uv_at(&weights(t, [q[0], q[1] + 1.0]).0);
+    let ux = uv_at(&near[0]);
+    let uy = uv_at(&near[1]);
     let (tw, th) = (f64::from(tex.width), f64::from(tex.height));
     let at = (wrap(uv[0], s.wrap[0]) * tw, wrap(uv[1], s.wrap[1]) * th);
     let scale = (
@@ -549,7 +625,7 @@ fn texture_at(
 /// `normal` bent by a tangent-space `map` (`0..=1` a channel), its x along
 /// the texture's u on the surface and its y against v; `uv` the corners in
 /// the map's own [`coordinates`].
-fn bent(t: &Tri, uv: [[f64; 2]; 3], normal: V3, map: [f32; 3], scale: f64) -> V3 {
+fn bent(t: &Face, uv: [[f64; 2]; 3], normal: V3, map: [f32; 3], scale: f64) -> V3 {
     let (e1, e2) = (sub(t.world[1], t.world[0]), sub(t.world[2], t.world[0]));
     let d = |a: usize, c: usize| uv[a][c] - uv[0][c];
     let turn = d(1, 0) * d(2, 1) - d(2, 0) * d(1, 1);
@@ -565,64 +641,6 @@ fn bent(t: &Tri, uv: [[f64; 2]; 3], normal: V3, map: [f32; 3], scale: f64) -> V3
     let down = along(-d(2, 0), d(1, 0));
     let m = map.map(|v| 2.0 * f64::from(v) - 1.0);
     unit([0, 1, 2].map(|c| across[c] * m[0] * scale - down[c] * m[1] * scale + normal[c] * m[2]))
-}
-
-/// A fragment's light: straight colour and alpha.
-#[allow(clippy::too_many_arguments)]
-fn shade_fragment(
-    t: &Tri,
-    m: &Mat,
-    q: [f64; 2],
-    w: &[f64; 3],
-    p: &Projector,
-    lighting: &Lighting,
-    samplers: &mut [PointSampler],
-) -> ([f32; 3], f32) {
-    let (base, alpha) = surface_colour(t, m, q, w, samplers);
-    let mix = |v: &[V3; 3]| [0, 1, 2].map(|c| w[0] * v[0][c] + w[1] * v[1][c] + w[2] * v[2][c]);
-    let rgb = match *m.shading {
-        Shading::Unlit => base,
-        Shading::MetallicRoughness {
-            metallic,
-            roughness,
-            emissive,
-        } => {
-            let mut map = |k: usize| texture_at(t, &m.textures[k], q, w, &mut samplers[k]).0;
-            let steer = m.maps.metallic_roughness.map_or([1.0; 3], &mut map);
-            let glow = m.maps.emissive.map_or([1.0; 3], &mut map);
-            let open = m.maps.occlusion.map_or(1.0, |(k, by)| {
-                1.0 + by * (f64::from(map(k)[0]).clamp(0.0, 1.0) - 1.0)
-            });
-            let at = mix(&t.world);
-            let mut normal = unit(mix(&t.normal));
-            if let Some((k, scale)) = m.maps.normal {
-                let uv = coordinates(t, &m.textures[k].1);
-                normal = bent(t, uv, normal, map(k), scale);
-            }
-            if t.area > 0.0 {
-                normal = normal.map(|c| -c);
-            }
-            let to_eye = if p.perspective {
-                unit(sub(p.eye, at))
-            } else {
-                unit(p.eye)
-            };
-            shade::shade(
-                &Surface {
-                    at,
-                    normal,
-                    to_eye,
-                    base,
-                    metallic: f64::from(metallic * steer[2]).clamp(0.0, 1.0),
-                    roughness: f64::from(roughness * steer[1]).clamp(0.0, 1.0),
-                    emissive: [0, 1, 2].map(|c| emissive[c] * glow[c]),
-                    open,
-                },
-                lighting,
-            )
-        }
-    };
-    (rgb, alpha)
 }
 
 /// A blended fragment waiting for its turn.
@@ -680,7 +698,7 @@ fn binned(
         let Some([a, b, c, d]) = met([x0, y0, x1, y1]) else {
             continue;
         };
-        let blended = matches!(mats[t.mat].alpha_mode, AlphaMode::Blend);
+        let blended = matches!(mats[t.face.mat].alpha_mode, AlphaMode::Blend);
         for y in c..=d {
             for x in a..=b {
                 let k = (y * tw + x) as usize;
@@ -718,6 +736,7 @@ pub(crate) fn render(
     rect: Rect,
     pattern: SamplePattern,
     shadows: Shadows,
+    reflections: Reflections,
     output: Output,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
@@ -734,6 +753,7 @@ pub(crate) fn render(
         limits,
         field,
     )?;
+    let mirror = mirror(reflections, &draws);
     let (offsets, lens) = match output {
         Output::Colour => (pattern.offsets(), camera.lens_points()),
         Output::Depth { .. } => (vec![[0.5, 0.5]], vec![[0.0, 0.0]]),
@@ -756,6 +776,7 @@ pub(crate) fn render(
             tris: &tris,
             mats: &mats,
             lighting: &lighting,
+            mirror: mirror.as_ref(),
             p: &p,
             offsets: &offsets,
             output,
@@ -854,6 +875,7 @@ fn lit<'a>(
                 tris: &tris,
                 mats,
                 lighting: &nothing,
+                mirror: None,
                 p: &projector,
                 offsets: &[[0.5, 0.5]],
                 output: Output::Depth {
@@ -901,6 +923,7 @@ pub(crate) fn deep(
     rect: Rect,
     pattern: SamplePattern,
     shadows: Shadows,
+    reflections: Reflections,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -916,6 +939,7 @@ pub(crate) fn deep(
         limits,
         field,
     )?;
+    let mirror = mirror(reflections, &draws);
     let offsets = pattern.offsets();
     DeepSamples::holds(rect, offsets.len(), field)?;
     let p = camera.projector([0.0, 0.0])?;
@@ -925,6 +949,7 @@ pub(crate) fn deep(
         tris: &tris,
         mats: &mats,
         lighting: &lighting,
+        mirror: mirror.as_ref(),
         p: &p,
         offsets: &offsets,
         output: Output::Colour,
@@ -987,10 +1012,12 @@ pub(crate) fn deep(
 pub(crate) struct DeviceScene {
     /// A material in [`MATERIAL_WORDS`], then their texels, premultiplied,
     /// alpha beside its colour; then an environment in
-    /// [`environment::RECORD`] words, then their texels.
+    /// [`environment::RECORD`] words, then their texels; then, where
+    /// reflections are traced, the tree's boxes and its triangles.
     pub materials: Vec<u32>,
     /// Where the environments begin, and how many they are.
     pub around: [u32; 2],
+    pub mirror: Option<DeviceMirror>,
     /// One a lens point.
     pub views: Vec<DeviceView>,
     /// One a shadow map, light after light.
@@ -999,11 +1026,25 @@ pub(crate) struct DeviceScene {
     pub offsets: Vec<[f64; 2]>,
 }
 
+/// A traced reflection as the device draws it.
+pub(crate) struct DeviceMirror {
+    pub samples: u32,
+    pub max_roughness: f32,
+    pub bias: f32,
+    /// Where the boxes begin in `materials`, [`BOX_WORDS`] each, the root
+    /// first.
+    pub tree: u32,
+    /// Where the leaves' triangles begin, [`FACE_WORDS`] each; `tree` where
+    /// there is nothing to meet.
+    pub leaves: u32,
+}
+
 /// The scene from one lens point: its lights, its triangles, where each
 /// tile's list starts (and the last ends) and the lists, an entry the triangle
 /// and its edges' values at the tile's corner; then, where shadows are thrown,
 /// each light's first map and how many it has, and each map's view
-/// ([`shadow::view_words`]).
+/// ([`shadow::view_words`]); last, the world way through the rectangle's
+/// corner and what it gains a pixel right and a pixel down.
 pub(crate) struct DeviceView {
     pub words: Vec<u32>,
     pub lights: u32,
@@ -1011,6 +1052,8 @@ pub(crate) struct DeviceView {
     pub entries: u32,
     /// Where the lights' maps are listed; 0 where none is thrown.
     pub shadows: u32,
+    /// Where the three ways for the background begin.
+    pub rays: u32,
     pub across: u32,
     pub perspective: bool,
     pub to_eye: [f32; 3],
@@ -1019,8 +1062,10 @@ pub(crate) struct DeviceView {
 /// A texture's words in a material (`ops/scene.wgsl`).
 const TEXTURE_WORDS: usize = 15;
 const MATERIAL_WORDS: usize = 14 + 5 * TEXTURE_WORDS;
+const BOX_WORDS: usize = 8;
+const FACE_WORDS: usize = 33;
 
-fn floats(v: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u32> {
+fn floats(v: impl IntoIterator<Item = f64>) -> std::vec::IntoIter<u32> {
     v.into_iter()
         .map(|v| (v as f32).to_bits())
         .collect::<Vec<u32>>()
@@ -1036,6 +1081,7 @@ pub(crate) fn device(
     rect: Rect,
     pattern: SamplePattern,
     shadows: Shadows,
+    reflections: Reflections,
     output: Output,
     limits: Option<&Limits>,
     field: &str,
@@ -1062,11 +1108,22 @@ pub(crate) fn device(
         Output::Colour => camera.lens_points(),
         Output::Depth { .. } => vec![[0.0, 0.0]],
     };
+    // Every world point, in every view, is taken relative to the camera's eye
+    // (a flat view's first corner), so f32 holds what is near it.
+    let pinhole = camera.projector([0.0, 0.0])?;
+    let corner = draws.first().and_then(|(world, mesh, ..)| {
+        let first = mesh.positions.first()?;
+        Some(point(world, first.map(f64::from)))
+    });
+    let origin = match pinhole.perspective {
+        true => pinhole.eye,
+        false => corner.unwrap_or([0.0; 3]),
+    };
     let views = lens
         .into_iter()
         .map(|l| {
             let p = camera.projector(l)?;
-            device_view(&draws, &mats, (lights, &thrown), &p, rect, field)
+            device_view(&draws, &mats, (lights, &thrown), &p, origin, rect, field)
         })
         .collect::<Result<_, PixlError>>()?;
     let square = match shadows {
@@ -1077,19 +1134,50 @@ pub(crate) fn device(
     let around = [materials.len() as u32, lighting.around.len() as u32];
     let mut texels = Vec::new();
     let first = materials.len() + lighting.around.len() * environment::RECORD;
-    for (environment, into) in &lighting.around {
+    for a in &lighting.around {
         let at = first + texels.len();
-        materials.extend(environment.words(into, at, &mut texels));
+        let shown = a.background == EnvironmentBackground::Shown;
+        materials.extend(a.light.words(&a.into, shown, at, &mut texels));
     }
     materials.extend(texels);
+    let traced = mirror(reflections, &draws).map(|m| {
+        let tree = materials.len();
+        for b in &m.bvh.boxes {
+            materials.extend(floats(sub(b.low, origin)));
+            materials.push(b.first);
+            materials.extend(floats(sub(b.high, origin)));
+            materials.push(b.count);
+        }
+        let leaves = materials.len();
+        for &i in &m.bvh.order {
+            let f = &m.faces[i as usize];
+            let front = u32::from(mats[f.mat].faces == Faces::Front);
+            materials.extend([(f.mat * MATERIAL_WORDS) as u32, i, front]);
+            materials.extend(face_words(f, origin));
+        }
+        DeviceMirror {
+            samples: m.samples,
+            max_roughness: m.max_roughness as f32,
+            bias: m.bias as f32,
+            tree: tree as u32,
+            leaves: leaves as u32,
+        }
+    });
+    if traced.is_some() && u32::try_from(materials.len()).is_err() {
+        return Err(PixlError::invalid(
+            &format!("{field}.reflections"),
+            "the scene's triangles are more than a GPU word counts",
+        ));
+    }
     let thrown = thrown
         .iter()
         .flatten()
-        .map(|p| device_view(&draws, &mats, (&[], &[]), p, square, field))
+        .map(|p| device_view(&draws, &mats, (&[], &[]), p, origin, square, field))
         .collect::<Result<_, PixlError>>()?;
     Ok(DeviceScene {
         materials,
         around,
+        mirror: traced,
         views,
         thrown,
         offsets: match output {
@@ -1178,21 +1266,24 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
     words
 }
 
+/// A face's corners as `ops/scene.wgsl` reads them: places from `origin`,
+/// normals, and both sets of texture points.
+fn face_words(f: &Face, origin: V3) -> impl Iterator<Item = u32> {
+    floats(f.world.iter().flat_map(|v| sub(*v, origin)))
+        .chain(floats(f.normal.iter().flatten().copied()))
+        .chain(floats(f.uv.iter().flatten().flatten().copied()))
+}
+
 fn device_view(
     draws: &[Draw],
     mats: &[Mat],
     (lights, thrown): (&[WorldLight], &[Vec<Projector>]),
     p: &Projector,
+    origin: V3,
     rect: Rect,
     field: &str,
 ) -> Result<DeviceView, PixlError> {
     let tris = triangles(draws, mats, p);
-    // Every world point is taken relative to the eye (a flat view's first
-    // corner), so f32 holds what is near it.
-    let origin = match p.perspective {
-        true => p.eye,
-        false => tris.first().map_or([0.0; 3], |t| t.world[0]),
-    };
     let mut words: Vec<u32> = lights.iter().flat_map(|l| l.words(origin)).collect();
     for t in &tris {
         let edges = EDGES.map(|e| Edge::of(t, e));
@@ -1200,13 +1291,11 @@ fn device_view(
         let back = u32::from(t.area > 0.0) << 3;
         // The weights are a ratio, so any one scale of 1 / w serves.
         let most = t.inv_w.iter().fold(0f64, |m, v| m.max(v.abs()));
-        words.extend([(t.mat * MATERIAL_WORDS) as u32, owns | back]);
+        words.extend([(t.face.mat * MATERIAL_WORDS) as u32, owns | back]);
         words.extend(floats(edges.iter().flat_map(|e| [e.x, e.y])));
         words.extend(floats(t.inv_w.map(|v| v / most)));
         words.extend(floats(t.depth));
-        words.extend(floats(t.world.iter().flat_map(|v| sub(*v, origin))));
-        words.extend(floats(t.normal.iter().flatten().copied()));
-        words.extend(floats(t.uv.iter().flatten().flatten().copied()));
+        words.extend(face_words(&t.face, origin));
     }
     let lists = words.len() as u32;
     let bins = binned(&tris, mats, rect, 0, field)?;
@@ -1242,16 +1331,23 @@ fn device_view(
     for map in thrown.iter().flatten() {
         words.extend(shadow::view_words(map, origin));
     }
+    let rays = words.len() as u32;
+    let corner = p.through([rect.x as f64, rect.y as f64]);
+    let along = |x: f64, y: f64| sub(p.through([rect.x as f64 + x, rect.y as f64 + y]), corner);
+    for way in [corner, along(1.0, 0.0), along(0.0, 1.0)] {
+        words.extend(floats(direction(&p.world, way)));
+    }
     Ok(DeviceView {
         words,
         shadows,
+        rays,
         lights: lights.len() as u32,
         lists,
         entries,
         across,
         perspective: p.perspective,
         to_eye: match p.perspective {
-            true => [0.0; 3],
+            true => sub(p.eye, origin).map(|v| v as f32),
             false => unit(p.eye).map(|v| v as f32),
         },
     })
@@ -1275,6 +1371,7 @@ struct TileCx<'a> {
     tris: &'a [Tri],
     mats: &'a [Mat<'a>],
     lighting: &'a Lighting<'a>,
+    mirror: Option<&'a Mirror>,
     p: &'a Projector,
     offsets: &'a [[f64; 2]],
     output: Output,
@@ -1319,7 +1416,7 @@ impl TileCx<'_> {
         let colour_pass = matches!(self.output, Output::Colour);
         for &ti in bin {
             let t = &self.tris[ti as usize];
-            let m = &self.mats[t.mat];
+            let m = &self.mats[t.face.mat];
             let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for v in &t.xy {
                 x0 = x0.min(v[0]);
@@ -1362,7 +1459,9 @@ impl TileCx<'_> {
                                     continue;
                                 }
                                 if let AlphaMode::Mask { cutoff } = m.alpha_mode {
-                                    let (_, a) = surface_colour(t, m, q, &w, &mut samplers[t.mat]);
+                                    let near = beside(t, q);
+                                    let own = &mut samplers[t.face.mat];
+                                    let (_, a) = surface_colour(&t.face, m, &near, &w, own);
                                     if a < cutoff {
                                         continue;
                                     }
@@ -1396,6 +1495,16 @@ impl TileCx<'_> {
         }
     }
 
+    /// Where coverage sample `k` of tile `r` sits.
+    fn spot(&self, r: Rect, k: usize) -> [f64; 2] {
+        let ns = self.offsets.len();
+        let (pix, o) = (k / ns, self.offsets[k % ns]);
+        [
+            (r.x + (pix % r.width as usize) as i64) as f64 + o[0],
+            (r.y + (pix / r.width as usize) as i64) as f64 + o[1],
+        ]
+    }
+
     /// The colour and alpha of triangle `tri` at coverage sample `k` of
     /// tile `r`.
     fn shaded(
@@ -1405,23 +1514,153 @@ impl TileCx<'_> {
         tri: u32,
         samplers: &mut [Vec<PointSampler>],
     ) -> ([f32; 3], f32) {
-        let ns = self.offsets.len();
-        let (pix, o) = (k / ns, self.offsets[k % ns]);
-        let q = [
-            (r.x + (pix % r.width as usize) as i64) as f64 + o[0],
-            (r.y + (pix / r.width as usize) as i64) as f64 + o[1],
-        ];
+        let q = self.spot(r, k);
         let t = &self.tris[tri as usize];
         let (w, _) = weights(t, q);
-        shade_fragment(
-            t,
-            &self.mats[t.mat],
-            q,
-            &w,
-            self.p,
-            self.lighting,
-            &mut samplers[t.mat],
-        )
+        let eye = if self.p.perspective {
+            Eye::At(self.p.eye)
+        } else {
+            Eye::Along(unit(self.p.eye))
+        };
+        let near = beside(t, q);
+        self.fragment(&t.face, t.area > 0.0, &near, &w, eye, self.mirror, samplers)
+    }
+
+    /// The light, straight, and the alpha of `f` at the weights `w`, seen
+    /// from `eye`; `near` are the weights a pixel right and down, `back` that
+    /// its back is seen, `mirror` traces what it mirrors.
+    #[expect(clippy::too_many_arguments)]
+    fn fragment(
+        &self,
+        f: &Face,
+        back: bool,
+        near: &[[f64; 3]; 2],
+        w: &[f64; 3],
+        eye: Eye,
+        mirror: Option<&Mirror>,
+        samplers: &mut [Vec<PointSampler>],
+    ) -> ([f32; 3], f32) {
+        let m = &self.mats[f.mat];
+        let own = &mut samplers[f.mat];
+        let (base, alpha) = surface_colour(f, m, near, w, own);
+        let mix = |v: &[V3; 3]| [0, 1, 2].map(|c| w[0] * v[0][c] + w[1] * v[1][c] + w[2] * v[2][c]);
+        let rgb = match *m.shading {
+            Shading::Unlit => base,
+            Shading::MetallicRoughness {
+                metallic,
+                roughness,
+                emissive,
+            } => {
+                let mut map = |k: usize| texture_at(f, &m.textures[k], near, w, &mut own[k]).0;
+                let steer = m.maps.metallic_roughness.map_or([1.0; 3], &mut map);
+                let glow = m.maps.emissive.map_or([1.0; 3], &mut map);
+                let open = m.maps.occlusion.map_or(1.0, |(k, by)| {
+                    1.0 + by * (f64::from(map(k)[0]).clamp(0.0, 1.0) - 1.0)
+                });
+                let at = mix(&f.world);
+                let mut normal = unit(mix(&f.normal));
+                if let Some((k, scale)) = m.maps.normal {
+                    let uv = coordinates(f, &m.textures[k].1);
+                    normal = bent(f, uv, normal, map(k), scale);
+                }
+                if back {
+                    normal = normal.map(|c| -c);
+                }
+                let surface = Surface {
+                    at,
+                    normal,
+                    to_eye: match eye {
+                        Eye::At(from) => unit(sub(from, at)),
+                        Eye::Along(way) => way,
+                    },
+                    base,
+                    metallic: f64::from(metallic * steer[2]).clamp(0.0, 1.0),
+                    roughness: f64::from(roughness * steer[1]).clamp(0.0, 1.0),
+                    emissive: [0, 1, 2].map(|c| emissive[c] * glow[c]),
+                    open,
+                };
+                let traced = mirror.filter(|r| surface.roughness <= r.max_roughness);
+                let seen = traced.map(|r| {
+                    let from = [0, 1, 2].map(|c| at[c] + normal[c] * r.bias);
+                    let off = unit(surface.off());
+                    reflections::mirrored(r.samples, surface.roughness, off, normal, |way| {
+                        self.along(r, from, way, samplers)
+                    })
+                });
+                shade::shade(&surface, self.lighting, seen)
+            }
+        };
+        (rgb, alpha)
+    }
+
+    /// What a ray sees: the surfaces it meets, front to back, down to the
+    /// first solid one, and past them the environments' sharp maps. What it
+    /// meets mirrors the environments only.
+    fn along(
+        &self,
+        mirror: &Mirror,
+        from: V3,
+        way: V3,
+        samplers: &mut [Vec<PointSampler>],
+    ) -> V3 {
+        let ray = Ray::new(from, way);
+        let (mut sum, mut through, mut after) = ([0.0f64; 3], 1.0f64, None);
+        while through > 0.0 {
+            let met = ray.nearest(&mirror.bvh, after, |i| {
+                let f = &mirror.faces[i as usize];
+                (f.world, self.mats[f.mat].faces)
+            });
+            let Some(met) = met else {
+                for around in &self.lighting.around {
+                    let light = around.light.sharp(around.turned(way));
+                    for (s, l) in sum.iter_mut().zip(light) {
+                        *s += through * l;
+                    }
+                }
+                break;
+            };
+            after = Some((met.t, met.face));
+            let f = &mirror.faces[met.face as usize];
+            let m = &self.mats[f.mat];
+            // A ray reads textures at their own texels: it has no next pixel.
+            let near = [met.w; 2];
+            let solid = match m.alpha_mode {
+                AlphaMode::Opaque => true,
+                AlphaMode::Blend => false,
+                AlphaMode::Mask { cutoff } => {
+                    let own = &mut samplers[f.mat];
+                    if surface_colour(f, m, &near, &met.w, own).1 < cutoff {
+                        continue;
+                    }
+                    true
+                }
+            };
+            let eye = Eye::Along(way.map(|v| -v));
+            let (rgb, alpha) = self.fragment(f, met.back, &near, &met.w, eye, None, samplers);
+            let cover = if solid { 1.0 } else { f64::from(alpha) };
+            for (s, c) in sum.iter_mut().zip(rgb) {
+                *s += through * cover * f64::from(c);
+            }
+            through *= 1.0 - cover;
+        }
+        sum
+    }
+
+    /// The shown environments toward coverage sample `k` of tile `r`, added;
+    /// none where none is shown.
+    fn behind(&self, r: Rect, k: usize) -> Option<[f32; 3]> {
+        let shown = self
+            .lighting
+            .around
+            .iter()
+            .filter(|a| a.background == EnvironmentBackground::Shown);
+        shown
+            .map(|a| {
+                let way = direction(&self.p.world, self.p.through(self.spot(r, k)));
+                a.light.sharp(a.turned(way))
+            })
+            .reduce(|a, b| [0, 1, 2].map(|c| a[c] + b[c]))
+            .map(|rgb| rgb.map(|v| v as f32))
     }
 
     /// One tile's fragments, every coverage sample's nearest first; the
@@ -1444,10 +1683,17 @@ impl TileCx<'_> {
                     blend: 0,
                 });
             }
-            if let Some(tri) = seen.frag[k] {
-                let (rgb, _) = self.shaded(r, k, tri, &mut seen.samplers);
+            let solid = match seen.frag[k] {
+                Some(tri) => {
+                    let (rgb, _) = self.shaded(r, k, tri, &mut seen.samplers);
+                    Some((seen.zbuf[k] as f32, rgb))
+                }
+                // The background: farther than any surface.
+                None => self.behind(r, k).map(|rgb| (f32::MAX, rgb)),
+            };
+            if let Some((depth, rgb)) = solid {
                 out.push(DeepFragment {
-                    depth: seen.zbuf[k] as f32,
+                    depth,
                     rgb,
                     alpha: 1.0,
                     blend: 0,
@@ -1482,10 +1728,13 @@ impl TileCx<'_> {
         let mut col = vec![0f32; px * ns * 3];
         let mut cov = vec![0f32; px * ns];
         for k in 0..px * ns {
-            let Some(tri) = frag[k] else {
+            let solid = match frag[k] {
+                Some(tri) => Some(self.shaded(r, k, tri, &mut samplers).0),
+                None => self.behind(r, k),
+            };
+            let Some(c) = solid else {
                 continue;
             };
-            let (c, _) = self.shaded(r, k, tri, &mut samplers);
             col[k * 3..k * 3 + 3].copy_from_slice(&c);
             cov[k] = 1.0;
         }
@@ -1538,14 +1787,16 @@ mod tests {
     /// A front-facing triangle over the whole of `0..side`, at `depth`.
     fn cover(side: f64, depth: f64, mat: usize) -> Tri {
         Tri {
+            face: Face {
+                world: [[0.0; 3]; 3],
+                normal: [[0.0, 0.0, 1.0]; 3],
+                uv: [[[0.0; 2]; 2]; 3],
+                mat,
+            },
             xy: [[0.0, 0.0], [0.0, 2.0 * side], [2.0 * side, 0.0]],
             inv_w: [1.0; 3],
             depth: [depth; 3],
-            world: [[0.0; 3]; 3],
-            normal: [[0.0, 0.0, 1.0]; 3],
-            uv: [[[0.0; 2]; 2]; 3],
             area: -4.0 * side * side,
-            mat,
             order: mat,
         }
     }
