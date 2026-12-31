@@ -1,0 +1,21 @@
+[package]
+name = "pixl-audio"
+version = "0.22.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "PIXL's audio: a real-time runtime of stateful units, FLAC in and out, resampling and time-stretching"
+publish = false
+
+# Pure Rust and no engine types, so the engine's audio nodes and a host's
+# audio thread share one implementation. The engine compiles its graph to
+# this crate's Patch (src/graph/audio.rs).
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+schemars = { version = "1.2", optional = true }  # `schema` only: the engine's JSON Schema holds this crate's units
+md5 = "0.8"                  # the FLAC stream's signature of its samples
+
+[features]
+schema = ["dep:schemars"]
+
+[lints.clippy]
+needless_range_loop = "allow"  # a formula reads its index

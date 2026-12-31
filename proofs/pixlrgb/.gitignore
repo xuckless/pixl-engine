@@ -1,0 +1,6 @@
+.lake/
+# Generated from the fetched CIE table (tests/colour/fetch.sh): the repo
+# reproduces no CIE table (docs/pixlrgb/README.md, Credits).
+PixlRGB/Data.lean
+# Written by gappa/gen.py.
+gappa/*.g

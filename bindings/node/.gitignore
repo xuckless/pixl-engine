@@ -1,0 +1,15 @@
+node_modules/
+*.node
+npm/
+target/
+# What scripts/bundle-onnxruntime.mjs and bundle-shared-libs.mjs put beside
+# the addon for a local or CI run; release.yml stages them in stage/.
+stage/
+onnxruntime.json
+*.dll
+*.dylib
+*.so
+*-LICENSE.txt
+*-ThirdPartyNotices.txt
+# The agent skill, copied from skills/pixl-engine/ by scripts/copy-skill.mjs at prepack.
+skill/

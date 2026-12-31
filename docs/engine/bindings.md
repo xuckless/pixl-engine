@@ -1,0 +1,194 @@
+# The bindings
+
+Three bindings, one shape. `bindings/host` (the crate `pixl-host`) holds every
+engine call by name, and the rest only carry JSON and objects across:
+`bindings/node` (Node and Electron); `bindings/c` (the crate `pixl-c`, a C
+interface), and on it `bindings/apple` (a Swift package for iOS, iPadOS and
+macOS) and `bindings/android` (JNI and Kotlin).
+
+What has run (2026-12-26, Linux x64): the Node addon with `enhance` and `gpu`,
+under its own tests, Vulkan included; the C library, called from a C program;
+the Android JNI and Kotlin, compiled, and a call made through them on a desktop
+JVM. Not yet: the Swift package, the Android library on a device, the Node
+addon of this version on macOS and Windows.
+
+## A call
+
+A call is a name, a JSON request and objects.
+
+- **The request** is the engine's own type in its serde form: externally tagged
+  enums, snake_case fields. Every field is stated; an unknown one is refused by
+  `request`, at any depth. A field that may be absent in Rust is `null` here.
+- **The objects** are what is not JSON: files, samples, graphs, fonts, models, a
+  GPU session, a cache. Each crosses beside the request under a name. A name
+  the call does not take, or an object of the wrong kind, is refused by that
+  name.
+- **The reply** is a JSON report and objects under names the next call takes. An
+  import answers `graph`, `stills/<key>`, `fonts/<key>` and `meshes/<key>`,
+  which are the names a `render` reads, so its objects are passed on as they
+  are. Where the report mentions an object it holds the object's name.
+
+An error is `{code, message, detail}`: the `PixlError` variant's name, its text,
+and the variant itself (`detail.InvalidRequest.field`).
+
+A `source` may be a path in the request or bytes attached as `source`; giving
+both is refused. Bytes elsewhere in a request (`RasterRef::PngBytes`, an ICC
+profile) cross as arrays of numbers: name a file instead.
+
+## The calls
+
+Names in brackets are optional. `resources` stands for `stills/<key>`,
+`pixels/<key>`, `files/<key>`, `audio_sources/<key>`, `fonts/<key>`,
+`meshes/<key>`, `models/<any>` and `gpu_frames/<key>`.
+
+| Call | Request | Objects taken | Objects made |
+|---|---|---|---|
+| `probe` | `source` | [`source`] | |
+| `convert` | `ConvertRequest` | [`source`, `models/`, `cancel`] | `file` for `Sink::Bytes`, the render's outputs |
+| `transcode` | `ConvertRequest` | [`source`, `cancel`] | `file` for `Sink::Bytes` |
+| `suggest_encode` | `info`, `threads` | | |
+| `read_camera_profile` | nothing | `bytes` | |
+| `dng_lens_correction` | `info`, `raw` | | |
+| `lens_frame` | `lens`, `width`, `height`, `threads`, `limits` | | |
+| `framing_crop` | `framing`, `width`, `height` | | |
+| `upright_from_lines` | `lines`, `width`, `height`, `focal` | | |
+| `white_balance_from_pixel` | `rgb`, `space` | | |
+| `graph` | `graph` | | `graph` |
+| `graph_json` | nothing | `graph` | |
+| `node_ports` | `kind` (a `NodeKind`) | | its ports (`name`, `type`, `arity`) and `output`; a plug-in is refused |
+| `apply_edits` | `edits` | `graph` | `graph`; the report holds `undo` |
+| `render` | below | `graph`, [resources, `textures/<output>`, `gpu`, `pool`, `cache`, `cancel`] | below |
+| `parity` | `render`'s | `graph`, `gpu`, [resources, `pool`, `cancel`] | |
+| `extent` | `node`, `at` | `graph`, [resources] | |
+| `hit_test_bounds` | `layers`, `at`, `x`, `y` | `graph`, [resources] | |
+| `hit_test_exact` | those, `threads`, `limits` | `graph`, [resources, `cancel`] | |
+| `snap_candidates` | `layers`, `at`, `canvas` | `graph`, [resources] | |
+| `snap_point` | `lines`, `point`, `tolerance_px` | | |
+| `layout`, `layout_edits` | `root`, `canvas`, `at`, `run` | `graph`, [resources] | |
+| `expand_canvas_edits` | `canvas`, `margins` | `graph` | |
+| `token_edits` | `tokens`, `mode`, `bindings` | `graph` | |
+| `instantiate_component` | `output`, `overrides` | `graph` | |
+| `reset_overrides` | `overrides`, `scope` | | |
+| `push_overrides_to_main` | `overrides` | `graph` | `graph` |
+| `detach_instance` | `instance` | `graph` | |
+| `graph_from_convert` | `request` (a `ConvertRequest`), `namespace` | [`source`, `models/`] | `graph`, `files/`, `stills/`; the report holds `outputs`, `roi` (what `render` is given) and `graded`, the node whose picture the grade ends with |
+| `graph_from_document` | `document`, `namespace`, `limits` | | `graph` |
+| `graph_from_comp` | `comp`, `library`, `namespace`, `options` | | `graph` |
+| `graph_from_timeline` | `timeline`, `namespace`, `audio` | | `graph` |
+| `export_manifest` | `timeline`, `from`, `to`, `bytes_per_frame` | | |
+| `graph_from_psd` | `colour`, `blend_space`, `namespace`, `limits` | `file` | `graph`, `stills/` |
+| `graph_from_gif` | `colour`, `zero_delay`, `namespace`, `limits` | `file` | `graph`, `stills/` |
+| `graph_from_tiff`, `graph_from_eps` | `colour`, `namespace`, `limits` | `file` | `graph`, `stills/` |
+| `graph_from_pdf`, `graph_from_ai` | `import`, `namespace` | [`source`, `cancel`] | `pages/<i>/graph`, `stills/`, `fonts/` |
+| `graph_from_svg` | `import`, `namespace` | [`source`, `cancel`] | `graph` |
+| `graph_from_lottie` | `import`, `namespace` | [`source`, `cancel`] | `graph`, `stills/` |
+| `graph_from_gltf` | `container`, `canvas`, `animation`, `namespace`, `limits` | `file`, [`external/<uri>`] | `graph`, `stills/`, `meshes/` |
+| `export_lottie` | `LottieExportRequest` | [`cancel`] | |
+| `still` | `width`, `height`, `channels`, `depth`, `cicp` | `samples`, [`icc`] | `still` |
+| `pixels` | `width`, `height`, `channels`, `samples` (`U8`, `U16`, `F16`, `F32`) | `samples` | `pixels` |
+| `font` | `format` (`OpenType`, `{Woff: {max_bytes}}`, `{Woff2: {max_bytes}}`), `index` | `file` | `font` |
+| `cancel` | nothing | | `cancel` |
+| `pool` | `workers` | | `pool` |
+| `cache` | `budget_bytes` | | `cache` |
+| `cache_used`, `cache_clear` | nothing | `cache` | |
+| `cache_pin` | `node` | `cache`, `value` (a kept output) | |
+| `cache_unpin` | `node` | `cache` | |
+| `gpu` | `spec` | | `gpu` |
+| `gpu_frame` | `spec` | `gpu`, `samples` | `frame` |
+| `texture_frame` | nothing | `texture` | `frame` |
+| `model` | `model` | [`cancel`] | `model` |
+| `embedding` | nothing | `bytes` | `embedding` |
+| `embedding_bytes` | nothing | `embedding` | `bytes` |
+| `segment_prompt` | `PromptSegmentRequest` | `embedding`, [`mask_input` (an earlier answer's logits), `models/`, `cancel`] | `planes/<i>/png`, `planes/<i>/logits` |
+| `segment_concept` | `ConceptSegmentRequest` | `embedding`, [`models/`, `cancel`] | `instances/<i>/png` |
+| `benchmark` | `BenchmarkRequest` | [`cancel`] | |
+| `stroke_begin` | `brush`, `softness`, `flow`, `device` (`Cpu` or `Gpu`), `threads`, `limits` | [`backdrop`, `mask`: kept outputs, `pool`, `gpu`] | `stroke` |
+| `stroke_stamp` | `dabs`, `pens`, `threads` | `stroke`, [`pool`, `cancel`] | `image/rgb`, `image/alpha` |
+| `stroke_image` | `rect`, `threads` | `stroke`, [`pool`] | the same |
+| `stroke_finish` | nothing | `stroke` | |
+| `sound` | `rate`, `channels`, `start` | `samples` (floats) | `sound` |
+| `sound_samples` | nothing | `sound` | `samples` |
+| `sound_from_pcm` | `format`, `rate`, `channels`, `start` | `samples` (bytes) | `sound` |
+| `pcm_from_sound` | `format`, `dither` | `sound` | `samples` (bytes) |
+| `frame_planes` | `layout`, `width`, `height` | nothing | nothing: where `EncodeFrame` puts each plane |
+| `read_flac` | `range`, `max_samples` | `file` | `sound` |
+| `write_flac` | `settings` | `sound` | `file` |
+| `compile_audio` | `output`, `tempo`, `config` | `graph`, [`audio_sources/<key>`, `cancel`] | `program` |
+| `bounce` | `from`, `frames` | `program` (used up), [`cancel`] | `sound` |
+
+Everything that was a call of its own before the one graph (`analyze`,
+`segment`, `faces`, `promptEmbedding`, `rawNoise`,
+`measureMask`, the `suggest` calls) is a node, and its report an output of a
+`render`.
+
+### `render`
+
+`{outputs, keep, at, span, roi, scale, placement, threads, limits}`, as the
+engine's `RenderRequest`, with three differences:
+
+- `threads` is `{Scoped: n}`, or `Pool` for the attached `pool`.
+- `placement` is `Cpu`, or `Gpu` or `{PerNode: {cpu_nodes}}` on the attached
+  `gpu`.
+- An output's samples come back as objects: `outputs/<name>/rgb` and
+  `outputs/<name>/alpha` for a picture, `/data` for a plane, `/sound`,
+  `/bytes`, `/pxpl` for ink plates. A measurement is JSON in the report, its
+  planes' PNGs objects (`outputs/<name>/planes/<i>/png`). An output named in
+  `keep` comes back whole at `outputs/<name>`, unread: for `cache_pin`, or as
+  a stroke's `backdrop` or `mask`. A scene, a camera, glyphs, a mosaic and a
+  deep picture can only be kept.
+- An output with a texture attached as `textures/<name>` is drawn into it and
+  never read back; the report's `textures` holds its rectangle.
+
+## What differs by platform
+
+On iOS and iPadOS a HEIC or an AVIF is decoded by Apple's ImageIO, everywhere else
+by libheif; the `DecodeFile` node's line in a render's report says which. There an
+`Avif` encoding is refused as `EncoderUnavailable`, and applying a HEIF's gain map as
+`Unsupported` ([formats.md](formats.md#heif-on-ios-and-ipados-srcdecodeheif_image_iors)).
+
+Android runs on the CPU and Vulkan and reads HEIF through libheif. The native
+libraries it still needs built are listed in
+[bindings/android/README.md](../../bindings/android/README.md).
+
+## Threads
+
+- A call runs to its end on the thread that makes it. Node runs it on the libuv
+  pool (`UV_THREADPOOL_SIZE`, 4 unless set).
+- A stroke and a program serve one call at a time. A second one that comes
+  meanwhile is refused by `stroke` or `program`, never queued: await each.
+- Every other object can be used by any number of calls at once.
+- Closing an object lets go of the caller's hold; a call that has it finishes.
+  Swift does it by itself; Node and Kotlin ask for it.
+
+## Playing sound
+
+Each binding hands a `program` to a player that makes blocks.
+
+- **Node:** `AudioPlayer`, on the thread that owns it. JavaScript is no audio
+  thread, so the host keeps blocks ahead of its device or bounces.
+- **Apple:** `pixl_player_process` allocates nothing, takes no lock and waits
+  for nothing, so an `AVAudioSourceNode`'s render block may call it. The host
+  brings a new program to that thread and takes the old one off it
+  (`pixl_player_swap`, `pixl_player_retired`), as `docs/engine/audio.md` says
+  of the `Runtime`.
+
+- **Android:** `PixlPlayer.process` fills a direct `FloatBuffer` from any thread
+  that feeds an `AudioTrack`; the garbage collector may pause that thread. An
+  AAudio callback in C calls the same functions as Apple's.
+
+A live event is refused when its value is out of its kind's range: a `NoteOn`
+velocity above 0 and at most 1, a finite bend. Node refuses `events[i]`; the C
+`pixl_player_process` answers `false` with a silent block.
+
+## What does not cross
+
+- **Host callbacks from a render**, but one: `Resources::plugins` and audio
+  plug-ins cross to no binding; a graph that names a plug-in is refused by its
+  node. A frame source crosses to C (`pixl_frame_source`), which the engine
+  calls from its own threads. Node, Swift and Kotlin give frames as `files/`,
+  `pixels/` or `gpu_frames/`.
+- **`network_to_nodes`** and the lowering's builders, which take a Rust builder.
+- **Textures into Node.** An `IOSurface` or a DMA-BUF has no handle in a Node
+  addon yet: a render's pixels are read back there. PIXL has no import of
+  Android's `AHardwareBuffer`.
+- **Types.** `types.d.ts` is loose; `engine.schema.json` is the full shape.

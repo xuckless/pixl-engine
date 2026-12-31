@@ -1,0 +1,36 @@
+# The Linux build environment, in a fedora:44 container (Ubuntu's libheif is
+# older than the 1.21 the engine needs). Run after checkout.
+name: Fedora build environment
+description: The system packages, the Rust toolchain and its cache.
+inputs:
+  packages:
+    description: Packages beyond the common set
+    default: ""
+  components:
+    description: Extra rustup components
+    default: ""
+  cache-key:
+    description: The Rust cache's key
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        # RPM Fusion has libheif's HEVC decoder plugin, which Fedora does not
+        # ship; it pins libheif, hence --allowerasing.
+        dnf install -y --setopt=install_weak_deps=False \
+          "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+        dnf install -y --allowerasing --setopt=install_weak_deps=False \
+          gcc gcc-c++ cmake make nasm pkgconf-pkg-config curl tar gzip nodejs npm \
+          libheif-devel libheif-freeworld libjxl-devel $PACKAGES
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: "1.101"   # keep in step with rust-toolchain.toml
+        components: ${{ inputs.components }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        shared-key: ${{ inputs.cache-key }}

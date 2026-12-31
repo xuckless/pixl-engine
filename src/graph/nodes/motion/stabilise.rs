@@ -1,0 +1,89 @@
+//! `Stabilise`: the translation that steadies the frame at `at`. Over a
+//! window of frames the dominant block-flow shift between neighbours is
+//! accumulated into a path, smoothed by a moving average of `smoothing`
+//! frames (`clipfx::correction_path`), and the correction at the last frame
+//! is a Transform (a translation in pixels) for a `Place`. Frames are linear
+//! PixlRGB; the path starts at the window's first frame.
+use serde::{Deserialize, Serialize};
+
+use super::{images, rgb3_of, same_size, window_times};
+use crate::clipfx::{block_flow, correction_path};
+use crate::error::PixlError;
+use crate::graph::nodes::transform3::IDENTITY;
+use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::keying::dominant_shift;
+use crate::time::Time;
+
+/// The translation that steadies a shaky shot at the render's time, for a `Place`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Stabilise {
+    /// Frames in the window, `1..=4096`.
+    pub frames: u32,
+    /// Seconds between window frames, above 0.
+    pub step: Time,
+    /// Block size of the flow, `1..=256`.
+    pub block: u32,
+    /// Search radius of the flow in pixels, `0..=256`.
+    pub search: i32,
+    /// Moving-average length in frames (1 or 0 corrects nothing).
+    pub smoothing: usize,
+}
+
+impl Op for Stabilise {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("frames", ValueType::Image, Arity::Variadic)]
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Transform
+    }
+    fn validate(&self) -> Result<(), PixlError> {
+        self.step.validate("step")?;
+        if self.step.to_rational().num <= 0 {
+            return Err(PixlError::invalid("step", "must be above 0"));
+        }
+        super::check_window(self.frames)?;
+        super::check_flow("block", self.block, self.search)
+    }
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+        window_times(at, self.frames, self.step)
+    }
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        let _ = cx;
+        Ok(None)
+    }
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let frames = images(inputs, 0);
+        let first = same_size(&frames, "frames")?;
+        let rgbs = frames
+            .iter()
+            .map(|f| rgb3_of(f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut path = vec![[0f32; 2]];
+        for [a, b] in rgbs.array_windows() {
+            cx.cancel.check(&cx.field)?;
+            let flow = block_flow(
+                a,
+                b,
+                first.rect.width,
+                first.rect.height,
+                self.block,
+                self.search,
+                cx.threads.workers(),
+                cx.cancel,
+            )?;
+            let s = dominant_shift(&flow);
+            let last = path[path.len() - 1];
+            path.push([last[0] + s[0] as f32, last[1] + s[1] as f32]);
+        }
+        let c = correction_path(&path, self.smoothing)[path.len() - 1];
+        let mut m = IDENTITY;
+        m[12] = f64::from(c[0]);
+        m[13] = f64::from(c[1]);
+        Ok(Value::Transform(m))
+    }
+}

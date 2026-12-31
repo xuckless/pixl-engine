@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIXL AVIF check</title>
+<style>
+  :root { --bg: #262626; --fg: #e8e8e8; --muted: #a8a8a8; --card: #313131; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 32px 0 8px; }
+  p { margin: 4px 0 12px; max-width: 70ch; }
+  .muted { color: var(--muted); }
+  .row { background: var(--card); border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .row h3 { margin: 0 0 4px; font-size: 16px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+  .pair figure { margin: 0; }
+  .pair img { width: 100%; height: auto; display: block; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .white { display: inline-block; width: 64px; height: 24px; background: #fff; vertical-align: middle;
+           border-radius: 3px; margin-right: 6px; }
+  .checker img { background-color: #fff;
+    background-image: linear-gradient(45deg, #ccc 25%, transparent 25%), linear-gradient(-45deg, #ccc 25%, transparent 25%),
+                      linear-gradient(45deg, transparent 75%, #ccc 75%), linear-gradient(-45deg, transparent 75%, #ccc 75%);
+    background-size: 24px 24px; background-position: 0 0, 0 12px, 12px -12px, -12px 0; }
+  a { color: #8cc4ff; }
+  @media (max-width: 600px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>PIXL AVIF check</h1>
+<p class="muted">Each AVIF PIXL wrote, beside what it should look like. Open this page in Safari and in Chrome.
+For each row note: does the AVIF show at all, does it look like the reference, and on the HDR rows, are
+its highlights brighter than the white box. README.txt has the reply table.</p>
+
+<h2>SDR</h2>
+<div class="row"><h3>01 · road, sRGB (ICC and nclx)</h3>
+  <div class="pair"><figure><img src="01-sdr-srgb.avif" loading="lazy" alt="01"><figcaption>01-sdr-srgb.avif</figcaption></figure>
+  <figure><img src="00-original-road.jpg" loading="lazy" alt="original"><figcaption>00-original-road.jpg (the source, Display P3)</figcaption></figure></div></div>
+
+<div class="row"><h3>02 · road, Display P3 by its ICC profile</h3>
+  <div class="pair"><figure><img src="02-sdr-p3-icc.avif" loading="lazy" alt="02"><figcaption>02-sdr-p3-icc.avif: should be identical to the JPEG</figcaption></figure>
+  <figure><img src="00-original-road.jpg" loading="lazy" alt="original"><figcaption>00-original-road.jpg</figcaption></figure></div></div>
+
+<div class="row"><h3>03 · colour chart, Display P3 stated only by nclx (no ICC)</h3>
+  <p class="muted">Top row: the most saturated P3 colours. Bottom row: the same at sRGB's limit. On a P3 screen the AVIF must
+  match the reference. If its top row is duller than the reference's, the viewer ignores nclx and reads P3 as sRGB.</p>
+  <div class="pair"><figure><img src="03-sdr-p3-nclx-chart.avif" loading="lazy" alt="03"><figcaption>03-sdr-p3-nclx-chart.avif</figcaption></figure>
+  <figure><img src="03-reference-chart.jpg" loading="lazy" alt="reference"><figcaption>03-reference-chart.jpg (P3 by ICC)</figcaption></figure></div></div>
+
+<div class="row"><h3>04 · road, sRGB, 10-bit 4:4:4</h3>
+  <div class="pair"><figure><img src="04-sdr-10bit-444.avif" loading="lazy" alt="04"><figcaption>04-sdr-10bit-444.avif</figcaption></figure>
+  <figure><img src="00-original-road.jpg" loading="lazy" alt="original"><figcaption>00-original-road.jpg</figcaption></figure></div></div>
+
+<div class="row"><h3>05 · graphic, lossless, identity matrix (RGB stored as G/B/R)</h3>
+  <p class="muted">Must be identical to the PNG. Purple or green colours mean the viewer mishandles the identity matrix.</p>
+  <div class="pair"><figure><img src="05-sdr-lossless-identity.avif" loading="lazy" alt="05"><figcaption>05-sdr-lossless-identity.avif</figcaption></figure>
+  <figure><img src="05-reference.png" loading="lazy" alt="reference"><figcaption>05-reference.png</figcaption></figure></div></div>
+
+<div class="row"><h3>06 · road as a grid of 2048-pixel tiles</h3>
+  <p class="muted">Like 01. Look for seams, missing tiles or green blocks.</p>
+  <div class="pair"><figure><img src="06-sdr-grid-2048.avif" loading="lazy" alt="06"><figcaption>06-sdr-grid-2048.avif</figcaption></figure>
+  <figure><img src="01-sdr-srgb.avif" loading="lazy" alt="01"><figcaption>01-sdr-srgb.avif (one coded image)</figcaption></figure></div></div>
+
+<div class="row checker"><h3>07 · transparency</h3>
+  <p class="muted">Colour bars fading from fully transparent at the left to opaque at the right, with a transparent disc in
+  the middle: the checkerboard must show through.</p>
+  <div class="pair"><figure><img src="07-sdr-alpha.avif" loading="lazy" alt="07"><figcaption>07-sdr-alpha.avif</figcaption></figure>
+  <figure><img src="07-reference-alpha.png" loading="lazy" alt="reference"><figcaption>07-reference-alpha.png</figcaption></figure></div></div>
+
+<h2>HDR</h2>
+<p><span class="white"></span>This box is page white. On an HDR screen the snow and sky of an HDR picture are brighter than it.
+The original iPhone HEIC on the right of each row shows what HDR looks like on this screen, if this browser shows HEIC.</p>
+<div class="row"><h3>11 · mountain, PQ, 10-bit 4:2:0</h3>
+  <div class="pair"><figure><img src="11-hdr-pq-10bit.avif" loading="lazy" alt="11"><figcaption>11-hdr-pq-10bit.avif</figcaption></figure>
+  <figure><img src="00-original-mountain.heic" loading="lazy" alt="original"><figcaption>00-original-mountain.heic (iPhone, gain map)</figcaption></figure></div></div>
+
+<div class="row"><h3>12 · mountain, PQ, 12-bit 4:4:4</h3>
+  <div class="pair"><figure><img src="12-hdr-pq-12bit-444.avif" loading="lazy" alt="12"><figcaption>12-hdr-pq-12bit-444.avif</figcaption></figure>
+  <figure><img src="11-hdr-pq-10bit.avif" loading="lazy" alt="11"><figcaption>11-hdr-pq-10bit.avif</figcaption></figure></div></div>
+
+<div class="row"><h3>13 · mountain, HLG, 10-bit 4:2:0</h3>
+  <div class="pair"><figure><img src="13-hdr-hlg-10bit.avif" loading="lazy" alt="13"><figcaption>13-hdr-hlg-10bit.avif</figcaption></figure>
+  <figure><img src="11-hdr-pq-10bit.avif" loading="lazy" alt="11"><figcaption>11-hdr-pq-10bit.avif</figcaption></figure></div></div>
+
+<div class="row"><h3>14 · mountain, SDR base (P3) with a one-channel gain map (ISO 21496-1)</h3>
+  <p class="muted">A viewer that reads the map shows HDR, like 11. One that does not shows a normal SDR picture.</p>
+  <div class="pair"><figure><img src="14-gainmap-1ch.avif" loading="lazy" alt="14"><figcaption>14-gainmap-1ch.avif</figcaption></figure>
+  <figure><img src="11-hdr-pq-10bit.avif" loading="lazy" alt="11"><figcaption>11-hdr-pq-10bit.avif</figcaption></figure></div></div>
+
+<div class="row"><h3>15 · mountain, SDR base with a three-channel gain map</h3>
+  <div class="pair"><figure><img src="15-gainmap-3ch.avif" loading="lazy" alt="15"><figcaption>15-gainmap-3ch.avif</figcaption></figure>
+  <figure><img src="14-gainmap-1ch.avif" loading="lazy" alt="14"><figcaption>14-gainmap-1ch.avif</figcaption></figure></div></div>
+
+<h2>Large files</h2>
+<p class="muted">Links only, one at a time: each is up to 268 megapixels. Note whether it opens, roughly how long it takes, and
+whether the tab survives.</p>
+<ul>
+  <li><a href="21-large-102mp-single.avif">21-large-102mp-single.avif</a>: 11648 × 8735, one coded image</li>
+  <li><a href="22-large-102mp-grid-2048.avif">22-large-102mp-grid-2048.avif</a>: the same as 30 tiles of 2048 (look for seams)</li>
+  <li><a href="23-limit-16384x16384.avif">23-limit-16384x16384.avif</a>: 268 megapixels, the most libavif opens by default</li>
+  <li><a href="24-limit-32768x2048.avif">24-limit-32768x2048.avif</a>: 32768 pixels wide, the longest side libavif opens by default</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,103 @@
+//! `FrameSourceRead`: the frame a caller's provider
+//! (`Resources::frame_sources[key]`) holds at the render's time, as linear
+//! PixlRGB. The provider hands a picture that states its colour (ICC or CICP;
+//! an untagged one is refused, never assumed sRGB) or a decoder's buffer
+//! with its description. It enters through the
+//! ingest every source shares (`pipeline::ingest`, as `Still` does). The
+//! node reads the time itself, so its output changes with `at`.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::PixlError;
+use crate::graph::nodes::memory_frame::memory_value;
+use crate::graph::nodes::pipeline::{Decoded, SourceColour, ingest, source_value};
+use crate::graph::{
+    EvalCx, Frame, FrameProvider, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value,
+    ValueType,
+};
+use crate::time::Time;
+
+/// The frame of source `key` at the render's time (`at`, source seconds).
+/// Retime it to map a timeline onto the source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FrameSourceRead {
+    /// The provider's key in `Resources::frame_sources`.
+    pub key: String,
+}
+
+impl FrameSourceRead {
+    fn provider<'a>(&self, res: &'a Resources) -> Result<&'a Arc<dyn FrameProvider>, PixlError> {
+        res.frame_sources.get(&self.key).ok_or_else(|| {
+            PixlError::invalid(
+                "key",
+                format!("no frame source {:?} in the request's resources", self.key),
+            )
+        })
+    }
+}
+
+impl Op for FrameSourceRead {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn time_varying(&self) -> bool {
+        true
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        let (w, h) = self.provider(cx.resources)?.size();
+        Ok(Some(Rect::new(0, 0, w, h)))
+    }
+
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+
+    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
+        let provider = self.provider(cx.plan.resources)?;
+        let at: Time = cx.plan.at;
+        if at.to_rational().num < 0 || at > provider.duration() {
+            return Err(PixlError::invalid(
+                "key",
+                format!(
+                    "the source {:?} holds 0..={} s, asked {} s",
+                    self.key,
+                    provider.duration().to_f64(),
+                    at.to_f64()
+                ),
+            ));
+        }
+        let frame = provider.frame(at)?;
+        let size = match &frame {
+            Frame::Picture(picture) => (picture.width, picture.height),
+            Frame::Memory { frame, .. } => (frame.width, frame.height),
+        };
+        if size != provider.size() {
+            return Err(PixlError::invalid(
+                "key",
+                format!(
+                    "the provider stated {:?} but handed a {}x{} frame",
+                    provider.size(),
+                    size.0,
+                    size.1
+                ),
+            ));
+        }
+        match frame {
+            Frame::Picture(picture) => {
+                let value = ingest(Decoded::Image(picture), &SourceColour::Embedded, "key", cx)?;
+                source_value(value, cx)
+            }
+            Frame::Memory { frame, bytes } => memory_value(&frame, &bytes, "frame", cx),
+        }
+    }
+}

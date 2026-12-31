@@ -1,0 +1,19 @@
+[package]
+name = "colorfit"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "PIXL's camera-colour tooling: spectra, CIE illuminants, CIELab and ΔE2000, the spectral harness, and (Pass 69) the fitter. Dev only, never shipped."
+# Never published and never shipped: the engine's tests use it as a
+# dev-dependency, and only the matrices it fits reach the engine. It is a
+# workspace member by being a path dependency inside the workspace directory,
+# and is deliberately not listed (release-please bumps every listed member).
+publish = false
+
+[dependencies]
+serde_json = "1"             # rawtoaces-data's JSON, the camera database
+sha2 = "0.10"                # the spectral files' SHA-256, as fetch.sh pins them
+tiff = "0.11"                # the chart DNG's TIFF structure
+
+[lints.clippy]
+needless_range_loop = "allow"  # a formula reads its index

@@ -1,0 +1,10 @@
+{
+  "$comment": "LibRaw, the RAW decoder for camera formats, vendored unmodified into libraw-src/LibRaw by ci/libraw-vendor.mjs and shipped as source beside every platform package by bindings/node/scripts/bundle-libraw-source.mjs (its CDDL-1.0 duty: TODO.md, Pass 6a). The tarball is libraw.org's release; its sources equal the GitHub tag's.",
+  "version": "0.22.2",
+  "tag": "0.22.2",
+  "commit": "b93f6e45c194f5df9b02a43b1af9a54b4f41f33f",
+  "url": "https://www.libraw.org/data/LibRaw-0.22.2.tar.gz",
+  "sha256": "de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa",
+  "root": "LibRaw-0.22.2/",
+  "vendor": ["COPYRIGHT", "LICENSE.CDDL", "LICENSE.LGPL", "README.md", "Changelog.txt", "libraw/", "internal/", "src/"]
+}

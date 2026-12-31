@@ -1,0 +1,66 @@
+{
+ "layers": [
+  {
+   "name": "seed",
+   "enabled": true,
+   "opacity": 1.0,
+   "mask": null,
+   "blend": {
+    "mode": "Normal",
+    "space": "LinearWorking"
+   },
+   "stages": [
+    {
+     "space": {
+      "Encoded": {
+       "space": "Srgb",
+       "intent": "RelativeColorimetric",
+       "black_point_compensation": false
+      }
+     },
+     "ops": [
+      {
+       "Cdl": {
+        "slope": {
+         "r": 16.0,
+         "g": 16.0,
+         "b": 16.0
+        },
+        "offset": {
+         "r": -4.0,
+         "g": -4.0,
+         "b": -4.0
+        },
+        "power": {
+         "r": 10.0,
+         "g": 10.0,
+         "b": 10.0
+        },
+        "saturation": 4.0
+       }
+      },
+      {
+       "ChannelMixer": {
+        "red": {
+         "r": 28696.0,
+         "g": -28695.0,
+         "b": 0.0
+        },
+        "green": {
+         "r": 0.0,
+         "g": 1.0,
+         "b": 0.0
+        },
+        "blue": {
+         "r": 0.0,
+         "g": 0.0,
+         "b": 1.0
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+{"nodes":[{"uid":"00000000000000000000000000000001","name":"solid","kind":{"Solid":{"rect":{"x":0,"y":0,"width":4,"height":4},"rgb":[0.25,0.5,0.75],"alpha":1.0,"colour":{"headroom_nits":null,"referred":"Display"}}},"curves":[],"inputs":[]}],"outputs":[{"name":"out","from":"00000000000000000000000000000001"}]}

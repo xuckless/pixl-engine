@@ -1,0 +1,165 @@
+//! `MemoryFrameRead`: a decoder's frame (`Resources::files[key]`, described by
+//! the node) as linear PixlRGB. `EncodeFrame`: a picture as an encoder's
+//! frame. The layouts and the arithmetic are [`crate::frame`]'s.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::pipeline::encode_file::{OutputSignal, egress};
+use super::pipeline::{cut_to, image_in};
+use super::pixel_source::PixelSource;
+use crate::error::PixlError;
+use crate::frame::{Encoded, FrameLayout, MemoryFrame};
+use crate::graph::{
+    Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+};
+use crate::limits::Cap;
+use crate::request::{Depth, Dither};
+
+/// A decoder's frame, its memory described.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFrameRead {
+    /// The frame's bytes in `Resources::files`.
+    pub key: String,
+    pub frame: MemoryFrame,
+}
+
+/// `bytes` as the picture `frame` says they are.
+pub(crate) fn memory_value(
+    frame: &MemoryFrame,
+    bytes: &[u8],
+    field: &str,
+    cx: &mut EvalCx,
+) -> Result<Value, PixlError> {
+    frame.colour.validate(&format!("{field}.colour"))?;
+    frame.validate(field, Some(bytes.len() as u64))?;
+    Cap::new(cx.limits, &cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
+    let (pixels, range) = frame.read(bytes, &cx.threads);
+    let described = PixelSource {
+        key: String::new(),
+        colour: frame.colour.clone(),
+        range,
+        alpha: frame.layout.alpha(),
+    };
+    described.enter(&pixels, cx)
+}
+
+impl MemoryFrameRead {
+    fn bytes<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Vec<u8>>, PixlError> {
+        res.files.get(&self.key).ok_or_else(|| {
+            PixlError::invalid(
+                "key",
+                format!("no bytes {:?} in the request's resources", self.key),
+            )
+        })
+    }
+}
+
+impl Op for MemoryFrameRead {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        self.frame.colour.validate("frame.colour")?;
+        self.frame.validate("frame", None)
+    }
+
+    fn extent(&self, _cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Rect::new(0, 0, self.frame.width, self.frame.height)))
+    }
+
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+
+    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
+        let bytes = self.bytes(cx.plan.resources)?;
+        memory_value(&self.frame, bytes, "frame", cx)
+    }
+}
+
+/// A picture as an encoder's frame: its planes one after another
+/// ([`FrameLayout::packed`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EncodeFrame {
+    pub layout: FrameLayout,
+    /// The space of the RGB values, YUV's before the matrix. State the same
+    /// to the encoder.
+    pub signal: OutputSignal,
+    /// Before the one rounding, on colour.
+    pub dither: Dither,
+}
+
+const IMAGE: usize = 0;
+
+impl Op for EncodeFrame {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("image", ValueType::Image, Arity::Required)]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Encoded
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        self.layout.validate("layout")
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(cx.input_extent(IMAGE))
+    }
+
+    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Rect(out)
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let img = &cut_to(image_in(inputs, IMAGE, cx)?, cx)?;
+        let (colour, meta) = egress(
+            img,
+            &self.signal,
+            Depth::F32,
+            Dither::None,
+            None,
+            ("signal", "layout"),
+            cx,
+        )?;
+        let colour: Vec<f32> = colour
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
+        let (width, height) = (img.rect.width, img.rect.height);
+        let bytes = Encoded {
+            width,
+            height,
+            channels: usize::from(img.channels),
+            colour: &colour,
+            alpha,
+        }
+        .write(&self.layout, self.dither, &cx.threads)?;
+        let light = match (meta.peak_nits, meta.frame_average_nits) {
+            (Some(peak), Some(average)) => {
+                format!(", MaxCLL {peak} cd/m², MaxFALL {average} cd/m²")
+            }
+            _ => String::new(),
+        };
+        cx.detail = Some(format!(
+            "a {width}×{height} frame, {} bytes{light}",
+            bytes.len()
+        ));
+        Ok(Value::Encoded(Arc::new(bytes)))
+    }
+}

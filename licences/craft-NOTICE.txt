@@ -1,0 +1,41 @@
+Parts of PIXL are adapted from the storytold "craft" projects, each offered
+under the MIT License or the Apache License, Version 2.0, at the user's option.
+PIXL takes them under the MIT License. Where the work was used:
+
+- LightCraft (https://github.com/storytold/lightcraft): src/demosaic/ahd.rs,
+  src/demosaic/r2.rs, src/gpu/ops/raw_ahd.wgsl
+- PhotoCraft (https://github.com/storytold/photocraft): src/color/grade.rs,
+  src/document.rs, src/vector_ops.rs, src/decode/psd.rs
+- craft-libs, craft-psd (https://github.com/storytold/craft-libs):
+  src/decode/psd.rs
+- FigCraft (https://github.com/storytold/figcraft): src/design.rs, src/layout.rs
+- FilmCraft (https://github.com/storytold/filmcraft): src/video.rs
+- EffectCraft (https://github.com/storytold/effectcraft): src/anim.rs,
+  src/comp.rs, src/expr.rs, src/keying.rs, src/lottie.rs, src/tracking.rs
+
+MIT License
+
+Copyright (c) 2026 ArtCraft Team and the LightCraft contributors
+Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
+Copyright (c) 2026 ArtCraft Team and the FigCraft contributors
+Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors
+Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

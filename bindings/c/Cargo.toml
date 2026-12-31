@@ -1,0 +1,22 @@
+[package]
+name = "pixl-c"
+version = "0.22.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+description = "PIXL's C interface, for any language that calls C; the Swift package (../apple) and the Kotlin library (../android) are built on it."
+
+[lib]
+name = "pixl"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+pixl-engine = { path = "../.." }
+pixl-host = { path = "../host", features = ["gpu"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []
+vendored = ["pixl-host/vendored"]
+enhance = ["pixl-host/enhance"]

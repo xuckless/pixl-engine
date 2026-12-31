@@ -1,0 +1,283 @@
+# Scenes, cameras and lights (`src/graph/nodes/scene/`, S9)
+
+Everything has a third dimension: a 2D layer is the `z = 0`, identity case
+of the 3D path. Scenes are graph values (`Value::Scene`), cameras are
+parameter values (`Value::Camera`, planned before their consumers, like a
+Transform), and one renderer draws them on the CPU.
+
+## Coordinates and units
+
+- **World**: right-handed, **+Y up**, a camera looking down its local
+  **−Z** (glTF's frame). Units are the caller's (metres from a glTF file;
+  canvas pixels for a comp's layers).
+- **Canvas frame**: x right, y down, z into the screen, in pixels: the frame
+  every 2D pose (`Transform3`, a comp layer's chain) is stated in. It is the
+  world turned half a turn about X: canvas `(x, y, z)` is world
+  `(x, −y, −z)` (`value::CANVAS_TO_WORLD = diag(1, −1, −1, 1)`).
+- **Light**: glTF's units. Directional lights in lux, point and spot lights
+  in candela (inverse square; `LightRange::Window` is the range window of
+  `KHR_lights_punctual`, `clamp(1 − (d/distance)⁴, 0, 1)`),
+  ambient light in cd/m² of radiance. A radiance in cd/m² is divided by 203
+  (1.0 = SDR white). Emission is stated in output units (1.0 = SDR white).
+  `SceneRender.exposure_stops` scales everything by `2^stops`.
+- **Colour**: every colour is linear PixlRGB (a glTF file's linear Rec.709
+  is carried over on import; its base-colour textures are sRGB, stated).
+
+## The camera (one type)
+
+`Camera { projection, depth_of_field, frame }` with a `transform` port
+(camera → world) makes `CameraValue`. `Projection::Orthographic { height,
+depth: Unclipped | Clipped { near, far } }` (`height` world units span the
+frame's height) or `Perspective { field_of_view: VerticalDegrees { degrees }
+| Lens { focal_length_mm, sensor_height_mm }, near, far: Infinite | At {
+distance } }`. `DepthOfField::Off | ThinLens { aperture_diameter,
+focus_distance, samples }` (perspective only: `samples` pinhole views from a
+fixed golden-angle spiral over the aperture, sheared so the focus plane
+holds still, averaged). The view's centre is the `frame`'s centre.
+
+`Place` takes the same value on its optional `camera` port (no camera: the
+canvas frame's `(x, y)` is the output pixel, as before). Through a camera
+the layer's canvas-frame pose is carried into the world and projected; a
+pixel whose plane point lies outside `near..far` is transparent; a thin lens
+is refused (`Place` is a pinhole; draw through `SceneRender`).
+
+**The camera that frames the canvas** (`w × h`): orthographic, `height = h`,
+`frame = (0, 0, w, h)`, at the world point `(w/2, −h/2, 0)` with no
+rotation, depth `Unclipped`. Through it the canvas-frame point `(u, v, 0)`
+lands on pixel `(u, v)` exactly (the homography is the identity matrix, so
+`Place` is a wire there).
+
+## Nodes
+
+| Kind | Ports → out | Payload | Reach / exact | Replaces |
+|---|---|---|---|---|
+| `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera { focal_px, position }`, `place::Projection` |
+| `SceneMesh` | transform?, joints (variadic), the material's textures → Scene | geometry (`Primitive(Plane \| Box \| Sphere \| Cylinder)` with its tessellation, or `Resource { key }` in `Resources::meshes`), morph (a weight per target), skin (`AsBound \| Posed { inverse_bind }`), material (`MaterialSpec`) | — | `value::Mesh` |
+| `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — (the image comes whole) | a 2D layer in 3D |
+| `SceneEnvironment` | image, transform? → Scene | brightness | — (the image comes whole) | — |
+| `SceneExtrude` | geometry, transform?, the material's textures → Scene | depth, bevel (`None`, `Round { radius, segments }`, `Chamfer { size }`), sides (`Flat`, `Smooth { max_degrees }`), material | — | extruded text and shapes |
+| `SceneLight` | transform? → Scene | light (`SceneLight { colour, kind }`) | — | `value::Light` |
+| `SceneMerge` | scenes (variadic) → Scene | — | — (a wire with one input) | — |
+| `SceneTransform` | scene, transform → Scene | — | — (a wire at the identity) | a scene's parent |
+| `SceneRender` | scene, camera → Image | antialiasing, shadows (`None`, `Maps { size, bias, softness }`), exposure_stops, colour | extent = the camera's frame; exact | the comp camera's 2.5D parallax |
+| `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | extent = the camera's frame; exact | — |
+
+`MaterialSpec { base_colour, alpha, base_colour_texture: Untextured | Port {
+sampler: TextureSampler { resampler, wrap: [ClampToEdge | Repeat |
+MirroredRepeat; 2] } }, maps: { metallic_roughness, normal, occlusion,
+emissive }, shading: Unlit | MetallicRoughness { metallic,
+roughness, emissive }, alpha_mode: Opaque | Mask { cutoff } | Blend, faces:
+Front | Both }` is glTF's metallic-roughness model; anything more
+(transmission, clearcoat …) does not exist here. The ports are
+`base_colour_texture`, `metallic_roughness_texture` (green the roughness,
+blue the metal), `normal_texture` (tangent space, its frame from the texture
+coordinates), `occlusion_texture` (red) and `emissive_texture`; a port's edge
+must match the spec (`Port` with an edge, `Untextured` without), refused by
+the material's field. A map is numbers: its picture is stated linear PixlRGB,
+so nothing converts them.
+
+**Shape.** Morph targets are weighed in first, then the skeleton: edge `k` on
+`joints` is joint `k`'s Transform now, and a vertex follows up to four. A posed
+mesh takes no `transform`.
+
+A `SceneImagePlane`'s pixel `(u, v)` is the canvas-frame point `(u, v, 0)`
+under its `transform`, so a comp layer's pose places it exactly as `Place`
+does. It is drawn from both sides and composites by its alpha (`Blend`).
+`SceneExtrude` fills the path exactly (fill rule, holes by winding, the
+components' `PathOp`s; an inverted path is refused by `geometry`) and builds
+the solid in the frame `(x, −y, z)` of the path's pixels: front cap at
+`z = 0` facing +Z, back at `z = −depth`, flat-shaded or with facets that meet
+at `max_degrees` or less shaded as one curve, planar texture
+coordinates over the path's box; a bevel is applied front and back (at most
+half the depth) by mitred insets of the boundary loops, so a bevel wider than
+a stroke of the outline folds (not detected). One connected part of a path is
+refused by `geometry` past 20 000 flattened edges, or past 40 000 pieces where
+its edges cross. Text: `TextShape →
+TextLayout → GlyphOutlines → SceneExtrude`. A glyph's later contours are
+`PathOp::Join`, so its counters (the hole in an "o") stay open, in 2D and
+extruded alike.
+
+## The renderer (`raster.rs`, `shade.rs`)
+
+The CPU oracle, deterministic: per lens point, every mesh and plane is moved
+into view space, clipped against near and far, projected, culled by its
+`faces` (a world or skin matrix with a negative determinant reverses its
+triangles' winding, as glTF says), and binned into 16 × 16 tiles; tiles run in parallel through
+`crate::par`, triangles in scene order inside each, so the bytes are the same
+at any thread count and a region is the full render cut. Per coverage sample
+(`SamplePattern::Centre`, `OrderedGrid { per_side }`, `RotatedGrid4`) a
+z-buffer keeps the nearest `Opaque`/`Mask` fragment (equal depths keep the
+earlier triangle); `Blend` fragments in front of it are **sorted per sample,
+back to front by depth (equal depths in scene order)** and composited over
+it, so transparent surfaces that pass through each other intersect correctly.
+Interpolation is perspective-correct. Textures are read through the engine's
+one sampler (`warp::PointSampler`, the per-pixel body of `warp::warp`), its
+kernel widened by the fragment's screen derivatives; `Repeat` wraps the
+coordinate and the taps clamp at the edge (a seam filters as clamped).
+Shading is glTF's BRDF (Lambert + GGX, Smith height-correlated visibility,
+Schlick Fresnel, F0 0.04; `α = roughness²` floored at 10⁻³); an ambient
+light lights the diffuse term only. An environment lights both: its diffuse
+part is nine spherical harmonics, its mirrored part the panorama blurred to a
+ladder of roughnesses, weighed by a fitted split sum; occlusion dims ambient
+and environment light only. A pixel is the mean of its samples
+(premultiplied), the mean over lens points for a thin lens; nothing drawn is
+transparent black. The output is 3-channel linear PixlRGB with alpha, its
+`ColourState` the payload's; a value past the stated headroom (past 1.0 when
+`headroom_nits` is `None`) is refused by `colour.headroom_nits` with the
+peak it reached.
+
+**Working memory** is bounded, refused by the node's `scene`: at most 2^24
+triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples
+under blended surfaces' boxes in one tile. A texture is held and uploaded once
+however many materials read it.
+
+**Shadows** (`shadow.rs`): `Shadows::Maps` draws the scene's depth from each
+light through the same rasteriser: one map over the whole scene for a
+directional light, one over a spot's cone (six past 60°), six for a point.
+`Opaque` and `Mask` surfaces block; `Blend` ones do not. A surface is lifted
+along its normal by the stated bias and a texel before it is asked. All of a
+render's maps are held to `limits.max_pixels` together, refused by
+`shadows.Maps.size` before one is drawn. **GPU**:
+both nodes have a kernel (`src/gpu/scene.rs`; graph.md "The GPU executor").
+The shadow maps are drawn on the device first; every map of a material and
+every environment is read there. The environment's nine numbers and blurred
+maps are worked out once, on the CPU, by `SceneEnvironment`.
+**Motion blur**: a `ShutterIntegrate` over the render.
+
+`SceneDepth` runs the visibility half (a pixel-centre sample through the
+lens centre; blended surfaces write no depth) and writes the view depth along
+−Z, `empty_depth` where nothing is. It shares the maths with `SceneRender`,
+not a buffer: the visibility pass is the cheap part.
+
+## The 2D identity (rule)
+
+**A scene that is one unlit image plane, seen through a pinhole camera, is
+`Place`**: `SceneRender` draws it with `Place`'s homography and sampler (the
+same transparent edge, the same kernel widening), whatever its sample
+pattern, then applies the plane's opacity and the exposure (each a no-op at
+1). Through the camera that frames the canvas at the identity pose the
+homography is the identity matrix and the output is the picture's own
+samples, cut. The scene is not a plan-time value, so `SceneRender` decides
+this when the scene arrives rather than as a plan wire; `Place` with the
+same camera is a plan-time wire.
+
+## Comps: `LayerOrdering`
+
+`Comp::ordering` is stated, no default. `Painter` is the `Composite` chain
+in list order (depth never reorders). `DepthSorted` makes every painting
+layer a `SceneImagePlane` (unlit, its opacity curve on the plane) at its
+world pose (`depth` read as the canvas-frame z), merges them, renders one
+`SceneRender` (`RotatedGrid4`, display-referred SDR) through the comp's
+camera, or without one through the camera that frames the canvas, and
+composites it over the canvas. When a layer has a matte, a mask, a blend or a
+shutter of its own, each plane is instead a `SceneDeep`, then `DeepShutter`
+(its shutter) and `DeepLayer` (its blend, and its matte and mask as one
+plane), and one `DeepMerge` and `DeepFlatten` composite them by depth over the
+canvas. A blend meets whatever is behind the layer at each sample; a
+`Dissolve` is refused. A mask that reads a picture reads the canvas, since no
+layer has one backdrop.
+
+The comp camera lowers to a `Camera`: perspective, vertical field of view
+`2·atan(h / (2·focal_px))`, near `focal_px / 1000`, no far plane, its eye at
+the canvas-frame point `(w/2 + x, h/2 + y, z − focal_px)` (`position =
+(x, y, z)`), so the canvas plane is seen at magnification 1.
+
+## glTF 2.0 import (`src/graph/lower/gltf.rs`)
+
+`graph_from_gltf(GltfFile::Json { json, external } | Binary(glb), frame,
+animation: None | Index(i), namespace, limits) -> GltfImport { graph,
+stills, meshes, skipped }`. `serde_json` and a small base64 decoder (no
+crate added: `gltf` would bring a second JSON model and its own image
+decoders). Brought in: the default scene's node tree (`Transform3` from TRS,
+the rotation as Z·Y·X Euler degrees, or `Matrix4`), every triangle primitive
+(strips and fans converted; flat normals where none are given) as a
+`SceneMesh` over `Resources::meshes["mesh<m>/primitive<p>"]`, the material's
+core factors, `alphaMode`, `doubleSided`, `KHR_materials_unlit` and its five
+textures (PNG/JPEG through the engine's decoders, held to `limits`: base
+colour and emission stated sRGB, as `Still` over `stills["image<i>"]`, the
+maps stated linear PixlRGB, over `stills["image<i>/numbers"]`; sampler
+`magFilter` NEAREST → Nearest, LINEAR or none → Bilinear; wraps as stated), cameras
+(`Camera`, outputs `camera/<node>`), `KHR_lights_punctual`, skins (the joints'
+`Transform3`s on the mesh's `joints` port), morph targets, and the chosen
+animation's TRS and weight channels as `Curve::Keys` (LINEAR, STEP; CUBICSPLINE as
+Bézier keys; a rotation's keys as Euler degrees, of the two sets that state
+a key the one nearest the key before, linear between keys). Output `"scene"` is everything merged. Listed in `skipped`, never
+silent: a second texture coordinate set or set of joints, tangents, unknown extensions and attributes, points and lines, a
+camera's aspect ratio, a cubic rotation read linearly. Refused by field:
+an extension the file requires and PIXL does not read, sparse accessors,
+any index or length outside its buffer, a non-finite number, indices that are
+not unsigned integers, an interpolation, wrap or `magFilter` glTF does not
+name, a negative colour factor, an empty morph target, and a file that expands
+(triangles, morph targets, meshes, keys, decoded pictures) past 64 bytes per
+byte of its own, or 1 GiB if that is more. Primitives that name the same
+accessors share their triangles; images of one URI or byte range are decoded
+once.
+
+## Simulations (F3, `src/graph/nodes/sim/`)
+
+`Particles`, `Cloth` and `Fluid`
+each answer a `Scene`, so `SceneRender`, `SceneDepth` and `SceneDeep` draw
+them like anything else.
+
+- **Time.** `SimClock { start, step, keep_every }`. The state at `t` is that of
+  the last whole step at or before it, computed from the first state: the same
+  time is the same scene in whatever order times are asked, at any thread
+  count. At most 100 000 steps.
+- **State** lives in the caller's `RenderCache`, inside its budget: the state
+  asked for and every `keep_every`th. Without a cache every render runs from the
+  start. A state is found by a key over the payload and every pose read up to
+  it, so an edit never meets an old state.
+- **Parameters** are those at the time rendered, for the whole run: a curve on
+  one makes another simulation at every frame. What moves is the `transform`
+  port, read at every step.
+- **Randomness** is keyed by the stated seed and the particle's number.
+- No GPU kernel for the simulation itself: a scene is not a raster value, the
+  solvers are Gauss–Seidel sweeps and keyed `f64` steps whose order is the
+  result, and a state must be the same whoever asks for it. Their pictures are
+  drawn by `SceneRender`'s kernel.
+
+| Kind | Ports | What it does |
+|---|---|---|
+| `Particles` | transform?, camera?, base_colour_texture? | an emitter (point, ball, box, disc; burst and rate), forces, colliders, a life (size, colour, alpha); small solids, or squares facing the `camera` |
+| `Cloth` | transform?, base_colour_texture? | a sheet of points under XPBD in small steps; pins follow `transform`; no self-collision |
+| `Fluid` | transform?, camera? | smoke and flame on a staggered grid, up to 2^26 cells; one cell deep is 2D; drawn as slices across the axis the camera looks along; liquids with a surface are not simulated |
+
+A birth past `max_particles` is counted, not made. A fluid whose numbers
+overflow is refused by `clock.step`.
+
+Forces: `Gravity`, `Wind` (drag), `Attract`, `Vortex`, `Turbulence`. A stated
+acceleration, velocity or strength is within ±1e9, a stated place within ±1e12.
+Colliders: `Plane`, `Ball`, `Room`; they do not move. A particle's colour and
+alpha move in 32 steps over its life (a material each); its size is smooth.
+
+## Deep pictures (F4, `src/graph/nodes/deep/`)
+
+A `Deep` value keeps, for every
+coverage sample of every pixel, each fragment seen through it: depth along the
+camera's −Z, straight colour, alpha, and the blend it meets what is behind it
+with. Pictures made apart then interleave in depth.
+
+| Kind | Ports → out | What it does |
+|---|---|---|
+| `SceneDeep` | scene, camera → Deep | `SceneRender`'s fragments, down to the first solid one. A thin lens is refused |
+| `DeepFromImage` | image, depth? → Deep | a picture at one depth, or at a Depth plane's |
+| `DeepMerge` | deep (variadic) → Deep | interleaves by depth; equal depths keep the edges' order |
+| `DeepHoldout` | deep, holdout → Deep | cuts out what the holdout hides, and leaves the holdout out |
+| `DeepLayer` | deep, mask? → Deep | a blend, an opacity, a mask; opacity and mask scale what each fragment adds to the flattened layer |
+| `DeepShutter` | deep → Deep | the mean over a shutter, fragments at their own depths; those at one depth under one blend are one |
+| `DeepFlatten` | deep, under? → Image | composites, over `under` when there is one |
+
+- `DeepFlatten(SceneDeep)` is `SceneRender` bit for bit at exposure 0 (the
+  scene of one placed plane aside).
+- Pictures meet only on one `SamplePattern`; another is refused.
+- A fragment is a point in depth; a volume is as many as it has slices.
+- At most 2^28 fragments a picture, refused while they are gathered and before
+  the picture is made; at most 2^29 coverage samples, refused before anything.
+- `DeepFlatten` has a GPU kernel (`gpu::scene::deep_flatten`): the fragments go
+  up as one list with each sample's start, and every sample composites its own.
+  The other deep kinds make a `Deep` value, which is not a raster and is always
+  the CPU's: their work is sorting and counting lists of unknown length.
+
+## Not yet
+
+An environment drawn as the background; reflections of the scene in itself.

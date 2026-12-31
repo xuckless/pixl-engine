@@ -1,0 +1,58 @@
+//! `VectorFill`: a `Geometry` filled with a paint.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
+use crate::document::{ResolvedPaint, VectorPaint, fill_coverage, flatten, validate_paint};
+use crate::error::PixlError;
+use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+
+/// The path's interior (its own fill rule, `inverted` honoured), by signed
+/// distance to the flattened outline (`clamp(½ − d)`), painted with `paint`
+/// (a solid, a linear or radial ramp, or a tiled pattern, in canvas
+/// pixels). Alpha is the coverage times the paint's alpha. Several fills
+/// (a `VectorStack`) are several of these under `Composite`s, first at the
+/// bottom.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct VectorFill {
+    /// The document's `[width, height]`; the node's extent.
+    pub canvas: [u32; 2],
+    pub paint: VectorPaint,
+}
+
+impl Op for VectorFill {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new(
+            "geometry",
+            ValueType::Geometry,
+            Arity::Required,
+        )]
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+    fn validate(&self) -> Result<(), PixlError> {
+        check_canvas(self.canvas)?;
+        validate_paint(&self.paint, "paint")
+    }
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Proxy::of(self.canvas, cx.scale).rect()))
+    }
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {
+            return Err(PixlError::invariant(&cx.field, "no geometry to fill"));
+        };
+        let paint = ResolvedPaint::resolve(&self.paint, "paint", &run_ctx(cx, self.canvas))?;
+        let flats = flatten(path);
+        let proxy = Proxy::of(self.canvas, cx.plan.scale);
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
+            fill_coverage(p, &flats, path.fill_rule, path.inverted)
+        });
+        Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
+    }
+}

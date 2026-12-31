@@ -1,0 +1,713 @@
+//! The graph's core: subgraphs against the same nodes flat, the cache's keys,
+//! edit inverses, long chains and the query layer.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pixl_engine::graph::nodes::anim::path_point::PathPoint;
+use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
+use pixl_engine::graph::nodes::constant::Constant;
+use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
+use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
+use pixl_engine::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
+};
+use pixl_engine::graph::nodes::planes::plane_invert::PlaneInvert;
+use pixl_engine::graph::nodes::solid::Solid;
+use pixl_engine::graph::nodes::subgraph::{MAX_SUBGRAPH_DEPTH, Subgraph};
+use pixl_engine::graph::nodes::subgraph_input::SubgraphInput;
+use pixl_engine::graph::query::{
+    GraphView, HitRender, RectF, SnapLine, artboard_roi, hit_test_bounds, hit_test_exact,
+    snap_candidates, snap_point,
+};
+use pixl_engine::graph::value::{ImagePlane, SceneContent, SceneNode, SceneValue, Shading};
+use pixl_engine::graph::{
+    ColourState, Curve, Edit, EvalCx, Graph, Input, Inputs, Node, NodeKind, Op, Output, ParamCurve,
+    Placement, PlanCx, PlaneRole, PlaneValue, PluginNode, PluginOp, PortSpec, Reach, Rect,
+    Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, ValueType,
+    apply_edits, render,
+};
+use pixl_engine::{
+    FillRule, Knot, PathOp, PixlError, Rational, Resampler, Subpath, Threads, Time, VectorPath,
+};
+
+const DISPLAY: ColourState = ColourState {
+    headroom_nits: None,
+    referred: Referred::Display,
+    unbounded: false,
+};
+
+fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
+    Node {
+        uid: Uid(uid),
+        name: String::new(),
+        kind,
+        curves: Vec::new(),
+        inputs: inputs
+            .iter()
+            .map(|&(port, from)| Input {
+                port: port.into(),
+                from: Uid(from),
+            })
+            .collect(),
+    }
+}
+
+fn driven(mut n: Node, path: &str, by: u128) -> Node {
+    n.curves.push(ParamCurve {
+        path: path.into(),
+        curve: Curve::Driven(Uid(by)),
+    });
+    n
+}
+
+fn graph(nodes: Vec<Node>, out: u128) -> Graph {
+    Graph {
+        nodes,
+        outputs: vec![Output {
+            name: "out".into(),
+            from: Uid(out),
+        }],
+    }
+}
+
+fn request(graph: Graph, resources: Resources) -> RenderRequest {
+    RenderRequest {
+        graph,
+        outputs: vec!["out".into()],
+        at: Time::ZERO,
+        span: RenderSpan::Instant,
+        roi: None,
+        scale: Rational { num: 1, den: 1 },
+        placement: Placement::Cpu,
+        threads: Threads::Scoped(1),
+        limits: None,
+        cancel: None,
+        cache: None,
+        resources,
+    }
+}
+
+fn only(req: RenderRequest) -> Result<Value, PixlError> {
+    Ok(render(req)?.outputs.remove(0).1)
+}
+
+fn samples(v: &Value) -> Vec<f32> {
+    match v {
+        Value::Image(i) => i.rgb.cpu().unwrap().to_vec(),
+        Value::Plane(p) => p.data.to_vec(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A `w × h` RGB ramp, linear PixlRGB as it stands.
+fn pixels(w: u32, h: u32, scale: f32) -> Arc<CallerPixels> {
+    let n = (w * h * 3) as usize;
+    Arc::new(CallerPixels {
+        width: w,
+        height: h,
+        channels: 3,
+        samples: PixelSamples::F32((0..n).map(|i| scale * i as f32 / n as f32).collect()),
+    })
+}
+
+fn empty() -> Resources {
+    Resources {
+        stills: HashMap::new(),
+        plugins: HashMap::new(),
+        frame_sources: HashMap::new(),
+        audio_sources: HashMap::new(),
+        files: HashMap::new(),
+        model_sessions: Vec::new(),
+        fonts: HashMap::new(),
+        gpu_frames: HashMap::new(),
+        meshes: HashMap::new(),
+        pixels: HashMap::new(),
+    }
+}
+
+fn with_pixels(p: Arc<CallerPixels>) -> Resources {
+    Resources {
+        pixels: HashMap::from([("frame".to_string(), p)]),
+        ..empty()
+    }
+}
+
+fn source() -> NodeKind {
+    NodeKind::PixelSource(PixelSource {
+        key: "frame".into(),
+        colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+        range: SignalRange::Full,
+        alpha: PixelAlpha::None,
+    })
+}
+
+#[test]
+fn a_new_resource_under_a_key_is_not_served_from_the_cache() {
+    let cache = RenderCache::new(1 << 20);
+    let run = |p: &Arc<CallerPixels>| {
+        let mut req = request(
+            graph(vec![node(1, source(), &[])], 1),
+            with_pixels(p.clone()),
+        );
+        req.cache = Some(cache.clone());
+        let report = render(req).unwrap();
+        (samples(&report.outputs[0].1), report.nodes[0].cache_hit)
+    };
+    let (a, b) = (pixels(4, 4, 0.25), pixels(4, 4, 0.5));
+    let first = run(&a);
+    assert!(!first.1);
+    assert_eq!(run(&a), (first.0.clone(), true), "the same resource");
+    let second = run(&b);
+    assert!(!second.1, "another resource under the key");
+    let doubled: Vec<f32> = first.0.iter().map(|v| v * 2.0).collect();
+    assert_eq!(second.0, doubled);
+}
+
+// ── Subgraphs ───────────────────────────────────────────────────────────────
+
+fn input(uid: u128, name: &str, value_type: ValueType) -> Node {
+    let kind = NodeKind::SubgraphInput(SubgraphInput {
+        name: name.into(),
+        value_type,
+    });
+    node(uid, kind, &[])
+}
+
+fn sub(inner: Graph) -> NodeKind {
+    NodeKind::Subgraph(Subgraph {
+        graph: Box::new(inner),
+        output: "out".into(),
+    })
+}
+
+fn blur() -> NodeKind {
+    NodeKind::PlaneBlur(PlaneBlur { sigma: 0.0 })
+}
+
+fn sigma() -> NodeKind {
+    NodeKind::Constant(Constant { value: 1.5 })
+}
+
+/// source → luma → blur (σ driven) flat, and the same wrapped with an Image,
+/// a Plane and a Scalar input, one and two levels deep.
+fn flat_and_wrapped() -> [(&'static str, Graph); 4] {
+    let luma = || NodeKind::LumaToPlane(LumaToPlane {});
+    let flat = graph(
+        vec![
+            node(1, source(), &[]),
+            node(2, luma(), &[("image", 1)]),
+            node(3, sigma(), &[]),
+            driven(node(4, blur(), &[("plane", 2)]), "/sigma", 3),
+        ],
+        4,
+    );
+    let image_in = graph(
+        vec![
+            input(10, "image", ValueType::Image),
+            input(11, "sigma", ValueType::Scalar),
+            node(12, luma(), &[("image", 10)]),
+            driven(node(13, blur(), &[("plane", 12)]), "/sigma", 11),
+        ],
+        13,
+    );
+    let plane_in = graph(
+        vec![
+            input(20, "plane", ValueType::Plane),
+            input(21, "sigma", ValueType::Scalar),
+            driven(node(22, blur(), &[("plane", 20)]), "/sigma", 21),
+        ],
+        22,
+    );
+    let deep = graph(
+        vec![
+            input(30, "image", ValueType::Image),
+            input(31, "sigma", ValueType::Scalar),
+            node(32, sub(image_in.clone()), &[("image", 30), ("sigma", 31)]),
+        ],
+        32,
+    );
+    let outer = |inner: Graph| {
+        graph(
+            vec![
+                node(1, source(), &[]),
+                node(3, sigma(), &[]),
+                node(5, sub(inner), &[("image", 1), ("sigma", 3)]),
+            ],
+            5,
+        )
+    };
+    let planes = graph(
+        vec![
+            node(1, source(), &[]),
+            node(2, luma(), &[("image", 1)]),
+            node(3, sigma(), &[]),
+            node(5, sub(plane_in), &[("plane", 2), ("sigma", 3)]),
+        ],
+        5,
+    );
+    [
+        ("flat", flat),
+        ("image and scalar inputs", outer(image_in)),
+        ("plane input", planes),
+        ("two levels", outer(deep)),
+    ]
+}
+
+#[test]
+fn a_subgraph_makes_what_its_nodes_make_flat() {
+    let res = with_pixels(pixels(16, 12, 1.0));
+    let roi = Rect::new(3, 2, 7, 5);
+    let [(_, flat), wrapped @ ..] = flat_and_wrapped();
+    let full = only(request(flat, res.clone())).unwrap();
+    let cut = match &full {
+        Value::Plane(p) => PlaneValue::cut(p, roi).data.to_vec(),
+        other => panic!("{other:?}"),
+    };
+    for (name, g) in wrapped {
+        assert_eq!(
+            samples(&only(request(g.clone(), res.clone())).unwrap()),
+            samples(&full),
+            "{name}"
+        );
+        let mut req = request(g, res.clone());
+        req.roi = Some(roi);
+        req.threads = Threads::Scoped(7);
+        assert_eq!(samples(&only(req).unwrap()), cut, "{name}, a region");
+    }
+}
+
+fn refused_by(g: Graph, res: Resources) -> (String, String) {
+    match only(request(g, res)) {
+        Err(PixlError::InvalidRequest { field, detail }) => (field, detail),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn subgraph_refusals_name_the_field() {
+    let res = with_pixels(pixels(4, 4, 1.0));
+    let with_inner = |inner: Graph, ports: &[(&str, u128)]| {
+        graph(vec![node(1, source(), &[]), node(5, sub(inner), ports)], 5)
+    };
+    let plain = || graph(vec![input(10, "image", ValueType::Image)], 10);
+    let mut twice = plain();
+    twice.nodes.push(input(11, "image", ValueType::Image));
+    let mut missing = plain();
+    missing.outputs.clear();
+    let mut nested = plain();
+    for _ in 0..MAX_SUBGRAPH_DEPTH {
+        nested = graph(
+            vec![
+                input(10, "image", ValueType::Image),
+                node(12, sub(nested), &[("image", 10)]),
+            ],
+            12,
+        );
+    }
+    for (name, inner, field) in [
+        ("duplicate input name", twice, "nodes[5].graph"),
+        ("missing output", missing, "nodes[5].output"),
+        ("too deep", nested, "nodes[5].graph"),
+    ] {
+        let got = refused_by(with_inner(inner, &[("image", 1)]), res.clone());
+        assert!(got.0.ends_with(&field[6..]), "{name}: {got:?}");
+    }
+
+    // A parameter computed from a geometry input, and read while planning:
+    // the first point is the second's parent.
+    let point = || {
+        NodeKind::PathPoint(PathPoint {
+            progress: 0.5,
+            orient: false,
+        })
+    };
+    let param = graph(
+        vec![
+            input(10, "path", ValueType::Geometry),
+            node(11, point(), &[("path", 10)]),
+            node(12, point(), &[("path", 10), ("parent", 11)]),
+        ],
+        12,
+    );
+    let knot = |x: f32| Knot {
+        anchor: [x, 0.0],
+        in_ctrl: [x, 0.0],
+        out_ctrl: [x, 0.0],
+    };
+    let line = VectorPath {
+        subpaths: vec![Subpath {
+            closed: false,
+            knots: vec![knot(0.0), knot(8.0)],
+            op: PathOp::Combine,
+        }],
+        fill_rule: FillRule::NonZero,
+        inverted: false,
+    };
+    let outer = graph(
+        vec![
+            node(1, NodeKind::PathLiteral(PathLiteral { path: line }), &[]),
+            node(5, sub(param), &[("path", 1)]),
+        ],
+        5,
+    );
+    let (field, detail) = refused_by(outer, empty());
+    assert!(field.ends_with("graph"), "{field}");
+    assert!(detail.contains("feeds a parameter"), "{detail}");
+}
+
+/// Planning used to ask each level `1 + inputs` times: 3²⁰ plans here.
+#[test]
+fn nested_subgraphs_plan_once_a_level() {
+    let mut inner = graph(
+        vec![
+            input(10, "plane", ValueType::Plane),
+            input(11, "sigma", ValueType::Scalar),
+            driven(node(12, blur(), &[("plane", 10)]), "/sigma", 11),
+        ],
+        12,
+    );
+    for _ in 0..20 {
+        inner = graph(
+            vec![
+                input(10, "plane", ValueType::Plane),
+                input(11, "sigma", ValueType::Scalar),
+                node(12, sub(inner), &[("plane", 10), ("sigma", 11)]),
+            ],
+            12,
+        );
+    }
+    let g = graph(
+        vec![
+            node(1, source(), &[]),
+            node(2, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]),
+            node(3, sigma(), &[]),
+            node(5, sub(inner), &[("plane", 2), ("sigma", 3)]),
+        ],
+        5,
+    );
+    only(request(g, with_pixels(pixels(8, 8, 1.0)))).unwrap();
+}
+
+/// A plug-in that makes a plane of ones.
+struct Ones;
+
+impl PluginOp for Ones {
+    fn build(&self, _: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError> {
+        Ok(Arc::new(Ones))
+    }
+}
+
+impl Op for Ones {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Plane
+    }
+    fn extent(&self, _: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Rect::new(0, 0, 2, 2)))
+    }
+    fn reach(&self, _: Rect, _: usize, _: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, _: &Inputs) -> Result<Value, PixlError> {
+        let rect = cx.rect.unwrap();
+        Ok(Value::Plane(Arc::new(PlaneValue {
+            rect,
+            data: vec![1.0; 4],
+            role: PlaneRole::Coverage,
+        })))
+    }
+}
+
+#[test]
+fn a_subgraph_of_a_plugin_has_the_plugins_output_type() {
+    let ones = NodeKind::Plugin(PluginNode {
+        id: "ones".into(),
+        params: serde_json::Value::Null,
+    });
+    let inner = graph(vec![node(10, ones, &[])], 10);
+    let nested = graph(vec![node(20, sub(inner), &[])], 20);
+    let g = graph(
+        vec![
+            node(1, sub(nested), &[]),
+            node(2, NodeKind::PlaneInvert(PlaneInvert {}), &[("plane", 1)]),
+        ],
+        2,
+    );
+    let res = Resources {
+        plugins: HashMap::from([("ones".to_string(), Arc::new(Ones) as Arc<dyn PluginOp>)]),
+        ..empty()
+    };
+    assert_eq!(samples(&only(request(g, res)).unwrap()), vec![0.0; 4]);
+}
+
+// ── Cache budget ────────────────────────────────────────────────────────────
+
+/// A scene holds its pictures: the budget must count them.
+#[test]
+fn a_scene_counts_the_pictures_it_holds() {
+    let res = with_pixels(pixels(16, 12, 1.0));
+    let Value::Image(image) = only(request(graph(vec![node(1, source(), &[])], 1), res)).unwrap()
+    else {
+        panic!("a picture");
+    };
+    let plane = SceneNode {
+        world: [0.0; 16],
+        content: SceneContent::ImagePlane(ImagePlane {
+            image,
+            resampler: Resampler::Bilinear,
+            opacity: 1.0,
+            shading: Shading::Unlit,
+        }),
+    };
+    let scene = SceneValue {
+        materials: Vec::new(),
+        nodes: vec![plane],
+    };
+    assert_eq!(Value::Scene(Arc::new(scene)).bytes(), 16 * 12 * 3 * 4);
+}
+
+// ── Long chains ─────────────────────────────────────────────────────────────
+
+/// On a small stack: planning must not recurse once a node.
+#[test]
+fn a_long_chain_does_not_grow_the_stack() {
+    const LEN: u128 = 20_000;
+    let mut curves = vec![node(1, sigma(), &[])];
+    curves.extend((2..=LEN).map(|i| driven(node(i, sigma(), &[]), "/value", i - 1)));
+    let black = NodeKind::Solid(Solid {
+        rect: Rect::new(0, 0, 1, 1),
+        rgb: [0.0; 3],
+        alpha: 1.0,
+        colour: DISPLAY,
+    });
+    let mut edges = vec![
+        node(1, black, &[]),
+        node(2, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]),
+    ];
+    edges.extend((3..=LEN).map(|i| {
+        node(
+            i,
+            NodeKind::PlaneInvert(PlaneInvert {}),
+            &[("plane", i - 1)],
+        )
+    }));
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let v = only(request(graph(curves, LEN), empty())).unwrap();
+            assert!(matches!(v, Value::Scalar(x) if x == 1.5), "{v:?}");
+            // An even number of inversions of black.
+            let v = only(request(graph(edges, LEN), empty())).unwrap();
+            assert_eq!(samples(&v), [0.0]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// ── Edits ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn every_edits_inverse_restores_the_graph() {
+    let c = |uid| node(uid, sigma(), &[]);
+    let luma = NodeKind::LumaToPlane(LumaToPlane {});
+    let base = graph(
+        vec![
+            c(1),
+            driven(c(2), "/value", 1),
+            node(3, luma, &[("image", 9)]),
+        ],
+        2,
+    );
+    let uid = Uid(1);
+    let add = |n: Node, index| Edit::AddNode { node: n, index };
+    let curve = |uid: u128, curve| Edit::SetCurve {
+        uid: Uid(uid),
+        path: "/value".into(),
+        curve,
+    };
+    let output = |name: &str, from: Option<u128>| Edit::SetOutput {
+        name: name.into(),
+        from: from.map(Uid),
+    };
+    let param = |path: &str, value| Edit::SetParam {
+        uid,
+        path: path.into(),
+        value,
+    };
+    let connect = |from: Option<u128>| Edit::Connect {
+        uid: Uid(3),
+        port: "image".into(),
+        from: from.map(Uid),
+    };
+    let rows: Vec<(&str, Vec<Edit>)> = vec![
+        ("param", vec![param("/value", 4.0.into())]),
+        (
+            "whole payload",
+            vec![param("", serde_json::json!({ "value": 4.0 }))],
+        ),
+        ("curve added", vec![curve(1, Some(Curve::Constant(2.0)))]),
+        ("curve replaced", vec![curve(2, Some(Curve::Constant(2.0)))]),
+        ("curve removed", vec![curve(2, None)]),
+        ("no curve removed", vec![curve(1, None)]),
+        ("add", vec![add(c(4), 1)]),
+        // `3` already names 9: undoing the add must leave that edge.
+        ("add a node an edge already names", vec![add(c(9), 0)]),
+        (
+            "add the driven before its driver",
+            vec![add(driven(c(4), "/value", 5), 0), add(c(5), 0)],
+        ),
+        (
+            "curve before its driver",
+            vec![curve(1, Some(Curve::Driven(Uid(5)))), add(c(5), 0)],
+        ),
+        (
+            "remove with edges and outputs",
+            vec![connect(Some(2)), Edit::RemoveNode { uid: Uid(2) }],
+        ),
+        ("take", vec![Edit::TakeNode { uid }]),
+        ("connect", vec![connect(Some(1))]),
+        ("disconnect", vec![connect(None)]),
+        (
+            "rename",
+            vec![Edit::Rename {
+                uid,
+                name: "a".into(),
+            }],
+        ),
+        ("move down", vec![Edit::MoveNode { uid, index: 2 }]),
+        (
+            "move up",
+            vec![Edit::MoveNode {
+                uid: Uid(3),
+                index: 0,
+            }],
+        ),
+        ("output added", vec![output("b", Some(1))]),
+        ("output moved", vec![output("out", Some(1))]),
+        ("output removed", vec![output("out", None)]),
+        (
+            "replace",
+            vec![Edit::ReplaceNode {
+                uid,
+                node: node(1, sigma(), &[("x", 2)]),
+            }],
+        ),
+        (
+            "outputs",
+            vec![Edit::SetOutputs {
+                outputs: Vec::new(),
+            }],
+        ),
+    ];
+    for (name, edits) in rows {
+        let (made, undo) = apply_edits(&base, &edits).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (back, redo) = apply_edits(&made, &undo).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(back, base, "{name}");
+        assert_eq!(apply_edits(&back, &redo).unwrap().0, made, "{name}, redone");
+    }
+    for (name, edit, field) in [
+        ("remove a driver", Edit::RemoveNode { uid }, "edits[0].uid"),
+        ("add twice", add(c(1), 0), "edits[0].node.uid"),
+        ("add past the end", add(c(4), 9), "edits[0].index"),
+    ] {
+        match apply_edits(&base, &[edit]) {
+            Err(PixlError::InvalidRequest { field: f, .. }) => assert_eq!(f, field, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_edit_with_a_misspelled_or_missing_field_is_not_read() {
+    let uid = serde_json::to_value(Uid(1)).unwrap();
+    let rows = [
+        serde_json::json!({ "SetCurve": { "uid": uid, "path": "/value", "curv": null } }),
+        serde_json::json!({ "SetCurve": { "uid": uid, "path": "/value" } }),
+        serde_json::json!({ "Connect": { "uid": uid, "port": "image", "form": uid } }),
+        serde_json::json!({ "SetOutput": { "name": "out" } }),
+    ];
+    for row in rows {
+        assert!(
+            serde_json::from_value::<Edit>(row.clone()).is_err(),
+            "{row}"
+        );
+    }
+    let stated = serde_json::json!({ "SetOutput": { "name": "out", "from": null } });
+    assert!(serde_json::from_value::<Edit>(stated).is_ok());
+}
+
+// ── Queries ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn bounds_hits_and_snapping() {
+    let solid = |x, alpha| {
+        NodeKind::Solid(Solid {
+            rect: Rect::new(x, 0, 10, 10),
+            rgb: [0.5; 3],
+            alpha,
+            colour: DISPLAY,
+        })
+    };
+    let g = graph(
+        vec![node(1, solid(0, 1.0), &[]), node(2, solid(5, 0.0), &[])],
+        1,
+    );
+    let view = GraphView::new(&g, &empty());
+    let layers = [Uid(1), Uid(2)];
+    let at = Time::ZERO;
+    assert_eq!(view.bounds(Uid(2), at).unwrap(), Rect::new(5, 0, 10, 10));
+    let with = HitRender {
+        threads: 1,
+        limits: None,
+        cancel: None,
+    };
+    // (point, hit by bounds, hit by alpha): bounds are half open.
+    for (p, bounds, exact) in [
+        ([7.0, 5.0], Some(2), Some(1)),
+        ([10.0, 5.0], Some(2), None),
+        ([15.0, 5.0], None, None),
+        ([0.0, 0.0], Some(1), Some(1)),
+    ] {
+        let got = hit_test_bounds(&view, &layers, at, p[0], p[1]).unwrap();
+        assert_eq!(got, bounds.map(Uid), "{p:?} bounds");
+        let got = hit_test_exact(&view, &layers, at, p[0], p[1], &with).unwrap();
+        assert_eq!(got, exact.map(Uid), "{p:?} exact");
+    }
+    let lines = snap_candidates(&view, &[Uid(2)], at, Rect::new(0, 0, 100, 50)).unwrap();
+    for line in [
+        SnapLine::Vertical(50.0),
+        SnapLine::Horizontal(25.0),
+        SnapLine::Vertical(5.0),
+        SnapLine::Vertical(10.0),
+        SnapLine::Vertical(15.0),
+    ] {
+        assert!(lines.contains(&line), "{line:?}");
+    }
+    // x is within 2 of the line at 15; y has none within 2.
+    assert_eq!(snap_point(&lines, [16.0, 33.0], 2.0).unwrap(), [15.0, 33.0]);
+    assert_eq!(snap_point(&lines, [18.0, 33.0], 2.0).unwrap(), [18.0, 33.0]);
+    assert!(snap_point(&lines, [0.0, 0.0], -1.0).is_err());
+
+    let canvas = Rect::new(0, 0, 100, 50);
+    let rect = |x, y, width, height| RectF {
+        x,
+        y,
+        width,
+        height,
+    };
+    assert_eq!(
+        artboard_roi(canvas, rect(-4.0, 10.4, 20.0, 10.0)).unwrap(),
+        Rect::new(0, 10, 16, 10)
+    );
+    for bad in [
+        rect(200.0, 0.0, 5.0, 5.0),
+        rect(0.0, 0.0, 0.0, 5.0),
+        rect(f32::NAN, 0.0, 5.0, 5.0),
+    ] {
+        assert!(artboard_roi(canvas, bad).is_err(), "{bad:?}");
+    }
+}

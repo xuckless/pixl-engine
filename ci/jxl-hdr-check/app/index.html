@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIXL JPEG XL HDR check</title>
+<style>
+  :root { --bg: #262626; --fg: #e8e8e8; --muted: #a8a8a8; --card: #313131; --ok: #7fd18b; --no: #ff8c7a; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 32px 0 8px; }
+  p { margin: 4px 0 12px; max-width: 80ch; }
+  .muted { color: var(--muted); }
+  .env { background: var(--card); border-radius: 8px; padding: 12px; font: 13px/1.5 ui-monospace, Menlo, monospace;
+         white-space: pre-wrap; }
+  .row { background: var(--card); border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .row h3 { margin: 0 0 4px; font-size: 16px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+  .pair figure { margin: 0; }
+  .pair img, .pair canvas { width: 100%; height: auto; display: block; background: #000; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .auto { font: 13px ui-monospace, Menlo, monospace; }
+  .auto.ok { color: var(--ok); } .auto.no { color: var(--no); }
+  .marks { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .marks input[type=text] { flex: 1; min-width: 240px; background: #1c1c1c; color: var(--fg);
+                            border: 1px solid #555; border-radius: 4px; padding: 4px 6px; }
+  .white { display: inline-block; width: 64px; height: 24px; background: #fff; vertical-align: middle;
+           border-radius: 3px; margin-right: 6px; }
+  button { font-size: 15px; padding: 8px 18px; border-radius: 6px; border: 0; background: #8cc4ff; color: #000; }
+  #saved { margin-left: 12px; }
+  @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>PIXL JPEG XL HDR check</h1>
+<p class="muted">Each file on the left, beside its SDR picture on the right. On an HDR screen, "HDR" means the
+bright parts glow brighter than this white box: <span class="white"></span> For each row choose one mark,
+add a few words if something looks wrong, then press <b>Save results</b> at the bottom.</p>
+<div class="env" id="env">reading…</div>
+
+<h2>Controls: formats Chromium shows in HDR</h2>
+<p class="muted">If A and B do not show HDR, the screen is not in HDR (brightness at full, Low Power Mode,
+an SDR screen) and the rows below cannot be judged: say so and stop.</p>
+
+<div class="row" data-row="A"><h3>A · the mountain as a PQ AVIF</h3>
+  <div class="pair"><figure><img data-file="04-mountain-pq.avif" alt="A"><figcaption>04-mountain-pq.avif · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR) · <span class="auto"></span></figcaption></figure></div></div>
+
+<div class="row" data-row="B"><h3>B · the step chart as a PQ AVIF</h3>
+  <p class="muted">Top row, left to right: ½, 1, 2, 4, 8 and 16 times SDR white. In HDR each patch from the
+  second on is brighter than the one before it, up to what the screen can show. The ramp below runs from ¼ to
+  16 times white and keeps brightening past its first third.</p>
+  <div class="pair"><figure><img data-file="13-chart-pq.avif" alt="B"><figcaption>13-chart-pq.avif · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="14-chart-sdr.png" alt="SDR"><figcaption>14-chart-sdr.png (SDR) · <span class="auto"></span></figcaption></figure></div></div>
+
+<h2>The question: JPEG XL in PQ</h2>
+<p class="muted">The same pictures as A and B, as JPEG XL. Each should look like its control above. If a row
+shows HDR, compare its brightest parts with its control (A for the mountain, B for the chart) and write
+<b>same</b>, <b>dimmer</b> or <b>brighter</b> in its box: on the build machine, Chromium tone maps a JPEG XL as if it
+stated no peak brightness, which an AVIF does state.</p>
+
+<div class="row" data-row="C"><h3>C · the mountain as a lossless PQ JPEG XL</h3>
+  <div class="pair"><figure><img data-file="03-mountain-pq-lossless.jxl" alt="C"><figcaption>03-mountain-pq-lossless.jxl · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR)</figcaption></figure></div></div>
+
+<div class="row" data-row="D"><h3>D · the mountain as a lossy PQ JPEG XL (the preview)</h3>
+  <div class="pair"><figure><img data-file="02-mountain-pq-lossy.jxl" alt="D"><figcaption>02-mountain-pq-lossy.jxl · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR)</figcaption></figure></div></div>
+
+<div class="row" data-row="E"><h3>E · the step chart as a lossless PQ JPEG XL</h3>
+  <div class="pair"><figure><img data-file="11-chart-pq-lossless.jxl" alt="E"><figcaption>11-chart-pq-lossless.jxl · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="14-chart-sdr.png" alt="SDR"><figcaption>14-chart-sdr.png (SDR)</figcaption></figure></div></div>
+
+<div class="row" data-row="F"><h3>F · the step chart as a lossy PQ JPEG XL</h3>
+  <div class="pair"><figure><img data-file="12-chart-pq-lossy.jxl" alt="F"><figcaption>12-chart-pq-lossy.jxl · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="14-chart-sdr.png" alt="SDR"><figcaption>14-chart-sdr.png (SDR)</figcaption></figure></div></div>
+
+<h2>The master's other outputs: gain maps</h2>
+<p class="muted">An SDR picture with a map that lifts it to HDR. A viewer that reads the map shows HDR; one that
+does not shows the SDR picture, which is correct for it.</p>
+
+<div class="row" data-row="G"><h3>G · the mountain as a JPEG with a gain map</h3>
+  <div class="pair"><figure><img data-file="05-mountain-gainmap.jpg" alt="G"><figcaption>05-mountain-gainmap.jpg · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR)</figcaption></figure></div></div>
+
+<div class="row" data-row="H"><h3>H · the mountain as an AVIF with a gain map</h3>
+  <div class="pair"><figure><img data-file="06-mountain-gainmap.avif" alt="H"><figcaption>06-mountain-gainmap.avif · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR)</figcaption></figure></div></div>
+
+<h2>The fallback: half floats on an HDR canvas</h2>
+<p class="muted">The master's own numbers (linear light, 1.0 = SDR white), drawn by the page on a WebGPU canvas in
+extended range, the way Playroom would draw them if JPEG XL does not show HDR. The middle tones should match the
+SDR picture beside it. If the whole canvas looks washed out or too dark, write that.</p>
+
+<div class="row" data-row="I"><h3>I · the mountain on an HDR canvas</h3>
+  <div class="pair"><figure><canvas data-pixels="21-mountain.f16"></canvas><figcaption>21-mountain.f16 · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="01-mountain-sdr.jpg" alt="SDR"><figcaption>01-mountain-sdr.jpg (SDR)</figcaption></figure></div></div>
+
+<div class="row" data-row="J"><h3>J · the step chart on an HDR canvas</h3>
+  <div class="pair"><figure><canvas data-pixels="22-chart.f16"></canvas><figcaption>22-chart.f16 · <span class="auto"></span></figcaption></figure>
+  <figure><img data-file="14-chart-sdr.png" alt="SDR"><figcaption>14-chart-sdr.png (SDR)</figcaption></figure></div></div>
+
+<h2>Save</h2>
+<p class="muted">Marks: <b>H</b> shows HDR (brighter than the white box) · <b>S</b> shows a normal SDR picture ·
+<b>x</b> shows nothing · <b>~</b> shows but looks wrong (say how).</p>
+<p><button id="save">Save results</button><span id="saved" class="muted"></span></p>
+<script src="check.js"></script>
+</body>
+</html>

@@ -1,0 +1,1642 @@
+//! The CPU oracle for scenes: a deterministic triangle rasteriser.
+//!
+//! Per lens point (one for a pinhole): every mesh and image plane is moved
+//! into view space, clipped against the camera's near and far planes,
+//! projected, culled by its faces and binned into 16 × 16 pixel tiles.
+//! Tiles run in parallel (`crate::par`); inside a tile, triangles run in
+//! scene order, so the output is the same at any thread count and a region
+//! is the full render cut (every sample depends on its own position only).
+//!
+//! Per coverage sample: a z-buffer keeps the nearest `Opaque` or `Mask`
+//! fragment (equal depths keep the earlier triangle; a `Mask` fragment
+//! whose alpha is under its cutoff is not there); `Blend` fragments in
+//! front of it are kept, sorted back to front by depth (equal depths in
+//! scene order) and composited over it, so intersecting transparent
+//! surfaces resolve per sample. Interpolation is perspective-correct;
+//! textures are read through the engine's one sampler
+//! (`warp::PointSampler`), its kernel widened by the fragment's screen
+//! derivatives. A pixel is the mean of its samples (premultiplied), the
+//! mean over lens points for a thin lens. Nothing is drawn where nothing
+//! is: transparent black.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use std::sync::atomic::AtomicU64;
+
+use serde::{Deserialize, Serialize};
+
+use super::super::transform3::{inv3, mul};
+use super::Texels;
+use super::camera::Projector;
+use super::deform;
+use super::environment;
+use super::shade::{self, Lighting, Surface, V3, WorldLight, dot, point, sub, unit};
+use super::shadow::{self, Shadow, ShadowView, Shadows};
+use crate::error::PixlError;
+use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
+use crate::graph::value::{
+    AlphaMode, CameraValue, Faces, MeshGeometry, SceneContent, SceneMaterial, SceneTexture,
+    SceneValue, Shading, TextureSampler, TextureWrap,
+};
+use crate::graph::{ImageValue, Rect};
+use crate::limits::{Cap, Limits};
+use crate::par;
+use crate::warp::{PointSampler, Sample};
+
+/// Where a pixel's coverage samples sit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum SamplePattern {
+    /// One sample at the pixel's centre (aliased edges).
+    Centre,
+    /// `per_side × per_side` samples on a regular grid (`1..=8`).
+    OrderedGrid { per_side: u32 },
+    /// Four samples on the rotated grid (offsets ⅛, ⅜, ⅝, ⅞ turned).
+    RotatedGrid4,
+}
+
+impl SamplePattern {
+    pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
+        match *self {
+            SamplePattern::Centre | SamplePattern::RotatedGrid4 => Ok(()),
+            SamplePattern::OrderedGrid { per_side } => {
+                if (1..=8).contains(&per_side) {
+                    Ok(())
+                } else {
+                    Err(PixlError::invalid(
+                        &format!("{field}.per_side"),
+                        "must be in 1..=8",
+                    ))
+                }
+            }
+        }
+    }
+
+    /// The samples' offsets inside a pixel (`0..1` on each axis).
+    pub(crate) fn offsets(&self) -> Vec<[f64; 2]> {
+        match *self {
+            SamplePattern::Centre => vec![[0.5, 0.5]],
+            SamplePattern::OrderedGrid { per_side } => {
+                let n = f64::from(per_side);
+                (0..per_side * per_side)
+                    .map(|k| {
+                        [
+                            (f64::from(k % per_side) + 0.5) / n,
+                            (f64::from(k / per_side) + 0.5) / n,
+                        ]
+                    })
+                    .collect()
+            }
+            SamplePattern::RotatedGrid4 => vec![
+                [0.375, 0.125],
+                [0.875, 0.375],
+                [0.125, 0.625],
+                [0.625, 0.875],
+            ],
+        }
+    }
+}
+
+const TILE: u32 = 16;
+
+/// The most triangles a scene is drawn from: every mesh node projects its own,
+/// a few hundred bytes each, so shared geometry drawn many times adds up.
+const MAX_TRIANGLES: u64 = 1 << 24;
+
+/// The most entries the tile lists of one view hold (4 bytes each): triangles
+/// times the tiles each one's box meets.
+const MAX_BIN_ENTRIES: u64 = 1 << 27;
+
+/// The most blended fragments one tile may keep waiting (24 bytes each, one
+/// tile a thread): 1024 layers at 64 samples a pixel.
+const MAX_TILE_BLENDED: u64 = 1 << 24;
+
+/// What a render makes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Output {
+    /// Shaded colour and coverage at these sample offsets.
+    Colour,
+    /// The nearest opaque surface's depth at the pixel's centre; `empty`
+    /// where there is none.
+    Depth { empty: f32 },
+}
+
+/// A material as the rasteriser reads it.
+struct Mat<'a> {
+    base: [f32; 3],
+    alpha: f32,
+    textures: Vec<(Arc<Texels>, TextureSampler)>,
+    /// Which of them is the base colour's, and the maps'.
+    base_texture: Option<usize>,
+    maps: Maps,
+    shading: &'a Shading,
+    alpha_mode: AlphaMode,
+    faces: Faces,
+}
+
+/// A material's maps, by their places among its textures.
+#[derive(Default)]
+struct Maps {
+    metallic_roughness: Option<usize>,
+    normal: Option<(usize, f64)>,
+    occlusion: Option<(usize, f64)>,
+    emissive: Option<usize>,
+}
+
+/// A projected triangle.
+struct Tri {
+    xy: [[f64; 2]; 3],
+    /// 1 / w per vertex (perspective-correct weights).
+    inv_w: [f64; 3],
+    depth: [f64; 3],
+    world: [V3; 3],
+    normal: [V3; 3],
+    uv: [[f64; 2]; 3],
+    /// Twice the signed screen area. Screen y runs down, so the front, which
+    /// is counter-clockwise in the world, is negative.
+    area: f64,
+    mat: usize,
+    /// The scene node it came from (ties between blended fragments).
+    order: usize,
+}
+
+/// One vertex in view space with what it carries.
+#[derive(Clone, Copy)]
+struct Vert {
+    view: V3,
+    world: V3,
+    normal: V3,
+    uv: [f64; 2],
+}
+
+fn lerp_vert(a: &Vert, b: &Vert, t: f64) -> Vert {
+    let l3 = |p: V3, q: V3| [0, 1, 2].map(|i| p[i] + (q[i] - p[i]) * t);
+    Vert {
+        view: l3(a.view, b.view),
+        world: l3(a.world, b.world),
+        normal: l3(a.normal, b.normal),
+        uv: [
+            a.uv[0] + (b.uv[0] - a.uv[0]) * t,
+            a.uv[1] + (b.uv[1] - a.uv[1]) * t,
+        ],
+    }
+}
+
+/// `poly` cut to `keep(depth) ≥ 0` (Sutherland–Hodgman on one plane).
+fn clip(poly: Vec<Vert>, keep: impl Fn(f64) -> f64) -> Vec<Vert> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let (a, b) = (&poly[i], &poly[(i + 1) % poly.len()]);
+        let (ka, kb) = (keep(-a.view[2]), keep(-b.view[2]));
+        if ka >= 0.0 {
+            out.push(*a);
+        }
+        if (ka >= 0.0) != (kb >= 0.0) {
+            out.push(lerp_vert(a, b, ka / (ka - kb)));
+        }
+    }
+    out
+}
+
+/// The normal matrix (inverse transpose of the linear part) of `m`.
+pub(crate) fn normal_matrix(m: &[f64; 16]) -> [f64; 9] {
+    let l = [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]];
+    match inv3(&l) {
+        // Transposed inverse, row-major.
+        Some(i) => [i[0], i[3], i[6], i[1], i[4], i[7], i[2], i[5], i[8]],
+        None => l,
+    }
+}
+
+/// An image plane as a quad in its canvas-local frame (texture
+/// coordinates over the picture, clamped at its edge).
+fn plane_quad(rect: Rect) -> MeshGeometry {
+    let (x0, y0, x1, y1) = (
+        rect.x as f32,
+        rect.y as f32,
+        rect.right() as f32,
+        rect.bottom() as f32,
+    );
+    MeshGeometry {
+        positions: vec![[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]],
+        // The side the canvas frame's viewer sees (−z, into the screen is +z).
+        normals: vec![[0.0, 0.0, -1.0]; 4],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        // Counter-clockwise from that side, as every mesh is from its front.
+        indices: vec![0, 2, 1, 0, 3, 2],
+        skin: Vec::new(),
+        targets: Vec::new(),
+    }
+}
+
+/// The scene's materials (image planes appended as their own) and every
+/// mesh as `(world, geometry, material, node)`.
+type Draw = ([f64; 16], Arc<MeshGeometry>, usize, usize);
+
+/// Each picture's texels, held once however many materials read it: by the
+/// picture and whether it is read as numbers.
+type Pool = HashMap<(usize, bool), Arc<Texels>>;
+
+fn pooled(pool: &mut Pool, image: &Arc<ImageValue>, data: bool) -> Result<Arc<Texels>, PixlError> {
+    let key = (Arc::as_ptr(image) as usize, data);
+    if let Some(t) = pool.get(&key) {
+        return Ok(t.clone());
+    }
+    let read = if data { Texels::data } else { Texels::of };
+    let texels = Arc::new(read(image)?);
+    pool.insert(key, texels.clone());
+    Ok(texels)
+}
+
+fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
+    let mut pool = Pool::new();
+    let mut mats = Vec::with_capacity(scene.materials.len());
+    for m in &scene.materials {
+        mats.push(material(m, &mut pool)?);
+    }
+    let mut draws = Vec::new();
+    for (i, n) in scene.nodes.iter().enumerate() {
+        match &n.content {
+            SceneContent::Mesh { geometry, material } => {
+                if *material >= mats.len() {
+                    return Err(PixlError::invariant(
+                        "scene",
+                        format!("node {i} names material {material} of {}", mats.len()),
+                    ));
+                }
+                draws.push((n.world, geometry.clone(), *material, i));
+            }
+            SceneContent::ImagePlane(p) => {
+                mats.push(Mat {
+                    base: [1.0; 3],
+                    alpha: p.opacity,
+                    textures: vec![(
+                        pooled(&mut pool, &p.image, false)?,
+                        TextureSampler {
+                            resampler: p.resampler,
+                            wrap: [TextureWrap::ClampToEdge; 2],
+                        },
+                    )],
+                    base_texture: Some(0),
+                    maps: Maps::default(),
+                    shading: &p.shading,
+                    alpha_mode: AlphaMode::Blend,
+                    faces: Faces::Both,
+                });
+                draws.push((
+                    n.world,
+                    Arc::new(plane_quad(p.image.rect)),
+                    mats.len() - 1,
+                    i,
+                ));
+            }
+            SceneContent::Light(_) | SceneContent::Environment(_) => {}
+        }
+    }
+    let triangles: u64 = draws.iter().map(|d| d.1.indices.len() as u64 / 3).sum();
+    if triangles > MAX_TRIANGLES {
+        return Err(PixlError::invalid(
+            "scene",
+            format!("{triangles} triangles to draw, more than {MAX_TRIANGLES}"),
+        ));
+    }
+    Ok((mats, draws))
+}
+
+fn material<'a>(m: &'a SceneMaterial, pool: &mut Pool) -> Result<Mat<'a>, PixlError> {
+    let mut textures = Vec::new();
+    let mut place = |t: &SceneTexture, data: bool| {
+        Ok::<_, PixlError>(match t {
+            SceneTexture::Untextured => None,
+            SceneTexture::Image { image, sampler } => {
+                textures.push((pooled(pool, image, data)?, *sampler));
+                Some(textures.len() - 1)
+            }
+        })
+    };
+    let base_texture = place(&m.base_colour_texture, false)?;
+    let maps = Maps {
+        metallic_roughness: place(&m.maps.metallic_roughness, true)?,
+        normal: place(&m.maps.normal.0, true)?.map(|k| (k, f64::from(m.maps.normal.1))),
+        occlusion: place(&m.maps.occlusion.0, true)?.map(|k| (k, f64::from(m.maps.occlusion.1))),
+        emissive: place(&m.maps.emissive, false)?,
+    };
+    Ok(Mat {
+        base: m.base_colour,
+        alpha: m.alpha,
+        textures,
+        base_texture,
+        maps,
+        shading: &m.shading,
+        alpha_mode: m.alpha_mode,
+        faces: m.faces,
+    })
+}
+
+/// Every triangle of `draws` seen through `p`, clipped, culled, projected.
+fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector) -> Vec<Tri> {
+    let mut tris = Vec::new();
+    for (world, g, mat, order) in draws {
+        let to_view = mul(&p.view, world);
+        let nm = normal_matrix(world);
+        let flip = deform::mirrored(world);
+        let vert = |i: u32| {
+            let i = i as usize;
+            let pos = g.positions[i].map(f64::from);
+            let n = g.normals[i].map(f64::from);
+            Vert {
+                view: point(&to_view, pos),
+                world: point(world, pos),
+                normal: [
+                    nm[0] * n[0] + nm[1] * n[1] + nm[2] * n[2],
+                    nm[3] * n[0] + nm[4] * n[1] + nm[5] * n[2],
+                    nm[6] * n[0] + nm[7] * n[1] + nm[8] * n[2],
+                ],
+                uv: g.uvs[i].map(f64::from),
+            }
+        };
+        for t in g.indices.as_chunks::<3>().0 {
+            let (b, c) = if flip { (t[2], t[1]) } else { (t[1], t[2]) };
+            let mut poly = vec![vert(t[0]), vert(b), vert(c)];
+            if p.near.is_finite() {
+                poly = clip(poly, |d| d - p.near);
+            }
+            if p.far.is_finite() {
+                poly = clip(poly, |d| p.far - d);
+            }
+            if poly.len() < 3 {
+                continue;
+            }
+            let projected: Vec<([f64; 2], f64, f64)> =
+                poly.iter().map(|v| p.project(v.view)).collect();
+            for k in 1..poly.len() - 1 {
+                let idx = [0, k, k + 1];
+                let xy = idx.map(|i| projected[i].0);
+                let area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1])
+                    - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
+                if !(area.is_finite() && area != 0.0) {
+                    continue;
+                }
+                if area > 0.0 && mats[*mat].faces == Faces::Front {
+                    continue;
+                }
+                tris.push(Tri {
+                    xy,
+                    inv_w: idx.map(|i| 1.0 / projected[i].1),
+                    depth: idx.map(|i| projected[i].2),
+                    world: idx.map(|i| poly[i].world),
+                    normal: idx.map(|i| poly[i].normal),
+                    uv: idx.map(|i| poly[i].uv),
+                    area,
+                    mat: *mat,
+                    order: *order,
+                });
+            }
+        }
+    }
+    tris
+}
+
+/// The edge opposite each vertex, by its ends.
+const EDGES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
+
+/// A triangle's edge, oriented so inside is positive: `v = y·(q.y − a.y) +
+/// x·(q.x − a.x)`.
+struct Edge {
+    a: [f64; 2],
+    x: f64,
+    y: f64,
+}
+
+impl Edge {
+    fn of(t: &Tri, (a, b): (usize, usize)) -> Edge {
+        let (a, b, s) = (t.xy[a], t.xy[b], t.area.signum());
+        Edge {
+            a,
+            x: -s * (b[1] - a[1]),
+            y: s * (b[0] - a[0]),
+        }
+    }
+
+    fn at(&self, q: [f64; 2]) -> f64 {
+        self.y * (q[1] - self.a[1]) + self.x * (q[0] - self.a[0])
+    }
+
+    /// The top-left rule: a sample on the edge is this triangle's.
+    fn owns(&self) -> bool {
+        self.x < 0.0 || (self.x == 0.0 && self.y > 0.0)
+    }
+}
+
+/// Perspective-correct weights of `t` at screen point `q` (extrapolated
+/// outside the triangle), and whether `q` is covered (top-left rule).
+fn weights(t: &Tri, q: [f64; 2]) -> ([f64; 3], bool) {
+    let mut inside = true;
+    let lam = EDGES.map(|e| {
+        let e = Edge::of(t, e);
+        let v = e.at(q);
+        inside &= v > 0.0 || (v == 0.0 && e.owns());
+        v / t.area.abs()
+    });
+    let p = [0, 1, 2].map(|i| lam[i] * t.inv_w[i]);
+    let sum = p[0] + p[1] + p[2];
+    (p.map(|v| v / sum), inside)
+}
+
+/// The fragment of `t` at `q`: depth, and (for shading) its weights.
+fn depth_at(t: &Tri, w: &[f64; 3]) -> f64 {
+    w[0] * t.depth[0] + w[1] * t.depth[1] + w[2] * t.depth[2]
+}
+
+fn wrap(v: f64, mode: TextureWrap) -> f64 {
+    match mode {
+        TextureWrap::ClampToEdge => v,
+        TextureWrap::Repeat => v - v.floor(),
+        TextureWrap::MirroredRepeat => {
+            let m = v - 2.0 * (v / 2.0).floor();
+            if m > 1.0 { 2.0 - m } else { m }
+        }
+    }
+}
+
+/// The material's colour and alpha at the fragment of `t` at `q`.
+fn surface_colour(
+    t: &Tri,
+    m: &Mat,
+    q: [f64; 2],
+    w: &[f64; 3],
+    samplers: &mut [PointSampler],
+) -> ([f32; 3], f32) {
+    let Some(k) = m.base_texture else {
+        return (m.base, m.alpha);
+    };
+    let (rgb, a) = texture_at(t, &m.textures[k], q, w, &mut samplers[k]);
+    (
+        [m.base[0] * rgb[0], m.base[1] * rgb[1], m.base[2] * rgb[2]],
+        m.alpha * a,
+    )
+}
+
+/// A texture at the fragment of `t` at `q` (premultiplied) and its alpha.
+fn texture_at(
+    t: &Tri,
+    (tex, s): &(Arc<Texels>, TextureSampler),
+    q: [f64; 2],
+    w: &[f64; 3],
+    sampler: &mut PointSampler,
+) -> ([f32; 3], f32) {
+    let mut texel = [0f32; 4];
+    let uv_at =
+        |w: &[f64; 3]| [0, 1].map(|c| w[0] * t.uv[0][c] + w[1] * t.uv[1][c] + w[2] * t.uv[2][c]);
+    let uv = uv_at(w);
+    let ux = uv_at(&weights(t, [q[0] + 1.0, q[1]]).0);
+    let uy = uv_at(&weights(t, [q[0], q[1] + 1.0]).0);
+    let (tw, th) = (f64::from(tex.width), f64::from(tex.height));
+    let at = (wrap(uv[0], s.wrap[0]) * tw, wrap(uv[1], s.wrap[1]) * th);
+    let scale = (
+        ((ux[0] - uv[0]) * tw).hypot((uy[0] - uv[0]) * tw),
+        ((ux[1] - uv[1]) * th).hypot((uy[1] - uv[1]) * th),
+    );
+    let scale = (
+        if scale.0.is_finite() { scale.0 } else { 1.0 },
+        if scale.1.is_finite() { scale.1 } else { 1.0 },
+    );
+    let unit_len = tex.ch + usize::from(tex.alpha.is_some());
+    sampler.sample(
+        &tex.source(),
+        &Sample {
+            at: [at; 3],
+            scale: [scale; 3],
+        },
+        &mut texel[..unit_len],
+    );
+    let rgb = if tex.ch == 1 {
+        [texel[0]; 3]
+    } else {
+        [texel[0], texel[1], texel[2]]
+    };
+    let a = if tex.alpha.is_some() {
+        texel[tex.ch]
+    } else {
+        1.0
+    };
+    (rgb, a)
+}
+
+/// `normal` bent by a tangent-space `map` (`0..=1` a channel), its x along
+/// the texture's u on the surface and its y against v.
+fn bent(t: &Tri, normal: V3, map: [f32; 3], scale: f64) -> V3 {
+    let (e1, e2) = (sub(t.world[1], t.world[0]), sub(t.world[2], t.world[0]));
+    let d = |a: usize, c: usize| t.uv[a][c] - t.uv[0][c];
+    let turn = d(1, 0) * d(2, 1) - d(2, 0) * d(1, 1);
+    if turn == 0.0 {
+        return normal;
+    }
+    let along = |a: f64, b: f64| {
+        let v = [0, 1, 2].map(|c| (e1[c] * a + e2[c] * b) / turn);
+        let off = dot(v, normal);
+        unit([0, 1, 2].map(|c| v[c] - normal[c] * off))
+    };
+    let across = along(d(2, 1), -d(1, 1));
+    let down = along(-d(2, 0), d(1, 0));
+    let m = map.map(|v| 2.0 * f64::from(v) - 1.0);
+    unit([0, 1, 2].map(|c| across[c] * m[0] * scale - down[c] * m[1] * scale + normal[c] * m[2]))
+}
+
+/// A fragment's light: straight colour and alpha.
+#[allow(clippy::too_many_arguments)]
+fn shade_fragment(
+    t: &Tri,
+    m: &Mat,
+    q: [f64; 2],
+    w: &[f64; 3],
+    p: &Projector,
+    lighting: &Lighting,
+    samplers: &mut [PointSampler],
+) -> ([f32; 3], f32) {
+    let (base, alpha) = surface_colour(t, m, q, w, samplers);
+    let mix = |v: &[V3; 3]| [0, 1, 2].map(|c| w[0] * v[0][c] + w[1] * v[1][c] + w[2] * v[2][c]);
+    let rgb = match *m.shading {
+        Shading::Unlit => base,
+        Shading::MetallicRoughness {
+            metallic,
+            roughness,
+            emissive,
+        } => {
+            let mut map = |k: usize| texture_at(t, &m.textures[k], q, w, &mut samplers[k]).0;
+            let steer = m.maps.metallic_roughness.map_or([1.0; 3], &mut map);
+            let glow = m.maps.emissive.map_or([1.0; 3], &mut map);
+            let open = m.maps.occlusion.map_or(1.0, |(k, by)| {
+                1.0 + by * (f64::from(map(k)[0]).clamp(0.0, 1.0) - 1.0)
+            });
+            let at = mix(&t.world);
+            let mut normal = unit(mix(&t.normal));
+            if let Some((k, scale)) = m.maps.normal {
+                normal = bent(t, normal, map(k), scale);
+            }
+            if t.area > 0.0 {
+                normal = normal.map(|c| -c);
+            }
+            let to_eye = if p.perspective {
+                unit(sub(p.eye, at))
+            } else {
+                unit(p.eye)
+            };
+            shade::shade(
+                &Surface {
+                    at,
+                    normal,
+                    to_eye,
+                    base,
+                    metallic: f64::from(metallic * steer[2]).clamp(0.0, 1.0),
+                    roughness: f64::from(roughness * steer[1]).clamp(0.0, 1.0),
+                    emissive: [0, 1, 2].map(|c| emissive[c] * glow[c]),
+                    open,
+                },
+                lighting,
+            )
+        }
+    };
+    (rgb, alpha)
+}
+
+/// A blended fragment waiting for its turn.
+struct Pending {
+    sample: usize,
+    depth: f64,
+    tri: u32,
+}
+
+/// The triangles whose screen box meets each tile of `rect`, in scene order.
+/// Refused by `{field}.scene` past [`MAX_BIN_ENTRIES`], or where a tile's
+/// blended boxes cover more than [`MAX_TILE_BLENDED`] of its `samples` a
+/// pixel (0: none is kept waiting).
+fn binned(
+    tris: &[Tri],
+    mats: &[Mat],
+    rect: Rect,
+    samples: usize,
+    field: &str,
+) -> Result<Vec<Vec<u32>>, PixlError> {
+    let (tw, th) = (rect.width.div_ceil(TILE), rect.height.div_ceil(TILE));
+    let bounds = |t: &Tri| {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for v in &t.xy {
+            x0 = x0.min(v[0]);
+            y0 = y0.min(v[1]);
+            x1 = x1.max(v[0]);
+            y1 = y1.max(v[1]);
+        }
+        [x0, y0, x1, y1]
+    };
+    // The tiles a box meets, `[left, right, top, bottom]`, all included.
+    let met = |[x0, y0, x1, y1]: [f64; 4]| {
+        let tx = |x: f64| ((x - rect.x as f64) / f64::from(TILE)).floor();
+        let ty = |y: f64| ((y - rect.y as f64) / f64::from(TILE)).floor();
+        let (a, b) = (tx(x0).max(0.0), tx(x1).min(f64::from(tw) - 1.0));
+        let (c, d) = (ty(y0).max(0.0), ty(y1).min(f64::from(th) - 1.0));
+        (a <= b && c <= d).then_some([a as u32, b as u32, c as u32, d as u32])
+    };
+    let refuse = |why: String| Err(PixlError::invalid(&format!("{field}.scene"), why));
+    let entries: u64 = tris
+        .iter()
+        .filter_map(|t| met(bounds(t)))
+        .map(|[a, b, c, d]| u64::from(b - a + 1) * u64::from(d - c + 1))
+        .sum();
+    if entries > MAX_BIN_ENTRIES {
+        return refuse(format!(
+            "its triangles meet {entries} tiles, more than {MAX_BIN_ENTRIES}"
+        ));
+    }
+    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); tw as usize * th as usize];
+    let mut waiting = vec![0u64; bins.len()];
+    for (i, t) in tris.iter().enumerate() {
+        let [x0, y0, x1, y1] = bounds(t);
+        let Some([a, b, c, d]) = met([x0, y0, x1, y1]) else {
+            continue;
+        };
+        let blended = matches!(mats[t.mat].alpha_mode, AlphaMode::Blend);
+        for y in c..=d {
+            for x in a..=b {
+                let k = (y * tw + x) as usize;
+                bins[k].push(i as u32);
+                if blended && samples > 0 {
+                    // The pixels `TileCx::seen` walks for it in this tile.
+                    let across = |low: f64, high: f64, from: i64, end: i64| {
+                        let low = (low.floor() as i64).max(from);
+                        let high = (high.ceil() as i64).min(end).min(from + i64::from(TILE));
+                        high.saturating_sub(low).max(0) as u64
+                    };
+                    let left = rect.x + i64::from(x * TILE);
+                    let top = rect.y + i64::from(y * TILE);
+                    waiting[k] += across(x0, x1, left, rect.right())
+                        * across(y0, y1, top, rect.bottom())
+                        * samples as u64;
+                    if waiting[k] > MAX_TILE_BLENDED {
+                        return refuse(format!(
+                            "one tile's blended surfaces cover more than {MAX_TILE_BLENDED} samples"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(bins)
+}
+
+/// Rasterise `scene` through `camera` onto `rect`: `(premultiplied rgb,
+/// alpha)` for [`Output::Colour`], `(depth, nothing)` for [`Output::Depth`].
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn render(
+    scene: &SceneValue,
+    camera: &CameraValue,
+    rect: Rect,
+    pattern: SamplePattern,
+    shadows: Shadows,
+    output: Output,
+    threads: &crate::par::Threads,
+    cancel: crate::cancel::Cancel,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
+    let (mats, draws) = gather(scene)?;
+    let lighting = lit(
+        scene,
+        (&mats, &draws),
+        shadows,
+        threads,
+        cancel,
+        limits,
+        field,
+    )?;
+    let (offsets, lens) = match output {
+        Output::Colour => (pattern.offsets(), camera.lens_points()),
+        Output::Depth { .. } => (vec![[0.5, 0.5]], vec![[0.0, 0.0]]),
+    };
+    let n = rect.pixels();
+    let (mut rgb, mut alpha) = match output {
+        Output::Colour => (vec![0f32; n * 3], vec![0f32; n]),
+        Output::Depth { .. } => (vec![0f32; n], Vec::new()),
+    };
+    for l in &lens {
+        cancel.check(field)?;
+        let p = camera.projector(*l)?;
+        let tris = triangles(&draws, &mats, &p);
+        let samples = match output {
+            Output::Colour => offsets.len(),
+            Output::Depth { .. } => 0,
+        };
+        let bins = binned(&tris, &mats, rect, samples, field)?;
+        let ctx = TileCx {
+            tris: &tris,
+            mats: &mats,
+            lighting: &lighting,
+            p: &p,
+            offsets: &offsets,
+            output,
+        };
+        let done = ctx.tiles(rect, &bins, threads);
+        let share = 1.0 / lens.len() as f32;
+        for (r, c, a) in done.into_iter().flatten() {
+            for j in 0..r.height as usize {
+                for i in 0..r.width as usize {
+                    let s = j * r.width as usize + i;
+                    let d = ((r.y - rect.y) as usize + j) * rect.width as usize
+                        + (r.x - rect.x) as usize
+                        + i;
+                    match output {
+                        Output::Depth { .. } => rgb[d] = c[s],
+                        Output::Colour => {
+                            for ch in 0..3 {
+                                rgb[d * 3 + ch] += c[s * 3 + ch] * share;
+                            }
+                            alpha[d] += a[s] * share;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((rgb, alpha))
+}
+
+/// The ball round everything drawn.
+fn shadow_ball(draws: &[Draw]) -> (V3, f64) {
+    shadow::ball(draws.iter().flat_map(|(world, mesh, ..)| {
+        mesh.positions
+            .iter()
+            .map(|p| point(world, p.map(f64::from)))
+    }))
+}
+
+/// The shadow maps of `lights`, held at once, are held to `limits` together,
+/// before one is drawn.
+fn hold_maps(
+    lights: &[WorldLight],
+    ball: (V3, f64),
+    size: u32,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<(), PixlError> {
+    let maps: u64 = lights
+        .iter()
+        .filter_map(|l| l.throw())
+        .map(|t| shadow::cameras(&t, ball, size).len() as u64)
+        .sum();
+    let name = format!("{field}.shadows.Maps.size");
+    Cap::new(limits, &name).check_together(u64::from(size), u64::from(size), maps)
+}
+
+/// The scene's lights, each with the maps of its shadow when `shadows` asks
+/// for them.
+fn lit<'a>(
+    scene: &'a SceneValue,
+    (mats, draws): (&[Mat], &[Draw]),
+    shadows: Shadows,
+    threads: &crate::par::Threads,
+    cancel: crate::cancel::Cancel,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<Lighting<'a>, PixlError> {
+    let mut lighting = Lighting::of(scene);
+    let Shadows::Maps {
+        size,
+        bias,
+        softness,
+    } = shadows
+    else {
+        return Ok(lighting);
+    };
+    let ball = shadow_ball(draws);
+    hold_maps(&lighting.lights, ball, size, limits, field)?;
+    let nothing = Lighting {
+        lights: Vec::new(),
+        shadows: Vec::new(),
+        around: Vec::new(),
+    };
+    let rect = Rect::new(0, 0, size, size);
+    for (light, shadow) in lighting.lights.iter().zip(&mut lighting.shadows) {
+        let Some(throw) = light.throw() else {
+            continue;
+        };
+        let mut views = Vec::new();
+        for camera in shadow::cameras(&throw, ball, size) {
+            cancel.check(field)?;
+            let projector = camera.projector([0.0, 0.0])?;
+            let tris = triangles(draws, mats, &projector);
+            let bins = binned(&tris, mats, rect, 0, field)?;
+            let ctx = TileCx {
+                tris: &tris,
+                mats,
+                lighting: &nothing,
+                p: &projector,
+                offsets: &[[0.5, 0.5]],
+                output: Output::Depth {
+                    empty: f32::INFINITY,
+                },
+            };
+            let mut depth = vec![0f32; rect.pixels()];
+            for (r, seen, _) in ctx.tiles(rect, &bins, threads).into_iter().flatten() {
+                crate::graph::value::copy_overlap(&seen, r, &mut depth, rect, 1);
+            }
+            views.push(ShadowView { projector, depth });
+        }
+        *shadow = Some(Shadow {
+            views,
+            size,
+            bias,
+            softness,
+        });
+    }
+    Ok(lighting)
+}
+
+fn tile_count(rect: Rect) -> usize {
+    rect.width.div_ceil(TILE) as usize * rect.height.div_ceil(TILE) as usize
+}
+
+/// Tile `k` of `rect`, in rows.
+fn tile_rect(rect: Rect, k: usize) -> Rect {
+    let across = rect.width.div_ceil(TILE);
+    let (x, y) = (k as u32 % across, k as u32 / across);
+    Rect::new(
+        rect.x + i64::from(x * TILE),
+        rect.y + i64::from(y * TILE),
+        TILE.min(rect.width - x * TILE),
+        TILE.min(rect.height - y * TILE),
+    )
+}
+
+/// Every fragment of `scene` through `camera`'s lens centre on `rect`: each
+/// coverage sample's, nearest first, down to the first solid one.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn deep(
+    scene: &SceneValue,
+    camera: &CameraValue,
+    rect: Rect,
+    pattern: SamplePattern,
+    shadows: Shadows,
+    threads: &crate::par::Threads,
+    cancel: crate::cancel::Cancel,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<DeepSamples, PixlError> {
+    let (mats, draws) = gather(scene)?;
+    let lighting = lit(
+        scene,
+        (&mats, &draws),
+        shadows,
+        threads,
+        cancel,
+        limits,
+        field,
+    )?;
+    let offsets = pattern.offsets();
+    DeepSamples::holds(rect, offsets.len(), field)?;
+    let p = camera.projector([0.0, 0.0])?;
+    let tris = triangles(&draws, &mats, &p);
+    let bins = binned(&tris, &mats, rect, offsets.len(), field)?;
+    let ctx = TileCx {
+        tris: &tris,
+        mats: &mats,
+        lighting: &lighting,
+        p: &p,
+        offsets: &offsets,
+        output: Output::Colour,
+    };
+    cancel.check(field)?;
+    let total = AtomicU64::new(0);
+    #[allow(clippy::type_complexity)]
+    let runs: Vec<Result<Vec<(Rect, Vec<DeepFragment>, Vec<u32>)>, PixlError>> =
+        par::map_ranges_min(tile_count(rect), 1, threads, |first, count| {
+            (first..first + count)
+                .map(
+                    |k| -> Result<(Rect, Vec<DeepFragment>, Vec<u32>), PixlError> {
+                        cancel.check(field)?;
+                        let r = tile_rect(rect, k);
+                        let (fragments, counts) = ctx.fragments(r, &bins[k]);
+                        DeepSamples::gather(&total, fragments.len(), field)?;
+                        Ok((r, fragments, counts))
+                    },
+                )
+                .collect()
+        });
+    let done = runs.into_iter().collect::<Result<Vec<_>, _>>()?;
+    cancel.check(field)?;
+    let ns = offsets.len();
+    // Where each tile row's samples lie in the picture's.
+    let place = |r: Rect, row: usize| {
+        (((r.y - rect.y) as usize + row) * rect.width as usize + (r.x - rect.x) as usize) * ns
+    };
+    let mut counts = vec![0u32; rect.pixels() * ns];
+    for (r, _, held) in done.iter().flatten() {
+        let across = r.width as usize * ns;
+        for (row, held) in held.chunks_exact(across).enumerate() {
+            let at = place(*r, row);
+            counts[at..at + across].copy_from_slice(held);
+        }
+    }
+    let mut samples = DeepSamples::of_counts(&counts);
+    let nothing = DeepFragment {
+        depth: 0.0,
+        rgb: [0.0; 3],
+        alpha: 0.0,
+        blend: 0,
+    };
+    samples.fragments = vec![nothing; total.into_inner() as usize];
+    for (r, fragments, held) in done.iter().flatten() {
+        let across = r.width as usize * ns;
+        let mut taken = 0;
+        for (row, held) in held.chunks_exact(across).enumerate() {
+            let at = place(*r, row);
+            let n: usize = held.iter().map(|c| *c as usize).sum();
+            let to = samples.starts[at] as usize;
+            samples.fragments[to..to + n].copy_from_slice(&fragments[taken..taken + n]);
+            taken += n;
+        }
+    }
+    Ok(samples)
+}
+
+/// A scene as the device draws it (`ops/scene.wgsl`).
+pub(crate) struct DeviceScene {
+    /// A material in [`MATERIAL_WORDS`], then their texels, premultiplied,
+    /// alpha beside its colour; then an environment in
+    /// [`environment::RECORD`] words, then their texels.
+    pub materials: Vec<u32>,
+    /// Where the environments begin, and how many they are.
+    pub around: [u32; 2],
+    /// One a lens point.
+    pub views: Vec<DeviceView>,
+    /// One a shadow map, light after light.
+    pub thrown: Vec<DeviceView>,
+    /// The coverage samples inside a pixel.
+    pub offsets: Vec<[f64; 2]>,
+}
+
+/// The scene from one lens point: its lights, its triangles, where each
+/// tile's list starts (and the last ends) and the lists, an entry the triangle
+/// and its edges' values at the tile's corner; then, where shadows are thrown,
+/// each light's first map and how many it has, and each map's view
+/// ([`shadow::view_words`]).
+pub(crate) struct DeviceView {
+    pub words: Vec<u32>,
+    pub lights: u32,
+    pub lists: u32,
+    pub entries: u32,
+    /// Where the lights' maps are listed; 0 where none is thrown.
+    pub shadows: u32,
+    pub across: u32,
+    pub perspective: bool,
+    pub to_eye: [f32; 3],
+}
+
+const MATERIAL_WORDS: usize = 54;
+
+fn floats(v: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u32> {
+    v.into_iter()
+        .map(|v| (v as f32).to_bits())
+        .collect::<Vec<u32>>()
+        .into_iter()
+}
+
+/// `scene` through `camera` onto `rect`, clipped, culled and binned by the
+/// code [`render`] runs.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn device(
+    scene: &SceneValue,
+    camera: &CameraValue,
+    rect: Rect,
+    pattern: SamplePattern,
+    shadows: Shadows,
+    output: Output,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<DeviceScene, PixlError> {
+    let (mats, draws) = gather(scene)?;
+    let lighting = Lighting::of(scene);
+    let lights = &lighting.lights;
+    let thrown: Vec<Vec<Projector>> = match shadows {
+        Shadows::None => Vec::new(),
+        Shadows::Maps { size, .. } => {
+            let ball = shadow_ball(&draws);
+            hold_maps(lights, ball, size, limits, field)?;
+            lights
+                .iter()
+                .map(|l| {
+                    let cameras = l.throw().map(|t| shadow::cameras(&t, ball, size));
+                    let cameras = cameras.into_iter().flatten();
+                    cameras.map(|c| c.projector([0.0, 0.0])).collect()
+                })
+                .collect::<Result<_, PixlError>>()?
+        }
+    };
+    let lens = match output {
+        Output::Colour => camera.lens_points(),
+        Output::Depth { .. } => vec![[0.0, 0.0]],
+    };
+    let views = lens
+        .into_iter()
+        .map(|l| {
+            let p = camera.projector(l)?;
+            device_view(&draws, &mats, (lights, &thrown), &p, rect, field)
+        })
+        .collect::<Result<_, PixlError>>()?;
+    let square = match shadows {
+        Shadows::None => rect,
+        Shadows::Maps { size, .. } => Rect::new(0, 0, size, size),
+    };
+    let mut materials = device_materials(&mats);
+    let around = [materials.len() as u32, lighting.around.len() as u32];
+    let mut texels = Vec::new();
+    let first = materials.len() + lighting.around.len() * environment::RECORD;
+    for (environment, into) in &lighting.around {
+        let at = first + texels.len();
+        materials.extend(environment.words(into, at, &mut texels));
+    }
+    materials.extend(texels);
+    let thrown = thrown
+        .iter()
+        .flatten()
+        .map(|p| device_view(&draws, &mats, (&[], &[]), p, square, field))
+        .collect::<Result<_, PixlError>>()?;
+    Ok(DeviceScene {
+        materials,
+        around,
+        views,
+        thrown,
+        offsets: match output {
+            Output::Colour => pattern.offsets(),
+            Output::Depth { .. } => SamplePattern::Centre.offsets(),
+        },
+    })
+}
+
+fn device_materials(mats: &[Mat]) -> Vec<u32> {
+    let mut words = Vec::with_capacity(mats.len() * MATERIAL_WORDS);
+    let mut texels = Vec::new();
+    // Where each pooled picture was written.
+    let mut written: HashMap<*const Texels, usize> = HashMap::new();
+    for m in mats {
+        let (mode, cutoff) = match m.alpha_mode {
+            AlphaMode::Opaque => (0, 0.0),
+            AlphaMode::Mask { cutoff } => (1, cutoff),
+            AlphaMode::Blend => (2, 0.0),
+        };
+        let (shading, metallic, roughness, emissive) = match *m.shading {
+            Shading::Unlit => (0, 0.0, 0.0, [0.0; 3]),
+            Shading::MetallicRoughness {
+                metallic,
+                roughness,
+                emissive,
+            } => (1, metallic, roughness, emissive),
+        };
+        words.extend(m.base.map(f32::to_bits));
+        words.extend([m.alpha.to_bits(), mode, cutoff.to_bits(), shading]);
+        words.extend([metallic, roughness].map(f32::to_bits));
+        words.extend(emissive.map(f32::to_bits));
+        let places = [
+            m.base_texture,
+            m.maps.metallic_roughness,
+            m.maps.normal.map(|(k, _)| k),
+            m.maps.occlusion.map(|(k, _)| k),
+            m.maps.emissive,
+        ];
+        words.extend(
+            places
+                .into_iter()
+                .flat_map(|k| match k.map(|k| &m.textures[k]) {
+                    None => [0; 8],
+                    Some((t, s)) => {
+                        let at = *written.entry(Arc::as_ptr(t)).or_insert_with(|| {
+                            let at = mats.len() * MATERIAL_WORDS + texels.len();
+                            for (k, px) in t.colour.chunks_exact(t.ch).enumerate() {
+                                texels.extend(px.iter().map(|v| v.to_bits()));
+                                texels.extend(t.alpha.iter().map(|a| a[k].to_bits()));
+                            }
+                            at
+                        });
+                        let mode = |w: TextureWrap| match w {
+                            TextureWrap::ClampToEdge => 0,
+                            TextureWrap::Repeat => 1,
+                            TextureWrap::MirroredRepeat => 2,
+                        };
+                        [
+                            at as u32,
+                            t.width,
+                            t.height,
+                            (t.ch + usize::from(t.alpha.is_some())) as u32,
+                            u32::from(t.alpha.is_some()),
+                            crate::warp::support_of(s.resampler).unwrap_or(0) as u32,
+                            mode(s.wrap[0]),
+                            mode(s.wrap[1]),
+                        ]
+                    }
+                }),
+        );
+        let by = |map: Option<(usize, f64)>| (map.map_or(0.0, |(_, by)| by) as f32).to_bits();
+        words.extend([by(m.maps.normal), by(m.maps.occlusion)]);
+    }
+    words.extend(texels);
+    words
+}
+
+fn device_view(
+    draws: &[Draw],
+    mats: &[Mat],
+    (lights, thrown): (&[WorldLight], &[Vec<Projector>]),
+    p: &Projector,
+    rect: Rect,
+    field: &str,
+) -> Result<DeviceView, PixlError> {
+    let tris = triangles(draws, mats, p);
+    // Every world point is taken relative to the eye (a flat view's first
+    // corner), so f32 holds what is near it.
+    let origin = match p.perspective {
+        true => p.eye,
+        false => tris.first().map_or([0.0; 3], |t| t.world[0]),
+    };
+    let mut words: Vec<u32> = lights.iter().flat_map(|l| l.words(origin)).collect();
+    for t in &tris {
+        let texture = mats[t.mat].base_texture.map(|k| &mats[t.mat].textures[k]);
+        let size = texture.map_or([1.0; 2], |(t, _)| [f64::from(t.width), f64::from(t.height)]);
+        let edges = EDGES.map(|e| Edge::of(t, e));
+        let owns = (0..3).fold(0, |bits, k| bits | u32::from(edges[k].owns()) << k);
+        let back = u32::from(t.area > 0.0) << 3;
+        // The weights are a ratio, so any one scale of 1 / w serves.
+        let most = t.inv_w.iter().fold(0f64, |m, v| m.max(v.abs()));
+        words.extend([(t.mat * MATERIAL_WORDS) as u32, owns | back]);
+        words.extend(floats(edges.iter().flat_map(|e| [e.x, e.y])));
+        words.extend(floats(t.inv_w.map(|v| v / most)));
+        words.extend(floats(t.depth));
+        words.extend(floats(t.world.iter().flat_map(|v| sub(*v, origin))));
+        words.extend(floats(t.normal.iter().flatten().copied()));
+        words.extend(floats(
+            t.uv.iter()
+                .flat_map(|uv| [uv[0] * size[0], uv[1] * size[1]]),
+        ));
+    }
+    let lists = words.len() as u32;
+    let bins = binned(&tris, mats, rect, 0, field)?;
+    let mut at = 0;
+    words.push(at);
+    words.extend(bins.iter().map(|b| {
+        at += b.len() as u32;
+        at
+    }));
+    let entries = words.len() as u32;
+    let across = rect.width.div_ceil(TILE);
+    for (k, bin) in bins.iter().enumerate() {
+        let corner = [
+            (rect.x + i64::from(k as u32 % across * TILE)) as f64,
+            (rect.y + i64::from(k as u32 / across * TILE)) as f64,
+        ];
+        for &i in bin {
+            words.push(i);
+            words.extend(floats(
+                EDGES.map(|e| Edge::of(&tris[i as usize], e).at(corner)),
+            ));
+        }
+    }
+    let shadows = match thrown.is_empty() {
+        true => 0,
+        false => words.len() as u32,
+    };
+    let mut first = 0;
+    for maps in thrown {
+        words.extend([first, maps.len() as u32]);
+        first += maps.len() as u32;
+    }
+    for map in thrown.iter().flatten() {
+        words.extend(shadow::view_words(map, origin));
+    }
+    Ok(DeviceView {
+        words,
+        shadows,
+        lights: lights.len() as u32,
+        lists,
+        entries,
+        across,
+        perspective: p.perspective,
+        to_eye: match p.perspective {
+            true => [0.0; 3],
+            false => unit(p.eye).map(|v| v as f32),
+        },
+    })
+}
+
+/// A finished tile: its rectangle, colour and alpha.
+type TileOut = (Rect, Vec<f32>, Vec<f32>);
+
+/// What the coverage samples of a tile see: the nearest solid depth and its
+/// triangle, and the blended fragments in front of it, by sample and then
+/// farthest first.
+struct Seen {
+    zbuf: Vec<f64>,
+    frag: Vec<Option<u32>>,
+    pending: Vec<Pending>,
+    /// One a texture, by material.
+    samplers: Vec<Vec<PointSampler>>,
+}
+
+struct TileCx<'a> {
+    tris: &'a [Tri],
+    mats: &'a [Mat<'a>],
+    lighting: &'a Lighting<'a>,
+    p: &'a Projector,
+    offsets: &'a [[f64; 2]],
+    output: Output,
+}
+
+impl TileCx<'_> {
+    /// Every tile of `rect`, in runs.
+    fn tiles(
+        &self,
+        rect: Rect,
+        bins: &[Vec<u32>],
+        threads: &crate::par::Threads,
+    ) -> Vec<Vec<TileOut>> {
+        par::map_ranges_min(tile_count(rect), 1, threads, |first, count| {
+            (first..first + count)
+                .map(|k| {
+                    let r = tile_rect(rect, k);
+                    let (c, a) = self.tile(r, &bins[k]);
+                    (r, c, a)
+                })
+                .collect()
+        })
+    }
+
+    /// Which fragments each coverage sample of a tile sees.
+    fn seen(&self, r: Rect, bin: &[u32]) -> Seen {
+        let ns = self.offsets.len();
+        let px = r.pixels();
+        let mut zbuf = vec![f64::INFINITY; px * ns];
+        let mut frag: Vec<Option<u32>> = vec![None; px * ns];
+        let mut pending: Vec<Pending> = Vec::new();
+        let mut samplers: Vec<Vec<PointSampler>> = self
+            .mats
+            .iter()
+            .map(|m| {
+                m.textures
+                    .iter()
+                    .map(|(_, s)| PointSampler::new(s.resampler))
+                    .collect()
+            })
+            .collect();
+        let colour_pass = matches!(self.output, Output::Colour);
+        for &ti in bin {
+            let t = &self.tris[ti as usize];
+            let m = &self.mats[t.mat];
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for v in &t.xy {
+                x0 = x0.min(v[0]);
+                y0 = y0.min(v[1]);
+                x1 = x1.max(v[0]);
+                y1 = y1.max(v[1]);
+            }
+            let i0 = ((x0.floor() as i64).max(r.x) - r.x) as usize;
+            let i1 = ((x1.ceil() as i64).min(r.right()) - r.x).max(0) as usize;
+            let j0 = ((y0.floor() as i64).max(r.y) - r.y) as usize;
+            let j1 = ((y1.ceil() as i64).min(r.bottom()) - r.y).max(0) as usize;
+            for j in j0..j1.min(r.height as usize) {
+                for i in i0..i1.min(r.width as usize) {
+                    for (s, o) in self.offsets.iter().enumerate() {
+                        let q = [
+                            (r.x + i as i64) as f64 + o[0],
+                            (r.y + j as i64) as f64 + o[1],
+                        ];
+                        let (w, inside) = weights(t, q);
+                        if !inside {
+                            continue;
+                        }
+                        let d = depth_at(t, &w);
+                        if !(d.is_finite() && d >= self.p.near && d <= self.p.far) {
+                            continue;
+                        }
+                        let k = (j * r.width as usize + i) * ns + s;
+                        match m.alpha_mode {
+                            AlphaMode::Blend => {
+                                if colour_pass {
+                                    pending.push(Pending {
+                                        sample: k,
+                                        depth: d,
+                                        tri: ti,
+                                    });
+                                }
+                            }
+                            AlphaMode::Opaque | AlphaMode::Mask { .. } => {
+                                if d >= zbuf[k] {
+                                    continue;
+                                }
+                                if let AlphaMode::Mask { cutoff } = m.alpha_mode {
+                                    let (_, a) = surface_colour(t, m, q, &w, &mut samplers[t.mat]);
+                                    if a < cutoff {
+                                        continue;
+                                    }
+                                }
+                                zbuf[k] = d;
+                                frag[k] = Some(ti);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Blended fragments in front of the opaque one, back to front.
+        pending.retain(|f| f.depth < zbuf[f.sample]);
+        pending.sort_by(|a, b| {
+            a.sample
+                .cmp(&b.sample)
+                .then(b.depth.total_cmp(&a.depth))
+                .then(
+                    self.tris[a.tri as usize]
+                        .order
+                        .cmp(&self.tris[b.tri as usize].order),
+                )
+                .then(a.tri.cmp(&b.tri))
+        });
+        Seen {
+            zbuf,
+            frag,
+            pending,
+            samplers,
+        }
+    }
+
+    /// The colour and alpha of triangle `tri` at coverage sample `k` of
+    /// tile `r`.
+    fn shaded(
+        &self,
+        r: Rect,
+        k: usize,
+        tri: u32,
+        samplers: &mut [Vec<PointSampler>],
+    ) -> ([f32; 3], f32) {
+        let ns = self.offsets.len();
+        let (pix, o) = (k / ns, self.offsets[k % ns]);
+        let q = [
+            (r.x + (pix % r.width as usize) as i64) as f64 + o[0],
+            (r.y + (pix / r.width as usize) as i64) as f64 + o[1],
+        ];
+        let t = &self.tris[tri as usize];
+        let (w, _) = weights(t, q);
+        shade_fragment(
+            t,
+            &self.mats[t.mat],
+            q,
+            &w,
+            self.p,
+            self.lighting,
+            &mut samplers[t.mat],
+        )
+    }
+
+    /// One tile's fragments, every coverage sample's nearest first; the
+    /// second list holds how many each sample has.
+    fn fragments(&self, r: Rect, bin: &[u32]) -> (Vec<DeepFragment>, Vec<u32>) {
+        let mut seen = self.seen(r, bin);
+        let mut out = Vec::new();
+        let mut counts = vec![0u32; seen.zbuf.len()];
+        // Sorted by sample, and farthest first within one: from the end, the
+        // last sample's nearest comes first.
+        let mut blended = seen.pending.iter().rev().peekable();
+        for k in (0..counts.len()).rev() {
+            let first = out.len();
+            while let Some(f) = blended.next_if(|f| f.sample == k) {
+                let (rgb, alpha) = self.shaded(r, k, f.tri, &mut seen.samplers);
+                out.push(DeepFragment {
+                    depth: f.depth as f32,
+                    rgb,
+                    alpha,
+                    blend: 0,
+                });
+            }
+            if let Some(tri) = seen.frag[k] {
+                let (rgb, _) = self.shaded(r, k, tri, &mut seen.samplers);
+                out.push(DeepFragment {
+                    depth: seen.zbuf[k] as f32,
+                    rgb,
+                    alpha: 1.0,
+                    blend: 0,
+                });
+            }
+            counts[k] = (out.len() - first) as u32;
+            out[first..].reverse();
+        }
+        out.reverse();
+        (out, counts)
+    }
+
+    /// One tile: premultiplied colour (three a pixel) and alpha, or (for
+    /// depth) the depth in the colour's first third and nothing else used.
+    fn tile(&self, r: Rect, bin: &[u32]) -> (Vec<f32>, Vec<f32>) {
+        let ns = self.offsets.len();
+        let px = r.pixels();
+        let Seen {
+            zbuf,
+            frag,
+            pending,
+            mut samplers,
+        } = self.seen(r, bin);
+        if let Output::Depth { empty } = self.output {
+            let depth = zbuf
+                .iter()
+                .map(|d| if d.is_finite() { *d as f32 } else { empty })
+                .collect();
+            return (depth, Vec::new());
+        }
+        // Shade the opaque layer, sample by sample (premultiplied, α = 1).
+        let mut col = vec![0f32; px * ns * 3];
+        let mut cov = vec![0f32; px * ns];
+        for k in 0..px * ns {
+            let Some(tri) = frag[k] else {
+                continue;
+            };
+            let (c, _) = self.shaded(r, k, tri, &mut samplers);
+            col[k * 3..k * 3 + 3].copy_from_slice(&c);
+            cov[k] = 1.0;
+        }
+        for f in &pending {
+            let k = f.sample;
+            let (c, a) = self.shaded(r, k, f.tri, &mut samplers);
+            for ch in 0..3 {
+                col[k * 3 + ch] = c[ch] * a + col[k * 3 + ch] * (1.0 - a);
+            }
+            cov[k] = a + cov[k] * (1.0 - a);
+        }
+        // Mean over the pixel's samples.
+        let inv = 1.0 / ns as f32;
+        let mut out_c = vec![0f32; px * 3];
+        let mut out_a = vec![0f32; px];
+        for pix in 0..px {
+            for s in 0..ns {
+                let k = pix * ns + s;
+                for ch in 0..3 {
+                    out_c[pix * 3 + ch] += col[k * 3 + ch] * inv;
+                }
+                out_a[pix] += cov[k] * inv;
+            }
+        }
+        (out_c, out_a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::nodes::scene::primitives::Primitive;
+    use crate::graph::value::{Referred, SceneMaps};
+    use crate::graph::{ColourState, Pixels};
+    use crate::request::Resampler;
+
+    fn mat(alpha_mode: AlphaMode) -> Mat<'static> {
+        Mat {
+            base: [1.0; 3],
+            alpha: 0.5,
+            textures: Vec::new(),
+            base_texture: None,
+            maps: Maps::default(),
+            shading: &Shading::Unlit,
+            alpha_mode,
+            faces: Faces::Front,
+        }
+    }
+
+    /// A front-facing triangle over the whole of `0..side`, at `depth`.
+    fn cover(side: f64, depth: f64, mat: usize) -> Tri {
+        Tri {
+            xy: [[0.0, 0.0], [0.0, 2.0 * side], [2.0 * side, 0.0]],
+            inv_w: [1.0; 3],
+            depth: [depth; 3],
+            world: [[0.0; 3]; 3],
+            normal: [[0.0, 0.0, 1.0]; 3],
+            uv: [[0.0; 2]; 3],
+            area: -4.0 * side * side,
+            mat,
+            order: mat,
+        }
+    }
+
+    /// 2²⁷ tile entries, and 2²⁴ blended samples a tile: `(side, triangles,
+    /// samples, mode, admitted)`.
+    #[test]
+    fn a_views_lists_are_capped_before_they_are_kept() {
+        for (name, side, count, samples, mode, admitted) in [
+            // 65 536 tiles × 2049 triangles is past 2²⁷.
+            ("entries", 4096, 2049, 0, AlphaMode::Opaque, false),
+            // 256 pixels × 64 samples × 1024 triangles is exactly 2²⁴.
+            ("blended at the cap", 16, 1024, 64, AlphaMode::Blend, true),
+            ("blended past it", 16, 1025, 64, AlphaMode::Blend, false),
+            ("solid keeps none", 16, 1025, 64, AlphaMode::Opaque, true),
+        ] {
+            let tris: Vec<Tri> = (0..count).map(|_| cover(f64::from(side), 1.0, 0)).collect();
+            let rect = Rect::new(0, 0, side, side);
+            let got = binned(&tris, &[mat(mode)], rect, samples, "n");
+            assert_eq!(got.is_ok(), admitted, "{name}");
+        }
+    }
+
+    /// A picture two materials read is held, and uploaded, once a reading
+    /// (as colour and as numbers).
+    #[test]
+    fn a_shared_texture_is_held_once() {
+        let image = Arc::new(ImageValue::new(
+            Rect::new(0, 0, 2, 2),
+            3,
+            Pixels::Cpu(vec![0.5; 12]),
+            None,
+            ColourState {
+                headroom_nits: None,
+                referred: Referred::Display,
+                unbounded: false,
+            },
+        ));
+        let texture = || SceneTexture::Image {
+            image: image.clone(),
+            sampler: TextureSampler {
+                resampler: Resampler::Bilinear,
+                wrap: [TextureWrap::Repeat; 2],
+            },
+        };
+        let material = || SceneMaterial {
+            base_colour: [1.0; 3],
+            alpha: 1.0,
+            base_colour_texture: texture(),
+            maps: SceneMaps {
+                metallic_roughness: texture(),
+                normal: (SceneTexture::Untextured, 1.0),
+                occlusion: (SceneTexture::Untextured, 1.0),
+                emissive: SceneTexture::Untextured,
+            },
+            shading: Shading::Unlit,
+            alpha_mode: AlphaMode::Opaque,
+            faces: Faces::Front,
+        };
+        let scene = SceneValue {
+            materials: vec![material(), material()],
+            nodes: Vec::new(),
+        };
+        let (mats, _) = gather(&scene).unwrap();
+        for k in 0..2 {
+            assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
+        }
+        assert_eq!(device_materials(&mats).len(), 2 * MATERIAL_WORDS + 2 * 12);
+    }
+
+    /// Every built-in mesh is counter-clockwise from the side its normals
+    /// face: what `Faces::Front` keeps, and what a light falls on.
+    #[test]
+    fn a_built_in_mesh_winds_round_its_normals() {
+        let size = [1.0, 2.0, 3.0];
+        let made = |p: Primitive| p.mesh();
+        for (name, g) in [
+            ("image plane", plane_quad(Rect::new(0, 0, 4, 3))),
+            (
+                "plane",
+                made(Primitive::Plane {
+                    width: 2.0,
+                    height: 1.0,
+                }),
+            ),
+            ("box", made(Primitive::Box { size })),
+            (
+                "sphere",
+                made(Primitive::Sphere {
+                    radius: 1.0,
+                    segments: 8,
+                    rings: 5,
+                }),
+            ),
+            (
+                "cylinder",
+                made(Primitive::Cylinder {
+                    radius: 1.0,
+                    height: 2.0,
+                    segments: 7,
+                }),
+            ),
+        ] {
+            for t in g.indices.as_chunks::<3>().0 {
+                let p = |k: usize| g.positions[t[k] as usize].map(f64::from);
+                let (a, b) = (sub(p(1), p(0)), sub(p(2), p(0)));
+                let face = [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ];
+                // A pole's quads have one empty half.
+                let mean = t.iter().fold([0.0; 3], |s, &i| {
+                    let n = g.normals[i as usize].map(f64::from);
+                    [0, 1, 2].map(|c| s[c] + n[c])
+                });
+                assert!(
+                    dot(face, face) < 1e-12 || dot(face, mean) > 0.0,
+                    "{name}: {t:?}"
+                );
+            }
+        }
+    }
+}

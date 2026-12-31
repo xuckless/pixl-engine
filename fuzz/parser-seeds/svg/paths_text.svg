@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48" viewBox="0 0 64 48">
+  <g opacity="0.8" transform="translate(4,4) scale(1.5)">
+    <path d="M0,0 C10,20 20,-10 30,10 L30,30 Z" fill="rgb(20%, 40%, 60%)"/>
+  </g>
+  <text x="4" y="40" font-family="NotThere" font-size="8">hello</text>
+  <polygon points="40,4 60,4 50,24" fill="#abcdef"/>
+</svg>

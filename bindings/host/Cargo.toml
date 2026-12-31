@@ -1,0 +1,18 @@
+[package]
+name = "pixl-host"
+version = "0.22.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+description = "What every PIXL binding shares: the engine's calls by name, a JSON request and report, and the objects that cross beside them."
+
+[dependencies]
+pixl-engine = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = []
+vendored = ["pixl-engine/vendored-jxl"]
+enhance = ["pixl-engine/enhance"]
+gpu = ["pixl-engine/gpu"]

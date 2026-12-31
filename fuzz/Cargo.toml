@@ -1,0 +1,264 @@
+# Fuzzing every parser PIXL runs on untrusted bytes, under AddressSanitizer
+# with libFuzzer's coverage in both the Rust and the C and C++: LibRaw and
+# PIXL's DNG reader, the image decoders (libjpeg-turbo, png, libheif with
+# libde265 and aom, libjxl, libwebp, tiff), Little CMS, and PIXL's own EXIF,
+# gain-map, `.cube`, embedding and JPEG marker readers. Its own workspace,
+# built only by `cargo fuzz` on nightly; see README.md beside this file.
+[package]
+name = "pixl-engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MPL-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# LibRaw linked statically (`static-libraw`): AddressSanitizer and libFuzzer's
+# coverage see it inside the one fuzz binary. Shipped builds link it as a
+# shared library.
+# libjxl built from source (`vendored-jxl`) so it is instrumented too.
+pixl-engine = { path = "..", features = ["static-libraw", "vendored-jxl"] }
+# The `grade`, `cube` and `icc` targets' small frames; the engine's own
+# version.
+tiff = "0.11"
+# The `project_json` target's untrusted project files (the engine's own
+# serde_json).
+serde_json = "1"
+# The engine's own libheif-sys dependency unifies with this one, which only
+# exists to choose how libheif is built (the feature below).
+libheif-sys = { version = "5.2", features = ["v1_21"] }
+
+[features]
+default = ["embedded-libheif"]
+# libheif built from its vendored source, statically, against the
+# instrumented libde265 and aom the fuzz image installs in /usr/local
+# (ci/fuzz.Containerfile): the release run's way. CI's fuzz job turns it off
+# (`--no-default-features`) and links the dev image's own libheif,
+# uninstrumented (Pass 92a).
+embedded-libheif = ["libheif-sys/embedded-libheif"]
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "raw_probe"
+path = "fuzz_targets/raw_probe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raw_develop"
+path = "fuzz_targets/raw_develop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_jpeg"
+path = "fuzz_targets/decode_jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_png"
+path = "fuzz_targets/decode_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_heif"
+path = "fuzz_targets/decode_heif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_jxl"
+path = "fuzz_targets/decode_jxl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_webp"
+path = "fuzz_targets/decode_webp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_tiff"
+path = "fuzz_targets/decode_tiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exif"
+path = "fuzz_targets/exif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "icc"
+path = "fuzz_targets/icc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cube"
+path = "fuzz_targets/cube.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "embedding"
+path = "fuzz_targets/embedding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_reconstruct"
+path = "fuzz_targets/jpeg_reconstruct.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grade"
+path = "fuzz_targets/grade.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "psd"
+path = "fuzz_targets/psd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gif"
+path = "fuzz_targets/gif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tiff_layers"
+path = "fuzz_targets/tiff_layers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svg"
+path = "fuzz_targets/svg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lottie"
+path = "fuzz_targets/lottie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "web_font"
+path = "fuzz_targets/web_font.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr"
+path = "fuzz_targets/expr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcp"
+path = "fuzz_targets/dcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project_json"
+path = "fuzz_targets/project_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gltf"
+path = "fuzz_targets/gltf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eps"
+path = "fuzz_targets/eps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jbig2"
+path = "fuzz_targets/jbig2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpx"
+path = "fuzz_targets/jpx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "type1"
+path = "fuzz_targets/type1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cmap"
+path = "fuzz_targets/cmap.rs"
+test = false
+doc = false
+bench = false

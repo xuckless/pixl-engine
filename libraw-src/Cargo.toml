@@ -1,0 +1,27 @@
+[package]
+name = "libraw-src"
+# LibRaw's own version: this crate is its unmodified source and a build script.
+version = "0.22.2"
+edition = "2024"
+description = "LibRaw 0.22.2, unmodified, and PIXL's shim over it, built from source into the pixl_libraw shared library for pixl-engine"
+# LibRaw is LGPL-2.1 or CDDL-1.0 at the user's choice; PIXL takes it under
+# CDDL-1.0 (COPYRIGHT, LICENSE.CDDL). The crate is deliberately not marked
+# `publish = false`: cargo-deny ignores private crates, and this licence must
+# be checked (deny.toml names it).
+license = "CDDL-1.0"
+repository = "https://github.com/LibRaw/LibRaw"
+links = "libraw"
+build = "build.rs"
+include = ["Cargo.toml", "build.rs", "CMakeLists.txt", "src/lib.rs", "libraw-NOTICE.txt", "shim/**", "LibRaw/**"]
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+cmake = "0.1"   # drives CMakeLists.txt, the recipe that also ships with the library
+
+[features]
+# A static archive instead of the shared library: the fuzzers' build only
+# (fuzz/Cargo.toml), so AddressSanitizer and libFuzzer's coverage see LibRaw
+# inside one binary. Everything shipped and tested links it dynamically.
+static = []

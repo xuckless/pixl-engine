@@ -1,0 +1,65 @@
+/SKILL.md
+
+.claude/
+.zed/
+
+
+# Compilation products
+/target/
+
+# Dependency directories
+# (Cargo.toml and Cargo.lock are usually tracked, but vendor is not)
+/vendor/
+
+# IDE & Editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Environment & Local secrets
+.env
+.env.local
+
+# Build-specific temporary files
+*.log
+
+# Generative-upscaling test assets, fetched by tests/models/fetch.sh
+/tests/models/*
+!/tests/models/fetch.sh
+!/tests/models/synthetic/
+!/tests/models/export/
+!/tests/models/sam3_tokens.json
+
+# Node binding (bindings/node)
+node_modules/
+*.node
+/bindings/node/npm/
+
+# Real RAW/DNG fixtures, fetched by tests/raws/fetch.sh
+/tests/raws/*
+!/tests/raws/fetch.sh
+!/tests/raws/README.md
+# The general CR2 fixture, which tests/raws/fetch.sh puts beside the images
+/tests/images/raw_test.CR2
+# The iPhone HEIC corpus, fetched by tests/heic/fetch.sh, and Apple's
+# reference renders of it (tests/heic/README.md)
+/tests/heic/*
+!/tests/heic/README.md
+!/tests/heic/pixl-heic-reference.swift
+# The spectral data the colour harness reads, fetched by tests/colour/fetch.sh
+# (tests/colour/README.md)
+/tests/colour/*
+!/tests/colour/fetch.sh
+!/tests/colour/README.md
+# SIDD's validation blocks, fetched by tests/noise/fetch.sh (tests/noise/README.md)
+/tests/noise/*
+!/tests/noise/fetch.sh
+!/tests/noise/README.md
+
+# Python bytecode (ci/*.py run in place)
+__pycache__/

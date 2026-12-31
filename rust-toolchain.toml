@@ -1,0 +1,7 @@
+# One compiler everywhere: the developer's machine, CI, and the release builds
+# that ship inside space-pixl. Bump deliberately, together with any new clippy
+# lints the newer toolchain brings. The CI workflows repeat this version in
+# `dtolnay/rust-toolchain`; keep the two in step.
+[toolchain]
+channel = "1.101"
+components = ["clippy", "rustfmt"]

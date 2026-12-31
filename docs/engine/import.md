@@ -1,0 +1,174 @@
+# Import: vector and layered files as graphs
+
+Every importer returns a `Graph` (plus the pictures its `Still` nodes read, by
+key) and a `skipped` / `notes` list. **Nothing is dropped silently and nothing
+is guessed**: what an importer does not take is listed with its reason, and a
+request it cannot honour is refused by the named field. Importers fetch
+nothing (no external references) and take caller-stated tables for anything
+that is a decision (fonts, CMYK profile, resampler).
+
+| Importer | Source | Result | Code |
+|---|---|---|---|
+| `import_svg(request, namespace)` | SVG text | one `picture` output, `SvgImportReport` | `src/svg_import.rs` |
+| `graph_from_pdf(request, namespace)` | PDF bytes | one graph per page, `PdfImportReport` | `src/pdf/`, `src/graph/lower/pdf/` |
+| `graph_from_ai(request, namespace)` | Illustrator `.ai` (a PDF) | as PDF | same |
+| `graph_from_eps(data, colour, limits, namespace)` | EPS preview only | `LayeredGraph` | `src/graph/lower/eps.rs` |
+| `graph_from_psd` / `_gif` / `_tiff` | layered rasters | `LayeredGraph` | `src/graph/lower/layered_files.rs` |
+| `graph_from_lottie(request, namespace)` | Lottie JSON | one `picture` output over time, `LottieImportReport` | `src/graph/lower/lottie.rs` |
+| glTF | 3D scenes | see [scene.md](scene.md) | `src/graph/lower/gltf.rs` |
+
+## SVG
+
+Nodes are built while the tree is walked. A leaf shape becomes `PathLiteral` +
+`VectorFill` / `VectorStroke` -> `Composite` (through `layer_to_nodes`);
+isolated groups (opacity < 1, a blend mode, a clip or a mask) are `Subgraph`s;
+a pattern is a `Subgraph` cell repeated by `TileImage`; embedded PNGs
+are `Still`/`RasterImage` -> `Place`; `<text>` is `TextShape` -> `TextLayout`
+-> `GlyphOutlines` -> `VectorFill`.
+
+| SVG | Taken | Listed in `skipped` |
+|---|---|---|
+| shapes, `path` (all commands, arcs to cubics), `fill-rule` | yes | `rx`/`ry` 0 is a line |
+| transforms | the attribute, baked into points; stroke width by `sqrt(abs(det))`; values past the f32 range leave their element out | a shear on an image; a CSS `transform` |
+| solid colours; gradients as `RampFill` | both units, `gradientTransform`, focal circle, stop alphas, hard stops, `spreadMethod`; colours mix on sRGB codes (each stretch as 16 linear pieces) | a focal circle not inside the outer one, which is moved in |
+| `<pattern>` | any content, both units, `patternTransform`, `viewBox`, an `href` chain (32 links, as a gradient's) | a pattern on text, or one that draws itself |
+| `clip-path`, `mask` | `<clipPath>` as silhouettes under `clip-rule`, `<mask>` by luminance on sRGB codes or by alpha, inside its box; both units; on the root too | basic shapes; the units of a `<text>`'s box |
+| `<style>` | type, class, id and `*`, attributes, `:root`, `:empty`, `:not()`, the child and of-type classes, compounds, all four combinators; specificity, order, `!important` | states (`:hover`), pseudo-elements, escapes, at-rules |
+| `<image>` PNG data URI | yes, `preserveAspectRatio` honoured | other media types, external references; a shear |
+| `<use>`, `<symbol>`, a nested `<svg>` | with their viewports: size, `viewBox`, `preserveAspectRatio`, cut unless `overflow` is `visible` or `auto` | cycles; `refX`/`refY` are not read |
+| `mix-blend-mode` | the separable names mapped (`multiply` to `exclusion`); any other mode refuses the import by `source.mix-blend-mode` | |
+| `<text>`, `<tspan>` | `font-family`, `font-weight` and `font-style` through `SvgFonts`; `letter-spacing`, `word-spacing`; the baseline at `y`; `<textPath>` along a `<path>` from `startOffset`; gradients and patterns in user space. Characters keep document order; a `<tspan>` without `x`/`y` is a span of its block with its own font, size and spacing. White space collapses unless `xml:space="preserve"`. Outlines are moved by the transform and then filled on the canvas | a tspan's own paint, opacity or `text-anchor`; a paint measured by the text's box; a stroke; `text-decoration`; `dx`, `dy`, `rotate`, `textLength`, `x`/`y` past the first; `font-size` 0 |
+| `filter`, markers, `vector-effect`, `paint-order` | no | yes |
+| `foreignObject`, scripts | no | yes |
+
+`SvgImportRequest.fonts: SvgFonts { families: [SvgFontFamily { family, weights:
+[from, to], weight_axis: Fixed | Variable, slant: Upright | Italic, font,
+fallback_fonts }], unknown: Refuse | ListInSkipped }`: the first listed family
+with a row of the text's weight and slant is used, and `Variable` sets the
+font's `wght` axis to it. No nearest weight is chosen: a text with no row is
+refused by `fonts.families` or listed, as `unknown` states. A viewBox or width and height is required.
+Element count capped at 100 000, elements drawn (what `<use>`, patterns and
+masks draw again counted again) at 1 000 000, style rules at 10 000, the elements their
+combinators look at at 200 million; the canvas
+and a pattern's cell are capped by `limits`. Refused by `source` as well:
+`<use>`, patterns, clips and masks followed over 64 deep; isolated groups
+(patterns, clipped viewports among them) over 32 deep; an `href` chain over 32
+links; over 512 MiB copied out of the file into the graph (each redraw copies
+its element's attributes, knots, stops and image again).
+
+## Lottie (`src/graph/lower/lottie.rs`)
+
+A layer's `ks` is one `Transform3` under its parent's. A shape's knots are the
+animated leaves of a `PathLiteral`; `TrimPath`, `PathOutlineStroke` and
+`PathGroup` take it to the canvas and `VectorFill` draws it, so nothing is
+resampled at any scale. A picture or a precomposition goes through `Place`; a
+late or stretched precomposition through `Retime`. A layer's opacity is a curve
+that is 0 outside its own time. The report gives the frame rate and the first
+and last moments.
+
+A number animated by itself keeps its keys and easing. A leaf that depends on
+several numbers or on a formula (a colour into linear light, an opacity held to
+its range, a rectangle's corners, a curved motion path) has a key on every
+frame: exact on frames, straight between them.
+
+| Lottie | Taken | Listed in `skipped` |
+|---|---|---|
+| layers | shape, solid, null, precomposition (its time remap as `TimeRemap`), text, a picture (embedded PNG or JPEG, or the request's) | 3D, adjustment, audio; hidden ones |
+| text | each document over its time: point and box text, line height, tracking, baseline shift, capitals, the six justifications, fill and stroke | animators, a path, small capitals |
+| pose | anchor, position (split, curved), scale, rotation, skew, parents, opacity | |
+| shapes | path, rectangle, ellipse, star; fill, stroke, dashes, gradients; groups; trim; repeater | roundness of a star, offset, pucker, twist, round corners, merges other than 1 |
+| masks and mattes | add, subtract, intersect, inverted, opacity, expansion (`PathOffset`), feather (`PlaneBlur`, a quarter of it as sigma, at the layer's scale); alpha and luma mattes, inverted | other modes; a feather that differs across and down is their mean |
+| other | the 16 blend modes | effects, layer styles, expressions |
+
+A gradient is a `RampFill` under its shape's transform, with its opacity stops,
+its movement and a radial one's highlight; a stretch between two stops is
+sixteen straight pieces, because the file mixes on sRGB codes. A skew is a turn
+and a scale between two more `Transform3`s. Copy `n` of a repeater is its
+movement and turn taken `n` (and its offset) times and its scale to that power,
+about the anchor. A rectangle, ellipse or star of direction 3 is wound the
+other way. A scale that can reach 0 is held at 1e-6 (and, where it moves, keyed
+on every frame), so a pop-in from nothing draws. A picture asset is decoded once
+however many layers draw it. A line of text stands on its baseline; box text starts at the
+box's top by whole lines, which other players may set a little differently.
+
+The request gives what the file only names: `pictures: [LottiePicture { id,
+source, format }]` by asset, and `fonts: LottieFonts { rows: [LottieFont {
+name, font, fallback_fonts }], unknown: Refuse | ListInSkipped }` by the file's
+font name. Caps: 100 000 layers and shape items drawn, 10 000 copies, 4 000 000
+curve keys, constant numbers and path references, 64 groups and repeater copies
+over one shape, 256 gradient stops, 20 000 vertices a path, 16 compositions
+deep, 256 parents; the decoded pictures' pixels together count against
+`limits.max_pixels`. Auto-orient is listed in `skipped`.
+
+## PDF and Illustrator (`src/pdf/`, `src/graph/lower/pdf/`)
+
+The reader is pure Rust and hand written (no dependency): objects, xref tables
+and streams (hybrid, Prev chain), object streams, a rebuild-by-scan repair
+(`repaired`), filters (Flate, LZW, ASCII85, ASCIIHex, RunLength, PNG/TIFF
+predictors), image codecs written here from their standards (`ccitt.rs` T.4 and
+T.6, `jbig2.rs` with `huffman.rs` T.88, `jpx.rs` T.800; DCT goes to the engine's decoder), Type 1
+programs (`type1.rs`), functions of every type, the page tree with
+inherited resources. **Hardening:** every offset, length and index is checked;
+nesting depth 64; at most 4 M objects, 20 000 pages, 256 MiB decoded per
+stream, reference chains 32, form depth 12, `q` depth 256, operand stack 4096;
+image and canvas sizes are checked against `limits` before a buffer exists;
+the cancel token is read every 64 operators. A page runs at most `max_paint_operations` form, soft mask and tile streams (and that many painting operators; a pattern counts once each time it is built), and a stream that runs itself is run once. A `/W` or `/W2` array of more than 2^20 widths, repeats included, makes its font unusable. An encrypted file is refused by
+`source`.
+
+What the parsers bound (2026-12-29): an xref stream names no object past 4 M;
+a repair reads each object no further than the next one found, in file order,
+the later definition winning; object streams' offsets must increase; the
+stream bytes searched and copied are at most four times the file and 16 MiB;
+pages share the resources they inherit. A function is at most 4096 parts and
+4 M numbers, is not made of itself, and a shading takes one function or one a
+component. A predictor row, a JP2 palette's channels (64) and a CMap's ranges
+(256 code lengths, 2^20 characters) are capped; a JBIG2 stream's bitmaps
+(2^28 pixels, an empty one counting its rows), imported symbols (2^20 a
+segment), kept symbols and patterns (2^22) and kept contexts are budgeted.
+
+One graph per page (`PageSelection`); the canvas is the chosen box
+(`PageBox`: media or crop) at `pixels_per_point`, `UserUnit` and `Rotate`
+applied. The crop box is what it shares with the media box. `.ai` goes through the same reader; a file with no PDF stream (an old
+PostScript `.ai`) is refused by `source`.
+
+| PDF feature | Imported as | When not |
+|---|---|---|
+| paths, fill, stroke, even-odd, caps, joins, miter, dashes | `PathLiteral` -> `VectorFill`/`VectorStroke` -> `Composite`; under round or square caps each dash is a subpath of its own, a dash of no length 0.01 px long | dash lengths over 32 truncated; capped dashes of stroked text, or past 65536 dashes a stroke, are cut butt |
+| clips (`W`, `W*`, form BBox, text render modes 4-7) | `VectorFill` -> `AlphaToPlane`, intersected by `PlaneCombine`, wired as the `Composite` mask | |
+| DeviceGray, DeviceRGB, ICCBased, CalGray/CalRGB, Lab, Indexed | sRGB (grey on its curve) or the profile, to linear PixlRGB; Lab relative to its own white. An image's space is the file's, a DCT one's too; its JPEG profile is read only when the file states no space | an ICC profile that is not of its stated components |
+| DeviceCMYK, Separation, DeviceN tints | through the caller's `cmyk: DeviceCmyk { Refuse, ListInSkipped, Profile(bytes) }` | per `cmyk` |
+| shadings of every type (`sh`, PatternType 2) | an axial one, or a radial one from a point, that extends past both ends under an even transform: `VectorPaint::LinearGradient`/`RadialGradient`, 33 stops. Any other: a float picture of the canvas, each pixel computed at its centre (a patch as 16 × 16 quadrilaterals, a function of one input tabled at 4097 places) | a mesh of over 2^20 vertices |
+| tiling patterns | the cell a `Subgraph`, repeated by `TileImage`; an uncoloured one in its ink. A pattern lies in the space of the stream that uses it | a cell that draws nothing |
+| images: raw samples, DCT, JPEG 2000, fax, JBIG2, inline ones; `SMask`, stencil `Mask`, colour key, `ImageMask` | `Still` -> `Matrix4` -> `Place` (stencil: `LumaToPlane` -> `PaintFill`). A picture and its mask meet at the larger one's size | a mask's `/Matte` is undone in the image's own space, at a mask of the image's size; a colour key under an `/SMask` is ignored, as the standard says. JPEG 2000's high-throughput blocks (Part 15) |
+| form XObjects | expanded in place; a Group that is isolated (`/I`), or met with alpha < 1, a blend or a soft mask is a `Subgraph` | cycles, depth over 12 |
+| ExtGState: `LW LC LJ ML D Font CA ca BM SMask` | applied; `OP op OPM` as the request's `PdfOverprint` states: `Knockout` lists them, `Multiply` multiplies an object that names only some inks (Separation, DeviceN, DeviceCMYK under `OPM` 1) onto the page in linear light, so an ink both hold counts twice; a soft mask is its group's alpha (`AlphaToPlane`) or luminosity (`EncodedLumaToPlane`), intersected with the clip; its `/TR` as a `PlaneCurve` of 256 values | an unknown blend mode (Normal) |
+| text: embedded TrueType, OpenType, CFF, Type 1 and Type 3; simple fonts (every predefined encoding, `Differences`) and CID fonts under Identity-H, Identity-V or an embedded CMap (vertical ones by `/W2` and `/DW2`) | `GlyphRun` -> `GlyphOutlines` -> `VectorFill`/`VectorStroke` at the file's own glyph positions (no shaping); a CFF or Type 1 program, and any font skewed or mirrored, as paths; a Type 3 glyph as its content | non-embedded; the other predefined CMaps (`UniJIS-UTF16-H` and the like), whose tables a file only names |
+| annotations, forms, optional content, marked content | no | not read; a page with `/Annots` and a file with `/OCProperties` (every layer is drawn) say so |
+
+Page output `image` = a `Crop` of the composited picture; pictures are in
+`PdfImportReport.stills`, font programs in `fonts` (both go to
+`Resources::stills` / `Resources::fonts`).
+
+## EPS
+
+`graph_from_eps` never interprets PostScript. It reads the DOS EPS binary
+header's TIFF preview (through the TIFF reader) or an `%%BeginPreview` bitmap,
+and says in `notes` that the program was not drawn. A WMF-only preview, a
+file with no preview, and a non-EPS file are refused by `data` with the
+reason.
+
+## PSD, GIF, TIFF
+
+See [graph.md](graph.md#layered-files-lowerlayered_filesrs): PSD layers as
+`Still` -> `Place` -> `Composite`, GIF frames under a `Sequence`, TIFF pages
+as composites, adjustment layers as `Adjustment`; hidden layers, the
+adjustments Adobe publishes no formula for and unsupported modes in `notes`.
+What is held at once counts together against `limits.max_pixels`: a GIF's
+frames; a PSD graph's layers, mask planes, canvas and profile copies (four
+bytes a pixel); a TIFF's pages and their metadata.
+
+## glTF
+
+[scene.md](scene.md): `lower::gltf` builds a scene graph (meshes, TRS tree,
+core metallic-roughness materials, cameras, punctual lights, one animation),
+with a skipped report.

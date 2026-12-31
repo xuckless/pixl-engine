@@ -1,0 +1,196 @@
+[package]
+name = "pixl-engine"
+version = "0.22.0"
+edition = "2024"
+description = "PIXL — a caller-driven image conversion engine. Decodes, resamples, re-encodes and preserves metadata exactly as instructed."
+license = "MPL-2.0"
+repository = "https://github.com/xuckless/pixl-engine"
+# Not on crates.io: it is used from git, or compiled inside the Node addon.
+publish = false
+
+[workspace]
+# libraw-src is deliberately not listed: a path dependency inside the workspace
+# directory is a member anyway, and release-please's Rust strategy bumps every
+# *listed* member to the release version, while libraw-src's version is
+# LibRaw's own (0.22.2).
+members = ["bindings/node", "bindings/c"]
+
+[lib]
+crate-type = ["rlib"]
+name = "pixl_engine"
+
+[dependencies]
+thiserror = "2"
+log = "0.4"
+
+# Decoders
+turbojpeg = "1.4.0"          # JPEG via libjpeg-turbo (SIMD, builds from vendored source)
+png = "0.18"                 # PNG decode + encode, keeps native depth/colour and iCCP/eXIf
+libraw-src = { version = "0.22.2", path = "libraw-src" }  # LibRaw 0.22.2 from source (CDDL-1.0) with PIXL's shim (MIT): the pixl_libraw shared library, camera RAW decode
+
+# Encoders: libjxl through PIXL's own declarations (src/jxl_sys.rs, generated
+# once by ci/jxl-bindgen.sh), linked by build.rs.
+
+# Audio (audio/): the real-time runtime, FLAC, resampling and stretching. Pure
+# Rust, no engine types. Not a listed workspace member, for libraw-src's
+# reason: a path dependency inside the workspace is one anyway.
+pixl-audio = { path = "audio" }
+
+# Colour management
+lcms2 = { version = "6.2", features = ["static"] }   # ICC transforms via Little CMS, vendored
+md5 = "0.8"                  # the ICC profile ID, recomputed after the header is made reproducible; a DNG's OriginalRawFileDigest
+
+# Models
+sha2 = "0.10"                # the SHA-256 a prompt embedding records of its encoder, and its own checksum
+
+# Pixels
+fast_image_resize = "5"      # SIMD resampling for u8 and u16
+bytemuck = "1"               # safe f32<->u8 buffer views for the linear colour path
+img-parts = "0.3"            # JPEG APP-segment EXIF/ICC read + write
+tiff = { version = "0.11", features = ["lzw", "deflate"] }  # TIFF decode, pure Rust, 8/16-bit
+weezl = "0.1"                # LZW for the TIFF sink
+flate2 = "1"                 # Deflate for the TIFF sink; DNG's deflate tiles and embedded original
+webp = { version = "0.3", default-features = false }  # WebP decode + lossy/lossless encode via libwebp; without `img`, which would bring in the `image` crate PIXL does not use
+
+# Text (src/text/): real fonts the caller supplies as bytes. Shaping (HarfBuzz
+# port, MIT; re-exports ttf-parser, MIT/Apache-2.0, which reads the outlines),
+# the bidirectional algorithm (UAX #9) and line breaking (UAX #14). Pure Rust,
+# always built: the pure maths in src/text/ has no graph types.
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+# General categories, for CLIP's \p{L} (src/ai/clip_bpe.rs); rustybuzz has it.
+unicode-properties = "0.1"
+# WOFF 2.0's compression, the decoder alone (BSD-3-Clause or MIT).
+# Its notice reaches the packages through cargo-about, as every
+# Rust crate's does.
+brotli-decompressor = "5"
+
+# Every request, grade, graph and report type is JSON, so a host can save a
+# look and load it back; the camera database is JSON too (Pass 68).
+serde = { version = "1", features = ["derive"] }
+schemars = { version = "1.2", optional = true }  # `schema` only: the JSON Schema of every serde type, for @xuckless/pixl-agent's controls and checks; in no shipped build
+serde_json = "1"             # PIXL's camera database (src/raw/database.rs, data/camera-colour/), and the requests' JSON
+
+# Generative upscaling (behind `enhance`): ONNX Runtime, loaded at runtime from a
+# caller-supplied libonnxruntime — nothing is downloaded at build time.
+ort = { version = "2.0.0-rc.13", optional = true, default-features = false, features = ["std", "load-dynamic"] }
+# Half precision: fp16 model tensors (the same `half` ort uses) and `Encode::Pixels { sample: F16 }`.
+half = "2"
+# To ask the loaded ONNX Runtime its own version (OrtGetApiBase), which its
+# build string no longer names; the same libloading ort loads it with.
+libloading = { version = "0.9", optional = true }
+# Resident memory on Linux, macOS and Windows, for benchmark().
+memory-stats = "1.2"
+# The GPU executor (behind `gpu`): wgpu compute on Metal (Apple's systems) and
+# Vulkan (Linux, Windows, Android); DX12 is dropped (D24). Every shader is
+# WebGPU-conformant WGSL; no wasm build.
+# Nothing native ships with it: Metal and the Vulkan loader are the
+# system's (the licence and linking check, TODO's Pass 105).
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+pollster = { version = "1", optional = true }
+
+# HEIF everywhere but iOS and iPadOS, where Apple's own decoder reads HEIC and
+# neither libheif nor libde265 is linked (src/decode/heif_image_io.rs).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+libheif-rs = "2.7.0"         # HEIF/HEIC decode via system libheif
+libheif-sys = { version = "5.2", features = ["v1_21"] }  # HEIF encode through the C API (src/encode/heif_sys.rs): the output nclx and clli have no setter in libheif-rs; the same crate libheif-rs links
+four-cc = "0.4"              # the FourCC type libheif-rs uses for box and item types
+
+# What names a platform's texture to the executor (src/gpu/texture.rs): the
+# versions and features wgpu already builds.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { version = "0.6.3", optional = true }
+objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, default-features = false, features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+# PIXL's camera-colour tooling (spectra, CIE illuminants, ΔE2000, the
+# spectral harness): tests/colour_accuracy.rs measures the engine with it.
+# Dev only, never shipped; not a listed workspace member, for the reason
+# libraw-src is not.
+colorfit = { path = "tools/colorfit" }
+# tests/roster_graphs.rs opens each shipped graph with ONNX Runtime itself,
+# to read the names its inputs give their free dimensions. The engine's own
+# `ort`, the same version and features, so nothing new is built or locked.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic"] }
+
+[build-dependencies]
+pkg-config = "0.3"           # the system libjxl (build.rs)
+jpegxl-src = { version = "0.11.4", optional = true }  # libjxl 0.11.2's source, built with cmake for `vendored-jxl` (BSD-3-Clause)
+
+# `fuzzing` is what cargo-fuzz builds with (`pdf_fuzz`).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[lints.clippy]
+type_complexity = "allow"  # a test table's row is a tuple
+needless_range_loop = "allow"  # a formula reads its index
+
+[features]
+default = []
+enhance = ["ort", "ort/coreml", "ort/cuda", "ort/directml", "ort/half", "dep:libloading"]  # ONNX Runtime for `ModelRef::Onnx` (src/ai/onnx.rs); a client's own runtime needs no feature
+schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/agent/manifest/engine.schema.json (pixl-agent reads it); in no default, binding or release feature set
+vendored-jxl = ["dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
+static-libraw = ["libraw-src/static"]  # link pixl_libraw statically: the fuzzers' build only (fuzz/), never shipped
+gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default, binding or release feature set
+
+[[example]]
+name = "schema"
+required-features = ["schema"]
+
+# Shipping profile, shared by every workspace member (the engine and the Node
+# binding). `panic` stays at its default of `unwind`: `JpegReconstruct`'s
+# libjpeg callback relies on `catch_unwind` never to unwind into C, and
+# `abort` would defeat it.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+# Build scripts, proc macros and their dependencies are host tools that never
+# ship, so stripping them buys nothing — and on macOS it breaks the build.
+# Xcode 27's `strip`, applied to an arm64 dylib compiled with a
+# MACOSX_DEPLOYMENT_TARGET below the SDK (release.yml pins 12.0), leaves a
+# mis-aligned LINKEDIT string pool that dyld on macOS 26+ refuses to load;
+# rustc then reports the proc macro as `error[E0463]: can't find crate`.
+# Older Xcode on the GitHub-hosted macOS images did not do this.
+[profile.release.build-override]
+strip = false
+
+# The shipped .node is an arm64 dylib too, so the same `strip` breaks it: the
+# 0.11.0 release built one that dlopen refused with that exact error. The
+# binding's build.rs has the linker drop the symbols instead (`-x -S` on
+# macOS, `--strip-all` on Linux), which is what `strip = "symbols"` asked of
+# the external tool, without a second program rewriting the file.
+[profile.release.package.pixl-node]
+strip = false
+
+# What tests are built with (`cargo test --profile ci`, `npm run build:ci`):
+# built for the edit, not for the last percent. Incremental, no link-time
+# optimisation, many codegen units; measured 2026-12-30 on 8 cores, a changed
+# line in the grade is retested after 37 s against 81 s without `incremental`.
+# Level 2, because the suites run whole camera files: they take 384 s at
+# level 2, 375 s at 3 and 436 s at 1. No level changes a sample. Unstripped, so
+# a failing test's backtrace names its functions, and no external `strip` runs.
+# release.yml builds what ships with the full release profile.
+[profile.ci]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 64
+incremental = true
+strip = "none"
+
+# `cargo build`: overflow and debug assertions on, a little optimisation.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Dependencies are built once, so they are built well.
+[profile.ci.package."*"]
+opt-level = 3
+[profile.dev.package."*"]
+opt-level = 3

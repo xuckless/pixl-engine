@@ -1,0 +1,1321 @@
+//! A picture in a caller's memory, laid out as decoders and encoders lay
+//! theirs out: interleaved RGB in any common order, grey, or YUV (planar,
+//! two-plane or packed). A decoder's frame comes in through a `MemoryFrameRead`
+//! node or a `FrameProvider`; an `EncodeFrame` node makes one for an encoder.
+//! `docs/guide/bring-your-own-codec.md` names each platform's formats in
+//! these terms.
+//!
+//! Nothing is guessed: the matrix, the range, where the chroma sits and the
+//! colour are stated. Samples are little-endian.
+//!
+//! **YUV to RGB.** `R = Y + 2(1 − Kr)·Cr`, `B = Y + 2(1 − Kb)·Cb`,
+//! `G = (Y − Kr·R − Kb·B) / Kg` on the encoded values, held to `0..=1`
+//! (codes outside the RGB cube exist in every coded video). Halved chroma is
+//! interpolated linearly between the samples at their stated places, the
+//! edge samples repeated. **RGB to YUV** is the inverse, rounded once; halved
+//! chroma is the mean of two samples when it sits between them and `1 2 1`
+//! when it sits on one. Both directions' arithmetic is proved in
+//! `proofs/pixlrgb/PixlRGB/Yuv.lean`; a change here changes it there.
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::color::dither::noise;
+use crate::error::PixlError;
+use crate::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, SignalRange,
+};
+use crate::par::{self, Threads};
+use crate::request::Dither;
+
+/// The order of an RGB pixel's samples in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RgbOrder {
+    Rgb,
+    Bgr,
+    Rgba,
+    Bgra,
+    Argb,
+    Abgr,
+}
+
+impl RgbOrder {
+    /// Where red, green, blue and the fourth sample stand in a pixel.
+    fn places(self) -> ([usize; 3], Option<usize>) {
+        match self {
+            RgbOrder::Rgb => ([0, 1, 2], None),
+            RgbOrder::Bgr => ([2, 1, 0], None),
+            RgbOrder::Rgba => ([0, 1, 2], Some(3)),
+            RgbOrder::Bgra => ([2, 1, 0], Some(3)),
+            RgbOrder::Argb => ([1, 2, 3], Some(0)),
+            RgbOrder::Abgr => ([3, 2, 1], Some(0)),
+        }
+    }
+}
+
+/// How one sample is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum FrameSample {
+    U8,
+    /// `bits` (9 to 16) in the low bits of 16: FFmpeg's `yuv420p10le`.
+    Low {
+        bits: u8,
+    },
+    /// `bits` (9 to 16) in the high bits of 16: P010, Y210, Apple's `x420`.
+    High {
+        bits: u8,
+    },
+    /// Half floats. RGB only.
+    F16,
+    /// Floats. RGB only.
+    F32,
+}
+
+impl FrameSample {
+    fn bytes(self) -> usize {
+        match self {
+            FrameSample::U8 => 1,
+            FrameSample::Low { .. } | FrameSample::High { .. } | FrameSample::F16 => 2,
+            FrameSample::F32 => 4,
+        }
+    }
+
+    /// The bits of an integer sample.
+    fn bits(self) -> Option<u32> {
+        match self {
+            FrameSample::U8 => Some(8),
+            FrameSample::Low { bits } | FrameSample::High { bits } => Some(u32::from(bits)),
+            FrameSample::F16 | FrameSample::F32 => None,
+        }
+    }
+
+    fn validate(self, field: &str) -> Result<(), PixlError> {
+        match self {
+            FrameSample::Low { bits } | FrameSample::High { bits } if !(9..=16).contains(&bits) => {
+                Err(PixlError::invalid(
+                    &format!("{field}.bits"),
+                    format!("must be 9 to 16, got {bits}"),
+                ))
+            }
+            FrameSample::U8
+            | FrameSample::Low { .. }
+            | FrameSample::High { .. }
+            | FrameSample::F16
+            | FrameSample::F32 => Ok(()),
+        }
+    }
+
+    /// The code at `at` of `row`.
+    fn code(self, row: &[u8], at: usize) -> f32 {
+        let word = || u16::from_le_bytes([row[at], row[at + 1]]);
+        match self {
+            FrameSample::U8 => f32::from(row[at]),
+            FrameSample::Low { bits } => f32::from(word() & (u16::MAX >> (16 - bits))),
+            FrameSample::High { bits } => f32::from(word() >> (16 - bits)),
+            FrameSample::F16 => half::f16::from_bits(word()).to_f32(),
+            FrameSample::F32 => {
+                f32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]])
+            }
+        }
+    }
+
+    /// Store `code`, a whole number for an integer sample.
+    fn store(self, row: &mut [u8], at: usize, code: f32) {
+        let mut word = |v: u16| row[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        match self {
+            FrameSample::U8 => row[at] = code as u8,
+            FrameSample::Low { .. } => word(code as u16),
+            FrameSample::High { bits } => word((code as u16) << (16 - bits)),
+            FrameSample::F16 => word(half::f16::from_f32(code).to_bits()),
+            FrameSample::F32 => row[at..at + 4].copy_from_slice(&code.to_le_bytes()),
+        }
+    }
+}
+
+/// Where a chroma sample sits across a row at half width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum RowSiting {
+    /// On the left one of its two luma samples: video.
+    Left,
+    /// Half way between them: JPEG.
+    Middle,
+}
+
+/// Where a 4:2:0 chroma sample sits among its four luma samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum FrameSiting {
+    /// On the left column, between the rows: H.264 and most HEVC (H.273's 0).
+    Left,
+    /// On the upper left sample: HDR and UHD broadcast (H.273's 2).
+    TopLeft,
+    /// In the middle of the four: JPEG and MPEG-1 (H.273's 1).
+    Center,
+}
+
+/// How far chroma is halved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum FrameChroma {
+    /// 4:4:4: a sample for every pixel.
+    Full,
+    /// 4:2:2: half as many across.
+    Half { siting: RowSiting },
+    /// 4:2:0: half as many across and down. An odd side rounds up.
+    Quarter { siting: FrameSiting },
+}
+
+/// The luma weights YUV was made with (H.273's matrix coefficients).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum YuvMatrix {
+    /// SD video and JPEG (5 and 6): 0.299, 0.114.
+    Bt601,
+    /// HD video (1): 0.2126, 0.0722.
+    Bt709,
+    /// UHD and HDR video, non-constant luminance (9): 0.2627, 0.0593.
+    Bt2020,
+}
+
+impl YuvMatrix {
+    /// `(Kr, Kb)`.
+    fn weights(self) -> (f32, f32) {
+        match self {
+            YuvMatrix::Bt601 => (0.299, 0.114),
+            YuvMatrix::Bt709 => (0.2126, 0.0722),
+            YuvMatrix::Bt2020 => (0.2627, 0.0593),
+        }
+    }
+}
+
+/// How Y, Cb and Cr share the memory. Alpha, when stated, is a last plane of
+/// its own, but for `Uyva`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum YuvPlanes {
+    /// Y, Cb, Cr: I420, `yuv422p10le`.
+    Planar { chroma: FrameChroma },
+    /// Y, then Cb and Cr in turn: NV12, NV16, P010.
+    CbCr { chroma: FrameChroma },
+    /// Y, then Cr and Cb in turn: NV21.
+    CrCb { chroma: FrameChroma },
+    /// One plane of Y Cb Y Cr, 4:2:2: YUY2, Y210.
+    Yuyv { siting: RowSiting },
+    /// One plane of Cb Y Cr Y, 4:2:2: UYVY.
+    Uyvy { siting: RowSiting },
+    /// One plane of Cb Y Cr A, 4:4:4: Y416.
+    Uyva,
+    /// One plane of 4:2:2 in 10 bits, six pixels to 16 bytes: v210. Its
+    /// sample is `Low { bits: 10 }`.
+    V210 { siting: RowSiting },
+}
+
+impl YuvPlanes {
+    fn chroma(self) -> FrameChroma {
+        match self {
+            YuvPlanes::Planar { chroma }
+            | YuvPlanes::CbCr { chroma }
+            | YuvPlanes::CrCb { chroma } => chroma,
+            YuvPlanes::Yuyv { siting }
+            | YuvPlanes::Uyvy { siting }
+            | YuvPlanes::V210 { siting } => FrameChroma::Half { siting },
+            YuvPlanes::Uyva => FrameChroma::Full,
+        }
+    }
+}
+
+/// What the memory holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum FrameLayout {
+    /// One plane of RGB pixels. With `alpha: None` a fourth sample is not
+    /// read, and is written as the most it holds.
+    Rgb {
+        order: RgbOrder,
+        sample: FrameSample,
+        range: SignalRange,
+        alpha: PixelAlpha,
+    },
+    /// One plane of grey.
+    Grey {
+        sample: FrameSample,
+        range: SignalRange,
+    },
+    /// Luma and chroma; integers only. Alpha is full range.
+    Yuv {
+        planes: YuvPlanes,
+        sample: FrameSample,
+        range: SignalRange,
+        matrix: YuvMatrix,
+        alpha: PixelAlpha,
+    },
+}
+
+/// Where a plane begins in the frame's bytes, and how far its rows are apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PlaneAt {
+    /// Bytes from the start.
+    pub offset: u64,
+    /// Bytes from one row to the next: at least a row. What pads it is not
+    /// read.
+    pub stride: u64,
+}
+
+/// The bytes a plane's rows hold, and how many rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PlaneSize {
+    pub row_bytes: u64,
+    pub rows: u64,
+}
+
+/// A frame in memory: its size, its layout, where its planes are and what its
+/// colour is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFrame {
+    pub width: u32,
+    pub height: u32,
+    pub layout: FrameLayout,
+    /// In the layout's order.
+    pub planes: Vec<PlaneAt>,
+    /// The space the RGB values are encoded in, YUV's after the matrix. SDR
+    /// video is `Rec709`.
+    pub colour: PixelColour,
+}
+
+/// One component's samples: its plane, its first sample's place in a row (in
+/// samples) and the samples from one to the next.
+#[derive(Clone, Copy)]
+struct Component {
+    plane: usize,
+    first: usize,
+    step: usize,
+}
+
+const V210_PIXELS: usize = 6;
+const V210_BYTES: usize = 16;
+/// v210 rows are 128 bytes to every 48 pixels.
+const V210_ROW: (u64, u64) = (48, 128);
+/// Where a v210 group keeps Cb Y Cr Y Cb Y … in turn: word, shift.
+const V210_AT: [(usize, u32); 12] = [
+    (0, 0),
+    (0, 10),
+    (0, 20),
+    (1, 0),
+    (1, 10),
+    (1, 20),
+    (2, 0),
+    (2, 10),
+    (2, 20),
+    (3, 0),
+    (3, 10),
+    (3, 20),
+];
+
+impl FrameLayout {
+    pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
+        let refuse =
+            |name: &str, why: &str| Err(PixlError::invalid(&format!("{field}.{name}"), why));
+        let (sample, range) = match *self {
+            FrameLayout::Rgb {
+                order,
+                sample,
+                range,
+                alpha,
+            } => {
+                if alpha != PixelAlpha::None && order.places().1.is_none() {
+                    return refuse("alpha", "this order has no fourth sample to be alpha");
+                }
+                (sample, range)
+            }
+            FrameLayout::Grey { sample, range } => (sample, range),
+            FrameLayout::Yuv {
+                planes,
+                sample,
+                range,
+                alpha,
+                ..
+            } => {
+                if sample.bits().is_none() {
+                    return refuse("sample", "YUV is read and written in integers");
+                }
+                match planes {
+                    YuvPlanes::V210 { .. } if sample != (FrameSample::Low { bits: 10 }) => {
+                        return refuse("sample", "v210 holds Low { bits: 10 }");
+                    }
+                    YuvPlanes::V210 { .. } | YuvPlanes::Yuyv { .. } | YuvPlanes::Uyvy { .. }
+                        if alpha != PixelAlpha::None =>
+                    {
+                        return refuse("alpha", "this packing has no alpha");
+                    }
+                    YuvPlanes::Planar { .. }
+                    | YuvPlanes::CbCr { .. }
+                    | YuvPlanes::CrCb { .. }
+                    | YuvPlanes::Yuyv { .. }
+                    | YuvPlanes::Uyvy { .. }
+                    | YuvPlanes::Uyva
+                    | YuvPlanes::V210 { .. } => {}
+                }
+                (sample, range)
+            }
+        };
+        sample.validate(&format!("{field}.sample"))?;
+        if range == SignalRange::Limited && sample.bits().is_none() {
+            return refuse("range", "float samples have no video range — state Full");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn alpha(&self) -> PixelAlpha {
+        match self {
+            FrameLayout::Rgb { alpha, .. } | FrameLayout::Yuv { alpha, .. } => *alpha,
+            FrameLayout::Grey { .. } => PixelAlpha::None,
+        }
+    }
+
+    /// The planes a `width × height` frame has, in order, without padding.
+    pub fn plane_sizes(&self, width: u32, height: u32) -> Vec<PlaneSize> {
+        let (w, h) = (u64::from(width), u64::from(height));
+        let plane = |samples: u64, sample: FrameSample, rows: u64| PlaneSize {
+            row_bytes: samples * sample.bytes() as u64,
+            rows,
+        };
+        match *self {
+            FrameLayout::Rgb { order, sample, .. } => {
+                vec![plane(
+                    w * if order.places().1.is_some() { 4 } else { 3 },
+                    sample,
+                    h,
+                )]
+            }
+            FrameLayout::Grey { sample, .. } => vec![plane(w, sample, h)],
+            FrameLayout::Yuv {
+                planes,
+                sample,
+                alpha,
+                ..
+            } => {
+                let (cw, ch) = chroma_size(planes.chroma(), w, h);
+                let mut all = match planes {
+                    YuvPlanes::Planar { .. } => vec![
+                        plane(w, sample, h),
+                        plane(cw, sample, ch),
+                        plane(cw, sample, ch),
+                    ],
+                    YuvPlanes::CbCr { .. } | YuvPlanes::CrCb { .. } => {
+                        vec![plane(w, sample, h), plane(2 * cw, sample, ch)]
+                    }
+                    YuvPlanes::Yuyv { .. } | YuvPlanes::Uyvy { .. } | YuvPlanes::Uyva => {
+                        return vec![plane(4 * cw, sample, h)];
+                    }
+                    YuvPlanes::V210 { .. } => {
+                        return vec![PlaneSize {
+                            row_bytes: w.div_ceil(V210_PIXELS as u64) * V210_BYTES as u64,
+                            rows: h,
+                        }];
+                    }
+                };
+                if alpha != PixelAlpha::None {
+                    all.push(plane(w, sample, h));
+                }
+                all
+            }
+        }
+    }
+
+    /// The planes one after another with no padding between rows (v210's rows
+    /// at its own 128-byte step), and the bytes they take: how `EncodeFrame`
+    /// writes a frame.
+    pub fn packed(&self, width: u32, height: u32) -> (Vec<PlaneAt>, u64) {
+        let v210 = matches!(
+            self,
+            FrameLayout::Yuv {
+                planes: YuvPlanes::V210 { .. },
+                ..
+            }
+        );
+        let mut end = 0;
+        let planes = self
+            .plane_sizes(width, height)
+            .into_iter()
+            .map(|p| {
+                let stride = match v210 {
+                    true => u64::from(width).div_ceil(V210_ROW.0) * V210_ROW.1,
+                    false => p.row_bytes,
+                };
+                let at = PlaneAt {
+                    offset: end,
+                    stride,
+                };
+                end += stride * p.rows;
+                at
+            })
+            .collect();
+        (planes, end)
+    }
+
+    /// Y, Cb, Cr (or R, G, B; or grey) and alpha.
+    fn components(&self) -> (Vec<Component>, Option<Component>) {
+        let at = |plane, first, step| Component { plane, first, step };
+        match *self {
+            FrameLayout::Rgb { order, .. } => {
+                let (rgb, fourth) = order.places();
+                let step = if fourth.is_some() { 4 } else { 3 };
+                (
+                    rgb.iter().map(|&i| at(0, i, step)).collect(),
+                    fourth.map(|i| at(0, i, step)),
+                )
+            }
+            FrameLayout::Grey { .. } => (vec![at(0, 0, 1)], None),
+            FrameLayout::Yuv { planes, alpha, .. } => {
+                let (ycc, a) = match planes {
+                    YuvPlanes::Planar { .. } => {
+                        ([at(0, 0, 1), at(1, 0, 1), at(2, 0, 1)], at(3, 0, 1))
+                    }
+                    YuvPlanes::CbCr { .. } => {
+                        ([at(0, 0, 1), at(1, 0, 2), at(1, 1, 2)], at(2, 0, 1))
+                    }
+                    YuvPlanes::CrCb { .. } => {
+                        ([at(0, 0, 1), at(1, 1, 2), at(1, 0, 2)], at(2, 0, 1))
+                    }
+                    YuvPlanes::Yuyv { .. } => {
+                        ([at(0, 0, 2), at(0, 1, 4), at(0, 3, 4)], at(0, 0, 0))
+                    }
+                    YuvPlanes::Uyvy { .. } | YuvPlanes::V210 { .. } => {
+                        ([at(0, 1, 2), at(0, 0, 4), at(0, 2, 4)], at(0, 0, 0))
+                    }
+                    YuvPlanes::Uyva => ([at(0, 1, 4), at(0, 0, 4), at(0, 2, 4)], at(0, 3, 4)),
+                };
+                let fourth = alpha != PixelAlpha::None || planes == YuvPlanes::Uyva;
+                (ycc.to_vec(), fourth.then_some(a))
+            }
+        }
+    }
+}
+
+/// Chroma's columns and rows for a `w × h` picture.
+fn chroma_size(chroma: FrameChroma, w: u64, h: u64) -> (u64, u64) {
+    match chroma {
+        FrameChroma::Full => (w, h),
+        FrameChroma::Half { .. } => (w.div_ceil(2), h),
+        FrameChroma::Quarter { .. } => (w.div_ceil(2), h.div_ceil(2)),
+    }
+}
+
+/// What a halved side does: whether the sample sits on the first of its two.
+fn halved(chroma: FrameChroma) -> [Option<bool>; 2] {
+    match chroma {
+        FrameChroma::Full => [None, None],
+        FrameChroma::Half { siting } => [Some(siting == RowSiting::Left), None],
+        FrameChroma::Quarter { siting } => match siting {
+            FrameSiting::Left => [Some(true), Some(false)],
+            FrameSiting::TopLeft => [Some(true), Some(true)],
+            FrameSiting::Center => [Some(false), Some(false)],
+        },
+    }
+}
+
+/// The two chroma samples about luma position `i` and the second's weight.
+fn between(i: usize, n: usize, side: Option<bool>) -> (usize, usize, f32) {
+    let at = match side {
+        None => return (i, i, 0.0),
+        Some(true) => i as f32 / 2.0,
+        Some(false) => i as f32 / 2.0 - 0.25,
+    };
+    let low = at.floor();
+    let hold = |v: f32| (v.max(0.0) as usize).min(n - 1);
+    (hold(low), hold(low + 1.0), at - low)
+}
+
+/// The luma samples a chroma sample `i` is the mean of, with their weights.
+fn about(i: usize, n: usize, side: Option<bool>) -> [(usize, f32); 3] {
+    let hold = |v: usize| v.min(n - 1);
+    match side {
+        None => [(i, 1.0), (i, 0.0), (i, 0.0)],
+        Some(false) => [(hold(2 * i), 0.5), (hold(2 * i + 1), 0.5), (0, 0.0)],
+        Some(true) => [
+            ((2 * i).saturating_sub(1), 0.25),
+            (hold(2 * i), 0.5),
+            (hold(2 * i + 1), 0.25),
+        ],
+    }
+}
+
+/// `value = (code − zero) / span`.
+#[derive(Clone, Copy)]
+struct Scale {
+    zero: f32,
+    span: f32,
+    /// The highest code.
+    top: f32,
+}
+
+impl Scale {
+    fn of(sample: FrameSample, range: SignalRange, chroma: bool) -> Scale {
+        let Some(bits) = sample.bits() else {
+            return Scale {
+                zero: 0.0,
+                span: 1.0,
+                top: f32::INFINITY,
+            };
+        };
+        let k = (1u32 << (bits - 8)) as f32;
+        let top = ((1u32 << bits) - 1) as f32;
+        let (zero, span) = match (range, chroma) {
+            (SignalRange::Full, false) => (0.0, top),
+            (SignalRange::Full, true) => (128.0 * k, top),
+            (SignalRange::Limited, false) => (16.0 * k, 219.0 * k),
+            (SignalRange::Limited, true) => (128.0 * k, 224.0 * k),
+        };
+        Scale { zero, span, top }
+    }
+
+    fn value(self, code: f32) -> f32 {
+        (code - self.zero) / self.span
+    }
+
+    /// The code of `value`, `noise` steps added before the rounding. A float
+    /// sample is its own code.
+    fn code(self, value: f32, noise: f32) -> f32 {
+        if self.top.is_infinite() {
+            return value;
+        }
+        (value * self.span + self.zero + noise)
+            .round()
+            .clamp(0.0, self.top)
+    }
+}
+
+/// A v210 row as 16-bit samples in `Uyvy` order.
+fn unpack_v210(row: &[u8]) -> Vec<u8> {
+    row.as_chunks::<V210_BYTES>()
+        .0
+        .iter()
+        .flat_map(|group| {
+            V210_AT.map(|(word, shift)| {
+                let at = 4 * word;
+                let w =
+                    u32::from_le_bytes([group[at], group[at + 1], group[at + 2], group[at + 3]]);
+                ((w >> shift) & 0x3FF) as u16
+            })
+        })
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn pack_v210(samples: &[u8], row: &mut [u8]) {
+    for (group, six) in row
+        .as_chunks_mut::<V210_BYTES>()
+        .0
+        .iter_mut()
+        .zip(samples.chunks(2 * V210_AT.len()))
+    {
+        let mut words = [0u32; 4];
+        for ((word, shift), s) in V210_AT.iter().zip(six.as_chunks::<2>().0) {
+            words[*word] |= u32::from(u16::from_le_bytes([s[0], s[1]])) << shift;
+        }
+        for (out, w) in group.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            out.copy_from_slice(&w.to_le_bytes());
+        }
+    }
+}
+
+impl MemoryFrame {
+    /// Refused by the field: a side of 0, a layout that cannot be, a missing
+    /// plane, a stride below a row, a plane past the end of `len` bytes.
+    pub(crate) fn validate(&self, field: &str, len: Option<u64>) -> Result<(), PixlError> {
+        self.layout.validate(&format!("{field}.layout"))?;
+        for (name, side) in [("width", self.width), ("height", self.height)] {
+            if side == 0 {
+                return Err(PixlError::invalid(&format!("{field}.{name}"), "is 0"));
+            }
+        }
+        let sizes = self.layout.plane_sizes(self.width, self.height);
+        if sizes.len() != self.planes.len() {
+            return Err(PixlError::invalid(
+                &format!("{field}.planes"),
+                format!(
+                    "this layout has {} planes, {} are stated",
+                    sizes.len(),
+                    self.planes.len()
+                ),
+            ));
+        }
+        for (i, (at, size)) in self.planes.iter().zip(&sizes).enumerate() {
+            if at.stride < size.row_bytes {
+                return Err(PixlError::invalid(
+                    &format!("{field}.planes[{i}].stride"),
+                    format!("is {}, and a row holds {} bytes", at.stride, size.row_bytes),
+                ));
+            }
+            let end = at
+                .stride
+                .checked_mul(size.rows - 1)
+                .and_then(|n| n.checked_add(size.row_bytes))
+                .and_then(|n| n.checked_add(at.offset));
+            if len.is_some_and(|len| end.is_none_or(|end| end > len)) {
+                return Err(PixlError::invalid(
+                    &format!("{field}.planes[{i}]"),
+                    format!(
+                        "reaches past the end of the frame's {} bytes",
+                        len.unwrap_or(0)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The samples `bytes` holds, with what is left to undo of them. The
+    /// frame is validated against `bytes`.
+    pub(crate) fn read(&self, bytes: &[u8], threads: &Threads) -> (CallerPixels, SignalRange) {
+        let sizes = self.layout.plane_sizes(self.width, self.height);
+        let row = |plane: usize, y: usize| -> &[u8] {
+            let at = self.planes[plane];
+            let from = (at.offset + at.stride * y as u64) as usize;
+            &bytes[from..from + sizes[plane].row_bytes as usize]
+        };
+        let (colour, fourth) = self.layout.components();
+        let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
+        let parts: Vec<Component> = colour.iter().copied().chain(fourth).collect();
+        let (w, h, n) = (self.width as usize, self.height as usize, parts.len());
+        let shape = (w * n, h);
+        // Component `c`'s code at `x` of its row.
+        let code = |sample: FrameSample, row: &[u8], c: Component, x: usize| {
+            sample.code(row, (c.first + x * c.step) * sample.bytes())
+        };
+        let (samples, range) = match self.layout {
+            FrameLayout::Rgb { sample, range, .. } | FrameLayout::Grey { sample, range } => {
+                let each = |y: usize, put: &mut dyn FnMut(usize, usize, f32)| {
+                    for (c, part) in parts.iter().enumerate() {
+                        let row = row(part.plane, y);
+                        for x in 0..w {
+                            put(x * n + c, c, code(sample, row, *part, x));
+                        }
+                    }
+                };
+                match sample.bits() {
+                    Some(8) => (
+                        PixelSamples::U8(rows(shape, threads, |y, line| {
+                            each(y, &mut |at, _, v| line[at] = v as u8);
+                        })),
+                        range,
+                    ),
+                    Some(16) => (
+                        PixelSamples::U16(rows(shape, threads, |y, line| {
+                            each(y, &mut |at, _, v| line[at] = v as u16);
+                        })),
+                        range,
+                    ),
+                    Some(_) | None => {
+                        let scale = Scale::of(sample, range, false);
+                        let alpha = Scale::of(sample, SignalRange::Full, false);
+                        (
+                            PixelSamples::F32(rows(shape, threads, |y, line| {
+                                each(y, &mut |at, c, v| {
+                                    line[at] =
+                                        if c < colour.len() { scale } else { alpha }.value(v);
+                                });
+                            })),
+                            SignalRange::Full,
+                        )
+                    }
+                }
+            }
+            FrameLayout::Yuv {
+                planes,
+                sample,
+                range,
+                matrix,
+                ..
+            } => {
+                let row = |plane: usize, y: usize| match planes {
+                    YuvPlanes::V210 { .. } => Cow::Owned(unpack_v210(row(plane, y))),
+                    YuvPlanes::Planar { .. }
+                    | YuvPlanes::CbCr { .. }
+                    | YuvPlanes::CrCb { .. }
+                    | YuvPlanes::Yuyv { .. }
+                    | YuvPlanes::Uyvy { .. }
+                    | YuvPlanes::Uyva => Cow::Borrowed(row(plane, y)),
+                };
+                let chroma = planes.chroma();
+                let (cw, ch) = chroma_size(chroma, w as u64, h as u64);
+                let (cw, ch) = (cw as usize, ch as usize);
+                let [across, down] = halved(chroma);
+                let luma = Scale::of(sample, range, false);
+                let tint = Scale::of(sample, range, true);
+                let full = Scale::of(sample, SignalRange::Full, false);
+                let (kr, kb) = matrix.weights();
+                let made = rows(shape, threads, |y, line: &mut [f32]| {
+                    let (above, below, t) = between(y, ch, down);
+                    // Cb and Cr of this row, still at their own width.
+                    let [cb, cr] = [colour[1], colour[2]].map(|c| {
+                        let (a, b) = (row(c.plane, above), row(c.plane, below));
+                        (0..cw)
+                            .map(|x| {
+                                let (a, b) = (
+                                    tint.value(code(sample, &a, c, x)),
+                                    tint.value(code(sample, &b, c, x)),
+                                );
+                                a + t * (b - a)
+                            })
+                            .collect::<Vec<f32>>()
+                    });
+                    let luma_row = row(colour[0].plane, y);
+                    let alpha_row = fourth.map(|a| (a, row(a.plane, y)));
+                    for (x, px) in line.chunks_exact_mut(n).enumerate() {
+                        let (left, right, t) = between(x, cw, across);
+                        let at = |v: &[f32]| v[left] + t * (v[right] - v[left]);
+                        let l = luma.value(code(sample, &luma_row, colour[0], x));
+                        let r = l + 2.0 * (1.0 - kr) * at(&cr);
+                        let b = l + 2.0 * (1.0 - kb) * at(&cb);
+                        let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
+                        for (o, v) in px.iter_mut().zip([r, g, b]) {
+                            *o = v.clamp(0.0, 1.0);
+                        }
+                        if let Some((a, row)) = &alpha_row {
+                            px[3] = full.value(code(sample, row, *a, x));
+                        }
+                    }
+                });
+                (PixelSamples::F32(made), SignalRange::Full)
+            }
+        };
+        (
+            CallerPixels {
+                width: self.width,
+                height: self.height,
+                channels: n as u8,
+                samples,
+            },
+            range,
+        )
+    }
+}
+
+/// `h` rows of `width` samples, each filled on its own.
+fn rows<T: Copy + Default + Send + 'static>(
+    (width, h): (usize, usize),
+    threads: &Threads,
+    fill: impl Fn(usize, &mut [T]) + Sync,
+) -> Vec<T> {
+    let mut out = vec![T::default(); width * h];
+    par::for_each_run_min(
+        &mut out,
+        width,
+        par::min_rows(width),
+        threads,
+        |first, run| {
+            for (y, line) in run.chunks_exact_mut(width).enumerate() {
+                fill(first + y, line);
+            }
+        },
+    );
+    out
+}
+
+/// Encoded colour (`channels` 1 or 3, interleaved, nominally `0..=1`) with its
+/// straight alpha, as a frame.
+pub(crate) struct Encoded<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+    pub colour: &'a [f32],
+    pub alpha: Option<&'a [f32]>,
+}
+
+impl Encoded<'_> {
+    /// The bytes of the frame, its planes where [`FrameLayout::packed`] says.
+    /// Colour is dithered, alpha is not.
+    pub(crate) fn write(
+        &self,
+        layout: &FrameLayout,
+        dither: Dither,
+        threads: &Threads,
+    ) -> Result<Vec<u8>, PixlError> {
+        layout.validate("layout")?;
+        let (sample, range, yuv) = match *layout {
+            FrameLayout::Rgb { sample, range, .. } => (sample, range, None),
+            FrameLayout::Grey { sample, range } => {
+                if self.channels != 1 {
+                    return Err(PixlError::invalid(
+                        "layout",
+                        "a grey frame cannot hold colour — make the image grey first",
+                    ));
+                }
+                (sample, range, None)
+            }
+            FrameLayout::Yuv {
+                planes,
+                sample,
+                range,
+                matrix,
+                ..
+            } => (sample, range, Some((planes, matrix.weights()))),
+        };
+        let (w, h) = (self.width as usize, self.height as usize);
+        let premultiplied = layout.alpha() == PixelAlpha::Premultiplied;
+        let alpha = |i: usize| self.alpha.map_or(1.0, |a| a[i].clamp(0.0, 1.0));
+        // Channel `c` of pixel `i`, in the frame's own alpha.
+        let rgb = |i: usize, c: usize| {
+            let v = self.colour[i * self.channels + c.min(self.channels - 1)];
+            // A float frame keeps what lies past white.
+            let v = if sample.bits().is_some() {
+                v.clamp(0.0, 1.0)
+            } else {
+                v
+            };
+            if premultiplied { v * alpha(i) } else { v }
+        };
+        let luma = |i: usize, (kr, kb): (f32, f32)| {
+            kr * rgb(i, 0) + (1.0 - kr - kb) * rgb(i, 1) + kb * rgb(i, 2)
+        };
+        let (colour, fourth) = layout.components();
+        let sizes = layout.plane_sizes(self.width, self.height);
+        let (planes, len) = layout.packed(self.width, self.height);
+        let mut out = vec![0u8; len as usize];
+        let mut rest = out.as_mut_slice();
+        let size = sample.bytes();
+        for (p, (at, plane)) in planes.iter().zip(&sizes).enumerate() {
+            let (bytes, after) = rest.split_at_mut((at.stride * plane.rows) as usize);
+            rest = after;
+            let stride = at.stride as usize;
+            let first_sample = at.offset as usize / size;
+            par::for_each_run_min(bytes, stride, par::min_rows(w), threads, |first, run| {
+                for (y, line) in run.chunks_exact_mut(stride).enumerate() {
+                    let y = first + y;
+                    let mut unpacked = Vec::new();
+                    let v210 = matches!(yuv, Some((YuvPlanes::V210 { .. }, _)));
+                    let row: &mut [u8] = if v210 {
+                        unpacked.resize(w.div_ceil(V210_PIXELS) * V210_AT.len() * size, 0);
+                        &mut unpacked
+                    } else {
+                        &mut *line
+                    };
+                    let per_row = row.len() / size;
+                    for (c, part) in colour
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, part)| part.plane == p)
+                    {
+                        let tint = yuv.filter(|_| c > 0);
+                        let scale = Scale::of(sample, range, tint.is_some());
+                        let count = tint.map_or(w, |(planes, _)| {
+                            chroma_size(planes.chroma(), w as u64, 1).0 as usize
+                        });
+                        for x in 0..count {
+                            let v = match (yuv, tint) {
+                                (None, _) => rgb(y * w + x, c),
+                                (Some((_, k)), None) => luma(y * w + x, k),
+                                (Some((planes, k)), Some(_)) => {
+                                    // Cb is (B − Y) / 2(1 − Kb), Cr as red.
+                                    let [across, down] = halved(planes.chroma());
+                                    let (of, weight) = if c == 1 { (2, k.1) } else { (0, k.0) };
+                                    let mut sum = 0.0;
+                                    for (yy, wy) in about(y, h, down) {
+                                        for (xx, wx) in about(x, w, across) {
+                                            if wy * wx > 0.0 {
+                                                let i = yy * w + xx;
+                                                sum += wy * wx * (rgb(i, of) - luma(i, k));
+                                            }
+                                        }
+                                    }
+                                    sum / (2.0 * (1.0 - weight))
+                                }
+                            };
+                            let at = part.first + x * part.step;
+                            let n = noise(dither, first_sample + y * per_row + at);
+                            sample.store(row, at * size, scale.code(v, n));
+                        }
+                    }
+                    if let Some(part) = fourth.filter(|part| part.plane == p) {
+                        let scale = Scale::of(sample, SignalRange::Full, false);
+                        for x in 0..w {
+                            let v = match layout.alpha() {
+                                PixelAlpha::None => 1.0,
+                                PixelAlpha::Straight | PixelAlpha::Premultiplied => {
+                                    alpha(y * w + x)
+                                }
+                            };
+                            let at = (part.first + x * part.step) * size;
+                            sample.store(row, at, scale.code(v, 0.0));
+                        }
+                    }
+                    if v210 {
+                        pack_v210(&unpacked, line);
+                    }
+                }
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::ColorSpaceRef;
+
+    const ONE: Threads = Threads::Scoped(1);
+    const LEFT: FrameChroma = FrameChroma::Quarter {
+        siting: FrameSiting::Left,
+    };
+
+    fn yuv(
+        planes: YuvPlanes,
+        sample: FrameSample,
+        range: SignalRange,
+        matrix: YuvMatrix,
+    ) -> FrameLayout {
+        FrameLayout::Yuv {
+            planes,
+            sample,
+            range,
+            matrix,
+            alpha: PixelAlpha::None,
+        }
+    }
+
+    fn encoded(size: (u32, u32), colour: &[f32]) -> Encoded<'_> {
+        Encoded {
+            width: size.0,
+            height: size.1,
+            channels: 3,
+            colour,
+            alpha: None,
+        }
+    }
+
+    fn write(size: (u32, u32), colour: &[f32], layout: &FrameLayout) -> Vec<u8> {
+        encoded(size, colour)
+            .write(layout, Dither::None, &ONE)
+            .unwrap()
+    }
+
+    fn memory(size: (u32, u32), layout: FrameLayout) -> MemoryFrame {
+        MemoryFrame {
+            width: size.0,
+            height: size.1,
+            layout,
+            planes: layout.packed(size.0, size.1).0,
+            colour: PixelColour::Space {
+                space: ColorSpaceRef::Rec709,
+            },
+        }
+    }
+
+    fn floats(frame: &MemoryFrame, bytes: &[u8]) -> Vec<f32> {
+        frame.validate("frame", Some(bytes.len() as u64)).unwrap();
+        match frame.read(bytes, &ONE).0.samples {
+            PixelSamples::F32(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 100% colour bars and the codes broadcast references print for them.
+    #[test]
+    fn colour_bars_have_the_codes_the_standards_print() {
+        const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+        let rows: [(YuvMatrix, [f32; 3], [u8; 3]); 14] = [
+            (YuvMatrix::Bt709, WHITE, [235, 128, 128]),
+            (YuvMatrix::Bt709, [1.0, 1.0, 0.0], [219, 16, 138]),
+            (YuvMatrix::Bt709, [0.0, 1.0, 1.0], [188, 154, 16]),
+            (YuvMatrix::Bt709, [0.0, 1.0, 0.0], [173, 42, 26]),
+            (YuvMatrix::Bt709, [1.0, 0.0, 1.0], [78, 214, 230]),
+            (YuvMatrix::Bt709, [1.0, 0.0, 0.0], [63, 102, 240]),
+            (YuvMatrix::Bt709, [0.0, 0.0, 1.0], [32, 240, 118]),
+            (YuvMatrix::Bt709, [0.0; 3], [16, 128, 128]),
+            (YuvMatrix::Bt601, [1.0, 1.0, 0.0], [210, 16, 146]),
+            (YuvMatrix::Bt601, [0.0, 1.0, 1.0], [170, 166, 16]),
+            (YuvMatrix::Bt601, [0.0, 1.0, 0.0], [145, 54, 34]),
+            (YuvMatrix::Bt601, [1.0, 0.0, 1.0], [106, 202, 222]),
+            (YuvMatrix::Bt601, [1.0, 0.0, 0.0], [81, 90, 240]),
+            (YuvMatrix::Bt601, [0.0, 0.0, 1.0], [41, 240, 110]),
+        ];
+        let full = YuvPlanes::Planar {
+            chroma: FrameChroma::Full,
+        };
+        for (matrix, rgb, codes) in rows {
+            let layout = yuv(full, FrameSample::U8, SignalRange::Limited, matrix);
+            assert_eq!(write((1, 1), &rgb, &layout), codes, "{matrix:?} {rgb:?}");
+            let back = floats(&memory((1, 1), layout), &codes);
+            for (a, b) in back.iter().zip(rgb) {
+                assert!((a - b).abs() < 0.008, "{matrix:?} {rgb:?}: {back:?}");
+            }
+        }
+    }
+
+    /// Chroma that climbs in a straight line is that line's value wherever it
+    /// was sampled, so a wrong phase shows as an offset. Edges repeat, so only
+    /// the inside is asked.
+    #[test]
+    fn halved_chroma_sits_where_it_is_stated() {
+        let (w, h) = (16u32, 12u32);
+        let line = |x: f32, y: f32| 0.1 + 0.01 * x + 0.02 * y;
+        // Grey plus blue: Cb = (B − Y) / 2(1 − Kb), Y as below.
+        let (kr, kb) = YuvMatrix::Bt709.weights();
+        let rgb: Vec<f32> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [0.2, 0.2, 0.2 + line(x as f32, y as f32)])
+            .collect();
+        let cb = |x: f32, y: f32| line(x, y) * (1.0 - kb) / (2.0 * (1.0 - kb));
+        let _ = kr;
+        let half = |siting| FrameChroma::Half { siting };
+        let quarter = |siting| FrameChroma::Quarter { siting };
+        for (chroma, dx, dy) in [
+            (half(RowSiting::Left), 0.0, None),
+            (half(RowSiting::Middle), 0.5, None),
+            (quarter(FrameSiting::Left), 0.0, Some(0.5)),
+            (quarter(FrameSiting::TopLeft), 0.0, Some(0.0)),
+            (quarter(FrameSiting::Center), 0.5, Some(0.5)),
+        ] {
+            let layout = yuv(
+                YuvPlanes::Planar { chroma },
+                FrameSample::Low { bits: 16 },
+                SignalRange::Full,
+                YuvMatrix::Bt709,
+            );
+            let bytes = write((w, h), &rgb, &layout);
+            let frame = memory((w, h), layout);
+            let (cw, ch) = chroma_size(chroma, w.into(), h.into());
+            let at = frame.planes[1];
+            for cy in 1..ch - 1 {
+                for cx in 1..cw - 1 {
+                    let i = (at.offset + cy * at.stride + 2 * cx) as usize;
+                    let code = f32::from(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
+                    let x = 2.0 * cx as f32 + dx;
+                    let y = dy.map_or(cy as f32, |dy| 2.0 * cy as f32 + dy);
+                    let got = (code - 32_768.0) / 65_535.0;
+                    assert!(
+                        (got - cb(x, y)).abs() < 2e-5,
+                        "{chroma:?} ({cx}, {cy}): {got}"
+                    );
+                }
+            }
+            let back = floats(&frame, &bytes);
+            for y in 3..h - 3 {
+                for x in 3..w - 3 {
+                    let i = (3 * (y * w + x)) as usize;
+                    for c in 0..3 {
+                        let (a, b) = (back[i + c], rgb[i + c]);
+                        assert!(
+                            (a - b).abs() < 1e-4,
+                            "{chroma:?} ({x}, {y}, {c}): {a} for {b}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A picture reads the same from every packing of the same codes, with
+    /// padded rows, an odd size and any thread count.
+    #[test]
+    fn every_packing_holds_the_same_picture() {
+        let (w, h) = (13u32, 7u32);
+        let rgb: Vec<f32> = (0..w * h * 3)
+            .map(|i| ((i * 7919) % 1009) as f32 / 1008.0)
+            .collect();
+        let ten = FrameSample::Low { bits: 10 };
+        let p010 = FrameSample::High { bits: 10 };
+        let siting = RowSiting::Left;
+        let half = FrameChroma::Half { siting };
+        let groups: [Vec<(YuvPlanes, FrameSample)>; 3] = [
+            vec![
+                (YuvPlanes::Planar { chroma: LEFT }, ten),
+                (YuvPlanes::CbCr { chroma: LEFT }, p010),
+                (YuvPlanes::CrCb { chroma: LEFT }, ten),
+            ],
+            vec![
+                (YuvPlanes::Planar { chroma: half }, ten),
+                (YuvPlanes::CbCr { chroma: half }, p010),
+                (YuvPlanes::Yuyv { siting }, p010),
+                (YuvPlanes::Uyvy { siting }, ten),
+                (YuvPlanes::V210 { siting }, ten),
+            ],
+            vec![
+                (
+                    YuvPlanes::Planar {
+                        chroma: FrameChroma::Full,
+                    },
+                    ten,
+                ),
+                (YuvPlanes::Uyva, p010),
+            ],
+        ];
+        for group in groups {
+            let mut first: Option<Vec<f32>> = None;
+            for (planes, sample) in group {
+                let layout = yuv(planes, sample, SignalRange::Limited, YuvMatrix::Bt2020);
+                let bytes = write((w, h), &rgb, &layout);
+                let threaded =
+                    encoded((w, h), &rgb).write(&layout, Dither::None, &Threads::Scoped(5));
+                assert_eq!(threaded.unwrap(), bytes, "{planes:?}");
+                // The rows moved apart, what is between them set.
+                let mut frame = memory((w, h), layout);
+                let sizes = layout.plane_sizes(w, h);
+                let mut padded = vec![0xFFu8; 5];
+                for (at, size) in frame.planes.iter_mut().zip(&sizes) {
+                    let from = *at;
+                    *at = PlaneAt {
+                        offset: padded.len() as u64,
+                        stride: size.row_bytes + 6,
+                    };
+                    for y in 0..size.rows {
+                        let i = (from.offset + y * from.stride) as usize;
+                        padded.extend_from_slice(&bytes[i..i + size.row_bytes as usize]);
+                        padded.extend_from_slice(&[0xFF; 6]);
+                    }
+                }
+                let read = floats(&frame, &padded);
+                match &first {
+                    None => first = Some(read),
+                    Some(want) => assert_eq!(&read, want, "{planes:?} {sample:?}"),
+                }
+            }
+        }
+    }
+
+    /// Bytes of one pixel, 1, 2, 3 and 4 being red, green, blue and alpha.
+    #[test]
+    fn an_rgb_order_puts_each_sample_in_its_place() {
+        for (order, bytes) in [
+            (RgbOrder::Rgb, vec![1, 2, 3]),
+            (RgbOrder::Bgr, vec![3, 2, 1]),
+            (RgbOrder::Rgba, vec![1, 2, 3, 4]),
+            (RgbOrder::Bgra, vec![3, 2, 1, 4]),
+            (RgbOrder::Argb, vec![4, 1, 2, 3]),
+            (RgbOrder::Abgr, vec![4, 3, 2, 1]),
+        ] {
+            let has = bytes.len() == 4;
+            for alpha in [PixelAlpha::None, PixelAlpha::Straight] {
+                let layout = FrameLayout::Rgb {
+                    order,
+                    sample: FrameSample::U8,
+                    range: SignalRange::Full,
+                    alpha,
+                };
+                if alpha == PixelAlpha::Straight && !has {
+                    assert!(layout.validate("layout").is_err());
+                    continue;
+                }
+                let (pixels, _) = memory((1, 1), layout).read(&bytes, &ONE);
+                let want = [1, 2, 3, 4][..if alpha == PixelAlpha::None { 3 } else { 4 }].to_vec();
+                assert_eq!(pixels.samples, PixelSamples::U8(want), "{order:?}");
+                let rgb = [1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0];
+                let made = Encoded {
+                    alpha: Some(&[4.0 / 255.0]),
+                    ..encoded((1, 1), &rgb)
+                }
+                .write(&layout, Dither::None, &ONE)
+                .unwrap();
+                let opaque = |b: &u8| {
+                    if *b == 4 && alpha == PixelAlpha::None {
+                        255
+                    } else {
+                        *b
+                    }
+                };
+                assert_eq!(
+                    made,
+                    bytes.iter().map(opaque).collect::<Vec<u8>>(),
+                    "{order:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_is_refused_by_field() {
+        let layout = yuv(
+            YuvPlanes::CbCr { chroma: LEFT },
+            FrameSample::U8,
+            SignalRange::Limited,
+            YuvMatrix::Bt709,
+        );
+        let good = memory((4, 4), layout);
+        let with = |change: &dyn Fn(&mut MemoryFrame)| {
+            let mut f = good.clone();
+            change(&mut f);
+            f
+        };
+        let sampled = |sample| {
+            yuv(
+                YuvPlanes::CbCr { chroma: LEFT },
+                sample,
+                SignalRange::Full,
+                YuvMatrix::Bt709,
+            )
+        };
+        good.validate("frame", Some(24)).unwrap();
+        for (frame, len, field) in [
+            (with(&|f| f.width = 0), 24, "frame.width"),
+            (with(&|f| f.height = 0), 24, "frame.height"),
+            (with(&|f| f.planes.truncate(1)), 24, "frame.planes"),
+            (
+                with(&|f| f.planes[1].stride = 3),
+                24,
+                "frame.planes[1].stride",
+            ),
+            (with(&|f| f.planes[1].offset = 17), 24, "frame.planes[1]"),
+            (
+                with(&|f| f.planes[0].stride = u64::MAX),
+                24,
+                "frame.planes[0]",
+            ),
+            (good.clone(), 23, "frame.planes[1]"),
+            (
+                with(&|f| f.layout = sampled(FrameSample::F16)),
+                24,
+                "frame.layout.sample",
+            ),
+            (
+                with(&|f| f.layout = sampled(FrameSample::Low { bits: 8 })),
+                24,
+                "frame.layout.sample.bits",
+            ),
+            (
+                with(&|f| {
+                    f.layout = yuv(
+                        YuvPlanes::V210 {
+                            siting: RowSiting::Left,
+                        },
+                        FrameSample::U8,
+                        SignalRange::Full,
+                        YuvMatrix::Bt709,
+                    )
+                }),
+                24,
+                "frame.layout.sample",
+            ),
+            (
+                with(&|f| {
+                    f.layout = FrameLayout::Rgb {
+                        order: RgbOrder::Rgba,
+                        sample: FrameSample::F32,
+                        range: SignalRange::Limited,
+                        alpha: PixelAlpha::None,
+                    }
+                }),
+                24,
+                "frame.layout.range",
+            ),
+        ] {
+            match frame.validate("frame", Some(len)) {
+                Err(PixlError::InvalidRequest { field: f, .. }) => assert_eq!(f, field),
+                other => panic!("{field}: {other:?}"),
+            }
+        }
+    }
+}

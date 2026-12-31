@@ -1,0 +1,1882 @@
+{
+  "$comment": "The models PIXL ships and tests, as data. Each entry pins its files (URL or this repository's release, SHA-256, size), states the licence of the weights and where they came from, and carries `ref`: the engine's own request type for the model (`kind` names which) exactly as the tests run it, in the presets serde shape. Two kinds of hole are left for the host: {\"$file\": name} is the path of one of the entry's files (index.js path()), {\"$host\": key} a value only the host can give — the ONNX Runtime library, the execution provider and session, and per-image numbers (a noise level, a JPEG quality). tests/models_manifest.rs fills them and deserialises and validates every ref against the engine, and checks tests/models/fetch.sh pins the same files. An entry with `levels` (pixl-enhance-v1) lists the only values a host may give its `$host` keys: each level's own, from the settings it was trained on; the engine cannot tell an untrained setting from a trained one. `ship: false` entries are test-only. `version` is the content version of the entry's own npm package, @xuckless/pixl-model-<id>: bump it whenever a file or the ref changes. `support` holds files a model reads beside its graphs (a tokenizer's vocabulary), pinned and fetched the same way. `pending` holds entries whose files are not exported or pinned yet (sha256 null): their refs are the engine's types as written, to check once the files exist; nothing packs, fetches or tests them. `retired` holds models taken off the roster (each `retired` record: the date, the reason, the measurements behind it): nothing packs, publishes, fetches or tests them; their export scripts and research stay, and each is kept locally as a distillation teacher, never deleted: `retired.kept_as_teacher` names its folder, which holds its files, SHA256SUMS, licence text(s) and TEACHER.md. `on_demand` holds models offered as downloads, never bundled or packed (2026-10-06; Pass 95a): each file's `hosted` is where a host downloads it (PIXL's own exports on Hugging Face, pinned to a commit: 2026-10-08), or, for a third party's file PIXL would only re-host unchanged, that file on Hugging Face at a pinned commit (BiRefNet lite: onnx-community's, byte-identical to the author's release; decision 47), or null while a file is not hosted; index.js onDemand() lists them with their total size and licence texts, ref() resolves one only from a host's `dir`, and scripts/pack.mjs --on-demand lays them out locally with their LICENSE and NOTICE for an upload, never publishing.",
+  "schema": 1,
+  "release": { "repo": "xuckless/pixl-engine", "tag": "models-r1" },
+  "host": {
+    "runtime_library": "path to the ONNX Runtime library (@xuckless/pixl-engine's runtimeLibraryPath())",
+    "provider": "an ExecutionProvider, e.g. \"Cpu\" or {\"CoreMl\": {...}}",
+    "session": "a SessionSpec: { threads, optimisation, deterministic, intra_op_spinning, dimensions, cpu_arena }; intra_op_spinning false lets an idle host sleep (ONNX Runtime's own default is true); cpu_arena false frees each run's working memory at once (ONNX Runtime's own default is true; SAM 3's encoder holds about 9 GB with it, 3.6 GB without); dimensions [] keeps the graph's, or fixes each name in the file's `dimensions` (from a Fixed tile, batch 1), which CoreML's static_shapes needs",
+    "noise": "a ConditionValue for DRUNet's σ plane: {\"Stated\": {\"value\": σ/255}} or {\"MeasuredNoise\": {\"gain\": 1.33}}",
+    "quality": "a ConditionValue for FBCNN's quality: {\"Stated\": {\"value\": 1 − quality/100}}",
+    "tiling": "pixl-enhance-v1's tiling: the `tiling` of the level the host states, from the entry's `levels` (seams measured)",
+    "conditioning": "pixl-enhance-v1's two planes: the `conditioning` of the level the host states, from the entry's `levels`, and no other value"
+  },
+  "models": [
+    {
+      "id": "realesr-general-x4v3",
+      "title": "Real-ESRGAN general v3: ×4 upscale, small and fast",
+      "role": "upscale",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "realesr_general_x4v3.onnx",
+          "url": "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx",
+          "sha256": "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+          "bytes": 4866417,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": { "spdx": "BSD-3-Clause", "text": "real-esrgan.txt", "holder": "Xintao Wang (xinntao/Real-ESRGAN)" },
+      "upstream": { "repo": "https://github.com/xinntao/Real-ESRGAN", "commit": "a4abfb2979a7bbff3f69f58f58ae324608821e27", "onnx": "CoderViking/realesr-general-x4v3-onnx (HF), BSD-3-Clause; 101/101 weights bit-identical to the release .pth" },
+      "caveat": "Trained on DF2K + OST; DIV2K's terms say academic research only (docs/ai/roster.md). The ×4 for damaged or heavily compressed sources (JPEG artefacts, noise): GAN-trained, it restores as it enlarges. span-x4-ch48 is the ×4 for clean photos (2026-10-07, after the strips: both stay).",
+      "measured": "SSIM 0.893 against the truth vs Lanczos3 0.841 at ×4 (tests/ai.rs); 250 ms per 256² tile, 8 CPU threads",
+      "kind": "upscaler",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "realesr_general_x4v3.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "scale": 4,
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 24, "multiple": 1 } },
+        "then": null,
+        "alpha": { "Resample": "Lanczos3" }
+      }
+    },
+    {
+      "id": "realesr-general-wdn-x4v3",
+      "title": "Real-ESRGAN general v3, weak denoise: ×4 upscale that keeps more texture",
+      "role": "upscale",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "realesr_general_wdn_x4v3.onnx",
+          "release": "realesr_general_wdn_x4v3.onnx",
+          "sha256": "51b60ab520da64b4c3edb8416acd139313046993d56504caa4843437ca2bfc36",
+          "bytes": 4866418,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": { "spdx": "BSD-3-Clause", "text": "real-esrgan.txt", "holder": "Xintao Wang (xinntao/Real-ESRGAN)" },
+      "upstream": { "repo": "https://github.com/xinntao/Real-ESRGAN", "commit": "a4abfb2979a7bbff3f69f58f58ae324608821e27", "onnx": "PIXL's export: tests/models/export/export_realesr_wdn.py" },
+      "caveat": "Trained on DF2K + OST; DIV2K's terms say academic research only (docs/ai/roster.md).",
+      "measured": "26.88 dB against the original at ×4 from 128×96 (tests/ai_exported.rs); 254 ms per 256² tile, 8 CPU threads",
+      "kind": "upscaler",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "realesr_general_wdn_x4v3.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "scale": 4,
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 24, "multiple": 1 } },
+        "then": null,
+        "alpha": { "Resample": "Lanczos3" }
+      }
+    },
+    {
+      "id": "span-x4-ch48",
+      "title": "SPAN ×4: fast, sharp upscale for clean sources",
+      "role": "upscale",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "span_x4_ch48.onnx",
+          "release": "span_x4_ch48.onnx",
+          "sha256": "320753a09ce0ac477d0dc1e033aef6263ff3ba4f53f0e9dfaa0e5410dcd47038",
+          "bytes": 1718936,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "span.txt",
+        "holder": "Hongyuan Yu et al. (hongyuanyu/SPAN)"
+      },
+      "upstream": {
+        "repo": "https://github.com/hongyuanyu/SPAN",
+        "commit": "c77a5917759f09e66fbc7124220c5afc5ee221e5",
+        "weights": "Google Drive 1iYUA2TzKuxI0vzmA-UXr_nB43XgPOXUg (an archive, 1,326,754,357 B, sha256 675b653c5e730e149bb75864e04e4f3440fe8eb46e1c6f44d21b973fb5f747dc), its spanx4_ch48.pth: 18,029,841 B, sha256 28fef8c6c845a0169afed9f9f566679990ef4c03fef9885298655fb5e4036402",
+        "onnx": "PIXL's export: tests/models/export/export_span.py (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice))"
+      },
+      "caveat": "Trained on clean bicubic downscales (DIV2K + Flickr2K: DIV2K's research terms are provenance under the policy). The ×4 for clean photos: fidelity, not restoration. realesr-general-x4v3 is the ×4 for damaged or heavily compressed sources (2026-10-07, after the strips: both stay; GAN-trained, its PSNR is low by design). Ships since Pass 95a (2026-10-04: it moves to models once its case passes).",
+      "measured": "×4 from a 128×96 quarter of three 512×384 windows of the test photo (tests/ai_pending.rs, the 2026-10-04 proving run, 8 CPU threads): PSNR detailed / median / sky 23.41 / 31.30 / 53.21 dB against realesr-general-x4v3's 19.16 / 28.18 / 42.22 and Lanczos3's 22.23 / 30.59 / 52.92; 21–22 ms against x4v3's 59–63; export_span.py: ORT = torch to 5e-6",
+      "kind": "upscaler",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "span_x4_ch48.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": "Srgb",
+        "input": {
+          "name": "input",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "output": {
+          "name": "output",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "scale": 4,
+        "tiling": {
+          "Dynamic": {
+            "tile": 256,
+            "overlap": 16,
+            "multiple": 1
+          }
+        },
+        "then": null,
+        "alpha": {
+          "Resample": "Lanczos3"
+        }
+      }
+    },
+    {
+      "id": "drunet-color",
+      "title": "DRUNet colour: denoise to a stated or measured noise level",
+      "role": "denoise",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "drunet_color.onnx",
+          "url": "https://huggingface.co/synthscript/drunet-color-onnx/resolve/a2b9fccfa27b197f44a3876c567f5e48970c44a7/drunet_color.onnx",
+          "sha256": "2ae3ab5eb15daac2ee79be984d584b908ce7f0f60b27be87d005f728c2aa0087",
+          "bytes": 130589232,
+          "dimensions": ["b", "h", "w"]
+        }
+      ],
+      "licence": { "spdx": "MIT", "text": "kair.txt", "holder": "Kai Zhang (cszn/KAIR)" },
+      "upstream": { "repo": "https://github.com/cszn/KAIR", "commit": "fc1732f4a4514e42ce15e5b3a1e18c828af47a1e", "onnx": "synthscript/drunet-color-onnx (HF), MIT" },
+      "caveat": "Trained on DIV2K and others; DIV2K's terms say academic research only (docs/ai/roster.md).",
+      "measured": "σ = 8 sky crop: mean error 0.33 code values told σ, 0.51 measuring it, from 6.37 (tests/ai.rs); 392 ms per 256² tile",
+      "kind": "enhancer",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "drunet_color.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 8 } },
+        "strength": 1.0,
+        "conditioning": [{ "Channel": { "value": { "$host": "noise" } } }]
+      }
+    },
+    {
+      "id": "nafnet-sidd-w32",
+      "title": "NAFNet SIDD: real-camera denoise",
+      "role": "denoise",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "nafnet_sidd_w32.onnx",
+          "release": "nafnet_sidd_w32.onnx",
+          "sha256": "456dc6cbaa357675e94cab5af74610167b8f11cb4528d76107378760a9b215b4",
+          "bytes": 117048777,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": {
+        "spdx": "MIT",
+        "text": "nafnet.txt",
+        "holder": "megvii-model (megvii-research/NAFNet)"
+      },
+      "upstream": {
+        "repo": "https://github.com/megvii-research/NAFNet",
+        "commit": "2b4af71ebe098a92a75910c233a3965a3e93ede4",
+        "weights": "Google Drive 1lsByk21Xw-6aW7epCwOQxvm6HYCQZPHZ (linked from the NAFNet README), 116,861,841 B, sha256 89c70e808d1783b6c07911306e106aaf0d4f7f3da8c61078b99ff7f8929a26f4",
+        "onnx": "PIXL's export: tests/models/export/export_nafnet.py --variant sidd-w32 (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice)); plain NAFNet, no TLC (options/test/SIDD/NAFNet-width32.yml: width 32, enc [2,2,4,8], middle 12, dec [2,2,2,2])"
+      },
+      "caveat": "Trained on SIDD (MIT, abdokamel.github.io/sidd): smartphone sRGB noise. The repository's BasicSR parts are Apache-2.0 (docs/ai/roster.md). The denoiser, through CoreML with static shapes on Apple Silicon, until Pass 103's own student; SCUNet, first planned beside it as a best-quality tier, was retired for its speed and kept as a teacher. Known limitation: on fine texture at low ISO it can fall below its input (RawNIND Kortlek, ISO 1600: 33.13 against 33.82 dB).",
+      "measured": "upstream: 39.97 dB PSNR / 0.960 SSIM on SIDD. PIXL (export_nafnet.py, ONNX Runtime): 8 crops of 256² with Gaussian noise σ 25/255 stored as 8 bits, +5.29 dB mean (+3.19 to +7.22); real camera noise not yet measured On PIXL's own RAWs (Pass 95a, 2026-10-07; tests/ai_pending.rs::the_denoisers_on_our_raws, developed with RawMode::Develop, four 512² crops a frame, 16 bits, 8 CPU threads): RawNIND Bayer (7 complete scenes, 4 bodies), PSNR dB / luminance SSIM against each scene's low-ISO frame, NAFNet SIDD against SCUNet against DRUNet (measured σ): ISO 1600 35.50/0.924, 36.02/0.920, 32.17/0.892 (noisy 31.03/0.832); 3200 33.53/0.893, 34.46/0.889, 29.40/0.810; 6400 32.53/0.891, 34.32/0.896, 27.82/0.782; 12800 30.44/0.871, 32.48/0.876, 25.94/0.705. SCUNet leads on PSNR at every ISO (0.5–2.0 dB), SSIM level; NAFNet 481 ms a crop against SCUNet's 5,640 (11.7×); on fine texture at ISO 1600 NAFNet can fall below the input (Kortlek 33.13 against 33.82). Private ISO 3200/6400 CR2s: flat-tile noise from 3.4–6.4 codes to about 0.1 for both, DRUNet about half. SIDD's lead does not carry over. SIDD's sRGB validation (tests/ai_pending.rs::the_denoisers_on_sidds_real_noise, every 10th block, 128 of 256²): 39.98 dB from 23.77, 83 ms a block, 8 CPU threads. M2 Pro 16 GB, through the engine at Fixed 512² with its dimensions fixed (Pass 95c): CoreML static CpuAndGpu 88 ms a tile against the CPU's 738 ms; 24 MP in 15.2 s against 96.8 s (the budget, 20 s, is the M1 8 GB's: unmeasured).",
+      "kind": "enhancer",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "nafnet_sidd_w32.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": "Srgb",
+        "input": {
+          "name": "input",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "output": {
+          "name": "output",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "tiling": {
+          "Dynamic": {
+            "tile": 256,
+            "overlap": 32,
+            "multiple": 16
+          }
+        },
+        "strength": 1.0,
+        "conditioning": []
+      }
+    },
+    {
+      "id": "fbcnn-color-blind",
+      "title": "FBCNN colour: JPEG artifact removal, quality estimated",
+      "role": "restore",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "fbcnn_color_blind_fp16s.onnx",
+          "release": "fbcnn_color_blind_fp16s.onnx",
+          "sha256": "4638eff82ffbb713b4960c88764005d1b40972ddc3a2109fd0b30c8baab1d578",
+          "bytes": 143923468,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "fbcnn.txt", "holder": "Jiaxi Jiang (jiaxi-jiang/FBCNN)" },
+      "upstream": { "repo": "https://github.com/jiaxi-jiang/FBCNN", "commit": "54d1831927506b3247e2d4d245abb4f4dab1a1cd", "onnx": "PIXL's export (tests/models/export/export_fbcnn.py), weights stored as float16 and computed in float32 (fp16_storage.py; 88.7 dB from the float32 export)" },
+      "caveat": "Trained on DIV2K + Flickr2K; DIV2K's terms say academic research only (docs/ai/roster.md).",
+      "measured": "q20 JPEG: +1.88 dB (detailed), +1.31 (median), +7.27 (sky) over libjpeg's decode (tests/ai_exported.rs); give it the plain decode, not a JpegReconstruct",
+      "kind": "enhancer",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "fbcnn_color_blind_fp16s.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 8 } },
+        "strength": 1.0,
+        "conditioning": []
+      }
+    },
+    {
+      "id": "nafnet-gopro-w32",
+      "title": "NAFNet GoPro: motion deblur",
+      "role": "deblur",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "nafnet_gopro_w32.onnx",
+          "release": "nafnet_gopro_w32.onnx",
+          "sha256": "53d7bc56d93b6776f9df847bd82feb797195a378d59f3267afcc86fb8a33e2e6",
+          "bytes": 68856744,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": { "spdx": "MIT", "text": "nafnet.txt", "holder": "megvii-model (megvii-research/NAFNet)" },
+      "upstream": { "repo": "https://github.com/megvii-research/NAFNet", "commit": "2b4af71ebe098a92a75910c233a3965a3e93ede4", "onnx": "PIXL's export (tests/models/export/export_nafnet.py); plain NAFNet, no TLC" },
+      "caveat": "Trained on GoPro, released under CC BY 4.0: credit Nah, Kim and Lee, CVPR 2017 (https://seungjunnah.github.io/Datasets/gopro). The repository's BasicSR parts are Apache-2.0 (docs/ai/roster.md).",
+      "measured": "9-px sideways motion blur: 21.07 → 27.47 dB (detailed), 30.19 → 34.89 (median) (tests/ai_exported.rs); 94 ms per 256² tile",
+      "kind": "enhancer",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "nafnet_gopro_w32.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 16 } },
+        "strength": 1.0,
+        "conditioning": []
+      }
+    },
+    {
+      "id": "u2netp",
+      "title": "U²-Netp: salient subject mask, small",
+      "role": "segment",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "u2netp.onnx",
+          "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+          "sha256": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+          "bytes": 4574861,
+          "dimensions": []
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "u2net.txt", "holder": "Xuebin Qin (xuebinqin/U-2-Net)", "also": "rembg.txt" },
+      "upstream": { "repo": "https://github.com/xuebinqin/U-2-Net", "commit": "ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29", "onnx": "rembg's release asset (danielgatis/rembg, MIT); md5 equals rembg's pin" },
+      "caveat": "Trained on DUTS-TR, whose page states no licence or terms (docs/ai/roster.md).",
+      "measured": "an object pasted on the photograph: IoU 0.995 resampled, 0.992 guided (tests/segment.rs); 180 ms per frame, 8 CPU threads",
+      "kind": "segmenter",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "u2netp.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input.1", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.485, "g": 0.456, "b": 0.406 }, "std": { "r": 0.229, "g": 0.224, "b": 0.225 } },
+        "scale": "ImageMax",
+        "size": { "Fixed": { "width": 320, "height": 320 } },
+        "fit": "Stretch",
+        "resampler": "Lanczos3",
+        "outputs": [{ "tensor": "1959", "layout": "Nchw", "activation": "MinMax", "quantity": "Coverage", "planes": [{ "indices": [0], "name": "subject" }] }]
+      }
+    },
+    {
+      "id": "depth-anything-v2-small",
+      "title": "Depth Anything V2 Small: relative depth (near = 1)",
+      "role": "depth",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "depth_anything_v2_small_fp16.onnx",
+          "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model_fp16.onnx",
+          "sha256": "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04",
+          "bytes": 49642442,
+          "dimensions": ["batch_size", "height", "width"]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "depth-anything-v2.txt",
+        "holder": "Depth Anything team (DepthAnything/Depth-Anything-V2). Apache-2.0 covers the Small checkpoint only: Base, Large and Giant are CC-BY-NC-4.0 and are not permitted here"
+      },
+      "upstream": {
+        "repo": "https://github.com/DepthAnything/Depth-Anything-V2",
+        "commit": "a561b849ebae10a6f5ef49e26c83cbbcd36c71bf",
+        "onnx": "onnx-community/depth-anything-v2-small (apache-2.0), fp16 weights; the fp32 file is afb6a5c2…, 99,060,839 B"
+      },
+      "caveat": "Relative inverse depth (disparity), not metric: the ref states `quantity: Disparity`, and MinMax normalises each frame, so a host passes the plane to a DepthRange with PlaneQuantity::depth(). Send the plane with a bilinear upsample (the guided filter was worse on 12 of Middlebury's 15 scenes). Pseudo-labels come from datasets that include SA-1B and ImageNet-21K (provenance under the model policy). Only the Small weights may ship (Apache-2.0); Base, Large and Giant are CC-BY-NC-4.0. Upstream resizes the shorter side to 518 (multiples of 14); the ref's LongestSide 784/14 gives that on a 3:2 frame.",
+      "measured": "Middlebury 2014 (MiddEval3's 15 training scenes at half size, 13 independent; non-occluded known pixels; scale and shift fitted in disparity, the metrics in depth): mean AbsRel 0.0346, δ<1.25 0.9955 with a bilinear plane (guided 0.0378 / 0.9919), the fitted scale positive on every scene, the worst Pipes 0.070 / 0.958; the road photo: bottom band 0.780, top 0.154 (tests/ai_pending.rs, 2026-10-07, 8 CPU threads); 530–780 ms a frame at 784 px",
+      "kind": "segmenter",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "depth_anything_v2_small_fp16.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": "Srgb",
+        "input": {
+          "name": "pixel_values",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0.485,
+            "g": 0.456,
+            "b": 0.406
+          },
+          "std": {
+            "r": 0.229,
+            "g": 0.224,
+            "b": 0.225
+          }
+        },
+        "scale": "Unit",
+        "size": {
+          "LongestSide": {
+            "longest": 784,
+            "multiple": 14
+          }
+        },
+        "fit": "Stretch",
+        "resampler": "CatmullRom",
+        "outputs": [
+          {
+            "tensor": "predicted_depth",
+            "layout": "Nchw",
+            "activation": "MinMax", "quantity": "Disparity",
+            "planes": [
+              {
+                "indices": [0],
+                "name": "depth"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "sam2-1-hiera-tiny",
+      "title": "SAM 2.1 Hiera-Tiny: select by box and clicks",
+      "role": "segment",
+      "ship": true,
+      "version": "1.0.1",
+      "files": [
+        {
+          "name": "sam2.1_hiera_tiny.encoder.onnx",
+          "release": "sam2.1_hiera_tiny.encoder.onnx",
+          "sha256": "667384d1e686de6828b841ac8a24db0fafa2b3452494225f82eeedac56141230",
+          "bytes": 109471931,
+          "dimensions": []
+        },
+        {
+          "name": "sam2.1_hiera_tiny.decoder.onnx",
+          "release": "sam2.1_hiera_tiny.decoder.onnx",
+          "sha256": "c40f5aa7d37b681cd500481a85d44839fd81c93dce1e86271a2c866470d22105",
+          "bytes": 16519561,
+          "dimensions": ["num_labels", "num_points"]
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "sam2.txt", "holder": "Meta Platforms (facebookresearch/sam2)" },
+      "upstream": { "repo": "https://github.com/facebookresearch/sam2", "commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4", "onnx": "vietanhdev/segment-anything-2.1-onnx-models@6a3ac868340a3196a349050a6efae22a5acc0330, sam2.1_hiera_tiny_20260221.zip (sha256 c602cb3f6fd297312a415f885f0df3f0eef9fbb334b069c9d30e828f2ae7c69a), made by samexporter (MIT); the two graphs re-hosted unchanged" },
+      "caveat": "Meta releases the checkpoints under Apache-2.0, and the weights' licence is what governs (the model policy of 2026-10-02, docs/ai/roster.md). As provenance: trained on SA-1B (Meta's research licence) and SA-V (CC BY 4.0). Masks come at 256² for the 1024² grid: hair and fur stay coarse.",
+      "measured": "a box around an object pasted on the photograph: IoU 0.994 resampled, 0.996 guided; a box on the sky selects it (tests/segment_prompt.rs); 24 MP, 8 CPU threads: encoder 0.7–1.0 s per frame, decoder 13–30 ms per prompt",
+      "kind": "prompt_segmenter",
+      "ref": {
+        "encoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_tiny.encoder.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "model_space": "Srgb",
+          "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.485, "g": 0.456, "b": 0.406 }, "std": { "r": 0.229, "g": 0.224, "b": 0.225 } },
+          "scale": "Unit",
+          "size": { "Fixed": { "width": 1024, "height": 1024 } },
+          "fit": "Stretch",
+          "resampler": "Bilinear",
+          "embedding": ["high_res_feats_0", "high_res_feats_1", "image_embed"]
+        },
+        "decoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_tiny.decoder.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "encoder": { "File": { "sha256": "667384d1e686de6828b841ac8a24db0fafa2b3452494225f82eeedac56141230" } },
+          "point_coords": "point_coords",
+          "point_labels": "point_labels",
+          "mask_input": "mask_input",
+          "has_mask_input": "has_mask_input",
+          "masks": "masks",
+          "iou_predictions": "iou_predictions"
+        }
+      }
+    },
+    {
+      "id": "sam2-1-hiera-base-plus",
+      "title": "SAM 2.1 Hiera-Base+: select by box and clicks",
+      "role": "segment",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "sam2.1_hiera_base_plus.encoder.fp16s.onnx",
+          "release": "sam2.1_hiera_base_plus.encoder.fp16s.onnx",
+          "sha256": "0883b98aee673694bc16c69f104cd37a87af6a2ee8961d74afde5dde063647f5",
+          "bytes": 139371908,
+          "dimensions": []
+        },
+        {
+          "name": "sam2.1_hiera_base_plus.decoder.onnx",
+          "release": "sam2.1_hiera_base_plus.decoder.onnx",
+          "sha256": "94ac44cc552540748c7d9e65d81c2f5b39a32111638d1447d214accfdcdf2064",
+          "bytes": 16519587,
+          "dimensions": ["num_labels", "num_points"]
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "sam2.txt", "holder": "Meta Platforms (facebookresearch/sam2)" },
+      "upstream": { "repo": "https://github.com/facebookresearch/sam2", "commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4", "onnx": "vietanhdev/segment-anything-2.1-onnx-models@6a3ac868340a3196a349050a6efae22a5acc0330, sam2.1_hiera_base_plus_20260221.zip (sha256 389a2b0ba3209e4352887651d794a79e7518b186d85bd640b032ad6d5bee089a), made by samexporter (MIT); the decoder re-hosted unchanged, the encoder with its weights stored as float16 and computed in float32 (tests/models/export/fp16_storage.py, 277 MB → 139 MB)" },
+      "caveat": "Meta releases the checkpoints under Apache-2.0, and the weights' licence is what governs (the model policy of 2026-10-02, docs/ai/roster.md). As provenance: trained on SA-1B (Meta's research licence) and SA-V (CC BY 4.0). Masks come at 256² for the 1024² grid: hair and fur stay coarse. The encoder ships with its weights stored as float16 and computed in float32 (277 MB as float32): its masks match float32's at IoU 1.000 and 0.9995 on the tests' two prompts.",
+      "measured": "a box around an object pasted on the photograph: IoU 0.992 resampled, 0.996 guided, predicted IoU 0.997; a box on the sky selects it (tests/segment_prompt.rs); 24 MP, 8 CPU threads: encoder 1.7–1.8 s per frame (load 1.3 s, +1372 MB; Tiny 1.1 s in the same run), decoder 13–19 ms per prompt",
+      "kind": "prompt_segmenter",
+      "ref": {
+        "encoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_base_plus.encoder.fp16s.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "model_space": "Srgb",
+          "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.485, "g": 0.456, "b": 0.406 }, "std": { "r": 0.229, "g": 0.224, "b": 0.225 } },
+          "scale": "Unit",
+          "size": { "Fixed": { "width": 1024, "height": 1024 } },
+          "fit": "Stretch",
+          "resampler": "Bilinear",
+          "embedding": ["high_res_feats_0", "high_res_feats_1", "image_embed"]
+        },
+        "decoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_base_plus.decoder.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "encoder": { "File": { "sha256": "0883b98aee673694bc16c69f104cd37a87af6a2ee8961d74afde5dde063647f5" } },
+          "point_coords": "point_coords",
+          "point_labels": "point_labels",
+          "mask_input": "mask_input",
+          "has_mask_input": "has_mask_input",
+          "masks": "masks",
+          "iou_predictions": "iou_predictions"
+        }
+      }
+    },
+    {
+      "id": "migan-512",
+      "title": "MI-GAN: fast object removal (512²)",
+      "role": "inpaint",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "migan_512_places2.onnx",
+          "release": "migan_512_places2.onnx",
+          "sha256": "819afffb1c32df2973116378cba7f72311b6841b90323ef07f55b5f5785c7487",
+          "bytes": 28031940,
+          "dimensions": []
+        }
+      ],
+      "licence": { "spdx": "MIT", "text": "migan.txt", "holder": "Picsart AI Research (code LICENSE and weights LICENSE-WEIGHTS, both MIT)" },
+      "upstream": { "repo": "https://github.com/Picsart-AI-Research/MI-GAN", "commit": "2b793c5ece43f4253e32d4afc257120a5deed6f5", "weights": "the README's Google Drive folder 1xNtvN2lto0p5yFKOEEg9RioMjGrYM74w, migan_512_places2.pt: 29,553,256 B, sha256 1d6087eee0aac8923ad2606be5d8caeb4824d3e4de331995e420c74e124a466a", "onnx": "PIXL's export: tests/models/export/export_migan.py (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice))" },
+      "caveat": "Trained on Places2 (non-commercial dataset terms: provenance; the weights' MIT licence governs, the model policy of 2026-10-02). Replaces LaMa (2026-10-04: \"Retire LaMa\"): the same quality on the pasted disc at a twelfth of the time and a seventh of the size. Fixed at 512²: a crop larger than 512 px comes back enlarged. The graph is the generator behind PIXL's two tensors: image packed with mean/std 0.5, mask 0 = fill.",
+      "measured": "the pasted disc of tests/ai_remove.rs: mean error in the hole 0.046 against LaMa's 0.047 and content-aware fill's 0.051, the whole convert 0.4 s against LaMa's 5.0 s (tests/ai_pending.rs, 8 CPU threads, 2026-10-04); export_migan.py: two 512² holes in the test photo, 0.147 and 0.058; ORT = torch to 3e-6",
+      "kind": "inpainter",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "migan_512_places2.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.5, "g": 0.5, "b": 0.5 }, "std": { "r": 0.5, "g": 0.5, "b": 0.5 } },
+        "mask": { "name": "mask", "layout": "Nchw", "element": "F32", "hole": 0, "keep": 1 },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.5, "g": 0.5, "b": 0.5 }, "std": { "r": 0.5, "g": 0.5, "b": 0.5 } },
+        "size": { "Fixed": { "width": 512, "height": 512 } },
+        "fit": "Stretch",
+        "resampler": "Lanczos3"
+      }
+    },
+    {
+      "id": "pmrid",
+      "title": "PMRID: RAW denoise on the Bayer mosaic",
+      "role": "raw-denoise",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "pmrid.onnx",
+          "release": "pmrid.onnx",
+          "sha256": "22d319e8246f5b10ecda9e0ab01e3abf05eb1084e5bba6a8be3a274045806a89",
+          "bytes": 4165341,
+          "dimensions": ["height", "width"]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "pmrid.txt",
+        "holder": "Megvii (megvii-research/PMRID)"
+      },
+      "upstream": {
+        "repo": "https://github.com/megvii-research/PMRID",
+        "commit": "8ebb9e8e96559881dee957f34243933c5beb77dd",
+        "weights": "models/torch_pretrained.ckp in the repository (9361614f…, 4,183,200 B)",
+        "onnx": "PIXL's export: tests/models/export/export_pmrid.py. Re-pinned 2026-10-04 from the pinned toolchain (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice)): the cloud's export (torch 2.14.1) had other bytes (8c9ebc26…), the same size and the same measurements."
+      },
+      "caveat": "Trained for one phone sensor (OPPO Reno 10x); the engine carries it to another camera through the k-Sigma transform with the frame's own noise (stated, a DNG's NoiseProfile, or measured from its flat areas). Ships (2026-10-07) as a RAW option, Scene's `mosaic_denoise`; the wavelet `denoise` stays. On fine texture (RawNIND Bark) it ties the wavelet, and by eye can look crunchier or more contrasty than the clean frame. Measured's k scatters against the GT pair's fit: within ~10 % on most frames, +25–45 % on the 500D (still a win of 2.5–3.6 dB).",
+      "measured": "1,031,908 parameters; ORT = torch to 5e-5. RawNIND Canon ladders, 7 scenes, PSNR against the ISO 100 frame (Pass 95b R1, tests/mosaic_denoise.rs): none / wavelet / PMRID, ISO 1600 30.54 / 33.33 / 35.83, 3200 27.11 / 30.18 / 33.38, 6400 25.07 / 28.39 / 33.31, 12800 21.93 / 25.29 / 30.61 dB; a 7D frame develops in 2.2 s with PMRID, 2.9 s with the wavelet (Linux, CPU, 8 threads)",
+      "kind": "raw_denoiser",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "pmrid.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "input": "input",
+        "output": "output",
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 32 } },
+        "anchor": { "k": 0.96793133, "sigma2": 2.97945289, "white": 959, "scale": 256 }
+      }
+    },
+    {
+      "id": "demosaicnet-bayer",
+      "title": "demosaicnet: AI demosaic, Bayer",
+      "role": "demosaic",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "demosaicnet_bayer.onnx",
+          "release": "demosaicnet_bayer.onnx",
+          "sha256": "61ca592a53d996a843f7c7354e0b681ae10079347f9441fb3c8419bbebbba8bf",
+          "bytes": 2253427,
+          "dimensions": [
+            "height",
+            "width"
+          ]
+        }
+      ],
+      "licence": {
+        "spdx": "MIT",
+        "text": "demosaicnet.txt",
+        "holder": "Michaël Gharbi (mgharbi/demosaicnet; weights in the package)"
+      },
+      "upstream": {
+        "repo": "https://github.com/mgharbi/demosaicnet",
+        "commit": "959e9d1630976b421d5af5e35b2e2a01f5630e5c",
+        "weights": "demosaicnet/data/bayer.pth (a90f45c3…), xtrans.pth (3759a132…)",
+        "onnx": "PIXL's export: tests/models/export/export_demosaicnet.py; zero-padded (pad=True). Re-pinned 2026-10-04 from the pinned toolchain (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice)): the cloud's export (torch 2.14.1) had other bytes (3c340b8b… and 0b639515…), the same size and the same measurements."
+      },
+      "caveat": "Demosaic only: the paper's noise-aware model was never ported from Caffe, so a RAW denoise (PMRID, Scene's mosaic_denoise) goes first. Trained on images through the sRGB curve: the engine divides the white-balanced mosaic by k = min(4, max(1, its largest sample)) (scale-to-fit, chosen by eye on a red sofa, 2026-10-07; the cap is a guard), encodes it before and decodes and multiplies after; past the cap, a pixel near a sample above 4 takes the classic demosaic's value. Bayer phase G R / B G at the model's origin; the engine aligns any phase.",
+      "measured": "560,886 parameters; ORT = torch to 5e-7; mosaicked crops of the test photo: 34.56 / 37.21 dB against bilinear's 25.52 / 26.22 (export_demosaicnet.py). R2 (Pass 95b): Kodak sRGB CPSNR 42.07 dB over the four phases (42.15 / 42.09 / 42.11 / 41.95), ΔE00 on edges 1.84 (p99 7.0), the best of the 16 measured (AHD 37.06, PPG 33.76, bilinear 30.19); RawNIND noisy with no denoiser 35.57 / 32.77 / 30.74 / 27.75 dB at ISO 1600–12800; 13.0 s at 24 MP tiled 512/32, Linux CPU, 8 threads. Seen by eye (2026-10-07): \"demosaicnet is good, markesteijn second\". In the engine (Pass 95's rest C, scale-to-fit): Kodak Bayer CPSNR 42.08 dB at k = 1, 42.00 at k = 2.2, 41.76 at k = 4 (the cap); the red sofa (k 2.228) 0.0000 % speckle against its own Unclipped render; 19.2 s at 24 MP (raw_test.CR2; the model 17.2 s, 168 passes), Linux CPU, 8 threads; 1773 MB peak at 100 MP (GFX 100S).",
+      "kind": "demosaicker",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "demosaicnet_bayer.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "cfa": "Bayer",
+        "input": "mosaic",
+        "output": "rgb",
+        "tiling": {
+          "Fixed": {
+            "width": 512,
+            "height": 512,
+            "overlap": 32
+          }
+        },
+        "encoding": "Demosaicnet",
+        "noise": "None"
+      }
+    },
+    {
+      "id": "demosaicnet-xtrans",
+      "title": "demosaicnet: AI demosaic, X-Trans",
+      "role": "demosaic",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "demosaicnet_xtrans.onnx",
+          "release": "demosaicnet_xtrans.onnx",
+          "sha256": "0304768201eb14f3a93fb236b6a7375d9ec393541b5f9c1f2e1e97d3755b3477",
+          "bytes": 1645743,
+          "dimensions": [
+            "height",
+            "width"
+          ]
+        }
+      ],
+      "licence": {
+        "spdx": "MIT",
+        "text": "demosaicnet.txt",
+        "holder": "Michaël Gharbi (mgharbi/demosaicnet; weights in the package)"
+      },
+      "upstream": {
+        "repo": "https://github.com/mgharbi/demosaicnet",
+        "commit": "959e9d1630976b421d5af5e35b2e2a01f5630e5c",
+        "weights": "demosaicnet/data/bayer.pth (a90f45c3…), xtrans.pth (3759a132…)",
+        "onnx": "PIXL's export: tests/models/export/export_demosaicnet.py; zero-padded (pad=True). Re-pinned 2026-10-04 from the pinned toolchain (torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice)): the cloud's export (torch 2.14.1) had other bytes (3c340b8b… and 0b639515…), the same size and the same measurements."
+      },
+      "caveat": "Demosaic only: the paper's noise-aware model was never ported from Caffe, so a RAW denoise (PMRID, Scene's mosaic_denoise) goes first. Trained on images through the sRGB curve: the engine divides the white-balanced mosaic by k = min(4, max(1, its largest sample)) (scale-to-fit, chosen by eye on a red sofa, 2026-10-07; the cap is a guard), encodes it before and decodes and multiplies after; past the cap, a pixel near a sample above 4 takes the classic demosaic's value. X-Trans: upstream's 6×6 cell at the model's origin; the engine aligns any shift. Tiles start on the 6-photosite period (Fixed 516, overlap 36).",
+      "measured": "409,923 parameters; ORT = torch to 5e-7; mosaicked crops of the test photo: 32.53 / 35.52 dB (export_demosaicnet.py). R2 (Pass 95b): Kodak sRGB CPSNR 40.33 dB, ΔE00 on edges 2.46 (p99 9.1), against Markesteijn's 36.00 and bilinear's 29.24; the 24 MP cost is owed (tests/raw_demosaic_model.rs).",
+      "kind": "demosaicker",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "demosaicnet_xtrans.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "cfa": "XTrans",
+        "input": "mosaic",
+        "output": "rgb",
+        "tiling": {
+          "Fixed": {
+            "width": 516,
+            "height": 516,
+            "overlap": 36
+          }
+        },
+        "encoding": "Demosaicnet",
+        "noise": "None"
+      }
+    },
+    {"id": "dinov2-s-ade", "title": "DINOv2 ViT-S/14 + ADE20K linear head: sky (stopgap), vegetation and water planes", "role": "segment", "ship": true, "version": "1.0.0", "files": [{"name": "dinov2_vits14_ade20k_linear.onnx", "release": "dinov2_vits14_ade20k_linear.onnx", "sha256": "fcc2ab760cb33faafff782ac63a5d4fd595513e3f366dec14c90d14a3613dc52", "bytes": 88611293, "dimensions": ["height", "width"]}], "licence": {"spdx": "Apache-2.0", "text": "dinov2.txt", "holder": "Meta Platforms (facebookresearch/dinov2)"}, "upstream": {"repo": "https://github.com/facebookresearch/dinov2", "commit": "7764ea0f912e53c92e82eb78a2a1631e92725fc8", "onnx": "PIXL's export (Pass 95e, .claude/samples/95e/scripts/export_dinov2.py): dynamic position grid, bicubic as DINOv2's; parity <= 6.4e-5 against PyTorch; a release asset"}, "caveat": "Sky is a stated stopgap (a sky student is Pass 103's): COCO-Stuff sky IoU 0.818, boundary F 0.454 at 3 px with the guided upsample (radius 0.02, epsilon 1e-3); buildings failed their bar (0.481) and are not offered. Planes are summed ADE20K softmax shares (sky 2; vegetation tree, grass, plant, flower, palm; water water, sea, river, lake, waterfall). ADE20K's terms are research-only (docs/ai/roster.md).", "measured": "COCO-Stuff val2017 first 1,000 through segment (bilinear, plane >= 0.5): vegetation IoU 0.655, water 0.850; one file the engine refused counted as all misses (Pass 95e); 330 ms per frame at longest 784, 8 CPU threads; +575 MB (benchmark delta)", "kind": "segmenter", "ref": {"model": { "Onnx": {"model_path": {"$file": "dinov2_vits14_ade20k_linear.onnx"}, "runtime_library": {"$host": "runtime_library"}, "provider": {"$host": "provider"}, "session": {"$host": "session"}} }, "model_space": "Srgb", "input": {"name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": {"r": 0.485, "g": 0.456, "b": 0.406}, "std": {"r": 0.229, "g": 0.224, "b": 0.225}}, "scale": "Unit", "size": {"LongestSide": {"longest": 784, "multiple": 14}}, "fit": "Stretch", "resampler": "Bilinear", "outputs": [{"tensor": "logits", "layout": "Nchw", "activation": "Softmax", "quantity": "Coverage", "planes": [{"indices": [2], "name": "sky"}, {"indices": [4, 9, 17, 66, 72], "name": "vegetation"}, {"indices": [21, 26, 60, 128, 113], "name": "water"}]}]}},
+    {"id": "selfie-multiclass", "title": "MediaPipe Selfie Multiclass 256: hair, face skin, body skin and clothes planes", "role": "segment", "ship": true, "version": "1.0.0", "files": [{"name": "selfie_multiclass_256x256.onnx", "url": "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/resolve/6db8421a7150ac20558f2c24675078eb3a1a04d0/onnx/model.onnx", "sha256": "35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0", "bytes": 16454560, "dimensions": []}], "licence": {"spdx": "Apache-2.0", "text": "mediapipe.txt", "holder": "The MediaPipe Authors (Google)"}, "upstream": {"repo": "https://github.com/google-ai-edge/mediapipe", "commit": "f6988c4769278bde600efd488dfc8645432dc92b", "onnx": "senty-au/selfie_multiclass_256x256-ONNX (HF), tf2onnx 1.17.0 from Google's selfie_multiclass_256x256.tflite (sha256 c6748b12…); the port's parity, not ours"}, "caveat": "Parts, not a silhouette: its person silhouette failed (COCO IoU 0.702, Pass 95e). Trained on Google's data (the model card).", "measured": "CelebAMask-HQ 0–999 through segment (bilinear, plane >= 0.5, 512 px): hair IoU 0.896, face skin 0.954, body skin 0.730, clothes 0.600 (Pass 95e)", "kind": "segmenter", "ref": {"model": { "Onnx": {"model_path": {"$file": "selfie_multiclass_256x256.onnx"}, "runtime_library": {"$host": "runtime_library"}, "provider": {"$host": "provider"}, "session": {"$host": "session"}} }, "model_space": "Srgb", "input": {"name": "input_29", "layout": "Nhwc", "order": "Rgb", "element": "F32", "mean": {"r": 0, "g": 0, "b": 0}, "std": {"r": 1, "g": 1, "b": 1}}, "scale": "Unit", "size": {"Fixed": {"width": 256, "height": 256}}, "fit": "Stretch", "resampler": "Bilinear", "outputs": [{"tensor": "Identity", "layout": "Nhwc", "activation": "Softmax", "quantity": "Coverage", "planes": [{"indices": [1], "name": "hair"}, {"indices": [2], "name": "body_skin"}, {"indices": [3], "name": "face_skin"}, {"indices": [4], "name": "clothes"}]}]}},
+    {"id": "yunet-2023mar", "title": "YuNet 2023mar: face boxes, scores and five keypoints", "role": "faces", "ship": true, "version": "1.0.0", "files": [{"name": "face_detection_yunet_2023mar.onnx", "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx", "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", "bytes": 232589, "dimensions": []}], "licence": {"spdx": "MIT", "text": "yunet.txt", "holder": "Shiqi Yu (ShiqiYu/libfacedetection)"}, "upstream": {"repo": "https://github.com/opencv/opencv_zoo", "commit": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "onnx": "opencv/face_detection_yunet (HF mirror of OpenCV Zoo)"}, "caveat": "A stated stopgap (a detector student is Pass 103's). The smallest reliable face is 1/8 of the shown rectangle's longer side: for smaller faces call faces on a region. Its decode is OpenCV's FaceDetectorYN, transcribed.", "measured": "CelebAMask-HQ 0–999: one face found in 97.4 %; recall 0.99 at 1/8 of the long side, 0.89 at 1/16, 0.22 at 1/32; decode = OpenCV's to 6.1e-5 px (Pass 95e)", "kind": "face_detector", "ref": {"model": { "Onnx": {"model_path": {"$file": "face_detection_yunet_2023mar.onnx"}, "runtime_library": {"$host": "runtime_library"}, "provider": {"$host": "provider"}, "session": {"$host": "session"}} }, "decoder": "YuNet2023", "model_space": "Srgb", "grid": 640, "resampler": "Bilinear", "score": 0.9, "nms_iou": 0.3, "top_k": 5000, "max_faces": 64}},
+    {"id": "face-mesh-v2", "title": "MediaPipe Face Mesh v2 and Blendshapes: 478 landmarks, face-part outlines, 52 blendshape scores", "role": "faces", "ship": true, "version": "1.0.0", "files": [{"name": "face_landmarks.onnx", "url": "https://huggingface.co/fernandotonon/QtMeshEditor-facemesh-onnx/resolve/32714088ed9830a98df6ee653ad406a3b83ef014/face_landmarks.onnx", "sha256": "d16e5a55e6a480284d468ee32469692464049518c311662ab3956681de31e3e9", "bytes": 4920979, "dimensions": ["unk__2485"]}, {"name": "face_blendshapes.onnx", "url": "https://huggingface.co/fernandotonon/QtMeshEditor-faceblendshapes-onnx/resolve/495864b0bae88b0b926b8da8cb85f9022ceaa402/face_blendshapes.onnx", "sha256": "37cf54d3ccf671f8936427437a1a0b627799e16f20439de3cc35aa189ad40c66", "bytes": 1094706, "dimensions": []}], "licence": {"spdx": "Apache-2.0", "text": "mediapipe.txt", "holder": "The MediaPipe Authors (Google)"}, "upstream": {"repo": "https://github.com/google-ai-edge/mediapipe", "commit": "f6988c4769278bde600efd488dfc8645432dc92b", "onnx": "fernandotonon/QtMeshEditor-* (HF), tf2onnx 1.17.0 from MediaPipe's face_landmarker.task; the port's parity, not ours"}, "caveat": "A stated stopgap (a face-parts student is Pass 103's). Outlines' left_* are the subject's left (item 78). Brows are beta. Blink (eyeBlink*) is unmeasured, and which eye each names is unverified.", "measured": "Outlines, CelebAMask-HQ 0–999: lips 0.854, eyes 0.752, oval 0.803 (bar 0.85: fail); LaPa test: eyes 0.662, inner mouth 0.663, lips 0.663 (bar 0.70: fail), brows 0.404 (bar 0.50: fail); a 90° turn moves no landmark (Pass 95e)", "kind": "face_landmarker", "ref": {"model": { "Onnx": {"model_path": {"$file": "face_landmarks.onnx"}, "runtime_library": {"$host": "runtime_library"}, "provider": {"$host": "provider"}, "session": {"$host": "session"}} }, "decoder": "FaceMeshV2", "crop_scale": 1.5, "blendshapes": { "Onnx": {"model_path": {"$file": "face_blendshapes.onnx"}, "runtime_library": {"$host": "runtime_library"}, "provider": {"$host": "provider"}, "session": {"$host": "session"}} }}},
+    {
+      "id": "pixl-demosaic-v1-bayer",
+      "title": "PIXL demosaic v1: demosaic and denoise in one, Bayer, for raw photos (not video)",
+      "role": "demosaic",
+      "ship": true,
+      "version": "1.0.1",
+      "files": [
+        {
+          "name": "pixl_demosaic_v1_bayer.onnx",
+          "release": "pixl_demosaic_v1_bayer.onnx",
+          "sha256": "c31ca11b71f43f8a3a212229bcc1d0f9d63cd157879c8a68dc3bd3db6be99945",
+          "bytes": 50060214,
+          "dimensions": [
+            "height",
+            "width"
+          ]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "pixl.txt",
+        "holder": "xuckless and PIXL (PIXL's own weights)"
+      },
+      "upstream": {
+        "repo": "https://github.com/xuckless/pixl-engine",
+        "weights": "PIXL's own run teacher-bayer-01, step 300,000: the EMA weights of a 199,797,745 B checkpoint, sha256 29533fa229a45c9203548c0eca67823234dee69b95ca6d8a3f289c1fc8fe5fe3 (kept locally)",
+        "onnx": "PIXL's export: PIXL's training code (opset 17, fp32, batch 1), checked against PyTorch on the engine's own input (the export round trip, gate G1)"
+      },
+      "caveat": "Version 1 of PIXL's own demosaic (the teacher of 0.20.0's model work as trained, step 300,000), named for 0.20.0 on 2026-10-14. The whole route from a noisy mosaic to RGB: raw.mosaic_denoise stays null beside it. Told each photosite's noise through `noise`; `MeasuredGreenFloor` reads it from the frame's green photosites, with the read-noise floor of their darkest flat tiles, and tells red and blue that line (0.21.0: an engine built before it refuses the name; 0.20.0's ref stated `MeasuredFloor`). Trained on true RGB binned from real sensors: raw.pixls.us (CC0 1.0), RawNIND (CC0, and CC BY-SA 4.0 for its LucieB_* scenes, by the decision of 2026-10-07), HDR+ (CC BY-SA 4.0; Google's stated intention of scientific use is not a licence term) and the project's own photos; the CC BY-SA sets are credited here as their terms ask.",
+      "measured": "12,438,684 parameters. On 9 held-out noisy RawNIND frames, like for like: 39.94 dB / MS-SSIM 0.9792 against 38.83 / 0.9739 for PMRID + demosaicnet. One whole 25.5 MP convert: 8.6 s on an M2 Pro through CoreML (CPU and GPU, static 576 tiles), 8.5-9.3 s on an RTX 5060 through CUDA, 37.6 s on 8 CPU threads (section 6.6).",
+      "kind": "demosaicker",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "pixl_demosaic_v1_bayer.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "cfa": "Bayer",
+        "input": "input",
+        "output": "output",
+        "tiling": {
+          "Fixed": {
+            "width": 576,
+            "height": 576,
+            "overlap": 32
+          }
+        },
+        "encoding": {
+          "Curve": {
+            "encoding": {
+              "Log": {
+                "gain": 64.0,
+                "peak": 8.0
+              }
+            }
+          }
+        },
+        "noise": {
+          "Map": {
+            "noise": "MeasuredGreenFloor"
+          }
+        }
+      }
+    },
+    {
+      "id": "pixl-demosaic-v1-xtrans",
+      "title": "PIXL demosaic v1: demosaic and denoise in one, X-Trans, for raw photos (not video)",
+      "role": "demosaic",
+      "ship": true,
+      "version": "1.0.1",
+      "files": [
+        {
+          "name": "pixl_demosaic_v1_xtrans.onnx",
+          "release": "pixl_demosaic_v1_xtrans.onnx",
+          "sha256": "7e96aa6ab6aaa53cd96ba4a73fcca1392ae4b30bb698ec143d2d39d6f4f2d7ea",
+          "bytes": 111713461,
+          "dimensions": [
+            "height",
+            "width"
+          ]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "pixl.txt",
+        "holder": "xuckless and PIXL (PIXL's own weights)"
+      },
+      "upstream": {
+        "repo": "https://github.com/xuckless/pixl-engine",
+        "weights": "PIXL's own run teacher-xtrans-01, step 300,000: the EMA weights of a 446,398,385 B checkpoint, sha256 ca6bde0a3b592c66b29a93283cb6fea3e13ecf995572275189317de5998c4669 (kept locally)",
+        "onnx": "PIXL's export: PIXL's training code (opset 17, fp32, batch 1), checked against PyTorch on the engine's own input (the export round trip, gate G1)"
+      },
+      "caveat": "Version 1 of PIXL's own demosaic (the teacher of 0.20.0's model work as trained, step 300,000), named for 0.20.0 on 2026-10-14. The whole route from a noisy mosaic to RGB: raw.mosaic_denoise stays null beside it. Its ref states `MeasuredGreenFloor` (0.21.0), on X-Trans the same reading as 0.20.0's `MeasuredFloor` to the bit: an engine built before 0.21.0 refuses the name by `raw.demosaic.noise.noise`. Trained on true RGB binned from real sensors, every patch mosaiced as X-Trans: raw.pixls.us (CC0 1.0), RawNIND (CC0, and CC BY-SA 4.0 for its LucieB_* scenes, by the decision of 2026-10-07) and HDR+ (CC BY-SA 4.0; Google's stated intention of scientific use is not a licence term), without the project's own photos; the CC BY-SA sets are credited here as their terms ask.",
+      "measured": "27,851,211 parameters. On the 9 noisy frames of RawNIND's stairs scene, told each frame's fitted noise: 40.15 dB / MS-SSIM 0.9744 against 36.05 / 0.9374 for demosaicnet-xtrans and the engine's denoise. One whole 16.5 MP convert: 7.3 s on an M2 Pro through CoreML (static 576 tiles), 6.5-6.8 s on an RTX 5060 through CUDA, 24.8 s on 8 CPU threads (section 6.6).",
+      "kind": "demosaicker",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "pixl_demosaic_v1_xtrans.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "cfa": "XTrans",
+        "input": "input",
+        "output": "output",
+        "tiling": {
+          "Fixed": {
+            "width": 576,
+            "height": 576,
+            "overlap": 48
+          }
+        },
+        "encoding": {
+          "Curve": {
+            "encoding": {
+              "Log": {
+                "gain": 64.0,
+                "peak": 8.0
+              }
+            }
+          }
+        },
+        "noise": {
+          "Map": {
+            "noise": "MeasuredGreenFloor"
+          }
+        }
+      }
+    },
+    {
+      "id": "pixl-enhance-v1",
+      "title": "PIXL enhance v1: compression artefacts, noise and mild blur in one",
+      "role": "restore",
+      "ship": true,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "pixl_enhance_v1.onnx",
+          "release": "pixl_enhance_v1.onnx",
+          "sha256": "6576f6d1a2f4a157f302e47dad66ec42adaf6a448dabc8c1b2d7792e1a88010e",
+          "bytes": 88374214,
+          "dimensions": [
+            "height",
+            "width"
+          ]
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0",
+        "text": "pixl.txt",
+        "holder": "xuckless and PIXL (PIXL's own weights)"
+      },
+      "upstream": {
+        "repo": "https://github.com/xuckless/pixl-engine",
+        "weights": "PIXL's own run enhance-01, step 270,000 (best.pt): the EMA weights of a 353,152,113 B checkpoint, sha256 b63b74933aaf6fea074424c9ff2b9ab8f09de7b7e76c4f2da7c2bc204377960a (kept locally)",
+        "onnx": "PIXL's export: PIXL's training code (opset 17, fp32, batch 1), checked against PyTorch on the engine's own input (the export round trip, N2)"
+      },
+      "caveat": "One network for compression artefacts and halos, noise and mild blur, in linear PixlRGB through the log curve, so a RAW's float master goes in unclipped. Told what to do by two planes, never how much: a host states one of the three `levels` below (their conditioning and tiling), and only those; the engine cannot tell an untrained setting from a trained one. Level 0 (Clean up) lifts a perfectly flat black or near-black area by a faint blue cast, at most 8/255; levels 1 and 2 do not, and none turns flat dark areas into noise (Playroom's E55 on NAFNet SIDD). Trained on the joint demosaic's pool of true RGB, damaged where damage happens: raw.pixls.us (CC0 1.0), RawNIND (CC0, and CC BY-SA 4.0 for its LucieB_* scenes, by the decision of 2026-10-07), HDR+ (CC BY-SA 4.0; Google's stated intention of scientific use is not a licence term) and the project's own photos; the CC BY-SA sets are credited here as their terms ask. The pool holds few people: skin was judged by eye only.",
+      "measured": "22,023,116 parameters. On held-out samples, like for like: ahead of FBCNN, NAFNet SIDD and NAFNet GoPro on every group but a JPEG saved once (0.3-0.45 dB behind FBCNN); a clean picture back at 72.6 dB; SIDD's real phone noise 38.53 dB (NAFNet SIDD 39.97 on its own set). One 12 MP iPhone HEIC at level 1: 8.1 s on an M2 Pro through CoreML, 6.0 s on an RTX 5060.",
+      "kind": "enhancer",
+      "levels": [
+        {
+          "level": 0,
+          "name": "Clean up",
+          "what": "compression artefacts and halos",
+          "conditioning": [
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 0.0
+                  }
+                }
+              }
+            },
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 0.0
+                  }
+                }
+              }
+            }
+          ],
+          "tiling": {
+            "Fixed": {
+              "width": 1024,
+              "height": 1024,
+              "overlap": 128
+            }
+          }
+        },
+        {
+          "level": 1,
+          "name": "Clean up + denoise",
+          "what": "also noise",
+          "conditioning": [
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 1.0
+                  }
+                }
+              }
+            },
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 0.0
+                  }
+                }
+              }
+            }
+          ],
+          "tiling": {
+            "Fixed": {
+              "width": 1024,
+              "height": 1024,
+              "overlap": 128
+            }
+          }
+        },
+        {
+          "level": 2,
+          "name": "Clean up + denoise + sharpen",
+          "what": "also mild blur and the softness a noise reduction leaves",
+          "conditioning": [
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 1.0
+                  }
+                }
+              }
+            },
+            {
+              "Channel": {
+                "value": {
+                  "Stated": {
+                    "value": 1.0
+                  }
+                }
+              }
+            }
+          ],
+          "tiling": {
+            "Fixed": {
+              "width": 1024,
+              "height": 1024,
+              "overlap": 256
+            }
+          }
+        }
+      ],
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "pixl_enhance_v1.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": {
+          "PixlRgb": {
+            "encoding": {
+              "Log": {
+                "gain": 64.0,
+                "peak": 8.0
+              }
+            }
+          }
+        },
+        "input": {
+          "name": "input",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "output": {
+          "name": "output",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "tiling": {
+          "$host": "tiling"
+        },
+        "strength": 1.0,
+        "conditioning": {
+          "$host": "conditioning"
+        }
+      }
+    }
+  ],
+  "support": [
+    {
+      "name": "bpe_simple_vocab_16e6.txt.gz",
+      "url": "https://raw.githubusercontent.com/facebookresearch/sam3/2345a4ad109ac29c569da749c91d84f10dc08c40/sam3/assets/bpe_simple_vocab_16e6.txt.gz",
+      "sha256": "924691ac288e54409236115652ad4aa250f48203de50a9e4722a6ecd48d6804a",
+      "bytes": 1356917,
+      "for": [
+        "sam3", "efficientsam3-ev-m"
+      ],
+      "licence": "SAM License (Meta); the merges are OpenAI CLIP's (MIT)"
+    }
+  ],
+  "pending": [],
+  "on_demand": [
+    {
+      "id": "birefnet-lite",
+      "title": "BiRefNet lite: subject and background mask, fine edges",
+      "role": "segment",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "birefnet_lite.onnx",
+          "url": "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model.onnx",
+          "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333",
+          "bytes": 224005088,
+          "hosted": "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model.onnx"
+        }
+      ],
+      "licence": {
+        "spdx": "MIT",
+        "text": "birefnet.txt",
+        "holder": "Peng Zheng (ZhengPeng7/BiRefNet)"
+      },
+      "upstream": {
+        "repo": "https://github.com/ZhengPeng7/BiRefNet",
+        "commit": "ebcc0bc8ec7fe919cec829f2dea656b3078acddc",
+        "onnx": "the author's own release asset (v1, https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx), byte-identical to onnx-community/BiRefNet_lite-ONNX@de15b22 (where it is fetched from) and rembg's"
+      },
+      "caveat": "Trained on data that includes DIS5K (non-commercial dataset terms): provenance under the 2026-10-02 policy (docs/ai/roster.md). Fixed 1024² input; logits out (Sigmoid).",
+      "measured": "2026-10-03, cloud session (4 CPU threads, ORT 1.28.2): sha256 and I/O verified; the 24 MP P3 photo through `segment` with this ref: model 20.7 s, load 5.6 s, coverage 13.6%. Against U²-Netp on withoutbg100 (Pass 93, 2026-10-06; withoutbg.com's 100 Unsplash photographs with hand-made mattes, CC BY-SA 4.0, measured only, nothing taken into the repository; tests/ai_pending.rs, 8 CPU threads): mean IoU at 0.5 0.712 against 0.587, mean error in the matte's edge band (0.02–0.98, grown 3 px) 0.221 against 0.298, better on 80 and 83 of 100; on the 16 hair, feather and dandelion photographs 0.751 against 0.559 and 0.184 against 0.333, better on 14 and 13. 5.1 s against 0.07 s a photograph, 224 against 4.6 MB. Neither finds the subject in 7 of the 100 (both IoU under 0.3).",
+      "status": "on demand (2026-10-06, after withoutbg100): an opt-in high-quality cut-out, downloaded on demand, not bundled; U²-Netp stays the fast default. Kept so by decision 47 (2026-10-17, after A2 found no BiRefNet meets the bar of 3 GB and 2 s at 1024² on the M2 Pro): offered only where memory allows (not the 8 GB M1), on the CPU provider. `hosted` is onnx-community's byte-identical file at a pinned commit (decision 47); tests/models/fetch.sh fetches the author's file for tests/ai_pending.rs",
+      "mac": "2026-10-17 (A2, tests/mac_timing.rs the_subject_model_at_1024, M2 Pro 16 GB, ORT 1.28.2): on the CPU (8 threads) a 1024² run takes 4.5–6.6 s (the median of five), the 24 MP test photograph through segment 5.8 s; the process peaks at 7.2–8.2 GB resident, an 11.6–12.7 GB footprint. CoreML refuses the graph (its 20 deformable convs leave out ONNX's default pads: \"Conv: Required param 'pad' is missing\"); with the defaults written in it compiles but runs at 26–33 s and a 20 GB footprint, so send it on Cpu.",
+      "kind": "segmenter",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "birefnet_lite.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": "Srgb",
+        "input": {
+          "name": "input_image",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0.485,
+            "g": 0.456,
+            "b": 0.406
+          },
+          "std": {
+            "r": 0.229,
+            "g": 0.224,
+            "b": 0.225
+          }
+        },
+        "scale": "Unit",
+        "size": {
+          "Fixed": {
+            "width": 1024,
+            "height": 1024
+          }
+        },
+        "fit": "Stretch",
+        "resampler": "Bilinear",
+        "outputs": [
+          {
+            "tensor": "output_image",
+            "layout": "Nchw",
+            "activation": "Sigmoid", "quantity": "Coverage",
+            "planes": [
+              {
+                "indices": [0],
+                "name": "subject"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "efficientsam3-ev-m",
+      "title": "EfficientSAM3 EV-M: select every instance of a phrase, laptop-sized",
+      "role": "segment",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "efficientsam3_ev_m_image_encoder.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_image_encoder.onnx",
+          "sha256": "2ed08306579138120dbf9f1110fd31784d1c20fe1b67fa2187a0a2a6d7c82729",
+          "bytes": 85436582,
+          "hosted": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_image_encoder.onnx"
+        },
+        {
+          "name": "efficientsam3_ev_m_text_encoder.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_text_encoder.onnx",
+          "sha256": "3065ea6116f21f6e22bc70a0c041e5da9ae05fdec7b48df953394f5657609590",
+          "bytes": 169171689,
+          "hosted": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_text_encoder.onnx"
+        },
+        {
+          "name": "efficientsam3_ev_m_decoder.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_decoder.onnx",
+          "sha256": "16accc22a07ee99c73ef8a14e286ec567f94c116e0d8efa1a3a6c0bc9a2596a8",
+          "bytes": 129858624,
+          "hosted": "https://huggingface.co/xuckless/pixl-efficientsam3-onnx/resolve/7e9f0f6857d8cdf22c3baabd41e04750defa59c9/efficientsam3_ev_m_decoder.onnx"
+        },
+        {
+          "name": "bpe_simple_vocab_16e6.txt.gz",
+          "support": true
+        }
+      ],
+      "licence": {
+        "spdx": "Apache-2.0 AND LicenseRef-SAM-License",
+        "text": "sam3.txt",
+        "also": "efficientsam3-code.txt",
+        "holder": "Chengxi Simon Zeng et al. (SimonZeng7108/efficientsam3, Apache-2.0 code); weights distilled from Meta's SAM 3 (SAM License)"
+      },
+      "upstream": {
+        "repo": "https://github.com/SimonZeng7108/efficientsam3",
+        "weights": "Simon7108528/EfficientSAM3 on Hugging Face at 85b05896928f974e308f889d7ccb2eefc069de98, efficientsam3_ft/efficientsam3_efficientvit.pt: 468,394,477 B, sha256 086b04b2e7da7cc98aa4621b70c7291608aa9d187357b98d03bd4d6533ed5a17",
+        "onnx": "PIXL's export: tests/models/export/export_sam3.py --variant efficientsam3-ev-m (MobileCLIP-S0 text encoder, 16 tokens; the checkpoint loads with 0 missing and 0 unexpected keys, and the script refuses any), torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-06 (Pass 93), byte-reproducible (exported twice); the decoder with 8 exemplar slots and a mask. Superseded: the 2026-10-04 export (image 50b774ff…, text f451cdf8…) built an S1 text encoder against this S0 checkpoint, 96 keys missing under strict=False, its text transformer randomly initialised; any text → mask figure from it is invalid. The image encoder's values were the same (only the tracer's constant names moved)",
+        "commit": "bd0936c788fed8d51fa799437f05abd97b401b06"
+      },
+      "caveat": "89.2 M parameters against SAM 3's 861.5 M (upstream's table), the same processor, tokenizer and decoder as SAM 3: the same engine path (segment_concept). The text encoder is MobileCLIP-S0 at 16 tokens: upstream's tables disagree on S0 or S1 for EV-M, and the checkpoint holds S0 (111 tensors, 42.5 M). The SAM License's terms travel with distilled weights; they are accepted for SAM 3.",
+      "measured": "ORT against torch on the same inputs (2026-10-06 export): image encoder within 2.1e-5, text encoder 2.8e-6, decoder 5.0e-3 on mask logits up to 78; 8 slots with 0, 1 or 3 real and the rest masked answer upstream's run on the real count within 5.7e-3. Files 85 + 169 + 130 MB against SAM 3's 1,816 + 1,413 + 130 MB. On a real picture (Pass 93, 2026-10-06, tests/segment_concept.rs, a red disc on the road photograph): \"red ball\" presence 0.922, mask IoU 0.972; an exemplar box mask IoU 0.959 (SAM 2.1 Tiny 0.975 on the same box); \"zebra\" presence 0.002, nothing; embedding 1.2 s, decoder 1.2 s, 8 CPU threads",
+      "status": "on demand: the lighter alternative to SAM 3, no longer the default for text → mask: on 12 real photos it answered confidently wrong on vague phrases (\"background building\" and \"cityscape\" → the sky) where SAM 3 answered nothing. Downloaded on demand, never bundled: `hosted` is PIXL's export on Hugging Face (xuckless/pixl-efficientsam3-onnx, public, the SAM License with the code's Apache-2.0 and a model card), pinned to a commit. Its tests are #[ignore], run by hand; tests/models/fetch.sh fetches it only with PIXL_FETCH_EFFICIENTSAM3=1",
+      "kind": "concept_segmenter",
+      "ref": {
+        "encoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "efficientsam3_ev_m_image_encoder.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "model_space": "Srgb",
+          "input": {
+            "name": "image",
+            "layout": "Nchw",
+            "order": "Rgb",
+            "element": "F32",
+            "mean": {
+              "r": 0.5,
+              "g": 0.5,
+              "b": 0.5
+            },
+            "std": {
+              "r": 0.5,
+              "g": 0.5,
+              "b": 0.5
+            }
+          },
+          "scale": "Unit",
+          "size": {
+            "Fixed": {
+              "width": 1008,
+              "height": 1008
+            }
+          },
+          "fit": "Stretch",
+          "resampler": "Bilinear",
+          "embedding": [
+            "fpn_0",
+            "fpn_1",
+            "fpn_2",
+            "pos_2"
+          ]
+        },
+        "text_encoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "efficientsam3_ev_m_text_encoder.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "tokenizer_path": {
+            "$file": "bpe_simple_vocab_16e6.txt.gz"
+          },
+          "context_length": 16,
+          "tokens": "tokens",
+          "attention_mask": null,
+          "outputs": [
+            "language_features",
+            "language_padding"
+          ]
+        },
+        "decoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "efficientsam3_ev_m_decoder.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "encoder": { "File": { "sha256": "2ed08306579138120dbf9f1110fd31784d1c20fe1b67fa2187a0a2a6d7c82729" } },
+          "exemplars": {
+            "boxes": "exemplar_boxes",
+            "labels": "exemplar_labels",
+            "layout": "SequenceFirst",
+            "mask": "exemplar_mask"
+          },
+          "logits": "pred_logits",
+          "boxes": "pred_boxes",
+          "masks": "pred_masks",
+          "presence": "presence_logit"
+        },
+        "segment": {
+          "min_score": 0.5,
+          "max_instances": 64,
+          "activation": "Sigmoid"
+        }
+      }
+    },
+    {
+      "id": "sam3",
+      "title": "SAM 3: select every instance of a phrase (\"red car\")",
+      "role": "segment",
+      "ship": false,
+      "version": "1.1.0",
+      "files": [
+        {
+          "name": "sam3_image_encoder_fp16.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_image_encoder_fp16.onnx",
+          "sha256": "709e68c56ba6c1e40c0cfa3381b06b29fc358b1281c706e02c1ff45d71dead8c",
+          "bytes": 908717454,
+          "hosted": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_image_encoder_fp16.onnx"
+        },
+        {
+          "name": "sam3_text_encoder_fp16.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_text_encoder_fp16.onnx",
+          "sha256": "2145c1a55137ea64076b441b48a79feaeebdcc6932154c9f702e54702a96eab9",
+          "bytes": 706988044,
+          "hosted": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_text_encoder_fp16.onnx"
+        },
+        {
+          "name": "sam3_decoder.onnx",
+          "url": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_decoder.onnx",
+          "sha256": "f6749e7b7a558ab3b16b0ba75075ebe7086003d86d129f8fa831dea727f01a28",
+          "bytes": 129868227,
+          "hosted": "https://huggingface.co/xuckless/pixl-sam3-onnx/resolve/cca349774d14ab6913245305e64d2d9c0817126e/sam3_decoder.onnx"
+        },
+        {
+          "name": "bpe_simple_vocab_16e6.txt.gz",
+          "support": true
+        }
+      ],
+      "licence": {
+        "spdx": "LicenseRef-SAM-License",
+        "text": "sam3.txt",
+        "holder": "Meta Platforms (facebookresearch/sam3)"
+      },
+      "upstream": {
+        "repo": "https://github.com/facebookresearch/sam3",
+        "commit": "2345a4ad109ac29c569da749c91d84f10dc08c40",
+        "weights": "facebook/sam3 on Hugging Face (gated: SAM License), sam3.pt: 3,450,062,241 B, sha256 9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e (downloaded 2026-10-04; the size is upstream's, its LFS hash is behind the gate)",
+        "onnx": "PIXL's export: tests/models/export/export_sam3.py --only <graph> per graph (10 GB container), torch 2.14.0+cpu, onnx 1.23.0, onnxruntime 1.30.0 (tests/models/export/requirements.txt), 2026-10-04, byte-reproducible (exported twice); the decoder re-exported 2026-10-06 with 8 exemplar slots and a mask (Pass 93). The checkpoint loads with 0 missing keys; its 22 unexpected ones are the SAM 1-style interactive neck (sam2_convs, upstream's necks.py:99), not built and not on the grounding path, accepted by name and count"
+      },
+      "caveat": "SAM License (Meta, 2025-11-19): use, reproduction, distribution and modification allowed, commercial included; redistribution carries the licence and Meta's attribution; trade controls apply. PIXL's use falls under its terms (2026-10-03). The image encoder is about 848 M parameters with the rest: the download is the float16-storage pair (909 + 707 MB against 1,816 + 1,413 MB in float32). ONNX Runtime computes in float32, so a session's memory is the float32 size: in a 10 GB container the two encoders loaded together peaked at 9.1 GB (2026-10-08); make the embeddings, drop the image encoder, then load the text encoder.",
+      "measured": "ORT against torch on the same inputs: image encoder within 1.6e-4 (FPN values up to 6.8), text encoder 1.1e-5, decoder 4.5e-3 on mask logits up to 69. The decoder reads fpn_0..2, pos_2 and two of the three text outputs. On a real picture (Pass 93, 2026-10-06; upstream's own Sam3Processor in torch beside it, tests/models/export/sam3_upstream.py): \"road\" on the road photograph at 1500×1000, presence 0.943, score 0.921, mask IoU 0.970 against upstream's mask; upstream's box, score 0.985, 0.971; embedding 11.4 s, decoder 1.2 s, 8 CPU threads. All three files match torch stage by stage on that photograph. On a flat red disc pasted on it (a synthetic object) SAM 3 is unsure, upstream alike: \"red ball\" at score × presence 0.197 (upstream 0.197; dropped at 0.5), the disc's box at 0.953 with a poor mask (IoU 0.184 here with the guided upsample, 0.450 upstream's bilinear). The upsample from the same decoder logits (tests/segment_concept.rs, upsamples()): the disc's box, guided (radius 0.02, ε 1e-3) 0.185 against bilinear 0.303 on the true disc; upstream's road box, 0.9705 against 0.9926 on upstream's own (bilinear) mask. The guided filter loses on a small object whose edge the luminance guide does not carry (a red disc on grey gravel): for Pass 95's roster, not changed here. fp16-storage encoders (sam3_image_encoder_fp16.onnx 908,717,454 B, sha256 709e68c56ba6c1e40c0cfa3381b06b29fc358b1281c706e02c1ff45d71dead8c; sam3_text_encoder_fp16.onnx 706,988,044 B, sha256 2145c1a55137ea64076b441b48a79feaeebdcc6932154c9f702e54702a96eab9): the same masks as float32 on the road (IoU 1.0000, scores equal to 3 places). The float32 pair (sam3_image_encoder.onnx 1,815,749,635 B, sha256 7c048addd01e0d4a720c17c86588596053c0c07834ca9386785e134383b4d60b; sam3_text_encoder.onnx 1,413,339,604 B, sha256 193e2330ba1bbbb3101cc6329e1acff181e534436aa19680877227a09b906dea) left the roster on 2026-10-08 for the float16-storage pair (decided 2026-10-06); every figure above before the fp16 sentence was measured on the float32 pair, which stays local for tests/segment_concept.rs's comparison. On 12 real photos (2026-10-08), against EfficientSAM3 on the same phrases: the same masks on clear nouns (IoU 0.88–0.99); better on faces, a phone (score 0.94 against nothing), houses (7 instances against 3), a crow (0.96 against 0.49) and sunlit grass; \"nothing\" where EfficientSAM3 was confidently wrong; cannot read labels that are not phrases (\"main_subject\": presence 0.001). Embedding about 9 s a photo, about 1 s a phrase, 8 CPU threads (a record)",
+      "status": "on demand: the phrase model, text → mask (2026-10-08), downloaded on demand, never bundled: `hosted` is PIXL's export on Hugging Face (xuckless/pixl-sam3-onnx, public, the SAM License and a model card), pinned to a commit. The encoders in float16 storage, computed in float32: 1.75 GB with the decoder. Its tests are #[ignore], run by hand; tests/models/fetch.sh fetches it only with PIXL_FETCH_SAM3=1 (1.7 GB, kept out of CI)",
+      "kind": "concept_segmenter",
+      "ref": {
+        "encoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "sam3_image_encoder_fp16.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "model_space": "Srgb",
+          "input": {
+            "name": "image",
+            "layout": "Nchw",
+            "order": "Rgb",
+            "element": "F32",
+            "mean": {
+              "r": 0.5,
+              "g": 0.5,
+              "b": 0.5
+            },
+            "std": {
+              "r": 0.5,
+              "g": 0.5,
+              "b": 0.5
+            }
+          },
+          "scale": "Unit",
+          "size": {
+            "Fixed": {
+              "width": 1008,
+              "height": 1008
+            }
+          },
+          "fit": "Stretch",
+          "resampler": "Bilinear",
+          "embedding": [
+            "fpn_0",
+            "fpn_1",
+            "fpn_2",
+            "pos_2"
+          ]
+        },
+        "text_encoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "sam3_text_encoder_fp16.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "tokenizer_path": {
+            "$file": "bpe_simple_vocab_16e6.txt.gz"
+          },
+          "context_length": 32,
+          "tokens": "tokens",
+          "attention_mask": null,
+          "outputs": [
+            "language_features",
+            "language_padding"
+          ]
+        },
+        "decoder": {
+          "model": {
+            "Onnx": {
+              "model_path": {
+                "$file": "sam3_decoder.onnx"
+              },
+              "runtime_library": {
+                "$host": "runtime_library"
+              },
+              "provider": {
+                "$host": "provider"
+              },
+              "session": {
+                "$host": "session"
+              }
+            }
+          },
+          "encoder": { "File": { "sha256": "709e68c56ba6c1e40c0cfa3381b06b29fc358b1281c706e02c1ff45d71dead8c" } },
+          "exemplars": {
+            "boxes": "exemplar_boxes",
+            "labels": "exemplar_labels",
+            "layout": "SequenceFirst",
+            "mask": "exemplar_mask"
+          },
+          "logits": "pred_logits",
+          "boxes": "pred_boxes",
+          "masks": "pred_masks",
+          "presence": "presence_logit"
+        },
+        "segment": {
+          "min_score": 0.5,
+          "max_instances": 64,
+          "activation": "Sigmoid"
+        }
+      }
+    }
+  ],
+  "retired": [
+    {
+      "id": "fbcnn-color-qf",
+      "retired": {"date": "2026-10-04", "by": "maintainer", "reason": "Scores the same as blind, and needs the JPEG's quality.", "measured": "q20 JPEG told q20: +1.88 dB (detailed), +1.31 (median), +7.27 (sky), the same as fbcnn-color-blind (tests/ai_exported.rs); 143,923,497 B", "kept_as_teacher": "teachers/fbcnn-color-qf/"},
+      "title": "FBCNN colour: JPEG artifact removal at a stated quality",
+      "role": "restore",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "fbcnn_color_qf_fp16s.onnx",
+          "release": "fbcnn_color_qf_fp16s.onnx",
+          "sha256": "e30af666501fd092da6bad597f2a61502a5e76b5af4b28d9467dd024c3badb98",
+          "bytes": 143923497
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "fbcnn.txt", "holder": "Jiaxi Jiang (jiaxi-jiang/FBCNN)" },
+      "upstream": { "repo": "https://github.com/jiaxi-jiang/FBCNN", "commit": "54d1831927506b3247e2d4d245abb4f4dab1a1cd", "onnx": "PIXL's export (tests/models/export/export_fbcnn.py), weights stored as float16 and computed in float32 (fp16_storage.py; 87.8 dB from the float32 export)" },
+      "caveat": "Trained on DIV2K + Flickr2K; DIV2K's terms say academic research only (docs/ai/roster.md).",
+      "measured": "q20 JPEG told q20: +1.88 dB (detailed), +1.31 (median), +7.27 (sky) (tests/ai_exported.rs)",
+      "kind": "enhancer",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "fbcnn_color_qf_fp16s.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 8 } },
+        "strength": 1.0,
+        "conditioning": [{ "Tensor": { "name": "qf_input", "value": { "$host": "quality" } } }]
+      }
+    },
+    {
+      "id": "u2net",
+      "retired": {"date": "2026-10-04", "by": "maintainer", "reason": "U²-Netp is nearly as good at half the time and 1/38 the size.", "measured": "IoU 0.997 resampled, 0.992 guided against U²-Netp's 0.995 and 0.992 (tests/segment.rs); 380 ms per frame against 180 ms, 8 CPU threads; 175,997,641 B against 4,574,861 B", "kept_as_teacher": "teachers/u2net/"},
+      "title": "U²-Net: salient subject mask",
+      "role": "segment",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "u2net.onnx",
+          "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx",
+          "sha256": "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491",
+          "bytes": 175997641
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "u2net.txt", "holder": "Xuebin Qin (xuebinqin/U-2-Net)", "also": "rembg.txt" },
+      "upstream": { "repo": "https://github.com/xuebinqin/U-2-Net", "commit": "ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29", "onnx": "rembg's release asset (danielgatis/rembg, MIT); md5 equals rembg's pin" },
+      "caveat": "Trained on DUTS-TR, whose page states no licence or terms (docs/ai/roster.md).",
+      "measured": "an object pasted on the photograph: IoU 0.997 resampled, 0.992 guided (tests/segment.rs); 380 ms per frame, 8 CPU threads",
+      "kind": "segmenter",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "u2net.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input.1", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.485, "g": 0.456, "b": 0.406 }, "std": { "r": 0.229, "g": 0.224, "b": 0.225 } },
+        "scale": "ImageMax",
+        "size": { "Fixed": { "width": 320, "height": 320 } },
+        "fit": "Stretch",
+        "resampler": "Lanczos3",
+        "outputs": [{ "tensor": "1959", "layout": "Nchw", "activation": "MinMax", "quantity": "Coverage", "planes": [{ "indices": [0], "name": "subject" }] }]
+      }
+    },
+    {
+      "id": "sam2-1-hiera-small",
+      "retired": {"date": "2026-10-04", "by": "maintainer", "reason": "No faster than Tiny, a lower IoU, and it ranks the wrong candidate first on the sky box.", "measured": "IoU 0.989 resampled, 0.996 guided against Tiny's 0.994 and 0.996; on the sky box its highest predicted IoU went to a small part, where Tiny and Base+ rank the sky first (tests/segment_prompt.rs); encoder 1.1 s per 24 MP frame, Tiny 1.1 s in the same run, 8 CPU threads", "kept_as_teacher": "teachers/sam2-1-hiera-small/"},
+      "title": "SAM 2.1 Hiera-Small: select by box and clicks",
+      "role": "segment",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "sam2.1_hiera_small.encoder.onnx",
+          "release": "sam2.1_hiera_small.encoder.onnx",
+          "sha256": "275013f35a03fcf9d9f32f0490bfb7acd8b8fb86f145ba173123eb3886c8d4b2",
+          "bytes": 138018779
+        },
+        {
+          "name": "sam2.1_hiera_small.decoder.onnx",
+          "release": "sam2.1_hiera_small.decoder.onnx",
+          "sha256": "d158eb26a43d39eed23ef677d6826d17eb9eda951921f9a252fa5d36d871b57d",
+          "bytes": 16519569
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "sam2.txt", "holder": "Meta Platforms (facebookresearch/sam2)" },
+      "upstream": { "repo": "https://github.com/facebookresearch/sam2", "commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4", "onnx": "vietanhdev/segment-anything-2.1-onnx-models@6a3ac868340a3196a349050a6efae22a5acc0330, sam2.1_hiera_small_20260221.zip (sha256 7c232acd0a95053704aa2ae9f9a3e8f9e93899fa51335b14d38e34bb7267973d), made by samexporter (MIT); the two graphs re-hosted unchanged" },
+      "caveat": "Meta releases the checkpoints under Apache-2.0, and the weights' licence is what governs (the model policy of 2026-10-02, docs/ai/roster.md). As provenance: trained on SA-1B (Meta's research licence) and SA-V (CC BY 4.0). Masks come at 256² for the 1024² grid: hair and fur stay coarse. On a box that takes in two things (open sky between branches) its highest predicted IoU went to a small part, while its other two candidates selected the sky: ask for every candidate, or let the user pick.",
+      "measured": "a box around an object pasted on the photograph: IoU 0.989 resampled, 0.996 guided; a box on the sky: two of three candidates select it, though not the one it ranks first (tests/segment_prompt.rs); 24 MP, 8 CPU threads: encoder 1.1 s per frame (load 1.1 s, +898 MB; Tiny 1.1 s in the same run), decoder 14–19 ms per prompt",
+      "kind": "prompt_segmenter",
+      "ref": {
+        "encoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_small.encoder.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "model_space": "Srgb",
+          "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0.485, "g": 0.456, "b": 0.406 }, "std": { "r": 0.229, "g": 0.224, "b": 0.225 } },
+          "scale": "Unit",
+          "size": { "Fixed": { "width": 1024, "height": 1024 } },
+          "fit": "Stretch",
+          "resampler": "Bilinear",
+          "embedding": ["high_res_feats_0", "high_res_feats_1", "image_embed"]
+        },
+        "decoder": {
+          "model": { "Onnx": { "model_path": { "$file": "sam2.1_hiera_small.decoder.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+          "encoder": { "File": { "sha256": "275013f35a03fcf9d9f32f0490bfb7acd8b8fb86f145ba173123eb3886c8d4b2" } },
+          "point_coords": "point_coords",
+          "point_labels": "point_labels",
+          "mask_input": "mask_input",
+          "has_mask_input": "has_mask_input",
+          "masks": "masks",
+          "iou_predictions": "iou_predictions"
+        }
+      }
+    },
+    {
+      "id": "realesr-general-x4v3-fp16w",
+      "retired": {"date": "2026-10-04", "by": "maintainer", "reason": "Slower on x86, and saves only 2.5 MB.", "measured": "60.5 dB from the float32 model (tests/ai.rs); 694 ms per 256² tile on an x86 CPU against the float32 model's 250 ms; 2,445,496 B against 4,866,417 B", "kept_as_teacher": "teachers/realesr-general-x4v3-fp16w/"},
+      "title": "Real-ESRGAN general v3 computed in fp16 (test only: slower on a CPU)",
+      "role": "upscale",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "realesr_general_x4v3_fp16w.onnx",
+          "url": "https://huggingface.co/skillsafe-ai/realesr-general-x4v3/resolve/042a40bc4c918349ad3e2e607a68ae509a4c27b5/model_fp16.onnx",
+          "sha256": "8dedfc4b8916f2426111561351bbd3c35d674214a3f5bc28190084cd15133a67",
+          "bytes": 2445496
+        }
+      ],
+      "licence": { "spdx": "BSD-3-Clause", "text": "real-esrgan.txt", "holder": "Xintao Wang (xinntao/Real-ESRGAN)" },
+      "upstream": { "repo": "https://github.com/xinntao/Real-ESRGAN", "commit": "a4abfb2979a7bbff3f69f58f58ae324608821e27", "onnx": "skillsafe-ai/realesr-general-x4v3 (HF), BSD-3-Clause" },
+      "caveat": "As realesr-general-x4v3.",
+      "measured": "60.5 dB from the float32 model (tests/ai.rs); 694 ms per 256² tile on an x86 CPU vs 250 ms",
+      "kind": "upscaler",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "realesr_general_x4v3_fp16w.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "scale": 4,
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 24, "multiple": 1 } },
+        "then": null,
+        "alpha": { "Resample": "Lanczos3" }
+      }
+    },
+    {
+      "id": "nafnet-reds-w64",
+      "title": "NAFNet REDS: deblur with JPEG artifacts",
+      "role": "deblur",
+      "ship": false,
+      "version": "0.1.0",
+      "files": [
+        {
+          "name": "nafnet_reds_w64.onnx",
+          "release": "nafnet_reds_w64.onnx",
+          "sha256": "8c14d6a7d831f6d7d313fad541e45956b46a3a8b61823df596ca7279312d79be",
+          "bytes": 271964659
+        }
+      ],
+      "licence": {
+        "spdx": "MIT",
+        "text": "nafnet.txt",
+        "holder": "megvii-model (megvii-research/NAFNet)"
+      },
+      "upstream": {
+        "repo": "https://github.com/megvii-research/NAFNet",
+        "commit": "2b4af71ebe098a92a75910c233a3965a3e93ede4",
+        "weights": "Google Drive 14D4V4raNYIOhETfcuuLI3bGLB-OYIv6X, 271,756,689 B, sha256 175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
+        "onnx": "PIXL's export, not made yet: tests/models/export/export_nafnet.py --variant reds-w64; plain NAFNet, no TLC (options/test/REDS/NAFNet-width64.yml: width 64, enc [1,1,1,28], middle 1, dec [1,1,1,1]; upstream tests it as NAFNetLocal)"
+      },
+      "caveat": "Trained on REDS (CC BY 4.0: credit Nah et al., CVPR 2019 workshops): video-frame blur with JPEG compression. About 272 MB in fp32: an fp16-storage copy (export/fp16_storage.py) may be needed under the 256 MB package cap.",
+      "measured": "upstream: 29.09 dB PSNR / 0.867 SSIM on REDS; PIXL's measurement pending",
+      "kind": "enhancer",
+      "ref": {
+        "model": {
+          "Onnx": {
+            "model_path": {
+              "$file": "nafnet_reds_w64.onnx"
+            },
+            "runtime_library": {
+              "$host": "runtime_library"
+            },
+            "provider": {
+              "$host": "provider"
+            },
+            "session": {
+              "$host": "session"
+            }
+          }
+        },
+        "model_space": "Srgb",
+        "input": {
+          "name": "input",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "output": {
+          "name": "output",
+          "layout": "Nchw",
+          "order": "Rgb",
+          "element": "F32",
+          "mean": {
+            "r": 0,
+            "g": 0,
+            "b": 0
+          },
+          "std": {
+            "r": 1,
+            "g": 1,
+            "b": 1
+          }
+        },
+        "tiling": {
+          "Dynamic": {
+            "tile": 256,
+            "overlap": 32,
+            "multiple": 16
+          }
+        },
+        "strength": 1.0,
+        "conditioning": []
+      },
+      "status": "retired",
+      "retired": {
+        "date": "2026-10-04",
+        "by": "maintainer",
+        "reason": "Clearly worse at no saving: below the shipped GoPro deblur on motion blur, at four times the size and over the 256 MB package cap. Never shipped.",
+        "measured": "export_nafnet.py, 8 crops of 256² with a horizontal 9-px box blur stored as 8 bits: +0.99 dB mean (−0.32 to +1.87) against nafnet-gopro-w32's +3.74 (+2.22 to +5.79); 271,964,659 B against 68,856,744 B",
+        "kept_as_teacher": "teachers/nafnet-reds-w64/"
+      }
+    },
+    {
+      "id": "lama",
+      "retired": {"date": "2026-10-04", "by": "maintainer", "reason": "MI-GAN replaces it: the same quality at a twelfth of the time and a seventh of the size.", "measured": "the pasted disc: mean error in the hole 0.047 against MI-GAN's 0.046; the whole convert 5.0 s against 0.4 s, 8 CPU threads (tests/ai_pending.rs); 208,044,816 B against 28,031,940 B", "kept_as_teacher": "teachers/lama/"},
+      "title": "LaMa (big-lama): AI remove",
+      "role": "inpaint",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "lama_fp32.onnx",
+          "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx",
+          "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+          "bytes": 208044816
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "lama.txt", "holder": "Samsung AI Center (advimman/lama)" },
+      "upstream": { "repo": "https://github.com/advimman/lama", "commit": "786f5936b27fb3dacd2b1ad799e4de968ea697e7", "onnx": "Carve/LaMa-ONNX (HF), Apache-2.0: big-lama exported with an exportable FourierUnit, fixed at 512×512, opset 17" },
+      "caveat": "The weights are Apache-2.0 (advimman/lama; Carve's export is Apache-2.0-tagged), and the weights' licence is what governs (the model policy of 2026-10-02, docs/ai/roster.md). As provenance: big-lama was trained on Places2 (Places365-Challenge), whose terms allow non-commercial research and education only. Fixed at 512²: a crop larger than 512 px comes back enlarged, and on dense foliage the fill is smoother than the texture around it.",
+      "measured": "a disc pasted onto a 768 × 512 crop of the photograph, shown 1:1 on the 512 grid: mean absolute error 0.047 in the disc, against content-aware fill's 0.051 (tests/ai_remove.rs); 8 CPU threads: load 3.0 s, run 1.4 s",
+      "kind": "inpainter",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "lama_fp32.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "mask": { "name": "mask", "layout": "Nchw", "element": "F32", "hole": 1, "keep": 0 },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 0.00392156862745098, "g": 0.00392156862745098, "b": 0.00392156862745098 } },
+        "size": { "Fixed": { "width": 512, "height": 512 } },
+        "fit": "Stretch",
+        "resampler": "Lanczos3"
+      }
+    },
+    {
+      "id": "real-esrgan-x2plus",
+      "retired": {"date": "2026-10-07", "by": "maintainer", "reason": "SPAN ×4 then Lanczos3 ↓2 makes a closer ×2 in a twentieth of the time, at 1.7 MB against 67 MB. Kept locally as a distillation teacher (\"We shall retire x2plus but keep it locally for transfer learning / distillation\").", "measured": "×2 from a 256×192 half of three 512×384 windows of the test photo (tests/ai_pending.rs, 2026-10-07, 8 CPU threads): PSNR detailed / median / sky 21.79 / 29.81 / 40.67 dB and SSIM 0.799 / 0.815 / 0.994, against SPAN ×4 then Lanczos3 ↓2's 31.36 / 37.59 / 57.14 dB and 0.959 / 0.956 / 0.998, and Lanczos3's 29.92 / 37.05 / 57.07 dB and 0.937 / 0.947 / 0.998; 464–502 ms against 21–26 ms; 67,073,434 B against 1,718,936 B (reviewed by eye)", "kept_as_teacher": "teachers/real-esrgan-x2plus/"},
+      "title": "Real-ESRGAN x2plus: ×2 upscale",
+      "role": "upscale",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "real_esrgan_x2.onnx",
+          "url": "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741bac80a246b407da3ee902bf5f3291b602f/real_esrgan_x2.onnx",
+          "sha256": "7115ba92e8a1bfa63d68558ef006ef3d91273a068d321b1439f8bb1c9179002c",
+          "bytes": 67073434
+        }
+      ],
+      "licence": { "spdx": "BSD-3-Clause", "text": "real-esrgan.txt", "holder": "Xintao Wang (xinntao/Real-ESRGAN)" },
+      "upstream": { "repo": "https://github.com/xinntao/Real-ESRGAN", "commit": "a4abfb2979a7bbff3f69f58f58ae324608821e27", "onnx": "SceneWorks/real-esrgan-onnx (HF), BSD-3-Clause" },
+      "caveat": "Trained on DF2K + OST; DIV2K's terms say academic research only. Whether dataset terms reach the weights is unsettled (docs/ai/roster.md).",
+      "measured": "SSIM 0.952 against the truth vs Lanczos3 0.943 (tests/ai.rs); 805 ms per 256² tile, 8 CPU threads",
+      "kind": "upscaler",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "real_esrgan_x2.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "input", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "output", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "scale": 2,
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 16, "multiple": 2 } },
+        "then": null,
+        "alpha": { "Resample": "Lanczos3" }
+      }
+    },
+    {
+      "id": "scunet-color-real",
+      "retired": {"date": "2026-10-07", "by": "maintainer", "reason": "Too slow to ship: about 10–15 min per photo in practice, \"way more than most user's would like to wait on\". NAFNet SIDD through CoreML with static shapes (15.2 s at 24 MP on the M2 Pro, Pass 95c) is the shipped denoiser until Pass 103's student (in `models` since Pass 95's rest); SCUNet stays a denoise teacher for Pass 103.", "measured": "RawNIND Bayer (Pass 95a): +0.5 to +2.0 dB over NAFNet SIDD at ISO 1600–12800, at 11.7× its time; σ = 8 sky crop, blind: mean error 0.71 code values from 6.37 (tests/ai.rs); 849 ms per 256² tile, 8 CPU threads; 76,936,854 B", "kept_as_teacher": "teachers/scunet-color-real/"},
+      "title": "SCUNet: blind denoise of real photographs",
+      "role": "denoise",
+      "ship": false,
+      "version": "1.0.0",
+      "files": [
+        {
+          "name": "scunet_color_real_psnr.onnx",
+          "url": "https://huggingface.co/Heliosoph/scunet-onnx/resolve/6d11417ee2fbcc73783c502a238ac115097754fe/scunet_color_real_psnr.onnx",
+          "sha256": "231be201ab413dbc999d7951caa9844846b93a12a40a41e037d6b5888ed4e88c",
+          "bytes": 3798678,
+          "dimensions": ["batch", "height", "width"]
+        },
+        {
+          "name": "scunet_color_real_psnr.onnx.data",
+          "url": "https://huggingface.co/Heliosoph/scunet-onnx/resolve/6d11417ee2fbcc73783c502a238ac115097754fe/scunet_color_real_psnr.onnx.data",
+          "sha256": "98825ea1210b641c71e5f052f582c70c49fd44b35387ebe2c034268c17df3feb",
+          "bytes": 73138176
+        }
+      ],
+      "licence": { "spdx": "Apache-2.0", "text": "scunet.txt", "holder": "Kai Zhang (cszn/SCUNet)" },
+      "upstream": { "repo": "https://github.com/cszn/SCUNet", "commit": "52e440a80a655b01e0b41e9dd9bfe599bc11625e", "onnx": "Heliosoph/scunet-onnx (HF); the graph and its weights travel together" },
+      "caveat": "Trained on WED + DIV2K + Flickr2K; DIV2K's terms say academic research only (docs/ai/roster.md).",
+      "measured": "σ = 8 sky crop: mean error 0.71 code values from 6.37, blind (tests/ai.rs); 849 ms per 256² tile",
+      "kind": "enhancer",
+      "ref": {
+        "model": { "Onnx": { "model_path": { "$file": "scunet_color_real_psnr.onnx" }, "runtime_library": { "$host": "runtime_library" }, "provider": { "$host": "provider" }, "session": { "$host": "session" } } },
+        "model_space": "Srgb",
+        "input": { "name": "image", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "output": { "name": "denoised", "layout": "Nchw", "order": "Rgb", "element": "F32", "mean": { "r": 0, "g": 0, "b": 0 }, "std": { "r": 1, "g": 1, "b": 1 } },
+        "tiling": { "Dynamic": { "tile": 256, "overlap": 32, "multiple": 64 } },
+        "strength": 1.0,
+        "conditioning": []
+      }
+    }
+  ]
+}

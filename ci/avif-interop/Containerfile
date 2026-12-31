@@ -1,0 +1,5 @@
+# The second readers with exiftool and libavif's headers beside them, for
+# ci/avif-interop (Pass 73). Built from the image avif-measure.py uses:
+#   podman build --memory=4g -t localhost/pixl-dev-interop -f ci/avif-interop/Containerfile ci/avif-interop
+FROM localhost/pixl-dev-readers
+RUN dnf install -y --setopt=install_weak_deps=False perl-Image-ExifTool libavif-devel gcc && dnf clean all

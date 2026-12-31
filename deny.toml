@@ -1,0 +1,55 @@
+# `cargo deny check licenses advisories`, run by CI's licences job
+# (.github/workflows/ci.yml).
+#
+# The Node addon ships as binaries that any program, closed ones included,
+# may link, so every crate they link must allow that. This holds the dependency tree to a permissive
+# allow-list, so a copyleft crate cannot come in unnoticed: it fails CI until
+# it is removed or named below with the reason it is allowed. Known
+# vulnerabilities fail CI too (see [advisories]); bans and sources are not
+# checked.
+
+[graph]
+# Every crate any build can link: all features of both workspace members
+# (`enhance`, `vendored-jxl`, the binding's own).
+# The fuzz workspace (`fuzz/`, its own workspace) is excluded by design:
+# it never ships.
+all-features = true
+
+[advisories]
+# A crate with a known vulnerability fails the check. The ignore list is
+# empty by design: an advisory is fixed by updating or removing the crate,
+# never by naming it here — a future exception names the advisory and says
+# why it is tolerated.
+vulnerability = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    # 2026-10-07: permissive, attribution kept; for IPOL's demosaics.
+    # Ported BSD-2 code keeps its copyright and licence text in the file and
+    # in the third-party notices.
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+exceptions = [
+    # LibRaw 0.22.2 (libraw-src: its unmodified source, PIXL's MIT shim and
+    # the CMakeLists.txt that builds both into pixl_libraw), dual LGPL-2.1 /
+    # CDDL-1.0, taken under CDDL-1.0 and linked dynamically: pixl_libraw is a
+    # shared library beside the addon, and its sources (LibRaw's release, the
+    # shim, the build recipe) and notice ship with it
+    # (bindings/node/scripts/bundle-libraw-source.mjs), so it can be rebuilt
+    # and replaced as LGPL-2.1 §6(b) would also ask. The crate is not marked
+    # private so that this entry is what lets it through.
+    { allow = ["CDDL-1.0"], crate = "libraw-src" },
+]
+
+# The workspace's own crates are MPL-2.0 and never published to a registry, so
+# the check skips them (libraw-src, which carries LibRaw's licence, is checked).
+[licenses.private]
+ignore = true

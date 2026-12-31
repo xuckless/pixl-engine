@@ -1,0 +1,18 @@
+# The toolchain the exports in README.md were made and verified with
+# (Python 3.14.7, Linux x86-64). With exactly these, each script writes the
+# same bytes as the sha256 listed there.
+#
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.0+cpu
+onnx==1.23.0
+onnxruntime==1.30.0
+numpy==2.5.3
+pillow==12.3.0
+protobuf==7.36.2
+ml_dtypes==0.6.0
+# demosaicnet's check only (its bilinear baseline, scipy.signal). The one
+# export image holding scipy (localhost/pixl-export-sam, beside these same
+# pins) has 1.18.1; the run that made demosaicnet's pinned files did not
+# log its version (Pass 93, 2026-10-06).
+scipy==1.18.1

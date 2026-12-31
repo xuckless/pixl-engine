@@ -1,0 +1,49 @@
+# cargo-about's configuration: the Rust crates' licence texts in each
+# platform package's THIRD-PARTY-NOTICES.txt
+# (bindings/node/scripts/bundle-notices.mjs), and CI's check that every
+# crate the shipped addon links has one (`cargo about generate --fail`, the
+# licences job). Run against bindings/node/Cargo.toml with the release's
+# features, once per target.
+#
+# The accepted licences are deny.toml's allow-list, in the order a dual
+# licence is resolved by, plus CDDL-1.0 for libraw-src (LibRaw).
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CDDL-1.0",
+]
+
+# What ships: the three release targets, and Linux (CI's builds).
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+# Build scripts and their tools never reach the binary. The static C
+# libraries a build dependency compiles in (libjxl through jpegxl-src) are
+# listed by bundle-notices.mjs from their own sources.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The workspace's own crates are PIXL's (MPL-2.0, publish = false) and are
+# skipped; libraw-src, which is LibRaw, is checked.
+private = { ignore = true }
+
+# LibRaw's licence texts sit under LibRaw/, not at the crate's root; PIXL
+# takes it under the CDDL. Its full notice ships beside the addon too
+# (libraw-NOTICE.txt).
+[libraw-src.clarify]
+license = "CDDL-1.0"
+
+[[libraw-src.clarify.files]]
+path = "LibRaw/LICENSE.CDDL"
+license = "CDDL-1.0"
+checksum = "0e3098d2d54a12434715f6679ea408d57da5e8d613c385c58ecc6fe5d30cc81f"

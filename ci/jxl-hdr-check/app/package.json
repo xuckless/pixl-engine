@@ -1,0 +1,14 @@
+{
+  "name": "pixl-jxl-hdr-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PIXL Pass 76: does Playroom's Electron show a PQ JPEG XL in HDR?",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "without-flag": "electron . --without-jxl-flag"
+  },
+  "devDependencies": {
+    "electron": "44.4.3"
+  }
+}

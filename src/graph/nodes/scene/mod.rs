@@ -1,0 +1,394 @@
+//! Everything has a third dimension (S9): scenes, cameras, lights and their
+//! renderer. A 2D layer is the `z = 0` case: `SceneImagePlane` puts a
+//! picture into a scene in the canvas frame every 2D pose uses, and
+//! `SceneRender` of one unlit image plane is exactly `Place` through the
+//! same camera (`docs/engine/scene.md`).
+//!
+//! World space is right-handed, +Y up, a camera looking down its −Z (glTF's
+//! frame). The canvas frame (x right, y down, z into the screen) is the
+//! world turned half a turn about X (`value::CANVAS_TO_WORLD`).
+//!
+//! Building: `SceneMesh`, `SceneImagePlane`, `SceneExtrude`, `SceneLight`,
+//! `SceneMerge`, `SceneTransform`. Seeing: `Camera`, `SceneRender`,
+//! `SceneDepth`. The maths: `primitives` (built-in meshes), `extrude`
+//! (filled paths to solids), `raster` (the deterministic rasteriser),
+//! `shade` (glTF's BRDF).
+
+pub mod camera;
+pub mod deform;
+pub mod environment;
+pub mod extrude;
+pub mod primitives;
+pub mod raster;
+pub mod scene_depth;
+pub mod scene_environment;
+pub mod scene_extrude;
+pub mod scene_image_plane;
+pub mod scene_light;
+pub mod scene_merge;
+pub mod scene_mesh;
+pub mod scene_render;
+pub mod scene_transform;
+pub mod shade;
+pub mod shadow;
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::transform3::IDENTITY;
+use crate::error::PixlError;
+use crate::graph::value::{
+    AlphaMode, CameraValue, Faces, SceneContent, SceneMaps, SceneMaterial, SceneNode, SceneTexture,
+    SceneValue, Shading, TextureSampler,
+};
+use crate::graph::{Arity, ImageValue, Inputs, PlanCx, PortSpec, Value, ValueType};
+use crate::request::Resampler;
+use crate::warp;
+
+/// A material as a node states it: [`SceneMaterial`] with its texture as a
+/// port rather than a picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MaterialSpec {
+    /// Linear PixlRGB, finite, at least 0.
+    pub base_colour: [f32; 3],
+    /// `0..=1`.
+    pub alpha: f32,
+    pub base_colour_texture: TextureInput,
+    pub maps: MaterialMaps,
+    pub shading: Shading,
+    pub alpha_mode: AlphaMode,
+    pub faces: Faces,
+}
+
+/// glTF's other textures, each on the node's port of its name. A normal,
+/// occlusion or metallic-roughness map holds numbers: bring it in stated as
+/// linear PixlRGB, so nothing converts it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MaterialMaps {
+    /// Green multiplies the roughness, blue the metallic.
+    pub metallic_roughness: TextureInput,
+    /// A tangent-space normal map, green up.
+    pub normal: ScaledInput,
+    /// Red: how much of the light from all round arrives.
+    pub occlusion: ScaledInput,
+    /// Multiplies the shading's `emissive`; its colour.
+    pub emissive: TextureInput,
+}
+
+impl MaterialMaps {
+    pub const NONE: MaterialMaps = MaterialMaps {
+        metallic_roughness: TextureInput::Untextured,
+        normal: ScaledInput::Untextured,
+        occlusion: ScaledInput::Untextured,
+        emissive: TextureInput::Untextured,
+    };
+}
+
+/// Where a material's texture comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum TextureInput {
+    /// No texture: the port must have no edge.
+    Untextured,
+    /// The picture on the node's port of the texture's name (which must
+    /// have an edge), read with `sampler`.
+    Port { sampler: TextureSampler },
+}
+
+/// A [`TextureInput`] with a strength.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum ScaledInput {
+    Untextured,
+    /// `scale` is glTF's: a normal's x and y times it (any finite number);
+    /// an occlusion's `strength`, `0..=1`.
+    Port {
+        sampler: TextureSampler,
+        scale: f32,
+    },
+}
+
+impl ScaledInput {
+    /// The texture and its scale (1 where there is none).
+    fn parts(self) -> (TextureInput, f32) {
+        match self {
+            ScaledInput::Untextured => (TextureInput::Untextured, 1.0),
+            ScaledInput::Port { sampler, scale } => (TextureInput::Port { sampler }, scale),
+        }
+    }
+}
+
+/// The texture ports of a node with a material, in the order
+/// [`MaterialSpec::material`] reads them.
+pub(crate) fn texture_ports() -> impl Iterator<Item = PortSpec> {
+    TEXTURES
+        .iter()
+        .map(|name| PortSpec::new(name, ValueType::Image, Arity::Optional))
+}
+
+const TEXTURES: [&str; 5] = [
+    "base_colour_texture",
+    "metallic_roughness_texture",
+    "normal_texture",
+    "occlusion_texture",
+    "emissive_texture",
+];
+
+impl MaterialSpec {
+    /// Refuse the numbers, by field under `field`.
+    pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
+        let f = |leaf: &str| format!("{field}.{leaf}");
+        if self.base_colour.iter().any(|c| !c.is_finite() || *c < 0.0) {
+            return Err(PixlError::invalid(
+                &f("base_colour"),
+                "each channel finite and at least 0",
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.alpha) {
+            return Err(PixlError::invalid(&f("alpha"), "must be in 0..=1"));
+        }
+        let (normal, bend) = self.maps.normal.parts();
+        let (occlusion, strength) = self.maps.occlusion.parts();
+        for (texture, leaf) in [
+            (self.base_colour_texture, "base_colour_texture"),
+            (self.maps.metallic_roughness, "maps.metallic_roughness"),
+            (normal, "maps.normal"),
+            (occlusion, "maps.occlusion"),
+            (self.maps.emissive, "maps.emissive"),
+        ] {
+            if let TextureInput::Port { sampler } = texture {
+                validate_resampler(sampler.resampler, &f(&format!("{leaf}.sampler.resampler")))?;
+            }
+        }
+        if !bend.is_finite() {
+            return Err(PixlError::invalid(
+                &f("maps.normal.scale"),
+                "must be finite",
+            ));
+        }
+        if !(0.0..=1.0).contains(&strength) {
+            return Err(PixlError::invalid(
+                &f("maps.occlusion.scale"),
+                "must be in 0..=1",
+            ));
+        }
+        if self.shading == Shading::Unlit && self.maps != MaterialMaps::NONE {
+            return Err(PixlError::invalid(
+                &f("maps"),
+                "an Unlit surface shows its base colour only; state MetallicRoughness or no maps",
+            ));
+        }
+        validate_shading(&self.shading, &f("shading"))?;
+        match self.alpha_mode {
+            AlphaMode::Opaque | AlphaMode::Blend => {}
+            AlphaMode::Mask { cutoff } => {
+                if !(0.0..=1.0).contains(&cutoff) {
+                    return Err(PixlError::invalid(
+                        &f("alpha_mode.cutoff"),
+                        "must be in 0..=1",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The scene's material, with the textures on [`texture_ports`], the
+    /// first of them the node's port `port`; a missing or extra edge is
+    /// refused by `field`.
+    pub(crate) fn material(
+        &self,
+        inputs: &Inputs,
+        port: usize,
+        field: &str,
+    ) -> Result<SceneMaterial, PixlError> {
+        let texture =
+            |k: usize, stated: TextureInput, leaf: &str| match (stated, inputs.image(port + k)) {
+                (TextureInput::Untextured, None) => Ok(SceneTexture::Untextured),
+                (TextureInput::Port { sampler }, Some(image)) => Ok(SceneTexture::Image {
+                    image: image.clone(),
+                    sampler,
+                }),
+                (TextureInput::Untextured, Some(_)) => Err(PixlError::invalid(
+                    &format!("{field}.{leaf}"),
+                    format!(
+                        "Untextured, but the {} port has an edge; state Port or remove the edge",
+                        TEXTURES[k]
+                    ),
+                )),
+                (TextureInput::Port { .. }, None) => Err(PixlError::invalid(
+                    &format!("{field}.{leaf}"),
+                    format!("Port, but the {} port has no edge", TEXTURES[k]),
+                )),
+            };
+        let base_colour_texture = texture(0, self.base_colour_texture, "base_colour_texture")?;
+        let (normal, bend) = self.maps.normal.parts();
+        let (occlusion, strength) = self.maps.occlusion.parts();
+        let maps = SceneMaps {
+            metallic_roughness: texture(
+                1,
+                self.maps.metallic_roughness,
+                "maps.metallic_roughness",
+            )?,
+            normal: (texture(2, normal, "maps.normal")?, bend),
+            occlusion: (texture(3, occlusion, "maps.occlusion")?, strength),
+            emissive: texture(4, self.maps.emissive, "maps.emissive")?,
+        };
+        Ok(SceneMaterial {
+            base_colour: self.base_colour,
+            alpha: self.alpha,
+            base_colour_texture,
+            maps,
+            shading: self.shading,
+            alpha_mode: self.alpha_mode,
+            faces: self.faces,
+        })
+    }
+}
+
+/// A kernel the sampler has (not `Ai`).
+pub(crate) fn validate_resampler(r: Resampler, field: &str) -> Result<(), PixlError> {
+    if warp::support_of(r).is_none() && r != Resampler::Nearest {
+        return Err(PixlError::invalid(
+            field,
+            "Ai is a model; state Nearest, Bilinear, CatmullRom or Lanczos3",
+        ));
+    }
+    Ok(())
+}
+
+/// Metallic and roughness in `0..=1`, emissive finite and at least 0.
+pub(crate) fn validate_shading(s: &Shading, field: &str) -> Result<(), PixlError> {
+    match *s {
+        Shading::Unlit => Ok(()),
+        Shading::MetallicRoughness {
+            metallic,
+            roughness,
+            emissive,
+        } => {
+            if !(0.0..=1.0).contains(&metallic) {
+                return Err(PixlError::invalid(
+                    &format!("{field}.metallic"),
+                    "must be in 0..=1",
+                ));
+            }
+            if !(0.0..=1.0).contains(&roughness) {
+                return Err(PixlError::invalid(
+                    &format!("{field}.roughness"),
+                    "must be in 0..=1",
+                ));
+            }
+            if emissive.iter().any(|c| !c.is_finite() || *c < 0.0) {
+                return Err(PixlError::invalid(
+                    &format!("{field}.emissive"),
+                    "each channel finite and at least 0",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The Transform on `port`, or the identity when the (optional) port has
+/// no edge: the node's content sits at the world origin.
+pub(crate) fn placement(inputs: &Inputs, port: usize) -> [f64; 16] {
+    inputs.transform(port).unwrap_or(IDENTITY)
+}
+
+/// A scene of one node with at most one material.
+pub(crate) fn one_node(
+    world: [f64; 16],
+    content: SceneContent,
+    materials: Vec<SceneMaterial>,
+) -> Value {
+    Value::Scene(Arc::new(SceneValue {
+        materials,
+        nodes: vec![SceneNode { world, content }],
+    }))
+}
+
+/// The scene on `port` (every scene node's input is a Scene).
+pub(crate) fn scene_on<'a>(inputs: &Inputs<'a>, port: usize) -> Option<&'a Arc<SceneValue>> {
+    match inputs.one(port) {
+        Some(Value::Scene(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// The camera on `port` at plan time (a parameter value).
+pub(crate) fn camera_at<'a>(
+    cx: &PlanCx<'a>,
+    port: usize,
+) -> Result<&'a Arc<CameraValue>, PixlError> {
+    super::place::camera_on(cx, port)
+        .ok_or_else(|| PixlError::invariant("camera", "no camera value on the camera port"))
+}
+
+/// An image's texels as the sampler reads them: colour premultiplied by
+/// alpha (when there is alpha), on the picture's own grid from `(0, 0)`.
+pub(crate) struct Texels {
+    pub colour: Vec<f32>,
+    pub alpha: Option<Vec<f32>>,
+    pub ch: usize,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Texels {
+    /// A map's numbers as they are, any alpha ignored.
+    pub(crate) fn data(img: &ImageValue) -> Result<Texels, PixlError> {
+        Ok(Texels {
+            colour: img.rgb.cpu()?.to_vec(),
+            alpha: None,
+            ch: img.channels as usize,
+            width: img.rect.width,
+            height: img.rect.height,
+        })
+    }
+
+    pub(crate) fn of(img: &ImageValue) -> Result<Texels, PixlError> {
+        let ch = img.channels as usize;
+        let mut colour = img.rgb.cpu()?.to_vec();
+        let alpha = match &img.alpha {
+            Some(a) => {
+                let a = a.cpu()?.to_vec();
+                for (px, a) in colour.chunks_exact_mut(ch).zip(&a) {
+                    for c in px {
+                        *c *= a;
+                    }
+                }
+                Some(a)
+            }
+            None => None,
+        };
+        Ok(Texels {
+            colour,
+            alpha,
+            ch,
+            width: img.rect.width,
+            height: img.rect.height,
+        })
+    }
+
+    pub(crate) fn source(&self) -> warp::WarpSource<'_> {
+        warp::WarpSource {
+            colour: &self.colour,
+            alpha: self.alpha.as_deref(),
+            ch: self.ch,
+            rect: crate::color::mask::MaskBounds {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+            },
+            canvas: (self.width, self.height),
+        }
+    }
+}

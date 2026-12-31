@@ -1,0 +1,1186 @@
+//! The wgpu side of [`super::GpuSession`] (`--features gpu`): the device,
+//! its two kernel families compiled (the grade family in one module, each
+//! graph spec in its own), buffers made, written and read, a batch of graph
+//! dispatches, and a grade program run in place on a buffer.
+
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use wgpu::util::DeviceExt;
+
+use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec};
+use super::{
+    COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
+    Graded, Kernel, Program, Scratchpad, Step, Touch, Way, grid, reword,
+};
+use crate::color::grade::GradeReport;
+use crate::error::PixlError;
+
+/// The longest wait for a batch's work (a driver resets a hung GPU sooner).
+const WAIT: Duration = Duration::from_secs(60);
+
+/// Buffers retained in [`Device::pool`]: at most this many, and at most
+/// [`POOL_MAX_BYTES`] between them; a return past either cap drops the buffer.
+const POOL_MAX_BUFFERS: usize = 8;
+/// [`POOL_MAX_BUFFERS`]'s byte cap (256 MiB).
+const POOL_MAX_BYTES: u64 = 256 << 20;
+
+/// Whether wgpu validation scopes wrap GPU work: in a debug build, or when
+/// `PIXL_GPU_VALIDATE=1` is set in the environment (read once).
+///
+/// The trap this guards: `cfg!(debug_assertions)` is false under the `ci`
+/// profile, which inherits release, so without the environment override a
+/// CI-profile build silently runs unvalidated. Set `PIXL_GPU_VALIDATE=1`
+/// wherever a release-profile build must still validate.
+pub(crate) fn validation_on() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(debug_assertions) || std::env::var("PIXL_GPU_VALIDATE").as_deref() == Ok("1")
+    });
+    *ON
+}
+
+/// What a [`GpuSession`] holds on the device.
+pub(crate) struct Device {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// The grade family's layout (8 storage buffers), the chain that runs
+    /// its pixel kernels, and each grid kernel ([`Kernel::way`]).
+    grade_layout: wgpu::BindGroupLayout,
+    chain: wgpu::ComputePipeline,
+    grade: Vec<(Kernel, wgpu::ComputePipeline)>,
+    /// The graph family's layout (7 storage buffers) and each spec's entry
+    /// points.
+    graph_layout: wgpu::BindGroupLayout,
+    graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
+    /// The largest buffer a kernel may bind.
+    max_binding: u64,
+    /// The longest grid side, in workgroups.
+    max_groups: u32,
+    /// Where a storage binding may start in a buffer (a step's words).
+    offset_align: u64,
+    /// The first error the device raised outside a batch's scopes, or its
+    /// loss: once set, every batch refuses.
+    broken: Arc<Mutex<Option<String>>>,
+    /// Storage buffers returned by dropped [`GpuBuffer`]s, keyed by exact
+    /// byte size, capped at [`POOL_MAX_BUFFERS`] buffers and
+    /// [`POOL_MAX_BYTES`] total (a return past either drops the buffer).
+    /// Only `alloc`'s buffers enter, so params, staging and frame buffers
+    /// are never pooled. The pool holds raw `wgpu::Buffer`s, not
+    /// `GpuBuffer`s, whose `Arc` back to this session would cycle.
+    ///
+    /// Same-queue ordering invariant: a pooled buffer may still have
+    /// submitted work reading or writing it when it is returned, and it is
+    /// reused without waiting. That is safe because this session has one
+    /// queue: every reuse (a bind, a `write_buffer`) is enqueued after the
+    /// earlier work on that queue, and the GPU executes one queue in order.
+    /// Work recorded but not submitted has no place in that order, so a
+    /// [`Recorder`] holds every buffer its queued work names until it submits.
+    pool: Mutex<Vec<(u64, wgpu::Buffer)>>,
+    /// One-word stand-ins for a binding a kernel does not read, made once in
+    /// `open`: `read` for a read-only source, `write` for the grade family's
+    /// unused writable one (one buffer cannot be bound twice in a dispatch
+    /// with conflicting access, so the two are distinct buffers).
+    unbound_read: wgpu::Buffer,
+    unbound_write: wgpu::Buffer,
+}
+
+impl Device {
+    /// Return a buffer of `bytes` to the pool, unless it would pass the
+    /// caps in its field's doc.
+    pub(crate) fn release(&self, bytes: u64, buffer: wgpu::Buffer) {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let retained: u64 = pool.iter().map(|(size, _)| *size).sum();
+        if pool.len() < POOL_MAX_BUFFERS && retained + bytes <= POOL_MAX_BYTES {
+            pool.push((bytes, buffer));
+        }
+    }
+}
+
+/// [`GpuSession::open`] with the `gpu` feature.
+pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError> {
+    let started = Instant::now();
+    let backends = match spec.backend {
+        GpuBackend::Metal => wgpu::Backends::METAL,
+        GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+        GpuBackend::WebGpu => wgpu::Backends::BROWSER_WEBGPU,
+    };
+    if !wgpu::Instance::enabled_backend_features().contains(backends) {
+        return Err(PixlError::invalid(
+            "gpu.backend",
+            format!(
+                "{:?} is not in this build (Metal on Apple's systems, Vulkan on the others); name this platform's backend",
+                spec.backend
+            ),
+        ));
+    }
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    let instance = wgpu::Instance::new(desc);
+    let power_preference = match spec.adapter {
+        GpuAdapter::HighPerformance => wgpu::PowerPreference::HighPerformance,
+        GpuAdapter::LowPower => wgpu::PowerPreference::LowPower,
+    };
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference,
+        ..Default::default()
+    }))
+    .map_err(|e| {
+        PixlError::invalid(
+            "gpu.adapter",
+            format!("no {:?} adapter on this machine ({e})", spec.backend),
+        )
+    })?;
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu && std::env::var_os("PIXL_GPU_SOFTWARE").is_none()
+    {
+        return Err(PixlError::invalid(
+            "gpu.adapter",
+            format!(
+                "{} is a software adapter, not a GPU; render on the CPU",
+                info.name
+            ),
+        ));
+    }
+    let limits = adapter.limits();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("pixl"),
+        // What importing a platform's texture takes, where the driver has it
+        // (`GpuTexture` refuses where it does not).
+        required_features: adapter.features()
+            & (wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32
+                | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF),
+        required_limits: limits.clone(),
+        ..Default::default()
+    }))
+    .map_err(|e| PixlError::grade("gpu", format!("{}: no device ({e})", info.name)))?;
+
+    // Errors a batch's scopes don't catch, and a lost device (a driver
+    // reset reports itself only here): kept on the session, and every
+    // batch after refuses.
+    let broken = Arc::new(Mutex::new(None::<String>));
+    let mark = |b: &Arc<Mutex<Option<String>>>, why: String| {
+        let mut g = b.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert(why);
+    };
+    let on_error = broken.clone();
+    device.on_uncaptured_error(Arc::new(move |e| mark(&on_error, format!("{e}"))));
+    let on_lost = broken.clone();
+    device.set_device_lost_callback(move |reason, msg| {
+        mark(&on_lost, format!("device lost ({reason:?}): {msg}"))
+    });
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // A step's words (binding 0) take a dynamic offset into one buffer of a
+    // batch's steps (Pass 118c), so a batch binds once a step.
+    let layout_of = |read_only: &[bool]| {
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = read_only
+            .iter()
+            .enumerate()
+            .map(|(binding, &read_only)| wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: binding == 0,
+                    min_binding_size: None,
+                },
+                count: None,
+            })
+            .collect();
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &entries,
+        })
+    };
+    let grade_layout = layout_of(&[true, false, true, false, false, false, false, false]);
+    let graph_layout = layout_of(&[true, false, true, true, true, false, false]);
+    let pipelines =
+        |layout: &wgpu::BindGroupLayout, source: &str, label: &str, entries: &[&str]| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            });
+            entries
+                .iter()
+                .map(|entry| {
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(entry),
+                        layout: Some(&pipeline_layout),
+                        module: &module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+    let grids: Vec<Kernel> = Kernel::ALL
+        .into_iter()
+        .filter(|k| k.way() == Way::Grid)
+        .collect();
+    let names: Vec<&str> = std::iter::once("chain")
+        .chain(grids.iter().map(|k| k.name()))
+        .collect();
+    let mut made =
+        pipelines(&grade_layout, &spec::grade_module(), "pixl grade", &names).into_iter();
+    let chain = made
+        .next()
+        .ok_or_else(|| PixlError::invariant("gpu", "the grade's chain made no pipeline"))?;
+    let grade = grids.into_iter().zip(made).collect();
+    let mut graph = Vec::new();
+    for s in GRAPH_SPECS {
+        let entries = s.template.entries();
+        let made = pipelines(&graph_layout, &spec::graph_module(s), s.name, entries);
+        graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(PixlError::grade(
+            "gpu",
+            format!("{}: the kernels didn't build ({e})", info.name),
+        ));
+    }
+    let unbound = |label: &str| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    };
+    let unbound_read = unbound("unbound read");
+    let unbound_write = unbound("unbound write");
+    Ok(Arc::new(GpuSession {
+        id,
+        adapter: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
+        backend: spec.backend,
+        open_ms: started.elapsed().as_secs_f64() * 1e3,
+        dev: Device {
+            device,
+            queue,
+            grade_layout,
+            chain,
+            grade,
+            graph_layout,
+            graph,
+            max_binding: limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size),
+            max_groups: limits.max_compute_workgroups_per_dimension,
+            offset_align: u64::from(limits.min_storage_buffer_offset_alignment),
+            broken,
+            pool: Mutex::new(Vec::new()),
+            unbound_read,
+            unbound_write,
+        },
+    }))
+}
+
+impl GpuSession {
+    fn check(&self) -> Result<(), PixlError> {
+        let g = self.dev.broken.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            Some(why) => Err(PixlError::grade(
+                "gpu",
+                format!("{}: {why}; open a new session", self.adapter),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Refused past what the device binds.
+    fn fits(&self, what: &str, bytes: u64) -> Result<(), PixlError> {
+        if bytes > self.dev.max_binding {
+            return Err(PixlError::invalid(
+                "placement",
+                format!(
+                    "{what} ({} MiB) is past what {} binds ({} MiB); render a smaller region or on the CPU",
+                    bytes >> 20,
+                    self.adapter,
+                    self.dev.max_binding >> 20
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Run `work` inside a validation and an out-of-memory scope, then wait:
+/// an error either raised is the batch's. Without [`validation_on`] no
+/// scopes are pushed: errors then surface through the device's broken
+/// callback and the next [`GpuSession::check`], which every batch reaches.
+fn scoped<T>(
+    session: &GpuSession,
+    work: impl FnOnce() -> Result<T, PixlError>,
+) -> Result<T, PixlError> {
+    if !validation_on() {
+        session.check()?;
+        return work();
+    }
+    session.check()?;
+    let device = &session.dev.device;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let out = work();
+    if let Some(e) = pollster::block_on(oom.pop()) {
+        return Err(PixlError::grade("gpu", format!("out of memory: {e}")));
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(PixlError::grade("gpu", format!("{e}")));
+    }
+    session.check()?;
+    out
+}
+
+const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
+    .union(wgpu::BufferUsages::COPY_SRC)
+    .union(wgpu::BufferUsages::COPY_DST);
+
+/// A storage buffer of `floats` 4-byte words (at least one), uninitialised.
+pub(crate) fn alloc(
+    session: &Arc<GpuSession>,
+    floats: u64,
+    label: &str,
+) -> Result<GpuBuffer, PixlError> {
+    let bytes = floats.max(1) * 4;
+    session.fits(label, bytes)?;
+    scoped(session, || {
+        let pooled = {
+            let mut pool = session.dev.pool.lock().unwrap_or_else(|e| e.into_inner());
+            pool.iter()
+                .position(|(size, _)| *size == bytes)
+                .map(|i| pool.swap_remove(i))
+        };
+        Ok(GpuBuffer {
+            session: session.clone(),
+            floats: floats.max(1),
+            buffer: pooled.map_or_else(
+                || {
+                    session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size: bytes,
+                        usage: STORAGE,
+                        mapped_at_creation: false,
+                    })
+                },
+                |(_, buffer)| buffer,
+            ),
+        })
+    })
+}
+
+/// `words` written into `buffer` from word `at`.
+pub(crate) fn write(buffer: &GpuBuffer, at: u64, words: &[u32]) -> Result<(), PixlError> {
+    scoped(&buffer.session, || {
+        buffer
+            .session
+            .dev
+            .queue
+            .write_buffer(&buffer.buffer, at * 4, bytemuck::cast_slice(words));
+        Ok(())
+    })
+}
+
+/// `len` words of `buffer` from word `at`, of work already submitted.
+pub(crate) fn read(buffer: &GpuBuffer, at: u64, len: u64) -> Result<Vec<u32>, PixlError> {
+    let encoder = buffer
+        .session
+        .dev
+        .device
+        .create_command_encoder(&Default::default());
+    submit(&buffer.session, encoder, &[(&buffer.buffer, at, len)])
+        .map(|mut got| got.pop().unwrap_or_default())
+}
+
+/// `encoder`'s work submitted, then `len` words of each wanted buffer from
+/// word `at`: every readback of one submit behind one wait, and no wait when
+/// nothing is wanted.
+fn submit(
+    session: &GpuSession,
+    mut encoder: wgpu::CommandEncoder,
+    wants: &[(&wgpu::Buffer, u64, u64)],
+) -> Result<Vec<Vec<u32>>, PixlError> {
+    scoped(session, || {
+        let staging: Vec<wgpu::Buffer> = wants
+            .iter()
+            .map(|&(source, at, len)| {
+                let to = session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    size: len.max(1) * 4,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if len > 0 {
+                    encoder.copy_buffer_to_buffer(source, at * 4, &to, 0, len * 4);
+                }
+                to
+            })
+            .collect();
+        session.dev.queue.submit([encoder.finish()]);
+        if wants.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        for to in &staging {
+            let tx = tx.clone();
+            to.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
+        wait(session)?;
+        for _ in &staging {
+            rx.recv_timeout(WAIT)
+                .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?
+                .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?;
+        }
+        staging
+            .iter()
+            .zip(wants)
+            .map(|(from, &(_, _, len))| {
+                let mut words = vec![0u32; len as usize];
+                let view = from
+                    .slice(..)
+                    .get_mapped_range()
+                    .map_err(|e| PixlError::grade("gpu", format!("readback: {e:?}")))?;
+                bytemuck::cast_slice_mut::<u32, u8>(&mut words)
+                    .copy_from_slice(&view[..len as usize * 4]);
+                Ok(words)
+            })
+            .collect()
+    })
+}
+
+/// A buffer a graph dispatch binds.
+pub(crate) enum Bound<'a> {
+    Value(&'a Arc<GpuBuffer>),
+    Frame(&'a GpuFrame),
+}
+
+impl Bound<'_> {
+    fn buffer(&self) -> &wgpu::Buffer {
+        match self {
+            Bound::Value(b) => &b.buffer,
+            Bound::Frame(f) => &f.buffer,
+        }
+    }
+}
+
+/// One graph dispatch: a spec's entry point, its words (the header and the
+/// fields), its thread count, and its buffers (`dst`, three sources, the
+/// scratch, the counters).
+pub(crate) struct Dispatch<'a> {
+    pub spec: &'static OpSpec,
+    pub entry: &'static str,
+    pub words: Vec<u32>,
+    pub dst: Bound<'a>,
+    pub sources: [Option<Bound<'a>>; 3],
+    pub tmp: &'a Arc<GpuBuffer>,
+    pub flags: &'a Arc<GpuBuffer>,
+}
+
+/// The words a graph dispatch's header carries before its fields.
+pub(crate) const HEADER: usize = GRAPH_HEADER as usize;
+
+/// The counter words a recorder's buffer holds: programs take theirs one
+/// after another, and a full buffer is followed by another.
+const TALLIES: u64 = 1024;
+/// The queued words past which a recorder submits what it has.
+const PARAMS_MAX_BYTES: usize = 32 << 20;
+
+/// The bindings a dispatch is laid out by.
+#[derive(Clone, Copy)]
+enum Family {
+    Grade,
+    Graph,
+}
+
+/// A dispatch not submitted yet, its words at `at` in the recorder's.
+struct Queued {
+    family: Family,
+    pipeline: wgpu::ComputePipeline,
+    /// Bindings 1 and up.
+    binds: Vec<wgpu::Buffer>,
+    at: u64,
+    bytes: u64,
+    groups: [u32; 2],
+}
+
+/// A pass over a picture still taking records (`grade.wgsl`'s `chain`).
+struct Chain {
+    on: Arc<GpuBuffer>,
+    /// The picture it starts from, and whether that has an alpha to copy;
+    /// `None` works in place.
+    from: Option<(Arc<GpuBuffer>, bool)>,
+    pixels: u32,
+    touch: Touch,
+    names: Vec<&'static str>,
+    words: Vec<u32>,
+}
+
+/// A render's work on the device, recorded and submitted as late as it can
+/// be: when something is read back, or at the render's end. Consecutive pixel
+/// kernels on one picture join one pass, whichever nodes they come from; the
+/// scratch and the counters are the render's, not a node's.
+pub(crate) struct Recorder {
+    session: Arc<GpuSession>,
+    queued: Vec<Queued>,
+    params: Vec<u8>,
+    /// Buffers to zero before the queued work.
+    clears: Vec<wgpu::Buffer>,
+    /// Every buffer this render made: one nobody else holds is free again,
+    /// for work recorded after its last use.
+    made: Vec<Arc<GpuBuffer>>,
+    /// Buffers from outside this render (a cached value) the queued work
+    /// names, held until it is submitted.
+    borrowed: Vec<Arc<GpuBuffer>>,
+    /// The guard's marks, `planes` and `words` (bindings 5 to 7).
+    scratch: [Arc<GpuBuffer>; 3],
+    counters: Arc<GpuBuffer>,
+    tallied: u64,
+    chain: Option<Chain>,
+    /// Each dispatch in order, for a report.
+    pub(crate) log: Vec<String>,
+}
+
+impl Recorder {
+    pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
+        let one = || alloc(session, 1, "scratch").map(Arc::new);
+        let scratch = [one()?, one()?, one()?];
+        let counters = one()?;
+        Ok(Recorder {
+            session: session.clone(),
+            queued: Vec::new(),
+            params: Vec::new(),
+            clears: Vec::new(),
+            made: scratch.iter().chain([&counters]).cloned().collect(),
+            borrowed: Vec::new(),
+            scratch,
+            // Full from the start: the first program takes a zeroed buffer.
+            tallied: counters.floats,
+            counters,
+            chain: None,
+            log: Vec::new(),
+        })
+    }
+
+    /// A buffer of `floats` words, uninitialised: one this render made and
+    /// no longer holds, or the session's.
+    pub(crate) fn alloc(&mut self, floats: u64, label: &str) -> Result<Arc<GpuBuffer>, PixlError> {
+        let free = self
+            .made
+            .iter()
+            .find(|b| b.floats == floats.max(1) && Arc::strong_count(b) == 1);
+        if let Some(b) = free {
+            return Ok(b.clone());
+        }
+        let b = Arc::new(alloc(&self.session, floats, label)?);
+        self.made.push(b.clone());
+        Ok(b)
+    }
+
+    /// Counters of `words` words, all 0. Never a buffer this render has used:
+    /// they are zeroed before everything it queued.
+    pub(crate) fn zeroed(&mut self, words: u64) -> Result<Arc<GpuBuffer>, PixlError> {
+        let fresh = Arc::new(alloc(&self.session, words, "counters")?);
+        self.made.push(fresh.clone());
+        self.clears.push(fresh.buffer.clone());
+        Ok(fresh)
+    }
+
+    /// Whether `buffer` is this render's own and held by nobody but it and
+    /// the one value asked about, so that value may be written over.
+    pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
+        let same = |b: &&Arc<GpuBuffer>| Arc::ptr_eq(b, buffer);
+        let open = self
+            .chain
+            .iter()
+            .flat_map(|c| std::iter::once(&c.on).chain(c.from.iter().map(|(b, _)| b)))
+            .filter(same)
+            .count();
+        Arc::strong_count(buffer) == 2 + open && self.made.iter().filter(same).count() == 1
+    }
+
+    fn hold(&mut self, buffer: &Arc<GpuBuffer>) {
+        let mut held = self.made.iter().chain(&self.borrowed);
+        if !held.any(|b| Arc::ptr_eq(b, buffer)) {
+            self.borrowed.push(buffer.clone());
+        }
+    }
+
+    /// `words` written into `buffer` from word `at`, after everything
+    /// recorded so far (a queue's writes land before the work submitted
+    /// next, so that work goes first).
+    pub(crate) fn write(
+        &mut self,
+        buffer: &GpuBuffer,
+        at: u64,
+        words: &[u32],
+    ) -> Result<(), PixlError> {
+        self.submit()?;
+        write(buffer, at, words)
+    }
+
+    fn queue(
+        &mut self,
+        family: Family,
+        pipeline: wgpu::ComputePipeline,
+        name: &str,
+        words: &[u32],
+        binds: Vec<wgpu::Buffer>,
+    ) -> Result<(), PixlError> {
+        let dev = &self.session.dev;
+        let threads = words.first().copied().unwrap_or(0);
+        if threads == 0 {
+            return Ok(());
+        }
+        let Some(groups) = grid(threads, dev.max_groups) else {
+            return Err(PixlError::invalid(
+                "placement",
+                format!(
+                    "{name}'s {threads} threads are past what {} dispatches",
+                    self.session.adapter
+                ),
+            ));
+        };
+        let bytes = words.len() as u64 * 4;
+        self.session.fits("a kernel's words", bytes)?;
+        let at = (self.params.len() as u64).next_multiple_of(dev.offset_align.max(4));
+        self.params.resize(at as usize, 0);
+        self.params
+            .extend_from_slice(bytemuck::cast_slice::<u32, u8>(words));
+        self.queued.push(Queued {
+            family,
+            pipeline,
+            binds,
+            at,
+            bytes,
+            groups,
+        });
+        self.log.push(format!("{name} ({} words)", words.len()));
+        match self.params.len() > PARAMS_MAX_BYTES {
+            true => self.encode(&[]).map(drop),
+            false => Ok(()),
+        }
+    }
+
+    /// One graph dispatch, after what is recorded so far (WebGPU's rule: a
+    /// dispatch's writes are visible to the next). A source a kernel does
+    /// not read is bound to the session's stand-in (its descriptor says so).
+    pub(crate) fn dispatch(&mut self, d: &Dispatch<'_>) -> Result<(), PixlError> {
+        self.close()?;
+        let pipeline = self
+            .session
+            .dev
+            .graph
+            .iter()
+            .find(|(s, e, _)| std::ptr::eq(*s, d.spec) && *e == d.entry)
+            .map(|(_, _, p)| p.clone())
+            .ok_or_else(|| {
+                PixlError::invariant("gpu", format!("no pipeline {}::{}", d.spec.name, d.entry))
+            })?;
+        for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
+            match bound {
+                Bound::Value(b) => self.hold(b),
+                Bound::Frame(_) => {}
+            }
+        }
+        let binds = std::iter::once(d.dst.buffer())
+            .chain(d.sources.iter().map(|s| {
+                s.as_ref()
+                    .map_or(&self.session.dev.unbound_read, Bound::buffer)
+            }))
+            .chain([&d.tmp.buffer, &d.flags.buffer])
+            .cloned()
+            .collect();
+        self.queue(
+            Family::Graph,
+            pipeline,
+            &format!("{}::{}", d.spec.name, d.entry),
+            &d.words,
+            binds,
+        )
+    }
+
+    /// Bindings 1 to 7 of the grade family (`grade.wgsl`).
+    fn grade_binds(&self, on: &GpuBuffer, from: Option<&GpuBuffer>) -> Vec<wgpu::Buffer> {
+        let dev = &self.session.dev;
+        [
+            &on.buffer,
+            from.map_or(&dev.unbound_read, |b| &b.buffer),
+            &dev.unbound_write,
+            &self.counters.buffer,
+        ]
+        .into_iter()
+        .chain(self.scratch.iter().map(|b| &b.buffer))
+        .cloned()
+        .collect()
+    }
+
+    /// The open pass queued: nothing joins it any more.
+    fn close(&mut self) -> Result<(), PixlError> {
+        let Some(chain) = self.chain.take() else {
+            return Ok(());
+        };
+        let alpha = chain.from.as_ref().is_some_and(|(_, alpha)| *alpha);
+        let mut words = vec![
+            chain.pixels,
+            chain.names.len() as u32,
+            u32::from(chain.from.is_some()),
+            u32::from(alpha),
+        ];
+        debug_assert_eq!(words.len(), spec::CHAIN_HEADER as usize);
+        words.extend(&chain.words);
+        let binds = self.grade_binds(&chain.on, chain.from.as_ref().map(|(b, _)| &**b));
+        self.queue(
+            Family::Grade,
+            self.session.dev.chain.clone(),
+            &format!("chain [{}]", chain.names.join(", ")),
+            &words,
+            binds,
+        )
+    }
+
+    /// One step of a program on `on`, whose counters start at `tally`.
+    fn step(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        pixels: u32,
+        tally: u64,
+        step: Step,
+    ) -> Result<(), PixlError> {
+        match step.kernel.way() {
+            Way::Pixel(touch) => {
+                if step.words.first() != Some(&pixels) {
+                    return Err(PixlError::invariant(
+                        "gpu",
+                        format!("{} is not over its picture's pixels", step.kernel.name()),
+                    ));
+                }
+                let mut chain = match self.chain.take() {
+                    Some(c)
+                        if Arc::ptr_eq(&c.on, on)
+                            && c.pixels == pixels
+                            && touch.follows(c.touch) =>
+                    {
+                        c
+                    }
+                    open => {
+                        self.chain = open;
+                        self.close()?;
+                        Chain {
+                            on: on.clone(),
+                            from: None,
+                            pixels,
+                            touch: Touch::Nothing,
+                            names: Vec::new(),
+                            words: Vec::new(),
+                        }
+                    }
+                };
+                chain.touch = chain.touch.and(touch);
+                chain.names.push(step.kernel.name());
+                let record = [
+                    step.kernel.index() as u32,
+                    step.words.len() as u32,
+                    tally as u32,
+                ];
+                debug_assert_eq!(record.len(), spec::RECORD_HEADER as usize);
+                chain.words.extend(record);
+                chain.words.extend(step.words);
+                self.chain = Some(chain);
+                Ok(())
+            }
+            Way::Grid => {
+                self.close()?;
+                let pipeline = self
+                    .session
+                    .dev
+                    .grade
+                    .iter()
+                    .find(|(k, _)| *k == step.kernel)
+                    .map(|(_, p)| p.clone())
+                    .ok_or_else(|| {
+                        PixlError::invariant("gpu", format!("no pipeline {}", step.kernel.name()))
+                    })?;
+                let binds = self.grade_binds(on, None);
+                self.queue(
+                    Family::Grade,
+                    pipeline,
+                    step.kernel.name(),
+                    &step.words,
+                    binds,
+                )
+            }
+        }
+    }
+
+    /// A grade program (`plan_grade_held`) run on `on`'s first `pixels · 3`
+    /// words (an RGB image's colour), in place, or starting from another
+    /// picture of the same shape (its alpha copied when it has one). Pauses
+    /// only where a read plans what follows; the counts its lines quote stay
+    /// on the device until [`Graded::settle`].
+    pub(crate) fn grade(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        from: Option<(&Arc<GpuBuffer>, bool)>,
+        pixels: u32,
+        mut program: Program,
+        mut report: GradeReport,
+        cancel: crate::cancel::Cancel,
+    ) -> Result<Graded, PixlError> {
+        let marks = program.steps.iter().any(|s| s.kernel == Kernel::GuardMark);
+        let needs = [
+            (u64::from(marks) * u64::from(pixels), "the guard's marks"),
+            (program.planes, "the grade's f32 scratch"),
+            (program.words, "the grade's u32 scratch"),
+        ];
+        for (k, (need, label)) in needs.into_iter().enumerate() {
+            if self.scratch[k].floats < need {
+                self.close()?;
+                self.scratch[k] = self.alloc(need, label)?;
+            }
+        }
+        let len = program.counters.max(COUNTER_WORDS);
+        if self.tallied + len > self.counters.floats {
+            self.close()?;
+            self.counters = self.zeroed(len.max(TALLIES))?;
+            self.tallied = 0;
+        }
+        let tally = self.tallied;
+        self.tallied += len;
+
+        self.hold(on);
+        if let Some((source, alpha)) = from {
+            self.close()?;
+            self.hold(source);
+            self.chain = Some(Chain {
+                on: on.clone(),
+                from: Some((source.clone(), alpha)),
+                pixels,
+                touch: Touch::Nothing,
+                names: Vec::new(),
+                words: Vec::new(),
+            });
+        }
+        let tallies = std::mem::take(&mut program.tallies);
+        let counters = self.counters.clone();
+        let (runs, reads) = program.into_runs()?;
+        let mut runs = runs.into_iter();
+        for step in runs.next().unwrap_or_default() {
+            self.step(on, pixels, tally, step)?;
+        }
+        for (read, run) in reads.into_iter().zip(runs) {
+            cancel.check("grade")?;
+            let (source, at) = match read.from {
+                Scratchpad::Working => (on.clone(), read.at),
+                Scratchpad::Planes => (self.scratch[1].clone(), read.at),
+                Scratchpad::Words => (self.scratch[2].clone(), read.at),
+                Scratchpad::Counters => (counters.clone(), tally + read.at),
+            };
+            let started = Instant::now();
+            let got = self
+                .read(&[(&*source, at, read.len)])?
+                .pop()
+                .unwrap_or_default();
+            self.log.push(format!(
+                "{}: read {} words ({:.1} ms)",
+                read.what,
+                read.len,
+                started.elapsed().as_secs_f64() * 1e3
+            ));
+            let then = (read.then)(&got)?;
+            if let (Some(line), Some(op)) = (then.line, read.op) {
+                reword(&mut report, op, line);
+            }
+            for step in then.steps.into_iter().chain(run) {
+                self.step(on, pixels, tally, step)?;
+            }
+        }
+        Ok(Graded {
+            report,
+            tallies,
+            counters,
+            at: tally,
+            len,
+        })
+    }
+
+    /// Everything recorded so far on its way to the device.
+    pub(crate) fn submit(&mut self) -> Result<(), PixlError> {
+        self.close()?;
+        match self.queued.is_empty() {
+            true => Ok(()),
+            false => self.encode(&[]).map(drop),
+        }
+    }
+
+    /// `len` words of each buffer from word `at`, after everything recorded
+    /// so far: one submit, one wait.
+    pub(crate) fn read(
+        &mut self,
+        wants: &[(&GpuBuffer, u64, u64)],
+    ) -> Result<Vec<Vec<u32>>, PixlError> {
+        self.close()?;
+        let wants: Vec<_> = wants
+            .iter()
+            .map(|(b, at, len)| (&b.buffer, *at, *len))
+            .collect();
+        self.encode(&wants)
+    }
+
+    /// The queued dispatches as one compute pass, submitted, with what is
+    /// wanted back.
+    fn encode(&mut self, wants: &[(&wgpu::Buffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
+        let queued = std::mem::take(&mut self.queued);
+        let params = std::mem::take(&mut self.params);
+        let clears = std::mem::take(&mut self.clears);
+        let session = &self.session;
+        let device = &session.dev.device;
+        let encoder =
+            scoped(session, || {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                for b in &clears {
+                    encoder.clear_buffer(b, 0, None);
+                }
+                if queued.is_empty() {
+                    return Ok(encoder);
+                }
+                let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("steps"),
+                    contents: &params,
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("render"),
+                    timestamp_writes: None,
+                });
+                for q in &queued {
+                    let words = wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &params,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(q.bytes),
+                        }),
+                    };
+                    let entries: Vec<wgpu::BindGroupEntry<'_>> =
+                        std::iter::once(words)
+                            .chain(q.binds.iter().zip(1..).map(|(b, binding)| {
+                                wgpu::BindGroupEntry {
+                                    binding,
+                                    resource: b.as_entire_binding(),
+                                }
+                            }))
+                            .collect();
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: match q.family {
+                            Family::Grade => &session.dev.grade_layout,
+                            Family::Graph => &session.dev.graph_layout,
+                        },
+                        entries: &entries,
+                    });
+                    pass.set_pipeline(&q.pipeline);
+                    pass.set_bind_group(0, &group, &[q.at as u32]);
+                    pass.dispatch_workgroups(q.groups[0], q.groups[1], 1);
+                }
+                drop(pass);
+                Ok(encoder)
+            })?;
+        let got = submit(session, encoder, wants)?;
+        self.borrowed.clear();
+        Ok(got)
+    }
+}
+
+fn wait(session: &GpuSession) -> Result<(), PixlError> {
+    session
+        .dev
+        .device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(WAIT),
+        })
+        .map_err(|e| PixlError::grade("gpu", format!("{}: {e}", session.adapter)))?;
+    session.check()
+}
+
+/// A frame's bytes onto `session`'s device (Pass 116b), checked by the
+/// caller already; refused by `gpu_frame` past the device's largest buffer.
+/// The buffer is padded to wgpu's copy alignment (4 bytes), which an F16 RGB
+/// frame of an odd pixel count needs.
+pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::Buffer, PixlError> {
+    let size = (pixels.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    if size > session.dev.max_binding {
+        return Err(PixlError::invalid(
+            "gpu_frame",
+            format!(
+                "{size} bytes, past {}'s largest buffer ({} bytes): upload a smaller frame",
+                session.adapter, session.dev.max_binding
+            ),
+        ));
+    }
+    scoped(session, || {
+        let buffer = session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size,
+            usage: STORAGE,
+            mapped_at_creation: false,
+        });
+        let whole = pixels.len() - pixels.len() % wgpu::COPY_BUFFER_ALIGNMENT as usize;
+        session.dev.queue.write_buffer(&buffer, 0, &pixels[..whole]);
+        if whole < pixels.len() {
+            let mut tail = [0u8; wgpu::COPY_BUFFER_ALIGNMENT as usize];
+            tail[..pixels.len() - whole].copy_from_slice(&pixels[whole..]);
+            session.dev.queue.write_buffer(&buffer, whole as u64, &tail);
+        }
+        session.dev.queue.submit([]);
+        wait(session)?;
+        Ok(buffer)
+    })
+}
+
+/// A frame's bytes back from the device, as uploaded.
+pub(crate) fn read_frame(frame: &GpuFrame) -> Result<Vec<u8>, PixlError> {
+    let len = frame.spec.byte_len().unwrap_or(0);
+    let line = len / frame.spec.height.max(1) as usize;
+    let held = line / frame.spec.width.max(1) as usize * frame.row as usize;
+    let whole = held * frame.spec.height as usize;
+    let session = &frame.session;
+    let encoder = session
+        .dev
+        .device
+        .create_command_encoder(&Default::default());
+    let words = submit(
+        session,
+        encoder,
+        &[(&frame.buffer, 0, whole.div_ceil(4) as u64)],
+    )?
+    .pop()
+    .unwrap_or_default();
+    let lines = bytemuck::cast_slice::<u32, u8>(&words).chunks(held.max(1));
+    let bytes = lines.take(frame.spec.height as usize);
+    Ok(bytes
+        .flat_map(|l| &l[..line.min(l.len())])
+        .copied()
+        .collect())
+}
+
+/// A texture's bytes a texel and format, for a caller's of `sample`s.
+pub(crate) fn texture_format(sample: GpuSample) -> wgpu::TextureFormat {
+    match sample {
+        GpuSample::F16 => wgpu::TextureFormat::Rgba16Float,
+        GpuSample::F32 => wgpu::TextureFormat::Rgba32Float,
+    }
+}
+
+/// Which way a texture is copied.
+#[derive(Clone, Copy)]
+pub(crate) enum TextureCopy {
+    OutOfTexture,
+    IntoTexture,
+}
+
+/// `texture` and `buffer`, whose lines are `row` texels apart, copied one into
+/// the other on the device, and waited for: the caller has its texture back in
+/// the state it was handed over in (Vulkan's `GENERAL`).
+pub(crate) fn copy_texture(
+    session: &GpuSession,
+    texture: &wgpu::Texture,
+    buffer: &wgpu::Buffer,
+    (row, sample): (u32, GpuSample),
+    way: TextureCopy,
+) -> Result<(), PixlError> {
+    let texel = 4 * sample.bytes() as u32;
+    let size = texture.size();
+    let lines = wgpu::TexelCopyBufferInfo {
+        buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row * texel),
+            rows_per_image: Some(size.height),
+        },
+    };
+    let whole = wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d::ZERO,
+        aspect: wgpu::TextureAspect::All,
+    };
+    scoped(session, || {
+        let mut encoder = session
+            .dev
+            .device
+            .create_command_encoder(&Default::default());
+        match way {
+            TextureCopy::OutOfTexture => encoder.copy_texture_to_buffer(whole, lines, size),
+            TextureCopy::IntoTexture => encoder.copy_buffer_to_texture(lines, whole, size),
+        }
+        encoder.transition_resources(
+            std::iter::empty(),
+            std::iter::once(wgpu::wgt::TextureTransition {
+                texture,
+                selector: None,
+                state: HANDED_OVER,
+            }),
+        );
+        session.dev.queue.submit([encoder.finish()]);
+        wait(session)
+    })
+}
+
+/// The state a caller's texture is in between two uses of it here: two reads at
+/// once, which is `GENERAL` in Vulkan.
+pub(crate) const HANDED_OVER: wgpu::wgt::TextureUses =
+    wgpu::wgt::TextureUses::COPY_SRC.union(wgpu::wgt::TextureUses::RESOURCE);
+
+impl Device {
+    pub(crate) fn wgpu(&self) -> &wgpu::Device {
+        &self.device
+    }
+}
+
+/// A buffer a texture's lines are copied to, `bytes` long.
+pub(crate) fn lines_buffer(session: &GpuSession, bytes: u64) -> Result<wgpu::Buffer, PixlError> {
+    session.fits("the texture's copy", bytes)?;
+    scoped(session, || {
+        Ok(session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size: bytes,
+            usage: STORAGE,
+            mapped_at_creation: false,
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every module the device compiles parses and validates as naga
+    /// (wgpu's shader compiler) reads it, on any machine: the grade family's
+    /// and each graph spec's. A WGSL slip shows on Linux, not first at a
+    /// device's `GpuSession::open`.
+    #[test]
+    fn the_kernels_parse_and_validate() {
+        use wgpu::naga;
+        let modules = std::iter::once(("grade".to_string(), super::spec::grade_module())).chain(
+            super::GRAPH_SPECS
+                .iter()
+                .map(|s| (s.name.to_string(), super::spec::graph_module(s))),
+        );
+        for (name, source) in modules {
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                // `unpack2x16float`, which Metal and Vulkan have.
+                naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
+        }
+    }
+}

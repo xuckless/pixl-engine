@@ -1,0 +1,3479 @@
+//! Document layers: a stack of layers rendered onto one document.
+//!
+//! [`Document`] is a width, a height and an ordered list of
+//! [`DocumentLayer`]s, first at the bottom. It lowers to graph nodes
+//! (`crate::graph::lower::document::graph_from_document`): every layer's
+//! content, styles, mask, transform and blend becomes nodes, and the graph
+//! executor checks each node's samples with `crate::sanity::Checks`. It is
+//! caller-driven like the rest of the engine: every layer states its
+//! opacity, its blend, its mask and its transform, and nothing is guessed.
+//! A combination PIXL will not perform is refused by the name of the field
+//! to change.
+//!
+//! All colours in this module are **linear PixlRGB working-space values**
+//! (the same space the grade runs in): `Solid` colours, gradient ends,
+//! vector paints, text and paint colours, and the returned [`Image`], which
+//! is straight-alpha `f32`, four channels, [`Depth::F32`]. The one exception
+//! is an `Image` layer's picture, whose colour is resolved exactly as an
+//! overlay's is — its own ICC profile, its `cICP`, else assumed sRGB — and
+//! taken into the working space before it is placed.
+//!
+//! ## How a layer composites
+//!
+//! Each layer's kind becomes a picture in layer space, which is moved by the
+//! layer's [`LayerTransform`] and composited onto the backdrop with the W3C
+//! source-over-with-blend formula, weighted by `α × opacity × mask` (mask 1
+//! when `None`). The canvas is always under the stack. A mask is evaluated
+//! on the backdrop as the layer found it, cut to the canvas, like a grade
+//! layer's: its fractions are of the canvas. `opacity` outside `0..=1` is
+//! refused. A disabled layer, or one at opacity 0, becomes no node: it
+//! touches no sample and its other fields are not read (a pass-through group
+//! at opacity 0 is still lowered). Everything is a per-pixel function of
+//! position alone, so the result is bit-identical at any thread count.
+//!
+//! ## Stated approximations
+//!
+//! - **Stroke joins render round.** A stroke's coverage is the distance to
+//!   the flattened polyline (segment union), which rounds every join; the
+//!   stated `join`/`miter_limit` are validated but `Miter` and `Bevel` paint
+//!   the round outline in this version. Caps are honoured.
+//! - **Stroke alignment** shifts the band for a closed subpath
+//!   (`Inside`/`Outside` are bands against the path edge, by signed
+//!   distance). An open subpath has no inside, so its stroke is centred
+//!   regardless of `align`, and a **dashed** stroke is likewise centred
+//!   (its dashes are walked along the arc length; dash ends are butt caps).
+//! - **An inverted path** fills the complement of its area on the canvas
+//!   rectangle.
+//! - **A `Paint` layer's strokes** are placed in fractions of the document
+//!   frame ([`BrushStrokes`]) and clipped to the document rectangle in layer
+//!   space before the layer transform applies. Its [`PaintDynamics`] are a
+//!   per-dab pre-pass (hash jitter/scatter, see [`PaintDynamics`]); its
+//!   [`PaintTip`] is `Round` (the mask-stroke plan, bit-identical to the
+//!   undynamiced paint at identity dynamics), `Square` or `Flat` (the
+//!   segment-swept models on [`PaintTip`]).
+//! - **`Smudge`/`Mixer` layers** carry colour along their strokes by a
+//!   pickup model (see [`DocumentLayerKind::Smudge`]): the model runs on
+//!   the backdrop itself, so their strokes are document-space; a transform
+//!   or a liquify is refused by `transform` / `liquify`. An **`Erase`**
+//!   layer is destination-out on the backdrop's alpha (colour kept,
+//!   straight alpha; see [`DocumentLayerKind::Erase`]) and also refuses a
+//!   blend other than `Normal` and any styles. A **`PatternPaint`** layer
+//!   stamps its tile clipped by its strokes' coverage, sampled in document
+//!   coordinates.
+//! - **An `Adjustment` layer** runs its [`GradeLayer`] through the grade
+//!   executor on the backdrop's colour cut to the canvas, then applies the
+//!   outer `blend`, `opacity` and mask to the colour; the backdrop's alpha is
+//!   left as it was. A transform, styles or liquify on it are refused. See
+//!   [`DocumentLayerKind::Adjustment`].
+//! - **A `PassThrough` group** composites its children directly onto the
+//!   backdrop. Its opacity and mask mix that result with the backdrop,
+//!   colour and alpha, premultiplied. A blend other than `Normal`, a
+//!   transform (a moved group is an isolated group), styles or liquify are
+//!   refused.
+//! - **Image sampling** through the transform honours the layer's stated
+//!   `Resampler` as a per-pixel kernel over the premultiplied picture
+//!   (`Nearest`/`Bilinear`/`CatmullRom`/`Lanczos3`); `Ai` is refused.
+//! - **Layer styles** ([`LayerStyle`]) render from the content's alpha
+//!   silhouette, grown by zeros as far as the widest style reaches (a blur's
+//!   `⌈3σ⌉`, a stroke's width), before the layer transform. Radius and size
+//!   are at most 1000, a stroke width at most 1000, a shadow offset at most
+//!   ±4096 (refused by `styles[j].…`).
+//! - **Warp and liquify** are inverse-warp approximations stated on
+//!   [`WarpGrid`]/[`LiquifyDab`]: affine inverse, subtract the liquify
+//!   field there, subtract the warp field there, then sample.
+//! - **A `SmartImage` layer's filters** grade the premultiplied linear
+//!   colour (alpha untouched), as an `Adjustment` layer grades its
+//!   backdrop.
+//! - **Seam carving** ([`carve_image`]) is a standalone shrink-only helper
+//!   on a called-for [`Image`]; there is no carve layer kind — a caller
+//!   carves the source file then places it with an `Image` layer.
+
+use crate::color::grade::{Blend, GradeLayer, GradeStage};
+pub(crate) use crate::color::mask::FillRule;
+use crate::color::mask::{BrushStroke, BrushStrokes, Dab, Mask, MaskBounds, RasterRef};
+use crate::color::mask_run;
+use crate::color::mask_stroke::{
+    self, Brush, Grain, Placed, Segment, Stamp, StrokePlan, Texture, Turns,
+};
+use crate::color::{ColorSpaceRef, cms};
+use crate::error::PixlError;
+use crate::framing::Window;
+use crate::graph::Rect as GraphRect;
+use crate::image::Image;
+use crate::limits::Cap;
+use crate::request::{Depth, Resampler};
+use crate::resize;
+use crate::vector_ops::WidthProfile;
+
+/// What a document content node needs while it paints.
+#[derive(Clone, Copy)]
+pub(crate) struct RunCtx<'a> {
+    pub(crate) threads: usize,
+    pub(crate) cap: Cap<'a>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// The rectangle to make (`cx.rect`); `None` makes the whole canvas.
+    pub(crate) rect: Option<GraphRect>,
+}
+
+/// A document to composite: a size and its layers, bottom first.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub width: u32,
+    pub height: u32,
+    /// At least one. Painting order: the first layer is at the bottom.
+    pub layers: Vec<DocumentLayer>,
+}
+
+/// One layer of a document: a kind, posed by a transform, composited with an
+/// opacity, a blend and an optional mask — the whole layer contract stated
+/// by the caller, as on a [`GradeLayer`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DocumentLayer {
+    /// Carried into the report so a host can match a line to its layer.
+    /// Never interpreted, never required to be unique, may be empty.
+    pub name: String,
+    /// `false` leaves the backdrop exactly as it was: the layer (and, for a
+    /// group, every child) becomes no node.
+    pub enabled: bool,
+    /// `0.0..=1.0` (refused outside it), multiplying the layer's sampled
+    /// alpha. `0.0` composites nothing.
+    pub opacity: f32,
+    /// How the sampled layer combines with the backdrop, and in which space
+    /// the blend formula runs — a [`Blend`], exactly as a grade layer's.
+    pub blend: Blend,
+    /// Where the layer applies, evaluated on the backdrop as this layer
+    /// found it. `None` is the whole document.
+    pub mask: Option<Mask>,
+    /// Where the layer's own picture sits in the document (see
+    /// [`LayerTransform`]). All stated by the caller; there is no default.
+    pub transform: LayerTransform,
+    pub kind: DocumentLayerKind,
+    /// Layer styles (drop shadow, glows, stroke, bevel, overlay fill),
+    /// stated in listed order. Empty is none — there is no default style.
+    /// Styles are validated even on a disabled layer, but applied only when
+    /// the layer composites. See [`LayerStyle`] for the stated order.
+    pub styles: Vec<LayerStyle>,
+    /// Liquify dabs, in layer space (see [`LiquifyStroke`]). Empty is no
+    /// liquify. Validated even on a disabled layer, applied only when the
+    /// layer composites.
+    pub liquify: Vec<LiquifyStroke>,
+}
+
+/// How a layer's picture maps into the document, in pixels:
+///
+/// ```text
+/// doc = R(θ) · (p · scale − anchor) + anchor + offset
+/// ```
+///
+/// `p` is a point in layer space and `anchor` is a layer-space point the
+/// scaling and rotation pivot around; `offset` then moves the result in
+/// document space. Identity is `scale [1, 1]`, `rotation_degrees 0`,
+/// `offset [0, 0]` (any `anchor` then also maps identically) — stated by
+/// the caller, never filled in. A negative scale mirrors on that axis.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayerTransform {
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotation_degrees: f32,
+    pub anchor: [f32; 2],
+    /// A warp grid over the layer content's bounding box, or `None` for the
+    /// affine alone. A stated warp is part of the transform: a PassThrough
+    /// group (identity transform only) refuses one by `transform`.
+    pub warp: Option<WarpGrid>,
+}
+
+/// A displacement grid spanning the layer content's bounding box
+/// (`origin..origin + size` of the rasterised, styled content), with
+/// `cols` × `rows` nodes in row-major order. Node `(c, r)` sits at the
+/// fraction `(c / (cols − 1), r / (rows − 1))` of that box; `offsets[r *
+/// cols + c]` is its displacement in layer pixels. Sampling is the stated
+/// inverse approximation: the affine inverse gives a layer point `p`, the
+/// liquify field (if any) is subtracted at `p`, then the bilinearly sampled
+/// warp displacement is subtracted at the result, and the content is
+/// sampled there — identity when `warp` is `None`. `cols` and `rows` are
+/// each at least 2 and `offsets` holds exactly `cols * rows` finite vectors.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WarpGrid {
+    pub cols: u32,
+    pub rows: u32,
+    pub offsets: Vec<[f32; 2]>,
+}
+
+/// One liquify stroke: dabs applied in order, their displacement fields
+/// summed (see [`LiquifyDab`]).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LiquifyStroke {
+    pub dabs: Vec<LiquifyDab>,
+}
+
+/// One liquify dab, in fractions of the layer content's bounding box (the
+/// styled content's box, as for [`WarpGrid`]): `x`/`y` are fractions along
+/// the box's width/height, `radius` is a fraction of the box's shorter
+/// side, and `push` is a displacement in layer pixels at the dab centre.
+/// At a point `p` a dab contributes `push · s(1 − |p − c| / r)` for
+/// `|p − c| < r` (0 outside), where `s(u) = u²(3 − 2u)` is the smoothstep
+/// falloff the brush stroke uses at softness 1; overlapping dabs sum, and
+/// the total displacement is clamped in magnitude to the content box's
+/// diagonal. Sampling subtracts the field at the affine-inverse point,
+/// before the warp step (see [`WarpGrid`]).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LiquifyDab {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub push: [f32; 2],
+}
+
+/// One layer style. Styles are derived from the content's alpha silhouette
+/// in layer space, before the transform sampling (the styled buffer may be
+/// larger than the content; its origin shifts accordingly).
+///
+/// Application order (stated): the under styles — `DropShadow`,
+/// `OuterGlow` and an `Outside` `Stroke` — composite under the content in
+/// listed order (each over the previous underlay); then the content; then
+/// the over styles — an `Inside`/`Center` `Stroke`, `InnerGlow`, `Bevel`
+/// and `OverlayFill` — over the content in listed order. A `Stroke` is
+/// therefore painted under the content for `Outside` and over it for
+/// `Inside`/`Center`.
+///
+/// Blurs are a separable Gaussian with σ = the style's `radius` in layer
+/// pixels (kernel `exp(−j²/2σ²)` for `|j| ≤ ⌈3σ⌉`, normalised, zero
+/// padding outside the content); `radius` 0 is the sharp silhouette, no
+/// blur. Colours are linear PixlRGB triples; `opacity` is `0..=1`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum LayerStyle {
+    /// The blurred alpha silhouette, shifted by `offset` layer pixels and
+    /// painted in `colour` at `opacity`, under the content.
+    DropShadow {
+        colour: [f32; 3],
+        opacity: f32,
+        offset: [f32; 2],
+        radius: f32,
+    },
+    /// The blurred alpha dilation, painted in `colour` at `opacity`, under
+    /// the content.
+    OuterGlow {
+        colour: [f32; 3],
+        opacity: f32,
+        radius: f32,
+    },
+    /// A glow inside the silhouette's edge: at each pixel,
+    /// `opacity · alpha · (1 − blurred alpha)`, painted in `colour` over
+    /// the content. `radius` 0 (no blur) gives no inner glow.
+    InnerGlow {
+        colour: [f32; 3],
+        opacity: f32,
+        radius: f32,
+    },
+    /// A band against the alpha silhouette's edge, at `width` layer pixels,
+    /// painted with `paint`. The band is read from a signed distance to
+    /// the edge (negative inside), computed by a two-pass chamfer
+    /// (Manhattan) distance transform of the `alpha > 0.5` mask at content
+    /// resolution: `Center` is `|d| ≤ width/2`, `Outside` is
+    /// `0 < d ≤ width`, `Inside` is `−width ≤ d < 0`, with half-pixel
+    /// coverage at the band's edges. The paint's alpha (1 for a solid or
+    /// gradient, a pattern texel's own for a pattern) multiplies the band.
+    Stroke {
+        width: f32,
+        paint: VectorPaint,
+        align: StrokeAlign,
+    },
+    /// A simplified bevel (emboss) from the blurred alpha (σ = `size`):
+    /// the height is the blurred alpha, its gradient gives the inward
+    /// surface direction `u`, and with light direction
+    /// `L = (cos θ, sin θ)` (θ = `angle_degrees`, y down; 270° is light
+    /// from above) the facing `t = −u·L` mixes the pixel toward
+    /// `highlight` (t > 0) or `shadow` (t < 0) by
+    /// `clamp(|∇h| · (2·size + 1), 0, 1) · |t|`, clipped to the content
+    /// alpha. Flat interiors (no gradient) are unchanged.
+    Bevel {
+        size: f32,
+        highlight: [f32; 3],
+        shadow: [f32; 3],
+        angle_degrees: f32,
+    },
+    /// `paint` clipped to the alpha silhouette and composited over the
+    /// content. A solid or gradient paint is opaque (alpha 1); a pattern
+    /// paint contributes its texels' alpha.
+    OverlayFill { paint: VectorPaint },
+}
+
+impl LayerTransform {}
+
+/// What a layer paints, in its own layer space. Colours are linear PixlRGB
+/// triples unless the variant says otherwise.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum DocumentLayerKind {
+    /// A picture file, at the picture's own pixels (layer space = the
+    /// picture). Its colour is resolved as an overlay's is and taken into
+    /// the working space; an HDR picture is refused. `resampler` is the
+    /// kernel the transform sampling runs in; `Ai` is refused by
+    /// `kind.resampler`.
+    Image {
+        source: RasterRef,
+        resampler: Resampler,
+    },
+    /// An image with a grade on it: read and linearised exactly as
+    /// [`DocumentLayerKind::Image`]'s is, then the colour run through
+    /// `filters` (premultiplied by alpha, graded, unpremultiplied; alpha
+    /// untouched) by the same grade executor an `Adjustment` layer uses,
+    /// then placed as an image layer's content is. An empty `filters` list
+    /// is the picture unfiltered.
+    SmartImage {
+        source: RasterRef,
+        resampler: Resampler,
+        filters: Vec<GradeStage>,
+    },
+    /// One linear PixlRGB colour at alpha 1. Layer space is the document's
+    /// size.
+    Solid { colour: [f32; 3] },
+    /// A straight linear ramp, in linear PixlRGB, between two layer-space
+    /// pixel points, clamped at the ends, at alpha 1. Layer space is the
+    /// document's size. Coincident ends paint `from`.
+    Gradient {
+        from: [f32; 3],
+        to: [f32; 3],
+        start: [f32; 2],
+        end: [f32; 2],
+    },
+    /// A filled and/or stroked vector path, in layer-space pixels. Fill is
+    /// painted first, the stroke over it (see the module's approximations).
+    /// At least one of `fill`/`stroke` must be stated.
+    Vector {
+        path: VectorPath,
+        fill: Option<VectorPaint>,
+        stroke: Option<VectorStroke>,
+    },
+    /// One path with an appearance stack: `fills` are painted in order
+    /// (the first fill at the bottom, each later fill source-over the
+    /// ones before it), then `strokes` are painted in order the same way.
+    /// At least one fill or stroke must be stated. This is the stated
+    /// paint order here; it is not a claim about any other editor's
+    /// appearance stack.
+    VectorStack {
+        path: VectorPath,
+        fills: Vec<VectorPaint>,
+        strokes: Vec<VectorStroke>,
+    },
+    /// Text in a single-stroke font (see [`TextFont`]), `at` the top-left
+    /// of the first glyph's em box, in layer-space pixels. Only the font's
+    /// character set is accepted; anything else is refused by `kind.text`
+    /// rather than guessed at. `'\n'` is structural: it breaks the line
+    /// (lines stack at `size_px × 1.25`, the stated line height) and needs
+    /// no glyph. With no `frames` the text is one unwrapped run — lines
+    /// only at `'\n'`, overflow past any edge allowed, as it always was.
+    ///
+    /// With `frames`, the text wraps word-wise through the frames in
+    /// order (threaded frames, Illustrator-style): each frame's width
+    /// bounds its lines, its height bounds how many lines it holds, and
+    /// text that does not fit flows into the next frame. `at` must then
+    /// equal the first frame's origin — refused by `kind.at` otherwise,
+    /// because a second, disagreeing origin would be a silent choice,
+    /// and PIXL makes none. Text still unplaced after the last frame is
+    /// clipped (stated; Illustrator shows a red overflow mark instead).
+    /// See [`TextFrame`] and the crate-private `layout_text`.
+    Text {
+        text: String,
+        at: [f32; 2],
+        size_px: f32,
+        colour: [f32; 3],
+        font: TextFont,
+        frames: Vec<TextFrame>,
+    },
+    /// Text along a path: glyphs are placed by arc length along the
+    /// flattened path (subpaths in order, concatenated), each glyph's
+    /// em-box origin on the path at its arc position and the glyph
+    /// rotated by the path tangent there, advancing by each glyph's
+    /// advance along the path. There is no kerning — advances are the
+    /// font's, in order, and nothing else. `start_offset` is pixels
+    /// along the path where the first glyph's origin sits (negative
+    /// starts before the path; glyphs originating off the path are not
+    /// painted). Every subpath must be open — a closed subpath refuses
+    /// by `kind.path.subpaths[i].closed`. `'\n'` is refused by
+    /// `kind.text`: a path has no lines to break.
+    TextOnPath {
+        text: String,
+        path: VectorPath,
+        size_px: f32,
+        colour: [f32; 3],
+        font: TextFont,
+        start_offset: f32,
+    },
+    /// Brush strokes with a colour: the [`BrushStrokes`] coverage (placed in
+    /// fractions of the document frame) painted at `colour`, alpha =
+    /// coverage. `dynamics` jitter/scatter the dabs per dab (see
+    /// [`PaintDynamics`]; the identity row — jitters and scatter `0` — is
+    /// bit-identical to painting `strokes` as stated), `tip` shapes
+    /// each dab (see [`PaintTip`]; `Round` is the mask-stroke plan) and
+    /// `pen` is what a stylus said at each one, applied before the dynamics
+    /// (see [`Pen`]). Under a [`PaintTip::Bitmap`] a stroke's `softness`
+    /// must be `0`: the picture is the falloff.
+    Paint {
+        colour: [f32; 3],
+        strokes: BrushStrokes,
+        pen: Pen,
+        dynamics: PaintDynamics,
+        tip: PaintTip,
+    },
+    /// Smudge: drag the backdrop's colour along `strokes` (document-space
+    /// fractions of the frame, round tips), after PhotoCraft's smudge
+    /// (`crates/paint/src/retouch.rs` [`Smudge`]: a colour carried from dab
+    /// to dab, laid down under the tip, then re-picked-up). PIXL's stated
+    /// model, per stroke, segment by segment: a pickup colour starts at
+    /// the backdrop sampled (bilinear, edge-clamped) at the first dab's
+    /// centre; each segment paints the current pickup at that segment's
+    /// coverage (source-over into the layer's content, so the content's
+    /// alpha is the accumulated coverage); then the pickup moves toward
+    /// the backdrop sampled at the segment's end dab by `strength`
+    /// (`0..=1`: `1` takes the end dab's colour whole, `0` drags the
+    /// start colour undiluted). The content composites normally (blend,
+    /// opacity, mask honoured), so over an opaque backdrop a fully
+    /// covered pixel takes the pickup colour; over transparency the
+    /// dragged colour stands at the coverage alpha, the backdrop's stored
+    /// (meaningless) colour at transparent pixels being what it is. The
+    /// strokes are document-space, so they are read off the backdrop
+    /// before any transform: the layer's transform must be identity
+    /// (offset `0`, scale `1`, rotation `0`, anchor `0`, no warp — refused
+    /// by `transform`) and it may not carry liquify (refused by
+    /// `liquify`); layer styles still apply.
+    Smudge {
+        strokes: BrushStrokes,
+        strength: f32,
+    },
+    /// Mixer brush: like [`DocumentLayerKind::Smudge`]'s pickup model,
+    /// after PhotoCraft's Mixer Brush (`crates/paint/src/mixer.rs`: a
+    /// loaded paint colour whose pickup well mixes in canvas colour by
+    /// wetness), minus its reservoir supply bookkeeping — PIXL states one
+    /// number instead: the pickup starts at `colour` (the loaded paint,
+    /// laid down whole at the first segment), and after each segment it
+    /// moves toward the backdrop sampled at that segment's end dab by
+    /// `mix_strength` (`0..=1`; `0` paints `colour` undiluted along the
+    /// whole stroke, `1` paints the backdrop's own colour from the second
+    /// segment on). Same document-space identity restriction as Smudge,
+    /// refused by the same fields.
+    Mixer {
+        colour: [f32; 3],
+        strokes: BrushStrokes,
+        mix_strength: f32,
+    },
+    /// Eraser: destination-out. After the layers below composite, the
+    /// backdrop's alpha is multiplied by `1 − coverage × opacity × mask`
+    /// under `strokes` (document-space fractions of the frame, round
+    /// tips; coverage is the [`BrushStrokes`] plan, flow and pressure
+    /// included) and its colour is left exactly as it was — straight-alpha
+    /// semantics: the colour of a pixel whose alpha fell is kept, not
+    /// premultiplied away. The layer's opacity and mask therefore scale
+    /// the erasure; its blend must be `Normal`, destination-out having no
+    /// blend (refused by `blend.mode`). Same document-space identity
+    /// restriction as Smudge, refused by the same fields.
+    Erase { strokes: BrushStrokes },
+    /// Pattern painting: the tile `source` (read and linearised exactly
+    /// as an image layer's), repeated in layer space at `scale` times the
+    /// source's pixel size and sampled nearest at document coordinates
+    /// (wrap repeat, as [`VectorPaint::Pattern`] samples), clipped by the
+    /// `strokes` coverage (document-space round tips): content colour is
+    /// the texel's, content alpha is `coverage × texel alpha`. Strokes a
+    /// tile-period apart therefore stamp the same texel.
+    PatternPaint {
+        source: RasterRef,
+        strokes: BrushStrokes,
+        scale: f32,
+    },
+    /// A nested stack. `Isolated` renders the children onto transparency
+    /// and composites the result with this layer's opacity/blend/mask and
+    /// transform. `PassThrough` composites the children straight onto the
+    /// backdrop, its opacity and mask mixing the result with it; it refuses
+    /// a non-`Normal` blend, a transform, styles and liquify, each by its
+    /// own field.
+    Group {
+        isolation: GroupIsolation,
+        children: Vec<DocumentLayer>,
+    },
+    /// An adjustment: the backdrop's colour run through a [`GradeLayer`]
+    /// (its own opacity, blend and mask honoured inside the grade), then
+    /// composited colour-only under this layer's opacity, blend and mask;
+    /// the backdrop's alpha is untouched. A transform, styles or liquify are
+    /// refused.
+    Adjustment { layer: GradeLayer },
+}
+
+/// Per-dab brush dynamics for a [`DocumentLayerKind::Paint`] layer, after
+/// PhotoCraft's shape/scattering/transfer dynamics
+/// (`crates/paint/src/dynamics.rs`) and its counter-based randomness
+/// (`crates/paint/src/rng.rs`: every random value a pure hash of
+/// `(seed, index, stream)`, so a dab's jitter depends only on the seed and
+/// the dab's index — never on threading or chunking).
+///
+/// Applied as a pure pre-pass over a copy of the strokes, inside the
+/// rasteriser where the frame size is known, per dab with
+/// `dab_global_index` the running index of dabs across the strokes in
+/// order. The hash is the engine's SplitMix64 pattern (as
+/// `color::grade::dissolve_fraction`): `hash01(seed, index, stream)` keys
+/// `seed` into the high half of a `u64` with the index and stream under
+/// their own odd multipliers and runs the SplitMix64 finaliser, giving
+/// `0..1`. Streams: size `1`, scatter-x `6`, scatter-y `7`, opacity `9`
+/// (PhotoCraft's stream numbers). Per dab:
+///
+/// - `radius *= 1 + (hash01(seed, i, 1) − 0.5) × 2 × size_jitter`, the
+///   factor clamped below at `1/1024` so a radius stays positive;
+/// - `pressure *= 1 + (hash01(seed, i, 9) − 0.5) × 2 × opacity_jitter`,
+///   clamped to `0..=1`;
+/// - centre displaced within a uniform disc of radius
+///   `scatter × shorter side` (pixels): angle `2π·hash01(seed, i, 6)`,
+///   radius `scatter·shorter·√hash01(seed, i, 7)`, converted to frame
+///   fractions per axis.
+///
+/// There is no `Default` and no angle jitter: dabs are round, so an angle
+/// would jitter nothing. The identity (no-op) row is `seed` any `u32`
+/// with `size_jitter = opacity_jitter = scatter = 0` — every hash term
+/// is multiplied by `0`, the adjusted strokes equal the stated ones, and
+/// the render is bit-identical at any seed (and to the undynamiced
+/// paint). Bytes are deterministic at any thread count: the pre-pass is
+/// sequential in dab order, before any parallel rasterisation.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PaintDynamics {
+    /// Any `u32`; seeds every per-dab hash above.
+    pub seed: u32,
+    /// `0..=1`: the radius multiplier above moves by up to this fraction
+    /// either way. `1` can halve-to-double a dab.
+    pub size_jitter: f32,
+    /// `0..=1`: the pressure (flow) multiplier above moves by up to this
+    /// fraction either way, clamped to `0..=1` after.
+    pub opacity_jitter: f32,
+    /// `0..=0.5`: dab centres scatter within this fraction of the frame's
+    /// shorter side, in the uniform disc above.
+    pub scatter: f32,
+}
+
+/// A paint dab's tip shape, applied to every dab of a
+/// [`DocumentLayerKind::Paint`] layer. `Round` (the stated no-op variant)
+/// is the [`BrushStrokes`] disc with its per-stroke `softness` falloff,
+/// rasterised by the mask-stroke plan. `Square` and `Flat` are swept
+/// along each segment: at the pixel's nearest point on the segment
+/// (radius and pressure interpolated there, exactly as the round plan
+/// interpolates), the offset into the tip's frame — `u` along
+/// `angle_degrees` (degrees, x-right/y-down, so `90` points down-frame),
+/// `v` perpendicular — gives `ρ = max(|u|, |v|)/r` for `Square` (a square
+/// of half-side `r`, corners reaching `r√2`) and
+/// `ρ = max(|u|/r, |v|/(r/4))` for `Flat` (a bar of length `2r` along the
+/// angle, total width `r/2`). Coverage is the round falloff in `ρ`:
+/// `1` for `softness 0`, else the smoothstep `(1−ρ)/softness`, times the
+/// interpolated pressure; a stroke takes the max over its segments and
+/// strokes screen by `flow`, as in the round plan. Where [`Pen`] turns the
+/// tip from dab to dab, a swept tip turns the shorter way between them (half
+/// a turn changes neither shape). `Bitmap` is stamped at each dab and not
+/// swept, so the space between dabs is the caller's.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum PaintTip {
+    /// The disc of [`BrushStrokes`], via the mask-stroke plan.
+    Round,
+    /// The swept square above (`ρ = max(|u|, |v|)/r` in the angle frame).
+    Square { angle_degrees: f32 },
+    /// The swept bar above: length `2r` along the angle, width `r/2`.
+    Flat { angle_degrees: f32 },
+    /// A picture stamped at each dab.
+    Bitmap(BitmapTip),
+}
+
+/// A tip read from a picture: its longer side spans `2r`, its columns run
+/// along `angle_degrees`. A dab lays down its pressure times the picture's
+/// ink (bilinear) times what the grain leaves; the stroke takes the most of
+/// its dabs, as every tip does.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BitmapTip {
+    pub source: RasterRef,
+    pub ink: TipInk,
+    /// Degrees, x right and y down.
+    pub angle_degrees: f32,
+    /// The paper; `None` is a smooth one.
+    pub grain: Option<TipGrain>,
+}
+
+/// Which of a tip picture's samples are its ink, read as stored
+/// (`0..=1`, no colour conversion).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum TipInk {
+    /// The alpha channel; a picture without one is refused.
+    Alpha,
+    /// The grey samples, white paints; a colour picture is refused.
+    Light,
+    /// The grey samples, black paints; a colour picture is refused.
+    Dark,
+}
+
+/// Paper under a [`BitmapTip`]: a picture fixed to the document's origin and
+/// repeated. Where it holds `g`, a dab keeps `1 − depth·(1 − g)` of its ink.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TipGrain {
+    pub source: RasterRef,
+    pub ink: TipInk,
+    /// Document pixels a texel, `0.01..=100`.
+    pub scale: f32,
+    /// `0..=1`; `0` leaves all the ink.
+    pub depth: f32,
+}
+
+/// What a stylus said along the strokes, beyond the place, radius and
+/// pressure each [`Dab`] holds.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum Pen {
+    /// Nothing: the dabs are painted as they stand.
+    Unstated,
+    /// One state for each dab of each stroke, and what they do.
+    Stated {
+        states: Vec<Vec<PenState>>,
+        response: PenResponse,
+    },
+}
+
+/// The stylus at one dab.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PenState {
+    /// `0..=90` degrees from upright.
+    pub tilt_degrees: f32,
+    /// Where it leans: degrees, x right and y down.
+    pub azimuth_degrees: f32,
+    /// Its turn about its own axis, degrees.
+    pub rotation_degrees: f32,
+    /// How fast it moves, in shorter sides of the frame a second; at least 0.
+    pub speed: f32,
+}
+
+/// What the pen does to a dab. With `τ = tilt/90` and
+/// `σ = min(speed/full_speed, 1)`:
+///
+/// - `radius *= (1 + tilt_size·τ)(1 + speed_size·σ)`, the factor held at
+///   `1/1024` or more;
+/// - `pressure *= (1 + tilt_opacity·τ)(1 + speed_opacity·σ)`, then clamped
+///   to `0..=1`;
+/// - the tip faces its own angle plus `turn`'s (a `Round` tip has none).
+///
+/// All sizes and opacities 0 and `turn` `Fixed` leave every dab as it is.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PenResponse {
+    pub turn: TipTurn,
+    /// `-1..=4`.
+    pub tilt_size: f32,
+    /// `-1..=1`.
+    pub tilt_opacity: f32,
+    /// `-1..=4`.
+    pub speed_size: f32,
+    /// `-1..=1`.
+    pub speed_opacity: f32,
+    /// The speed at which the speed's effect is whole, in shorter sides of
+    /// the frame a second; above 0.
+    pub full_speed: f32,
+}
+
+/// Which way a tip turns with the pen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum TipTurn {
+    /// Not at all.
+    Fixed,
+    /// With the pen's lean.
+    Azimuth,
+    /// With the pen's turn about its axis.
+    Rotation,
+    /// With the stroke: the way from the dab before (the first dab's is the
+    /// way to the second; a dab on top of the one before faces 0°).
+    Travel,
+}
+
+/// Whether a [`DocumentLayerKind::Group`] renders to its own buffer first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum GroupIsolation {
+    Isolated,
+    PassThrough,
+}
+
+/// A cubic-Bézier path in layer-space pixels (y down), after PhotoCraft's
+/// `crates/doc/src/vector.rs`: segment `i` runs from `knots[i].anchor` via
+/// `knots[i].out_ctrl` and `knots[i+1].in_ctrl` to `knots[i+1].anchor`;
+/// closed subpaths add the segment back to the first knot. Every subpath is
+/// filled on its own (with `fill_rule`) and folded, in order, into the
+/// result with its [`PathOp`]; the first subpath always acts as `Combine`.
+/// Subpaths marked `Join` belong to the component before them and are
+/// filled together with it. `inverted` inverts the final filled area.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct VectorPath {
+    pub subpaths: Vec<Subpath>,
+    pub fill_rule: FillRule,
+    pub inverted: bool,
+}
+
+/// One run of knots in a [`VectorPath`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Subpath {
+    pub closed: bool,
+    pub knots: Vec<Knot>,
+    pub op: PathOp,
+}
+
+impl Subpath {
+    /// The operation actually applied for subpath `i` of `path`: the first
+    /// subpath always combines, whatever it states.
+    fn effective_op(path: &VectorPath, i: usize) -> PathOp {
+        if i == 0 {
+            PathOp::Combine
+        } else {
+            path.subpaths[i].op
+        }
+    }
+}
+
+/// A Bézier knot: an anchor and the two handles of the segments leaving and
+/// arriving at it. A knot whose handles equal its anchor is a corner.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Knot {
+    pub anchor: [f32; 2],
+    pub in_ctrl: [f32; 2],
+    pub out_ctrl: [f32; 2],
+}
+
+/// How a subpath combines with the subpaths before it (Photoshop's path
+/// operations; see [`VectorPath`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PathOp {
+    /// Combine shapes (union).
+    Combine,
+    /// Subtract the front shape.
+    Subtract,
+    /// Intersect shape areas.
+    Intersect,
+    /// Exclude overlapping shapes (xor).
+    Exclude,
+    /// Part of the previous subpath's shape component: the component's
+    /// subpaths are filled together under the path's fill rule, so an inner
+    /// subpath wound the other way cuts a hole.
+    Join,
+}
+
+/// One stop of a [`VectorPaint`] gradient: a position `0.0..=1.0` along
+/// the gradient and its linear PixlRGB colour there. Stops are strictly
+/// increasing in position (validated by field).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GradientStopPaint {
+    pub position: f32,
+    pub colour: [f32; 3],
+}
+
+/// A paint for vector fill and stroke. Every colour triple in this module
+/// is linear PixlRGB working-space values. Gradient geometry is in
+/// layer-space pixels (the same space the path is in), clamped at the
+/// ends of the ramp; a pattern repeats its source picture in layer space
+/// at `scale` times the source's pixel size and is sampled nearest (no
+/// filtering), so tiles stay crisp and repeat seamlessly.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum VectorPaint {
+    Solid([f32; 3]),
+    /// A straight ramp through `stops` between `start` and `end`.
+    LinearGradient {
+        stops: Vec<GradientStopPaint>,
+        start: [f32; 2],
+        end: [f32; 2],
+    },
+    /// A ramp through `stops` from `centre` out to `radius` pixels.
+    RadialGradient {
+        stops: Vec<GradientStopPaint>,
+        centre: [f32; 2],
+        radius: f32,
+    },
+    /// A tiled picture, repeating every `source` pixel-size × `scale`
+    /// pixels in both axes (wrap repeat, nearest sampling). The picture
+    /// is read and linearised exactly as an image layer's is; its alpha
+    /// multiplies the fill/stroke coverage.
+    Pattern {
+        source: RasterRef,
+        scale: [f32; 2],
+    },
+}
+
+/// A shape stroke (Photoshop's shape Stroke options, after PhotoCraft's
+/// `ShapeStroke`): every field stated by the caller. Dash lengths and the
+/// dash offset are in multiples of `width`, as Photoshop states them.
+///
+/// Rendered by the **distance-band method**, a stated deviation from
+/// PhotoCraft's outline stroke (union of quads/wedges/caps, miter-limit
+/// bevel fallback, area-exact round arcs): coverage here is a pixel's
+/// signed distance to the flattened path edge tested against the band
+/// `align` names, so joins render round (segment union) whatever `join`
+/// states, and a dashed stroke is centred with butt dash ends. The fill
+/// likewise uses signed-distance coverage (`clamp(0.5 − signed_dist)`)
+/// rather than PhotoCraft's exact-area scanline. Curve flattening is the
+/// fixed deterministic rule on [`flatten`] below (each cubic subdivided
+/// `clamp(ceil(control-polygon-length / 2px), 1, 64)` times), not
+/// PhotoCraft's tolerance-bound uniform subdivision. A stated
+/// `width_profile` scales the band by the nearest segment's arc-length
+/// fraction along its subpath (see the field).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct VectorStroke {
+    /// Stroke width in layer-space pixels, finite and `> 0`.
+    pub width: f32,
+    pub paint: VectorPaint,
+    /// `0.0..=1.0`, multiplying the stroke's coverage.
+    pub opacity: f32,
+    pub align: StrokeAlign,
+    pub cap: LineCap,
+    pub join: LineJoin,
+    /// The miter limit as a multiple of the width, `1.0..=500.0`. Validated;
+    /// joins render round in this version (see the module documentation).
+    pub miter_limit: f32,
+    /// At most 32 lengths, each `0.0..=10000.0` widths, alternating on/off
+    /// starting on; their total is at least `0.01` widths. Empty is solid.
+    pub dashes: Vec<f32>,
+    /// Dash offset in widths.
+    pub dash_offset: f32,
+    /// An optional variable-width profile: the stroke width at a point
+    /// is `width` times the profile's multiplier at that point's
+    /// arc-length fraction along its subpath (`0` at the subpath start,
+    /// `1` at its end; a closed subpath measures around the loop). The
+    /// live rasteriser applies it by the nearest segment's fraction;
+    /// `crate::vector_ops::outline_stroke` outlines it, the width
+    /// read at each vertex. `None` is a constant width.
+    pub width_profile: Option<WidthProfile>,
+}
+
+/// Where a stroke sits relative to its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum StrokeAlign {
+    Inside,
+    Center,
+    Outside,
+}
+
+/// How a stroke ends at an open subpath's ends (dash ends are always butt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+/// How a stroke joins at a vertex. Validated and stated; joins render round
+/// in this version (segment-union distance — see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// A parametric ("live") shape: the [`VectorPath`] it generates is
+/// [`live_shape_path`]'s. Rectangles are `[x, y, w, h]` in layer pixels with
+/// corner radii `[tl, tr, br, bl]` (scaled down uniformly where adjacent
+/// radii would exceed a side, CSS-style, negatives read as 0).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum LiveShape {
+    Rect {
+        rect: [f32; 4],
+        radii: [f32; 4],
+    },
+    /// The ellipse inscribed in the rectangle.
+    Ellipse {
+        rect: [f32; 4],
+    },
+    /// A regular polygon or star inscribed in the rectangle's ellipse, a
+    /// vertex at the top centre; `star_ratio` is the inner/outer radius
+    /// (`1` a plain polygon). `sides` below 3 reads as 3 here — this helper
+    /// has no error channel, unlike `DocumentLayerKind::Vector` validation.
+    Polygon {
+        rect: [f32; 4],
+        sides: u32,
+        star_ratio: f32,
+    },
+    /// An isosceles triangle filling the rectangle: apex at the centre of
+    /// the top edge, then bottom-right, then bottom-left.
+    Triangle {
+        rect: [f32; 4],
+    },
+}
+
+/// The path a [`LiveShape`] generates: one closed subpath, corner or smooth
+/// knots, clockwise on screen (y down). Rectangles may be given with a
+/// negative width/height (extending left/up from the origin); the ellipse
+/// and polygon are inscribed in the rectangle's ellipse. A `star_ratio`
+/// outside `0.0..=1.0` is clamped into it; a non-star (0 or 1) is a plain
+/// polygon.
+pub fn live_shape_path(shape: &LiveShape) -> VectorPath {
+    let corner = |p: [f32; 2]| Knot {
+        anchor: p,
+        in_ctrl: p,
+        out_ctrl: p,
+    };
+    let one = |knots: Vec<Knot>| VectorPath {
+        subpaths: vec![Subpath {
+            closed: true,
+            knots,
+            op: PathOp::Combine,
+        }],
+        fill_rule: FillRule::NonZero,
+        inverted: false,
+    };
+    // Normalise a negative size to extending left/up from (x, y), as
+    // PhotoCraft's shapes do.
+    let norm = |r: [f32; 4]| {
+        let (mut x, mut y, mut w, mut h) = (r[0], r[1], r[2], r[3]);
+        if w < 0.0 {
+            x += w;
+            w = -w;
+        }
+        if h < 0.0 {
+            y += h;
+            h = -h;
+        }
+        [x, y, w, h]
+    };
+    match *shape {
+        LiveShape::Rect { rect, radii } => {
+            let [x, y, w, h] = norm(rect);
+            let r = clamp_radii(w, h, radii);
+            if r.iter().all(|&v| v <= 0.0) {
+                return one(vec![
+                    corner([x, y]),
+                    corner([x + w, y]),
+                    corner([x + w, y + h]),
+                    corner([x, y + h]),
+                ]);
+            }
+            const KAPPA: f32 = 0.552_284_7;
+            let (x1, y1) = (x + w, y + h);
+            let [tl, tr, br, bl] = r;
+            let mut knots: Vec<Knot> = Vec::new();
+            // Each corner arc end-point pair, clockwise from the top edge's
+            // right end (PhotoCraft `rounded_rect` with f32 knots).
+            let arc = |knots: &mut Vec<Knot>,
+                       start: [f32; 2],
+                       end: [f32; 2],
+                       cs: [f32; 2],
+                       ce: [f32; 2],
+                       rad: f32| {
+                if rad <= 0.0 {
+                    knots.push(corner(start));
+                    return;
+                }
+                knots.push(Knot {
+                    anchor: start,
+                    in_ctrl: start,
+                    out_ctrl: cs,
+                });
+                knots.push(Knot {
+                    anchor: end,
+                    in_ctrl: ce,
+                    out_ctrl: end,
+                });
+            };
+            arc(
+                &mut knots,
+                [x1 - tr, y],
+                [x1, y + tr],
+                [x1 - tr + KAPPA * tr, y],
+                [x1, y + tr - KAPPA * tr],
+                tr,
+            );
+            arc(
+                &mut knots,
+                [x1, y1 - br],
+                [x1 - br, y1],
+                [x1, y1 - br + KAPPA * br],
+                [x1 - br, y1],
+                br,
+            );
+            arc(
+                &mut knots,
+                [x + bl, y1],
+                [x, y1 - bl],
+                [x + bl - KAPPA * bl, y1],
+                [x, y1 - bl + KAPPA * bl],
+                bl,
+            );
+            arc(
+                &mut knots,
+                [x, y + tl],
+                [x + tl, y],
+                [x, y + tl - KAPPA * tl],
+                [x + tl - KAPPA * tl, y],
+                tl,
+            );
+            // Rotate the last knot (the top-left arc's end) to the front,
+            // then drop duplicated consecutive anchors.
+            if !knots.is_empty() {
+                let last = knots.pop().unwrap_or(corner([x, y]));
+                knots.insert(0, last);
+            }
+            let mut out: Vec<Knot> = Vec::with_capacity(knots.len());
+            for kn in knots {
+                if let Some(l) = out.last_mut()
+                    && l.anchor == kn.anchor
+                {
+                    l.out_ctrl = kn.out_ctrl;
+                    continue;
+                }
+                out.push(kn);
+            }
+            if out.len() > 1 && out[0].anchor == out[out.len() - 1].anchor {
+                let l = out.pop().unwrap_or(corner([x, y]));
+                out[0].in_ctrl = l.in_ctrl;
+            }
+            one(out)
+        }
+        LiveShape::Ellipse { rect } => {
+            let [x, y, w, h] = norm(rect);
+            const KAPPA: f32 = 0.552_284_7;
+            let (rx, ry) = (w / 2.0, h / 2.0);
+            let (cx, cy) = (x + rx, y + ry);
+            let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+            let smooth = |a: [f32; 2], ic: [f32; 2], oc: [f32; 2]| Knot {
+                anchor: a,
+                in_ctrl: ic,
+                out_ctrl: oc,
+            };
+            one(vec![
+                smooth([cx, cy - ry], [cx - kx, cy - ry], [cx + kx, cy - ry]),
+                smooth([cx + rx, cy], [cx + rx, cy - ky], [cx + rx, cy + ky]),
+                smooth([cx, cy + ry], [cx + kx, cy + ry], [cx - kx, cy + ry]),
+                smooth([cx - rx, cy], [cx - rx, cy + ky], [cx - rx, cy - ky]),
+            ])
+        }
+        LiveShape::Polygon {
+            rect,
+            sides,
+            star_ratio,
+        } => {
+            let [x, y, w, h] = norm(rect);
+            let sides = sides.max(3) as usize;
+            let ratio = star_ratio.clamp(0.0, 1.0);
+            let star = ratio > 0.0 && ratio < 1.0;
+            let count = if star { sides * 2 } else { sides };
+            let (rx, ry) = (w / 2.0, h / 2.0);
+            let (cx, cy) = (x + rx, y + ry);
+            let knots = (0..count)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * i as f32 / count as f32;
+                    let k = if star && i % 2 == 1 { ratio } else { 1.0 };
+                    corner([cx + rx * k * a.cos(), cy + ry * k * a.sin()])
+                })
+                .collect();
+            one(knots)
+        }
+        LiveShape::Triangle { rect } => {
+            let [x, y, w, h] = norm(rect);
+            one(vec![
+                corner([x + w / 2.0, y]),
+                corner([x + w, y + h]),
+                corner([x, y + h]),
+            ])
+        }
+    }
+}
+
+fn clamp_radii(w: f32, h: f32, radii: [f32; 4]) -> [f32; 4] {
+    let r = radii.map(|v| v.max(0.0));
+    let mut f = 1.0f32;
+    for (a, b, side) in [
+        (r[0], r[1], w),
+        (r[1], r[2], h),
+        (r[2], r[3], w),
+        (r[3], r[0], h),
+    ] {
+        if a + b > side && a + b > 0.0 {
+            f = f.min(side / (a + b));
+        }
+    }
+    r.map(|v| v * f)
+}
+
+/// The font of a `Text`/`TextOnPath` layer. A document is rendered by the
+/// graph, which shapes real fonts: state [`TextFont::Resource`]. `Builtin`
+/// and `Caller` (the single-stroke glyph tables of the old rasteriser) are
+/// refused by `kind.font`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum TextFont {
+    /// The old rasteriser's built-in single-stroke face. Refused by
+    /// `kind.font`.
+    Builtin,
+    /// A caller-supplied single-stroke face. Refused by `kind.font`.
+    Caller(GlyphFont),
+    /// A real font the caller supplies as bytes in `Resources::fonts` under
+    /// `key` (shaped and laid out by the graph's text nodes, filled rather
+    /// than stroked), with further keys tried per character in order.
+    Resource {
+        key: String,
+        fallback_fonts: Vec<String>,
+    },
+}
+
+/// A caller-supplied single-stroke font: glyphs as data, no font file
+/// and no shaping behind them (see [`TextFont`]). Coordinates are
+/// already em fractions — `1.0` is `size_px` in layer pixels — so there
+/// is no `units_per_em` to convert by; a face designed at 1000 or 2048
+/// units is scaled into fractions by whoever supplies it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GlyphFont {
+    /// At least one glyph; `ch` values unique (a duplicate refuses by
+    /// `kind.font.glyphs[i].ch`).
+    pub glyphs: Vec<GlyphDef>,
+}
+
+/// One glyph of a [`GlyphFont`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GlyphDef {
+    pub ch: char,
+    /// Advance in em fractions, finite and `> 0`. The space glyph (empty
+    /// `strokes`) carries the word-separation advance the wrap measures
+    /// with; text containing a space needs one.
+    pub advance: f32,
+    /// Stroke polylines in the em box: **x right, y DOWN from the top of
+    /// the em box**, both in em fractions (`1.0` = `size_px`) — the same
+    /// box the builtin font uses (its glyphs sit inside `0.05..=0.95`).
+    /// Glyphs may be taller than 1.0 or start above 0; nothing is
+    /// clamped to the box. A conventional face puts cap height near
+    /// `0.7` with the baseline near `0.95` (the builtin's proportions),
+    /// but that is the supplier's choice, stated here only as the
+    /// builtin's example. Each polyline needs at least one point; a
+    /// one-point polyline paints a dot of the stroke width.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+}
+
+/// One frame of a framed `Text` layer (see [`DocumentLayerKind::Text`]):
+/// a rectangle text wraps and threads through, in layer-space pixels.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TextFrame {
+    /// `[x, y, w, h]` in layer pixels; `w` and `h` finite and `> 0`. The
+    /// first frame's `[x, y]` must equal the layer kind's `at` (refused
+    /// by `kind.at` otherwise); later frames stand wherever stated.
+    pub rect: [f32; 4],
+    /// Where each laid line sits within the frame's width.
+    pub align: TextAlign,
+}
+
+/// How a laid line sits within its [`TextFrame`]'s width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum TextAlign {
+    Left,
+    Centre,
+    Right,
+}
+
+// ── Validation ───────────────────────────────────────────────────────────────
+
+pub(crate) fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+    if v.is_finite() {
+        Ok(())
+    } else {
+        Err(PixlError::invalid(
+            field,
+            format!("must be finite, got {v}"),
+        ))
+    }
+}
+
+pub(crate) fn finite2(field: &str, v: [f32; 2]) -> Result<(), PixlError> {
+    finite(&format!("{field}[0]"), v[0])?;
+    finite(&format!("{field}[1]"), v[1])
+}
+
+pub(crate) fn finite3(field: &str, v: [f32; 3]) -> Result<(), PixlError> {
+    finite(&format!("{field}[0]"), v[0])?;
+    finite(&format!("{field}[1]"), v[1])?;
+    finite(&format!("{field}[2]"), v[2])
+}
+
+pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), PixlError> {
+    match paint {
+        VectorPaint::Solid(c) => finite3(field, *c),
+        VectorPaint::LinearGradient { stops, start, end } => {
+            validate_stops(stops, field)?;
+            finite2(&format!("{field}.start"), *start)?;
+            finite2(&format!("{field}.end"), *end)
+        }
+        VectorPaint::RadialGradient {
+            stops,
+            centre,
+            radius,
+        } => {
+            validate_stops(stops, field)?;
+            finite2(&format!("{field}.centre"), *centre)?;
+            if !radius.is_finite() || *radius <= 0.0 || *radius > 1_000_000.0 {
+                return Err(PixlError::invalid(
+                    &format!("{field}.radius"),
+                    format!("must be finite, greater than 0 and at most 1000000 px, got {radius}"),
+                ));
+            }
+            Ok(())
+        }
+        VectorPaint::Pattern { scale, .. } => {
+            for (i, v) in scale.iter().enumerate() {
+                if !v.is_finite() || *v <= 0.0 || *v > 1_000_000.0 {
+                    return Err(PixlError::invalid(
+                        &format!("{field}.scale[{i}]"),
+                        format!("must be finite, greater than 0 and at most 1000000, got {v}"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result<(), PixlError> {
+    if stops.is_empty() {
+        return Err(PixlError::invalid(
+            &format!("{field}.stops"),
+            "a gradient needs at least one stop — state a stop for each colour it passes through",
+        ));
+    }
+    let mut prev: Option<f32> = None;
+    for (i, s) in stops.iter().enumerate() {
+        let sf = format!("{field}.stops[{i}]");
+        if !s.position.is_finite() || !(0.0..=1.0).contains(&s.position) {
+            return Err(PixlError::invalid(
+                &format!("{sf}.position"),
+                format!("must be finite and within 0..=1, got {}", s.position),
+            ));
+        }
+        if let Some(p) = prev
+            && s.position <= p
+        {
+            return Err(PixlError::invalid(
+                &format!("{sf}.position"),
+                format!(
+                    "stop positions must be strictly increasing, got {} after {p}",
+                    s.position
+                ),
+            ));
+        }
+        prev = Some(s.position);
+        finite3(&format!("{sf}.colour"), s.colour)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlError> {
+    if path.subpaths.is_empty() {
+        return Err(PixlError::invalid(
+            &format!("{field}.subpaths"),
+            "a vector path needs at least one subpath",
+        ));
+    }
+    for (si, sp) in path.subpaths.iter().enumerate() {
+        let sf = format!("{field}.subpaths[{si}]");
+        if sp.knots.is_empty() {
+            return Err(PixlError::invalid(
+                &format!("{sf}.knots"),
+                "a subpath needs at least one knot",
+            ));
+        }
+        for (ki, k) in sp.knots.iter().enumerate() {
+            let kf = format!("{sf}.knots[{ki}]");
+            finite2(&format!("{kf}.anchor"), k.anchor)?;
+            finite2(&format!("{kf}.in_ctrl"), k.in_ctrl)?;
+            finite2(&format!("{kf}.out_ctrl"), k.out_ctrl)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlError> {
+    if !s.width.is_finite() || s.width <= 0.0 || s.width > 1_000_000.0 {
+        return Err(PixlError::invalid(
+            &format!("{field}.width"),
+            format!(
+                "must be finite, greater than 0 and at most 1000000 px, got {}",
+                s.width
+            ),
+        ));
+    }
+    validate_paint(&s.paint, &format!("{field}.paint"))?;
+    if let Some(profile) = &s.width_profile {
+        profile.validate(&format!("{field}.width_profile"))?;
+    }
+    if !(0.0..=1.0).contains(&s.opacity) {
+        return Err(PixlError::invalid(
+            &format!("{field}.opacity"),
+            format!("must be within 0..=1, got {}", s.opacity),
+        ));
+    }
+    if !s.miter_limit.is_finite() || !(1.0..=500.0).contains(&s.miter_limit) {
+        return Err(PixlError::invalid(
+            &format!("{field}.miter_limit"),
+            format!("must be finite and within 1..=500, got {}", s.miter_limit),
+        ));
+    }
+    if !s.dash_offset.is_finite() || s.dash_offset.abs() > 1_000_000.0 {
+        return Err(PixlError::invalid(
+            &format!("{field}.dash_offset"),
+            format!(
+                "must be finite and within ±1000000 widths, got {}",
+                s.dash_offset
+            ),
+        ));
+    }
+    if s.dashes.len() > 32 {
+        return Err(PixlError::invalid(
+            &format!("{field}.dashes"),
+            format!("at most 32 dash lengths, got {}", s.dashes.len()),
+        ));
+    }
+    for (i, d) in s.dashes.iter().enumerate() {
+        if !d.is_finite() || !(0.0..=10_000.0).contains(d) {
+            return Err(PixlError::invalid(
+                &format!("{field}.dashes[{i}]"),
+                format!("must be finite and within 0..=10000 widths, got {d}"),
+            ));
+        }
+    }
+    if !s.dashes.is_empty() && s.dashes.iter().sum::<f32>() < 0.01 {
+        return Err(PixlError::invalid(
+            &format!("{field}.dashes"),
+            "the dash pattern's total must be at least 0.01 widths",
+        ));
+    }
+    Ok(())
+}
+
+/// The dab ranges [`BrushStrokes`] states, checked here because its own
+/// validator is crate-private to the mask model and a disabled paint layer
+/// is still validated.
+pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), PixlError> {
+    if s.strokes.is_empty() {
+        return Err(PixlError::invalid(
+            &format!("{field}.strokes"),
+            "a paint layer needs at least one stroke",
+        ));
+    }
+    check_dab_count(
+        s.strokes.iter().map(|st| st.dabs.len()).sum(),
+        &format!("{field}.strokes"),
+    )?;
+    for (i, st) in s.strokes.iter().enumerate() {
+        let sf = format!("{field}.strokes[{i}]");
+        if st.dabs.is_empty() {
+            return Err(PixlError::invalid(
+                &format!("{sf}.dabs"),
+                "a stroke needs at least one dab",
+            ));
+        }
+        for (name, v) in [("softness", st.softness), ("flow", st.flow)] {
+            if !(0.0..=1.0).contains(&v) {
+                return Err(PixlError::invalid(
+                    &format!("{sf}.{name}"),
+                    format!("must be within 0..=1, got {v}"),
+                ));
+            }
+        }
+        validate_dabs(&st.dabs, &sf)?;
+    }
+    Ok(())
+}
+
+/// Refuse more than [`BrushStrokes::MAX_DABS`] dabs, by `field`.
+pub(crate) fn check_dab_count(total: usize, field: &str) -> Result<(), PixlError> {
+    if total > BrushStrokes::MAX_DABS {
+        return Err(PixlError::invalid(
+            field,
+            format!(
+                "at most {} dabs across every stroke, got {total} — a brush this dense belongs in a raster mask",
+                BrushStrokes::MAX_DABS
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Each dab's own ranges, by `field.dabs[j]`.
+pub(crate) fn validate_dabs(dabs: &[Dab], field: &str) -> Result<(), PixlError> {
+    for (j, d) in dabs.iter().enumerate() {
+        let df = format!("{field}.dabs[{j}]");
+        for (name, v) in [("x", d.x), ("y", d.y)] {
+            if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
+                return Err(PixlError::invalid(
+                    &format!("{df}.{name}"),
+                    format!("must be finite and within -1..=2 (fractions of the frame), got {v}"),
+                ));
+            }
+        }
+        if !d.radius.is_finite() || d.radius <= 0.0 || d.radius > 1.0 {
+            return Err(PixlError::invalid(
+                &format!("{df}.radius"),
+                format!(
+                    "must be finite, greater than 0 and at most 1, got {}",
+                    d.radius
+                ),
+            ));
+        }
+        if !(0.0..=1.0).contains(&d.pressure) {
+            return Err(PixlError::invalid(
+                &format!("{df}.pressure"),
+                format!("must be within 0..=1, got {}", d.pressure),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A number held to a stated range, by `field`.
+fn within(field: &str, v: f32, range: std::ops::RangeInclusive<f32>) -> Result<(), PixlError> {
+    if range.contains(&v) {
+        return Ok(());
+    }
+    Err(PixlError::invalid(
+        field,
+        format!(
+            "must be finite and within {}..={}, got {v}",
+            range.start(),
+            range.end()
+        ),
+    ))
+}
+
+/// The pen's states at one stroke's dabs, by `field`: one a dab.
+pub(crate) fn validate_pen_states(
+    states: &[PenState],
+    dabs: usize,
+    field: &str,
+) -> Result<(), PixlError> {
+    if states.len() != dabs {
+        return Err(PixlError::invalid(
+            field,
+            format!("must hold one state a dab: {dabs}, got {}", states.len()),
+        ));
+    }
+    for (j, s) in states.iter().enumerate() {
+        let at = |name: &str| format!("{field}[{j}].{name}");
+        within(&at("tilt_degrees"), s.tilt_degrees, 0.0..=90.0)?;
+        finite(&at("azimuth_degrees"), s.azimuth_degrees)?;
+        finite(&at("rotation_degrees"), s.rotation_degrees)?;
+        within(&at("speed"), s.speed, 0.0..=f32::MAX)?;
+    }
+    Ok(())
+}
+
+/// [`Pen`]'s ranges, and a state for each dab of `s`.
+pub(crate) fn validate_pen(pen: &Pen, s: &BrushStrokes, field: &str) -> Result<(), PixlError> {
+    let Pen::Stated { states, response } = pen else {
+        return Ok(());
+    };
+    let field = format!("{field}.Stated");
+    if states.len() != s.strokes.len() {
+        return Err(PixlError::invalid(
+            &format!("{field}.states"),
+            format!(
+                "must hold one row a stroke: {}, got {}",
+                s.strokes.len(),
+                states.len()
+            ),
+        ));
+    }
+    for (i, (row, st)) in states.iter().zip(&s.strokes).enumerate() {
+        validate_pen_states(row, st.dabs.len(), &format!("{field}.states[{i}]"))?;
+    }
+    for (name, v, range) in [
+        ("tilt_size", response.tilt_size, -1.0..=4.0),
+        ("tilt_opacity", response.tilt_opacity, -1.0..=1.0),
+        ("speed_size", response.speed_size, -1.0..=4.0),
+        ("speed_opacity", response.speed_opacity, -1.0..=1.0),
+        (
+            "full_speed",
+            response.full_speed,
+            f32::MIN_POSITIVE..=f32::MAX,
+        ),
+    ] {
+        within(&format!("{field}.response.{name}"), v, range)?;
+    }
+    Ok(())
+}
+
+/// [`PaintDynamics`] ranges, by field (`seed` is any `u32`).
+pub(crate) fn validate_dynamics(d: &PaintDynamics, field: &str) -> Result<(), PixlError> {
+    for (name, v) in [
+        ("size_jitter", d.size_jitter),
+        ("opacity_jitter", d.opacity_jitter),
+    ] {
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+            return Err(PixlError::invalid(
+                &format!("{field}.{name}"),
+                format!("must be finite and within 0..=1, got {v}"),
+            ));
+        }
+    }
+    if !d.scatter.is_finite() || !(0.0..=0.5).contains(&d.scatter) {
+        return Err(PixlError::invalid(
+            &format!("{field}.scatter"),
+            format!(
+                "must be finite and within 0..=0.5 (a fraction of the frame's shorter side), got {}",
+                d.scatter
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A [`PaintTip`]'s numbers, by field; and a bitmap's strokes have no
+/// softness, refused by `strokes`.
+pub(crate) fn validate_tip(tip: &PaintTip, s: &BrushStrokes, field: &str) -> Result<(), PixlError> {
+    let bitmap = match tip {
+        PaintTip::Round => return Ok(()),
+        PaintTip::Square { angle_degrees } | PaintTip::Flat { angle_degrees } => {
+            return finite(&format!("{field}.angle_degrees"), *angle_degrees);
+        }
+        PaintTip::Bitmap(bitmap) => bitmap,
+    };
+    finite(
+        &format!("{field}.Bitmap.angle_degrees"),
+        bitmap.angle_degrees,
+    )?;
+    if let Some(g) = &bitmap.grain {
+        within(
+            &format!("{field}.Bitmap.grain.scale"),
+            g.scale,
+            0.01..=100.0,
+        )?;
+        within(&format!("{field}.Bitmap.grain.depth"), g.depth, 0.0..=1.0)?;
+    }
+    match s.strokes.iter().position(|st| st.softness != 0.0) {
+        Some(i) => Err(PixlError::invalid(
+            &format!("strokes.strokes[{i}].softness"),
+            "must be 0 under a bitmap tip: the picture is the falloff",
+        )),
+        None => Ok(()),
+    }
+}
+
+// ── Layer content ────────────────────────────────────────────────────────────
+
+/// A layer's picture in layer space: straight-alpha RGBA, `origin` the
+/// layer-space coordinates of its top-left corner (pixel centres at
+/// `origin + i + 0.5`). An empty content (`width` 0) samples transparent.
+pub(crate) struct Content {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) origin: [f64; 2],
+    pub(crate) data: Vec<f32>,
+}
+
+impl Content {
+    fn empty() -> Content {
+        Content {
+            width: 0,
+            height: 0,
+            origin: [0.0, 0.0],
+            data: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// The layer-space rectangle this content covers: `(x0, y0, x1, y1)`.
+    pub(crate) fn rect(&self) -> [f64; 4] {
+        [
+            self.origin[0],
+            self.origin[1],
+            self.origin[0] + f64::from(self.width),
+            self.origin[1] + f64::from(self.height),
+        ]
+    }
+}
+
+/// An image layer's content: the picture read, resolved and linearised
+/// exactly as an overlay's is (see `overlay::plan_one`), at its own size.
+pub(crate) fn image_content(
+    source: &RasterRef,
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Content, PixlError> {
+    let at = format!("{field}.kind.source");
+    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, ctx.cap)?;
+    let format = source.format_name();
+    let resolved =
+        crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColorSpaceRef::Srgb);
+    if resolved.is_hdr() {
+        return Err(PixlError::unsupported(
+            "hdr image layer",
+            format!(
+                "{source_field}: the picture is {}, and a layer is placed with 1.0 at the document's white — give it as an SDR {format}",
+                resolved.describe()
+            ),
+        ));
+    }
+    cms::check_embedded(
+        &resolved,
+        resize::colour_channels(img.channels),
+        &source_field,
+        &format!(
+            "an image layer takes no colour override — re-tag the {format} with convert's color: ColorPolicy::Assign {{ to }} and send that"
+        ),
+    )?;
+    let own = resize::colour_channels(img.channels);
+    let threads = ctx.threads;
+    let (colour_bytes, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);
+    let n = img.width as usize * img.height as usize;
+    let alpha = match alpha {
+        Some(a) => resize::alpha_to_f32(&a, img.depth, threads),
+        None => vec![1.0; n],
+    };
+    let profile = cms::source_profile(&resolved, own == 1)?;
+    let known = match resolved.icc {
+        Some(_) => None,
+        None => resolved.space.clone(),
+    };
+    let mut colour = cms::to_linear_f32(
+        &colour_bytes,
+        own,
+        img.depth,
+        &profile,
+        known.as_ref(),
+        threads,
+    )?;
+    if own == 1 {
+        colour = colour.iter().flat_map(|&v| [v, v, v]).collect();
+    }
+    let mut data = vec![0.0f32; n * 4];
+    for (px, (rgb, &a)) in data
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(colour.as_chunks::<3>().0.iter().zip(&alpha))
+    {
+        px[0] = rgb[0];
+        px[1] = rgb[1];
+        px[2] = rgb[2];
+        px[3] = a.clamp(0.0, 1.0);
+    }
+    Ok(Content {
+        width: img.width,
+        height: img.height,
+        origin: [0.0, 0.0],
+        data,
+    })
+}
+
+/// The coverage of painted strokes over `ctx.rect` (the canvas when there is
+/// none), one sample a pixel: the pen, then the dynamics, then the tip.
+pub(crate) fn paint_coverage(
+    strokes: &BrushStrokes,
+    pen: &Pen,
+    dynamics: &PaintDynamics,
+    tip: &PaintTip,
+    ctx: &RunCtx<'_>,
+) -> Result<Vec<f32>, PixlError> {
+    let plan = paint_plan(strokes, pen, dynamics, tip, ctx)?;
+    let canvas = GraphRect::new(0, 0, ctx.width, ctx.height);
+    let rect = ctx.rect.unwrap_or(canvas).intersect(canvas);
+    let window = crate::graph::nodes::planes::window_of(canvas, rect);
+    let mut cover = vec![0.0f32; rect.pixels()];
+    plan.render(&window, &mut cover, ctx.threads);
+    Ok(cover)
+}
+
+/// Painted strokes placed on the canvas. Refused by `strokes` when they cover
+/// too much and by `tip` when its pictures cannot be read.
+pub(crate) fn paint_plan(
+    strokes: &BrushStrokes,
+    pen: &Pen,
+    dynamics: &PaintDynamics,
+    tip: &PaintTip,
+    ctx: &RunCtx<'_>,
+) -> Result<StrokePlan, PixlError> {
+    let mut index = 0;
+    let (strokes, turns) = strokes
+        .strokes
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let first = index;
+            index += st.dabs.len() as u64;
+            let (dabs, turns) = (0..st.dabs.len())
+                .map(|k| {
+                    let (dab, turn) = pen_dab(
+                        &st.dabs,
+                        k,
+                        &pen.at(i, k),
+                        tip.angle_degrees(),
+                        (ctx.width, ctx.height),
+                    );
+                    let dab = jittered(&dab, first + k as u64, dynamics, ctx.width, ctx.height);
+                    (dab, turn)
+                })
+                .unzip();
+            (
+                BrushStroke {
+                    dabs,
+                    softness: st.softness,
+                    flow: st.flow,
+                },
+                turns,
+            )
+        })
+        .unzip();
+    mask_stroke::plan(
+        &BrushStrokes { strokes },
+        "strokes",
+        ctx.width,
+        ctx.height,
+        Brush {
+            stamp: read_tip(tip, ctx)?,
+            turns: Turns::PerDab(turns),
+        },
+    )
+}
+
+// ── Paint dynamics, tips, pickup and pattern painting ────────────────────────
+//
+// The paint kinds' section. Coverage is `mask_stroke`'s plan under every tip;
+// the pickup model lays the same segments down in order, so every value is a
+// function of its inputs alone at any thread count.
+
+impl PaintTip {
+    /// The angle it faces before the pen turns it, degrees.
+    pub(crate) fn angle_degrees(&self) -> f32 {
+        match self {
+            PaintTip::Round => 0.0,
+            PaintTip::Square { angle_degrees } | PaintTip::Flat { angle_degrees } => *angle_degrees,
+            PaintTip::Bitmap(b) => b.angle_degrees,
+        }
+    }
+}
+
+impl Pen {
+    /// The state at dab `k` of stroke `i` and what it does (validated: there
+    /// is one).
+    pub(crate) fn at(&self, i: usize, k: usize) -> Option<(PenState, PenResponse)> {
+        match self {
+            Pen::Unstated => None,
+            Pen::Stated { states, response } => Some((states[i][k], *response)),
+        }
+    }
+}
+
+/// Dab `k` of a stroke after [`PenResponse`], and the way its tip faces.
+pub(crate) fn pen_dab(
+    dabs: &[Dab],
+    k: usize,
+    pen: &Option<(PenState, PenResponse)>,
+    angle_degrees: f32,
+    frame: (u32, u32),
+) -> (Dab, [f64; 2]) {
+    let faced = |degrees: f64| {
+        let (sin, cos) = (f64::from(angle_degrees) + degrees).to_radians().sin_cos();
+        [cos, sin]
+    };
+    let Some((state, r)) = pen else {
+        return (dabs[k], faced(0.0));
+    };
+    let tilt = state.tilt_degrees / 90.0;
+    let speed = (state.speed / r.full_speed).min(1.0);
+    let size = (1.0 + r.tilt_size * tilt) * (1.0 + r.speed_size * speed);
+    let opacity = (1.0 + r.tilt_opacity * tilt) * (1.0 + r.speed_opacity * speed);
+    let turn = match r.turn {
+        TipTurn::Fixed => 0.0,
+        TipTurn::Azimuth => f64::from(state.azimuth_degrees),
+        TipTurn::Rotation => f64::from(state.rotation_degrees),
+        TipTurn::Travel => {
+            let (from, to) = (k.saturating_sub(1), k.max(1).min(dabs.len() - 1));
+            let along = |a: f32, b: f32, side: u32| (f64::from(b) - f64::from(a)) * f64::from(side);
+            along(dabs[from].y, dabs[to].y, frame.1)
+                .atan2(along(dabs[from].x, dabs[to].x, frame.0))
+                .to_degrees()
+        }
+    };
+    let dab = Dab {
+        radius: dabs[k].radius * size.max(1.0 / 1024.0),
+        pressure: (dabs[k].pressure * opacity).clamp(0.0, 1.0),
+        ..dabs[k]
+    };
+    (dab, faced(turn))
+}
+
+/// A tip with its pictures read, by `tip.Bitmap`.
+pub(crate) fn read_tip(tip: &PaintTip, ctx: &RunCtx<'_>) -> Result<Stamp, PixlError> {
+    let read = |source: &RasterRef, ink: TipInk, field: &str| -> Result<Texture, PixlError> {
+        let (img, at) = mask_run::read_raster_image(source, field, ctx.cap)?;
+        let (grey, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, ctx.threads);
+        let samples = match ink {
+            TipInk::Alpha => alpha.ok_or_else(|| {
+                PixlError::invalid(&at, "the picture has no alpha channel to take the ink from")
+            })?,
+            TipInk::Light | TipInk::Dark => {
+                if resize::colour_channels(img.channels) != 1 {
+                    return Err(PixlError::invalid(
+                        &at,
+                        "the picture is in colour; ink is read from a grey one",
+                    ));
+                }
+                grey.into_owned()
+            }
+        };
+        let mut data = resize::alpha_to_f32(&samples, img.depth, ctx.threads);
+        match ink {
+            TipInk::Alpha | TipInk::Light => {}
+            TipInk::Dark => data.iter_mut().for_each(|v| *v = 1.0 - *v),
+        }
+        Ok(Texture {
+            width: img.width,
+            height: img.height,
+            data,
+        })
+    };
+    Ok(match tip {
+        PaintTip::Round => Stamp::Round,
+        PaintTip::Square { .. } => Stamp::Square,
+        PaintTip::Flat { .. } => Stamp::Flat,
+        PaintTip::Bitmap(b) => Stamp::Bitmap {
+            mask: read(&b.source, b.ink, "tip.Bitmap.source")?,
+            grain: match &b.grain {
+                Some(g) => Some(Grain {
+                    texture: read(&g.source, g.ink, "tip.Bitmap.grain.source")?,
+                    scale: f64::from(g.scale),
+                    depth: f64::from(g.depth),
+                }),
+                None => None,
+            },
+        },
+    })
+}
+
+/// Streams of [`paint_hash01`], PhotoCraft's `rng.rs` numbering.
+const PAINT_STREAM_SIZE: u64 = 1;
+const PAINT_STREAM_SCATTER_X: u64 = 6;
+const PAINT_STREAM_SCATTER_Y: u64 = 7;
+const PAINT_STREAM_OPACITY: u64 = 9;
+
+/// `hash01(seed, index, stream)` in `0..1`: the SplitMix64 finaliser
+/// `color::grade::dissolve_fraction` runs on a key mixing the seed (high
+/// half), the dab index and the stream under odd multipliers — the
+/// engine's pattern, PhotoCraft `rng.rs`'s shape. A pure function of its
+/// inputs, so a dab's jitter never depends on threading or chunking.
+fn paint_hash01(seed: u32, index: u64, stream: u64) -> f32 {
+    let key = (u64::from(seed) << 32)
+        ^ index.wrapping_mul(0xD1B5_4A32_D192_ED03)
+        ^ stream.wrapping_mul(0x8CB9_2BA7_2F3D_8DD7);
+    crate::color::grade::dissolve_fraction(key)
+}
+
+/// Dab `i` (counted across every stroke, in order) under [`PaintDynamics`]:
+/// see its docs for the formulas. Identity dynamics return the dab bit for
+/// bit.
+pub(crate) fn jittered(
+    d: &Dab,
+    i: u64,
+    dynamics: &PaintDynamics,
+    frame_width: u32,
+    frame_height: u32,
+) -> Dab {
+    let shorter = frame_width.min(frame_height) as f32;
+    let size_factor = (1.0
+        + (paint_hash01(dynamics.seed, i, PAINT_STREAM_SIZE) - 0.5) * 2.0 * dynamics.size_jitter)
+        .max(1.0 / 1024.0);
+    let pressure_factor = 1.0
+        + (paint_hash01(dynamics.seed, i, PAINT_STREAM_OPACITY) - 0.5)
+            * 2.0
+            * dynamics.opacity_jitter;
+    // Uniform disc of radius scatter × shorter side: angle from one hash,
+    // radius from √(another).
+    let angle = paint_hash01(dynamics.seed, i, PAINT_STREAM_SCATTER_X) * 2.0 * std::f32::consts::PI;
+    let disc =
+        dynamics.scatter * shorter * paint_hash01(dynamics.seed, i, PAINT_STREAM_SCATTER_Y).sqrt();
+    Dab {
+        x: d.x + disc * angle.cos() / frame_width as f32,
+        y: d.y + disc * angle.sin() / frame_height as f32,
+        radius: d.radius * size_factor,
+        pressure: (d.pressure * pressure_factor).clamp(0.0, 1.0),
+    }
+}
+
+/// The pixel box `segment` can reach under `stamp`, cut to `rect`.
+pub(crate) fn segment_box(segment: &Segment, stamp: &Stamp, rect: GraphRect) -> GraphRect {
+    let (x0, y0, x1, y1) = segment.reach(stamp);
+    GraphRect::around(x0, y0, x1, y1).intersect(rect)
+}
+
+/// The document-clipped pixel rectangle `strokes` can reach: dab centres
+/// (frame fractions) grown by `extent × radius-as-fraction-of-shorter`.
+/// `None` when no dab reaches the document.
+pub(crate) fn strokes_window(
+    strokes: &BrushStrokes,
+    width: u32,
+    height: u32,
+    extent: f64,
+) -> Option<MaskBounds> {
+    let shorter = f64::from(width.min(height));
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for st in &strokes.strokes {
+        for d in &st.dabs {
+            let (cx, cy) = (
+                f64::from(d.x) * f64::from(width),
+                f64::from(d.y) * f64::from(height),
+            );
+            let r = f64::from(d.radius) * shorter * extent;
+            lo[0] = lo[0].min(cx - r);
+            lo[1] = lo[1].min(cy - r);
+            hi[0] = hi[0].max(cx + r);
+            hi[1] = hi[1].max(cy + r);
+        }
+    }
+    // Clipped to the document rectangle in layer space (module docs).
+    let x0 = lo[0].floor().max(0.0) as u32;
+    let y0 = lo[1].floor().max(0.0) as u32;
+    let x1 = hi[0].ceil().min(f64::from(width)) as u32;
+    let y1 = hi[1].ceil().min(f64::from(height)) as u32;
+    (x1 > x0 && y1 > y0).then_some(MaskBounds {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// The pixels [`backdrop_at`] can sample for `strokes`: every dab's
+/// edge-clamped bilinear neighbours, unioned, on the canvas grid. A dab
+/// off the canvas (fractions `-1..=2`) samples the canvas edge pixel it
+/// clamps to, so its footprint is that pixel — never the dab's own place.
+/// Empty when a stroke has no dab (validation refuses those first).
+pub(crate) fn pickup_sample_rect(strokes: &BrushStrokes, width: u32, height: u32) -> GraphRect {
+    let mut rect = GraphRect::new(0, 0, 0, 0);
+    if width == 0 || height == 0 {
+        return rect;
+    }
+    let neighbours = |p: f64, side: u32| -> (i64, i64) {
+        let f = (p - 0.5).clamp(0.0, f64::from(side) - 1.0);
+        let lo = f.floor() as i64;
+        (lo, (lo + 1).min(i64::from(side) - 1))
+    };
+    for st in &strokes.strokes {
+        for d in &st.dabs {
+            let (x0, x1) = neighbours(f64::from(d.x) * f64::from(width), width);
+            let (y0, y1) = neighbours(f64::from(d.y) * f64::from(height), height);
+            rect = rect.union(GraphRect::span(x0, y0, x1 + 1, y1 + 1));
+        }
+    }
+    rect
+}
+
+/// Round-tip coverage of `strokes` over its window, for the kinds that
+/// read coverage off the plan (`Erase`, `PatternPaint`): `None` when the
+/// strokes reach no document pixel.
+pub(crate) fn round_coverage(
+    strokes: &BrushStrokes,
+    kind_field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Option<(MaskBounds, Vec<f32>)>, PixlError> {
+    let Some(rect) = strokes_window(strokes, ctx.width, ctx.height, 1.0) else {
+        return Ok(None);
+    };
+    let plan = mask_stroke::plan(strokes, kind_field, ctx.width, ctx.height, Brush::ROUND)?;
+    let window = Window {
+        frame_width: ctx.width,
+        frame_height: ctx.height,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
+    let mut cover = vec![0.0f32; rect.width as usize * rect.height as usize];
+    plan.render(&window, &mut cover, ctx.threads);
+    Ok(Some((rect, cover)))
+}
+
+/// The backdrop's colour at frame point `(cx, cy)` (pixels, pixel
+/// centres at `i + 0.5`), bilinear over the canvas-edge-clamped
+/// neighbours — the pickup sample of the Smudge/Mixer model. `backdrop`
+/// covers `rect` (the input's own rectangle, origin included); a neighbour
+/// outside it samples `0`, which the pickup footprint reach keeps from
+/// happening for a dab sample. Where `rect` is the canvas this is the
+/// old cut-to-canvas sample, unchanged.
+pub(crate) fn backdrop_at(
+    backdrop: &[f32],
+    rect: GraphRect,
+    width: u32,
+    height: u32,
+    cx: f64,
+    cy: f64,
+) -> [f32; 3] {
+    if width == 0 || height == 0 || rect.is_empty() {
+        return [0.0; 3];
+    }
+    let fx = (cx - 0.5).clamp(0.0, f64::from(width) - 1.0);
+    let fy = (cy - 0.5).clamp(0.0, f64::from(height) - 1.0);
+    let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+    let (x1, y1) = (
+        (x0 + 1).min(i64::from(width) - 1),
+        (y0 + 1).min(i64::from(height) - 1),
+    );
+    let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+    let at = |x: i64, y: i64| {
+        let (lx, ly) = (x - rect.x, y - rect.y);
+        if lx < 0 || ly < 0 || lx >= i64::from(rect.width) || ly >= i64::from(rect.height) {
+            return [0.0f32; 3];
+        }
+        let k = (ly as usize * rect.width as usize + lx as usize) * 3;
+        [backdrop[k], backdrop[k + 1], backdrop[k + 2]]
+    };
+    let (c00, c10, c01, c11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+    [0, 1, 2].map(|i| {
+        let top = f64::from(c00[i]) + tx * (f64::from(c10[i]) - f64::from(c00[i]));
+        let bot = f64::from(c01[i]) + tx * (f64::from(c11[i]) - f64::from(c01[i]));
+        (top + ty * (bot - top)) as f32
+    })
+}
+
+/// Where a pickup stroke's colour starts: the backdrop at its first dab
+/// (Smudge) or the loaded paint colour (Mixer).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PickupInit {
+    Backdrop,
+    Colour([f32; 3]),
+}
+
+/// The canvas a pickup reads: its size and the backdrop's colour (three
+/// samples a pixel) on `rect`.
+#[derive(Clone, Copy)]
+pub(crate) struct PickupCanvas<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) backdrop: &'a [f32],
+    pub(crate) rect: GraphRect,
+}
+
+impl PickupCanvas<'_> {
+    fn at(&self, p: (f64, f64)) -> [f32; 3] {
+        backdrop_at(self.backdrop, self.rect, self.width, self.height, p.0, p.1)
+    }
+}
+
+/// The colour a stroke carries along the pickup model stated on
+/// [`DocumentLayerKind::Smudge`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pickup {
+    pub(crate) colour: [f32; 3],
+    pub(crate) rate: f32,
+}
+
+impl Pickup {
+    /// What it carries where the stroke starts, frame point `p`.
+    pub(crate) fn start(init: PickupInit, rate: f32, p: (f64, f64), canvas: PickupCanvas) -> Self {
+        Pickup {
+            colour: match init {
+                PickupInit::Backdrop => canvas.at(p),
+                PickupInit::Colour(c) => c,
+            },
+            rate,
+        }
+    }
+
+    /// Past `segment`: moved toward the backdrop at its end dab by `rate`.
+    pub(crate) fn pass(&mut self, segment: &Segment, canvas: PickupCanvas) {
+        let end = canvas.at((segment.a.0 + segment.d.0, segment.a.1 + segment.d.1));
+        for (c, end) in self.colour.iter_mut().zip(end) {
+            *c = (f64::from(*c) + f64::from(self.rate) * (f64::from(end) - f64::from(*c))) as f32;
+        }
+    }
+}
+
+/// A segment and what it lays down.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Laid {
+    pub(crate) segment: Segment,
+    pub(crate) colour: [f32; 3],
+    pub(crate) flow: f64,
+    pub(crate) softness: f64,
+}
+
+impl Laid {
+    /// Source-over straight RGBA `px` at the pixel centre `(x, y)`, at the
+    /// segment's coverage times its flow.
+    #[inline]
+    pub(crate) fn over(&self, px: &mut [f32], x: f64, y: f64) {
+        let cov = self.flow * self.segment.at(x, y, self.softness, &Stamp::Round);
+        let a_old = f64::from(px[3]);
+        let a_new = cov + a_old * (1.0 - cov);
+        if cov <= 0.0 || a_new <= 0.0 {
+            return;
+        }
+        for (v, c) in px.iter_mut().zip(self.colour) {
+            *v = ((f64::from(c) * cov + f64::from(*v) * a_old * (1.0 - cov)) / a_new) as f32;
+        }
+        px[3] = a_new as f32;
+    }
+
+    /// Laid over `data`, straight RGBA on `rect`.
+    pub(crate) fn lay(&self, data: &mut [f32], rect: GraphRect) {
+        let b = segment_box(&self.segment, &Stamp::Round, rect);
+        for y in b.y..b.bottom() {
+            for x in b.x..b.right() {
+                let k = (y - rect.y) as usize * rect.width as usize + (x - rect.x) as usize;
+                self.over(&mut data[k * 4..k * 4 + 4], x as f64 + 0.5, y as f64 + 0.5);
+            }
+        }
+    }
+}
+
+/// A stroke's dabs in frame pixels, under a round tip.
+pub(crate) fn placed_round(dabs: &[Dab], width: u32, height: u32) -> Vec<Placed> {
+    dabs.iter()
+        .map(|d| Placed::of(d, [1.0, 0.0], width, height))
+        .collect()
+}
+
+/// Every segment of `strokes` with the colour it lays down, in order. Each
+/// depends on the one before, wherever it lies.
+pub(crate) fn pickup_segments(
+    strokes: &BrushStrokes,
+    init: PickupInit,
+    rate: f32,
+    canvas: PickupCanvas,
+) -> Vec<Laid> {
+    let mut laid = Vec::new();
+    for st in &strokes.strokes {
+        let placed = placed_round(&st.dabs, canvas.width, canvas.height);
+        let mut pickup = Pickup::start(init, rate, placed[0].at, canvas);
+        for (i, j) in Stamp::Round.pairs(0, placed.len()) {
+            let segment = Segment::between(&placed[i], &placed[j]);
+            laid.push(Laid {
+                segment,
+                colour: pickup.colour,
+                flow: f64::from(st.flow),
+                softness: f64::from(st.softness),
+            });
+            pickup.pass(&segment, canvas);
+        }
+    }
+    laid
+}
+
+/// Smudge/Mixer content: the pickup model stated on
+/// [`DocumentLayerKind::Smudge`], straight RGBA on `rect` of the canvas.
+/// Segments paint in order (source-over at the segment's coverage × flow),
+/// so later ones lay their evolved pickup over earlier ones.
+pub(crate) fn stroke_pickup_content(
+    strokes: &BrushStrokes,
+    init: PickupInit,
+    rate: f32,
+    canvas: PickupCanvas,
+    rect: GraphRect,
+    (cancel, field): (crate::cancel::Cancel, &str),
+) -> Result<Vec<f32>, PixlError> {
+    let mut data = vec![0.0f32; rect.pixels() * 4];
+    for laid in pickup_segments(strokes, init, rate, canvas) {
+        cancel.check(field)?;
+        laid.lay(&mut data, rect);
+    }
+    Ok(data)
+}
+
+/// A pickup's strokes, valid and within the cover a stroke plan is held to
+/// ([`BrushStrokes::MAX_COVER`]): its segments are laid one by one.
+pub(crate) fn validate_pickup(
+    strokes: &BrushStrokes,
+    [width, height]: [u32; 2],
+) -> Result<(), PixlError> {
+    validate_strokes(strokes, "strokes")?;
+    mask_stroke::plan(strokes, "strokes", width, height, Brush::ROUND).map(drop)
+}
+
+/// PatternPaint content: the tile resolved exactly as a
+/// [`VectorPaint::Pattern`]'s is (the same `ResolvedPaint` sampler),
+/// sampled at document pixel centres, clipped by the strokes' round
+/// coverage — texel alpha multiplies coverage into the content alpha.
+pub(crate) fn pattern_paint_content(
+    source: &RasterRef,
+    strokes: &BrushStrokes,
+    scale: f32,
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Content, PixlError> {
+    let Some((rect, cover)) = round_coverage(strokes, &format!("{field}.kind"), ctx)? else {
+        return Ok(Content::empty());
+    };
+    let img = image_content(source, field, ctx)?;
+    let pattern = ResolvedPaint::Pattern {
+        data: img.data,
+        width: img.width,
+        height: img.height,
+        scale: [f64::from(scale), f64::from(scale)],
+    };
+    let mut data = vec![0.0f32; cover.len() * 4];
+    let rw = rect.width as usize;
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = rect.x as usize + i % rw;
+        let y = rect.y as usize + i / rw;
+        let texel = pattern.at([x as f64 + 0.5, y as f64 + 0.5]);
+        px[0] = texel[0];
+        px[1] = texel[1];
+        px[2] = texel[2];
+        px[3] = cover[i] * texel[3];
+    }
+    Ok(Content {
+        width: rect.width,
+        height: rect.height,
+        origin: [f64::from(rect.x), f64::from(rect.y)],
+        data,
+    })
+}
+
+// ── Vector rasterisation ─────────────────────────────────────────────────────
+
+/// One subpath, flattened: polyline points in f64 (no repeated closing
+/// point; a closed loop wraps to its first point).
+pub(crate) struct Flat {
+    pub(crate) pts: Vec<[f64; 2]>,
+    pub(crate) closed: bool,
+    pub(crate) op: PathOp,
+}
+
+pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
+    path.subpaths
+        .iter()
+        .enumerate()
+        .map(|(i, sp)| {
+            let mut pts: Vec<[f64; 2]> = Vec::new();
+            let n = sp.knots.len();
+            if n == 0 {
+                return Flat {
+                    pts,
+                    closed: sp.closed,
+                    op: Subpath::effective_op(path, i),
+                };
+            }
+            let seg_count = if sp.closed { n } else { n.saturating_sub(1) };
+            let pt = |p: [f32; 2]| [f64::from(p[0]), f64::from(p[1])];
+            for s in 0..seg_count {
+                let a = &sp.knots[s % n];
+                let b = &sp.knots[(s + 1) % n];
+                let (p0, c1, c2, p1) = (pt(a.anchor), pt(a.out_ctrl), pt(b.in_ctrl), pt(b.anchor));
+                let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
+                let steps = ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize;
+                if pts.is_empty() {
+                    pts.push(p0);
+                }
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let u = 1.0 - t;
+                    pts.push([
+                        u * u * u * p0[0]
+                            + 3.0 * u * u * t * c1[0]
+                            + 3.0 * u * t * t * c2[0]
+                            + t * t * t * p1[0],
+                        u * u * u * p0[1]
+                            + 3.0 * u * u * t * c1[1]
+                            + 3.0 * u * t * t * c2[1]
+                            + t * t * t * p1[1],
+                    ]);
+                }
+            }
+            if pts.len() > 1 {
+                let first = pts[0];
+                let last = *pts.last().unwrap_or(&first);
+                if sp.closed
+                    && (last[0] - first[0]).abs() < 1e-12
+                    && (last[1] - first[1]).abs() < 1e-12
+                {
+                    pts.pop();
+                }
+            }
+            Flat {
+                pts,
+                closed: sp.closed,
+                op: Subpath::effective_op(path, i),
+            }
+        })
+        .collect()
+}
+
+fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// Distance from `p` to segment `a–b`, and the clamped parameter of the
+/// closest point.
+fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let dd = d[0] * d[0] + d[1] * d[1];
+    let t = if dd <= 0.0 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd).clamp(0.0, 1.0)
+    };
+    (dist(p, [a[0] + t * d[0], a[1] + t * d[1]]), t)
+}
+
+/// Distance from `p` to a closed loop's edges.
+fn loop_dist(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
+    let n = pts.len();
+    if n == 0 {
+        return f64::INFINITY;
+    }
+    if n == 1 {
+        return dist(p, pts[0]);
+    }
+    let mut m = f64::INFINITY;
+    for i in 0..n {
+        m = m.min(seg_dist(p, pts[i], pts[(i + 1) % n]).0);
+    }
+    m
+}
+
+/// Whether `p` is inside the closed loop: ray casting (+x crossings).
+fn loop_parity(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
+    let n = pts.len();
+    let mut inside = false;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if x > p[0] {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Winding number of `p` around the closed loop.
+pub(crate) fn loop_winding(p: [f64; 2], pts: &[[f64; 2]]) -> i32 {
+    let n = pts.len();
+    let mut wn = 0i32;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+        if a[1] <= p[1] {
+            if b[1] > p[1] && cross > 0.0 {
+                wn += 1;
+            }
+        } else if b[1] <= p[1] && cross < 0.0 {
+            wn -= 1;
+        }
+    }
+    wn
+}
+
+/// The path's components: ranges of subpath indices split at every subpath
+/// that is not `Join` (the first always starts a component).
+pub(crate) fn components(flats: &[Flat]) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, f) in flats.iter().enumerate() {
+        match out.last_mut() {
+            Some(r) if i > 0 && f.op == PathOp::Join => r.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
+/// Fill coverage at `p`: each component filled under `rule`, folded in order
+/// by its head subpath's effective op, then inverted if asked.
+pub(crate) fn fill_coverage(p: [f64; 2], flats: &[Flat], rule: FillRule, inverted: bool) -> f32 {
+    let mut acc = 0.0f64;
+    for comp in components(flats) {
+        let mut inside = false;
+        let mut winding = 0i32;
+        let mut dmin = f64::INFINITY;
+        for f in &flats[comp.clone()] {
+            if f.pts.len() < 2 {
+                continue;
+            }
+            dmin = dmin.min(loop_dist(p, &f.pts));
+            match rule {
+                // The component's subpaths wind together: windings sum, so an
+                // inner subpath wound the other way cuts a hole.
+                FillRule::NonZero => winding += loop_winding(p, &f.pts),
+                FillRule::EvenOdd => {
+                    if loop_parity(p, &f.pts) {
+                        inside = !inside;
+                    }
+                }
+            }
+        }
+        if rule == FillRule::NonZero {
+            inside = winding != 0;
+        }
+        if !dmin.is_finite() {
+            continue;
+        }
+        let signed = if inside { -dmin } else { dmin };
+        let cov = (0.5 - signed).clamp(0.0, 1.0);
+        acc = match flats[comp.start].op {
+            PathOp::Combine | PathOp::Join => acc + cov - acc * cov,
+            PathOp::Subtract => acc * (1.0 - cov),
+            PathOp::Intersect => acc * cov,
+            PathOp::Exclude => acc * (1.0 - cov) + cov * (1.0 - acc),
+        };
+    }
+    let cov = if inverted { 1.0 - acc } else { acc };
+    cov.clamp(0.0, 1.0) as f32
+}
+
+/// The width multiplier a stroke's profile states at arc-length fraction
+/// `t` (1 with no profile).
+fn profile_mult(s: &VectorStroke, t: f64) -> f64 {
+    match &s.width_profile {
+        Some(profile) => f64::from(profile.at(t as f32)),
+        None => 1.0,
+    }
+}
+
+/// How far `p` lies outside an open polyline's stroke band under cap
+/// rules: the minimum, over the candidates the caps admit, of
+/// `distance − half-width at that point`. `hw_at` maps a local arc length
+/// along `pts` to the half width there, so a variable-width stroke is
+/// measured against the width at its nearest point (a stated
+/// approximation at joins, where the nearest segment decides). A `Butt`
+/// end excludes points past the endpoint. With a constant half width
+/// this is the old distance minus that width.
+fn open_excess(
+    p: [f64; 2],
+    pts: &[[f64; 2]],
+    cap_start: LineCap,
+    cap_end: LineCap,
+    hw_at: &dyn Fn(f64) -> f64,
+) -> f64 {
+    if pts.is_empty() {
+        return f64::INFINITY;
+    }
+    if pts.len() == 1 {
+        return if cap_start == LineCap::Butt && cap_end == LineCap::Butt {
+            f64::INFINITY
+        } else {
+            dist(p, pts[0]) - hw_at(0.0)
+        };
+    }
+    let mut cum: Vec<f64> = Vec::with_capacity(pts.len());
+    let mut acc = 0.0f64;
+    for w in pts.windows(2) {
+        cum.push(acc);
+        acc += dist(w[0], w[1]);
+    }
+    cum.push(acc);
+    let last = pts.len() - 2;
+    let mut m = f64::INFINITY;
+    for i in 0..pts.len() - 1 {
+        let (mut a, mut b) = (pts[i], pts[i + 1]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let dd = d[0] * d[0] + d[1] * d[1];
+        if dd <= 0.0 {
+            continue;
+        }
+        let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd;
+        if i == 0 && t < 0.0 {
+            match cap_start {
+                LineCap::Butt => continue,
+                LineCap::Round => m = m.min(dist(p, a) - hw_at(0.0)),
+                LineCap::Square => {
+                    let l = dd.sqrt();
+                    let hw = hw_at(0.0);
+                    a = [a[0] - d[0] / l * hw, a[1] - d[1] / l * hw];
+                    m = m.min(seg_dist(p, a, b).0 - hw);
+                }
+            }
+            continue;
+        }
+        if i == last && t > 1.0 {
+            match cap_end {
+                LineCap::Butt => continue,
+                LineCap::Round => m = m.min(dist(p, b) - hw_at(cum[last + 1])),
+                LineCap::Square => {
+                    let l = dd.sqrt();
+                    let hw = hw_at(cum[last + 1]);
+                    b = [b[0] + d[0] / l * hw, b[1] + d[1] / l * hw];
+                    m = m.min(seg_dist(p, a, b).0 - hw);
+                }
+            }
+            continue;
+        }
+        let (dmin, tc) = seg_dist(p, a, b);
+        m = m.min(dmin - hw_at(cum[i] + tc * dd.sqrt()));
+    }
+    m
+}
+
+/// Distance from `p` to a closed loop and the arc length around it, the
+/// closing segment included, of the closest point.
+fn loop_closest(p: [f64; 2], pts: &[[f64; 2]]) -> (f64, f64) {
+    let n = pts.len();
+    let mut closest = (f64::INFINITY, 0.0f64);
+    let mut arc = 0.0f64;
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let l = dist(a, b);
+        let (d, t) = seg_dist(p, a, b);
+        if d < closest.0 {
+            closest = (d, arc + t * l);
+        }
+        arc += l;
+    }
+    closest
+}
+
+/// The point at arc length `s` along a polyline (`loop_`, closed included).
+pub(crate) fn point_at(pts: &[[f64; 2]], s: f64, closed: bool) -> [f64; 2] {
+    if pts.is_empty() {
+        return [0.0, 0.0];
+    }
+    let mut rem = s.max(0.0);
+    let n = if closed { pts.len() } else { pts.len() - 1 };
+    for i in 0..n {
+        let a = pts[i % pts.len()];
+        let b = pts[(i + 1) % pts.len()];
+        let l = dist(a, b);
+        if rem <= l || i + 1 == n {
+            let t = if l <= 0.0 {
+                0.0
+            } else {
+                (rem / l).clamp(0.0, 1.0)
+            };
+            return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        }
+        rem -= l;
+    }
+    pts[0]
+}
+
+pub(crate) fn arc_len(pts: &[[f64; 2]], closed: bool) -> f64 {
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let n = if closed { pts.len() } else { pts.len() - 1 };
+    (0..n)
+        .map(|i| dist(pts[i % pts.len()], pts[(i + 1) % pts.len()]))
+        .sum()
+}
+
+/// A stretch of a stroke's centre line: a whole subpath, or one dash of it.
+/// What `stroke_coverage` and the device's kernel both read.
+pub(crate) struct StrokeRun {
+    pub(crate) pts: Vec<[f64; 2]>,
+    /// A loop, whose band is aligned to its edge; an open run's is centred.
+    pub(crate) closed: bool,
+    /// The caps at the first and the last point: a dash's own ends are cut.
+    pub(crate) caps: [LineCap; 2],
+    /// The arc length along the subpath where the run begins, and the
+    /// subpath's whole: where a `width_profile` is read.
+    pub(crate) from: f64,
+    pub(crate) total: f64,
+}
+
+impl StrokeRun {
+    /// The stroke's width `arc` along the run.
+    fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
+        let t = if self.total > 0.0 {
+            (self.from + arc) / self.total
+        } else {
+            0.0
+        };
+        f64::from(s.width) * profile_mult(s, t)
+    }
+}
+
+/// The most dashes and gaps one path's pattern may be laid into. Every dash is
+/// a run held in memory and measured at each covered pixel; a dashed outline
+/// drawn by hand or imported from a file has thousands.
+pub(crate) const MAX_DASH_STEPS: u32 = 262_144;
+
+/// Refuses, before any dash is laid, a pattern (pixels) that would cut a path
+/// `arc` pixels long into more than [`MAX_DASH_STEPS`] pieces.
+pub(crate) fn check_dash_steps(arc: f64, pattern: &[f64]) -> Result<(), PixlError> {
+    let period: f64 = pattern.iter().sum();
+    if arc / period * pattern.len() as f64 > f64::from(MAX_DASH_STEPS) {
+        return Err(PixlError::invalid(
+            "stroke.dashes",
+            format!(
+                "a period of {period} px along {arc} px of path makes more than {MAX_DASH_STEPS} dashes and gaps; state longer dashes or a wider stroke"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The on-intervals of arc length within `0..=total` for a pattern in pixels
+/// (on, off, …; an odd pattern is repeated once, as SVG and PDF do), starting
+/// `offset` into it. [`check_dash_steps`] bounds their number.
+pub(crate) fn dash_intervals(total: f64, pattern: &[f64], offset: f64) -> Vec<(f64, f64)> {
+    let pattern = if pattern.len() % 2 == 1 {
+        [pattern, pattern].concat()
+    } else {
+        pattern.to_vec()
+    };
+    let period: f64 = pattern.iter().sum();
+    let mut intervals = Vec::new();
+    if total <= 0.0 || period <= 0.0 {
+        return intervals;
+    }
+    let phase = offset.rem_euclid(period);
+    // Locate the pattern entry holding `phase`.
+    let (mut idx, mut acc) = (0usize, 0.0f64);
+    while idx < pattern.len() && phase >= acc + pattern[idx] {
+        acc += pattern[idx];
+        idx += 1;
+    }
+    // Consumed within `pattern[idx]`.
+    let mut used = phase - acc;
+    if idx >= pattern.len() {
+        (idx, used) = (0, 0.0);
+    }
+    let mut s = 0.0f64;
+    while s < total {
+        let end = (s + (pattern[idx] - used)).min(total);
+        if idx.is_multiple_of(2) && end > s {
+            intervals.push((s, end));
+        }
+        s = end;
+        idx = (idx + 1) % pattern.len();
+        used = 0.0;
+    }
+    intervals
+}
+
+/// The arc length at each vertex of a polyline; a loop's table ends with its
+/// whole length, back at the first point.
+pub(crate) fn arc_table(pts: &[[f64; 2]], closed: bool) -> Vec<f64> {
+    let segments = match pts.len() {
+        0 | 1 => 0,
+        n if closed => n,
+        n => n - 1,
+    };
+    std::iter::once(0.0)
+        .chain((0..segments).scan(0.0, |arc, i| {
+            *arc += dist(pts[i], pts[(i + 1) % pts.len()]);
+            Some(*arc)
+        }))
+        .collect()
+}
+
+/// The polyline from arc length `s0` to `s1` along `pts`, whose
+/// [`arc_table`] is `arcs`: both ends and the vertices strictly between.
+pub(crate) fn arc_span(pts: &[[f64; 2]], arcs: &[f64], s0: f64, s1: f64) -> Vec<[f64; 2]> {
+    let at = |s: f64| {
+        let k = arcs
+            .partition_point(|&a| a < s)
+            .clamp(1, arcs.len().max(2) - 1)
+            - 1;
+        let (a, b) = (pts[k % pts.len()], pts[(k + 1) % pts.len()]);
+        let len = arcs.get(k + 1).map_or(0.0, |end| end - arcs[k]);
+        let t = if len > 0.0 {
+            ((s - arcs[k]) / len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+    };
+    let inner = arcs.partition_point(|&a| a <= s0)..arcs.partition_point(|&a| a < s1);
+    std::iter::once(at(s0))
+        .chain(inner.map(|j| pts[j % pts.len()]))
+        .chain(std::iter::once(at(s1)))
+        .collect()
+}
+
+/// The runs `s` draws along `flats`. Refused by `stroke.dashes` past
+/// [`MAX_DASH_STEPS`].
+pub(crate) fn stroke_runs(flats: &[Flat], s: &VectorStroke) -> Result<Vec<StrokeRun>, PixlError> {
+    let in_widths = |v: f32| f64::from(v) * f64::from(s.width);
+    let pattern: Vec<f64> = s.dashes.iter().map(|&d| in_widths(d)).collect();
+    if !pattern.is_empty() {
+        let arc = flats.iter().map(|f| arc_len(&f.pts, f.closed)).sum();
+        check_dash_steps(arc, &pattern)?;
+    }
+    Ok(flats
+        .iter()
+        .filter(|f| !f.pts.is_empty())
+        .flat_map(|f| {
+            if !pattern.is_empty() {
+                return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
+            }
+            let closed = f.closed && f.pts.len() >= 2;
+            vec![StrokeRun {
+                pts: f.pts.clone(),
+                closed,
+                caps: [s.cap; 2],
+                from: 0.0,
+                total: arc_len(&f.pts, closed),
+            }]
+        })
+        .collect())
+}
+
+/// The dashes along a flattened subpath, `cap` on the path's own ends.
+/// Pattern lengths are already in pixels.
+fn dash_runs(
+    pts: &[[f64; 2]],
+    closed: bool,
+    pattern: &[f64],
+    offset: f64,
+    cap: LineCap,
+) -> Vec<StrokeRun> {
+    let arcs = arc_table(pts, closed);
+    let total_arc = arcs.last().copied().unwrap_or(0.0);
+    let end = |at_path_end: bool| if at_path_end { cap } else { LineCap::Butt };
+    dash_intervals(total_arc, pattern, offset)
+        .into_iter()
+        .map(|(s0, s1)| StrokeRun {
+            pts: arc_span(pts, &arcs, s0, s1),
+            closed: false,
+            caps: [end(!closed && s0 <= 0.0), end(!closed && s1 >= total_arc)],
+            from: s0,
+            total: total_arc,
+        })
+        .collect()
+}
+
+/// Stroke coverage at `p` (before the stroke's opacity): the union of the
+/// runs' bands. See the module docs for the stated joins/alignment
+/// approximations.
+pub(crate) fn stroke_coverage(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke) -> f32 {
+    let mut cov = 0.0f64;
+    for run in runs {
+        let outside = if run.closed {
+            let (d, arc) = loop_closest(p, &run.pts);
+            let sd = if loop_parity(p, &run.pts) { -d } else { d };
+            // The band's width at the nearest point: a stated
+            // `width_profile` scales it there.
+            let w = run.width_at(s, arc);
+            let (lo, hi) = match s.align {
+                StrokeAlign::Inside => (-w, 0.0),
+                StrokeAlign::Center => (-(w / 2.0), w / 2.0),
+                StrokeAlign::Outside => (0.0, w),
+            };
+            // Negative inside the band, as `open_excess` is.
+            (lo - sd).max(sd - hi)
+        } else {
+            let half = |arc: f64| run.width_at(s, arc) / 2.0;
+            open_excess(p, &run.pts, run.caps[0], run.caps[1], &half)
+        };
+        cov = cov.max((0.5 - outside).clamp(0.0, 1.0));
+    }
+    cov as f32
+}
+
+/// A [`VectorPaint`] resolved for sampling: a pattern's picture is read
+/// once (linearised exactly as an image layer's) before the per-pixel
+/// loop, so a pixel touches only the sampler.
+pub(crate) enum ResolvedPaint {
+    Solid([f32; 3]),
+    Linear {
+        stops: Vec<GradientStopPaint>,
+        start: [f64; 2],
+        end: [f64; 2],
+    },
+    Radial {
+        stops: Vec<GradientStopPaint>,
+        centre: [f64; 2],
+        radius: f64,
+    },
+    Pattern {
+        data: Vec<f32>,
+        width: u32,
+        height: u32,
+        scale: [f64; 2],
+    },
+}
+
+/// The nearest texel of a tile `side` texels long, repeated at `scale` pixels
+/// a texel, at `p` along an axis.
+pub(crate) fn texel(p: f64, side: u32, scale: f64) -> u32 {
+    ((p.rem_euclid(f64::from(side) * scale) / scale).floor() as i64).rem_euclid(i64::from(side))
+        as u32
+}
+
+impl ResolvedPaint {
+    pub(crate) fn resolve(
+        paint: &VectorPaint,
+        field: &str,
+        ctx: &RunCtx<'_>,
+    ) -> Result<Self, PixlError> {
+        Ok(match paint {
+            VectorPaint::Solid(c) => ResolvedPaint::Solid(*c),
+            VectorPaint::LinearGradient { stops, start, end } => ResolvedPaint::Linear {
+                stops: stops.clone(),
+                start: [f64::from(start[0]), f64::from(start[1])],
+                end: [f64::from(end[0]), f64::from(end[1])],
+            },
+            VectorPaint::RadialGradient {
+                stops,
+                centre,
+                radius,
+            } => ResolvedPaint::Radial {
+                stops: stops.clone(),
+                centre: [f64::from(centre[0]), f64::from(centre[1])],
+                radius: f64::from(*radius),
+            },
+            VectorPaint::Pattern { source, scale } => {
+                let img = image_content(source, field, ctx)?;
+                ResolvedPaint::Pattern {
+                    data: img.data,
+                    width: img.width,
+                    height: img.height,
+                    scale: [f64::from(scale[0]), f64::from(scale[1])],
+                }
+            }
+        })
+    }
+
+    /// Straight-alpha colour at layer-space point `p` (alpha 1 except a
+    /// pattern texel's own alpha).
+    pub(crate) fn at(&self, p: [f64; 2]) -> [f32; 4] {
+        match self {
+            ResolvedPaint::Solid(c) => [c[0], c[1], c[2], 1.0],
+            ResolvedPaint::Linear { stops, start, end } => {
+                let d = [end[0] - start[0], end[1] - start[1]];
+                let dd = d[0] * d[0] + d[1] * d[1];
+                let t = if dd <= 0.0 {
+                    0.0
+                } else {
+                    (((p[0] - start[0]) * d[0] + (p[1] - start[1]) * d[1]) / dd).clamp(0.0, 1.0)
+                };
+                let c = gradient_at(stops, t);
+                [c[0], c[1], c[2], 1.0]
+            }
+            ResolvedPaint::Radial {
+                stops,
+                centre,
+                radius,
+            } => {
+                let t = if *radius > 0.0 {
+                    (dist(p, *centre) / radius).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let c = gradient_at(stops, t);
+                [c[0], c[1], c[2], 1.0]
+            }
+            ResolvedPaint::Pattern {
+                data,
+                width,
+                height,
+                scale,
+            } => {
+                if *width == 0 || *height == 0 {
+                    return [0.0, 0.0, 0.0, 0.0];
+                }
+                let ix = texel(p[0], *width, scale[0]);
+                let iy = texel(p[1], *height, scale[1]);
+                let k = (iy as usize * *width as usize + ix as usize) * 4;
+                [data[k], data[k + 1], data[k + 2], data[k + 3]]
+            }
+        }
+    }
+}
+
+/// The colour of a gradient at `t` in `0..=1`: piecewise-linear between
+/// stops, clamped to the end stops outside their range.
+pub(crate) fn gradient_at(stops: &[GradientStopPaint], t: f64) -> [f32; 3] {
+    let first = &stops[0];
+    let last = &stops[stops.len() - 1];
+    if t <= f64::from(first.position) {
+        return first.colour;
+    }
+    if t >= f64::from(last.position) {
+        return last.colour;
+    }
+    for w in stops.windows(2) {
+        let (a, b) = (f64::from(w[0].position), f64::from(w[1].position));
+        if t >= a && t <= b {
+            let u = if b > a { (t - a) / (b - a) } else { 0.0 };
+            return [0, 1, 2].map(|i| {
+                (f64::from(w[0].colour[i])
+                    + u * (f64::from(w[1].colour[i]) - f64::from(w[0].colour[i])))
+                    as f32
+            });
+        }
+    }
+    last.colour
+}
+
+// ── Text ─────────────────────────────────────────────────────────────────────
+
+impl TextFont {}
+
+impl GlyphFont {}
+
+// ── Compositing ──────────────────────────────────────────────────────────────
+
+// ── Styles, warp, liquify, SmartImage, seam carving ────────────────────────
+//
+// Everything below is the layer-style / warp / liquify / SmartImage /
+// carve addition. It is appended at the end of the file, away from the
+// text raster above.
+
+pub(crate) fn validate_warp(warp: &WarpGrid, field: &str) -> Result<(), PixlError> {
+    if warp.cols < 2 {
+        return Err(PixlError::invalid(
+            &format!("{field}.cols"),
+            format!("a warp grid needs at least 2 columns, got {}", warp.cols),
+        ));
+    }
+    if warp.rows < 2 {
+        return Err(PixlError::invalid(
+            &format!("{field}.rows"),
+            format!("a warp grid needs at least 2 rows, got {}", warp.rows),
+        ));
+    }
+    let want = u64::from(warp.cols) * u64::from(warp.rows);
+    if warp.offsets.len() as u64 != want {
+        return Err(PixlError::invalid(
+            &format!("{field}.offsets"),
+            format!(
+                "a {}×{} warp grid holds {want} offsets in row-major order, got {}",
+                warp.cols,
+                warp.rows,
+                warp.offsets.len()
+            ),
+        ));
+    }
+    for (i, o) in warp.offsets.iter().enumerate() {
+        finite2(&format!("{field}.offsets[{i}]"), *o)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result<(), PixlError> {
+    let total: usize = liquify.iter().map(|s| s.dabs.len()).sum();
+    if total > BrushStrokes::MAX_DABS {
+        return Err(PixlError::invalid(
+            field,
+            format!(
+                "at most {} liquify dabs in all, got {total}",
+                BrushStrokes::MAX_DABS
+            ),
+        ));
+    }
+    for (i, st) in liquify.iter().enumerate() {
+        let sf = format!("{field}[{i}]");
+        if st.dabs.is_empty() {
+            return Err(PixlError::invalid(
+                &format!("{sf}.dabs"),
+                "a liquify stroke needs at least one dab",
+            ));
+        }
+        for (j, d) in st.dabs.iter().enumerate() {
+            let df = format!("{sf}.dabs[{j}]");
+            for (name, v) in [("x", d.x), ("y", d.y)] {
+                if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
+                    return Err(PixlError::invalid(
+                        &format!("{df}.{name}"),
+                        format!(
+                            "must be finite and within -1..=2 (fractions of the content box), got {v}"
+                        ),
+                    ));
+                }
+            }
+            if !d.radius.is_finite() || d.radius <= 0.0 || d.radius > 2.0 {
+                return Err(PixlError::invalid(
+                    &format!("{df}.radius"),
+                    format!(
+                        "must be finite, greater than 0 and at most 2 (a fraction of the content's shorter side), got {}",
+                        d.radius
+                    ),
+                ));
+            }
+            finite2(&format!("{df}.push"), d.push)?;
+            if d.push[0].abs() > 1_000_000.0 || d.push[1].abs() > 1_000_000.0 {
+                return Err(PixlError::invalid(
+                    &format!("{df}.push"),
+                    format!(
+                        "must be within ±1000000 layer px per component, got {:?}",
+                        d.push
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The warp displacement at layer point `p`, bilinear over the grid
+/// spanning `rect` (clamped to the box at its edges).
+pub(crate) fn warp_displacement(warp: &WarpGrid, rect: [f64; 4], p: [f64; 2]) -> [f64; 2] {
+    let (cols, rows) = (warp.cols as usize, warp.rows as usize);
+    if cols < 2 || rows < 2 || warp.offsets.len() != cols * rows {
+        return [0.0, 0.0];
+    }
+    let fx = if rect[2] > rect[0] {
+        ((p[0] - rect[0]) / (rect[2] - rect[0]) * (cols - 1) as f64).clamp(0.0, (cols - 1) as f64)
+    } else {
+        0.0
+    };
+    let fy = if rect[3] > rect[1] {
+        ((p[1] - rect[1]) / (rect[3] - rect[1]) * (rows - 1) as f64).clamp(0.0, (rows - 1) as f64)
+    } else {
+        0.0
+    };
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(cols - 1), (y0 + 1).min(rows - 1));
+    let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+    let at = |x: usize, y: usize| warp.offsets[y * cols + x];
+    let mix = |idx: usize| -> f64 {
+        let v00 = f64::from(at(x0, y0)[idx]);
+        let v10 = f64::from(at(x1, y0)[idx]);
+        let v01 = f64::from(at(x0, y1)[idx]);
+        let v11 = f64::from(at(x1, y1)[idx]);
+        (v00 * (1.0 - tx) + v10 * tx) * (1.0 - ty) + (v01 * (1.0 - tx) + v11 * tx) * ty
+    };
+    [mix(0), mix(1)]
+}
+
+/// The summed liquify displacement at `p` (see [`LiquifyDab`]), clamped in
+/// magnitude to the content box's diagonal.
+pub(crate) fn liquify_displacement(
+    p: [f64; 2],
+    content: &Content,
+    liquify: &[LiquifyStroke],
+) -> [f64; 2] {
+    if liquify.is_empty() || content.is_empty() {
+        return [0.0, 0.0];
+    }
+    let [x0, y0, x1, y1] = content.rect();
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let shorter = bw.min(bh);
+    if shorter <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let mut acc = [0.0f64; 2];
+    for st in liquify {
+        for d in &st.dabs {
+            let c = [x0 + f64::from(d.x) * bw, y0 + f64::from(d.y) * bh];
+            let r = f64::from(d.radius) * shorter;
+            if r <= 0.0 {
+                continue;
+            }
+            let dist = (p[0] - c[0]).hypot(p[1] - c[1]);
+            if dist >= r {
+                continue;
+            }
+            let rho = dist / r;
+            let u = (1.0 - rho).clamp(0.0, 1.0);
+            let influence = u * u * (3.0 - 2.0 * u);
+            acc[0] += f64::from(d.push[0]) * influence;
+            acc[1] += f64::from(d.push[1]) * influence;
+        }
+    }
+    let mag = acc[0].hypot(acc[1]);
+    let diag = bw.hypot(bh);
+    if mag > diag && mag > 0.0 {
+        let s = diag / mag;
+        acc[0] *= s;
+        acc[1] *= s;
+    }
+    acc
+}
+
+/// Two-pass chamfer (Manhattan) distance to the nearest seed pixel.
+/// `outside_is_seed` states whether the outside of the plane counts as
+/// seed (background, for a distance-to-background transform).
+pub(crate) fn chamfer_distance(
+    seed: &[bool],
+    w: usize,
+    h: usize,
+    outside_is_seed: bool,
+) -> Vec<f32> {
+    const INF: f32 = 1.0e9;
+    let mut d: Vec<f32> = seed.iter().map(|&s| if s { 0.0 } else { INF }).collect();
+    let neigh = |d: &[f32], x: i64, y: i64, w: usize, h: usize| -> f32 {
+        if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+            if outside_is_seed { 0.0 } else { INF }
+        } else {
+            d[y as usize * w + x as usize]
+        }
+    };
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            let i = y as usize * w + x as usize;
+            if seed[i] {
+                continue;
+            }
+            let mut best = INF;
+            if x > 0 || outside_is_seed {
+                best = best.min(neigh(&d, x - 1, y, w, h));
+            }
+            if y > 0 || outside_is_seed {
+                best = best.min(neigh(&d, x, y - 1, w, h));
+            }
+            if best < INF {
+                d[i] = best + 1.0;
+            }
+        }
+    }
+    for y in (0..h as i64).rev() {
+        for x in (0..w as i64).rev() {
+            let i = y as usize * w + x as usize;
+            if seed[i] {
+                continue;
+            }
+            let mut best = d[i];
+            if x + 1 < w as i64 || outside_is_seed {
+                best = best.min(neigh(&d, x + 1, y, w, h) + 1.0);
+            }
+            if y + 1 < h as i64 || outside_is_seed {
+                best = best.min(neigh(&d, x, y + 1, w, h) + 1.0);
+            }
+            d[i] = best;
+        }
+    }
+    d
+}
+
+/// Remove lowest-energy seams from `image` down to `target_width` ×
+/// `target_height` (shrink only; enlarging is refused by `target_width` /
+/// `target_height`). Vertical seams are removed first, one at a time,
+/// then horizontal seams.
+///
+/// Energy is the gradient magnitude of the luma plane, where a sample is
+/// normalised to `0..=1` (8-bit ÷ 255, 16-bit ÷ 65535, float as it stands;
+/// alpha ignored) and luma is `0.2126 R + 0.7152 G + 0.0722 B` on the
+/// colour channels (the grey sample for 1- and 2-channel images), with
+/// central differences and replicated edges. Each seam is the
+/// dynamic-programming minimum cumulative-energy path; ties go to the
+/// smaller predecessor index (and the smaller end index), so the result
+/// is deterministic and bit-identical at any `threads` (`1..=1024`, which
+/// parallelises the energy rows only — the DP is sequential per seam).
+/// Untouched pixels keep their exact stored bytes at the image's own
+/// depth and channel count; the image's metadata is carried over.
+///
+/// This is a standalone helper: there is no carve layer kind. A caller
+/// carves the source file, then places the result with an `Image` layer.
+pub fn carve_image(
+    image: &Image,
+    target_width: u32,
+    target_height: u32,
+    threads: u32,
+) -> Result<Image, PixlError> {
+    if !(1..=1024).contains(&threads) {
+        return Err(PixlError::invalid(
+            "threads",
+            format!("must be 1–1024, got {threads}"),
+        ));
+    }
+    if image.width == 0 {
+        return Err(PixlError::invalid("image.width", "must be at least 1"));
+    }
+    if image.height == 0 {
+        return Err(PixlError::invalid("image.height", "must be at least 1"));
+    }
+    if target_width == 0 || target_width > image.width {
+        return Err(PixlError::invalid(
+            "target_width",
+            format!(
+                "seam carving shrinks only: target_width must be within 1..={}, got {target_width} — enlarge with a resample, not a carve",
+                image.width
+            ),
+        ));
+    }
+    if target_height == 0 || target_height > image.height {
+        return Err(PixlError::invalid(
+            "target_height",
+            format!(
+                "seam carving shrinks only: target_height must be within 1..={}, got {target_height} — enlarge with a resample, not a carve",
+                image.height
+            ),
+        ));
+    }
+    if !(1..=4).contains(&image.channels) {
+        return Err(PixlError::invalid(
+            "image.channels",
+            format!("must be 1–4, got {}", image.channels),
+        ));
+    }
+    let expected = (image.width as usize)
+        .checked_mul(image.height as usize)
+        .and_then(|n| n.checked_mul(image.channels as usize))
+        .and_then(|n| n.checked_mul(image.depth.bytes()))
+        .unwrap_or(usize::MAX);
+    if image.data.len() != expected {
+        return Err(PixlError::invalid(
+            "image.data",
+            format!(
+                "a {}×{}×{} {:?} image holds {expected} bytes, got {}",
+                image.width,
+                image.height,
+                image.channels,
+                image.depth,
+                image.data.len()
+            ),
+        ));
+    }
+    if target_width == image.width && target_height == image.height {
+        return Ok(image.clone());
+    }
+    let stride = image.channels as usize * image.depth.bytes();
+    let mut pixels = image.data.clone();
+    let (mut w, mut h) = (image.width as usize, image.height as usize);
+    while w > target_width as usize {
+        carve_vertical_seam(
+            &mut pixels,
+            &mut w,
+            h,
+            stride,
+            image.depth,
+            image.channels as usize,
+            threads as usize,
+        );
+    }
+    while h > target_height as usize {
+        carve_horizontal_seam(
+            &mut pixels,
+            w,
+            &mut h,
+            stride,
+            image.depth,
+            image.channels as usize,
+            threads as usize,
+        );
+    }
+    Ok(Image {
+        width: target_width,
+        height: target_height,
+        channels: image.channels,
+        depth: image.depth,
+        data: pixels,
+        meta: image.meta.clone(),
+    })
+}
+
+fn carve_sample(data: &[u8], off: usize, depth: Depth) -> f32 {
+    match depth {
+        Depth::Eight => f32::from(data[off]) / 255.0,
+        Depth::Sixteen => f32::from(u16::from_ne_bytes([data[off], data[off + 1]])) / 65535.0,
+        Depth::F32 => f32::from_ne_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]),
+    }
+}
+
+fn carve_luma_plane(
+    pixels: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    depth: Depth,
+    channels: usize,
+    threads: usize,
+) -> Vec<f32> {
+    let bpp = depth.bytes();
+    let mut luma = vec![0.0f32; w * h];
+    let data = pixels;
+    crate::par::for_each_run_min(
+        &mut luma,
+        w,
+        crate::par::min_rows(w),
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, rows| {
+            for (yi, row) in rows.chunks_exact_mut(w).enumerate() {
+                let y = first + yi;
+                for (x, out) in row.iter_mut().enumerate() {
+                    let base = (y * w + x) * stride;
+                    *out = if channels >= 3 {
+                        0.2126 * carve_sample(data, base, depth)
+                            + 0.7152 * carve_sample(data, base + bpp, depth)
+                            + 0.0722 * carve_sample(data, base + 2 * bpp, depth)
+                    } else {
+                        carve_sample(data, base, depth)
+                    };
+                }
+            }
+        },
+    );
+    luma
+}
+
+fn carve_energy_plane(
+    pixels: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    depth: Depth,
+    channels: usize,
+    threads: usize,
+) -> Vec<f32> {
+    let luma = carve_luma_plane(pixels, w, h, stride, depth, channels, threads);
+    let mut energy = vec![0.0f32; w * h];
+    crate::par::for_each_run_min(
+        &mut energy,
+        w,
+        crate::par::min_rows(w),
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, rows| {
+            for (yi, row) in rows.chunks_exact_mut(w).enumerate() {
+                let y = first + yi;
+                let ym = y.saturating_sub(1);
+                let yp = (y + 1).min(h - 1);
+                for (x, out) in row.iter_mut().enumerate() {
+                    let xm = x.saturating_sub(1);
+                    let xp = (x + 1).min(w - 1);
+                    let gx = luma[y * w + xp] - luma[y * w + xm];
+                    let gy = luma[yp * w + x] - luma[ym * w + x];
+                    *out = gx.hypot(gy);
+                }
+            }
+        },
+    );
+    energy
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carve_vertical_seam(
+    pixels: &mut Vec<u8>,
+    w: &mut usize,
+    h: usize,
+    stride: usize,
+    depth: Depth,
+    channels: usize,
+    threads: usize,
+) {
+    let energy = carve_energy_plane(pixels, *w, h, stride, depth, channels, threads);
+    let (cw, ch) = (*w, h);
+    let mut cum = energy.clone();
+    let mut pred = vec![0usize; cw * ch];
+    for y in 1..ch {
+        for x in 0..cw {
+            // Ties keep the smaller predecessor index: scan ascending.
+            let mut chosen = x.saturating_sub(1);
+            let mut chosen_v = cum[(y - 1) * cw + chosen];
+            for cand in [x.saturating_sub(1), x, (x + 1).min(cw - 1)] {
+                let v = cum[(y - 1) * cw + cand];
+                if v < chosen_v || (v == chosen_v && cand < chosen) {
+                    chosen = cand;
+                    chosen_v = v;
+                }
+            }
+            cum[y * cw + x] = energy[y * cw + x] + chosen_v;
+            pred[y * cw + x] = chosen;
+        }
+    }
+    let mut end_x = 0usize;
+    for x in 1..cw {
+        if cum[(ch - 1) * cw + x] < cum[(ch - 1) * cw + end_x] {
+            end_x = x;
+        }
+    }
+    let mut seam = vec![0usize; ch];
+    seam[ch - 1] = end_x;
+    for y in (1..ch).rev() {
+        seam[y - 1] = pred[y * cw + seam[y]];
+    }
+    let mut out = Vec::with_capacity((cw - 1) * ch * stride);
+    for (y, &sx) in seam.iter().enumerate() {
+        let row = y * cw * stride;
+        out.extend_from_slice(&pixels[row..row + sx * stride]);
+        out.extend_from_slice(&pixels[row + (sx + 1) * stride..row + cw * stride]);
+    }
+    *pixels = out;
+    *w -= 1;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carve_horizontal_seam(
+    pixels: &mut Vec<u8>,
+    w: usize,
+    h: &mut usize,
+    stride: usize,
+    depth: Depth,
+    channels: usize,
+    threads: usize,
+) {
+    let energy = carve_energy_plane(pixels, w, *h, stride, depth, channels, threads);
+    let (cw, ch) = (w, *h);
+    let mut cum = energy.clone();
+    let mut pred = vec![0usize; cw * ch];
+    for x in 1..cw {
+        for y in 0..ch {
+            let mut chosen = y;
+            let mut chosen_v = cum[y * cw + (x - 1)];
+            for cand in [y.saturating_sub(1), y, (y + 1).min(ch - 1)] {
+                let v = cum[cand * cw + (x - 1)];
+                if v < chosen_v || (v == chosen_v && cand < chosen) {
+                    chosen = cand;
+                    chosen_v = v;
+                }
+            }
+            cum[y * cw + x] = energy[y * cw + x] + chosen_v;
+            pred[y * cw + x] = chosen;
+        }
+    }
+    let mut end_y = 0usize;
+    for y in 1..ch {
+        if cum[y * cw + (cw - 1)] < cum[end_y * cw + (cw - 1)] {
+            end_y = y;
+        }
+    }
+    let mut seam = vec![0usize; cw];
+    seam[cw - 1] = end_y;
+    for x in (1..cw).rev() {
+        seam[x - 1] = pred[seam[x] * cw + x];
+    }
+    let mut out = vec![0u8; cw * (ch - 1) * stride];
+    for (x, &sy) in seam.iter().enumerate() {
+        for y in 0..ch {
+            if y == sy {
+                continue;
+            }
+            let dy = if y < sy { y } else { y - 1 };
+            let s = (y * cw + x) * stride;
+            let d = (dy * cw + x) * stride;
+            out[d..d + stride].copy_from_slice(&pixels[s..s + stride]);
+        }
+    }
+    *pixels = out;
+    *h -= 1;
+}

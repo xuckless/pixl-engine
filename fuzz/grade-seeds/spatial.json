@@ -1,0 +1,54 @@
+{
+ "layers": [
+  {
+   "name": "seed",
+   "enabled": true,
+   "opacity": 1.0,
+   "mask": null,
+   "blend": {
+    "mode": "Normal",
+    "space": "LinearWorking"
+   },
+   "stages": [
+    {
+     "space": {
+      "Encoded": {
+       "space": "Srgb",
+       "intent": "RelativeColorimetric",
+       "black_point_compensation": false
+      }
+     },
+     "ops": [
+      {
+       "Denoise": {
+        "luminance": 1.0,
+        "luminance_detail": 0.0,
+        "color": 1.0,
+        "color_detail": 0.0,
+        "reach": 0.25
+       }
+      },
+      {
+       "Sharpen": {
+        "amount": 3.0,
+        "radius": 3.0,
+        "detail": 1.0,
+        "masking": 0.0
+       }
+      },
+      {
+       "Dehaze": {
+        "amount": 1.0,
+        "radius": 0.1,
+        "smoothing": {
+         "radius": 0.1,
+         "strength": 1e-06
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,4 @@
+module PixlC {
+    header "pixl.h"
+    export *
+}

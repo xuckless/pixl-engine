@@ -1,0 +1,57 @@
+{
+ "layers": [
+  {
+   "name": "seed",
+   "enabled": true,
+   "opacity": 1.0,
+   "mask": null,
+   "blend": {
+    "mode": "Normal",
+    "space": "LinearWorking"
+   },
+   "stages": [
+    {
+     "space": "LinearWorking",
+     "ops": [
+      {
+       "Primary": {
+        "exposure": -10.0,
+        "lift": {
+         "r": -1.0,
+         "g": -1.0,
+         "b": -1.0
+        },
+        "gamma": {
+         "r": 0.1,
+         "g": 0.1,
+         "b": 0.1
+        },
+        "gain": {
+         "r": 0.0,
+         "g": 0.0,
+         "b": 0.0
+        },
+        "contrast": -0.2,
+        "contrast_pivot": 0.18,
+        "saturation": 0.0,
+        "hue_shift": -180.0
+       }
+      },
+      {
+       "Tone": {
+        "highlights": -1.0,
+        "shadows": 1.0,
+        "whites": 0.5,
+        "blacks": -0.5,
+        "smoothing": {
+         "radius": 0.001,
+         "strength": 1e-06
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

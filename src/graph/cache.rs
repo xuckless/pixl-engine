@@ -1,0 +1,394 @@
+//! The caller-owned render cache: node outputs by [`NodeKey`], within a
+//! stated byte budget, least recently used evicted first; and pinned
+//! values (held measurements) by node.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::UNIX_EPOCH;
+
+use sha2::{Digest, Sha256};
+
+use super::{Rect, RenderSpan, Resources, Uid, Value};
+use crate::gpu::exec::Slot;
+use crate::time::{Rational, Time};
+
+/// A Merkle key over a node instance: SHA-256 of its kind name, its
+/// resolved payload's canonical JSON, what that payload names outside itself
+/// ([`RenderCache::outside`]), its inputs' keys (with their ports),
+/// its rectangle, the render's scale, and its time only when the node or
+/// anything upstream varies with time. Compared in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeKey(pub [u8; 32]);
+
+impl NodeKey {
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn of(
+        kind: &str,
+        payload: &[u8],
+        outside: &[u8],
+        inputs: &[(usize, NodeKey)],
+        rect: Option<Rect>,
+        scale: Rational,
+        span: RenderSpan,
+        at: Option<Time>,
+        device: u64,
+    ) -> NodeKey {
+        let mut h = Sha256::new();
+        let mut put = |b: &[u8]| {
+            h.update((b.len() as u64).to_le_bytes());
+            h.update(b);
+        };
+        put(kind.as_bytes());
+        put(payload);
+        put(outside);
+        // The device that made it: 0 the CPU, else the session's number
+        // (a GPU's value is held to a tolerance, not the CPU's bits).
+        put(&device.to_le_bytes());
+        for (port, k) in inputs {
+            put(&(*port as u64).to_le_bytes());
+            put(&k.0);
+        }
+        match rect {
+            Some(r) => put(&[
+                r.x.to_le_bytes(),
+                r.y.to_le_bytes(),
+                i64::from(r.width).to_le_bytes(),
+                i64::from(r.height).to_le_bytes(),
+            ]
+            .concat()),
+            None => put(b"no rect"),
+        }
+        put(&[scale.num.to_le_bytes(), scale.den.to_le_bytes()].concat());
+        match span {
+            RenderSpan::Instant => put(b"instant"),
+            RenderSpan::Interval { duration } => {
+                let d = duration.to_rational();
+                put(&[d.num.to_le_bytes(), d.den.to_le_bytes()].concat());
+            }
+        }
+        match at.map(Time::to_rational) {
+            Some(t) => put(&[t.num.to_le_bytes(), t.den.to_le_bytes()].concat()),
+            None => put(b"any time"),
+        }
+        NodeKey(h.finalize().into())
+    }
+
+    /// The key a pinned value stands under: its node and the pin's serial,
+    /// so a re-pin invalidates everything computed from the old value.
+    fn pinned(uid: Uid, serial: u64) -> NodeKey {
+        NodeKey(
+            Sha256::new()
+                .chain_update(b"pinned")
+                .chain_update(uid.0.to_le_bytes())
+                .chain_update(serial.to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+}
+
+/// Node outputs kept between renders, owned by the caller and shared by
+/// `Arc`. Nothing in it is a decision: the budget is the caller's, the
+/// eviction is least-recently-used, a pin is the caller's.
+pub struct RenderCache {
+    budget: usize,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    map: HashMap<NodeKey, Entry>,
+    pins: HashMap<Uid, (Value, NodeKey)>,
+    used: usize,
+    tick: u64,
+    serial: u64,
+    /// The caller's resources seen in keys, by address: a serial never given
+    /// twice. The `Weak` keeps the allocation, so an address held here is
+    /// still the same value, and `Arc::get_mut` cannot change it in place.
+    seen: HashMap<usize, (u64, Box<dyn Live>)>,
+}
+
+/// A `Weak` of any resource type.
+trait Live: Send + Sync {
+    fn live(&self) -> bool;
+}
+
+impl<T: ?Sized + Send + Sync> Live for Weak<T> {
+    fn live(&self) -> bool {
+        self.strong_count() > 0
+    }
+}
+
+impl Inner {
+    /// Append which resource `map[name]` is, if there is one, tagged by table.
+    fn identify<T: ?Sized + Send + Sync + 'static>(
+        &mut self,
+        table: u8,
+        map: &HashMap<String, Arc<T>>,
+        name: &str,
+        out: &mut Vec<u8>,
+    ) {
+        let Some(held) = map.get(name) else { return };
+        let address = Arc::as_ptr(held).cast::<()>() as usize;
+        let serial = match self.seen.get(&address) {
+            Some((serial, _)) => *serial,
+            None => {
+                self.seen.retain(|_, (_, w)| w.live());
+                self.serial += 1;
+                let weak = Box::new(Arc::downgrade(held));
+                self.seen.insert(address, (self.serial, weak));
+                self.serial
+            }
+        };
+        out.push(table);
+        out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&serial.to_le_bytes());
+    }
+}
+
+/// Each string value of the compact JSON `json`, with its key when it is an
+/// object's value. Nothing is built: a payload may hold a whole raster.
+fn json_strings(json: &[u8], mut each: impl FnMut(Option<&str>, &str)) {
+    let mut key = None;
+    let mut i = 0;
+    while let Some(start) = json[i..].iter().position(|b| *b == b'"').map(|p| i + p) {
+        let mut end = start + 1;
+        while end < json.len() && json[end] != b'"' {
+            end += if json[end] == b'\\' { 2 } else { 1 };
+        }
+        let Some(Ok(s)) = json.get(start..=end).map(serde_json::from_slice::<String>) else {
+            return;
+        };
+        if json.get(end + 1) == Some(&b':') {
+            key = Some(s);
+        } else {
+            each(key.take().as_deref(), &s);
+        }
+        i = end + 1;
+    }
+}
+
+/// What an entry holds.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+enum Held {
+    /// A node's output.
+    Output(Slot),
+    /// A simulation's state after a step (`nodes::sim`), typed by its node.
+    State(Arc<dyn Any + Send + Sync>),
+}
+
+struct Entry {
+    value: Held,
+    bytes: usize,
+    used_at: u64,
+}
+
+impl RenderCache {
+    /// A cache holding at most `budget_bytes` of values (pins not counted).
+    pub fn new(budget_bytes: usize) -> Arc<RenderCache> {
+        Arc::new(RenderCache {
+            budget: budget_bytes,
+            inner: Mutex::new(Inner {
+                map: HashMap::new(),
+                pins: HashMap::new(),
+                used: 0,
+                tick: 0,
+                serial: 0,
+                seen: HashMap::new(),
+            }),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        match self.inner.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        }
+    }
+
+    /// What `payload` names outside itself, for its [`NodeKey`]: the identity
+    /// of every resource whose key (or plug-in id) is one of its strings, and
+    /// the length and modification time of every file it states a path to.
+    /// A string that only happens to equal a key costs a recompute, never a
+    /// stale value. A file replaced by one of the same length and time is not
+    /// seen.
+    pub(crate) fn outside(&self, payload: &[u8], res: &Resources) -> Vec<u8> {
+        let mut out = Vec::new();
+        json_strings(payload, |key, s| {
+            {
+                let mut g = self.lock();
+                g.identify(0, &res.stills, s, &mut out);
+                g.identify(1, &res.plugins, s, &mut out);
+                g.identify(2, &res.frame_sources, s, &mut out);
+                g.identify(3, &res.audio_sources, s, &mut out);
+                g.identify(4, &res.files, s, &mut out);
+                g.identify(5, &res.fonts, s, &mut out);
+                g.identify(6, &res.gpu_frames, s, &mut out);
+                g.identify(7, &res.meshes, s, &mut out);
+                g.identify(8, &res.pixels, s, &mut out);
+            }
+            // `FileSource::Path` and the `RasterRef` paths.
+            if matches!(key, Some("Path" | "Png" | "Tiff" | "Jxl")) {
+                // A file that cannot be read adds nothing: its node refuses.
+                if let Ok(m) = std::fs::metadata(s) {
+                    let changed = m.modified().ok();
+                    let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+                    out.push(9);
+                    out.extend_from_slice(&m.len().to_le_bytes());
+                    out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
+                }
+            }
+        });
+        out
+    }
+
+    /// Hold `value` as node `uid`'s output in every render until unpinned
+    /// (a held measurement): the node is not evaluated; its type must be
+    /// the node's output type.
+    pub fn pin(&self, uid: Uid, value: Value) {
+        let mut g = self.lock();
+        g.serial += 1;
+        let key = NodeKey::pinned(uid, g.serial);
+        g.pins.insert(uid, (value, key));
+    }
+
+    pub fn unpin(&self, uid: Uid) {
+        self.lock().pins.remove(&uid);
+    }
+
+    /// The bytes the caller allowed.
+    pub(crate) fn budget(&self) -> usize {
+        self.budget
+    }
+
+    /// Bytes of values held (pins not counted).
+    pub fn used(&self) -> usize {
+        self.lock().used
+    }
+
+    /// Drop every entry and pin.
+    pub fn clear(&self) {
+        let mut g = self.lock();
+        g.map.clear();
+        g.pins.clear();
+        g.used = 0;
+    }
+
+    pub(crate) fn pinned(&self, uid: Uid) -> Option<(Value, NodeKey)> {
+        self.lock().pins.get(&uid).cloned()
+    }
+
+    pub(crate) fn get(&self, key: &NodeKey) -> Option<Slot> {
+        match self.held(key)? {
+            Held::Output(slot) => Some(slot),
+            Held::State(_) => None,
+        }
+    }
+
+    /// The simulation state kept under `key`.
+    pub(crate) fn state(&self, key: &NodeKey) -> Option<Arc<dyn Any + Send + Sync>> {
+        match self.held(key)? {
+            Held::State(state) => Some(state),
+            Held::Output(_) => None,
+        }
+    }
+
+    fn held(&self, key: &NodeKey) -> Option<Held> {
+        let mut g = self.lock();
+        g.tick += 1;
+        let tick = g.tick;
+        g.map.get_mut(key).map(|e| {
+            e.used_at = tick;
+            e.value.clone()
+        })
+    }
+
+    /// Keep `value` under `key`, evicting the least recently used entries
+    /// to fit; a value larger than the whole budget is not kept.
+    pub(crate) fn put(&self, key: NodeKey, value: &Slot) {
+        self.keep(key, Held::Output(value.clone()), value.bytes());
+    }
+
+    /// Keep a simulation's state of `bytes` bytes, as [`Self::put`] does.
+    pub(crate) fn put_state(&self, key: NodeKey, state: Arc<dyn Any + Send + Sync>, bytes: usize) {
+        self.keep(key, Held::State(state), bytes);
+    }
+
+    fn keep(&self, key: NodeKey, value: Held, bytes: usize) {
+        if bytes > self.budget {
+            return;
+        }
+        let mut g = self.lock();
+        g.tick += 1;
+        let tick = g.tick;
+        if let Some(old) = g.map.insert(
+            key,
+            Entry {
+                value,
+                bytes,
+                used_at: tick,
+            },
+        ) {
+            g.used -= old.bytes;
+        }
+        g.used += bytes;
+        while g.used > self.budget {
+            let Some(oldest) = g
+                .map
+                .iter()
+                .filter(|(k, _)| **k != key)
+                .min_by_key(|(_, e)| e.used_at)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some(e) = g.map.remove(&oldest) {
+                g.used -= e.bytes;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewritten_file_under_a_path_changes_the_key() {
+        let cache = RenderCache::new(0);
+        let path = std::env::temp_dir().join(format!("pixl-cache-key-{}", std::process::id()));
+        let payload =
+            serde_json::to_vec(&serde_json::json!({ "source": { "Path": &path } })).expect("json");
+        let res = Resources {
+            stills: HashMap::new(),
+            plugins: HashMap::new(),
+            frame_sources: HashMap::new(),
+            audio_sources: HashMap::new(),
+            files: HashMap::new(),
+            model_sessions: Vec::new(),
+            fonts: HashMap::new(),
+            gpu_frames: HashMap::new(),
+            meshes: HashMap::new(),
+            pixels: HashMap::new(),
+        };
+        let key = || cache.outside(&payload, &res);
+        std::fs::write(&path, b"one").expect("written");
+        let one = key();
+        assert_eq!(key(), one);
+        std::fs::write(&path, b"three").expect("written");
+        assert_ne!(key(), one);
+        std::fs::remove_file(&path).expect("removed");
+    }
+
+    #[test]
+    fn json_strings_are_read_with_their_keys() {
+        let mut got = Vec::new();
+        json_strings(br#"{"a":["x","y\"z"],"Path":"/p","n":[1,2]}"#, |k, s| {
+            got.push((k.map(str::to_owned), s.to_owned()));
+        });
+        let want = [(Some("a"), "x"), (None, "y\"z"), (Some("Path"), "/p")];
+        assert_eq!(got, want.map(|(k, s)| (k.map(str::to_owned), s.to_owned())));
+    }
+}

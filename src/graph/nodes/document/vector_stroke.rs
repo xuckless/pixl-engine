@@ -1,0 +1,63 @@
+//! `VectorStroke`: a `Geometry` stroked.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
+use crate::document::VectorStroke as Stroke;
+use crate::document::{ResolvedPaint, flatten, stroke_coverage, stroke_runs, validate_stroke};
+use crate::error::PixlError;
+use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+
+/// The path's stroke band (`stroke.align` against the flattened outline,
+/// `stroke.width` pixels, dashes in widths, caps, an optional variable-width
+/// profile; joins render round) painted with `stroke.paint` at
+/// `stroke.opacity`. Refused by `stroke.…` as the document model does. A
+/// stack of strokes is several of these under `Composite`s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct VectorStroke {
+    /// The document's `[width, height]`; the node's extent.
+    pub canvas: [u32; 2],
+    pub stroke: Stroke,
+}
+
+impl Op for VectorStroke {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new(
+            "geometry",
+            ValueType::Geometry,
+            Arity::Required,
+        )]
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+    fn validate(&self) -> Result<(), PixlError> {
+        check_canvas(self.canvas)?;
+        validate_stroke(&self.stroke, "stroke")
+    }
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Proxy::of(self.canvas, cx.scale).rect()))
+    }
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {
+            return Err(PixlError::invariant(&cx.field, "no geometry to stroke"));
+        };
+        let paint = ResolvedPaint::resolve(
+            &self.stroke.paint,
+            "stroke.paint",
+            &run_ctx(cx, self.canvas),
+        )?;
+        let (opacity, s) = (self.stroke.opacity, &self.stroke);
+        let runs = stroke_runs(&flatten(path), s)?;
+        let proxy = Proxy::of(self.canvas, cx.plan.scale);
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
+            stroke_coverage(p, &runs, s) * opacity
+        });
+        Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
+    }
+}

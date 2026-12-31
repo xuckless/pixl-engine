@@ -1,0 +1,1042 @@
+# The graph (`src/graph/`, S1 + S2)
+
+The one typed graph and its CPU executor
+(its types derive serde). This file is the
+contract as built. Time is `crate::time` (`Rational`, `Time`, `FrameRate`,
+timecode; moved out of `video.rs`, which re-exports it).
+
+## Types
+
+- **`Uid(u128)`**: minted by the caller, serde as 32 hex digits, a field
+  names a node `nodes[<hex>]`. `Uid::derive(namespace, path)` = the first 16
+  bytes of SHA-256(namespace big-endian ‖ path), for importers.
+- **`Graph { nodes, outputs: Vec<Output { name, from }> }`**,
+  **`Node { uid, name (report only), kind: NodeKind, curves, inputs: Vec<Input { port, from }> }`**.
+  Every node has exactly one output. Edges are explicit; a variadic port
+  takes several edges in order. Node order means nothing to evaluation.
+- **`Value`** (`value.rs`): `Image(Arc<ImageValue>)`, `Plane`, `Geometry`
+  (the document's `VectorPath`), `Transform([f64; 16]` column-major, element
+  `(r, c)` at `c*4 + r`), `Scalar`, `Vector`, `Audio`, `Mosaic`,
+  `Measurement(Arc<dyn Any>)`, `Scene`, `Encoded`; `ValueType` matches.
+  Scalar, Vector and Transform are **parameter types**: evaluated while the
+  plan resolves their consumers.
+- **`ImageValue { rect, channels: 1|3, rgb: Pixels, alpha: Option<Pixels>, colour: ColourState }`**:
+  always linear PixlRGB, 1.0 = SDR white; alpha straight, its own plane.
+  `ColourState { headroom_nits: Option<f32> (peak cd/m², 1.0 = 203), referred: Scene|Display }`.
+  `Pixels::Cpu(Vec<f32>)`; `Pixels::Gpu(GpuPixels { buffer, offset, len })`
+  is an image left on a GPU session's device (see "The GPU executor"),
+  refused by `cpu()`.
+- **`PlaneValue { rect, data, role: Coverage|Key|Depth|Flow|Weight }`**.
+- **`Rect { x: i64, y: i64, width, height }`** on one canvas grid; may be
+  negative or empty. `union`, `intersect`, `grow`, `span`, `around` (outward
+  from reals), `pixels`; `copy_overlap(src, src_rect, dst, dst_rect, ch)` is
+  the one crop/paste; `ImageValue::cut` / `PlaneValue::cut` re-cover a value
+  on a rect (transparent / 0 outside, the same `Arc` when equal).
+
+## Parameters (`curve.rs`)
+
+A payload is an ordinary serde struct; constants stand in it. A
+`ParamCurve { path, curve }` overrides one leaf by JSON pointer into the
+payload (`/exposure`, `/ops/0/Primary/exposure`; a vector leaf per
+component, `/offset/1`); each path at most once per node.
+`Curve = Constant | Keys(Vec<Key { at, value, interp: Step|Linear|Bezier { out, in_ } }>) | Expr { source, seed, inputs: Vec<(name, Uid)> } | Driven(Uid)`.
+Keys are held before the first and after the last; a segment runs by its
+left key's `interp`; Bezier is anim.rs's cubic in (seconds, value) solved
+for time (`anim::solve_u`, `anim::bez`), `out` an offset from the left key,
+`in_` from the right, each `dt` inside the segment. `Expr` evaluates
+`crate::expr` with its inputs' Scalars and `time`; `seed` keys its
+randomness (a stated field: the expression context needs one). A curve's
+inputs must output Scalar and are real dependencies (cycle-checked,
+evaluated during resolution). Resolution: serialise the kind, set each
+leaf (a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`;
+a missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and
+a negative sample on an unsigned field by `…curves[i].curve`),
+deserialise. A node with no curves is used as written.
+
+## Ops: adding a node kind
+
+Write a payload struct (`Debug, Clone, PartialEq, Serialize, Deserialize`,
+`deny_unknown_fields`) in its own file under `src/graph/nodes/`, `impl Op`
+for it, and add `Variant(path::Payload),` to the `node_kinds!` list in
+`src/graph/mod.rs`. That generates the `NodeKind` variant, its name and the
+dispatch. `NodeKind::Plugin(PluginNode { id, params })` builds its op from
+`Resources::plugins[id]` (`PluginOp::build(&params) -> Arc<dyn Op>`).
+
+```rust
+pub trait Op: Send + Sync {
+    fn ports(&self) -> Vec<PortSpec>;                       // name, ValueType, Required|Optional|Variadic
+    fn output(&self) -> ValueType;
+    fn validate(&self) -> Result<(), PixlError> { Ok(()) }  // fields relative to the payload
+    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Vec<Time> { vec![at] }
+    fn time_varying(&self) -> bool { false }                // reads `at` itself
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError>;
+    fn reach(&self, out: Rect, port: usize, cx: &PlanCx) -> Reach;   // Rect(r) | Whole
+    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx) -> Vec<Reach> { /* reach of each */ }
+    fn identity(&self, cx: &PlanCx) -> Option<usize> { None }
+    fn exact(&self) -> bool { true }
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError>;
+}
+```
+
+- Ports are indexed in `ports()` order. Every method sees the payload
+  resolved at the instance's time. An op's `InvalidRequest` names a payload
+  field (`opacity`, `ops[2].exposure`); the executor prefixes
+  `nodes[<uid>].`.
+- `PlanCx { at, scale, span, inputs: Vec<PlanIn { port, extent, value }>, extent, resources, limits }`
+  (one entry per edge, in edge order; helpers `input_extent`, `inputs_union`,
+  `value`, `transform`). Parameter inputs carry their value at plan time,
+  so extents, reach and identities may read them; `identity` is asked
+  before extents are known.
+- `EvalCx { uid, field: "nodes[<uid>]", rect, threads, cancel, limits, plan: PlanCx, checks (crate), detail }`:
+  make exactly `rect` (a raster output); inputs cover at least what
+  `reach` asked, clamped to their extents, possibly more. At eval every
+  `PlanIn` carries its value. `detail` is one line for the report.
+- `Inputs { items: Vec<(port, &Value)> }`: `one`, `many`, `image`, `plane`,
+  `scalar`, `transform`.
+- `reach` is not asked for non-raster ports, nor by a node with no extent
+  (its raster inputs are made whole). Use `crate::par` for threads; output
+  must not depend on the count.
+- Shared helpers: `nodes::still::linear_image(&Image, field, threads)` (a
+  tagged SDR picture → linear PixlRGB `ImageValue`, alpha split; untagged
+  refused); `nodes::grade_ops::hdr_scale(&ColourState)`;
+  `nodes::transform3::{IDENTITY, mul, inv3, inv_affine}`; the sampler is
+  `crate::warp::warp` (per-pixel inverse map, taps widened where it
+  minifies), used by `Place` with a one-pixel transparent border so the
+  warp's edge clamp reads alpha 0.
+
+## Builders
+
+`ConvertRequest`, `Document`/`DocumentLayer`, `Comp`/`CompLayer` and
+`Timeline` are kept only as the input types of `graph_from_convert_request`,
+`graph_from_document`, `graph_from_comp` and `graph_from_timeline` (and of
+the importers that go through them): plain data that holds no behaviour.
+Their evaluators (`composite_document`, `render_comp`, `render_at`,
+`render_range`, the old `convert` executor) are deleted; every field the
+lowering does not read is gone or refused by name. Whether the four types
+stay is decided: they do (TODO.md D10, 2026-12-23). A caller may also write
+the graph directly.
+
+## Render (`render.rs`)
+
+`render(RenderRequest { graph, outputs: Vec<String>, at, span, roi, scale, placement: Placement::Cpu, threads, limits, cancel, cache, resources }) -> RenderReport { outputs: Vec<(String, Value)>, nodes: Vec<NodeReport>, checks, transfers }`.
+`Resources` holds what a payload names by key: `stills`, `plugins`,
+`frame_sources`, `audio_sources`, `files`, `model_sessions`, `fonts`,
+`gpu_frames`, `meshes`, `pixels`.
+Synchronous, pure in its inputs, keeps nothing. `roi` applies to every
+raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, rect, cache_hit, exact, detail, device, parity }`;
+`RenderReport::transfers` lists every move between the CPU and a device.
+`placement` is `Cpu`, `Gpu(GpuTarget)` or `PerNode { gpu, cpu_nodes }`
+(see "The GPU executor").
+
+## Planning order (`plan.rs`)
+
+1. **Check** the graph once: uids unique; every edge names an existing node
+   and a port of the op, with matching type, at most one edge on a
+   non-variadic port; required ports connected; curves valid and driven by
+   Scalar outputs; output names unique; no cycle over edges and curve
+   inputs (refused by `nodes`, naming the cycle's uids).
+2. **Expand** instances `(uid, time)` backwards from the outputs. Each
+   instance is resolved at its time (curves sampled, drivers evaluated),
+   validated, its edges expanded through `Op::times`; parameter-typed
+   inputs are evaluated right then by their own (memoised) render.
+3. **Identities**: a resolved node whose `identity()` names a port with
+   exactly one edge becomes a wire to that edge's instance.
+4. **Order** by the graph's topological position, then time.
+5. **Extents** forward; **rectangles** backward: each output's
+   `roi ∩ extent`, each input the union of its consumers' `reach`,
+   clamped to its extent (`Whole` asks the extent).
+6. **Limits** on every planned rectangle (`TooLarge`, field `nodes[<uid>]`)
+   before any buffer.
+7. **Evaluate** forward; `cancel` checked before each node (and counted as
+   steps); each value dropped after its last consumer. After each node:
+   the value covers its planned rect exactly, every sample is finite,
+   alpha and coverage lie in `0..=1` (`sanity::Checks`, `Invariant` naming
+   `nodes[<uid>]`).
+
+## Cache (`cache.rs`)
+
+`RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
+than the budget is not kept; a picture or mesh shared by several values counts
+in each). `NodeKey` = SHA-256 over kind name, the
+resolved payload's JSON, the identity of every resource it names (the `Arc`,
+not its bytes: new content under a key is a new `Arc` and a miss; a
+`FrameProvider` or plug-in must answer the same for the same request), the
+length and modification time of every file path it states, the inputs'
+`(port, key)`, rect, scale, and the
+time only when the node (a non-`Constant` curve, `time_varying`) or
+anything upstream varies. A resource key is hashed, not what it holds: a
+changed still, file or picture needs a new key. A GPU frame is the
+exception, known by itself, so one key may name each video frame in turn.
+A value made on a GPU is kept only once the whole render's checks and
+counts have passed. `pin(uid, value)` / `unpin(uid)`: a pinned value
+stands for the node's output in every render (held measurements); a re-pin
+changes its key, so everything downstream recomputes.
+
+## Edits (`edit.rs`)
+
+`apply_edits(&Graph, &[Edit]) -> (Graph, inverse)`, pure; the inverse
+restores the graph exactly. `SetParam`, `SetCurve`, `AddNode`,
+`RemoveNode` (drops its edges and outputs; refused while a curve is driven
+by it), `TakeNode` (the node alone, the inverse of `AddNode`), `Connect` (a port's edges become exactly one or none), `Rename`,
+`MoveNode`, `SetOutput`, plus `ReplaceNode` and `SetOutputs`, which are the
+exact inverses of list edits. An unknown field, or a `curve` or `from` left
+out rather than `null`, is refused when an edit is read. The graph is not
+validated here; `render` does that.
+
+## First kinds (`nodes/`)
+
+`Constant`, `Math` (expr over named Scalar ports), `Solid`, `Still`,
+`GradeOps { space, ops }` (one-layer one-stage grade through `grade_run`;
+reach from `grade_reach_held`; identity only when `ops` is empty, since no
+grade op states its identity yet; `exact` false when an op measures),
+`Composite { blend: Blend, opacity }` (under/over/mask, the 27 modes via
+`grade_run::blended`, identity at opacity 0; `Dissolve` chooses per pixel),
+`LayerMix { blend, opacity }` (under/over/mask: a layer's or masked group's
+result over its input as `grade_run::composite` mixes it, colour only, the
+under's alpha kept), `Transform3`,
+`Place { resampler }` with an optional `camera` port taking the one camera
+value (`Camera` node, [scene.md](scene.md); no camera: the canvas frame's
+`(x, y)` is the pixel) (a plane under a 4×4 is a homography; a wire when
+that homography is the identity), `Retime { offset, speed }` (temporal reach).
+
+`PixelSource { key, colour, range, alpha }` (D9) reads a caller's decoded
+samples, `Resources::pixels[key]` (`CallerPixels`: `u8`, `u16`, `f16` or
+`f32`, 1–4 channels): the door for OS decoders and video frames. They carry
+no description, so the payload states it — `PixelColour::Space { space }`
+(primaries and transfer; SDR or PQ), `Hlg { display_peak_nits }` or
+`WorkingLinear { peak_nits }` (linear PixlRGB taken as it stands, its
+headroom stated); `SignalRange::{Full, Limited}` (integers only, refused
+by `range` for floats); `PixelAlpha::{None, Straight, Premultiplied}`
+(`None` exactly for one or three channels, refused by `alpha`). A limited
+range or premultiplied alpha is undone in `f32`; otherwise integers go in at
+their own depth. `PixelSource`, `Still` and `FrameSourceRead` share the
+decoders' one ingest (`pipeline::ingest`; the last two as
+`SourceColour::Embedded`, so a PQ still keeps its headroom and an HLG one
+is refused).
+
+`MemoryFrameRead { key, frame }` reads a decoder's own buffer,
+`Resources::files[key]`: `MemoryFrame` states its size, its `FrameLayout`
+(RGB in any order, grey, or YUV planar, two-plane or packed, with the
+matrix, range and siting), each plane's offset and stride, and its colour.
+`EncodeFrame { layout, signal, dither }` makes one for an encoder,
+→ Encoded, its planes where `FrameLayout::packed` says; one rounding. The
+arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
+`Frame::Picture` or `Frame::Memory`. All three convert on the CPU at any
+placement. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
+
+## Not yet
+
+Region exactness is per node (`exact`); the report does not yet name the
+measured nodes on a region's cone. `analyze`'s Pass 97 culling measures
+(focus per region, motion structure, the perceptual hash) and its `weights`
+plane had no node and were deleted with `analyze`; `Measure` carries the
+histograms, noise and scopes.
+
+## Planes, masks, Subgraph and document content (nodes)
+
+Masks are `Value::Plane(Coverage)` made by one generator node per `MaskShape`,
+shaped by one node per edge control, combined by `PlaneCombine`.
+`lower::masks::mask_to_nodes(mask, namespace, source, out)` turns a `Mask` into
+these nodes (component order shape, smooth, feather, refine, contrast, shift,
+invert, opacity, mode; whole-mask edge grow, smooth, feather, refine, contrast,
+shift, invert). Generators wrap `mask_run::plan` + `evaluate` on a one-component
+mask, shapers call the `mask_raster` primitives, refine calls `refine_plane`:
+the old maths, called, not copied. A generator takes a `frame` Image port whose
+extent is the mask frame (geometry-only shapes ask nothing of it).
+
+| Node kind | Ports | Payload | Reach / exact | Replaces |
+|---|---|---|---|---|
+| MaskRect, MaskEllipse, MaskPolygon | frame | geometry | none / exact | `MaskShape` Rect/Ellipse/Polygon |
+| MaskLinearGradient, MaskBidirectionalGradient, MaskRadialGradient | frame | gradient | none / exact | gradient shapes |
+| MaskStrokes, MaskRaster | frame | strokes / raster | none / exact | brush and raster shapes |
+| MaskRange, MaskWand, MaskEdges | frame (read) | key, space | 0 / whole frame (wand) / edge reach | pixel-keyed shapes |
+| MaskDepthRange | frame | the `DepthRange` (its map) | none / exact | `DepthRange` (keyed on the map's own pixels, then resampled) |
+| MaskFromPlane | plane | invert | 0 / exact | any plane as coverage |
+| PlaneCombine | base?, layer | mode (Add, Subtract, Intersect) | 0 / exact | `MaskMode::combine` |
+| PlaneInvert, PlaneOpacity | plane | opacity | 0 / exact | invert, opacity |
+| PlaneGrow, PlaneSmooth, PlaneFeather, PlaneContrast, PlaneShift | plane | one number | stated px / exact | edge controls |
+| PlaneCurve | plane | `values`, evenly spaced over 0..=1 | 0 / exact | coverage through a curve, straight between its values |
+| PlaneRefine | plane, image | refine, space | whole frame, cut / exact | guided, edge snap, bilateral solver, matting |
+| PlaneBlur, PlaneOffset, PlaneStrokeBand, PlaneBevel | plane(s) | sigma (0..=1000) / offset / width / size | 3 sigma / shift / whole / 1 | layer-style maths of `apply_styles` |
+| Subgraph, SubgraphInput | derived from inner inputs | `graph`, `output` / `name`, `value_type` | delegates to the inner plan (`plan::plan_only`) | nested comps and isolated groups |
+
+Deviations from the old path: refines compute the whole frame and cut, so they
+are exact (the brief allowed inexact); a Subgraph binds each outer input through
+a held plug-in seam and refuses an inner time shift on an input, and a
+parameter the plan must evaluate from a non-parameter input (CPU placements). Its
+render takes the outer cancel token; extent and reach planning carry none.
+Subgraphs nest at most 32 deep (`MAX_SUBGRAPH_DEPTH`). A pinned Subgraph is not
+inlined on a device.
+
+Document content (`nodes/document/`) takes a `canvas` payload because Geometry
+is not a plan-time value, so extents cannot come from a path:
+LinearGradientFill, RadialGradientFill, RampFill (a ramp in a space of its own:
+an ellipse, a focal circle, an alpha per stop, hard stops, `Pad`, `Reflect` or
+`Repeat` past its ends), PaintFill (plane to image),
+VectorFill, VectorStroke, PathLiteral, PathLiveShape, PathSimplify,
+PathRoundedCorners, PathOutlineStroke, PathBoolean, PathOffset, PathArrowhead
+(`vector_ops`, called), PathGroup (several paths as one, its points moved by a
+Transform, so a shape is drawn sharp at any pose), (text is its own family, below: `TextShape`, `TextLayout`,
+`TextMetrics`, `GlyphOutlines`),
+PaintStrokes, EraseStrokes, PatternPaint, Smudge and Mixer (serial along the
+stroke: `Reach::Whole`), RasterImage, TileImage (a picture repeated along two steps over the canvas),
+Liquify and WarpGrid (the shared
+`place::warp_image` sampler, `crate::warp`), SeamCarve (whole picture,
+`exact() = false`), Adjustment (a grade over the backdrop; differs slightly
+over a translucent backdrop; its own `Dissolve` takes or keeps each pixel). Proxy `scale`: the formula-painted nodes
+(gradient fills, `VectorFill`, `VectorStroke`, `PaintFill`) state the canvas
+scaled and sample at the canvas point a device pixel stands for
+(`document::Proxy`); `PlaneBlur.sigma`, `PlaneOffset.offset`,
+`PlaneStrokeBand.width` and `PlaneBevel.size` multiply by it; the nodes that
+rasterise on the canvas grid (stroke family, `RasterImage`, `Liquify`,
+`WarpGrid`, `SeamCarve`) refuse any scale but 1/1 by `scale`. Each replaces the same-named `DocumentLayerKind` arm of
+`document.rs`.
+
+Path contracts: `PathBoolean` and `PathOutlineStroke` emit one component per
+shape, later loops `Join`ed, so their holes are holes; a boolean of `inverted`
+operands states an `inverted` result where it is unbounded. `PathOffset`'s
+positive distance grows the filled area and keeps each subpath's op, the fill
+rule and `inverted`. A dashed stroke that would lay more than 262 144 dashes
+and gaps is refused by `stroke.dashes`; an odd pattern repeats once, as SVG's
+does. `PathLiveShape` takes `sides` in `3..=10000` and finite numbers.
+
+A document's stack (`lower::document`): the canvas is always under it, so a
+mask or an `Adjustment` reads the backdrop cut to the canvas and its fractions
+are of the canvas; a pass-through group's opacity and mask are a `Mix` of the
+backdrop with the group's result; layer styles read a silhouette grown by zeros
+to the widest style's reach; a field a layer's kind does not read
+(`blend.mode`, `transform`, `styles`, `liquify`) is refused by name.
+`PlaneBlur.sigma` and `Glow.radius` are `0..=1000` px, and `Smudge`/`Mixer`
+strokes are held to a stroke plan's cover (`BrushStrokes::MAX_COVER`).
+
+### Brushes and live strokes (F1, `live.rs`)
+
+`PaintStrokes { canvas, colour, strokes, pen, dynamics, tip }` applies the pen,
+then the dynamics, then lays the tip down. All coverage is one plan
+(`color::mask_stroke`), whatever the tip:
+
+- `Round`, `Square` and `Flat` are swept along the segments between dabs.
+  `Bitmap { source, ink, angle_degrees, grain }` is a picture stamped at each
+  dab: its longer side spans two radii, its ink is the alpha, the light or the
+  dark of the samples as stored. The space between dabs is the caller's. A
+  bitmap's strokes must state `softness: 0`.
+- `grain` is a picture fixed to the canvas origin and repeated, `scale` canvas
+  pixels a texel; it keeps `1 − depth·(1 − g)` of a dab's ink.
+- `pen` is `Unstated`, or one `PenState` (tilt, azimuth, rotation, speed) a
+  dab with a `PenResponse`: how tilt and speed scale the radius and pressure,
+  and what turns the tip (`Fixed`, `Azimuth`, `Rotation`, `Travel`).
+- Within a stroke the dabs combine by their maximum, and strokes by screen, as
+  a brush mask's do. All of a node's strokes may cover at most
+  `BrushStrokes::MAX_COVER` frames, under every tip.
+- The picture holds `colour` everywhere; only its alpha ends with the paint.
+
+`live::LiveStroke` paints one more stroke while it is drawn, for `Paint`,
+`Erase`, `Smudge` and `Mixer`. It is the caller's checkpoint: `begin` takes
+the node with its finished strokes, `stamp` takes the next dabs and returns
+the changed rectangle with the node's picture on it, `finish` returns the node
+with the stroke in it. A pixel equals the full replay bit for bit. The state
+is held in 64-pixel tiles, made when a dab first reaches them. The first dab
+is provisional: a stroke of one dab is a dot, and the second dab replaces the
+dot by a segment, so its rectangle is part of the second update. A refused or
+cancelled stamp changes nothing. A host pins the returned picture on the brush
+node and renders that rectangle.
+
+`begin` takes where the state is held (`LiveDevice`). On the CPU it is the
+oracle's `f64`, bit for bit. On a GPU session (`gpu::live`, `ops/live.wgsl`)
+it is `f32` in 256-pixel pages, one storage buffer each, held to the parity
+bar of the brush kernels. A stamp there uploads its new segments, records one
+dispatch a page (two where the page is new), submits and returns: nothing is
+read back and nothing waits, so an update's picture may still be in the making
+when it is handed to a render on the same session, which runs after it. The
+colours a smudge or a mixer picks up are still worked out on the CPU, one read
+a segment. A bitmap tip's pictures go up with every stamp. Live pictures do
+not pass the render's check for numbers that are not finite.
+`LiveStroke` is `&mut`: which thread owns it is the caller's.
+
+## Time, comps, timelines, effects, motion, audio, animators
+
+All images are linear PixlRGB. Nodes that look across frames ask their
+input at a stated window of times (`Op::times`), so what they see is in the
+payload. Resources gained `frame_sources: HashMap<String, Arc<dyn FrameProvider>>`
+(`frame(source_time) -> Image`, `duration()`, `size()`; each frame must state
+its colour or `FrameSourceRead` refuses it) and `audio_sources: HashMap<String, Arc<AudioValue>>`.
+
+### Time (`nodes/time/`)
+
+| Kind | Ports | Payload | Reach / exact | Replaces |
+|---|---|---|---|---|
+| `FrameSourceRead` | none | `key` | Whole; time-varying | `video::FrameSource` + PNG bridge |
+| `Sequence` | `clip0…` Image (optional) | `canvas`, `colour`, `clips: [{start, duration, opacity, transition_in, transition_out}]`, each end an `EdgeTransition` (`Cut`, `Crossfade { duration }`, `DipToColour { duration, colour }`, `Wipe { duration, degrees, softness }`, `Slide { duration, side }`, `Zoom { duration, scale, resampler }`) | rect; only clips covering `at` are planned | `video::VideoTrack` |
+| `FrameBlend` | `source` | `frames`, `step`, `decay` | rect; times `at − k·step` | `effects::EchoEffect` |
+| `ShutterIntegrate` | `source` | `span`, `samples` | rect; samples centred on `at` | comp's shutter averaging |
+| `Switch` | `input0…` | `inputs`, `selector` (Step curve) | only the chosen input planned; a wire | structure over time |
+| `TemporalDenoise` | `current`, `previous` | `strength`, `sigma`, `step` | rect | `clipfx::TemporalDenoise`; `sigma²` must be a normal `f32` |
+| `Retime` (extended) | `source` | `offset`, `speed` (a `Speed`: `Constant`, or a `Ramp` of keys over output time; signed: 0 hold, negative reverse), `clamp` | rect | clip speed, reverse, freeze |
+
+`TimeRemap { seconds }` shows its `source` at the stated second, so a curve on
+it is an editor's time remapping (rounded to 1/705 600 000 s, of which every
+frame rate's frames are whole numbers).
+
+A hold is `Retime` with speed 0. A `Sequence` row's transitions are its two
+`EdgeTransition`s: a linear ramp from each end (the alpha is the lower of the
+two ramps) and a dip shows its colour at `1 − ramp` of its **own end only**
+(a dip at one end and a crossfade at the other no longer dip at both).
+A `Wipe` runs a straight edge over the canvas and touches only alpha, a
+`Slide` moves the clip in from a side by whole pixels, and a `Zoom` scales it
+about the canvas's centre while it fades. At a tail each runs backwards. **A
+push is two slides**: the arriving clip from one side and the leaving clip,
+overlapping it in the same `Sequence`, to the other, over the same time. A
+`Timeline`'s clips may not overlap on one track, so there a push takes two
+tracks. Two zooms of one clip may not overlap. On the device a clip that is
+wiped, slid or zoomed *at that time* has no kernel; the rest of the track's
+life has one.
+
+**Speed as a curve.** A ramp's keys are joined by lines, and the source time
+is the exact integral of that (`Speed::passed`), in rationals, so frame `k` of
+a ramped clip is the same instant however it is asked for. A `Timeline` clip's
+keys are at clip time; the lowering moves them to track time, and a ripple
+moves them with the clip.
+
+**`FlowFrames`** goes between a source and its `Retime` and makes the frames a
+slow clip lacks: `{ rate, last, block, search }`. On one of the source's frames
+it is that frame, whole; between two it moves each along the block motion from
+the earlier to the later and mixes what meets. It explains motion only: an
+uncovered background or a cut shows as a mix of the two. The cost grows with
+`search²`. A `Timeline` clip asks for it by `between: Flow { rate, block, search }`.
+`transition::fade_curve` and `transition_curve` remain for audio gains and a
+`Composite`'s `opacity`. A clip's source time is a `Retime` in its own chain, so
+its opacity, geometry and transition curves share the track's clock.
+
+### Lowerings (`lower/`)
+
+`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio })`:
+the comp and every comp under it are first checked as `export_lottie` checks
+them (cycles, self-mattes, animation and shutter ranges; refused by field, a
+cycle by `graph`), nesting is at most 16 and a lowering at most 65536 layers,
+a nested comp's counted at every reference.
+layers become `Constant` scalar nodes (animation as `Curve::Keys`, expressions as
+`Curve::Expr` over their named nodes), `Transform3` chains through the `parent`
+port, `Matrix4` for a stored 4×4, `Place` (Perspective with a camera), optional
+per-layer `ShutterIntegrate`, `Composite` with the matte on `mask`
+(`AlphaToPlane` or `LumaToPlane` with PixlRGB luma weights, `PlaneInvert`),
+nested comps as `Subgraph`. Output `"image"`; render it with `roi = (0,0,w,h)`.
+`graph_from_timeline(timeline, namespace)` (titles lower through the document `Text` content; the output is a `Crop` to the canvas, as a comp's is) / `graph_from_timeline_with(.., Some(TimelineAudio))`:
+a `Sequence` per track composited bottom-up, track grades as `GradeOps` chosen
+by a `Switch`, audio clips as `AudioSource → AudioGain → AudioMix`; outputs
+`"image"`, `"audio"`. Keys for the caller's resources: `frame_source_key`,
+`still_key`, the audio clip's `id`. An export is `frame_times` + one render per
+time + `export_manifest`. `curve_from_track` / `curve_from_bezier` / `param_curve`
+are the one keyframe conversion.
+
+### Effects, motion, audio, animators
+
+| Kind | Ports → out | Payload (short) | Reach |
+|---|---|---|---|
+| `Glow` | Image → Image | `radius` (σ px, 0..=1000), `strength`, `colour?` | `⌈3σ⌉` each side (the `color::detail` Gaussian, mirrored edge) |
+| `Glitch` | Image → Image | `amount`, `seed` | the output's rows at full width (the shift wraps) |
+| `LightRays` | Image → Image | `direction`, `length` (0..=4096), `strength` | `length` along the direction (+1) |
+| `LensFlare` | Image → Image | `centre` (frame fractions), `strength`, `ghosts` (at most 64) | the output plus the one pixel at `centre` |
+| `MeshWarp` | Image → Image | `cols`, `rows`, `offsets` | the largest control offset × frame size (+1) |
+| `FractalNoise` | Image → Image | `seed`, `octaves` (1..=32), `scale`, `gain`, `animation` (`Still`, `PerFrame { fps }`) | the output only |
+| `Displacement` | Image, `map` Image → Image | `scale` | image: `scale/2 + 1` (the map's R and G are clamped to 0..=1); map: the cells under the output |
+| `ChromaKey` | Image → Image (key as alpha) | `key`, `tolerance`, `softness` | Whole |
+| `Keyer` | Image → Image (despilled colour, matte as alpha) | `settings` (the whole `keying::keyer` stack, run once; the matte alone is `AlphaToPlane` of it) | Whole (grain keyed by pixel index) |
+| `OpticalFlow` | frames → Plane(Flow) | `component`, `block` (`1..=256`), `search` (`0..=256`), `step` | Whole |
+| `FlowFrames` | Image → Image | `rate`, `last`, `block`, `search` | rect on a frame, Whole between two |
+| `PlanarTrack` | frames → Measurement `Vec<[[f32;2];4]>` | `frames`, `step`, `initial`, … | Whole |
+| `Stabilise` | frames → Transform | `frames`, `step`, `block`, `search`, `smoothing` | Whole |
+| `CornerPin` | Image → Image | `src`, `dst` | Whole |
+| `MaskStabilise`, `MaskTransport` | frames (+masks/mask) → Plane | window + flow params (`flow_block` 1..=256, `search` 0..=256) | Whole |
+| `AlphaToPlane`, `LumaToPlane`, `Matrix4` | Image → Plane; → Transform | none; `matrix` | rect |
+| `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
+| `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
+| `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
+| `AudioUnit` | Audio → Audio | a unit of the runtime ([audio.md](audio.md)) | refused in a `render`; played by `graph::audio::compile` |
+| `AudioMix`, `AudioResample`, `AudioGain`, `AudioDuck`, `AudioEq`, `AudioPeaks`, `AudioLevel` | Audio → Audio / Measurement / Scalar | see docs on each | — |
+| `TrimPath`, `MorphPath`, `PathPoint`, `RepeaterTransform` | Geometry/Transform | see docs | — |
+| `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
+
+`Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
+while neither passes 1 and `max(x, y)` above it, so a highlight is never
+darkened; a negative light adds nothing and leaves the sample as it is.
+
+Parameters that size an allocation or a loop are bounded and refused by field:
+`Glow.radius` 1000, `LightRays.length` 4096, `LensFlare.ghosts` 64 and
+`FractalNoise.octaves` 32.
+
+A window (`frames` of `PlanarTrack`, `Stabilise`, `MaskStabilise`,
+`MaskTransport`) is `1..=4096`; a block is `1..=256` and a search radius
+(`search`, `search_radius`) `0..=256` wherever one is stated.
+
+**Audio interval.** `RenderRequest.span` is `RenderSpan::Instant` or
+`Interval { duration }`, passed through `PlanCx::span` and `Op::times`. A render
+of `Interval` at `at` makes the audio block `[at, at + duration)`; `AudioSource`
+and `AudioGain` (which samples its `gain` Scalar port every `step` across the
+block) refuse `Instant` by field `span`; every other audio node keeps its
+input's length. The span is part of every node's cache key. `AudioLevel`'s
+window is the span a comp with an `audio` expression renders at.
+
+**Edit algebra** (`nodes/time/sequence_edits.rs`): `split_clip`, `trim_clip`
+(ripple or not) and `roll_edit` take a graph and a `Sequence`'s uid and return
+`Vec<Edit>` (`ReplaceNode`s, plus `AddNode`s for a split's copy of the clip's
+chain down to its `Retime`), validating the whole new track first and refusing
+by field. They replace `video::{split_clip, trim_clip, roll_edit}`. A trim
+keeps every instant's picture (the `Retime` stays; a freeze's clamp only
+widens); a ripple moves later clips with their content (`offset −= delta·speed`, a ramp's keys by `delta`);
+a split never changes a frame (a freeze stays frozen on both sides). A split
+whose derived ids are taken (a second split at one track time, after clips
+moved) derives others.
+
+## The convert pipeline (`nodes/pipeline/`, `lower/convert.rs`)
+
+`convert`'s stages as node kinds. Images are linear PixlRGB (1.0 = 203
+cd/m²), alpha apart; a source ingests through `SourceColour` (`Embedded`
+refuses an untagged file and an HLG one; `Stated { space }`; `Hlg {
+display_peak_nits }` for HLG pixels, whose OOTF needs the peak); only the
+sinks round, once. A source's size is read from its header at plan time
+and held at eval (`Invariant` if the decoder made another). Files come
+from `FileSource::Path` or `FileSource::Key` into `Resources::files`;
+model sessions from `Resources::model_sessions`.
+
+A developed RAW's image carries its **camera planes**
+(`ImageValue::planes`: `ImagePlanes::Frame` or `Camera(CameraPlanes)`, its
+`to_frame` mapping the white-balanced camera values straight to PixlRGB),
+built once by `ImageValue::new(…).on_planes(p)`. Ops that only move or cut
+pixels keep them (`Place`, `LensCorrection`, `Framing`, `Resample`); every
+op that mixes colour makes `Frame`. A lens correction or a lateral CA in
+`ChannelPlanes::Camera` reads them, refused on a `Frame` image.
+
+**Region-sized reach.** Every decoder ingests only the plan's rectangle
+(the file is decoded whole; the cut is before the move to linear light).
+`RawDevelop` at `RawResolution::Full` runs a learned demosaic only under
+the rectangle (`raw_scene::CutFor`; bit-exact, as `convert`'s region).
+`Framing` reaches exactly the source rectangle its region reads, turned back through its orientation
+(`FramingPlan::source_rect`); `Resample` reaches the rows and columns its
+kernel's support touches (`ResizeWindow::serving`, `resize_f32_window`),
+so a region of interest equals the full render cut. `RawDecode` reads the
+whole sensor (LibRaw's unpack has no window).
+
+| Kind | Ports → output | Payload | Reach | Exact | Replaces |
+|---|---|---|---|---|---|
+| `DecodeFile` | → Image | source, input, colour, gain_map (`Base`, `Apply { headroom_stops }`), scale (`DecodeScale::Full`, `Reduced`) | Whole | yes | `decode_cut`, `apply_gain_map`, the ingest |
+| `SourceMetadata` | → Measurement(`Meta`) | source, input | — | yes | the metadata carried to a sink |
+| `RawDecode` | → Mosaic | source, dng_opcodes, frame (`RawFrame { crop, resolution, upright }`) | — | yes | the reader half of `raw::to_pixels` (OpcodeList1/2 run here) |
+| `MosaicDenoise` | mosaic → Mosaic | denoise (`MosaicDenoise`: model, noise) | Whole | no | `RawMode::Scene::mosaic_denoise` (the mosaic in linear reference values, levels 0 and 1, the read area denoised; a develop of it is the Scene develop's to the bit) |
+| `RawDevelop` | mosaic → Image | mode (`Clamped {…}`, `Scene {…}`, no mosaic denoise), colour | Whole | no with `denoise` | `raw::develop_sensor` in convert |
+| `RawEmbeddedPreview` | → Image | source, colour, scale | Whole | yes | `RawMode::EmbeddedPreview` |
+| `JpegReconstruct` | → Image | source, colour, step | Whole | yes | the enhance chain's `JpegReconstruct` step |
+| `MasterCacheSource` / `MasterCacheSink` | → Image / image → Encoded | source, key, settings / key, original, effort, threads, source, settings, decoded_upright, warped, synthesised | Whole | yes | `InputFormat::MasterCache`, `Encode::MasterCache` |
+| `Enhance` | image → Image | steps (`Model`, `Upscale`; `Srgb` or `PixlRgb` model space) | Whole | no | `enhance::run_models`, `Resampler::Ai` |
+| `LensCorrection` | image → Image | lens, channels | the warp's source rectangle | yes | `ConvertRequest::lens` |
+| `Retouch` | image → Image | retouch (space, steps: clone, heal, patch, move, fill, remove, red eye, pet eye, catchlights), channels | what the live steps read (`RetouchGeometry::needs`) | yes | `ConvertRequest::retouch` |
+| `ToneMap`, `Expand` | image → Image | operator, mode, peaks / operator, peak_nits | per pixel | yes | `ColorPolicy::ToneMap`, `Expand` |
+| `PeakLimit` | image → Image | peak_nits, limit; on the final pixels, after a resize | per pixel | yes | `ColorPolicy::Expand`'s limit |
+| `MasterLook` | image → Image | look (`Pixl { version }`, `ProfileTone { points }`) | per pixel | yes | the master's look and DCP tone curve |
+| `MasterGuard` | before, image → Image | — | per pixel | yes | the master's guard after each grade stage and layer composite ([colour.md](colour.md)) |
+| `HeadroomCeiling`, `DisplayToneMap`, `GamutCompression` | image → Image | peak, ceiling / peak / target, reach | per pixel; Whole when measured | as reach | the master's egress steps; `GamutCompression` with a `Stated { primaries }` target is `ConvertTo`'s `Compress` (the final guard first, its count on the line) |
+| `Framing`, `Resample` | image → Image | framing / width, height, resampler (not `Ai`) | the warp's source rect; the kernel's support | yes | `framing`, `PixelSpec`'s resize |
+| `Measure` | image, metadata? → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
+| `InspectPlane` | image → Plane (Weight) | inspect (`Headroom { stops }`, `GamutWarning {…}`) | per pixel | yes | `Inspect::Headroom`, `GamutWarning` |
+| `GradeProbe` | image → Plane (Coverage, Key) | stages, plane (`Group { group }`, `Qualifier { qualifier }`) | the grade's reach | yes | `Inspect::GroupMask`, `QualifierKey`, the grade probe |
+| `PlaneImage` | plane → Image | — | per pixel | yes | a plane shown beside the render |
+| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image |
+| `PromptSegment` | embedding → Measurement(`PromptSegmentReport`) | request | Whole | no | `segment_prompt` |
+| `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
+| `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
+| `EncodeFile` | image, metadata? → Encoded | encode, signal (`Sdr(SdrSignal)` with `SdrSpace::Source` for Preserve, `Hdr { transfer, peak_nits, limit }`, `Linear { space }`), depth, dither, alpha, metadata, reset_exif_orientation | Whole | yes | the egress, depth stage and encoders |
+| `EncodeGainMapFile` | base, alternate, metadata? → Encoded | encode, base (`SdrSignal`), …, map (`GainMapSpec`, range `Stated { gains }` or `Fitted { ceiling_nits: Option }` — the stated ceiling, or the alternate's own headroom; capacity measured on the alternate, base alone above nothing), base_white_nits, alternate (`Pq`, `Hlg`) | Whole | yes | UltraHDR JPEG and AVIF `tmap` writing |
+
+Output sharpening is a `GradeOps` with one `Sharpen`. `write_encoded_file`
+writes an `Encoded` atomically. The byte-exact transcodes stay outside the
+graph: `pixl_engine::transcode`.
+
+`graph_from_convert_request(request, &SourceInfo, namespace)` lowers a
+request over what `probe` found, in `convert`'s order: source, enhance,
+lens, retouch, the policy's operator or the master's look, the grade
+(`mask_to_nodes` for masked layers), framing, resize, output sharpening,
+measure, the master's way out (ceiling, display tone map, gamut step; SDR,
+base and map, PQ, linear, extended linear P3, as `master::output_for`
+picks), an `sdr` rendition, inspection planes (extra outputs `inspect`,
+`measure`), the sink. A region is returned as `RenderArea::Region`, the
+render's roi. Refused by field: an `hdr` white other than 203, a region's
+`margin`, `upscaler`/`Resampler::Ai` (an `Upscale` step), a masked or blended layer
+in `sdr.grade`, a colour channel count other than the source's.
+`Resize::Scale` is of the frame as planned where it is applied (a reduced
+decode, a preview, a crop, framing, a lens or an upscale). Grade layers and
+masked groups lower to `LayerMix`. A ToneMap remaster into PQ/HLG above
+203 cd/m² states its headroom (a `PeakLimit`). **Overlays** lower to
+`Still` (the raster in `Resources::stills`; untagged is sRGB) →
+`Transform3` → `Place` → `Composite` in output pixels, after output
+sharpening. The master's **companion** is a second output `companion`
+(Resample to its longest side, never enlarged → `DisplayToneMap` →
+`GamutCompression` P3 → 8-bit P3 `EncodeFile`; refused by `color.companion`
+for grey, with `inspect`, for `MasterCache` or with a region). A layer's
+mask, a group's mask and a qualifier's key are `GradeProbe` planes; a plane
+**beside** is `PlaneImage` → the render's framing and resize → output
+`beside` (F32 only, refused by `inspect.depth`). HLG is read from
+`SourceInfo::transfer` (`SignalTransfer::{Sdr, Pq, Hlg}`, which replaced
+`is_hdr`), never from text. `render_convert_request(request)` validates,
+probes, lowers, renders and writes, and **`convert` is that call**
+(returning `ConvertGraphReport`: what was written and the render's
+report). `convert_pixels` and the old
+executor (`apply::run`, `run_float`) are gone; the byte-exact transcodes
+are `transcode`'s.
+
+Not Mosaic → Mosaic nodes, and why: the mosaic denoise reads no white
+balance (it runs before it), so none is stated; the **defect repair** runs
+inside the banded mosaic step after the white balance, its threshold in
+balanced units; **OpcodeList1/2** run inside the DNG reader (List1 on the
+stored values before the LinearizationTable, possibly trimming the frame),
+which a linearised `Mosaic` cannot hand back — `RawDecode::dng_opcodes`
+chooses each list.
+
+**Analyses read one frame** (`src/analysis_frame.rs`): `LinearFrame`,
+linear PixlRGB `f32`, oriented and through the lens, and its camera planes.
+The file calls build it with `read_file`; `ImageAnalysis`
+with `LinearFrame::of_image` (whole, at the origin, SDR — else refused by
+`inputs`). A graph embedding is recorded unturned (`Orientation::Normal`).
+
+## Around documents: layered files, layout, design, expansion, multi-still, print, queries
+
+All of this sits on the graph as lowerings, edit builders and pure queries;
+nothing here keeps state between calls.
+
+### Layered files (`lower/layered_files.rs`)
+
+`graph_from_psd`, `graph_from_gif`, `graph_from_tiff` return a `LayeredGraph`
+(`graph`, the decoded pictures keyed for `Resources::stills`, and `notes`:
+everything skipped, never silently). A PSD layer is `Still` → `Place`
+(translation, Nearest) → `Composite` whose `Blend` states the caller's
+`blend_space` (`GradeSpace::Encoded`, so Photoshop's sRGB-encoded blending is
+stated, not pre-flattened; alpha still mixes in linear light), masks are
+canvas-sized `MaskRaster` planes, isolated groups are `Subgraph`s,
+pass-through groups are inlined, their opacity and mask a `Mix` of the
+backdrop and the result. A greyscale layer is mixed onto a transparent canvas
+first (it blends as three equal channels, and keeps its grey profile on the
+way in). `"image"` is the document's canvas, clear where no layer lies.
+Groups nest 16 deep at most, `Subgraph`s 64. An adjustment layer is an `Adjustment` of what
+is below it (`decode/psd_adjust.rs`): Levels, Curves (the natural spline through
+the file's points, as 256 codes), Exposure, Invert, Posterize, Threshold,
+Gradient Map, Channel Mixer and Selective Color, on the encoded values of
+`blend_space` (exposure in linear light). Layers clipped to a picture layer
+or a group, adjustments among them, are drawn on it made opaque and take its
+alpha back (`SetAlpha`); the whole then has the base's blend, opacity and mask.
+That is Photoshop's own default: a layer that states otherwise (`clbl`), a
+pass-through group others are clipped to, and a layer clipped to an adjustment
+(drawn unclipped) are noted. Adobe publishes no formula for
+Brightness/Contrast, Hue/Saturation, Color Balance, Black & White, Vibrance,
+Photo Filter and Color Lookup, so those are noted and left out. A GIF is one `Still` per frame under a
+`Sequence` with exact `Time::new(centiseconds, 100)` durations and disposal
+applied by the decoder; a zero delay is the caller's `zero_delay`. A layered
+TIFF is its pages as Normal composites, reduced-resolution directories left
+out. `convert` keeps its own flat decode of PSD and TIFF
+([formats.md](formats.md)); the two PSD readers walk one layer tree.
+
+### Layout, design, expansion, queries
+
+| Function | Result | Replaces |
+|---|---|---|
+| `layout::layout_edits(graph, resources, root, canvas, at, run)` | `Vec<Edit>`: `/scale`, `/translate` on each leaf's `Transform3`, `/rect` on a clipped frame's `Crop`; leaves are node `Uid`s | `apply_layout`, `LayoutCache`, `resize_frame` |
+| `layout::layout(scene, root, run)` | `LayoutReport` (rects keyed by frame name or leaf `Uid`) | the cached solver |
+| `design::token_edits(graph, tokens, mode, bindings)` | `Vec<Edit>` setting each bound leaf from a token | `apply_bindings` |
+| `design::instantiate_component(main, output, overrides)` | a `Subgraph` node + `OverrideReport { applied, dangling }` | `instantiate` |
+| `design::{reset_overrides, push_overrides_to_main, detach_instance}` | edits (pure) | the document-bound variants |
+| `design::network_to_nodes` | `VectorNetworkPaths` (+ fills/strokes) in a `LowerBuilder` | `network_to_layers` |
+| `expand::expand_canvas_edits(graph, old_canvas, margins)` | `Vec<Edit>` moving every positioned payload (table `MOVERS`); layer `Transform3`s behind a `Place` take the margins; origin pictures read by a non-`Place` get an inserted `Place`; `Subgraph`s inside (a `TileImage`'s cell keeps its own canvas and the lattice moves); `MaskDepthRange` and an expression-driven `translate` are refused by field | `expand_document` |
+| `query::GraphView`, `hit_test_bounds`, `hit_test_exact`, `snap_candidates`, `snap_point`, `artboard_roi` | bounds, hit tests, snapping and artboard crops from `plan::plan_only` | the session's queries (history, snapshots, project I/O stay with the host, decision D2) |
+
+Components are `Graph`s; an instance is a `Subgraph` node, overrides are
+`Edit`s on its inner graph (`ProjectFile`/`Page` I/O is not migrated). Variants
+are separate component graphs or a `Switch`; slots are `SubgraphInput`s.
+
+### Multi-still and print nodes (`nodes/multi/`, `nodes/print/`)
+
+Inputs are the graph's linear PixlRGB `f32` images (the old calls decoded
+8/16-bit rasters themselves; `FocusStack` therefore compares linear luma and
+copies `f32`, not the file's codes). The maths is the old `multi`/`print`
+modules' kernels (`align_luma`, `merge_linear`, `stack_energy`,
+`linear_to_inks`, `ink_stats`), shared, not copied.
+
+| Kind | Ports → output | Payload | Reach | Exact | Replaces |
+|---|---|---|---|---|---|
+| `AlignTranslation` | reference, moving → Measurement(`AlignReport`) | max_shift | Whole | no | `align_translation` |
+| `MergeHdr` | frames (variadic) → Image | frames `[HdrExposure { exposure_ev, shift_px }]`, headroom_nits | Whole | yes | `merge_hdr` |
+| `FocusStack` | frames (variadic, at least two) → Image | — | Whole | yes | `focus_stack` |
+| `CmykSeparations` | image, spots (variadic Plane) → Plates | profile (`FileSource`), spots `[SpotColour { name, alternate: Cmyk([f32;4]) \| Lab { l, a, b } }]` | Whole | yes | `separations` |
+| `PlateTrap` | plates → Plates | width (final px), scale (render px per final px), min_step (density) | Whole | no | — |
+| `PlateOverprint` | under, over (Plates), mask (optional Plane) → Plates | meeting (`Knockout`, `Overprint { inks, zero: Clears \| Leaves }`) | Whole | yes | — |
+| `PlateProof` | plates → Image | canvas, profile (`FileSource`) | Whole | yes | — |
+| `EncodePlates` | plates → Encoded | — | Whole | yes | — |
+| `Preflight` | image → Measurement(`PreflightReport`) | profile, total_ink_limit, min_dot, resolution (`NotChecked`, `Check { effective_ppi, ppi_minimum }`) | Whole | no | `preflight` |
+
+`Value::Plates` holds named 8-bit plates at one rectangle (C, M, Y, K, then
+spots). A spot is the caller's `SpotColour`: a name and a CMYK or Lab
+alternate; **no spot colour library ships**. `PlateTrap` spreads the lighter
+ink under the darker: a pixel's neutral density is the sum of coverage times
+ink density (C 0.61, M 0.40, Y 0.16, K 1.70; a spot from its Lab `L*` or CMYK),
+at most 2.0, and a plate present at `q` spreads into a pixel within the radius
+that is darker by more than `min_step` (so black is never spread; equal
+densities trap nothing). The radius is `round(width * scale)`, so a proxy
+render traps at its own scale; 32 px is the cap. **Overprint:** separate each
+object on the whole canvas, then `PlateOverprint` prints its plates over those
+below: the inks it names take its values (a zero clears or leaves, PDF's `OPM`),
+the others keep what is below; `Knockout` replaces them all. `PlateProof` shows
+plates as a picture: the process inks through the profile (perceptual, black
+point compensation), each spot then filtering that light by its alternate's
+colour (`1 − s + s · spot` per linear channel; a spot's real opacity is not
+modelled). `EncodePlates` writes the
+bytes below. `CmykSeparations` layout (little endian, no padding): `b"PXPL"`, `width`,
+`height`, plate count as `u32`, then each plate `width × height` bytes, row
+major (0 no ink, 255 full), in the order C, M, Y, K, then the spots in port
+order. An alpha picture is refused by `image`.
+
+### Subgraph and proxy follow-ups
+
+A `Subgraph`'s inner render takes the outer call's `CancelToken`
+(`Cancel::token`); the inner steps add to the token's progress counters. The
+no-implicit-state sweep of `nodes/planes`, `nodes/document`, `subgraph*.rs`
+and `lower/{masks,styles,document}.rs`: `Generator::reads` and `Shaper::reach_px`
+return `ReadReach { Nothing, Within, Whole }` (no `Option` or `usize::MAX`),
+`PathArrowhead` states `ends: ArrowEnds` (not two booleans), a held subgraph
+input is `HeldValue::{Unevaluated, Known}`, and `_ =>` arms over this crate's
+enums are named.
+
+## Text (`nodes/text/`, S8; [text.md](text.md))
+
+Text is shaped by real fonts the caller supplies (`Resources::fonts`,
+`crate::text::FontData::parse`, its format stated), through `Value::Glyphs`. The built-in
+single-stroke font and the caller `GlyphFont` path are gone from the graph;
+`TextOutline` and `TextOnPath` are replaced by the four kinds below. A
+document `Text` / `TextOnPath` layer lowers to `TextShape → TextLayout →
+GlyphOutlines → VectorFill` and must state `TextFont::Resource { key,
+fallback_fonts }` (Builtin and Caller are refused by `kind.font`).
+
+| Kind | Ports → out | Payload (short) | Reach | Replaces |
+|---|---|---|---|---|
+| `TextShape` | → Glyphs | `direction` (`LeftToRight`, `RightToLeft`, `FromText`, `TopToBottom`), `spans`: `text`, `font`, `fallback_fonts`, `size_px`, `features` (tag, value), `variations` (tag, value), `language`, `script`, `letter_spacing`, `word_spacing` | Whole | the 0.62 em advance, the builtin glyph table |
+| `TextLayout` | `glyphs`, `path`? → Glyphs | `frame` (`Point`, `Box`, `Chain`, `Path`), `align` (`Start`, `Centre`, `End`, `Justify { last_line, gaps }`), `block_align` (`Start`, `Centre`, `End`), `line_height` (`FromFontMetrics`, `Multiple`, `Pixels`), `paragraph_spacing`, `first_line_indent`, `tabs`, `overflow` (`Refuse`, `Clip`, `Report`) | Whole | `layout_text`, `text_on_path_segments` |
+| `TextMetrics` | `glyphs` → Measurement (`TextMetricsReport`) | none | Whole | the 0.62 em hug measure in `layout.rs` |
+| `GlyphOutlines` | `glyphs` → Geometry | none | Whole | `TextOutline`, `TextOnPath` |
+| `GlyphColourLayers` | `glyphs` → Image | canvas, palette, foreground, resampler | Whole | — (COLR, SVG and bitmap glyphs, see [text.md](text.md)) |
+| `GlyphRun` | → Glyphs | `glyphs: [RunGlyph { font, glyph_id, origin, size_px, rotation }]` | Whole | — (PDF text at the file's own positions) |
+| `TextAnimatorOpacity` | `path`, `glyphs` → Plane | canvas, range_start, range_end, feather, opacity | Whole | — (per-glyph opacity as a Composite `mask`) |
+
+A glyph's contours are one `Join` component (non-zero winding, the font's own
+directions), so counters cut holes in `VectorFill` and `SceneExtrude`.
+Importers: [import.md](import.md).
+
+## The GPU executor (`src/gpu/`, S6)
+
+The CPU executor is the oracle: bit-exact, the same at any thread count. A
+GPU render is held to a stated tolerance against it. Backends: Metal
+(Apple's systems) and Vulkan (Linux, Windows, Android). The graph family's
+kernels bind 7 storage buffers a dispatch and the grade family's 8. There
+is no wasm build, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
+
+**Placement** (`render.rs`), one enum, caller-stated, no fallback:
+`Cpu`; `Gpu(GpuTarget { session, device_outputs })`; `PerNode { gpu,
+cpu_nodes: Vec<Uid> }`. It governs nodes whose output is an Image or a
+Plane; every other value is made on the CPU. Under a GPU placement a node
+with no kernel is refused by `nodes[<uid>]` ("Kind has no GPU kernel
+(why); name it in Placement::PerNode's cpu_nodes, or render on
+Placement::Cpu": `kernels::refusal`, the one text). An unknown uid in
+`cpu_nodes` is refused by `placement.cpu_nodes[i]`.
+
+**Resident values** (`exec.rs`). One storage buffer of f32 per value
+(buffers, not textures: WebGPU has no f32 RGB texture and RGBA16F would
+round): an image's colour, `channels` a pixel, then its alpha plane when
+it has one; a plane's samples. Bits are kept on the way in and out. In a
+render each finished value is a `Slot`: `Host(Value)`, `Device(Resident)`
+or `Both` (after one transfer, never repeated). The executor moves an
+input to where its consumer runs, and reports each move in
+`RenderReport::transfers` (`Transfer { uid, direction: Upload|Readback,
+bytes }`). The cache stores slots, so a value stays on the device across
+renders; `NodeKey` gains the device (0 the CPU, else `GpuSession::id`).
+Outputs named in `device_outputs` stay there as `Pixels::Gpu` images
+(colour at offset 0, alpha after it, one buffer); others are read back.
+A plane output is always read back (`PlaneValue` holds CPU samples).
+
+**Frames.** `Resources::gpu_frames` holds the caller's `GpuFrame`s
+(uploaded once, reused); a `GpuFrameRead { key, colour }` node reads one
+on its own session through the `frame_ingest` kernel (f16 or f32, RGB or
+RGBA, into colour plus an alpha plane). On the CPU it is refused.
+Platform textures come in through `GpuTexture` ("A platform's textures",
+below); an Android hardware buffer is not taken.
+
+**OpSpecs** (`spec.rs`), one per kernel, as data: name, `Template`, WGSL
+body (`ops/*.wgsl`), field list and `ParityClass`. The field list drives both the WGSL accessors
+(`<spec>_<field>()`, generated) and the Rust `Pack`. A pack fills its
+fields by name, in order, and `done()` is `Invariant` on a mismatch, so a
+word's offset is written once. Templates (`tpl_*.wgsl`): Pointwise
+(`body(i, x, y)`), Composite (the 27 blend formulas as one switch,
+source-over with separate alpha, an optional mask, an analytic space move
+in and out), Separable (`pass_x`/`pass_y` with `weight`, `norm`,
+`finish`), Reduce (a fixed per-workgroup tree, then `atomicMin`), Gather
+(an inverse map per output pixel, `map(x, y, c)` and `post_alpha`; the
+template's own fields, packed before a spec's, name the `Sampler`:
+`Kernel` is `warp::PointSampler` with its widening under minification,
+`BilinearClamp` effects' straight bilinear, `BilinearTransparent`
+CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
+two-pass convolution, alpha premultiplied), Mosaic (a RAW develop's
+kernels: `kernel(i)`, with the filter array, the area and the white
+balance as the template's fields). A step states its thread count
+(`Threads::Destination` or `Count(n)`). The grade family
+(`Template::Grade`: SpaceMove, Primary, Tone, HslBands, the pointwise ops
+of wave 2, the guard, Dehaze and the local Laplacian) is one module
+working in place on RGB. The compensated class (`opaque()`, item 83) is the master's
+guard's, inside that module. A node's packer (`kernels.rs`) turns its
+payload into a `GpuWork { output layout, uploads, work buffers, scratch,
+steps, count }` (`count`: words the node's kernels count into, and the
+report's line they make once read back),
+and its line in `node_kinds!` names the packer: `Kind(Payload) =>
+crate::gpu::kernels::packer`. A line with no packer is `GpuKernel::None`.
+`NodeKind::gpu_coverage()` lists them.
+
+**Checks.** After every GPU node, Pass 98's check runs on the device:
+the `check` reduce writes the first sample that is not a number (or an
+alpha or coverage sample outside `0..=1`) into the node's counter. The
+counters are read before any readback and at the end. The first bad node
+in evaluation order fails the render with `Invariant` naming
+`nodes[<uid>]`.
+
+**Parity** (`parity.rs`): `parity(request, gpu_placement)` renders on
+`Cpu` and on the GPU and compares every raster output: absolute error at
+or below 1.0, relative above. The budget is the loosest `ParityClass` of
+the nodes the GPU ran (`NodeReport::parity`). `TOLERANCES` is the one
+table: Exact (0); Pointwise and Spatial (8-bit ≤ 1 code on ≤ 0.1% of
+samples, 16-bit ≤ 4 codes, F32 ≤ 1e-4, mean ≤ 1e-5); Warp (8-bit ≤ 1 code
+on ≤ 1%, 16-bit ≤ 8, F32 ≤ 1e-3); Transcendental (the master's f32 ICtCp
+hold, whose PQ inverse EOTF raises a relative error to an exponent near 79:
+F32 ≤ 5e-4, mean ≤ 5e-4); Vote (a demosaic's choice between candidates,
+which may flip where two all but tie, so its bar is the mean: F32 ≤ 5e-6,
+largest ≤ 0.1; measured over three cameras' whole files at 5e-7 and 0.023).
+
+**Batching.** A render is one recording (`device::Recorder`), submitted
+only when something must come back: a wanted output, a CPU node's input, or
+a measurement that plans what follows (a Dehaze light, a local Laplacian's
+range). Report counts and the check's counters come back with whatever is
+read next, never on their own.
+- *One pass for the edits of several nodes.* A grade whose input nothing
+  else reads (one consumer, not an output, not held by the caller's cache)
+  is made on that input's own buffer. Its pointwise kernels are functions
+  of one pixel, and neighbouring ones are run by the generated `chain`
+  entry: one dispatch, a record an op, whichever node each came from. A
+  kernel that reads its neighbours ends the chain.
+- *Only what is needed.* Cache keys are looked up before the plan runs and
+  the need is walked back from the outputs: a node nothing needs is neither
+  run nor reported. A picture made in the middle of a pass is not cached;
+  its key misses next time and the chain is run from the last value held.
+- A cache hit reports `parity: Exact` whatever device made it; `parity()`
+  renders its GPU side uncached, so no budget reads that field.
+
+Measured 2026-12-22 on the RTX 5060 over Vulkan (`--profile ci`), a RAW
+developed whole with edits on three nodes, decode and readback included,
+against the CPU at 8 threads: Canon R5 (17 MP) 285 ms against 2161 (AHD 306
+against 2934), Nikon Df (16 MP) 335 against 2084, Sony A7R IV (60 MP) 777
+against 6923. The decode is 125 to 220 ms of each
+(`camera_files_hold_parity_and_are_timed`, by hand).
+
+**RAW** (`raw.rs`). `RawDevelop`'s Scene mode is decided by
+`raw_scene::decide`, the CPU's own, and its steps are `raw::bands`' and
+`demosaic`'s transcribed over the whole area: the stored samples go up as
+they are, and nothing comes back but three counts. Markesteijn runs the
+CPU's own 512-photosite tiles; a region demosaics only what it covers.
+- *A learned demosaic* (`SceneDemosaic::Model`) runs on the provider its
+  `ModelRef` states, with the mosaic steps before it on the CPU; its camera
+  RGB is uploaded and the finish runs here. So a pixl-demosaic develop
+  costs one upload of the picture, and the edits after it stay on the
+  device.
+- *Refused* (`GpuKernel::None` with the reason): `Clamped` mode, the
+  wavelet `denoise`, a stated colour other than linear PixlRGB, a filter
+  tile past 48 photosites.
+- The report's line is the CPU's. For a region, the changes counted after
+  the demosaic (Clip, Blend, Diffused) are the region's own pixels'.
+
+**Coverage** (counted in `node_kinds!` on 2026-12-23): 177 kinds. 110 make a
+picture, a plane or a mosaic; 93 of those have a packer. The other 17 are
+sources, models, serial algorithms, `PlateProof` and `Subgraph`, each with its
+reason below. The kernels of 2026-12-23 (live strokes, moving transitions,
+`FlowFrames`, `TileImage`, `EncodedLumaToPlane`, shadows, material maps,
+environments, `DeepFlatten`, COLR v1) are written, not compiled, and no parity
+case of theirs has run.
+
+| Kind | Kernel | Class |
+|---|---|---|
+| Solid | `solid` | Exact |
+| Crop, Retime, TimeRemap, Switch | `cut` | Exact |
+| LayerMix | `layer_mix` (as `GradeOps`' layers; grey is `None`) | Pointwise |
+| Composite | `composite` (27 modes; working space or an analytic encoded space; an HDR or tone-domain blend space is `None`) | Pointwise |
+| Sequence | `solid` + `composite` in place per clip and dip; a clip that slides, is wiped or zooms goes through `cut`, `wipe` or `place` first | Pointwise; Warp with a wipe or a zoom |
+| FrameBlend, ShutterIntegrate | `weighted_sum` (accumulate, divide) | Pointwise |
+| RampFill | `ramp` | Spatial |
+| PlaneCombine, PlaneInvert, PlaneOpacity, PlaneContrast, PlaneCurve | `plane_algebra` | Pointwise |
+| SetAlpha | `set_alpha` | Exact |
+| Mix | `backdrop_mix` | Pointwise |
+| AlphaToPlane, LumaToPlane, EncodedLumaToPlane | `to_plane` (the last moves the light into sRGB first) | Pointwise |
+| TileImage | `tile_image` (each pixel gathers the copies that reach it, in the CPU's order; over 1024 of them at one pixel it is refused) | Warp |
+| MaskLinearGradient, MaskBidirectionalGradient, MaskRadialGradient, MaskEllipse | `mask_gradient` | Pointwise |
+| MaskRect, MaskPolygon | `polygon` (`rasterise_pixels` per pixel: 16 sub-scanlines, the winding at the pixel's edge, its crossings in order, `add_span`'s formulas; refused when edges × (1 + the most one line crosses) passes 2²²) | Spatial |
+| VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a stroke as the runs the CPU reads, dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
+| PlaneBlur | `gaussian` (separable) | Spatial |
+| PlaneFeather | `feather` (3× box each way, f32 where the CPU sums fixed point) | Spatial |
+| Place (identity: `cut`), Liquify, WarpGrid, Framing (its orientation, and a crop alone: `turn`) | `place`, `liquify`, `warp_grid`, `framing` on Gather, sampler `Kernel` | Warp |
+| Retouch | clone, red eye and pet eye: `retouch` over the step's own pixels (their coverage from the CPU's rasteriser), laid back by `lay`. Heal, Patch, Move, Fill, Remove and any step with a refine are the CPU's own code over what the step reads, on the caller's threads (`Step::Host`: those pixels read back, the changed ones uploaded, one wait a step): a membrane solved in f64 and a patch search a rounding would send elsewhere | Pointwise; Exact for a host step |
+| LensCorrection | `lens_gain` on the source (the flat field in its planes, a source vignetting, into the planes red and blue are placed apart in), `lens` on Gather, sampler `Kernel` (every map's displacement worked out by itself, never as the difference of two canvas points), `lens_gain` on the frame (back, its vignetting). A device image carries its `planes` and `primaries` (`Basis`) as the CPU's does | Warp; Pointwise with gains alone |
+| MeshWarp, Displacement | `mesh_warp`, `displacement`, sampler `BilinearClamp` | Warp |
+| CornerPin, PlaneOffset | `corner_pin` (`BilinearTransparent`), `plane_offset` (`BilinearZero`) | Warp |
+| Resample | Resize (Nearest, Bilinear, CatmullRom, Lanczos3; `Ai` is `None`) | Warp |
+| GradeProbe | GradeOps' runner as far as the plane: a group's mask cut out, or the qualifier's key written into the picture and cut | as GradeOps |
+| GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`), Dehaze and the local Laplacian (their own files), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise is measured by the CPU's code on a readback. A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
+| MasterGuard | `guard.wgsl`'s mark on `before`, then its step on a copy of `image`; the pulls read once for the line. Grey is `None` | Pointwise |
+| ToneMap, Expand, PeakLimit, DisplayToneMap, GamutCompression, MasterLook | grade-family programs (`master.wgsl`: hdr.rs's curves and limit, the master's hold and gamut compression along the ICtCp path, the final guard on `guard.wgsl`'s words, PIXL's look table and tone, a DCP's tone curve) on a copy of the input, then cut; the counters read once for the line. Grey is `None` | Pointwise |
+| HeadroomCeiling | as above; a measured peak is a histogram counted on the device, its percentile taken by `master::nearest_rank` (shared with the CPU). A measured peak under `Ceiling::Peak` is `None` (the output's headroom is unknown before the measure) | Pointwise |
+| InspectPlane | the headroom plane (`headroom_plane`, graph pointwise). The gamut warning is `None` (Little CMS) | Pointwise |
+| MaskFromPlane | `plane_algebra` | Pointwise |
+| PlaneSmooth | `feather`, then `plane_algebra`'s last step | Spatial |
+| PlaneGrow | `extreme` (a sliding extreme widened by doubling, each axis) | Exact |
+| PlaneShift | `disc` (a disc's rows read from a table of maxima over 2^level samples, a level at a time, so the cost is the radius, not its square) | Pointwise |
+| PlaneStrokeBand | `band` (the chamfer is the exact Manhattan distance, which is separable: relaxed by doubling strides) | Pointwise |
+| PlaneBevel | `bevel` | Spatial |
+| Channels, PlaneImage | `grey` | Exact |
+| ChromaKey, Keyer | `keyer` (the key, then the stack's cleanup, light wrap and grain; the grain's 64-bit hash in word pairs) | Spatial |
+| TemporalDenoise | `temporal_denoise` | Pointwise |
+| MergeHdr | `merge_hdr` (a frame at a time into weighted sums) | Spatial |
+| FocusStack | `focus_stack` (a frame at a time against the best so far) | Vote |
+| Glow | `blur_image` each way, then `glow` | Spatial |
+| FractalNoise | `fractal_noise` (cells and fades made in f64 by the CPU's own function and uploaded a column and a row) | Spatial |
+| Glitch | `glitch` (its rows decided by the CPU's own function) | Exact |
+| LightRays, LensFlare | `light_rays`, `lens_flare` | Spatial, Pointwise |
+| MaskRange | `keyed` (the picture moved into the key's space, `key_weight`) | Pointwise |
+| MaskEdges | `keyed`'s luma, `blur_image` each way, `edge` | Spatial |
+| MaskStrokes | `strokes` on the strokes' table (`StrokePlan::table`: segments binned into 64-pixel tiles, a start as whole pixels and a fraction) | Spatial |
+| MaskRaster, MaskDepthRange | the CPU's plan reads, keys and resamples the file; the coverage is uploaded and `cut` | Exact |
+| PlaneRefine (Guided, by luma or colour) | `guided` (cell means, covariances summed about the window's mean and solved by LDLᵀ, so f32 holds what the CPU does in f64; averaged, interpolated). EdgeSnap (a flood in order), BilateralSolver and Matting (f64 solves over the frame) run as a host step, bit for bit the CPU's | Spatial |
+| MaskStabilise, MaskTransport, FlowFrames | `flow` (block matching split so no dispatch compares more than 2²⁰ pixels a block; the commonest shift on one thread; a frame between two mixed from both along the blocks' motion) | Vote |
+| PaintStrokes, PatternPaint, EraseStrokes | `paint` on the strokes' table (a bitmap tip and its grain are read by the CPU and held in it); a pattern's texel rows and columns come from the CPU's own function | Spatial |
+| Smudge, Mixer | `paint`: the colour each segment lays down on one thread, then the segments laid on all | Spatial |
+| GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
+| GpuFrameRead | `frame_ingest` | Exact |
+| DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
+| SceneRender, SceneDepth | `scene`, one dispatch a coverage sample and lens point: the nearest opaque fragment, then the blended ones in front of it farthest first, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; an edge's constant is made for its tile in f64, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
+| RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
+
+**CPU-only by nature** (no raster output, or the work is a codec, a
+library, a model or a serial algorithm): Constant, Math, Matrix4,
+Transform3, Camera, SubgraphInput, SourceMetadata,
+ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
+kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,
+PathLiveShape, PathSimplify, PathRoundedCorners, PathOutlineStroke,
+PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint,
+RepeaterTransform, TextShape, TextLayout, TextMetrics, GlyphOutlines,
+TextAnimator, TextAnimatorOpacity); the scene values (SceneMesh,
+SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
+SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
+DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
+which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
+OpticalFlow); sources and sinks (Still, PixelSource, MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
+EncodeFile, EncodeGainMapFile, EncodePlates, FrameSourceRead, RasterImage);
+models (Enhance, PromptSegment, MosaicDenoise); CmykSeparations (Little
+CMS); GlyphRun (glyphs) and PlateTrap and PlateOverprint (ink plates), which make no raster;
+PlateProof (its plates are CPU values and its colour is the press's ICC profile,
+which goes through Little CMS);
+MaskWand (a flood fill); SeamCarve (a serial seam search).
+
+**`Subgraph` has no kernel and needs none.** A device render first makes
+every `Subgraph` its inner nodes (`design::on_graph::detach_instance`), so
+an isolated group or a nested comp is part of the one pass, and the report
+lists the inner nodes under `Uid::derive(subgraph, &inner.to_string())`: the
+id `Placement::PerNode` names them by. One named in `cpu_nodes` stays a node
+and renders on the CPU; one with curves of its own stays a node too and is
+refused. An inner time shift of a `SubgraphInput`, refused on the CPU, is an
+ordinary edge once inlined.
+
+**Not written yet** (each `None` with its reason):
+- *Colour:* `GradeReport.clamped_samples` is
+  `ClampedSamples::NotCounted` on the GPU: the kernels that clamp
+  (SelectiveColor, a clamping LUT) do not count yet, and the report says so.
+
+The "80–90%" estimate is met: 91 of 108 (84%), and `tests/documents/cases.rs`
+(every layer kind, comps, a timeline) runs on the device but for the nodes
+that read a file.
+
+**What remains of the old path** (`gpu/mod.rs`). The convert-only entry
+(`gpu::render`, its frame `Scratch`, the `ingest`/`check`/`alpha` kernels)
+is deleted; a graph render states `RenderRequest::placement`
+(`Placement::{Cpu, Gpu, PerNode}`), and a GPU node with no kernel is refused
+by `nodes[<uid>]`. The nodes plan through `grading.rs`;
+`plan_grade_held` (`plan.rs`), the whole guarded program, is built for the
+unit tests alone, and its device hooks are deleted (2026-12-26). The
+Primary, Tone, HslBands and SpaceMove words now come from their specs'
+packers. Dehaze and the local Laplacian keep their own word layouts
+(`dehaze.rs`, `laplacian.rs`): each is a multi-step program with
+readbacks whose words the Rust f32 emulation tests read. `guard_words`
+stays (item 83's hard cases).
+
+**Device runs** (`tests/gpu.rs`, 2026-12-15, and again with the
+one-recording executor and RawDevelop on 2026-12-22): every kind with a
+kernel was rendered on the RTX 5060 over Vulkan against the CPU oracle with
+`parity`, and passed its class budget; each node's steps and check still
+batch as one compute pass. The run found and fixed two executor bugs: an
+unbound source buffer was bound to the read-write scratch (a validation error
+in both the graph and grade dispatches), and a node's non-raster inputs (a
+geometry) were uploaded instead of being left on the CPU for its packer.
+On 2026-12-30 the whole suite, the by-hand camera files and `MasterGuard`
+included, passed on Metal too (an M2 Pro, macOS 27.3) and again with
+`PIXL_GPU_VALIDATE=1`. That run moved PQ to a form about 1 (`common.wgsl`:
+errors 14 to 60 times smaller where it is used) and pinned PPG's choices with
+`opaque` (item 83). Vulkan has not run on Windows, nor either on a phone.
+
+**A platform's textures** (`gpu/texture.rs`, F10). `GpuTexture` is a caller's
+RGBA texture, f16 or f32, linear PixlRGB with straight alpha, on the session's
+device: `from_metal` takes an `id<MTLTexture>` made on
+`GpuSession::metal_device()` (a `CVMetalTexture` or one over an `IOSurface`
+included), `from_dma_buf` a one-plane DMA-BUF on Linux, `from_d3d11` a legacy
+shared handle on Windows. All three are `unsafe`: the engine can check a Metal
+texture's device, size and format, and nothing of the other two.
+
+- `frame()` makes a `GpuFrame` for a `GpuFrameRead`; `write(&image)` puts a
+  render's output into the texture. **One copy each way, on the device**: the
+  kernels read and write buffers. Nothing passes through the CPU when the image
+  was left on the device (`GpuTarget::device_outputs`).
+- Both wait for the device, so on return the texture is the caller's again, in
+  the layout it came in (Vulkan's `GENERAL`). The caller's own work on it must
+  be finished before each call: no fence, semaphore or shared event is taken.
+- Not taken: 8- and 10-bit formats, YUV planes, texture arrays, NT handles and
+  Android's `AHardwareBuffer` (wgpu has no import for it).
+
+**Carried over from the 0.20.0 GPU design:**
+a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
+adapter }` (415 ms on the M2 Pro); a backend or adapter that is not there,
+a software one included, is refused by `gpu.backend` / `gpu.adapter`. A
+device error or loss mid-render is an error, never a silent CPU rerun.
+Exports stay on the CPU unless the caller places them. The 2026-10 spike
+(M2 Pro, 2560 × 1707, Primary + Tone + HslBands) took 96.0 ms on 8 CPU
+threads and 21.1 ms on the GPU, three quarters of it moving the frame,
+which is why values stay resident. Tone's local Laplacian base (Paris,
+Hasinoff and Kautz 2011, in Aubry et al.'s 2014 fast form) caps its
+pyramid depth by the frame's shorter side and states that reach, so a
+region is the full render, cut; `K` pyramids cost about `K · 4/3` frames.
+The M1 8 GB is the lowest target, judged by memory, never run on.
+
+## Scenes (`nodes/scene/`, S9; [scene.md](scene.md))
+
+`Value::Scene` (meshes, image planes, lights, materials, world transforms)
+and `Value::Camera` (a parameter value). World: right-handed, +Y up, camera
+down −Z; the canvas frame is the world turned half a turn about X. A 2D
+layer is the `z = 0` case: `SceneRender` of one unlit `SceneImagePlane` is
+`Place`, sample for sample. `Comp::ordering` (`Painter`, `DepthSorted`)
+picks the composite chain or one scene. glTF 2.0 imports through
+`lower::gltf::graph_from_gltf`.
+
+| Kind | Ports → out | Payload (short) | Reach / exact | Replaces |
+|---|---|---|---|---|
+| `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera`, `place::Projection` |
+| `SceneMesh` | transform?, joints (variadic), five textures? → Scene | geometry (primitive or `Resources::meshes` key), morph, skin, material | — | `value::Mesh` |
+| `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — | a 2D layer in 3D |
+| `SceneExtrude` | geometry, transform?, five textures? → Scene | depth, bevel, sides, material | — | extruded text |
+| `SceneLight` | transform? → Scene | light | — | `value::Light` |
+| `SceneEnvironment` | image, transform? → Scene | brightness | the image whole | — |
+| The deep kinds | [scene.md](scene.md) "Deep pictures" | | the output's rectangle / exact | — |
+| `SceneMerge`, `SceneTransform` | scenes / scene, transform → Scene | — | — | — |
+| `SceneRender` | scene, camera → Image | antialiasing, shadows, exposure_stops, colour | the camera's frame / exact | the comp camera's parallax |
+| `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | the camera's frame / exact | — |

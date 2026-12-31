@@ -1,0 +1,31 @@
+{
+  "name": "@xuckless/pixl-models",
+  "version": "0.22.0",
+  "description": "The models PIXL ships: a manifest of engine-typed references, the licences, and a resolver for the per-model packages.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MPL-2.0",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xuckless/pixl-engine.git"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "roster.json",
+    "licences/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">= 20"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "restricted"
+  },
+  "scripts": {
+    "test": "node --test",
+    "pack-models": "node scripts/pack.mjs"
+  }
+}

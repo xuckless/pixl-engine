@@ -1,0 +1,344 @@
+//! `Place`: an image placed through a Transform (and an optional camera)
+//! into the canvas, resampled by `crate::warp::warp` — the one sampler.
+//!
+//! The image is a plane at `z = 0` in its own canvas coordinates; the
+//! `transform` input maps its points `(u, v, 0, 1)` into the canvas frame
+//! (x right, y down, z into the screen: every 2D layer's pose). With no
+//! `camera` the canvas frame's `(x, y)` is the output pixel (orthographic,
+//! depth ignored). With a `camera` (a `Camera` node's value, the one camera
+//! type `SceneRender` also draws through) the canvas frame is carried into
+//! the world (`CANVAS_TO_WORLD`) and projected onto the camera's frame.
+//! Under all of it a plane is a homography `H` from `(u, v, 1)` to the
+//! output; each output pixel's centre is mapped back through `H⁻¹` and
+//! sampled there, with the warp's taps widened where `H⁻¹` minifies.
+//! Outside the image is transparent (a one-pixel transparent border is
+//! added so the warp's edge clamp reads alpha 0), and so is any pixel whose
+//! point of the plane lies outside the camera's near and far planes.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::transform3::{IDENTITY, inv3};
+use crate::color::mask::MaskBounds;
+use crate::error::PixlError;
+use crate::graph::value::{CANVAS_TO_WORLD, CameraValue, DepthOfField};
+use crate::graph::{
+    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::request::Resampler;
+use crate::warp::{self, Sample, WarpSource};
+
+/// A picture moved by a Transform into the canvas, seen through an optional camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// Nearest, Bilinear, CatmullRom or Lanczos3.
+    pub resampler: Resampler,
+}
+
+const IMAGE: usize = 0;
+const TRANSFORM: usize = 1;
+const CAMERA: usize = 2;
+
+/// The camera value on `port`, if one is connected.
+pub(crate) fn camera_on<'a>(cx: &PlanCx<'a>, port: usize) -> Option<&'a Arc<CameraValue>> {
+    match cx.value(port) {
+        Some(Value::Camera(c)) => Some(c),
+        _ => None,
+    }
+}
+
+/// A plane's map onto the output: `h` (row-major 3×3) from the plane's
+/// canvas `(u, v, 1)` to output pixels, homogeneous; `depth` the view depth
+/// at `(u, v)` as `depth · (u, v, 1)`; `clip` the depths drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlaneMap {
+    pub h: [f64; 9],
+    pub depth: [f64; 3],
+    pub clip: (f64, f64),
+}
+
+impl PlaneMap {
+    /// No camera: the canvas frame's `(x, y)` under `model`, every depth drawn.
+    pub(crate) fn canvas(model: &[f64; 16]) -> PlaneMap {
+        let row = |r: usize| [model[r], model[4 + r], model[12 + r]];
+        let (x, y) = (row(0), row(1));
+        PlaneMap {
+            h: [x[0], x[1], x[2], y[0], y[1], y[2], 0.0, 0.0, 1.0],
+            depth: [0.0; 3],
+            clip: (f64::NEG_INFINITY, f64::INFINITY),
+        }
+    }
+
+    /// Through `camera` (pinhole), for a plane whose canvas points map to
+    /// the world by `plane_to_world`.
+    pub(crate) fn through(
+        camera: &CameraValue,
+        plane_to_world: &[f64; 16],
+    ) -> Result<PlaneMap, PixlError> {
+        let (h, depth) = camera.plane_homography(plane_to_world, [0.0, 0.0])?;
+        Ok(PlaneMap {
+            h,
+            depth,
+            clip: camera.depth_range(),
+        })
+    }
+
+    /// The output is the input, sample for sample.
+    pub(crate) fn is_identity(&self) -> bool {
+        self.h == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+            && self.depth[0] == 0.0
+            && self.depth[1] == 0.0
+            && self.clip.0 <= self.depth[2]
+            && self.depth[2] <= self.clip.1
+    }
+
+    /// The output rectangle the plane `src` covers; refused when a corner
+    /// lies at or behind the eye.
+    pub(crate) fn extent(&self, src: Rect) -> Result<Rect, PixlError> {
+        let b = mapped_box(&self.h, src)
+            .ok_or_else(|| PixlError::invalid("inputs", "the image reaches behind the camera"))?;
+        Ok(Rect::around(b[0], b[1], b[2], b[3]))
+    }
+
+    /// `img` placed onto `out`; at the identity, its own samples cut.
+    pub(crate) fn place(
+        &self,
+        img: &Arc<ImageValue>,
+        out: Rect,
+        resampler: Resampler,
+        threads: &crate::par::Threads,
+    ) -> Result<Arc<ImageValue>, PixlError> {
+        if self.is_identity() {
+            return ImageValue::cut(img, out);
+        }
+        let inv = inv3(&self.h)
+            .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
+        let (depth, (near, far)) = (self.depth, self.clip);
+        let far_point = ((-1e9, -1e9), (1.0, 1.0));
+        warp_image(img, out, resampler, threads, move |x, y| {
+            match source_at(&inv, x, y) {
+                Some(s) => {
+                    let d = depth[0] * s.0.0 + depth[1] * s.0.1 + depth[2];
+                    if (near..=far).contains(&d) {
+                        s
+                    } else {
+                        far_point
+                    }
+                }
+                None => far_point,
+            }
+        })
+    }
+}
+
+impl Place {
+    /// The plane's map from the plan's transform and camera.
+    pub(crate) fn map(&self, cx: &PlanCx) -> Result<PlaneMap, PixlError> {
+        let model = cx.transform(TRANSFORM).unwrap_or(IDENTITY);
+        match camera_on(cx, CAMERA) {
+            None => Ok(PlaneMap::canvas(&model)),
+            Some(cam) => {
+                match cam.depth_of_field {
+                    DepthOfField::Off => {}
+                    DepthOfField::ThinLens { .. } => {
+                        return Err(PixlError::invalid(
+                            "inputs",
+                            "Place draws through a pinhole; a camera with DepthOfField::ThinLens draws through SceneRender",
+                        ));
+                    }
+                }
+                PlaneMap::through(cam, &super::transform3::mul(&CANVAS_TO_WORLD, &model))
+            }
+        }
+    }
+}
+
+/// `m · (x, y, 1)` divided through, or `None` at or behind the eye.
+fn apply(m: &[f64; 9], x: f64, y: f64) -> Option<(f64, f64)> {
+    let w = m[6] * x + m[7] * y + m[8];
+    (w > 1e-12).then(|| {
+        (
+            (m[0] * x + m[1] * y + m[2]) / w,
+            (m[3] * x + m[4] * y + m[5]) / w,
+        )
+    })
+}
+
+/// The box `m` maps `r`'s corners into, `None` when one is behind the eye.
+/// (A homography maps a rectangle in front of the eye to a convex
+/// quadrilateral, so its corners bound it.)
+fn mapped_box(m: &[f64; 9], r: Rect) -> Option<[f64; 4]> {
+    let (x0, y0, x1, y1) = (r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let (u, v) = apply(m, x, y)?;
+        b = [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)];
+    }
+    Some(b)
+}
+
+/// The source point for output point `(x, y)` and the map's minification
+/// per source axis (`‖∇u‖`, `‖∇v‖` over one output pixel).
+fn source_at(inv: &[f64; 9], x: f64, y: f64) -> Option<((f64, f64), (f64, f64))> {
+    let p = apply(inv, x, y)?;
+    let px = apply(inv, x + 1.0, y)?;
+    let py = apply(inv, x, y + 1.0)?;
+    let f = |a: f64, b: f64| (a * a + b * b).sqrt();
+    Some((p, (f(px.0 - p.0, py.0 - p.0), f(px.1 - p.1, py.1 - p.1))))
+}
+
+/// `img` resampled onto `out` through an inverse map: `map(x, y)` takes an
+/// output pixel centre (canvas pixels) to the source point it shows and the
+/// map's minification per source axis (see `crate::warp`). The source is
+/// premultiplied inside a one-pixel transparent border (so the warp's edge
+/// clamp reads alpha 0): outside the image is transparent. The one image
+/// sampler `Place` and the document's liquify and warp grids share.
+pub(crate) fn warp_image(
+    img: &Arc<ImageValue>,
+    out: Rect,
+    resampler: Resampler,
+    threads: &crate::par::Threads,
+    map: impl Fn(f64, f64) -> ((f64, f64), (f64, f64)) + Sync,
+) -> Result<Arc<ImageValue>, PixlError> {
+    let ch = img.channels as usize;
+    let r = img.rect;
+    let (w, h) = (r.width as usize + 2, r.height as usize + 2);
+    let mut colour = vec![0f32; w * h * ch];
+    let mut alpha = vec![0f32; w * h];
+    let rgb = img.rgb.cpu()?;
+    let a = match &img.alpha {
+        Some(a) => Some(a.cpu()?),
+        None => None,
+    };
+    for y in 0..r.height as usize {
+        for x in 0..r.width as usize {
+            let (s, d) = (y * r.width as usize + x, (y + 1) * w + x + 1);
+            let av = a.map_or(1.0, |a| a[s]);
+            alpha[d] = av;
+            for c in 0..ch {
+                colour[d * ch + c] = rgb[s * ch + c] * av;
+            }
+        }
+    }
+    let source = WarpSource {
+        colour: &colour,
+        alpha: Some(&alpha),
+        ch,
+        rect: MaskBounds {
+            x: 0,
+            y: 0,
+            width: w as u32,
+            height: h as u32,
+        },
+        canvas: (w as u32, h as u32),
+    };
+    let (ox, oy) = ((r.x - 1) as f64, (r.y - 1) as f64);
+    let map = &map;
+    let (rgb, alpha) = warp::warp(&source, (out.width, out.height), resampler, threads, || {
+        move |i: u32, j: u32| {
+            let (x, y) = (
+                out.x as f64 + f64::from(i) + 0.5,
+                out.y as f64 + f64::from(j) + 0.5,
+            );
+            let ((u, v), scale) = map(x, y);
+            let at = (u - ox, v - oy);
+            Sample {
+                at: [at; 3],
+                scale: [scale; 3],
+            }
+        }
+    });
+    Ok(Arc::new(
+        ImageValue::new(
+            out,
+            img.channels,
+            Pixels::Cpu(rgb),
+            alpha.map(Pixels::Cpu),
+            img.colour,
+        )
+        .on_planes(img.planes)
+        .on_primaries(img.primaries),
+    ))
+}
+
+impl Op for Place {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![
+            PortSpec::new("image", ValueType::Image, Arity::Required),
+            PortSpec::new("transform", ValueType::Transform, Arity::Required),
+            PortSpec::new("camera", ValueType::Camera, Arity::Optional),
+        ]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        if warp::support_of(self.resampler).is_none() && self.resampler != Resampler::Nearest {
+            return Err(PixlError::invalid(
+                "resampler",
+                "Ai is a model; state Nearest, Bilinear, CatmullRom or Lanczos3",
+            ));
+        }
+        Ok(())
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        let Some(src) = cx.input_extent(IMAGE) else {
+            return Ok(None);
+        };
+        Ok(Some(self.map(cx)?.extent(src)?))
+    }
+
+    /// The source box under `out`'s corners, grown by the kernel's
+    /// support times the largest minification there.
+    fn reach(&self, out: Rect, port: usize, cx: &PlanCx) -> Reach {
+        if port != IMAGE {
+            return Reach::Whole;
+        }
+        let Some(inv) = self.map(cx).ok().and_then(|m| inv3(&m.h)) else {
+            return Reach::Whole;
+        };
+        let Some(b) = mapped_box(&inv, out) else {
+            return Reach::Whole;
+        };
+        let (x0, y0, x1, y1) = (
+            out.x as f64,
+            out.y as f64,
+            out.right() as f64,
+            out.bottom() as f64,
+        );
+        let mut f = 1f64;
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            match source_at(&inv, x, y) {
+                Some((_, (fx, fy))) => f = f.max(fx).max(fy),
+                None => return Reach::Whole,
+            }
+        }
+        let support = warp::support_of(self.resampler).unwrap_or(1) as f64;
+        Reach::Rect(Rect::around(b[0], b[1], b[2], b[3]).grow((support * f).ceil() as usize + 1))
+    }
+
+    fn identity(&self, cx: &PlanCx) -> Option<usize> {
+        self.map(cx)
+            .ok()
+            .filter(PlaneMap::is_identity)
+            .map(|_| IMAGE)
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(img), Some(out)) = (inputs.image(IMAGE), cx.rect) else {
+            return Err(PixlError::invariant(&cx.field, "no image to place"));
+        };
+        Ok(Value::Image(self.map(&cx.plan)?.place(
+            img,
+            out,
+            self.resampler,
+            &cx.threads,
+        )?))
+    }
+}

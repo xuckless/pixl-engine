@@ -1,0 +1,86 @@
+//! `PaintStrokes`: brush strokes painted in a colour.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::{DOCUMENT_COLOUR, canvas_rect, check_canvas, run_ctx};
+use crate::color::mask::BrushStrokes;
+use crate::document::{PaintDynamics, PaintTip, Pen};
+use crate::document::{
+    paint_coverage, validate_dynamics, validate_pen, validate_strokes, validate_tip,
+};
+use crate::error::PixlError;
+use crate::graph::{
+    EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+
+/// The `BrushStrokes` coverage (dabs in fractions of the canvas, flow per
+/// stroke, strokes combined by screen) painted at `colour`, alpha =
+/// coverage (0 where nothing is painted, under the same colour). `pen` turns,
+/// sizes and presses each dab as the stylus said, then `dynamics` jitters and
+/// scatters it by a keyed hash of its index (`seed`), so the same strokes make
+/// the same dabs at any thread count; `tip` shapes the dab. Reads no picture
+/// but the tip's. Refused by `strokes`, `pen`, `dynamics`, `tip` as the
+/// document model does. `graph::live::LiveStroke` makes the same picture dab
+/// by dab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PaintStrokes {
+    /// The document's `[width, height]`; the node's extent.
+    pub canvas: [u32; 2],
+    /// Linear PixlRGB.
+    pub colour: [f32; 3],
+    pub strokes: BrushStrokes,
+    pub pen: Pen,
+    pub dynamics: PaintDynamics,
+    pub tip: PaintTip,
+}
+
+impl Op for PaintStrokes {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+    fn validate(&self) -> Result<(), PixlError> {
+        check_canvas(self.canvas)?;
+        validate_strokes(&self.strokes, "strokes")?;
+        validate_pen(&self.pen, &self.strokes, "pen")?;
+        validate_dynamics(&self.dynamics, "dynamics")?;
+        validate_tip(&self.tip, &self.strokes, "tip")
+    }
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        super::unit_scale(cx.scale, "PaintStrokes")?;
+        Ok(Some(canvas_rect(self.canvas)))
+    }
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
+        let rect = cx
+            .rect
+            .ok_or_else(|| PixlError::invariant(&cx.field, "no rectangle"))?;
+        let cover = paint_coverage(
+            &self.strokes,
+            &self.pen,
+            &self.dynamics,
+            &self.tip,
+            &run_ctx(cx, self.canvas),
+        )?;
+        Ok(Value::Image(Arc::new(painted(self.colour, cover, rect))))
+    }
+}
+
+/// `colour` under `cover` (one sample a pixel of `rect`).
+pub(crate) fn painted(colour: [f32; 3], cover: Vec<f32>, rect: Rect) -> ImageValue {
+    ImageValue::new(
+        rect,
+        3,
+        Pixels::Cpu(colour.repeat(rect.pixels())),
+        Some(Pixels::Cpu(cover)),
+        DOCUMENT_COLOUR,
+    )
+}

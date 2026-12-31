@@ -1,0 +1,102 @@
+//! `EncodedLumaToPlane`: a picture's luminosity as SVG's `mask` and PDF's
+//! soft masks measure it: on sRGB code values, not on light.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::color::cms::{self, SpaceMove};
+use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::error::PixlError;
+use crate::graph::{
+    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
+    Value, ValueType,
+};
+
+/// Port `image`, RGB: the weighted sum of its sRGB-encoded channels, times its
+/// alpha, held to `0..=1`, as a Coverage plane. [`LumaToPlane`] weighs light
+/// instead.
+///
+/// [`LumaToPlane`]: super::luma_to_plane::LumaToPlane
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EncodedLumaToPlane {
+    /// What each of red, green and blue counts for, each finite and at least 0:
+    /// SVG states 0.2125, 0.7154, 0.0721 and PDF 0.3, 0.59, 0.11.
+    pub weights: [f32; 3],
+}
+
+impl EncodedLumaToPlane {
+    /// Linear PixlRGB into encoded sRGB.
+    pub(crate) fn encode(&self) -> Result<SpaceMove, PixlError> {
+        let srgb = ColorSpaceRef::Srgb;
+        SpaceMove::into_space(
+            Some(&srgb),
+            &cms::profile_for(&srgb)?,
+            3,
+            RenderingIntent::RelativeColorimetric,
+            true,
+        )
+    }
+}
+
+impl Op for EncodedLumaToPlane {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("image", ValueType::Image, Arity::Required)]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Plane
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        if self.weights.iter().all(|w| w.is_finite() && *w >= 0.0) {
+            Ok(())
+        } else {
+            Err(PixlError::invalid(
+                "weights",
+                "must be finite and at least 0",
+            ))
+        }
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(cx.input_extent(0))
+    }
+
+    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Rect(out)
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(img), Some(rect)) = (inputs.image(0), cx.rect) else {
+            return Err(PixlError::invariant(&cx.field, "no image"));
+        };
+        if img.channels != 3 {
+            return Err(PixlError::invalid("inputs", "the image must be RGB"));
+        }
+        cx.cancel.check(&cx.field)?;
+        let img = ImageValue::cut(img, rect)?;
+        let mut encoded = img.rgb.cpu()?.to_vec();
+        self.encode()?.apply(&mut encoded, cx.threads.workers())?;
+        let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
+        let w = self.weights;
+        let data = encoded
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                let y = w[0] * c[0] + w[1] * c[1] + w[2] * c[2];
+                (y * alpha.map_or(1.0, |a| a[k])).clamp(0.0, 1.0)
+            })
+            .collect();
+        cx.cancel.check(&cx.field)?;
+        Ok(Value::Plane(Arc::new(PlaneValue {
+            rect,
+            data,
+            role: PlaneRole::Coverage,
+        })))
+    }
+}

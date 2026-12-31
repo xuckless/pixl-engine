@@ -1,0 +1,1218 @@
+//! Planning and the CPU executor. In order: the graph is checked once
+//! (uids, edges, ports, types, curves, cycles); then per render, instances
+//! `(uid, time)` are expanded backwards from the targets (each resolved at
+//! its time, parameter inputs evaluated on the way, identities turned into
+//! wires), ordered, given extents forward and rectangles backward, checked
+//! against the limits, and evaluated forward, but only what a wanted output
+//! still needs past the cache, with each value dropped after its last
+//! consumer.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::curve::{self, Curve};
+use super::render::{NodeDevice, NodeReport, RenderRequest};
+use super::{
+    Arity, EvalCx, Graph, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value,
+    ValueType, under,
+};
+use crate::cancel::Cancel;
+use crate::error::PixlError;
+use crate::gpu::exec::{Exec, Slot, Transfer, validation_on};
+use crate::gpu::kernels::{GpuCx, GpuKernel, Layout, grades, refusal};
+use crate::gpu::spec::ParityClass;
+use crate::limits::{Cap, Limits};
+use crate::request::CheckReport;
+use crate::sanity::Checks;
+use crate::time::Time;
+
+type At = (Uid, Time);
+
+/// A finished value (where it is: the CPU, the device, or both), its key,
+/// and whether it varies with time.
+#[derive(Clone)]
+struct Done {
+    slot: Slot,
+    key: NodeKey,
+    varies: bool,
+}
+
+impl Done {
+    /// The value on the CPU, when it is there (a parameter always is).
+    fn host(&self) -> Option<&Value> {
+        match &self.slot {
+            Slot::Host(v) | Slot::Both(v, _) => Some(v),
+            Slot::Device(_) => None,
+        }
+    }
+
+    fn ty(&self) -> ValueType {
+        match &self.slot {
+            Slot::Host(v) | Slot::Both(v, _) => v.ty(),
+            Slot::Device(r) => match r.shape.layout {
+                Layout::Image { .. } => ValueType::Image,
+                Layout::Plane { .. } => ValueType::Plane,
+            },
+        }
+    }
+}
+
+/// Which payload an instance was built from: the graph's, or the one its
+/// curves resolved at its time.
+enum KindOf {
+    Stated,
+    Resolved(Box<super::NodeKind>),
+}
+
+/// One edge of an instance: the op's port, the producing instance (after
+/// wires), and its value when it is a parameter (evaluated at plan).
+struct Src {
+    port: usize,
+    from: At,
+    param: Option<Done>,
+}
+
+/// A node resolved at one time.
+struct Inst {
+    at: At,
+    node: usize,
+    op: Arc<dyn Op>,
+    payload: Arc<Vec<u8>>,
+    kind: &'static str,
+    srcs: Vec<Src>,
+    kind_of: KindOf,
+    /// Set when the node is a wire at this time: the instance it passes on.
+    alias: Option<At>,
+    /// Its own parameters or op vary with time.
+    varies: bool,
+}
+
+/// The graph, checked once per render.
+struct Checked<'g> {
+    graph: &'g Graph,
+    index: HashMap<Uid, usize>,
+    /// Topological position of each node (producers first).
+    pos: Vec<usize>,
+    /// Each node's op from its stated payload (its ports and output type).
+    base: Vec<Arc<dyn Op>>,
+    /// The serialised payload of a node with no curves.
+    json: Vec<Arc<Vec<u8>>>,
+    /// Each input's port index.
+    ports: Vec<Vec<usize>>,
+}
+
+/// The instances a set of targets reaches and their extents (see
+/// `Run::extents`).
+struct Extents {
+    wanted: Vec<At>,
+    order: Vec<Rc<Inst>>,
+    idx: BTreeMap<At, usize>,
+    ext: Vec<Option<Rect>>,
+}
+
+/// What planning decided for a set of targets (see `Run::plan`).
+struct Planned {
+    wanted: Vec<At>,
+    order: Vec<Rc<Inst>>,
+    idx: BTreeMap<At, usize>,
+    ext: Vec<Option<Rect>>,
+    rect: Vec<Option<Rect>>,
+}
+
+/// What planning alone says about one target: its extent and the rectangle
+/// every node of the graph must make (the union over its times).
+pub(crate) struct PlanReport {
+    pub(crate) extent: Option<Rect>,
+    pub(crate) rects: HashMap<Uid, Rect>,
+}
+
+/// Plan `req`'s graph for `target` under `roi` without evaluating it
+/// (a `Subgraph`'s extent and reach come from this).
+pub(crate) fn plan_only(
+    req: &RenderRequest,
+    target: At,
+    roi: Option<Rect>,
+) -> Result<PlanReport, PixlError> {
+    let mut run = Run::new(req)?;
+    let p = run.plan(&[target], roi)?;
+    let mut rects: HashMap<Uid, Rect> = HashMap::new();
+    for (i, r) in p.order.iter().zip(&p.rect) {
+        if let Some(r) = r {
+            let e = rects.entry(i.at.0).or_insert(*r);
+            *e = e.union(*r);
+        }
+    }
+    Ok(PlanReport {
+        extent: p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]),
+        rects,
+    })
+}
+
+/// `target`'s extent alone: no node is asked its reach, so a `Subgraph`
+/// asking for its own extent costs one plan a level of nesting.
+pub(crate) fn plan_extent(req: &RenderRequest, target: At) -> Result<Option<Rect>, PixlError> {
+    let p = Run::new(req)?.extents(&[target])?;
+    Ok(p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]))
+}
+
+pub(crate) struct Run<'r> {
+    req: &'r RenderRequest,
+    g: Checked<'r>,
+    cancel: Cancel<'r>,
+    checks: Checks,
+    insts: BTreeMap<At, Rc<Inst>>,
+    params: BTreeMap<At, Done>,
+    reports: Vec<NodeReport>,
+    transfers: Vec<Transfer>,
+}
+
+fn node_field(uid: Uid) -> String {
+    format!("nodes[{uid}]")
+}
+
+/// Check the graph's structure: unique uids, edges to existing nodes on
+/// named ports with matching types, required ports connected, curves valid
+/// and driven by Scalar outputs, outputs named once, no cycle.
+fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
+    let graph = &req.graph;
+    let mut index = HashMap::with_capacity(graph.nodes.len());
+    for (i, n) in graph.nodes.iter().enumerate() {
+        if let Some(j) = index.insert(n.uid, i) {
+            return Err(PixlError::invalid(
+                &format!("nodes[{i}].uid"),
+                format!("{} is also nodes[{j}]'s uid", n.uid),
+            ));
+        }
+    }
+    let mut base = Vec::with_capacity(graph.nodes.len());
+    let mut json = Vec::with_capacity(graph.nodes.len());
+    for n in &graph.nodes {
+        let field = node_field(n.uid);
+        base.push(n.kind.op(&req.resources.plugins, &field)?);
+        json.push(Arc::new(
+            serde_json::to_vec(&n.kind).map_err(|e| PixlError::invalid(&field, e))?,
+        ));
+    }
+    let find = |u: Uid, f: &str| {
+        index
+            .get(&u)
+            .copied()
+            .ok_or_else(|| PixlError::invalid(f, format!("no node has uid {u}")))
+    };
+    let mut ports = Vec::with_capacity(graph.nodes.len());
+    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
+    for (ni, n) in graph.nodes.iter().enumerate() {
+        let field = node_field(n.uid);
+        let specs = base[ni].ports();
+        let mut count = vec![0usize; specs.len()];
+        let mut mine = Vec::with_capacity(n.inputs.len());
+        let mut dep = Vec::new();
+        for (k, input) in n.inputs.iter().enumerate() {
+            let p = specs
+                .iter()
+                .position(|s| s.name == input.port)
+                .ok_or_else(|| {
+                    PixlError::invalid(
+                        &format!("{field}.inputs[{k}].port"),
+                        format!(
+                            "{} has no port {:?}; its ports are {:?}",
+                            n.kind.name(),
+                            input.port,
+                            specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()
+                        ),
+                    )
+                })?;
+            let from_field = format!("{field}.inputs[{k}].from");
+            let from = find(input.from, &from_field)?;
+            let ty = base[from].output();
+            if ty != specs[p].ty {
+                return Err(PixlError::invalid(
+                    &from_field,
+                    format!(
+                        "port {:?} takes {:?}; {} outputs {ty:?}",
+                        input.port, specs[p].ty, input.from
+                    ),
+                ));
+            }
+            count[p] += 1;
+            if count[p] > 1 && specs[p].arity != Arity::Variadic {
+                return Err(PixlError::invalid(
+                    &format!("{field}.inputs[{k}].port"),
+                    format!("port {:?} takes one edge", input.port),
+                ));
+            }
+            mine.push(p);
+            dep.push(from);
+        }
+        if let Some(s) = specs
+            .iter()
+            .zip(&count)
+            .find(|(s, c)| s.arity == Arity::Required && **c == 0)
+        {
+            return Err(PixlError::invalid(
+                &format!("{field}.inputs"),
+                format!("port {:?} is required", s.0.name),
+            ));
+        }
+        for (i, c) in n.curves.iter().enumerate() {
+            let cf = format!("{field}.curves[{i}]");
+            if n.curves[..i].iter().any(|o| o.path == c.path) {
+                return Err(PixlError::invalid(
+                    &format!("{cf}.path"),
+                    format!("{:?} has a curve already", c.path),
+                ));
+            }
+            c.curve.validate(&format!("{cf}.curve"))?;
+            for u in c.curve.refs() {
+                let d = find(u, &format!("{cf}.curve"))?;
+                if base[d].output() != ValueType::Scalar {
+                    return Err(PixlError::invalid(
+                        &format!("{cf}.curve"),
+                        format!(
+                            "{u} drives a curve but outputs {:?}, not Scalar",
+                            base[d].output()
+                        ),
+                    ));
+                }
+                dep.push(d);
+            }
+        }
+        ports.push(mine);
+        deps.push(dep);
+    }
+    for (i, o) in graph.outputs.iter().enumerate() {
+        find(o.from, &format!("graph.outputs[{i}].from"))?;
+        if graph.outputs[..i].iter().any(|p| p.name == o.name) {
+            return Err(PixlError::invalid(
+                &format!("graph.outputs[{i}].name"),
+                format!("{:?} is named twice", o.name),
+            ));
+        }
+    }
+    let pos = topological(&deps).map_err(|cycle| {
+        PixlError::invalid(
+            "nodes",
+            format!(
+                "a cycle: {}",
+                cycle
+                    .iter()
+                    .map(|&i| graph.nodes[i].uid.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            ),
+        )
+    })?;
+    Ok(Checked {
+        graph,
+        index,
+        pos,
+        base,
+        json,
+        ports,
+    })
+}
+
+/// Each node's position in an order with producers first, or the nodes of
+/// a cycle (iterative depth-first search).
+fn topological(deps: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
+    let n = deps.len();
+    let mut state = vec![0u8; n]; // 0 new, 1 on the path, 2 placed
+    let mut pos = vec![0usize; n];
+    let mut next = 0;
+    for root in 0..n {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut path: Vec<(usize, usize)> = vec![(root, 0)];
+        state[root] = 1;
+        while let Some(top) = path.last_mut() {
+            let (v, k) = *top;
+            if let Some(&w) = deps[v].get(k) {
+                top.1 += 1;
+                match state[w] {
+                    0 => {
+                        state[w] = 1;
+                        path.push((w, 0));
+                    }
+                    1 => {
+                        let from = path.iter().position(|&(u, _)| u == w).unwrap_or(0);
+                        let mut cycle: Vec<usize> = path[from..].iter().map(|&(u, _)| u).collect();
+                        cycle.push(w);
+                        return Err(cycle);
+                    }
+                    _ => {}
+                }
+            } else {
+                state[v] = 2;
+                pos[v] = next;
+                next += 1;
+                path.pop();
+            }
+        }
+    }
+    Ok(pos)
+}
+
+impl<'r> Run<'r> {
+    pub(crate) fn new(req: &'r RenderRequest) -> Result<Run<'r>, PixlError> {
+        Ok(Run {
+            req,
+            g: check(req)?,
+            cancel: Cancel::of(req.cancel.as_ref()),
+            checks: Checks::new(),
+            insts: BTreeMap::new(),
+            params: BTreeMap::new(),
+            reports: Vec::new(),
+            transfers: Vec::new(),
+        })
+    }
+
+    pub(crate) fn finish(self) -> (Vec<NodeReport>, Vec<CheckReport>, Vec<Transfer>) {
+        (self.reports, self.checks.take(), self.transfers)
+    }
+
+    fn output_of(&self, uid: Uid) -> ValueType {
+        self.g.base[self.g.index[&uid]].output()
+    }
+
+    /// The instance `at` passes on (itself, or what its wire leads to).
+    fn target(&mut self, at: At) -> Result<At, PixlError> {
+        Ok(self.instance(at)?.alias.unwrap_or(at))
+    }
+
+    /// A parameter value, evaluated by its own render (memoised).
+    fn param(&mut self, at: At) -> Result<Done, PixlError> {
+        if let Some(d) = self.params.get(&at) {
+            return Ok(d.clone());
+        }
+        let d = self
+            .render_done(&[at], None, &[])?
+            .pop()
+            .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?;
+        self.params.insert(at, d.clone());
+        Ok(d)
+    }
+
+    fn scalar(&mut self, at: At) -> Result<f64, PixlError> {
+        let at = self.target(at)?;
+        match self.param(at)?.host() {
+            Some(Value::Scalar(v)) => Ok(*v),
+            Some(other) => Err(PixlError::invariant(
+                &node_field(at.0),
+                format!("a driver made {:?}, not a Scalar", other.ty()),
+            )),
+            None => Err(PixlError::invariant(
+                &node_field(at.0),
+                "a driver's value stayed on the device",
+            )),
+        }
+    }
+
+    /// Node `uid` resolved at `t`: curves sampled into its payload, the op
+    /// built and validated, each edge's producer found (parameters
+    /// evaluated), the identity decided.
+    ///
+    /// What it depends on is built first, off a work stack: a chain of nodes
+    /// is as long as the caller likes and must not grow the call stack.
+    fn instance(&mut self, at: At) -> Result<Rc<Inst>, PixlError> {
+        let mut stack = vec![at];
+        while let Some(&top) = stack.last() {
+            if !self.insts.contains_key(&top) {
+                let needs = self.build(top)?;
+                if !needs.is_empty() {
+                    stack.extend(needs.into_iter().rev());
+                    continue;
+                }
+            }
+            stack.pop();
+        }
+        self.insts
+            .get(&at)
+            .cloned()
+            .ok_or_else(|| PixlError::invariant(&node_field(at.0), "an instance was not built"))
+    }
+
+    /// Those of `deps` with no instance yet.
+    fn unbuilt(&self, deps: impl Iterator<Item = At>) -> Vec<At> {
+        deps.filter(|d| !self.insts.contains_key(d)).collect()
+    }
+
+    /// Insert instance `at`, or name what must be built before it can be:
+    /// first its curves' drivers, then (its payload resolved) its producers.
+    fn build(&mut self, at: At) -> Result<Vec<At>, PixlError> {
+        let (uid, t) = at;
+        let graph = self.g.graph;
+        let ni = self.g.index[&uid];
+        let node = &graph.nodes[ni];
+        let field = node_field(uid);
+        let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
+        let needs = self.unbuilt(drivers.map(|u| (u, t)));
+        if !needs.is_empty() {
+            return Ok(needs);
+        }
+        let (op, payload, kind_of) = if node.curves.is_empty() {
+            (
+                self.g.base[ni].clone(),
+                self.g.json[ni].clone(),
+                KindOf::Stated,
+            )
+        } else {
+            let mut values = Vec::with_capacity(node.curves.len());
+            for (i, c) in node.curves.iter().enumerate() {
+                let cf = format!("{field}.curves[{i}].curve");
+                values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
+            }
+            let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
+            let json = serde_json::to_vec(&kind).map_err(|e| PixlError::invalid(&field, e))?;
+            (
+                kind.op(&self.req.resources.plugins, &field)?,
+                Arc::new(json),
+                KindOf::Resolved(Box::new(kind)),
+            )
+        };
+        op.validate().map_err(|e| under(e, &field))?;
+        let mut edges = Vec::new();
+        for (k, input) in node.inputs.iter().enumerate() {
+            let port = self.g.ports[ni][k];
+            for t2 in op.times(t, port, self.req.span) {
+                edges.push((port, (input.from, t2)));
+            }
+        }
+        let needs = self.unbuilt(edges.iter().map(|e| e.1));
+        if !needs.is_empty() {
+            return Ok(needs);
+        }
+        let mut srcs = Vec::with_capacity(edges.len());
+        for (port, edge) in edges {
+            let from = self.target(edge)?;
+            let param = if self.output_of(from.0).is_parameter() {
+                Some(self.param(from)?)
+            } else {
+                None
+            };
+            srcs.push(Src { port, from, param });
+        }
+        let identity = op.identity(&PlanCx {
+            at: t,
+            scale: self.req.scale,
+            span: self.req.span,
+            inputs: srcs
+                .iter()
+                .map(|s| PlanIn {
+                    port: s.port,
+                    extent: None,
+                    value: s.param.as_ref().and_then(Done::host),
+                })
+                .collect(),
+            extent: None,
+            resources: &self.req.resources,
+            limits: self.req.limits.as_ref(),
+        });
+        let alias = match identity {
+            Some(p) => {
+                let mut on = srcs.iter().filter(|s| s.port == p);
+                match (on.next(), on.next()) {
+                    (Some(s), None) => {
+                        if self.output_of(s.from.0) != op.output() {
+                            return Err(PixlError::invariant(
+                                &field,
+                                "an identity names a port of another type than the output",
+                            ));
+                        }
+                        Some(s.from)
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let inst = Rc::new(Inst {
+            at,
+            node: ni,
+            kind: node.kind.name(),
+            varies: op.time_varying()
+                || node
+                    .curves
+                    .iter()
+                    .any(|c| !matches!(c.curve, Curve::Constant(_))),
+            op,
+            payload,
+            srcs,
+            kind_of,
+            alias,
+        });
+        self.insts.insert(at, inst);
+        Ok(Vec::new())
+    }
+
+    /// Plan and run `targets` with `roi` on their raster outputs; a target
+    /// whose `kept` is set and whose image is on the device stays there.
+    pub(crate) fn render_kept(
+        &mut self,
+        targets: &[At],
+        roi: Option<Rect>,
+        kept: &[bool],
+    ) -> Result<Vec<Value>, PixlError> {
+        self.render_done(targets, roi, kept)?
+            .into_iter()
+            .map(|d| match (d.slot, d.key) {
+                (Slot::Host(v) | Slot::Both(v, _), _) => Ok(v),
+                (Slot::Device(r), _) => r.as_value().ok_or_else(|| {
+                    PixlError::invariant("outputs", "a plane output left on the device")
+                }),
+            })
+            .collect()
+    }
+
+    /// The instances `targets` reach, in evaluation order, and their extents
+    /// forward.
+    fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
+        let mut wanted = Vec::with_capacity(targets.len());
+        for &t in targets {
+            wanted.push(self.target(t)?);
+        }
+
+        // Expand: every instance the targets reach through non-parameter
+        // edges (parameters are values already).
+        let mut set: BTreeMap<At, Rc<Inst>> = BTreeMap::new();
+        let mut stack: Vec<At> = wanted.clone();
+        while let Some(at) = stack.pop() {
+            if set.contains_key(&at) {
+                continue;
+            }
+            let inst = self.instance(at)?;
+            stack.extend(
+                inst.srcs
+                    .iter()
+                    .filter(|s| s.param.is_none())
+                    .map(|s| s.from),
+            );
+            set.insert(at, inst);
+        }
+        let mut order: Vec<Rc<Inst>> = set.into_values().collect();
+        order.sort_by_key(|i| (self.g.pos[i.node], i.at.1));
+        let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
+        let len = order.len();
+        let req: &'r RenderRequest = self.req;
+        let (res, scale) = (&req.resources, req.scale);
+        // Extents, forward.
+        let mut ext: Vec<Option<Rect>> = vec![None; len];
+        for (n, i) in order.iter().enumerate() {
+            ext[n] =
+                i.op.extent(&plan_cx(
+                    i,
+                    &idx,
+                    &ext,
+                    None,
+                    scale,
+                    req.span,
+                    res,
+                    req.limits.as_ref(),
+                ))
+                .map_err(|e| under(e, &node_field(i.at.0)))?;
+        }
+        Ok(Extents {
+            wanted,
+            order,
+            idx,
+            ext,
+        })
+    }
+
+    /// Plan `targets` with `roi` on their raster outputs: [`Self::extents`],
+    /// then the rectangles they must make backward, checked against the
+    /// limits. Nothing is evaluated.
+    fn plan(&mut self, targets: &[At], roi: Option<Rect>) -> Result<Planned, PixlError> {
+        let Extents {
+            wanted,
+            order,
+            idx,
+            ext,
+        } = self.extents(targets)?;
+        let len = order.len();
+        let req: &'r RenderRequest = self.req;
+        let (res, scale) = (&req.resources, req.scale);
+
+        // Rectangles, backward.
+        let mut rect: Vec<Option<Rect>> = vec![None; len];
+        for w in &wanted {
+            let n = idx[w];
+            if let Some(e) = ext[n] {
+                let r = roi.map_or(e, |r| r.intersect(e));
+                rect[n] = Some(rect[n].map_or(r, |d| d.union(r)));
+            }
+        }
+        for n in (0..len).rev() {
+            let i = &order[n];
+            let own = ext[n].map(|e| rect[n].unwrap_or(e));
+            rect[n] = own;
+            let c = plan_cx(
+                i,
+                &idx,
+                &ext,
+                ext[n],
+                scale,
+                req.span,
+                res,
+                req.limits.as_ref(),
+            );
+            let asked: Vec<(usize, usize, Rect)> = i
+                .srcs
+                .iter()
+                .filter(|s| s.param.is_none())
+                .filter_map(|s| {
+                    let m = idx[&s.from];
+                    ext[m].map(|fe| (s.port, m, fe))
+                })
+                .collect();
+            let ports: Vec<usize> = asked.iter().map(|a| a.0).collect();
+            let reaches = own.map(|o| i.op.reaches(o, &ports, &c));
+            for (k, &(_, m, fe)) in asked.iter().enumerate() {
+                let need = match reaches.as_ref().and_then(|r| r.get(k)) {
+                    Some(Reach::Rect(r)) => r.intersect(fe),
+                    Some(Reach::Whole) | None => fe,
+                };
+                rect[m] = Some(rect[m].map_or(need, |d| d.union(need)));
+            }
+        }
+
+        // Limits, before any buffer.
+        for (n, i) in order.iter().enumerate() {
+            if let Some(r) = rect[n] {
+                let f = node_field(i.at.0);
+                Cap::new(req.limits.as_ref(), &f).check(u64::from(r.width), u64::from(r.height))?;
+            }
+        }
+        Ok(Planned {
+            wanted,
+            order,
+            idx,
+            ext,
+            rect,
+        })
+    }
+
+    fn render_done(
+        &mut self,
+        targets: &[At],
+        roi: Option<Rect>,
+        kept: &[bool],
+    ) -> Result<Vec<Done>, PixlError> {
+        let Planned {
+            wanted,
+            order,
+            idx,
+            ext,
+            rect,
+        } = self.plan(targets, roi)?;
+        let len = order.len();
+        let req: &'r RenderRequest = self.req;
+        let (res, scale) = (&req.resources, req.scale);
+        let target = req.placement.target();
+
+        // Every node's key, which follows from the graph alone, and what the
+        // cache holds under it; then, from the wanted outputs back, the nodes
+        // whose value something still has to read.
+        let cache = req.cache.as_deref();
+        let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
+        let mut hits: Vec<Option<Slot>> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let (uid, t) = i.at;
+            let inputs: Vec<(usize, (NodeKey, bool))> = i
+                .srcs
+                .iter()
+                .map(|s| match &s.param {
+                    Some(d) => (s.port, (d.key, d.varies)),
+                    None => (s.port, keys[idx[&s.from]]),
+                })
+                .collect();
+            let varies = i.varies || inputs.iter().any(|(_, (_, v))| *v);
+            let device_id = match (req.placement.of(uid, i.op.output()), target) {
+                (NodeDevice::Gpu, Some(t)) => t.session.id,
+                (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
+            };
+            let pinned = cache.and_then(|c| c.pinned(uid));
+            let key = match &pinned {
+                Some((_, k)) => *k,
+                None => NodeKey::of(
+                    i.kind,
+                    &i.payload,
+                    &cache.map_or_else(Vec::new, |c| c.outside(&i.payload, res)),
+                    &inputs
+                        .iter()
+                        .map(|(p, (k, _))| (*p, *k))
+                        .collect::<Vec<_>>(),
+                    rect[n],
+                    scale,
+                    req.span,
+                    varies.then_some(t),
+                    device_id,
+                ),
+            };
+            hits.push(
+                cache
+                    .and_then(|c| c.get(&key))
+                    .or(pinned.map(|(v, _)| Slot::Host(v))),
+            );
+            keys.push((key, varies));
+        }
+        let mut uses = vec![0usize; len];
+        for w in &wanted {
+            uses[idx[w]] += 1;
+        }
+        let mut reader = vec![None; len];
+        for (n, i) in order.iter().enumerate().rev() {
+            if uses[n] > 0 && hits[n].is_none() {
+                for s in i.srcs.iter().filter(|s| s.param.is_none()) {
+                    uses[idx[&s.from]] += 1;
+                    reader[idx[&s.from]] = Some(n);
+                }
+            }
+        }
+        // A grade read by one other grade alone, both on the device over one
+        // rectangle: the reader works on its picture (`GpuWork::graded`).
+        let passes: Vec<bool> = (0..len)
+            .map(|n| {
+                let grades_here = |k: usize| {
+                    grades(order[k].kind)
+                        && req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
+                };
+                uses[n] == 1
+                    && reader[n].is_some_and(|r| {
+                        grades_here(n) && grades_here(r) && rect[n].is_some() && rect[n] == rect[r]
+                    })
+            })
+            .collect();
+        // Which nodes' outputs are CHECKed on the device: every node when
+        // validation is on, or with a cache (a later render may ask for any
+        // of them, and a hit is not checked again); otherwise only a wanted
+        // output, or one a CPU node reads back (that node's `host` then runs the checks so far,
+        // and the render's end runs the wanted ones).
+        let checks: Vec<bool> = if validation_on() || cache.is_some() {
+            vec![true; len]
+        } else {
+            let mut check = vec![false; len];
+            for w in &wanted {
+                check[idx[w]] = true;
+            }
+            for consumer in &order {
+                if req.placement.of(consumer.at.0, consumer.op.output()) == NodeDevice::Cpu {
+                    for s in consumer.srcs.iter().filter(|s| s.param.is_none()) {
+                        check[idx[&s.from]] = true;
+                    }
+                }
+            }
+            check
+        };
+        // The device's executor, when the placement names one: its
+        // counters, one pair a node.
+        let mut exec = match target {
+            Some(t) => Some(Exec::new(&t.session, checks)?),
+            None => None,
+        };
+        // Device values for the cache, held back until the checks and counts
+        // that can refuse them have been read; only as many as its budget
+        // keeps.
+        let mut unchecked: VecDeque<(NodeKey, Slot)> = VecDeque::new();
+        let mut unchecked_bytes = 0;
+        self.cancel.plan(len as u64);
+        let threads = &req.threads;
+        let mut vals: Vec<Option<Done>> = vec![None; len];
+        // Each node's place in the reports, for the lines only the device's
+        // counts can word (`Exec::details`).
+        let mut reported: Vec<Option<usize>> = vec![None; len];
+        for n in 0..len {
+            let i = order[n].clone();
+            let (uid, t) = i.at;
+            let field = node_field(uid);
+            self.cancel.check(&field)?;
+            let started = Instant::now();
+            let device = req.placement.of(uid, i.op.output());
+            let (key, varies) = keys[n];
+            let hit = hits[n].take();
+            let cache_hit = hit.is_some();
+            let mut detail = None;
+            let mut parity = ParityClass::Exact;
+            let slot = match (hit, uses[n]) {
+                // Nothing reads it: neither made nor, unless the cache has
+                // it, reported.
+                (None, 0) => {
+                    self.cancel.step();
+                    continue;
+                }
+                (Some(slot), _) => slot,
+                (None, _) => {
+                    // Each raster input moved to where this node runs (a
+                    // transfer only for a value not there yet, kept beside
+                    // the cached value so no later render repeats it).
+                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
+                        let Some(d) = vals[idx[&s.from]].as_mut() else {
+                            return Err(PixlError::invariant(
+                                &field,
+                                "an input was dropped before its use",
+                            ));
+                        };
+                        match (device, exec.as_mut()) {
+                            (NodeDevice::Cpu, Some(x)) => {
+                                x.host(s.from.0, &mut d.slot)?;
+                            }
+                            (NodeDevice::Gpu, Some(x)) => {
+                                // Only raster values have a device form; a
+                                // geometry, scalar or transform stays on the
+                                // CPU for the packer.
+                                if matches!(d.ty(), ValueType::Image | ValueType::Plane) {
+                                    let moved = x.transfers.len();
+                                    x.resident(s.from.0, &mut d.slot)?;
+                                    if let Some(c) = cache.filter(|_| x.transfers.len() > moved) {
+                                        c.put(d.key, &d.slot);
+                                    }
+                                }
+                            }
+                            (NodeDevice::Cpu, None) => {}
+                            (NodeDevice::Gpu, None) => {
+                                return Err(PixlError::invariant(
+                                    &field,
+                                    "a GPU node with no device",
+                                ));
+                            }
+                        }
+                    }
+                    let mut ins: Vec<(usize, &Done)> = Vec::with_capacity(i.srcs.len());
+                    let mut spent = Vec::with_capacity(i.srcs.len());
+                    for s in &i.srcs {
+                        let (d, last) = match &s.param {
+                            Some(d) => (d, false),
+                            None => (
+                                vals[idx[&s.from]].as_ref().ok_or_else(|| {
+                                    PixlError::invariant(
+                                        &field,
+                                        "an input was dropped before its use",
+                                    )
+                                })?,
+                                uses[idx[&s.from]] == 1,
+                            ),
+                        };
+                        ins.push((s.port, d));
+                        spent.push(last);
+                    }
+                    let mut pcx = plan_cx(
+                        &i,
+                        &idx,
+                        &ext,
+                        ext[n],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    );
+                    // A step of a pass is no value to keep.
+                    let mut keep = true;
+                    let slot = match (device, exec.as_mut()) {
+                        (NodeDevice::Gpu, Some(x)) => {
+                            let Some(out) = rect[n] else {
+                                return Err(PixlError::invariant(
+                                    &field,
+                                    "a GPU node with no rectangle",
+                                ));
+                            };
+                            let mut shapes = Vec::new();
+                            let mut residents = Vec::new();
+                            let mut last = Vec::new();
+                            // A packer reads its non-raster inputs (a
+                            // geometry, a scalar) as the CPU's eval does.
+                            for ((_, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
+                                if let Some(v) = d.host() {
+                                    pi.value = Some(v);
+                                }
+                            }
+                            for ((port, d), spent) in ins.iter().zip(&spent) {
+                                if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
+                                    && !d.ty().is_parameter()
+                                {
+                                    shapes.push((*port, r.shape));
+                                    residents.push(r);
+                                    last.push(*spent);
+                                }
+                            }
+                            let kind = match &i.kind_of {
+                                KindOf::Stated => &self.g.graph.nodes[i.node].kind,
+                                KindOf::Resolved(k) => k,
+                            };
+                            let Some(t) = target else {
+                                return Err(PixlError::invariant(
+                                    &field,
+                                    "a GPU node with no device",
+                                ));
+                            };
+                            let gcx = GpuCx {
+                                plan: pcx,
+                                field: &field,
+                                out,
+                                inputs: shapes,
+                                frames: &res.gpu_frames,
+                                session: &t.session,
+                                threads: threads.workers(),
+                                cancel: self.cancel,
+                            };
+                            let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
+                                GpuKernel::Work(w) => w,
+                                GpuKernel::None(why) => {
+                                    return Err(refusal(&field, i.kind, &why.0));
+                                }
+                            };
+                            keep = !(passes[n] && work.one_pass());
+                            let (r, class) =
+                                x.run(n, uid, &field, out, work, &residents, &last, self.cancel)?;
+                            parity = class;
+                            self.checks.device(
+                                &field,
+                                r.shape.layout.samples(out.pixels() as u64) as usize,
+                                started,
+                            );
+                            Slot::Device(r)
+                        }
+                        (NodeDevice::Gpu, None) => {
+                            return Err(PixlError::invariant(&field, "a GPU node with no device"));
+                        }
+                        (NodeDevice::Cpu, _) => {
+                            let mut items = Vec::with_capacity(ins.len());
+                            for ((p, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
+                                let v = d.host().ok_or_else(|| {
+                                    PixlError::invariant(&field, "an input stayed on the device")
+                                })?;
+                                pi.value = Some(v);
+                                items.push((*p, v));
+                            }
+                            let mut ecx = EvalCx {
+                                uid,
+                                field: field.clone(),
+                                rect: rect[n],
+                                threads: threads.clone(),
+                                cancel: self.cancel,
+                                limits: req.limits.as_ref(),
+                                plan: pcx,
+                                cache,
+                                checks: &self.checks,
+                                detail: None,
+                            };
+                            let inputs = Inputs { items };
+                            let v = i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
+                            detail = ecx.detail;
+                            sane(&self.checks, &field, &v, rect[n], threads)?;
+                            Slot::Host(v)
+                        }
+                    };
+                    if let Some(c) = cache.filter(|_| keep) {
+                        match &slot {
+                            Slot::Device(_) if slot.bytes() <= c.budget() => {
+                                unchecked_bytes += slot.bytes();
+                                unchecked.push_back((key, slot.clone()));
+                                while unchecked_bytes > c.budget() {
+                                    let Some((_, old)) = unchecked.pop_front() else {
+                                        break;
+                                    };
+                                    unchecked_bytes -= old.bytes();
+                                }
+                            }
+                            Slot::Device(_) => {}
+                            Slot::Host(_) | Slot::Both(..) => c.put(key, &slot),
+                        }
+                    }
+                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
+                        let m = idx[&s.from];
+                        uses[m] -= 1;
+                        if uses[m] == 0 {
+                            vals[m] = None;
+                        }
+                    }
+                    slot
+                }
+            };
+            let made = Done { slot, key, varies };
+            if made.ty() != i.op.output() {
+                return Err(PixlError::invariant(
+                    &field,
+                    format!(
+                        "made {:?} where the node outputs {:?} (a pin of the wrong type?)",
+                        made.ty(),
+                        i.op.output()
+                    ),
+                ));
+            }
+            reported[n] = Some(self.reports.len());
+            self.reports.push(NodeReport {
+                uid,
+                kind: i.kind,
+                at: t,
+                micros: started.elapsed().as_micros() as u64,
+                rect: rect[n],
+                cache_hit,
+                exact: i.op.exact(),
+                detail,
+                device,
+                parity,
+            });
+            if uses[n] > 0 {
+                vals[n] = Some(made);
+            }
+            self.cancel.step();
+        }
+        let mut out = Vec::with_capacity(wanted.len());
+        for (k, w) in wanted.iter().enumerate() {
+            let Some(mut d) = vals[idx[w]].clone() else {
+                return Err(PixlError::invariant(
+                    &node_field(w.0),
+                    "an output was dropped",
+                ));
+            };
+            let keep = kept.get(k).copied().unwrap_or(false) && d.ty() == ValueType::Image;
+            d.slot = match (d.slot, exec.as_mut(), keep) {
+                (Slot::Device(r) | Slot::Both(_, r), Some(_), true) => Slot::Device(r),
+                (slot @ Slot::Host(_), _, _) => slot,
+                (Slot::Both(v, _), _, false) => Slot::Host(v),
+                (mut slot @ Slot::Device(_), Some(x), false) => {
+                    let v = x.host(w.0, &mut slot)?.clone();
+                    Slot::Host(v)
+                }
+                (Slot::Device(_) | Slot::Both(..), None, _) => {
+                    return Err(PixlError::invariant(
+                        &node_field(w.0),
+                        "a device value with no device",
+                    ));
+                }
+            };
+            out.push(d);
+        }
+        if let Some(mut x) = exec {
+            x.finish()?;
+            // Everything is submitted and has passed: other renders may see it.
+            if let Some(c) = cache {
+                for (key, slot) in unchecked {
+                    c.put(key, &slot);
+                }
+            }
+            for (n, line) in x.details {
+                if let Some(r) = reported[n].and_then(|at| self.reports.get_mut(at)) {
+                    r.detail = Some(match r.detail.take() {
+                        Some(said) => format!("{said}; {line}"),
+                        None => line,
+                    });
+                }
+            }
+            self.transfers.append(&mut x.transfers);
+        }
+        Ok(out)
+    }
+}
+
+/// The planning context of `i` with the extents known so far.
+#[expect(clippy::too_many_arguments)]
+fn plan_cx<'a>(
+    i: &'a Inst,
+    idx: &BTreeMap<At, usize>,
+    ext: &[Option<Rect>],
+    own: Option<Rect>,
+    scale: crate::time::Rational,
+    span: super::RenderSpan,
+    res: &'a super::Resources,
+    limits: Option<&'a Limits>,
+) -> PlanCx<'a> {
+    PlanCx {
+        at: i.at.1,
+        scale,
+        span,
+        inputs: i
+            .srcs
+            .iter()
+            .map(|s| PlanIn {
+                port: s.port,
+                extent: idx.get(&s.from).and_then(|&m| ext[m]),
+                value: s.param.as_ref().and_then(Done::host),
+            })
+            .collect(),
+        extent: own,
+        resources: res,
+        limits,
+    }
+}
+
+/// The checks after a node (Pass 98): a raster value covers exactly its
+/// planned rectangle, every sample (a sound's too) is a number, alpha and coverage lie in
+/// `0..=1`.
+fn sane(
+    checks: &Checks,
+    field: &str,
+    v: &Value,
+    planned: Option<Rect>,
+    threads: &crate::par::Threads,
+) -> Result<(), PixlError> {
+    if v.rect() != planned && v.rect().is_some() {
+        return Err(PixlError::invariant(
+            field,
+            format!("made {:?} where {planned:?} was planned", v.rect()),
+        ));
+    }
+    match v {
+        Value::Image(img) => {
+            let alpha = match &img.alpha {
+                Some(a) => Some(a.cpu()?),
+                None => None,
+            };
+            checks.pixels(
+                field,
+                None,
+                img.rgb.cpu()?,
+                img.channels as usize,
+                alpha,
+                (img.rect.width, img.rect.height),
+                threads,
+            )
+        }
+        // A coverage plane is checked as an alpha (finite and in 0..=1)
+        // beside no colour; any other plane as one colour channel.
+        Value::Plane(p) if p.role == PlaneRole::Coverage => checks.pixels(
+            field,
+            None,
+            &[],
+            0,
+            Some(&p.data),
+            (p.rect.width, p.rect.height),
+            threads,
+        ),
+        Value::Plane(p) => checks.pixels(
+            field,
+            None,
+            &p.data,
+            1,
+            None,
+            (p.rect.width, p.rect.height),
+            threads,
+        ),
+        Value::Scalar(x) if !x.is_finite() => {
+            Err(PixlError::invariant(field, format!("the scalar is {x}")))
+        }
+        Value::Transform(m) if m.iter().any(|x| !x.is_finite()) => Err(PixlError::invariant(
+            field,
+            "a transform holds a sample that is not a number",
+        )),
+        Value::Audio(a) if a.samples.iter().any(|x| !x.is_finite()) => Err(PixlError::invariant(
+            field,
+            "the sound holds a sample that is not a number",
+        )),
+        Value::Scalar(_)
+        | Value::Transform(_)
+        | Value::Audio(_)
+        | Value::Geometry(_)
+        | Value::Vector(_)
+        | Value::Measurement(_)
+        | Value::Mosaic(_)
+        | Value::Scene(_)
+        | Value::Camera(_)
+        | Value::Encoded(_)
+        | Value::Plates(_)
+        | Value::Deep(_)
+        | Value::Glyphs(_) => Ok(()),
+    }
+}

@@ -1,0 +1,225 @@
+//! `FlowFrames`: a moving source at any time, not only at its own frames. On
+//! a frame it is that frame. Between two it is made from both: each block's
+//! motion from the earlier to the later (`clipfx::block_flow`), bilinear
+//! between the blocks' centres, takes a pixel back along the way it came and
+//! on along the way it goes, and the two colours met there are mixed by the
+//! time between them, premultiplied. What the motion does not explain (an
+//! uncovered background, a cut) shows as that mix. Past an edge the edge's
+//! pixel is read.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::{images, rgb3_of, same_size};
+use crate::clipfx::block_flow;
+use crate::error::PixlError;
+use crate::graph::{
+    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::par;
+use crate::time::{FrameRate, Rational, Time};
+
+/// New frames between a source's own, by the motion from one to the next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FlowFrames {
+    /// The source's frame rate: frame `k` is at `k / rate`.
+    pub rate: FrameRate,
+    /// When its last frame is, in seconds, at least 0. Later times show it,
+    /// times before 0 the first.
+    pub last: Time,
+    /// The side of the blocks matched, in pixels, `1..=256`.
+    pub block: u32,
+    /// The farthest a block may have moved, in pixels, `0..=256`. The cost
+    /// grows with its square.
+    pub search: u32,
+}
+
+impl FlowFrames {
+    /// The last frame at or before `at`, the next one's time, and how far
+    /// between them `at` is, `0.0..1.0`.
+    pub(crate) fn around(&self, at: Time) -> (Time, Time, f64) {
+        let at = at.clamped(Time::ZERO, self.last);
+        let frame = at.to_rational() * self.rate.fps;
+        let k = frame.num.div_euclid(frame.den.max(1));
+        let time_of = |k: i64| Time::seconds(Rational { num: k, den: 1 } / self.rate.fps);
+        let between = frame - Rational { num: k, den: 1 };
+        (time_of(k), time_of(k + 1), between.to_f64())
+    }
+}
+
+impl Op for FlowFrames {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("source", ValueType::Image, Arity::Required)]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        self.rate.fps.validate("rate.fps")?;
+        self.last.validate("last")?;
+        let refused = |field: &str, why: &str| Err(PixlError::invalid(field, why));
+        if self.rate.fps.num <= 0 {
+            return refused("rate.fps", "must be above 0");
+        }
+        if self.last < Time::ZERO {
+            return refused("last", "must be at least 0");
+        }
+        if !(1..=256).contains(&self.block) {
+            return refused("block", "must be in 1..=256");
+        }
+        if self.search > 256 {
+            return refused("search", "must be in 0..=256");
+        }
+        Ok(())
+    }
+
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+        let (earlier, later, between) = self.around(at);
+        if between > 0.0 {
+            vec![earlier, later]
+        } else {
+            vec![earlier]
+        }
+    }
+
+    fn time_varying(&self) -> bool {
+        true
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(cx.inputs_union())
+    }
+
+    fn reach(&self, out: Rect, _port: usize, cx: &PlanCx) -> Reach {
+        if self.around(cx.at).2 > 0.0 {
+            Reach::Whole
+        } else {
+            Reach::Rect(out)
+        }
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let Some(rect) = cx.rect else {
+            return Err(PixlError::invariant(&cx.field, "no rectangle to make"));
+        };
+        let frames = images(inputs, 0);
+        let (a, b) = match frames[..] {
+            [only] => return Ok(Value::Image(ImageValue::cut(only, rect)?)),
+            [a, b] => (a, b),
+            _ => return Err(PixlError::invariant(&cx.field, "neither one frame nor two")),
+        };
+        same_size(&frames, "source")?;
+        if (a.channels, a.colour) != (b.channels, b.colour) {
+            return Err(PixlError::invalid(
+                "source",
+                "two frames differ in channel count or colour state",
+            ));
+        }
+        let (w, h) = (a.rect.width, a.rect.height);
+        let flow = block_flow(
+            &rgb3_of(a)?,
+            &rgb3_of(b)?,
+            w,
+            h,
+            self.block,
+            self.search as i32,
+            cx.threads.workers(),
+            cx.cancel,
+        )?;
+        let between = self.around(cx.plan.at).2;
+        let centres = |size: u32| (size.saturating_sub(self.block / 2)).div_ceil(self.block);
+        let (cols, rows) = (centres(w) as usize, centres(h) as usize);
+        // The two entries a bilinear read at `at` meets among `n`, the ends
+        // held, and the second's weight.
+        let pair = |at: f64, n: usize| {
+            let at = at.clamp(0.0, n.saturating_sub(1) as f64);
+            let i = at as usize;
+            (i, (i + 1).min(n.saturating_sub(1)), at - i as f64)
+        };
+        let block = f64::from(self.block);
+        let half = block / 2.0;
+        // The motion at a point of the frame, in pixels; none where the frame
+        // is too small to hold a block's centre.
+        let motion = |x: f64, y: f64| -> [f64; 2] {
+            let (x0, x1, fx) = pair((x - half) / block, cols);
+            let (y0, y1, fy) = pair((y - half) / block, rows);
+            [0, 1].map(|c| {
+                let of = |x: usize, y: usize| {
+                    let shift = flow.get(y * cols + x).map_or(0, |f| f[c]);
+                    f64::from(shift)
+                };
+                let top = of(x0, y0) * (1.0 - fx) + of(x1, y0) * fx;
+                let low = of(x0, y1) * (1.0 - fx) + of(x1, y1) * fx;
+                top * (1.0 - fy) + low * fy
+            })
+        };
+        let ch = a.channels as usize;
+        let unit = ch + 1;
+        let planes = |img: &Arc<ImageValue>| -> Result<(Vec<f32>, Option<Vec<f32>>), PixlError> {
+            let alpha = match &img.alpha {
+                Some(alpha) => Some(alpha.cpu()?.to_vec()),
+                None => None,
+            };
+            Ok((img.rgb.cpu()?.to_vec(), alpha))
+        };
+        let read = [(planes(a)?, 1.0 - between), (planes(b)?, between)];
+        // One interleaved buffer: the colour's samples, then the alpha.
+        let mut out = vec![0f32; rect.pixels() * unit];
+        let width = rect.width as usize;
+        par::for_each_run_min(
+            &mut out,
+            unit,
+            par::MIN_UNITS_PER_RUN,
+            &cx.threads,
+            |first, run| {
+                for (i, px) in run.chunks_exact_mut(unit).enumerate() {
+                    let x = (rect.x - a.rect.x) as f64 + ((first + i) % width) as f64 + 0.5;
+                    let y = (rect.y - a.rect.y) as f64 + ((first + i) / width) as f64 + 0.5;
+                    let [dx, dy] = motion(x, y);
+                    let mut sum = [0f64; 4];
+                    for (((rgb, alpha), weight), way) in read.iter().zip([-between, 1.0 - between])
+                    {
+                        let (x0, x1, fx) = pair(x + dx * way - 0.5, w as usize);
+                        let (y0, y1, fy) = pair(y + dy * way - 0.5, h as usize);
+                        for (sx, sy, part) in [
+                            (x0, y0, (1.0 - fx) * (1.0 - fy)),
+                            (x1, y0, fx * (1.0 - fy)),
+                            (x0, y1, (1.0 - fx) * fy),
+                            (x1, y1, fx * fy),
+                        ] {
+                            let at = sy * w as usize + sx;
+                            let cover = alpha.as_ref().map_or(1.0, |a| f64::from(a[at]));
+                            let part = part * weight * cover;
+                            for (s, v) in sum.iter_mut().zip(&rgb[at * ch..][..ch]) {
+                                *s += part * f64::from(*v);
+                            }
+                            sum[3] += part;
+                        }
+                    }
+                    px[ch] = sum[3] as f32;
+                    if sum[3] > 0.0 {
+                        for (p, s) in px[..ch].iter_mut().zip(sum) {
+                            *p = (s / sum[3]) as f32;
+                        }
+                    }
+                }
+            },
+        );
+        let pixels = out.chunks_exact(unit);
+        let rgb = pixels.clone().flat_map(|p| p[..ch].to_vec()).collect();
+        let alpha = (a.alpha.is_some() || b.alpha.is_some())
+            .then(|| Pixels::Cpu(pixels.map(|p| p[ch]).collect()));
+        Ok(Value::Image(Arc::new(ImageValue::new(
+            rect,
+            a.channels,
+            Pixels::Cpu(rgb),
+            alpha,
+            a.colour,
+        ))))
+    }
+}

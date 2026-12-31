@@ -1,0 +1,12 @@
+{
+ "comment": "The pattern the engine shows a learned demosaic from every window origin, row by row (0 red, 1 green, 2 blue): RawCfa::model_pattern in src/raw/demosaic_model.rs, which holds this file (the_models_pattern_is_the_committed_one). pixltrain/export.py reads it to place a trained pattern (tasks.BAYER_RGGB, tasks.XTRANS) inside the exported graph.",
+ "bayer": [[1, 0], [2, 1]],
+ "xtrans": [
+  [1, 2, 1, 1, 0, 1],
+  [0, 1, 0, 2, 1, 2],
+  [1, 2, 1, 1, 0, 1],
+  [1, 0, 1, 1, 2, 1],
+  [2, 1, 2, 0, 1, 0],
+  [1, 0, 1, 1, 2, 1]
+ ]
+}

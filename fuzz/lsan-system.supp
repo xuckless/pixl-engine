@@ -1,0 +1,19 @@
+# LeakSanitizer suppressions for CI's fuzz job only (FUZZ_LSAN_SUPPRESSIONS,
+# read by run.sh), where libheif and its codecs are the dev image's own
+# shared libraries, uninstrumented (Pass 92a). The release run builds
+# libheif from source against aom and suppresses nothing; the shipped addon's
+# libheif (vcpkg, libheif[core,aom]) has no dav1d either.
+#
+# 2026-10-06, decode_heif, input fuzz/artifacts/decode_heif/
+# leak-580b9299f1ec22c213428dfd8622ee6fe18bb13f (malformed AV1, not
+# committed): 25 312 bytes in 12 objects, every allocating frame in Fedora's
+# system libdav1d.so.7, called by libheif.so.1 on its worker thread. Nothing
+# of PIXL's or of libheif's own allocations. libheif's dav1d plugin closes
+# its context and unrefs its packets and pictures on every path read (1.23.1,
+# plugins/decoder_dav1d.cc), so the owner is dav1d or libheif's core skipping
+# free_decoder on an error path; unsymbolised, not settled.
+#
+# By module, not function: Fedora's libdav1d is stripped, so its frames
+# carry no names to match. LSan applies this only to leaks whose stack
+# passes through libdav1d.
+leak:libdav1d.so

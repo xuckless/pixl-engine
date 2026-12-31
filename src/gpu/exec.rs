@@ -1,0 +1,948 @@
+//! The GPU executor's runtime: values resident on a session's device,
+//! the explicit transfers between the CPU and the device (each one
+//! reported), a node's [`GpuWork`] recorded as dispatches, and Pass 98's
+//! check, on the device.
+//!
+//! **Recorded, not run.** A node's work joins the render's one recording
+//! (`device::Recorder`), submitted when something must come back: a wanted
+//! output, a CPU node's input, a measurement that plans what follows. A grade
+//! whose input nothing else reads is made on that input's own buffer, so the
+//! edits of consecutive nodes are one pass over one picture.
+//!
+//! **A value on the device** is one storage buffer of f32 words (buffers,
+//! not textures: f32 RGB has no WebGPU texture format, and an RGBA16F
+//! texture would round): an image's colour, `channels` samples a pixel,
+//! then its alpha as its own plane when it has one; a plane's samples
+//! alone. Samples are the CPU's, bit for bit, on the way in and out.
+
+use std::sync::Arc;
+
+use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads};
+use super::spec::{CHECK, FRAME_EGRESS, ParityClass};
+use super::{GpuBuffer, GpuSession, Graded};
+use crate::error::PixlError;
+use crate::graph::{ImageValue, Pixels, PlaneValue, Rect, Uid, Value, under};
+
+#[cfg(feature = "gpu")]
+use super::device as dev;
+
+/// Without the `gpu` feature no session opens and no buffer exists, so
+/// none of these is ever reached; each refuses or is uninhabited.
+#[cfg(not(feature = "gpu"))]
+#[allow(dead_code)] // the stand-ins are never reached without a device
+mod dev {
+    use super::super::spec::OpSpec;
+    use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
+    use crate::error::PixlError;
+    use std::sync::Arc;
+
+    pub(crate) const HEADER: usize = super::super::spec::GRAPH_HEADER as usize;
+
+    pub(crate) fn validation_on() -> bool {
+        false
+    }
+
+    pub(crate) enum Bound<'a> {
+        Value(&'a Arc<GpuBuffer>),
+        Frame(&'a GpuFrame),
+    }
+
+    pub(crate) struct Dispatch<'a> {
+        pub spec: &'static OpSpec,
+        pub entry: &'static str,
+        pub words: Vec<u32>,
+        pub dst: Bound<'a>,
+        pub sources: [Option<Bound<'a>>; 3],
+        pub tmp: &'a Arc<GpuBuffer>,
+        pub flags: &'a Arc<GpuBuffer>,
+    }
+
+    fn off() -> PixlError {
+        PixlError::NotImplemented {
+            feature: "the GPU executor (this build lacks the `gpu` feature)".into(),
+        }
+    }
+
+    pub(crate) fn read(b: &GpuBuffer, _: u64, _: u64) -> Result<Vec<u32>, PixlError> {
+        match b.never {}
+    }
+
+    pub(crate) struct Recorder {
+        never: std::convert::Infallible,
+    }
+
+    impl Recorder {
+        pub(crate) fn new(_: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
+            Err(off())
+        }
+
+        pub(crate) fn alloc(&mut self, _: u64, _: &str) -> Result<Arc<GpuBuffer>, PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn spent(&self, _: &Arc<GpuBuffer>) -> bool {
+            match self.never {}
+        }
+
+        pub(crate) fn write(&mut self, _: &GpuBuffer, _: u64, _: &[u32]) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn dispatch(&mut self, _: &Dispatch<'_>) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn grade(
+            &mut self,
+            _: &Arc<GpuBuffer>,
+            _: Option<(&Arc<GpuBuffer>, bool)>,
+            _: u32,
+            _: Program,
+            _: crate::color::grade::GradeReport,
+            _: crate::cancel::Cancel,
+        ) -> Result<Graded, PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn zeroed(&mut self, _: u64) -> Result<Arc<GpuBuffer>, PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn submit(&mut self) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn read(
+            &mut self,
+            _: &[(&GpuBuffer, u64, u64)],
+        ) -> Result<Vec<Vec<u32>>, PixlError> {
+            match self.never {}
+        }
+    }
+}
+
+/// Whether wgpu validation scopes wrap GPU work (device's single gate;
+/// always false where no session can open).
+pub(crate) fn validation_on() -> bool {
+    dev::validation_on()
+}
+
+/// An image's samples on the device: `len` words of `buffer` from word
+/// `offset` (`graph::Pixels::Gpu`). A render's output left on the device
+/// (`GpuTarget::device_outputs`) holds its colour and its alpha in one
+/// buffer, the alpha after the colour.
+#[derive(Debug, Clone)]
+pub struct GpuPixels {
+    pub(crate) buffer: Arc<GpuBuffer>,
+    pub(crate) offset: u64,
+    pub(crate) len: usize,
+}
+
+impl GpuPixels {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn buffer(&self) -> &Arc<GpuBuffer> {
+        &self.buffer
+    }
+
+    /// Where the samples start in the buffer, in words.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// The samples, read back (a transfer the caller asked for).
+    pub fn read_back(&self) -> Result<Vec<f32>, PixlError> {
+        Ok(dev::read(&self.buffer, self.offset, self.len as u64)?
+            .into_iter()
+            .map(f32::from_bits)
+            .collect())
+    }
+}
+
+/// A raster value on the device: its buffer and shape.
+#[derive(Debug, Clone)]
+pub(crate) struct Resident {
+    pub(crate) buffer: Arc<GpuBuffer>,
+    pub(crate) shape: Shape,
+}
+
+impl Resident {
+    pub(crate) fn bytes(&self) -> usize {
+        self.buffer.floats as usize * 4
+    }
+
+    fn pixels(&self) -> u64 {
+        self.shape.rect.pixels() as u64
+    }
+
+    /// An image's value with its samples left on the device; a plane has
+    /// no such value (`PlaneValue` holds CPU samples) and is `None`.
+    pub(crate) fn as_value(&self) -> Option<Value> {
+        self.as_image().map(|image| Value::Image(Arc::new(image)))
+    }
+
+    /// [`Resident::as_value`]'s image.
+    pub(crate) fn as_image(&self) -> Option<ImageValue> {
+        let Layout::Image {
+            channels,
+            alpha,
+            colour,
+            basis,
+        } = self.shape.layout
+        else {
+            return None;
+        };
+        let colour_len = self.pixels() * u64::from(channels);
+        let px = |offset: u64, len: u64| {
+            Pixels::Gpu(GpuPixels {
+                buffer: self.buffer.clone(),
+                offset,
+                len: len as usize,
+            })
+        };
+        Some(
+            ImageValue::new(
+                self.shape.rect,
+                channels,
+                px(0, colour_len),
+                alpha.then(|| px(colour_len, self.pixels())),
+                colour,
+            )
+            .on_planes(basis.planes)
+            .on_primaries(basis.primaries),
+        )
+    }
+
+    /// An image value whose samples are already in one device buffer in
+    /// this layout (an output of an earlier render): no transfer.
+    fn of_value(v: &Value) -> Option<Resident> {
+        let Value::Image(img) = v else { return None };
+        let Pixels::Gpu(rgb) = &img.rgb else {
+            return None;
+        };
+        let n = img.rect.pixels() as u64;
+        let colour_len = n * u64::from(img.channels);
+        let alpha_in_place = match &img.alpha {
+            None => true,
+            Some(Pixels::Gpu(a)) => Arc::ptr_eq(&a.buffer, &rgb.buffer) && a.offset == colour_len,
+            Some(Pixels::Cpu(_)) => false,
+        };
+        (rgb.offset == 0 && rgb.len as u64 == colour_len && alpha_in_place).then(|| Resident {
+            buffer: rgb.buffer.clone(),
+            shape: Shape {
+                rect: img.rect,
+                layout: Layout::Image {
+                    channels: img.channels,
+                    alpha: img.alpha.is_some(),
+                    colour: img.colour,
+                    basis: Basis::of(img),
+                },
+            },
+        })
+    }
+}
+
+/// Kernels run outside a render (a live stroke's state, a picture on its way
+/// into a texture): recorded as a render's are, then submitted together.
+/// Nothing waits.
+pub(crate) struct Direct {
+    session: Arc<GpuSession>,
+    rec: dev::Recorder,
+    /// Bound where a kernel uses no scratch, or counts nothing.
+    unused: [Arc<GpuBuffer>; 2],
+}
+
+/// One kernel of a [`Direct`], over `threads` threads.
+pub(crate) struct Run<'a> {
+    pub(crate) spec: &'static super::spec::OpSpec,
+    pub(crate) threads: u32,
+    pub(crate) dst: &'a Resident,
+    pub(crate) sources: [Option<&'a Resident>; 3],
+    pub(crate) tmp: Option<&'a Arc<GpuBuffer>>,
+    pub(crate) flags: Option<&'a Arc<GpuBuffer>>,
+    pub(crate) fields: super::spec::Pack,
+}
+
+impl Direct {
+    pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Direct, PixlError> {
+        let mut rec = dev::Recorder::new(session)?;
+        let unused = [rec.zeroed(1)?, rec.zeroed(1)?];
+        Ok(Direct {
+            session: session.clone(),
+            rec,
+            unused,
+        })
+    }
+
+    /// A value of `shape`, uninitialised.
+    pub(crate) fn value(&mut self, shape: Shape, label: &str) -> Result<Resident, PixlError> {
+        let words = shape.layout.samples(shape.rect.pixels() as u64);
+        Ok(Resident {
+            buffer: self.rec.alloc(words, label)?,
+            shape,
+        })
+    }
+
+    /// `words` words, all 0.
+    pub(crate) fn zeroed(&mut self, words: u64) -> Result<Arc<GpuBuffer>, PixlError> {
+        self.rec.zeroed(words)
+    }
+
+    pub(crate) fn upload(&mut self, u: &super::kernels::Upload) -> Result<Resident, PixlError> {
+        let buffer = self.rec.alloc(u.words.len() as u64, "upload")?;
+        self.rec.write(&buffer, 0, &u.words)?;
+        Ok(Resident {
+            buffer,
+            shape: u.shape,
+        })
+    }
+
+    /// `image` where it lies on this device in one buffer, or uploaded.
+    pub(crate) fn picture(&mut self, image: &Arc<ImageValue>) -> Result<Resident, PixlError> {
+        let held = Resident::of_value(&Value::Image(image.clone()));
+        if let Some(r) = held.filter(|r| Arc::ptr_eq(&r.buffer.session, &self.session)) {
+            return Ok(r);
+        }
+        // Colour, then alpha.
+        let mut words: Vec<u32> = image.rgb.cpu()?.iter().map(|v| v.to_bits()).collect();
+        if let Some(alpha) = &image.alpha {
+            words.extend(alpha.cpu()?.iter().map(|v| v.to_bits()));
+        }
+        self.upload(&super::kernels::Upload {
+            shape: Shape {
+                rect: image.rect,
+                layout: Layout::Image {
+                    channels: image.channels,
+                    alpha: image.alpha.is_some(),
+                    colour: image.colour,
+                    basis: Basis::of(image),
+                },
+            },
+            words,
+        })
+    }
+
+    pub(crate) fn run(&mut self, run: Run<'_>) -> Result<(), PixlError> {
+        let field = run.spec.name;
+        let mut words = vec![run.threads];
+        words.extend(desc(run.dst.shape.rect, run.dst.shape.layout, field)?);
+        for source in run.sources {
+            words.extend(match source {
+                Some(r) => desc(r.shape.rect, r.shape.layout, field)?,
+                None => [0; 7],
+            });
+        }
+        words.push(0);
+        debug_assert_eq!(words.len(), dev::HEADER);
+        words.extend(run.fields.done()?);
+        self.rec.dispatch(&dev::Dispatch {
+            spec: run.spec,
+            entry: "main",
+            words,
+            dst: dev::Bound::Value(&run.dst.buffer),
+            sources: run.sources.map(|s| s.map(|r| dev::Bound::Value(&r.buffer))),
+            tmp: run.tmp.unwrap_or(&self.unused[0]),
+            flags: run.flags.unwrap_or(&self.unused[1]),
+        })
+    }
+
+    pub(crate) fn submit(mut self) -> Result<(), PixlError> {
+        self.rec.submit()
+    }
+}
+
+/// `image`, on `session`'s device or the CPU, as interleaved RGBA of f16 or
+/// f32, `row` pixels from one line to the next, on the device.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) fn interleaved(
+    session: &Arc<GpuSession>,
+    image: &Arc<ImageValue>,
+    half: bool,
+    row: u32,
+) -> Result<Arc<GpuBuffer>, PixlError> {
+    let mut direct = Direct::new(session)?;
+    let rect = image.rect;
+    let from = direct.picture(image)?;
+    let texel = if half { 2 } else { 4 };
+    let out = direct.zeroed(u64::from(row) * u64::from(rect.height) * texel)?;
+    // The picture's shape, on a buffer the kernel does not write.
+    let spare = Resident {
+        buffer: direct.zeroed(1)?,
+        shape: from.shape,
+    };
+    direct.run(Run {
+        spec: &FRAME_EGRESS,
+        threads: rect.pixels() as u32,
+        dst: &spare,
+        sources: [Some(&from), None, None],
+        tmp: None,
+        flags: Some(&out),
+        fields: FRAME_EGRESS.pack().u("f16", u32::from(half)).u("row", row),
+    })?;
+    direct.submit()?;
+    Ok(out)
+}
+
+/// Where a finished value is: on the CPU, on the device, or both (after a
+/// transfer, which is never repeated for the same value).
+#[derive(Debug, Clone)]
+pub(crate) enum Slot {
+    Host(Value),
+    Device(Resident),
+    Both(Value, Resident),
+}
+
+impl Slot {
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Slot::Host(v) => v.bytes(),
+            Slot::Device(r) => r.bytes(),
+            Slot::Both(v, r) => v.bytes() + r.bytes(),
+        }
+    }
+}
+
+/// Which way a [`Transfer`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum TransferDirection {
+    /// A CPU value onto the device, for a GPU node.
+    Upload,
+    /// A device value back, for a CPU node or a requested output.
+    Readback,
+}
+
+/// One transfer the executor made: the node whose value moved, which way,
+/// and its bytes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Transfer {
+    pub uid: Uid,
+    pub direction: TransferDirection,
+    pub bytes: u64,
+}
+
+/// One render's executor on a session: its recording, its counters (two
+/// words a node: the check's first bad sample, and one the node's kernels
+/// may count into), the transfers made, and what is still to be read back.
+pub(crate) struct Exec {
+    session: Arc<GpuSession>,
+    rec: dev::Recorder,
+    flags: Arc<GpuBuffer>,
+    pub(crate) transfers: Vec<Transfer>,
+    checked: Vec<(usize, Uid, Shape)>,
+    /// Per node (in evaluation order): its output is CHECKed on the device.
+    /// The caller computes it where wanted outputs and CPU consumers are
+    /// known; without validation it names only those, with validation
+    /// every node.
+    checks: Vec<bool>,
+    /// The counts still on the device.
+    pending: Vec<Pending>,
+    /// The report lines the counts read so far made, by their nodes' places
+    /// in the evaluation order.
+    pub(crate) details: Vec<(usize, String)>,
+}
+
+/// A node's counts on the device: `len` words of `counters` from word `at`,
+/// and the report's line they make (`None`: it has none).
+struct Pending {
+    /// The node's place in the evaluation order.
+    n: usize,
+    counters: Arc<GpuBuffer>,
+    at: u64,
+    len: u64,
+    #[allow(clippy::type_complexity)]
+    line: Box<dyn FnOnce(&[u32]) -> Result<Option<String>, PixlError> + Send>,
+}
+
+impl Pending {
+    fn graded(n: usize, g: Graded) -> Pending {
+        Pending {
+            n,
+            counters: g.counters.clone(),
+            at: g.at,
+            len: g.len,
+            line: Box::new(move |w| {
+                let ops: Vec<String> = g
+                    .settle(w)
+                    .layers
+                    .into_iter()
+                    .flat_map(|l| l.stages)
+                    .flat_map(|s| s.ops)
+                    .collect();
+                Ok((!ops.is_empty()).then(|| ops.join("; ")))
+            }),
+        }
+    }
+}
+
+const NONE_BAD: u32 = u32::MAX;
+
+fn coord(v: i64, field: &str) -> Result<u32, PixlError> {
+    i32::try_from(v).map(|v| v as u32).map_err(|_| {
+        PixlError::invalid(
+            field,
+            "a canvas coordinate past what the GPU's 32-bit descriptors hold",
+        )
+    })
+}
+
+/// A value's descriptor words (`graph.wgsl`'s `Desc`).
+fn desc(rect: Rect, layout: Layout, field: &str) -> Result<[u32; 7], PixlError> {
+    Ok([
+        coord(rect.x, field)?,
+        coord(rect.y, field)?,
+        rect.width,
+        rect.height,
+        layout.channels(),
+        u32::from(layout.has_alpha()),
+        1,
+    ])
+}
+
+impl Exec {
+    pub(crate) fn new(session: &Arc<GpuSession>, checks: Vec<bool>) -> Result<Exec, PixlError> {
+        let mut rec = dev::Recorder::new(session)?;
+        let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
+        let flags = rec.alloc(init.len() as u64, "counters")?;
+        rec.write(&flags, 0, &init)?;
+        Ok(Exec {
+            session: session.clone(),
+            rec,
+            flags,
+            transfers: Vec::new(),
+            checked: Vec::new(),
+            checks,
+            pending: Vec::new(),
+            details: Vec::new(),
+        })
+    }
+
+    /// `slot` on this render's device, uploading a CPU value once (reported);
+    /// a copy on another session's device is no copy here.
+    pub(crate) fn resident<'s>(
+        &mut self,
+        uid: Uid,
+        slot: &'s mut Slot,
+    ) -> Result<&'s Resident, PixlError> {
+        let here = |r: &Resident| Arc::ptr_eq(&r.buffer.session, &self.session);
+        let host = match &*slot {
+            Slot::Host(v) => Some(v.clone()),
+            Slot::Both(v, r) if !here(r) => Some(v.clone()),
+            Slot::Both(..) | Slot::Device(_) => None,
+        };
+        if let Some(v) = host {
+            let r = match Resident::of_value(&v).filter(here) {
+                Some(r) => r,
+                None => self.upload(uid, &v)?,
+            };
+            *slot = Slot::Both(v, r);
+        }
+        match slot {
+            Slot::Device(r) | Slot::Both(_, r) => Ok(r),
+            Slot::Host(_) => Err(PixlError::invariant(
+                "gpu",
+                "an upload left no device value",
+            )),
+        }
+    }
+
+    fn upload(&mut self, uid: Uid, v: &Value) -> Result<Resident, PixlError> {
+        let (shape, rgb, alpha): (Shape, &[f32], Option<&[f32]>) = match v {
+            Value::Image(img) => (
+                Shape {
+                    rect: img.rect,
+                    layout: Layout::Image {
+                        channels: img.channels,
+                        alpha: img.alpha.is_some(),
+                        colour: img.colour,
+                        basis: Basis::of(img),
+                    },
+                },
+                img.rgb.cpu()?,
+                match &img.alpha {
+                    Some(a) => Some(a.cpu()?),
+                    None => None,
+                },
+            ),
+            Value::Plane(p) => (
+                Shape {
+                    rect: p.rect,
+                    layout: Layout::Plane { role: p.role },
+                },
+                &p.data,
+                None,
+            ),
+            other => {
+                return Err(PixlError::invariant(
+                    &format!("nodes[{uid}]"),
+                    format!("a {:?} has no device form", other.ty()),
+                ));
+            }
+        };
+        let words = rgb.len() + alpha.map_or(0, <[f32]>::len);
+        let buffer = self.rec.alloc(words as u64, "upload")?;
+        self.rec
+            .write(&buffer, 0, bytemuck::cast_slice::<f32, u32>(rgb))?;
+        if let Some(a) = alpha {
+            self.rec.write(
+                &buffer,
+                rgb.len() as u64,
+                bytemuck::cast_slice::<f32, u32>(a),
+            )?;
+        }
+        self.transfers.push(Transfer {
+            uid,
+            direction: TransferDirection::Upload,
+            bytes: words as u64 * 4,
+        });
+        Ok(Resident { buffer, shape })
+    }
+
+    /// `slot` on the CPU, read back once (reported) after the checks so far
+    /// have passed.
+    pub(crate) fn host<'s>(
+        &mut self,
+        uid: Uid,
+        slot: &'s mut Slot,
+    ) -> Result<&'s Value, PixlError> {
+        if let Slot::Device(r) = slot {
+            let v = self.read_back(uid, r)?;
+            *slot = Slot::Both(v, r.clone());
+        }
+        match slot {
+            Slot::Host(v) | Slot::Both(v, _) => Ok(v),
+            Slot::Device(_) => Err(PixlError::invariant("gpu", "a readback left no value")),
+        }
+    }
+
+    fn read_back(&mut self, uid: Uid, r: &Resident) -> Result<Value, PixlError> {
+        let n = r.pixels();
+        let total = r.shape.layout.samples(n);
+        let all: Vec<f32> = self
+            .collect(Some((&*r.buffer, 0, total)))?
+            .into_iter()
+            .map(f32::from_bits)
+            .collect();
+        self.transfers.push(Transfer {
+            uid,
+            direction: TransferDirection::Readback,
+            bytes: total * 4,
+        });
+        Ok(match r.shape.layout {
+            Layout::Image {
+                channels,
+                alpha,
+                colour,
+                basis,
+            } => {
+                let mut rgb = all;
+                let a = alpha.then(|| rgb.split_off((n * u64::from(channels)) as usize));
+                Value::Image(Arc::new(
+                    ImageValue::new(
+                        r.shape.rect,
+                        channels,
+                        Pixels::Cpu(rgb),
+                        a.map(Pixels::Cpu),
+                        colour,
+                    )
+                    .on_planes(basis.planes)
+                    .on_primaries(basis.primaries),
+                ))
+            }
+            Layout::Plane { role } => Value::Plane(Arc::new(PlaneValue {
+                rect: r.shape.rect,
+                data: all,
+                role,
+            })),
+        })
+    }
+
+    /// Node `n`'s work recorded: its buffers made, its steps in order, then
+    /// the check of its output into its counter. `spent` says of each input
+    /// whether this is the last use of its value; a grade of one this render
+    /// made is then made in place, on the input's own buffer. A grade's lines
+    /// wait in [`Exec::details`] until its counts are read.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn run(
+        &mut self,
+        n: usize,
+        uid: Uid,
+        field: &str,
+        out: Rect,
+        work: GpuWork,
+        inputs: &[&Resident],
+        spent: &[bool],
+        cancel: crate::cancel::Cancel,
+    ) -> Result<(Resident, ParityClass), PixlError> {
+        let output = Shape {
+            rect: out,
+            layout: work.output,
+        };
+        let pixels = out.pixels() as u64;
+        let samples = output.layout.samples(pixels);
+        let taken = work.grades_whole().filter(|&k| {
+            spent.get(k).copied().unwrap_or(false)
+                && inputs.get(k).is_some_and(|r| {
+                    r.shape.rect == out
+                        && r.shape.layout.samples(pixels) == samples
+                        && self.rec.spent(&r.buffer)
+                })
+        });
+        let dst = Resident {
+            buffer: match taken {
+                Some(k) => inputs[k].buffer.clone(),
+                None => self.rec.alloc(samples, field)?,
+            },
+            shape: output,
+        };
+        let mut buffers = Vec::with_capacity(work.buffers.len());
+        for s in &work.buffers {
+            buffers.push(Resident {
+                buffer: self
+                    .rec
+                    .alloc(s.layout.samples(s.rect.pixels() as u64), "work")?,
+                shape: *s,
+            });
+        }
+        let mut uploads = Vec::with_capacity(work.uploads.len());
+        for u in &work.uploads {
+            let buffer = self.rec.alloc(u.words.len() as u64, "upload")?;
+            self.rec.write(&buffer, 0, &u.words)?;
+            self.transfers.push(Transfer {
+                uid,
+                direction: TransferDirection::Upload,
+                bytes: u.words.len() as u64 * 4,
+            });
+            uploads.push(Resident {
+                buffer,
+                shape: u.shape,
+            });
+        }
+        let flags = match &work.count {
+            Some(c) => self.rec.zeroed(c.len)?,
+            None => self.flags.clone(),
+        };
+        let tmp = self.rec.alloc(work.scratch, "scratch")?;
+        let pick = |b: &Buf| -> Result<(&Arc<GpuBuffer>, Shape), PixlError> {
+            match b {
+                Buf::Output => Ok((&dst.buffer, dst.shape)),
+                Buf::Work(k) => buffers
+                    .get(*k)
+                    .map(|r| (&r.buffer, r.shape))
+                    .ok_or_else(|| {
+                        PixlError::invariant(field, "a step names a work buffer the node has not")
+                    }),
+                Buf::Upload(k) => uploads
+                    .get(*k)
+                    .map(|r| (&r.buffer, r.shape))
+                    .ok_or_else(|| {
+                        PixlError::invariant(field, "a step names an upload the node has not")
+                    }),
+                Buf::Input(k) => inputs.get(*k).map(|r| (&r.buffer, r.shape)).ok_or_else(|| {
+                    PixlError::invariant(field, "a step names an input the node has not")
+                }),
+                Buf::Frame(_) => Err(PixlError::invariant(field, "a frame is no value")),
+            }
+        };
+        let mut parity = ParityClass::Exact;
+        for step in work.steps {
+            cancel.check(field)?;
+            match step {
+                Step::Kernel(k) => {
+                    parity = parity.max(k.spec.parity);
+                    let (dst_buf, dst_shape) = pick(&k.dst)?;
+                    let threads = match k.threads {
+                        Threads::Destination => dst_shape.rect.pixels() as u32,
+                        Threads::Count(n) => n,
+                    };
+                    let mut words = vec![threads];
+                    words.extend(desc(dst_shape.rect, dst_shape.layout, field)?);
+                    let mut sources: [Option<dev::Bound<'_>>; 3] = [None, None, None];
+                    for (slot, s) in k.sources.iter().enumerate() {
+                        match s {
+                            None => words.extend([0; 7]),
+                            Some(Buf::Frame(f)) => {
+                                words.extend(desc(dst_shape.rect, dst_shape.layout, field)?);
+                                sources[slot] = Some(dev::Bound::Frame(f));
+                            }
+                            Some(b) => {
+                                let (buf, shape) = pick(b)?;
+                                words.extend(desc(shape.rect, shape.layout, field)?);
+                                sources[slot] = Some(dev::Bound::Value(buf));
+                            }
+                        }
+                    }
+                    words.push(0);
+                    debug_assert_eq!(words.len(), dev::HEADER);
+                    words.extend(&k.fields);
+                    self.rec.dispatch(&dev::Dispatch {
+                        spec: k.spec,
+                        entry: k.entry,
+                        words,
+                        dst: dev::Bound::Value(dst_buf),
+                        sources,
+                        tmp: &tmp,
+                        flags: &flags,
+                    })?;
+                }
+                Step::Grade(g) => {
+                    parity = parity.max(g.parity);
+                    let (on, shape) = pick(&g.on)?;
+                    let (from, source) = pick(&g.from)?;
+                    let graded = self.rec.grade(
+                        on,
+                        (!Arc::ptr_eq(on, from)).then_some((from, source.layout.has_alpha())),
+                        shape.rect.pixels() as u32,
+                        g.program,
+                        g.report,
+                        cancel,
+                    )?;
+                    self.pending.push(Pending::graded(n, graded));
+                }
+                Step::Host(h) => {
+                    let from = h
+                        .from
+                        .iter()
+                        .map(|b| {
+                            let (buffer, s) = pick(b)?;
+                            Ok((&**buffer, 0, s.layout.samples(s.rect.pixels() as u64)))
+                        })
+                        .collect::<Result<Vec<(&GpuBuffer, u64, u64)>, PixlError>>()?;
+                    let samples = self
+                        .rec
+                        .read(&from)?
+                        .into_iter()
+                        .map(|words| words.into_iter().map(f32::from_bits).collect())
+                        .collect();
+                    let (made, line) = (h.make)(samples, cancel)?;
+                    let words: Vec<u32> = made.into_iter().map(f32::to_bits).collect();
+                    self.rec.write(pick(&h.to)?.0, 0, &words)?;
+                    for (direction, words) in [
+                        (TransferDirection::Readback, from.iter().map(|f| f.2).sum()),
+                        (TransferDirection::Upload, words.len() as u64),
+                    ] {
+                        self.transfers.push(Transfer {
+                            uid,
+                            direction,
+                            bytes: words * 4,
+                        });
+                    }
+                    self.details.push((n, line));
+                }
+                Step::Line(line) => self.details.push((n, line)),
+            }
+        }
+        if let Some(c) = work.count {
+            let field = field.to_string();
+            self.pending.push(Pending {
+                n,
+                counters: flags,
+                at: 0,
+                len: c.len,
+                line: Box::new(move |w| (c.line)(w).map(Some).map_err(|e| under(e, &field))),
+            });
+        }
+        // The check (Pass 98), on the device, into this node's counter,
+        // only where this node's flag says its output is wanted or read
+        // back by a CPU node (every node, when validation is on).
+        if self.checks.get(n).copied().unwrap_or(false) {
+            let mut words = vec![samples as u32];
+            words.extend(desc(out, output.layout, field)?);
+            words.extend([0; 21]);
+            words.push(0);
+            words.extend(
+                CHECK
+                    .pack()
+                    .u("samples", samples as u32)
+                    .u("bounded_from", output.layout.bounded_from(pixels) as u32)
+                    .u("counter", 2 * n as u32)
+                    .done()?,
+            );
+            self.rec.dispatch(&dev::Dispatch {
+                spec: &CHECK,
+                entry: "main",
+                words,
+                dst: dev::Bound::Value(&dst.buffer),
+                sources: [None, None, None],
+                tmp: &tmp,
+                flags: &self.flags,
+            })?;
+            self.checked.push((n, uid, output));
+        }
+        Ok((dst, parity))
+    }
+
+    /// What waits on the device, read back behind one wait: the checks so
+    /// far, every pending grade's counts, and `pixels` (returned) when a
+    /// value is wanted. Submits what is recorded either way.
+    fn collect(&mut self, pixels: Option<(&GpuBuffer, u64, u64)>) -> Result<Vec<u32>, PixlError> {
+        let pending = std::mem::take(&mut self.pending);
+        let flags = (!self.checked.is_empty()).then_some((&*self.flags, 0, self.flags.floats));
+        let wants: Vec<(&GpuBuffer, u64, u64)> = pending
+            .iter()
+            .map(|p| (&*p.counters, p.at, p.len))
+            .chain(flags)
+            .chain(pixels)
+            .collect();
+        if wants.is_empty() {
+            self.rec.submit()?;
+            return Ok(Vec::new());
+        }
+        let mut got = self.rec.read(&wants)?.into_iter();
+        for p in pending {
+            if let Some(line) = (p.line)(&got.next().unwrap_or_default())? {
+                self.details.push((p.n, line));
+            }
+        }
+        if !self.checked.is_empty() {
+            let words = got.next().unwrap_or_default();
+            self.verify(&words)?;
+        }
+        Ok(got.next().unwrap_or_default())
+    }
+
+    /// The render's end: everything submitted, the checks and counts read.
+    pub(crate) fn finish(&mut self) -> Result<(), PixlError> {
+        self.collect(None).map(drop)
+    }
+
+    /// The checks so far, from their counters: the first node (in evaluation
+    /// order) whose output held a bad sample fails the render with
+    /// `Invariant` naming `nodes[<uid>]`, as the CPU's check does.
+    fn verify(&mut self, words: &[u32]) -> Result<(), PixlError> {
+        for (n, uid, shape) in self.checked.drain(..) {
+            let bad = words.get(2 * n).copied().unwrap_or(NONE_BAD);
+            if bad == NONE_BAD {
+                continue;
+            }
+            let pixels = shape.rect.pixels() as u64;
+            let ch = u64::from(shape.layout.channels().max(1));
+            let k = u64::from(bad);
+            let at = if k < pixels * ch && shape.layout.channels() > 0 {
+                format!("pixel {}, channel {}", k / ch, k % ch)
+            } else {
+                format!(
+                    "the {} plane's pixel {}",
+                    if shape.layout.channels() > 0 {
+                        "alpha"
+                    } else {
+                        ""
+                    },
+                    k % pixels.max(1)
+                )
+            };
+            return Err(PixlError::invariant(
+                &format!("nodes[{uid}]"),
+                format!(
+                    "the GPU's output holds a sample that is not a number, or a weight outside 0..=1, at {at}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}

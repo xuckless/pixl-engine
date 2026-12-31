@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "PIXL colour v2 (natural plus, white kept)",
+  "status": "proposed, awaiting approval of the look as a whole (Passes 70 and 84)",
+  "tone": {
+    "shape": "two_sided",
+    "contrast": 0.12,
+    "pivot": 0.18,
+    "width_stops": 2.5
+  },
+  "table": {
+    "hue_divisions": 90,
+    "sat_divisions": 25,
+    "saturation": 1.04,
+    "regions": [
+      {
+        "name": "skin",
+        "hue": 30.0,
+        "hue_width": 22.0,
+        "sat_lo": 0.15,
+        "sat_hi": 0.75,
+        "hue_shift": -1.5,
+        "sat_scale": 1.03,
+        "val_scale": 1.0
+      }
+    ]
+  }
+}

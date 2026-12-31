@@ -1,0 +1,8 @@
+src/ai/faces.rs transcribes, in Rust and with changes, parts of two projects
+licensed under the Apache License, Version 2.0 (licences/Apache-2.0.txt):
+
+- OpenCV (https://github.com/opencv/opencv): FaceDetectorYN's decoding of YuNet
+  and its non-maximum suppression. Copyright the OpenCV contributors.
+- MediaPipe (https://github.com/google-ai-edge/mediapipe): the landmark crop
+  rule and the face mesh and blendshape index lists. Copyright The MediaPipe
+  Authors.

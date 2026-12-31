@@ -1,0 +1,326 @@
+//! `Composite`: `over` source-over `under`, through a blend mode (the 27
+//! formulas of `crate::color::grade`, evaluated in the blend's space by
+//! `grade_run::blended`), weighted by `opacity × over's alpha × mask`.
+//! Straight alpha, alpha in its own plane:
+//!
+//! ```text
+//! s     = opacity · αover · mask          ab = αunder (0 where there is none)
+//! αout  = s + ab · (1 − s)
+//! C     = (s(1 − ab)·Cover + s·ab·B(Cunder, Cover) + (1 − s)·ab·Cunder) / αout
+//! ```
+//!
+//! `Dissolve` makes `s` 0 or 1, by `dissolve_fraction` of the pixel's place
+//! in the node's extent.
+//!
+//! `LayerMix` is the other form: a layer's or a masked group's result over the
+//! picture it was given (`grade_run::composite`), colour only, the alpha the
+//! under's.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::grade_ops::hdr_scale;
+use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
+use crate::color::grade_run;
+use crate::error::PixlError;
+use crate::graph::{
+    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
+    PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::par;
+
+/// One picture laid over another: a blend mode, an opacity and an optional mask.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Composite {
+    pub blend: Blend,
+    /// `0..=1`; 0 is a wire from `under`.
+    pub opacity: f32,
+}
+
+const UNDER: usize = 0;
+const OVER: usize = 1;
+const MASK: usize = 2;
+
+fn check_opacity(opacity: f32) -> Result<(), PixlError> {
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(PixlError::invalid("opacity", "must be in 0..=1"));
+    }
+    Ok(())
+}
+
+/// The mask on port [`MASK`] over `out`, refused unless it is coverage.
+fn coverage(inputs: &Inputs, out: Rect) -> Result<Option<Arc<PlaneValue>>, PixlError> {
+    match inputs.plane(MASK) {
+        Some(m) if m.role != PlaneRole::Coverage => Err(PixlError::invalid(
+            "inputs",
+            format!(
+                "the mask is a {:?} plane; a composite takes Coverage",
+                m.role
+            ),
+        )),
+        Some(m) => Ok(Some(PlaneValue::cut(m, out))),
+        None => Ok(None),
+    }
+}
+
+/// The colour state of `over` laid on or mixed into `under` (`over`'s with no
+/// `under`): the larger headroom, unbounded if either is; scene and display
+/// are refused by `inputs`.
+pub(crate) fn joined_colour(
+    under: Option<ColourState>,
+    over: ColourState,
+) -> Result<ColourState, PixlError> {
+    Ok(match under {
+        Some(u) if u.referred != over.referred => {
+            return Err(PixlError::invalid(
+                "inputs",
+                "a scene-referred and a display-referred image do not composite; tone map one first",
+            ));
+        }
+        Some(u) => ColourState {
+            headroom_nits: match (u.headroom_nits, over.headroom_nits) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            },
+            referred: u.referred,
+            unbounded: u.unbounded || over.unbounded,
+        },
+        None => over,
+    })
+}
+
+impl Op for Composite {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![
+            PortSpec::new("under", ValueType::Image, Arity::Optional),
+            PortSpec::new("over", ValueType::Image, Arity::Required),
+            PortSpec::new("mask", ValueType::Plane, Arity::Optional),
+        ]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        check_opacity(self.opacity)
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok([cx.input_extent(UNDER), cx.input_extent(OVER)]
+            .into_iter()
+            .flatten()
+            .reduce(Rect::union))
+    }
+
+    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Rect(out)
+    }
+
+    fn identity(&self, _cx: &PlanCx) -> Option<usize> {
+        (self.opacity == 0.0).then_some(UNDER)
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(over), Some(out)) = (inputs.image(OVER), cx.rect) else {
+            return Err(PixlError::invariant(&cx.field, "no image over"));
+        };
+        let under = inputs.image(UNDER);
+        // A grey `over` on a colour `under` is three equal channels; a
+        // colour `over` on a grey `under` is refused. The output takes the
+        // under's channels (the over's, with no under).
+        let out_ch = under.map_or_else(|| over.channels, |u| u.channels);
+        if over.channels != out_ch && !(over.channels == 1 && out_ch == 3) {
+            return Err(PixlError::invalid(
+                "inputs",
+                "under and over have different channel counts; make both grey or both RGB",
+            ));
+        }
+        let ch = out_ch;
+        let colour = joined_colour(under.map(|u| u.colour), over.colour)?;
+        let mask = coverage(inputs, out)?;
+        let n = out.pixels();
+        let ch_n = ch as usize;
+        let over = ImageValue::cut(over, out)?;
+        // A grey over, expanded to the colour output's three channels.
+        let expanded: Vec<f32>;
+        let src: &[f32] = if over.channels == 1 && ch == 3 {
+            expanded = over.rgb.cpu()?.iter().flat_map(|&v| [v, v, v]).collect();
+            &expanded
+        } else {
+            over.rgb.cpu()?
+        };
+        let mut weights = vec![self.opacity; n];
+        if let Some(a) = &over.alpha {
+            for (w, a) in weights.iter_mut().zip(a.cpu()?) {
+                *w *= a;
+            }
+        }
+        if let Some(m) = &mask {
+            for (w, m) in weights.iter_mut().zip(&m.data) {
+                *w *= m;
+            }
+        }
+        if self.blend.mode == BlendMode::Dissolve {
+            let Some(frame) = cx.plan.extent else {
+                return Err(PixlError::invariant(&cx.field, "no frame to dissolve in"));
+            };
+            for (k, w) in weights.iter_mut().enumerate() {
+                let (x, y) = (
+                    k as u64 % u64::from(out.width),
+                    k as u64 / u64::from(out.width),
+                );
+                let at = (out.y - frame.y) as u64 + y;
+                let at = at * u64::from(frame.width) + (out.x - frame.x) as u64 + x;
+                if *w > 0.0 && *w < 1.0 {
+                    *w = if dissolve_fraction(at) < *w { 1.0 } else { 0.0 };
+                }
+            }
+        }
+        let (mut rgb, ab) = match under {
+            Some(u) => {
+                let u = ImageValue::cut(u, out)?;
+                let ab = match &u.alpha {
+                    Some(a) => a.cpu()?.to_vec(),
+                    None => vec![1.0; n],
+                };
+                (u.rgb.cpu()?.to_vec(), ab)
+            }
+            None => (vec![0.0; n * ch_n], vec![0.0; n]),
+        };
+        let plan = grade_run::plan_blend(&self.blend, "blend", ch == 1, hdr_scale(&colour))?;
+        let (blended, _) =
+            grade_run::blended(&plan, &rgb, src, ch, &weights, cx.threads.workers())?;
+        let (w, ab, b) = (&weights, &ab, &blended);
+        let alpha: Vec<f32> = par::map_runs_min(
+            &mut rgb,
+            ch_n,
+            par::MIN_UNITS_PER_RUN,
+            &cx.threads,
+            |first, run| {
+                let mut a_run = Vec::with_capacity(run.len() / ch_n);
+                for (i, px) in run.chunks_exact_mut(ch_n).enumerate() {
+                    let k = first + i;
+                    let (s, ab) = (w[k], ab[k]);
+                    if s <= 0.0 {
+                        a_run.push(ab);
+                        continue;
+                    }
+                    let a_out = s + ab * (1.0 - s);
+                    a_run.push(a_out);
+                    if a_out <= 0.0 {
+                        continue;
+                    }
+                    for (c, v) in px.iter_mut().enumerate() {
+                        let (cs, bl) = (src[k * ch_n + c], b[k * ch_n + c]);
+                        *v = (s * (1.0 - ab) * cs + s * ab * bl + (1.0 - s) * ab * *v) / a_out;
+                    }
+                }
+                a_run
+            },
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        Ok(Value::Image(Arc::new(ImageValue::new(
+            out,
+            ch,
+            Pixels::Cpu(rgb),
+            Some(Pixels::Cpu(alpha)),
+            colour,
+        ))))
+    }
+}
+
+/// A layer's or a masked group's result mixed over the picture it was given:
+/// `under + opacity · mask · (blend(under, over) − under)`, the under's alpha
+/// kept. The over's alpha is not read: alpha never enters the colour mix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayerMix {
+    pub blend: Blend,
+    /// `0..=1`; 0 is a wire from `under`.
+    pub opacity: f32,
+}
+
+impl Op for LayerMix {
+    fn ports(&self) -> Vec<PortSpec> {
+        vec![
+            PortSpec::new("under", ValueType::Image, Arity::Required),
+            PortSpec::new("over", ValueType::Image, Arity::Required),
+            PortSpec::new("mask", ValueType::Plane, Arity::Optional),
+        ]
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn validate(&self) -> Result<(), PixlError> {
+        check_opacity(self.opacity)
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(cx.input_extent(UNDER))
+    }
+
+    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Rect(out)
+    }
+
+    fn identity(&self, _cx: &PlanCx) -> Option<usize> {
+        (self.opacity == 0.0).then_some(UNDER)
+    }
+
+    fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
+        let (Some(under), Some(over), Some(out), Some(frame)) = (
+            inputs.image(UNDER),
+            inputs.image(OVER),
+            cx.rect,
+            cx.plan.extent,
+        ) else {
+            return Err(PixlError::invariant(&cx.field, "no layer to mix"));
+        };
+        if under.channels != over.channels {
+            return Err(PixlError::invalid(
+                "inputs",
+                "under and over have different channel counts; make both grey or both RGB",
+            ));
+        }
+        let (under, over) = (ImageValue::cut(under, out)?, ImageValue::cut(over, out)?);
+        let mask = coverage(inputs, out)?;
+        let plan = grade_run::plan_blend(
+            &self.blend,
+            "blend",
+            under.channels == 1,
+            hdr_scale(&under.colour),
+        )?;
+        let mut rgb = over.rgb.cpu()?.to_vec();
+        grade_run::composite(
+            &mut rgb,
+            under.rgb.cpu()?,
+            under.channels,
+            &plan,
+            self.opacity,
+            mask.as_ref().map(|m| m.data.as_slice()),
+            cx.threads.workers(),
+            (
+                frame.width,
+                out.width,
+                (out.x - frame.x) as u32,
+                (out.y - frame.y) as u32,
+            ),
+        )?;
+        Ok(Value::Image(Arc::new(ImageValue::new(
+            out,
+            under.channels,
+            Pixels::Cpu(rgb),
+            under.alpha.clone(),
+            under.colour,
+        ))))
+    }
+}

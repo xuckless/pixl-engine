@@ -1,0 +1,1724 @@
+//! A RAW develop, band by band (Pass 6c): the steps that read the mosaic —
+//! scaling, white balance, the mosaic's highlight step, the demosaic (or one
+//! pixel per filter cell), the crop — run on bands of rows, each with the
+//! rows of context its steps read, and hand each band's camera-RGB pixels to
+//! the caller, who finishes them per pixel and places them in the output
+//! ([`Oriented`], already turned upright). Nothing frame-sized is held but
+//! the decoder's mosaic and the output: a 100 MP Scene develop peaks under
+//! 2 GB where the whole-frame one took 2.65.
+//!
+//! Every sample is what the whole-frame steps compute, bit for bit:
+//! - scaling and white balance are per photosite;
+//! - a band's demosaic reads `margin` rows beyond it either way (PPG reads 4
+//!   and fills a 3-photosite border, AHD reads 8 with its median passes,
+//!   Markesteijn 8 more beyond its 8-photosite border, the 3 × 3 mean 3), so
+//!   its own rows never see the band's edge;
+//! - inpaint opposed's chrominance is summed first, over the whole active
+//!   area, in its 64-row blocks in order ([`chroma`]); its rebuild reads the
+//!   3 × 3 around a photosite;
+//! - counts are taken on each band's own rows only.
+
+use std::ops::Range;
+
+use crate::cancel::Cancel;
+use crate::demosaic::{self, Cfa, Layout as CfaLayout};
+use crate::error::PixlError;
+use crate::framing::Orientation;
+use crate::par;
+use crate::raw::sensor::{Area, Layout, Sensor};
+use crate::raw_scene;
+
+/// Rows of the active area per band, before its margins.
+const BAND_ROWS: usize = 256;
+/// darktable's clip level for "inpaint opposed": a photosite at 98.7% of
+/// sensor clip counts as clipped, because a sensor's response bends before
+/// its stated white level.
+const OPPOSED_CLIP: f32 = 0.987;
+/// Photosites below this fraction of clip are too dark to say anything
+/// about a highlight's colour, and take no part in the chrominance.
+const OPPOSED_DARK: f32 = 0.03;
+/// How far from a clipped photosite (Chebyshev distance, in photosites) the
+/// chrominance is sampled.
+const OPPOSED_BORDER: usize = 2;
+/// Rows per block of the chrominance sums, which are added block by block in
+/// order so the result does not depend on the thread count or the bands.
+const BLOCK_ROWS: usize = 64;
+/// Rows the chrominance reads beyond a block: the border, then the 3 × 3.
+const OPPOSED_READS: usize = OPPOSED_BORDER + 1;
+
+/// What happens on the mosaic after white balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MosaicStep {
+    /// Nothing but the white balance.
+    None,
+    /// Count the photosites at clip (scaled, before white balance), and
+    /// with `clamp` clamp at 1.0 after it, counting what moved.
+    Count { clamp: bool },
+    /// darktable's inpaint opposed.
+    Opposed,
+}
+
+/// How a band's mosaic becomes pixels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Rebuild {
+    /// `bayer` (PPG or AHD) for Bayer, Markesteijn for X-Trans; camera →
+    /// XYZ (D65 white at 1, 1, 1) for Markesteijn's CIELAB.
+    Demosaic {
+        to_xyz: [[f32; 3]; 3],
+        bayer: demosaic::Bayer,
+    },
+    /// Any tile, `colours` channels: each photosite's own colour, every
+    /// other the 3 × 3 mean of its photosites.
+    Bilinear { colours: usize },
+    /// The samples as they are: one channel of a mosaic or a monochrome
+    /// sensor, a linear frame's channels.
+    AsIs,
+    /// One pixel per cell of `grid` ([`cell_grid`]), each colour (each
+    /// channel of a frame with no filter array) the mean of its photosites.
+    Cells { grid: CellGrid },
+}
+
+/// A band develop: what is read, how, and what is kept.
+pub(crate) struct Plan<'p, 's> {
+    pub sensor: &'p Sensor<'s>,
+    /// What is scaled and demosaiced, in stored photosites.
+    pub area: Area,
+    /// What is kept, relative to `area`'s corner, in output pixels: for
+    /// `Rebuild::Cells`, cells counted from the first cell wholly inside
+    /// `area` ([`cells`]).
+    pub keep: Area,
+    pub scaling: bool,
+    /// Per colour of the filter array, or per channel of a linear frame.
+    pub multipliers: Option<Vec<f32>>,
+    pub step: MosaicStep,
+    pub rebuild: Rebuild,
+    /// The whole area's scaled mosaic, already denoised on the mosaic
+    /// (`area.width × area.height`, one sample a photosite), read in place
+    /// of the sensor's; `None` scales the sensor's band by band.
+    pub mosaic: Option<&'p [f32]>,
+}
+
+/// What the mosaic step counted, over the whole area.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Counts {
+    pub at_clip: u64,
+    pub changed: u64,
+    /// Defective photosites repaired before the demosaic (see
+    /// [`mosaic_step`]'s repair pass).
+    pub repaired: u64,
+}
+
+/// How far an isolated photosite must stand from every same-colour
+/// neighbour (and from their median) on the scaled mosaic — white at 1.0 —
+/// to be repaired as a defect. Half of full scale: a dead photosite in a
+/// bright field and a hot one in a midtone both clear it; real structure
+/// (an edge, a highlight region) never stands alone by that much against
+/// *every* same-colour neighbour. A genuine single-photosite feature
+/// (a star, a catchlight glint) at that isolation is repaired too — the
+/// count is reported so a caller can tell how much was touched.
+const DEFECT_DEVIATION: f32 = 0.5;
+
+impl Plan<'_, '_> {
+    /// The scaled mosaic of `sub` (whole rows of the area): the denoised
+    /// mosaic's rows when there is one, else the sensor's, scaled.
+    fn scaled(&self, sub: Area, scaling: bool, threads: usize) -> Vec<f32> {
+        match self.mosaic {
+            Some(m) => {
+                let w = self.area.width;
+                let y0 = sub.y - self.area.y;
+                m[y0 * w..(y0 + sub.height) * w].to_vec()
+            }
+            None => raw_scene::scale(self.sensor, sub, scaling, threads),
+        }
+    }
+
+    /// Rows `y..y + n` of the area's scaled mosaic, before the white
+    /// balance: what a noise measurement reads ([`Plan::scaled`]).
+    // Without a model runtime no learned demosaic reads it.
+    pub(crate) fn scaled_rows(&self, y: usize, n: usize, threads: usize) -> Vec<f32> {
+        let sub = Area {
+            y: self.area.y + y,
+            height: n,
+            ..self.area
+        };
+        self.scaled(sub, self.scaling, threads)
+    }
+
+    /// The pixels each emitted band holds per pixel.
+    pub(crate) fn channels(&self) -> usize {
+        match self.rebuild {
+            Rebuild::Demosaic { .. } => 3,
+            Rebuild::Bilinear { colours } => colours,
+            Rebuild::AsIs => self.sensor.channels(),
+            Rebuild::Cells { .. } => match &self.sensor.layout {
+                Layout::Cfa(cfa) => cfa.colour_count(),
+                _ => self.sensor.channels(),
+            },
+        }
+    }
+
+    fn cfa(&self) -> Option<&Cfa> {
+        match &self.sensor.layout {
+            Layout::Cfa(cfa) => Some(cfa),
+            _ => None,
+        }
+    }
+
+    /// Rows a band reads beyond itself.
+    fn margin(&self) -> usize {
+        let rebuild = match self.rebuild {
+            // A tile row's tiles run 8 rows beyond the rows they write (16
+            // for the first), and read 8 more.
+            Rebuild::Demosaic { .. } if self.xtrans() => 16 + demosaic::XTRANS_TILE_READS,
+            Rebuild::Demosaic { bayer, .. } => bayer.reach(),
+            Rebuild::Bilinear { .. } => 4,
+            Rebuild::AsIs | Rebuild::Cells { .. } => 0,
+        };
+        // The opposed rebuild reads the 3 × 3 of photosites the demosaic
+        // reads.
+        rebuild
+            + if self.step == MosaicStep::Opposed {
+                2
+            } else {
+                0
+            }
+            // The defect repair reads same-colour neighbours 2 (Bayer) or
+            // 3 (X-Trans) photosites out, on every rebuild — including
+            // AsIs (the pool export), whose own margin is 0.
+            + if self.cfa().is_some() && self.sensor.channels() == 1 {
+                self.repair_radius()
+            } else {
+                0
+            }
+    }
+
+    /// How far the defect repair reads for a same-colour neighbour: the
+    /// CFA family decides, not the rebuild (an X-Trans mosaic exported
+    /// AsIs repairs with X-Trans neighbours, as its demosaic would).
+    pub(crate) fn repair_radius(&self) -> usize {
+        match self.cfa().and_then(|c| c.layout()) {
+            Some(CfaLayout::XTrans) => 3,
+            _ => 2,
+        }
+    }
+
+    /// Whether the rebuild is Markesteijn's.
+    fn xtrans(&self) -> bool {
+        matches!(self.rebuild, Rebuild::Demosaic { .. })
+            && self
+                .cfa()
+                .map(|c| c.shifted(self.area.x, self.area.y))
+                .and_then(|c| c.layout())
+                == Some(CfaLayout::XTrans)
+    }
+
+    /// The bands, as rows of the area: `band_rows` each, their edges on the
+    /// cell grid for `Rebuild::Cells`, and for Markesteijn one band per row
+    /// of its tiles (a tile's samples depend on where it lies, so a band
+    /// must run the whole frame's tiles).
+    fn bands(&self, band_rows: usize) -> Vec<Range<usize>> {
+        if self.xtrans() {
+            let tiles = demosaic::xtrans_tile_rows(self.area.height);
+            let mut edges = vec![0];
+            edges.extend(tiles.iter().skip(1).map(|(_, written)| written.start));
+            edges.push(self.area.height);
+            edges.dedup();
+            return edges.windows(2).map(|e| e[0]..e[1]).collect();
+        }
+        let (k, oy) = match self.rebuild {
+            Rebuild::Cells { grid } => (grid.k, grid.oy),
+            _ => (1, 0),
+        };
+        let (y, h) = (self.area.y, self.area.height);
+        let mut out = Vec::new();
+        let mut y0 = 0;
+        while y0 < h {
+            // The next band edge on the cell grid (stored row ≡ oy, mod k).
+            let want = y + y0 + band_rows;
+            let edge = want + (oy % k + k - want % k) % k;
+            let y1 = (edge - y).min(h);
+            out.push(y0..y1);
+            y0 = y1;
+        }
+        out
+    }
+}
+
+/// A grid of square cells over the stored image: cell `(cx, cy)` covers
+/// stored columns `ox + cx·k .. ox + (cx + 1)·k`, and rows likewise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellGrid {
+    pub k: usize,
+    pub ox: usize,
+    pub oy: usize,
+}
+
+impl CellGrid {
+    /// The block grid `resolution` reads, from this cell (Pass 106): the
+    /// cell itself for `Cell`, `factor × factor` photosites on the cell's
+    /// origin for `Binned`, so every block holds whole cells. Refused by
+    /// `raw.resolution.factor` when `factor` is not a multiple of the cell's
+    /// side. `Full` reads no blocks and has no grid; it is not asked here.
+    pub(crate) fn blocks(
+        self,
+        resolution: crate::request::RawResolution,
+    ) -> Result<CellGrid, PixlError> {
+        match resolution {
+            crate::request::RawResolution::Binned { factor } => {
+                let factor = factor as usize;
+                if factor == 0 || !factor.is_multiple_of(self.k) {
+                    return Err(PixlError::invalid(
+                        "raw.resolution.factor",
+                        format!(
+                            "{factor} photosites a side is not a whole number of this sensor's {k} × {k} cells — use a multiple of {k}",
+                            k = self.k
+                        ),
+                    ));
+                }
+                Ok(CellGrid { k: factor, ..self })
+            }
+            _ => Ok(self),
+        }
+    }
+
+    /// The cells wholly inside `area`: (the first cell's column and row,
+    /// columns, rows).
+    pub(crate) fn cells(self, area: Area) -> (usize, usize, usize, usize) {
+        let k = self.k;
+        let first = |a: usize, o: usize| if a <= o { 0 } else { (a - o).div_ceil(k) };
+        let end = |a: usize, o: usize| if a < o { 0 } else { (a - o) / k };
+        let (cx0, cy0) = (first(area.x, self.ox), first(area.y, self.oy));
+        let (cx1, cy1) = (
+            end(area.x + area.width, self.ox),
+            end(area.y + area.height, self.oy),
+        );
+        (cx0, cy0, cx1.saturating_sub(cx0), cy1.saturating_sub(cy0))
+    }
+}
+
+/// The smallest square cell, `k × k` with `k` dividing both sides of the
+/// filter array's tile, placed where every cell holds every colour —
+/// preferring, among those placements, the first (row by row) where every
+/// cell holds each colour the same number of times: 2 × 2 for Bayer and a
+/// four-colour 2 × 2, 3 × 3 for X-Trans (5 greens, 2 reds and 2 blues in
+/// every cell, where four of nine placements give 3 and 1). 2 × 2 from
+/// `(0, 0)` for a frame with no filter array. `None` for a tile no such
+/// square divides.
+pub(crate) fn cell_grid(sensor: &Sensor<'_>) -> Option<CellGrid> {
+    cell_grid_of(&sensor.layout)
+}
+
+/// [`cell_grid`] from the layout alone (what `probe` knows of a DNG).
+pub(crate) fn cell_grid_of(layout: &Layout) -> Option<CellGrid> {
+    let Layout::Cfa(cfa) = layout else {
+        return Some(CellGrid { k: 2, ox: 0, oy: 0 });
+    };
+    let (tw, th) = cfa.size();
+    let colours = cfa.colour_count();
+    // Each cell's count of each colour, over one tile's worth of cells.
+    let counts = |k: usize, ox: usize, oy: usize| -> Vec<[usize; 4]> {
+        (0..th)
+            .step_by(k)
+            .flat_map(|by| (0..tw).step_by(k).map(move |bx| (bx, by)))
+            .map(|(bx, by)| {
+                let mut n = [0; 4];
+                for r in oy + by..oy + by + k {
+                    for x in ox + bx..ox + bx + k {
+                        n[cfa.colour(r, x)] += 1;
+                    }
+                }
+                n
+            })
+            .collect()
+    };
+    (2..=tw.min(th))
+        .filter(|k| tw.is_multiple_of(*k) && th.is_multiple_of(*k))
+        .find_map(|k| {
+            let placements: Vec<(usize, usize, Vec<[usize; 4]>)> = (0..k)
+                .flat_map(|oy| (0..k).map(move |ox| (ox, oy)))
+                .map(|(ox, oy)| (ox, oy, counts(k, ox, oy)))
+                .filter(|(_, _, n)| n.iter().all(|n| n[..colours].iter().all(|&c| c > 0)))
+                .collect();
+            placements
+                .iter()
+                .find(|(_, _, n)| n.iter().all(|c| *c == n[0]))
+                .or(placements.first())
+                .map(|&(ox, oy, _)| CellGrid { k, ox, oy })
+        })
+}
+
+/// What [`run`] hands each band to: `(first output row, rows, pixels)`.
+pub(crate) type Emit<'e> = dyn FnMut(usize, usize, &[f32]) -> Result<(), PixlError> + 'e;
+
+/// Run `plan`, handing each band's kept pixels to `emit` as `(first output
+/// row, rows, pixels)` — `rows × keep.width × channels` samples, row after
+/// row. Returns what the mosaic step counted.
+pub(crate) fn run(
+    plan: &Plan<'_, '_>,
+    threads: usize,
+    cancel: Cancel,
+    emit: &mut Emit<'_>,
+) -> Result<Counts, PixlError> {
+    run_with(plan, BAND_ROWS, threads, cancel, emit)
+}
+
+/// [`run`] in bands of `band_rows`.
+fn run_with(
+    plan: &Plan<'_, '_>,
+    band_rows: usize,
+    threads: usize,
+    cancel: Cancel,
+    emit: &mut Emit<'_>,
+) -> Result<Counts, PixlError> {
+    let area = plan.area;
+    let w = area.width;
+    let opposed = match (plan.step, plan.cfa()) {
+        (MosaicStep::Opposed, Some(cfa)) => Some(chroma(plan, cfa, threads, cancel)?),
+        _ => None,
+    };
+    let mut counts = Counts {
+        at_clip: opposed.as_ref().map_or(0, |o| o.clipped),
+        changed: 0,
+        repaired: 0,
+    };
+    let margin = plan.margin();
+    let ch = plan.channels();
+    let keep = plan.keep;
+    // Each band is one step of the token's progress: all planned before the
+    // first, each counted done when the next band starts, and the last after
+    // the loop on success; a band whose body errors or is cancelled is never
+    // counted done.
+    let bands = plan.bands(band_rows);
+    let n = bands.len();
+    cancel.plan(n as u64);
+    for (i, band) in bands.into_iter().enumerate() {
+        if i > 0 {
+            cancel.step();
+        }
+        cancel.check("decode")?;
+        let (y0, y1) = (band.start, band.end);
+        let s0 = y0.saturating_sub(margin);
+        let s1 = (y1 + margin).min(area.height);
+        let sub = Area {
+            x: area.x,
+            y: area.y + s0,
+            width: w,
+            height: s1 - s0,
+        };
+        let mut mosaic = plan.scaled(sub, plan.scaling, threads);
+        let changed = mosaic_step(
+            plan,
+            &mut mosaic,
+            sub,
+            (y0 - s0)..(y1 - s0),
+            opposed.as_ref(),
+            &mut counts,
+            threads,
+        );
+        counts.changed += changed;
+
+        match plan.rebuild {
+            Rebuild::Cells { grid } => {
+                let (cx0, cy0, _, _) = grid.cells(area);
+                // The cell rows wholly inside this band, kept.
+                let band_rows = grid.cells(Area {
+                    x: area.x,
+                    y: area.y + y0,
+                    width: area.width,
+                    height: y1 - y0,
+                });
+                let kept = (cy0 + keep.y)..(cy0 + keep.y + keep.height);
+                let rows = band_rows.1.max(kept.start)..(band_rows.1 + band_rows.3).min(kept.end);
+                if rows.is_empty() {
+                    continue;
+                }
+                let out = cell_means(
+                    plan,
+                    &mosaic,
+                    sub,
+                    rows.clone(),
+                    cx0 + keep.x,
+                    grid,
+                    threads,
+                );
+                emit(rows.start - kept.start, rows.len(), &out)?;
+            }
+            _ => {
+                let rows = y0.max(keep.y)..y1.min(keep.y + keep.height);
+                if rows.is_empty() {
+                    continue;
+                }
+                // The demosaic gives the band's own rows, as the whole area's
+                // would; the others give the sub-area's rows.
+                let (pixels, first) = match plan.rebuild {
+                    Rebuild::Demosaic { to_xyz, bayer } => {
+                        let cfa =
+                            plan.cfa()
+                                .map(|c| c.shifted(area.x, area.y))
+                                .ok_or_else(|| {
+                                    PixlError::decode(
+                                        crate::request::InputFormat::Raw,
+                                        "a demosaic of a frame with no colour filter array",
+                                    )
+                                })?;
+                        let rgb = demosaic::demosaic_rows(
+                            &mosaic,
+                            w,
+                            s0,
+                            area.height,
+                            &cfa,
+                            to_xyz,
+                            bayer,
+                            y0..y1,
+                            threads,
+                            cancel,
+                        )?;
+                        drop(mosaic);
+                        (rgb, y0)
+                    }
+                    Rebuild::Bilinear { colours } => {
+                        let cfa = plan.cfa().map(|c| c.shifted(sub.x, sub.y)).ok_or_else(|| {
+                            PixlError::decode(
+                                crate::request::InputFormat::Raw,
+                                "a demosaic of a frame with no colour filter array",
+                            )
+                        })?;
+                        (
+                            demosaic::bilinear(&mosaic, w, sub.height, &cfa, colours, threads),
+                            s0,
+                        )
+                    }
+                    // A cell rebuild is the outer match's own arm.
+                    Rebuild::AsIs | Rebuild::Cells { .. } => (mosaic, s0),
+                };
+                // Rows of what the rebuild gave, the kept columns.
+                let (r0, r1) = (rows.start - first, rows.end - first);
+                if keep.x == 0 && keep.width == w {
+                    emit(
+                        rows.start - keep.y,
+                        rows.len(),
+                        &pixels[r0 * w * ch..r1 * w * ch],
+                    )?;
+                } else {
+                    let mut out = Vec::with_capacity(rows.len() * keep.width * ch);
+                    for r in r0..r1 {
+                        let at = (r * w + keep.x) * ch;
+                        out.extend_from_slice(&pixels[at..at + keep.width * ch]);
+                    }
+                    emit(rows.start - keep.y, rows.len(), &out)?;
+                }
+            }
+        }
+    }
+    if n > 0 {
+        cancel.step();
+    }
+    Ok(counts)
+}
+
+/// Defective photosites, repaired on the mosaic before anything reads it (a
+/// dead or hot photosite otherwise survives every demosaic as a coloured
+/// pixel): a photosite standing more than [`DEFECT_DEVIATION`] from the
+/// median of its same-colour neighbours and from every one of them is
+/// replaced by that median. Reads come from a snapshot, so the answer is the
+/// same at any thread count. `mosaic` is `sub`'s scaled rows: every row whose
+/// neighbours it holds is repaired (the demosaic reads the margins, and must
+/// see what the whole frame's would); returns the count on the rows `own`.
+/// Same-colour neighbours sit within radius 2 on Bayer, 3 on X-Trans's 6x6
+/// tile. A frame with no filter array is left as it is.
+fn repair_defects(
+    plan: &Plan<'_, '_>,
+    mosaic: &mut [f32],
+    sub: Area,
+    own: &Range<usize>,
+    threads: usize,
+) -> u64 {
+    let w = sub.width;
+    let Some(cfa) = plan.cfa().filter(|_| plan.sensor.channels() == 1) else {
+        return 0;
+    };
+    let colour = |row: usize, col: usize| cfa.colour(sub.y + row, sub.x + col);
+    let src = mosaic.to_vec();
+    let reach = plan.repair_radius();
+    let radius = reach as isize;
+    let (area, end) = (plan.area, sub.y + sub.height);
+    let held = |row: usize| {
+        (row >= reach || sub.y == area.y)
+            && (row + reach < sub.height || end == area.y + area.height)
+    };
+    let found = par::map_runs_min(
+        mosaic,
+        w,
+        par::min_rows(w),
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, rows| {
+            let mut repaired = 0u64;
+            let mut neighbours = [0f32; 48];
+            for (j, line) in rows.chunks_exact_mut(w).enumerate() {
+                let row = first + j;
+                if !held(row) {
+                    continue;
+                }
+                for (col, v) in line.iter_mut().enumerate() {
+                    let c = colour(row, col);
+                    let mut n = 0usize;
+                    for dy in -radius..=radius {
+                        for dx in -radius..=radius {
+                            if dy == 0 && dx == 0 {
+                                continue;
+                            }
+                            let (ny, nx) = (row as isize + dy, col as isize + dx);
+                            if ny < 0
+                                || nx < 0
+                                || ny >= sub.height as isize
+                                || nx >= sub.width as isize
+                            {
+                                continue;
+                            }
+                            let (ny, nx) = (ny as usize, nx as usize);
+                            if colour(ny, nx) == c && n < neighbours.len() {
+                                neighbours[n] = src[ny * w + nx];
+                                n += 1;
+                            }
+                        }
+                    }
+                    if n < 3 {
+                        continue;
+                    }
+                    let mine = neighbours[..n]
+                        .iter()
+                        .map(|&x| (*v - x).abs())
+                        .fold(f32::INFINITY, f32::min);
+                    let mid = (n - 1) / 2;
+                    let (_, med, _) = neighbours[..n].select_nth_unstable_by(mid, f32::total_cmp);
+                    if (*v - *med).abs() > DEFECT_DEVIATION && mine > DEFECT_DEVIATION {
+                        *v = *med;
+                        repaired += u64::from(own.contains(&row));
+                    }
+                }
+            }
+            repaired
+        },
+    );
+    found.iter().sum()
+}
+
+/// Rows `rows` of the area's scaled mosaic with its defects repaired, as
+/// [`mosaic_step`] repairs them: what a pass over the whole area reads before
+/// the bands.
+fn repaired_rows(plan: &Plan<'_, '_>, rows: Range<usize>, threads: usize) -> Vec<f32> {
+    let area = plan.area;
+    let w = area.width;
+    let reach = plan.repair_radius();
+    let s0 = rows.start.saturating_sub(reach);
+    let s1 = (rows.end + reach).min(area.height);
+    let sub = Area {
+        x: area.x,
+        y: area.y + s0,
+        width: w,
+        height: s1 - s0,
+    };
+    let mut mosaic = plan.scaled(sub, true, threads);
+    repair_defects(plan, &mut mosaic, sub, &(0..0), threads);
+    mosaic.truncate((rows.end - s0) * w);
+    mosaic.drain(..(rows.start - s0) * w);
+    mosaic
+}
+
+/// White balance and the highlight step on a band's mosaic (`sub`, its own
+/// rows `own`); adds to `counts.at_clip` and returns what it changed on its
+/// own rows.
+fn mosaic_step(
+    plan: &Plan<'_, '_>,
+    mosaic: &mut [f32],
+    sub: Area,
+    own: Range<usize>,
+    opposed: Option<&Chroma>,
+    counts: &mut Counts,
+    threads: usize,
+) -> u64 {
+    let w = sub.width;
+    let ch = plan.sensor.channels();
+    let cfa = plan.cfa();
+    let colour = |row: usize, col: usize| cfa.map_or(0, |c| c.colour(sub.y + row, sub.x + col));
+    counts.repaired += repair_defects(plan, mosaic, sub, &own, threads);
+    match plan.step {
+        MosaicStep::None => {
+            if let Some(m) = &plan.multipliers {
+                let row_len = w * ch;
+                par::for_each_run_min(
+                    mosaic,
+                    row_len,
+                    par::min_rows(w),
+                    &crate::par::Threads::Scoped(threads as u32),
+                    |first, rows| {
+                        for (j, line) in rows.chunks_exact_mut(row_len).enumerate() {
+                            let row = first + j;
+                            for (col, px) in line.chunks_exact_mut(ch).enumerate() {
+                                if cfa.is_some() {
+                                    px[0] *= m[colour(row, col)];
+                                } else {
+                                    for (v, m) in px.iter_mut().zip(m) {
+                                        *v *= m;
+                                    }
+                                }
+                            }
+                        }
+                    },
+                );
+            }
+            0
+        }
+        MosaicStep::Count { clamp } => {
+            let m = plan.multipliers.as_deref().unwrap_or(&[1.0, 1.0, 1.0, 1.0]);
+            let found = par::map_runs_min(
+                mosaic,
+                w,
+                par::min_rows(w),
+                &crate::par::Threads::Scoped(threads as u32),
+                |first, rows| {
+                    let (mut at_clip, mut clamped) = (0u64, 0u64);
+                    for (j, line) in rows.chunks_exact_mut(w).enumerate() {
+                        let row = first + j;
+                        let counted = own.contains(&row);
+                        for (col, v) in line.iter_mut().enumerate() {
+                            if *v >= 1.0 && counted {
+                                at_clip += 1;
+                            }
+                            *v *= m[colour(row, col)];
+                            if clamp && *v > 1.0 {
+                                *v = 1.0;
+                                clamped += u64::from(counted);
+                            }
+                        }
+                    }
+                    (at_clip, clamped)
+                },
+            );
+            let mut changed = 0;
+            for (a, c) in found {
+                counts.at_clip += a;
+                changed += c;
+            }
+            changed
+        }
+        MosaicStep::Opposed => {
+            let m = plan.multipliers.as_deref().unwrap_or(&[1.0, 1.0, 1.0]);
+            // Which photosites clipped, judged on the sensor's own values.
+            let clipped: Vec<u8> = mosaic
+                .iter()
+                .map(|&v| u8::from(v >= OPPOSED_CLIP))
+                .collect();
+            par::for_each_run_min(
+                mosaic,
+                w,
+                par::min_rows(w),
+                &crate::par::Threads::Scoped(threads as u32),
+                |first, rows| {
+                    for (j, line) in rows.chunks_exact_mut(w).enumerate() {
+                        for (col, v) in line.iter_mut().enumerate() {
+                            *v *= m[colour(first + j, col)];
+                        }
+                    }
+                },
+            );
+            let Some(chroma) = opposed.filter(|o| o.clipped > 0) else {
+                return 0;
+            };
+            let h = sub.height;
+            let src: &[f32] = mosaic;
+            let colour = &colour;
+            let rebuilt: Vec<(usize, f32)> = par::map_ranges_min(
+                h,
+                par::min_rows(w),
+                &crate::par::Threads::Scoped(threads as u32),
+                |first, rows| {
+                    let mut out = Vec::new();
+                    for row in first..first + rows {
+                        for col in 0..w {
+                            let i = row * w + col;
+                            if clipped[i] == 1 {
+                                let c = colour(row, col);
+                                let candidate =
+                                    opposed_at(src, w, h, colour, row, col, c) + chroma.chroma[c];
+                                if candidate > src[i] {
+                                    out.push((i, candidate));
+                                }
+                            }
+                        }
+                    }
+                    out
+                },
+            )
+            .into_iter()
+            .flatten()
+            .collect();
+            let mut changed = 0u64;
+            for (i, v) in rebuilt {
+                mosaic[i] = v;
+                changed += u64::from(own.contains(&(i / w)));
+            }
+            changed
+        }
+    }
+}
+
+/// The mean of the other two colours' 3 × 3 cube roots, cubed: what a
+/// clipped photosite of colour `c` is rebuilt from.
+#[inline]
+fn opposed_at(
+    src: &[f32],
+    w: usize,
+    h: usize,
+    colour: &dyn Fn(usize, usize) -> usize,
+    row: usize,
+    col: usize,
+    c: usize,
+) -> f32 {
+    let mut sum = [0.0f32; 3];
+    let mut n = [0u32; 3];
+    for y in row.saturating_sub(1)..(row + 2).min(h) {
+        for x in col.saturating_sub(1)..(col + 2).min(w) {
+            let k = colour(y, x);
+            sum[k] += src[y * w + x].max(0.0);
+            n[k] += 1;
+        }
+    }
+    let root = |k: usize| {
+        if n[k] > 0 {
+            (sum[k] / n[k] as f32).cbrt()
+        } else {
+            0.0
+        }
+    };
+    let (a, b) = match c {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let m = 0.5 * (root(a) + root(b));
+    m * m * m
+}
+
+/// Inpaint opposed's first pass: the photosites at clip over the whole
+/// area, and each colour's chrominance (its mean difference from the opposed
+/// colours) over the unclipped photosites within the border of one.
+struct Chroma {
+    clipped: u64,
+    chroma: [f32; 3],
+}
+
+fn chroma(
+    plan: &Plan<'_, '_>,
+    cfa: &Cfa,
+    threads: usize,
+    cancel: Cancel,
+) -> Result<Chroma, PixlError> {
+    let area = plan.area;
+    let (w, h) = (area.width, area.height);
+    let m = plan.multipliers.as_deref().unwrap_or(&[1.0, 1.0, 1.0]);
+    let mut clipped_total = 0u64;
+    let mut total = [0.0f64; 3];
+    let mut count = [0u64; 3];
+    // Groups of whole blocks.
+    let group = BAND_ROWS.div_ceil(BLOCK_ROWS) * BLOCK_ROWS;
+    for g0 in (0..h).step_by(group) {
+        cancel.check("decode")?;
+        let g1 = (g0 + group).min(h);
+        let s0 = g0.saturating_sub(OPPOSED_READS);
+        let s1 = (g1 + OPPOSED_READS).min(h);
+        let sub = Area {
+            x: area.x,
+            y: area.y + s0,
+            width: w,
+            height: s1 - s0,
+        };
+        let sh = sub.height;
+        let mut mosaic = repaired_rows(plan, s0..s1, threads);
+        let colour = |row: usize, col: usize| cfa.colour(sub.y + row, sub.x + col);
+        let clipped: Vec<u8> = mosaic
+            .iter()
+            .map(|&v| u8::from(v >= OPPOSED_CLIP))
+            .collect();
+        clipped_total += clipped[(g0 - s0) * w..(g1 - s0) * w]
+            .iter()
+            .filter(|&&c| c == 1)
+            .count() as u64;
+        for (i, v) in mosaic.iter_mut().enumerate() {
+            *v *= m[colour(i / w, i % w)];
+        }
+        let near = dilate(&clipped, w, sh, OPPOSED_BORDER, threads);
+        let src: &[f32] = &mosaic;
+        let colour = &colour;
+        let blocks = (g1 - g0).div_ceil(BLOCK_ROWS);
+        let sums = par::map_ranges_min(
+            blocks,
+            1,
+            &crate::par::Threads::Scoped(threads as u32),
+            |first, n| {
+                let mut acc = Vec::with_capacity(n);
+                for block in first..first + n {
+                    let mut s = [0.0f64; 3];
+                    let mut k = [0u64; 3];
+                    let b0 = g0 + block * BLOCK_ROWS;
+                    for row in b0..(b0 + BLOCK_ROWS).min(g1) {
+                        let r = row - s0;
+                        for col in 0..w {
+                            let i = r * w + col;
+                            if clipped[i] == 0 && near[i] == 1 {
+                                let c = colour(r, col);
+                                let v = src[i];
+                                if v > OPPOSED_DARK * m[c] {
+                                    s[c] += (v - opposed_at(src, w, sh, colour, r, col, c)) as f64;
+                                    k[c] += 1;
+                                }
+                            }
+                        }
+                    }
+                    acc.push((s, k));
+                }
+                acc
+            },
+        );
+        for (s, k) in sums.into_iter().flatten() {
+            for c in 0..3 {
+                total[c] += s[c];
+                count[c] += k[c];
+            }
+        }
+    }
+    Ok(Chroma {
+        clipped: clipped_total,
+        chroma: std::array::from_fn(|c| {
+            if count[c] > 0 {
+                (total[c] / count[c] as f64) as f32
+            } else {
+                0.0
+            }
+        }),
+    })
+}
+
+/// `Highlights::Diffused` (Pass 107a): a photosite's clip weight rises from
+/// 0 at this fraction of sensor clip to 1 at [`OPPOSED_CLIP`].
+const DIFFUSED_KNEE: f32 = 0.90;
+/// The blocks' side, in photosites: whole cells on Bayer (3 × 3 of 2 × 2)
+/// and on X-Trans (2 × 2 of 3 × 3).
+const DIFFUSED_BLOCK: usize = 6;
+/// Neutral, white-balanced: what a chromaticity is where nothing is known.
+const NEUTRAL: [f32; 3] = [1.0 / 3.0; 3];
+
+/// `Highlights::Diffused`'s first pass, over the whole area (a band runs the
+/// whole frame's arithmetic, item 55): per block of [`DIFFUSED_BLOCK`]
+/// photosites on the frame's cell grid, each colour's clip weight and the
+/// filled chromaticity. Its reach is the whole area; the step it feeds is
+/// pointwise, so a band reads no margin for it.
+pub(crate) struct Diffused {
+    /// The first block's corner, in stored photosites (on the cell grid, at
+    /// or before the area's corner).
+    x0: isize,
+    y0: isize,
+    bw: usize,
+    bh: usize,
+    clip: Vec<[f32; 3]>,
+    chroma: Vec<[f32; 3]>,
+}
+
+impl Diffused {
+    /// The clip weights and the chromaticity at stored position `(x, y)`
+    /// (a pixel's centre), bilinear between block centres; the chromaticity
+    /// drawn toward neutral by the smallest clip weight.
+    pub(crate) fn at(&self, x: f32, y: f32) -> ([f32; 3], [f32; 3]) {
+        let b = DIFFUSED_BLOCK as f32;
+        let fx = ((x - self.x0 as f32) / b - 0.5).clamp(0.0, (self.bw - 1) as f32);
+        let fy = ((y - self.y0 as f32) / b - 0.5).clamp(0.0, (self.bh - 1) as f32);
+        let w = bilinear(&self.clip, self.bw, self.bh, fx, fy);
+        let r = bilinear(&self.chroma, self.bw, self.bh, fx, fy);
+        let known = 1.0 - w[0].min(w[1]).min(w[2]);
+        let r = std::array::from_fn(|c| NEUTRAL[c] + (r[c] - NEUTRAL[c]) * known);
+        (w, r)
+    }
+}
+
+/// A `w × h` grid of triples at fractional `(fx, fy)`, inside it.
+fn bilinear(v: &[[f32; 3]], w: usize, h: usize, fx: f32, fy: f32) -> [f32; 3] {
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let at = |x: usize, y: usize| v[y * w + x];
+    std::array::from_fn(|c| {
+        let top = at(x0, y0)[c] + (at(x1, y0)[c] - at(x0, y0)[c]) * tx;
+        let bottom = at(x0, y1)[c] + (at(x1, y1)[c] - at(x0, y1)[c]) * tx;
+        top + (bottom - top) * ty
+    })
+}
+
+#[inline]
+fn knee(v: f32) -> f32 {
+    if v <= DIFFUSED_KNEE {
+        0.0
+    } else if v >= OPPOSED_CLIP {
+        1.0
+    } else {
+        let t = (v - DIFFUSED_KNEE) / (OPPOSED_CLIP - DIFFUSED_KNEE);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// [`Diffused`] for `plan`'s area, or `None` when no photosite reaches the
+/// knee (the step would change nothing).
+pub(crate) fn diffused(
+    plan: &Plan<'_, '_>,
+    threads: usize,
+    cancel: Cancel,
+) -> Result<Option<Diffused>, PixlError> {
+    let (Some(cfa), Some(cell)) = (plan.cfa(), cell_grid(plan.sensor)) else {
+        return Ok(None);
+    };
+    let area = plan.area;
+    let (w, h) = (area.width, area.height);
+    let m = plan.multipliers.as_deref().unwrap_or(&[1.0, 1.0, 1.0]);
+    let k = DIFFUSED_BLOCK;
+    // The block grid on the cell grid, from the last block corner at or
+    // before the area's.
+    let corner = |a: usize, o: usize| a as isize - (a as isize - o as isize).rem_euclid(k as isize);
+    let (x0, y0) = (corner(area.x, cell.ox), corner(area.y, cell.oy));
+    let bw = ((area.x + w) as isize - x0) as usize;
+    let bh = ((area.y + h) as isize - y0) as usize;
+    let (bw, bh) = (bw.div_ceil(k), bh.div_ceil(k));
+    let dark = OPPOSED_DARK * (m[0] + m[1] + m[2]);
+
+    let mut clip = vec![[0f32; 3]; bw * bh];
+    let mut own = vec![NEUTRAL; bw * bh];
+    let mut trust = vec![0f32; bw * bh];
+    let mut any = false;
+    // Groups of whole block rows, read as the bands read the mosaic.
+    let group = BAND_ROWS.div_ceil(k).max(1);
+    for g0 in (0..bh).step_by(group) {
+        cancel.check("decode")?;
+        let g1 = (g0 + group).min(bh);
+        // The area's rows these block rows cover.
+        let r0 = (y0 + (g0 * k) as isize).max(area.y as isize) as usize;
+        let r1 = ((y0 + (g1 * k) as isize) as usize).min(area.y + h);
+        let mosaic = repaired_rows(plan, r0 - area.y..r1 - area.y, threads);
+        let blocks = par::map_ranges_min(
+            (g1 - g0) * bw,
+            bw,
+            &crate::par::Threads::Scoped(threads as u32),
+            |first, n| {
+                let mut out = Vec::with_capacity(n);
+                for b in first..first + n {
+                    let (bx, by) = (b % bw, g0 + b / bw);
+                    let bx0 = (x0 + (bx * k) as isize).max(area.x as isize) as usize;
+                    let bx1 = ((x0 + ((bx + 1) * k) as isize) as usize).min(area.x + w);
+                    let by0 = (y0 + (by * k) as isize).max(area.y as isize) as usize;
+                    let by1 = ((y0 + ((by + 1) * k) as isize) as usize).min(area.y + h);
+                    let mut t = [0f64; 3];
+                    let mut n = [0u32; 3];
+                    let mut q = [0f64; 3];
+                    let mut u = [0f64; 3];
+                    for y in by0..by1 {
+                        for x in bx0..bx1 {
+                            let v = mosaic[(y - r0) * w + (x - area.x)];
+                            let c = cfa.colour(y, x);
+                            let kv = knee(v);
+                            t[c] += f64::from(kv);
+                            n[c] += 1;
+                            q[c] += f64::from((1.0 - kv) * v * m[c]);
+                            u[c] += f64::from(1.0 - kv);
+                        }
+                    }
+                    let weights: [f32; 3] = std::array::from_fn(|c| {
+                        if n[c] > 0 {
+                            (t[c] / f64::from(n[c])) as f32
+                        } else {
+                            0.0
+                        }
+                    });
+                    let means: Option<[f32; 3]> = (0..3)
+                        .all(|c| u[c] > 0.0)
+                        .then(|| std::array::from_fn(|c| (q[c] / u[c]) as f32));
+                    let (chroma, valid) = match means {
+                        Some(q) if q[0] + q[1] + q[2] >= dark => {
+                            let sum = q[0] + q[1] + q[2];
+                            let chroma = q.map(|v| v.max(0.0) / sum);
+                            let worst = weights[0].max(weights[1]).max(weights[2]);
+                            (chroma, 1.0 - worst)
+                        }
+                        _ => (NEUTRAL, 0.0),
+                    };
+                    out.push((weights, chroma, valid));
+                }
+                out
+            },
+        );
+        for (i, (weights, chroma, valid)) in blocks.into_iter().flatten().enumerate() {
+            let at = g0 * bw + i;
+            any |= weights.iter().any(|&v| v > 0.0);
+            clip[at] = weights;
+            own[at] = chroma;
+            trust[at] = valid;
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let chroma = fill(own, trust, bw, bh, threads);
+    Ok(Some(Diffused {
+        x0,
+        y0,
+        bw,
+        bh,
+        clip,
+        chroma,
+    }))
+}
+
+/// The coarse-to-fine fill: a pyramid of `trust`-weighted 2 × 2 means up to
+/// one block, then back down, each level `trust·own + (1 − trust)·(the
+/// coarser level, bilinear)`. Every value is a function of fixed sums in a
+/// fixed order, whatever the thread count.
+fn fill(own: Vec<[f32; 3]>, trust: Vec<f32>, w: usize, h: usize, threads: usize) -> Vec<[f32; 3]> {
+    if w * h <= 1 {
+        let t = trust.first().copied().unwrap_or(0.0);
+        return own
+            .iter()
+            .map(|v| std::array::from_fn(|c| t * v[c] + (1.0 - t) * NEUTRAL[c]))
+            .collect();
+    }
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let coarse = par::map_ranges_min(
+        cw * ch,
+        cw,
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, n| {
+            let mut out = Vec::with_capacity(n);
+            for i in first..first + n {
+                let (x, y) = (i % cw, i / cw);
+                let (mut sum, mut weight, mut count) = ([0f32; 3], 0f32, 0f32);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (fx, fy) = (2 * x + dx, 2 * y + dy);
+                    if fx < w && fy < h {
+                        let j = fy * w + fx;
+                        for c in 0..3 {
+                            sum[c] += trust[j] * own[j][c];
+                        }
+                        weight += trust[j];
+                        count += 1.0;
+                    }
+                }
+                let v = if weight > 0.0 {
+                    sum.map(|s| s / weight)
+                } else {
+                    NEUTRAL
+                };
+                out.push((v, weight / count));
+            }
+            out
+        },
+    );
+    let (cv, ct): (Vec<[f32; 3]>, Vec<f32>) = coarse.into_iter().flatten().unzip();
+    let filled = fill(cv, ct, cw, ch, threads);
+    let mut out = vec![[0f32; 3]; w * h];
+    par::for_each_run_min(
+        &mut out,
+        1,
+        w,
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, run| {
+            for (i, v) in run.iter_mut().enumerate() {
+                let j = first + i;
+                let (x, y) = (j % w, j / w);
+                let fx = ((x as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (cw - 1) as f32);
+                let fy = ((y as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (ch - 1) as f32);
+                let up = bilinear(&filled, cw, ch, fx, fy);
+                let t = trust[j];
+                *v = std::array::from_fn(|c| t * own[j][c] + (1.0 - t) * up[c]);
+            }
+        },
+    );
+    out
+}
+
+/// A 0/1 mask grown by `r` photosites in every direction (a square of side
+/// `2r + 1`): rows first, then columns.
+fn dilate(mask: &[u8], w: usize, h: usize, r: usize, threads: usize) -> Vec<u8> {
+    let mut rows = vec![0u8; w * h];
+    par::for_each_run_min(
+        &mut rows,
+        w,
+        par::min_rows(w),
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, out| {
+            for (j, line) in out.chunks_exact_mut(w).enumerate() {
+                let src = &mask[(first + j) * w..(first + j + 1) * w];
+                for (x, v) in line.iter_mut().enumerate() {
+                    let (a, b) = (x.saturating_sub(r), (x + r + 1).min(w));
+                    *v = u8::from(src[a..b].contains(&1));
+                }
+            }
+        },
+    );
+    let mut out = vec![0u8; w * h];
+    let src = &rows;
+    par::for_each_run_min(
+        &mut out,
+        w,
+        par::min_rows(w),
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, lines| {
+            for (j, line) in lines.chunks_exact_mut(w).enumerate() {
+                let y = first + j;
+                let (a, b) = (y.saturating_sub(r), (y + r + 1).min(h));
+                for (x, v) in line.iter_mut().enumerate() {
+                    *v = u8::from((a..b).any(|yy| src[yy * w + x] == 1));
+                }
+            }
+        },
+    );
+    out
+}
+
+/// The kept cells of cell rows `rows` (on the stored grid), from the band's
+/// mosaic (`sub`): `keep.width` cells from cell column `cx`, each colour (or
+/// channel) the mean of its photosites in the cell.
+fn cell_means(
+    plan: &Plan<'_, '_>,
+    mosaic: &[f32],
+    sub: Area,
+    rows: Range<usize>,
+    cx: usize,
+    grid: CellGrid,
+    threads: usize,
+) -> Vec<f32> {
+    let k = grid.k;
+    let ch = plan.channels();
+    let in_ch = plan.sensor.channels();
+    let width = plan.keep.width;
+    let w = sub.width;
+    let cfa = plan.cfa();
+    let mut out = vec![0f32; rows.len() * width * ch];
+    par::for_each_run_min(
+        &mut out,
+        width * ch,
+        1,
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, run| {
+            for (j, line) in run.chunks_exact_mut(width * ch).enumerate() {
+                let cy = rows.start + first + j;
+                for (i, px) in line.chunks_exact_mut(ch).enumerate() {
+                    let (x0, y0) = (grid.ox + (cx + i) * k, grid.oy + cy * k);
+                    let mut sum = [0f32; 4];
+                    let mut n = [0u32; 4];
+                    for y in y0..y0 + k {
+                        for x in x0..x0 + k {
+                            let at = ((y - sub.y) * w + (x - sub.x)) * in_ch;
+                            match cfa {
+                                Some(cfa) => {
+                                    let c = cfa.colour(y, x);
+                                    sum[c] += mosaic[at];
+                                    n[c] += 1;
+                                }
+                                None => {
+                                    for c in 0..in_ch {
+                                        sum[c] += mosaic[at + c];
+                                        n[c] += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for c in 0..ch {
+                        px[c] = sum[c] / n[c].max(1) as f32;
+                    }
+                }
+            }
+        },
+    );
+    out
+}
+
+/// An output frame being filled band by band, turned upright as it is
+/// filled: each band's rows go straight to where `orientation` puts them,
+/// so no second frame is ever made to turn it.
+pub(crate) struct Oriented {
+    orientation: Orientation,
+    /// The frame before it is turned, and the bytes of one pixel.
+    w: usize,
+    h: usize,
+    unit: usize,
+    pub data: Vec<u8>,
+}
+
+impl Oriented {
+    pub(crate) fn new(w: usize, h: usize, unit: usize, orientation: Orientation) -> Oriented {
+        Oriented {
+            orientation,
+            w,
+            h,
+            unit,
+            data: vec![0u8; w * h * unit],
+        }
+    }
+
+    /// The turned frame's width and height.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        if self.orientation.swaps_axes() {
+            (self.h, self.w)
+        } else {
+            (self.w, self.h)
+        }
+    }
+
+    /// Place rows `y0..y0 + rows` of the unturned frame (`band`, `rows × w`
+    /// pixels of `unit` bytes).
+    pub(crate) fn place(&mut self, y0: usize, rows: usize, band: &[u8], threads: usize) {
+        let (w, h, unit, o) = (self.w, self.h, self.unit, self.orientation);
+        let (ow, _) = self.size();
+        let line = ow * unit;
+        let copy = |dst: &mut [u8], dx: usize, dy: usize| {
+            let (sx, sy) = o.source_of(dx, dy, w, h);
+            let at = ((sy - y0) * w + sx) * unit;
+            dst[dx * unit..(dx + 1) * unit].copy_from_slice(&band[at..at + unit]);
+        };
+        match o {
+            Orientation::Normal => {
+                self.data[y0 * line..(y0 + rows) * line].copy_from_slice(band);
+            }
+            Orientation::FlipHorizontal | Orientation::Rotate180 | Orientation::FlipVertical => {
+                // Whole destination rows.
+                let d0 = if o == Orientation::FlipHorizontal {
+                    y0
+                } else {
+                    h - y0 - rows
+                };
+                let dst = &mut self.data[d0 * line..(d0 + rows) * line];
+                par::for_each_run_min(
+                    dst,
+                    line,
+                    par::min_rows(ow),
+                    &crate::par::Threads::Scoped(threads as u32),
+                    |first, run| {
+                        for (j, out) in run.chunks_exact_mut(line).enumerate() {
+                            for dx in 0..ow {
+                                copy(out, dx, d0 + first + j);
+                            }
+                        }
+                    },
+                );
+            }
+            _ => {
+                // A run of destination columns in every destination row.
+                let c0 = match o {
+                    Orientation::Transpose | Orientation::Rotate270 => y0,
+                    _ => h - y0 - rows,
+                };
+                par::for_each_run_min(
+                    &mut self.data,
+                    line,
+                    par::min_rows(rows),
+                    &crate::par::Threads::Scoped(threads as u32),
+                    |first, run| {
+                        for (j, out) in run.chunks_exact_mut(line).enumerate() {
+                            for dx in c0..c0 + rows {
+                                copy(out, dx, first + j);
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raw::sensor::{Levels, SampleData, Samples};
+
+    const XTRANS: [u8; 36] = [
+        1, 1, 0, 1, 1, 2, //
+        1, 1, 2, 1, 1, 0, //
+        2, 0, 1, 0, 2, 1, //
+        1, 1, 2, 1, 1, 0, //
+        1, 1, 0, 1, 1, 2, //
+        0, 2, 1, 2, 0, 1, //
+    ];
+
+    /// A `w × h` sensor of `values` (black 0, white 1) under `cfa`.
+    fn sensor(w: usize, h: usize, cfa: Cfa, values: Vec<f32>) -> Sensor<'static> {
+        Sensor {
+            width: w,
+            height: h,
+            samples: Samples {
+                data: SampleData::F32(values),
+                per_pixel: 1,
+                stride: w,
+            },
+            layout: Layout::Cfa(cfa),
+            active: Area {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+            crop: None,
+            black: Levels::tile(1, 1, 1, vec![0.0]),
+            white: Levels::tile(1, 1, 1, vec![1.0]),
+            matrices: Vec::new(),
+            analog_balance: None,
+            as_shot_neutral: None,
+            noise_profile: None,
+            decoder: String::new(),
+            camera: None,
+        }
+    }
+
+    /// Everything `run_with` emits, in order, and its counts.
+    fn collect(plan: &Plan<'_, '_>, band_rows: usize, threads: usize) -> (Vec<f32>, Counts) {
+        let mut all = Vec::new();
+        let counts = run_with(
+            plan,
+            band_rows,
+            threads,
+            Cancel::of(None),
+            &mut |_, _, px| {
+                all.extend_from_slice(px);
+                Ok(())
+            },
+        )
+        .unwrap();
+        (all, counts)
+    }
+
+    #[test]
+    fn every_band_is_one_step_of_the_tokens_progress_and_counting_changes_no_sample() {
+        use crate::cancel::{CancelToken, Progress};
+        let (w, h) = (64, 100);
+        let values: Vec<f32> = (0..w * h)
+            .map(|i| 0.3 + 0.2 * ((i % w) as f32 * 0.2).sin() + 0.1 * ((i / w) as f32 * 0.1).cos())
+            .collect();
+        let to_xyz = [[0.5, 0.3, 0.2], [0.25, 0.65, 0.1], [0.02, 0.1, 0.88]];
+        let bayer = Cfa::with_letters(2, 2, vec![1, 0, 2, 1], *b"RGBE").unwrap();
+        let s = sensor(w, h, bayer, values);
+        let area = Area {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let plan = Plan {
+            sensor: &s,
+            area,
+            keep: Area {
+                x: 2,
+                y: 3,
+                width: 50,
+                height: 90,
+            },
+            scaling: true,
+            multipliers: Some(vec![1.9, 1.0, 1.4]),
+            step: MosaicStep::Count { clamp: true },
+            rebuild: Rebuild::Demosaic {
+                to_xyz,
+                bayer: demosaic::Bayer::Ppg,
+            },
+            mosaic: None,
+        };
+        let bands = plan.bands(12).len() as u64;
+        assert!(bands > 1);
+        for threads in [1, 4] {
+            let token = CancelToken::new();
+            let mut counted = Vec::new();
+            let mut seen = Vec::new();
+            run_with(
+                &plan,
+                12,
+                threads,
+                Cancel::of(Some(&token)),
+                &mut |_, _, px| {
+                    let p = token.progress();
+                    assert_eq!(p.total, bands, "every band planned before the first");
+                    seen.push(p.done);
+                    counted.extend_from_slice(px);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                token.progress(),
+                Progress {
+                    done: bands,
+                    total: bands
+                }
+            );
+            assert!(seen.windows(2).all(|d| d[0] <= d[1]));
+            let (bare, _) = collect(&plan, 12, threads);
+            assert_eq!(counted.len(), bare.len());
+            assert!(
+                counted
+                    .iter()
+                    .zip(&bare)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        // A quiet view counts nothing.
+        let token = CancelToken::new();
+        run_with(
+            &plan,
+            12,
+            2,
+            Cancel::of(Some(&token)).quiet(),
+            &mut |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(token.progress(), Progress { done: 0, total: 0 });
+        // A cancel during a band stops the run at the next band.
+        let token = CancelToken::new();
+        let err = run_with(&plan, 12, 2, Cancel::of(Some(&token)), &mut |_, _, _| {
+            token.cancel();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, PixlError::Cancelled { ref stage } if stage == "decode"));
+        assert!(token.progress().done < bands);
+    }
+
+    #[test]
+    fn a_frame_run_in_small_bands_is_the_frame_run_whole() {
+        let (w, h) = (90usize, 150);
+        // Texture, and a clipped patch for inpaint opposed.
+        let values: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let v = 0.4 + 0.3 * ((x as f32 * 0.31).sin() * (y as f32 * 0.17).cos());
+                if (40..70).contains(&y) && (20..50).contains(&x) {
+                    1.2
+                } else if x == 70 && y.is_multiple_of(11) {
+                    // A hot photosite, at every distance from a band's edge.
+                    2.0
+                } else {
+                    v
+                }
+            })
+            .collect();
+        let to_xyz = [[0.5, 0.3, 0.2], [0.25, 0.65, 0.1], [0.02, 0.1, 0.88]];
+        let bayer = Cfa::with_letters(2, 2, vec![1, 0, 2, 1], *b"RGBE").unwrap();
+        let xtrans = Cfa::with_letters(6, 6, XTRANS.to_vec(), *b"RGBE").unwrap();
+        for cfa in [bayer, xtrans] {
+            let s = sensor(w, h, cfa, values.clone());
+            for step in [MosaicStep::Count { clamp: true }, MosaicStep::Opposed] {
+                let ahd = demosaic::Bayer::Ahd(demosaic::ahd::LabFrom {
+                    m: to_xyz,
+                    white: [0.95047, 1.0, 1.08883],
+                });
+                for (rebuild, keep) in [
+                    (
+                        Rebuild::Demosaic {
+                            to_xyz,
+                            bayer: demosaic::Bayer::Ppg,
+                        },
+                        (3, 5, 80, 137),
+                    ),
+                    (Rebuild::Demosaic { to_xyz, bayer: ahd }, (3, 5, 80, 137)),
+                    (
+                        Rebuild::Cells {
+                            grid: cell_grid(&s).unwrap(),
+                        },
+                        (1, 1, 20, 30),
+                    ),
+                ] {
+                    let area = Area {
+                        x: 2,
+                        y: 1,
+                        width: 86,
+                        height: 146,
+                    };
+                    let plan = Plan {
+                        sensor: &s,
+                        area,
+                        keep: Area {
+                            x: keep.0,
+                            y: keep.1,
+                            width: keep.2,
+                            height: keep.3,
+                        },
+                        scaling: true,
+                        multipliers: Some(vec![1.9, 1.0, 1.4]),
+                        step,
+                        rebuild,
+                        mosaic: None,
+                    };
+                    let (whole, a) = collect(&plan, 1000, 3);
+                    let (banded, b) = collect(&plan, 12, 5);
+                    assert_eq!(
+                        (a.at_clip, a.changed, a.repaired),
+                        (b.at_clip, b.changed, b.repaired),
+                        "{step:?} {rebuild:?}"
+                    );
+                    assert!(
+                        whole
+                            .iter()
+                            .zip(&banded)
+                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                            && whole.len() == banded.len(),
+                        "{step:?} {rebuild:?}"
+                    );
+                    assert!(
+                        a.at_clip > 0 && a.changed > 0 && a.repaired > 0,
+                        "{step:?}: something clipped and something repaired"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A flat mosaic with one hot photosite: repaired before anything reads
+    /// it, so neither highlight step finds anything at clip.
+    #[test]
+    fn a_hot_photosite_takes_no_part_in_highlight_reconstruction() {
+        let (w, h) = (48usize, 48usize);
+        let mut values = vec![0.4f32; w * h];
+        values[20 * w + 20] = 2.0;
+        let bayer = Cfa::with_letters(2, 2, vec![0, 1, 1, 2], *b"RGBE").unwrap();
+        let s = sensor(w, h, bayer, values);
+        let area = Area {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let plan = Plan {
+            sensor: &s,
+            area,
+            keep: area,
+            scaling: true,
+            multipliers: None,
+            step: MosaicStep::Opposed,
+            rebuild: Rebuild::AsIs,
+            mosaic: None,
+        };
+        let (out, counts) = collect(&plan, 12, 3);
+        assert_eq!((counts.at_clip, counts.changed, counts.repaired), (0, 0, 1));
+        assert!(out.iter().all(|&v| v == 0.4));
+        assert!(diffused(&plan, 3, Cancel::NONE).unwrap().is_none());
+    }
+
+    #[test]
+    fn inpainting_rebuilds_a_clipped_green_from_red_and_blue() {
+        // An RGGB mosaic, white-balance multipliers 1 (G), 2 (R, B): a flat
+        // patch whose green clipped while red and blue read 0.7 of clip, so
+        // after the multipliers they stand at 1.4 and green at 1.0.
+        let (w, h) = (16, 16);
+        let cfa = Cfa::with_letters(2, 2, vec![0, 1, 1, 2], *b"RGBE").unwrap();
+        let values: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let inner = (4..12).contains(&y) && (4..12).contains(&x);
+                match (cfa.colour(y, x), inner) {
+                    (1, true) => 1.0,
+                    (1, false) => 0.6,
+                    (_, true) => 0.7,
+                    (_, false) => 0.3,
+                }
+            })
+            .collect();
+        let s = sensor(w, h, cfa, values);
+        let plan = Plan {
+            sensor: &s,
+            area: s.active,
+            keep: s.active,
+            scaling: true,
+            multipliers: Some(vec![2.0, 1.0, 2.0]),
+            step: MosaicStep::Opposed,
+            rebuild: Rebuild::AsIs,
+            mosaic: None,
+        };
+        let (mosaic, counts) = collect(&plan, 1000, 1);
+        assert_eq!(counts.at_clip, 32, "the inner greens");
+        assert!(counts.changed > 0);
+        // A rebuilt green stands above clip, and never below what it read.
+        let g = mosaic[6 * w + 7];
+        assert!(g > 1.0, "rebuilt green {g}");
+        let (again, _) = collect(&plan, 4, 7);
+        assert!(
+            mosaic
+                .iter()
+                .zip(&again)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn dilation_reaches_exactly_the_stated_distance() {
+        let (w, h) = (9, 7);
+        let mut mask = vec![0u8; w * h];
+        mask[3 * w + 4] = 1;
+        let d = dilate(&mask, w, h, 2, 3);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = (y as i32 - 3).abs() <= 2 && (x as i32 - 4).abs() <= 2;
+                assert_eq!(d[y * w + x] == 1, inside, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_placed_in_bands_is_the_frame_turned_whole() {
+        let (w, h, unit) = (7, 11, 2);
+        let frame: Vec<u8> = (0..w * h * unit).map(|i| (i * 7 % 251) as u8).collect();
+        for e in 1..=8u16 {
+            let o = Orientation::from_exif(e).unwrap();
+            let (want, ow, oh) = crate::framing::orient_samples(&frame, unit, w, h, o);
+            let mut out = Oriented::new(w, h, unit, o);
+            assert_eq!(out.size(), (ow, oh));
+            for (y0, rows) in [(0, 3), (3, 1), (4, 6), (10, 1)] {
+                out.place(y0, rows, &frame[y0 * w * unit..(y0 + rows) * w * unit], 3);
+            }
+            assert_eq!(out.data, want, "orientation {e}");
+        }
+    }
+
+    #[test]
+    fn cells_are_the_smallest_squares_holding_every_colour() {
+        let sensor = |cfa: Cfa| sensor(12, 12, cfa, vec![0.0; 144]);
+        let bayer = Cfa::with_letters(2, 2, vec![0, 1, 1, 2], *b"RGBE").unwrap();
+        let xtrans = Cfa::with_letters(6, 6, XTRANS.to_vec(), *b"RGBE").unwrap();
+        let grid = |cfa: Cfa| cell_grid(&sensor(cfa)).map(|g| (g.k, g.ox, g.oy));
+        assert_eq!(grid(bayer), Some((2, 0, 0)));
+        assert_eq!(grid(xtrans.clone()), Some((3, 0, 0)));
+        let cygm = Cfa::with_letters(2, 2, vec![0, 1, 2, 3], *b"CYGM").unwrap();
+        assert_eq!(grid(cygm), Some((2, 0, 0)));
+        // In every phase of X-Trans, every 3 × 3 cell holds 2 reds, 5
+        // greens and 2 blues.
+        for y in 0..6 {
+            for x in 0..6 {
+                let cfa = xtrans.shifted(x, y);
+                let g = cell_grid(&sensor(cfa.clone())).unwrap();
+                assert_eq!(g.k, 3, "shift {x},{y}");
+                for by in (0..12).step_by(3) {
+                    for bx in (0..12).step_by(3) {
+                        let mut n = [0; 3];
+                        for r in g.oy + by..g.oy + by + 3 {
+                            for c in g.ox + bx..g.ox + bx + 3 {
+                                n[cfa.colour(r, c)] += 1;
+                            }
+                        }
+                        assert_eq!(n, [2, 5, 2], "shift {x},{y}");
+                    }
+                }
+            }
+        }
+        // The cells wholly inside an area off the grid.
+        let area = Area {
+            x: 1,
+            y: 4,
+            width: 8,
+            height: 7,
+        };
+        let g = |k, ox, oy| CellGrid { k, ox, oy };
+        assert_eq!(g(3, 0, 0).cells(area), (1, 2, 2, 1));
+        assert_eq!(g(2, 0, 0).cells(area), (1, 2, 3, 3));
+        assert_eq!(g(3, 1, 1).cells(area), (0, 1, 2, 2));
+    }
+}

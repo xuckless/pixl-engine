@@ -1,0 +1,29 @@
+# Read by every cargo build in this tree: the engine, the Node binding
+# (bindings/node) and the fuzzers (fuzz/).
+
+[env]
+# Little CMS is compiled without floating-point contraction on Apple Silicon
+# (Pass 92a). clang contracts `a * b + c` into one fused multiply-add by
+# default wherever the target has the instruction, and every arm64 CPU has
+# it; x86-64's baseline has none, so the Linux and Windows builds never
+# contracted. A fused multiply-add rounds once where lcms2's source rounds
+# twice, so the macOS build moved Adobe RGB's 8-bit ingest off the analytic
+# path (`cms::tests::the_analytic_path_is_what_little_cms_computes`, item 21).
+#
+# Little CMS is built by lcms2-sys through the cc crate, which reads
+# `CFLAGS_<target>`; no per-crate setting exists, so this reaches every C file
+# the cc and cmake crates compile for aarch64-apple-darwin (Little CMS,
+# libwebp, libjpeg-turbo, a vendored libjxl's C). C++ (`CXXFLAGS`) is not
+# touched. A caller's own `CFLAGS_aarch64_apple_darwin` wins over this one.
+CFLAGS_aarch64_apple_darwin = "-ffp-contract=off"
+
+# Every x86-64 build uses AVX2's 256-bit registers (x86-64-v3: AVX2, FMA, BMI),
+# the shipped ones and the tests alike, so what is tested is what ships. It
+# needs an Intel CPU from 2013 (Haswell), an AMD one from 2015 (Excavator) or
+# any Zen. rustc never fuses a multiply and an add by itself, so no sample
+# changes; the C libraries keep their own flags and pick their SIMD at run time.
+# arm64 needs nothing: its vector unit is in every CPU's baseline.
+#
+# For an older CPU: `RUSTFLAGS="-C target-cpu=x86-64" cargo build --release`.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

@@ -1,0 +1,1 @@
+lerp(10, 20, smoothstep(0, 1, time / 10))

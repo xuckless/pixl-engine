@@ -1,0 +1,5062 @@
+//! The graph's GPU ports on a real device: every node kind with a kernel is
+//! rendered on the CPU (the oracle) and on the GPU, and the raster outputs are
+//! held to the parity budget of the kinds that ran (`pixl_engine::parity`).
+//!
+//! The suite runs on the platform's own backend: Metal on Apple's systems,
+//! Vulkan on the others (lavapipe in CI). A machine with no adapter skips it
+//! unless `PIXL_GPU_REQUIRED` is set, which makes a missing device fail
+//! instead of passing silently:
+//!
+//! ```sh
+//! PIXL_GPU_REQUIRED=1 cargo test --profile ci --features gpu --test gpu
+//! ```
+//! (on the development PC the built test binary is run on the host: a rootless
+//! container cannot open the NVIDIA device nodes)
+
+#![cfg(feature = "gpu")]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pixl_engine::Curve as ToneCurve;
+use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
+use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
+use pixl_engine::graph::nodes::comp::{
+    alpha_to_plane, encoded_luma_to_plane, luma_to_plane, set_alpha,
+};
+use pixl_engine::graph::nodes::document::{
+    erase_strokes, linear_gradient_fill, liquify, mixer, paint_fill, paint_strokes, path_literal,
+    pattern_paint, plane_bevel, plane_blur, plane_offset, plane_stroke_band, radial_gradient_fill,
+    ramp_fill, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
+};
+use pixl_engine::graph::nodes::effects::{
+    displacement, fractal_noise, glitch, glow, lens_flare, light_rays, mesh_warp,
+};
+use pixl_engine::graph::nodes::motion::{
+    chroma_key, corner_pin, flow_frames, keyer, mask_stabilise, mask_transport,
+};
+use pixl_engine::graph::nodes::multi::{focus_stack, merge_hdr};
+use pixl_engine::graph::nodes::pipeline::raw_decode::{RawDecode, RawFrame};
+use pixl_engine::graph::nodes::pipeline::raw_develop::{RawDevelop, RawDevelopMode};
+use pixl_engine::graph::nodes::pipeline::{FileSource, SourceColour};
+use pixl_engine::graph::nodes::pipeline::{
+    channels, display_tone_map, expand, framing as framing_node, gamut_compression,
+    headroom_ceiling, inspect_plane, master_guard, master_look, peak_limit, plane_image, resample,
+    tone_map,
+};
+use pixl_engine::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
+};
+use pixl_engine::graph::nodes::planes::{
+    mask_bidirectional_gradient, mask_depth_range, mask_edges, mask_ellipse, mask_from_plane,
+    mask_linear_gradient, mask_polygon, mask_radial_gradient, mask_range, mask_raster, mask_rect,
+    mask_strokes, plane_combine, plane_contrast, plane_curve, plane_feather, plane_grow,
+    plane_invert, plane_opacity, plane_refine, plane_shift, plane_smooth,
+};
+use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_run};
+use pixl_engine::graph::nodes::time::{
+    frame_blend, sequence, shutter_integrate, switch, temporal_denoise, time_remap,
+};
+use pixl_engine::graph::nodes::{
+    composite, crop as crop_node, gpu_frame_read, grade_ops, mix, place, retime, solid, transform3,
+};
+use pixl_engine::graph::{
+    ColourState, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output, Pixels, Placement,
+    Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
+};
+use pixl_engine::parity;
+use pixl_engine::*;
+
+#[path = "common/dng.rs"]
+mod dng;
+#[path = "documents/cases.rs"]
+mod documents;
+#[path = "common/font.rs"]
+mod font;
+#[cfg(feature = "enhance")]
+#[path = "common/models.rs"]
+mod models;
+
+const W: u32 = 16;
+const H: u32 = 12;
+
+fn resources() -> Resources {
+    Resources {
+        stills: HashMap::new(),
+        plugins: HashMap::new(),
+        frame_sources: HashMap::new(),
+        audio_sources: HashMap::new(),
+        files: HashMap::new(),
+        model_sessions: Vec::new(),
+        fonts: HashMap::new(),
+        gpu_frames: HashMap::new(),
+        meshes: HashMap::new(),
+        pixels: HashMap::new(),
+    }
+}
+
+fn node(id: u64, kind: NodeKind, inputs: &[(&str, u64)]) -> Node {
+    node_curves(id, kind, inputs, Vec::new())
+}
+
+fn node_curves(id: u64, kind: NodeKind, inputs: &[(&str, u64)], curves: Vec<ParamCurve>) -> Node {
+    Node {
+        uid: Uid(u128::from(id)),
+        name: format!("n{id}"),
+        kind,
+        curves,
+        inputs: inputs
+            .iter()
+            .map(|(p, u)| Input {
+                port: (*p).to_string(),
+                from: Uid(u128::from(*u)),
+            })
+            .collect(),
+    }
+}
+
+fn graph(nodes: Vec<Node>, out: u64) -> Graph {
+    Graph {
+        nodes,
+        outputs: vec![Output {
+            name: "out".into(),
+            from: Uid(u128::from(out)),
+        }],
+    }
+}
+
+fn request_at(graph: Graph, placement: Placement, at: Time) -> RenderRequest {
+    RenderRequest {
+        graph,
+        outputs: vec!["out".into()],
+        at,
+        span: RenderSpan::Instant,
+        roi: None,
+        scale: Rational { num: 1, den: 1 },
+        placement,
+        threads: pixl_engine::Threads::Scoped(4),
+        limits: None,
+        cancel: None,
+        cache: None,
+        resources: resources(),
+    }
+}
+
+const BACKEND: GpuBackend = if cfg!(target_vendor = "apple") {
+    GpuBackend::Metal
+} else {
+    GpuBackend::Vulkan
+};
+
+fn open() -> Option<Arc<GpuSession>> {
+    match GpuSession::open(GpuSpec {
+        backend: BACKEND,
+        adapter: GpuAdapter::HighPerformance,
+    }) {
+        Ok(session) => Some(session),
+        Err(e) => {
+            let no_device = matches!(
+                &e,
+                PixlError::InvalidRequest { field, .. }
+                    if field == "gpu.adapter" || field == "gpu.backend"
+            );
+            if no_device && std::env::var_os("PIXL_GPU_REQUIRED").is_none() {
+                eprintln!("skipping GPU parity: {e}");
+                None
+            } else {
+                panic!("opens {BACKEND:?}: {e}");
+            }
+        }
+    }
+}
+
+/// Nothing falls back: a backend this build lacks is refused by its field,
+/// before any adapter is asked for, so this needs no device.
+#[test]
+fn a_backend_this_build_lacks_is_refused_by_its_field() {
+    let lacked = [
+        #[cfg(not(target_os = "macos"))]
+        GpuBackend::Metal,
+        GpuBackend::WebGpu,
+    ];
+    for backend in lacked {
+        let spec = GpuSpec {
+            backend,
+            adapter: GpuAdapter::HighPerformance,
+        };
+        match GpuSession::open(spec) {
+            Err(PixlError::InvalidRequest { field, .. }) => {
+                assert_eq!(field, "gpu.backend", "{backend:?}")
+            }
+            Err(e) => panic!("{backend:?}: refused, but not by field: {e}"),
+            Ok(s) => panic!("{backend:?}: opened {}", s.adapter()),
+        }
+    }
+}
+
+fn sdr() -> ColourState {
+    ColourState {
+        headroom_nits: None,
+        referred: Referred::Display,
+        unbounded: false,
+    }
+}
+
+fn hdr(peak_nits: f32, referred: Referred) -> ColourState {
+    ColourState {
+        headroom_nits: Some(peak_nits),
+        referred,
+        unbounded: true,
+    }
+}
+
+fn rect() -> Rect {
+    Rect::new(0, 0, W, H)
+}
+
+fn solid_node(id: u64, rgb: [f32; 3], alpha: f32, colour: ColourState) -> Node {
+    node(
+        id,
+        NodeKind::Solid(solid::Solid {
+            rect: rect(),
+            rgb,
+            alpha,
+            colour,
+        }),
+        &[],
+    )
+}
+
+/// A road of varied pixels to feed filters and grades: a linear gradient
+/// across the frame.
+fn gradient_node(id: u64) -> Node {
+    node(
+        id,
+        NodeKind::LinearGradientFill(linear_gradient_fill::LinearGradientFill {
+            canvas: [W, H],
+            stops: vec![
+                GradientStopPaint {
+                    position: 0.0,
+                    colour: [0.03, 0.06, 0.10],
+                },
+                GradientStopPaint {
+                    position: 0.35,
+                    colour: [0.45, 0.20, 0.12],
+                },
+                GradientStopPaint {
+                    position: 0.7,
+                    colour: [0.20, 0.55, 0.35],
+                },
+                GradientStopPaint {
+                    position: 1.0,
+                    colour: [0.95, 0.88, 0.70],
+                },
+            ],
+            start: [0.0, 0.0],
+            end: [W as f32, 0.0],
+        }),
+        &[],
+    )
+}
+
+fn time_curve() -> Vec<ParamCurve> {
+    vec![ParamCurve {
+        path: "/rgb/0".into(),
+        curve: Curve::Keys(vec![
+            Key {
+                at: Time {
+                    ticks: -2,
+                    timescale: 1,
+                },
+                value: 0.10,
+                interp: Interp::Linear,
+            },
+            Key {
+                at: Time {
+                    ticks: 0,
+                    timescale: 1,
+                },
+                value: 0.50,
+                interp: Interp::Linear,
+            },
+            Key {
+                at: Time {
+                    ticks: 2,
+                    timescale: 1,
+                },
+                value: 0.90,
+                interp: Interp::Linear,
+            },
+        ]),
+    }]
+}
+
+fn framing_identity() -> Framing {
+    Framing {
+        orientation: Orientation::Normal,
+        rotate_degrees: 0.0,
+        rotate_resampler: Resampler::Bilinear,
+        crop: None,
+        transform: None,
+        outside: None,
+    }
+}
+
+fn path_rect(id: u64) -> Node {
+    let k = |x, y| Knot {
+        anchor: [x, y],
+        in_ctrl: [x, y],
+        out_ctrl: [x, y],
+    };
+    node(
+        id,
+        NodeKind::PathLiteral(path_literal::PathLiteral {
+            path: VectorPath {
+                subpaths: vec![Subpath {
+                    closed: true,
+                    knots: vec![k(2.0, 2.0), k(13.0, 2.0), k(13.0, 10.0), k(2.0, 10.0)],
+                    op: PathOp::Combine,
+                }],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+        }),
+        &[],
+    )
+}
+
+fn mask_rect_kind() -> NodeKind {
+    NodeKind::MaskRect(mask_rect::MaskRect {
+        x0: 0.1,
+        y0: 0.15,
+        x1: 0.78,
+        y1: 0.82,
+    })
+}
+
+fn mask_polygon_kind() -> NodeKind {
+    NodeKind::MaskPolygon(mask_polygon::MaskPolygon {
+        polygon: Polygon {
+            contours: vec![Contour {
+                points: vec![
+                    Point { x: 0.15, y: 0.15 },
+                    Point { x: 0.85, y: 0.2 },
+                    Point { x: 0.75, y: 0.8 },
+                    Point { x: 0.25, y: 0.75 },
+                ],
+            }],
+            fill_rule: FillRule::NonZero,
+        },
+    })
+}
+
+fn mask_linear_kind() -> NodeKind {
+    NodeKind::MaskLinearGradient(mask_linear_gradient::MaskLinearGradient {
+        gradient: LinearGradient {
+            from: Point { x: 0.1, y: 0.2 },
+            to: Point { x: 0.8, y: 0.9 },
+            ramp: Ramp::Smoothstep,
+        },
+    })
+}
+
+fn mask_radial_kind() -> NodeKind {
+    NodeKind::MaskRadialGradient(mask_radial_gradient::MaskRadialGradient {
+        gradient: RadialGradient {
+            centre: Point { x: 0.45, y: 0.55 },
+            radii: Radii { x: 0.3, y: 0.22 },
+            rotation: 17.0,
+            feather: 0.35,
+            ramp: Ramp::Smoothstep,
+        },
+    })
+}
+
+/// A rectangle mask over the frame; the common input of the plane cases.
+fn rect_mask(id: u64) -> Node {
+    node(id, mask_rect_kind(), &[("frame", 1)])
+}
+
+fn case_planes() -> Vec<(String, Graph)> {
+    let mut cases = Vec::new();
+    let mut add = |name: &str, nodes: Vec<Node>, out: u64| {
+        cases.push((name.to_string(), graph(nodes, out)));
+    };
+
+    // Generators: frame + shape -> Plane.
+    add(
+        "mask_rect",
+        vec![solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()), rect_mask(2)],
+        2,
+    );
+    add(
+        "mask_ellipse",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(
+                2,
+                NodeKind::MaskEllipse(mask_ellipse::MaskEllipse {
+                    centre: Point { x: 0.5, y: 0.45 },
+                    radii: Radii { x: 0.3, y: 0.22 },
+                    rotation: 23.0,
+                }),
+                &[("frame", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "mask_polygon",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_polygon_kind(), &[("frame", 1)]),
+        ],
+        2,
+    );
+    add(
+        "mask_linear_gradient",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+        ],
+        2,
+    );
+    add(
+        "mask_bidirectional_gradient",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(
+                2,
+                NodeKind::MaskBidirectionalGradient(
+                    mask_bidirectional_gradient::MaskBidirectionalGradient {
+                        gradient: BidirectionalGradient {
+                            from: Point { x: 0.05, y: 0.5 },
+                            centre: Point { x: 0.5, y: 0.5 },
+                            to: Point { x: 0.95, y: 0.5 },
+                            ramp: Ramp::Linear,
+                        },
+                    },
+                ),
+                &[("frame", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "mask_radial_gradient",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_radial_kind(), &[("frame", 1)]),
+        ],
+        2,
+    );
+
+    // Plane algebra and shapers.
+    for mode in [MaskMode::Add, MaskMode::Subtract, MaskMode::Intersect] {
+        add(
+            &format!("plane_combine_{mode:?}"),
+            vec![
+                solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+                rect_mask(2),
+                node(3, mask_polygon_kind(), &[("frame", 1)]),
+                node(
+                    4,
+                    NodeKind::PlaneCombine(plane_combine::PlaneCombine { mode }),
+                    &[("base", 2), ("layer", 3)],
+                ),
+            ],
+            4,
+        );
+    }
+    add(
+        "plane_invert",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            rect_mask(2),
+            node(
+                3,
+                NodeKind::PlaneInvert(plane_invert::PlaneInvert {}),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "plane_opacity",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            rect_mask(2),
+            node(
+                3,
+                NodeKind::PlaneOpacity(plane_opacity::PlaneOpacity { opacity: 0.37 }),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "plane_contrast",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                3,
+                NodeKind::PlaneContrast(plane_contrast::PlaneContrast { contrast: 0.45 }),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "plane_curve",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                3,
+                NodeKind::PlaneCurve(plane_curve::PlaneCurve {
+                    values: vec![1.0, 0.1, 0.6, 0.0],
+                }),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    for edge in [FeatherEdge::Zero, FeatherEdge::Extend] {
+        add(
+            &format!("plane_feather_{edge:?}"),
+            vec![
+                solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+                node(2, mask_linear_kind(), &[("frame", 1)]),
+                node(
+                    3,
+                    NodeKind::PlaneFeather(plane_feather::PlaneFeather {
+                        feather: Feather { radius: 0.12, edge },
+                    }),
+                    &[("plane", 2)],
+                ),
+            ],
+            3,
+        );
+    }
+    add(
+        "plane_blur",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                3,
+                NodeKind::PlaneBlur(plane_blur::PlaneBlur { sigma: 1.3 }),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "plane_offset",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                3,
+                NodeKind::PlaneOffset(plane_offset::PlaneOffset {
+                    offset: [1.25, -0.75],
+                }),
+                &[("plane", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "alpha_to_plane",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 0.37, sdr()),
+            node(
+                2,
+                NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "set_alpha",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 0.37, sdr()),
+            solid_node(2, [0.9, 0.1, 0.3], 0.8, sdr()),
+            node(
+                3,
+                NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                &[("image", 1)],
+            ),
+            node(
+                4,
+                NodeKind::SetAlpha(set_alpha::SetAlpha {}),
+                &[("image", 2), ("plane", 3)],
+            ),
+        ],
+        4,
+    );
+    add(
+        "mix",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 0.37, sdr()),
+            solid_node(2, [0.9, 0.1, 0.3], 0.8, sdr()),
+            node(
+                3,
+                NodeKind::Mix(mix::Mix { opacity: 0.3 }),
+                &[("under", 1), ("over", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "luma_to_plane",
+        vec![
+            solid_node(1, [0.2, 0.5, 0.8], 1.0, sdr()),
+            node(
+                2,
+                NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {}),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    cases
+}
+
+fn case_exact_time_doc() -> Vec<(String, Graph)> {
+    let mut cases = Vec::new();
+    let mut add = |name: &str, nodes: Vec<Node>, out: u64| {
+        cases.push((name.to_string(), graph(nodes, out)));
+    };
+    add(
+        "solid",
+        vec![solid_node(1, [0.2, 0.45, 0.7], 1.0, sdr())],
+        1,
+    );
+    add(
+        "solid_alpha",
+        vec![solid_node(1, [0.2, 0.45, 0.7], 0.42, sdr())],
+        1,
+    );
+    add(
+        "crop",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Crop(crop_node::Crop {
+                    rect: Rect::new(3, 2, 8, 7),
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "retime",
+        vec![
+            node_curves(
+                1,
+                NodeKind::Solid(solid::Solid {
+                    rect: rect(),
+                    rgb: [0.4, 0.5, 0.6],
+                    alpha: 1.0,
+                    colour: sdr(),
+                }),
+                &[],
+                time_curve(),
+            ),
+            node(
+                2,
+                NodeKind::Retime(retime::Retime {
+                    offset: Time {
+                        ticks: 1,
+                        timescale: 1,
+                    },
+                    speed: pixl_engine::Speed::Constant(Rational { num: 1, den: 1 }),
+                    clamp: None,
+                }),
+                &[("source", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "time_remap",
+        vec![
+            node_curves(
+                1,
+                NodeKind::Solid(solid::Solid {
+                    rect: rect(),
+                    rgb: [0.4, 0.5, 0.6],
+                    alpha: 1.0,
+                    colour: sdr(),
+                }),
+                &[],
+                time_curve(),
+            ),
+            node(
+                2,
+                NodeKind::TimeRemap(time_remap::TimeRemap { seconds: 1.25 }),
+                &[("source", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "switch",
+        vec![
+            solid_node(1, [0.6, 0.1, 0.1], 1.0, sdr()),
+            solid_node(2, [0.1, 0.1, 0.6], 1.0, sdr()),
+            node(
+                3,
+                NodeKind::Switch(switch::Switch {
+                    inputs: 2,
+                    selector: 1.0,
+                }),
+                &[("input0", 1), ("input1", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "sequence",
+        vec![
+            solid_node(1, [0.7, 0.2, 0.1], 1.0, sdr()),
+            solid_node(2, [0.1, 0.3, 0.8], 0.8, sdr()),
+            node(
+                3,
+                NodeKind::Sequence(sequence::Sequence {
+                    canvas: [W, H],
+                    colour: sdr(),
+                    clips: vec![
+                        sequence::SequenceClip {
+                            start: Time {
+                                ticks: -2,
+                                timescale: 1,
+                            },
+                            duration: Time {
+                                ticks: 5,
+                                timescale: 2,
+                            },
+                            opacity: 1.0,
+                            transition_in: sequence::EdgeTransition::Cut,
+                            transition_out: sequence::EdgeTransition::Crossfade {
+                                duration: Time {
+                                    ticks: 1,
+                                    timescale: 1,
+                                },
+                            },
+                        },
+                        sequence::SequenceClip {
+                            start: Time {
+                                ticks: -1,
+                                timescale: 2,
+                            },
+                            duration: Time {
+                                ticks: 2,
+                                timescale: 1,
+                            },
+                            opacity: 0.9,
+                            transition_in: sequence::EdgeTransition::DipToColour {
+                                duration: Time {
+                                    ticks: 1,
+                                    timescale: 1,
+                                },
+                                colour: [0.1, 0.2, 0.1],
+                            },
+                            transition_out: sequence::EdgeTransition::Cut,
+                        },
+                    ],
+                }),
+                &[("clip0", 1), ("clip1", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "frame_blend",
+        vec![
+            node_curves(
+                1,
+                NodeKind::Solid(solid::Solid {
+                    rect: rect(),
+                    rgb: [0.4, 0.5, 0.6],
+                    alpha: 1.0,
+                    colour: sdr(),
+                }),
+                &[],
+                time_curve(),
+            ),
+            node(
+                2,
+                NodeKind::FrameBlend(frame_blend::FrameBlend {
+                    frames: 2,
+                    step: Time {
+                        ticks: 1,
+                        timescale: 1,
+                    },
+                    decay: 0.6,
+                }),
+                &[("source", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "shutter_integrate",
+        vec![
+            node_curves(
+                1,
+                NodeKind::Solid(solid::Solid {
+                    rect: rect(),
+                    rgb: [0.4, 0.5, 0.6],
+                    alpha: 1.0,
+                    colour: sdr(),
+                }),
+                &[],
+                time_curve(),
+            ),
+            node(
+                2,
+                NodeKind::ShutterIntegrate(shutter_integrate::ShutterIntegrate {
+                    span: 0.8,
+                    samples: 5,
+                }),
+                &[("source", 1)],
+            ),
+        ],
+        2,
+    );
+
+    // Document rasterisers.
+    let stops = vec![
+        GradientStopPaint {
+            position: 0.0,
+            colour: [0.1, 0.2, 0.8],
+        },
+        GradientStopPaint {
+            position: 0.55,
+            colour: [0.8, 0.4, 0.1],
+        },
+        GradientStopPaint {
+            position: 1.0,
+            colour: [0.9, 0.9, 0.2],
+        },
+    ];
+    add(
+        "linear_gradient_fill",
+        vec![node(
+            1,
+            NodeKind::LinearGradientFill(linear_gradient_fill::LinearGradientFill {
+                canvas: [W, H],
+                stops: stops.clone(),
+                start: [1.0, 0.0],
+                end: [W as f32 - 1.0, H as f32],
+            }),
+            &[],
+        )],
+        1,
+    );
+    add(
+        "radial_gradient_fill",
+        vec![node(
+            1,
+            NodeKind::RadialGradientFill(radial_gradient_fill::RadialGradientFill {
+                canvas: [W, H],
+                stops,
+                centre: [W as f32 * 0.45, H as f32 * 0.6],
+                radius: 7.0,
+            }),
+            &[],
+        )],
+        1,
+    );
+    let ramp = |spread, shape| {
+        let stop = |position, colour, alpha| ramp_fill::RampStop {
+            position,
+            colour,
+            alpha,
+        };
+        NodeKind::RampFill(ramp_fill::RampFill {
+            canvas: [W, H],
+            to_ramp: [[1.0, 0.2, -1.0], [-0.1, 0.8, 2.0]],
+            shape,
+            spread,
+            stops: vec![
+                stop(0.1, [0.1, 0.2, 0.7], 0.2),
+                stop(0.5, [0.8, 0.4, 0.1], 1.0),
+                stop(0.7, [0.2, 0.9, 0.3], 0.6),
+                stop(1.0, [0.9, 0.9, 0.2], 0.9),
+            ],
+        })
+    };
+    add(
+        "ramp_fill_focus",
+        vec![node(
+            1,
+            ramp(
+                ramp_fill::RampSpread::Pad,
+                ramp_fill::RampShape::Radial {
+                    centre: [W as f32 * 0.5, H as f32 * 0.5],
+                    radius: 9.0,
+                    focus: [W as f32 * 0.5 + 3.0, H as f32 * 0.5 - 2.0],
+                    focus_radius: 1.0,
+                },
+            ),
+            &[],
+        )],
+        1,
+    );
+    add(
+        "ramp_fill_reflect",
+        vec![node(
+            1,
+            ramp(
+                ramp_fill::RampSpread::Reflect,
+                ramp_fill::RampShape::Linear {
+                    from: [2.0, 1.0],
+                    to: [8.0, 4.0],
+                },
+            ),
+            &[],
+        )],
+        1,
+    );
+    add(
+        "paint_fill",
+        vec![
+            solid_node(1, [0.2, 0.4, 0.6], 1.0, sdr()),
+            node(2, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                3,
+                NodeKind::PaintFill(paint_fill::PaintFill {
+                    canvas: [W, H],
+                    paint: VectorPaint::RadialGradient {
+                        stops: vec![
+                            GradientStopPaint {
+                                position: 0.0,
+                                colour: [0.9, 0.2, 0.1],
+                            },
+                            GradientStopPaint {
+                                position: 1.0,
+                                colour: [0.1, 0.2, 0.9],
+                            },
+                        ],
+                        centre: [8.0, 6.0],
+                        radius: 7.0,
+                    },
+                }),
+                &[("coverage", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "vector_fill",
+        vec![
+            path_rect(1),
+            node(
+                2,
+                NodeKind::VectorFill(vector_fill::VectorFill {
+                    canvas: [W, H],
+                    paint: VectorPaint::LinearGradient {
+                        stops: vec![
+                            GradientStopPaint {
+                                position: 0.0,
+                                colour: [0.9, 0.1, 0.2],
+                            },
+                            GradientStopPaint {
+                                position: 1.0,
+                                colour: [0.1, 0.8, 0.3],
+                            },
+                        ],
+                        start: [2.0, 2.0],
+                        end: [13.0, 10.0],
+                    },
+                }),
+                &[("geometry", 1)],
+            ),
+        ],
+        2,
+    );
+    let open_path = node(
+        1,
+        NodeKind::PathLiteral(path_literal::PathLiteral {
+            path: VectorPath {
+                subpaths: vec![Subpath {
+                    closed: false,
+                    knots: vec![
+                        Knot {
+                            anchor: [2.0, 3.0],
+                            in_ctrl: [2.0, 3.0],
+                            out_ctrl: [4.0, 2.0],
+                        },
+                        Knot {
+                            anchor: [8.0, 5.0],
+                            in_ctrl: [7.0, 6.0],
+                            out_ctrl: [10.0, 4.0],
+                        },
+                        Knot {
+                            anchor: [13.0, 9.0],
+                            in_ctrl: [12.0, 8.0],
+                            out_ctrl: [13.0, 9.0],
+                        },
+                    ],
+                    op: PathOp::Combine,
+                }],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+        }),
+        &[],
+    );
+    add(
+        "vector_stroke",
+        vec![
+            open_path,
+            node(
+                2,
+                NodeKind::VectorStroke(vector_stroke::VectorStroke {
+                    canvas: [W, H],
+                    stroke: VectorStroke {
+                        width: 1.8,
+                        paint: VectorPaint::Solid([0.2, 0.7, 0.4]),
+                        opacity: 0.8,
+                        align: StrokeAlign::Center,
+                        cap: LineCap::Round,
+                        join: LineJoin::Miter,
+                        miter_limit: 4.0,
+                        dashes: Vec::new(),
+                        dash_offset: 0.0,
+                        width_profile: None,
+                    },
+                }),
+                &[("geometry", 1)],
+            ),
+        ],
+        2,
+    );
+
+    // Place, warps, resampling and framing.
+    add(
+        "place",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [0.75, -0.5, 0.0],
+                    rotate: [0.0, 0.0, 9.0],
+                    scale: [0.9, 0.85, 1.0],
+                    anchor: [W as f64 * 0.5, H as f64 * 0.5, 0.0],
+                }),
+                &[],
+            ),
+            node(
+                3,
+                NodeKind::Place(place::Place {
+                    resampler: Resampler::Bilinear,
+                }),
+                &[("image", 1), ("transform", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "place_nearest",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [1.2, 0.3, 0.0],
+                    rotate: [0.0, 0.0, 17.0],
+                    scale: [1.05, 0.95, 1.0],
+                    anchor: [W as f64 * 0.5, H as f64 * 0.5, 0.0],
+                }),
+                &[],
+            ),
+            node(
+                3,
+                NodeKind::Place(place::Place {
+                    resampler: Resampler::Nearest,
+                }),
+                &[("image", 1), ("transform", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "liquify",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Liquify(liquify::Liquify {
+                    strokes: vec![LiquifyStroke {
+                        dabs: vec![LiquifyDab {
+                            x: 0.5,
+                            y: 0.5,
+                            radius: 0.28,
+                            push: [2.0, -1.4],
+                        }],
+                    }],
+                    resampler: Resampler::Bilinear,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "warp_grid",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::WarpGrid(warp_grid::WarpGrid {
+                    grid: pixl_engine::WarpGrid {
+                        cols: 2,
+                        rows: 2,
+                        offsets: vec![[0.0, 0.0], [1.5, 0.0], [0.0, -1.0], [0.5, 0.5]],
+                    },
+                    resampler: Resampler::Bilinear,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "mesh_warp",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::MeshWarp(mesh_warp::MeshWarp {
+                    cols: 2,
+                    rows: 2,
+                    offsets: vec![[0.0, 0.0], [0.06, 0.0], [0.0, 0.08], [0.04, 0.03]],
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "displacement",
+        vec![
+            gradient_node(1),
+            solid_node(2, [0.8, 0.25, 0.0], 1.0, sdr()),
+            node(
+                3,
+                NodeKind::Displacement(displacement::Displacement { scale: 3.0 }),
+                &[("image", 1), ("map", 2)],
+            ),
+        ],
+        3,
+    );
+    add(
+        "corner_pin",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::CornerPin(corner_pin::CornerPin {
+                    src: [
+                        [0.0, 0.0],
+                        [W as f32, 0.0],
+                        [W as f32, H as f32],
+                        [0.0, H as f32],
+                    ],
+                    dst: [
+                        [1.5, 1.0],
+                        [W as f32 - 1.0, 0.5],
+                        [W as f32 - 1.5, H as f32 - 0.5],
+                        // Not 0.5: that edge runs through (1, 6), where
+                        // rounding alone says inside or out.
+                        [0.25, H as f32 - 1.0],
+                    ],
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    for resampler in [
+        Resampler::Nearest,
+        Resampler::Bilinear,
+        Resampler::CatmullRom,
+        Resampler::Lanczos3,
+    ] {
+        add(
+            &format!("resample_{resampler:?}"),
+            vec![
+                gradient_node(1),
+                node(
+                    2,
+                    NodeKind::Resample(resample::Resample {
+                        width: 21,
+                        height: 15,
+                        resampler,
+                    }),
+                    &[("image", 1)],
+                ),
+            ],
+            2,
+        );
+    }
+    add(
+        "framing_crop",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Framing(framing_node::Framing {
+                    exif_orientation_reset: false,
+                    framing: Framing {
+                        crop: Some(CropRect {
+                            x: 0.1,
+                            y: 0.15,
+                            width: 0.75,
+                            height: 0.7,
+                        }),
+                        ..framing_identity()
+                    },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    // Every turn, over a crop off both axes; one turned and then warped.
+    for (name, orientation, rotate_degrees) in [
+        ("framing_flip_h", Orientation::FlipHorizontal, 0.0),
+        ("framing_turn_180", Orientation::Rotate180, 0.0),
+        ("framing_flip_v", Orientation::FlipVertical, 0.0),
+        ("framing_transpose", Orientation::Transpose, 0.0),
+        ("framing_turn_90", Orientation::Rotate90, 0.0),
+        ("framing_transverse", Orientation::Transverse, 0.0),
+        ("framing_turn_270", Orientation::Rotate270, 0.0),
+        ("framing_turn_and_rotate", Orientation::Rotate90, 7.0),
+    ] {
+        add(
+            name,
+            vec![
+                gradient_node(1),
+                node(
+                    2,
+                    NodeKind::Framing(framing_node::Framing {
+                        exif_orientation_reset: false,
+                        framing: Framing {
+                            orientation,
+                            rotate_degrees,
+                            crop: Some(CropRect {
+                                x: 0.2,
+                                y: 0.25,
+                                width: 0.5,
+                                height: 0.45,
+                            }),
+                            outside: (rotate_degrees != 0.0).then_some(Outside::Refuse),
+                            ..framing_identity()
+                        },
+                    }),
+                    &[("image", 1)],
+                ),
+            ],
+            2,
+        );
+    }
+    add(
+        "framing_rotate",
+        vec![
+            solid_node(1, [0.3, 0.55, 0.75], 0.8, sdr()),
+            node(
+                2,
+                NodeKind::Framing(framing_node::Framing {
+                    exif_orientation_reset: false,
+                    framing: Framing {
+                        rotate_degrees: 11.0,
+                        rotate_resampler: Resampler::Bilinear,
+                        crop: Some(CropRect {
+                            x: 0.15,
+                            y: 0.15,
+                            width: 0.7,
+                            height: 0.7,
+                        }),
+                        outside: Some(Outside::Transparent),
+                        ..framing_identity()
+                    },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+
+    // Composites: all 27 modes, in linear working and one in encoded sRGB.
+    let modes = [
+        BlendMode::Normal,
+        BlendMode::Dissolve,
+        BlendMode::Darken,
+        BlendMode::Multiply,
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::DarkerColor,
+        BlendMode::Lighten,
+        BlendMode::Screen,
+        BlendMode::ColorDodge,
+        BlendMode::Add,
+        BlendMode::LighterColor,
+        BlendMode::Overlay,
+        BlendMode::SoftLight,
+        BlendMode::HardLight,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::PinLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Subtract,
+        BlendMode::Divide,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+    ];
+    let encoded_srgb = GradeSpace::Encoded {
+        space: ColorSpaceRef::Srgb,
+        intent: RenderingIntent::RelativeColorimetric,
+        black_point_compensation: false,
+    };
+    for mode in modes {
+        add(
+            &format!("composite_{mode:?}"),
+            vec![
+                solid_node(1, [0.22, 0.48, 0.73], 0.85, sdr()),
+                solid_node(2, [0.72, 0.18, 0.38], 0.8, sdr()),
+                node(
+                    3,
+                    NodeKind::Composite(composite::Composite {
+                        blend: Blend {
+                            mode,
+                            space: GradeSpace::LinearWorking,
+                        },
+                        opacity: 0.72,
+                    }),
+                    &[("under", 1), ("over", 2)],
+                ),
+            ],
+            3,
+        );
+    }
+    add(
+        "composite_encoded_srgb_mask",
+        vec![
+            solid_node(1, [0.22, 0.48, 0.73], 0.85, sdr()),
+            solid_node(2, [0.72, 0.18, 0.38], 0.8, sdr()),
+            node(3, mask_linear_kind(), &[("frame", 1)]),
+            node(
+                4,
+                NodeKind::Composite(composite::Composite {
+                    blend: Blend {
+                        mode: BlendMode::SoftLight,
+                        space: encoded_srgb,
+                    },
+                    opacity: 0.65,
+                }),
+                &[("under", 1), ("over", 2), ("mask", 3)],
+            ),
+        ],
+        4,
+    );
+    for mode in [BlendMode::Multiply, BlendMode::Dissolve] {
+        add(
+            &format!("layer_mix_{mode:?}"),
+            vec![
+                solid_node(1, [0.22, 0.48, 0.73], 0.85, sdr()),
+                solid_node(2, [0.72, 0.18, 0.38], 0.8, sdr()),
+                node(
+                    3,
+                    NodeKind::LayerMix(composite::LayerMix {
+                        blend: Blend {
+                            mode,
+                            space: GradeSpace::LinearWorking,
+                        },
+                        opacity: 0.72,
+                    }),
+                    &[("under", 1), ("over", 2)],
+                ),
+            ],
+            3,
+        );
+    }
+    cases
+}
+
+fn case_master() -> Vec<(String, Graph)> {
+    let mut cases = Vec::new();
+    let mut add = |name: &str, nodes: Vec<Node>, out: u64| {
+        cases.push((name.to_string(), graph(nodes, out)));
+    };
+    add(
+        "tone_map",
+        vec![
+            solid_node(1, [1.4, 1.1, 0.7], 1.0, hdr(1000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::ToneMap(tone_map::ToneMap {
+                    operator: ToneMapOperator::Bt2390,
+                    mode: ToneMapMode::MaxRgb,
+                    source_peak_nits: 1000.0,
+                    target_peak_nits: 203.0,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "expand",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::Expand(expand::Expand {
+                    operator: ExpandOperator::Linear {
+                        sdr_white_nits: 203.0,
+                    },
+                    peak_nits: 1000.0,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "peak_limit",
+        vec![
+            solid_node(1, [6.0, 2.0, 0.5], 1.0, hdr(4000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::PeakLimit(peak_limit::PeakLimit {
+                    peak_nits: 1000.0,
+                    limit: HdrLimit::Rolloff {
+                        knee_nits: 500.0,
+                        source_max_nits: 2000.0,
+                    },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "headroom_ceiling",
+        vec![
+            solid_node(1, [3.0, 2.0, 1.0], 1.0, hdr(1000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::HeadroomCeiling(headroom_ceiling::HeadroomCeiling {
+                    peak: MasterPeak::Measured,
+                    ceiling: Ceiling::Nits(300.0),
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "display_tone_map",
+        vec![
+            solid_node(1, [1.7, 1.3, 0.9], 1.0, hdr(1000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::DisplayToneMap(display_tone_map::DisplayToneMap {
+                    peak: MasterPeak::Measured,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "display_tone_map_grey",
+        vec![
+            solid_node(1, [1.7, 1.7, 1.7], 1.0, hdr(1000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::DisplayToneMap(display_tone_map::DisplayToneMap {
+                    peak: MasterPeak::Nits(292.6),
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "gamut_compression_stated",
+        vec![
+            solid_node(1, [0.85, 0.15, 0.05], 1.0, sdr()),
+            node(
+                2,
+                NodeKind::GamutCompression(gamut_compression::GamutCompression {
+                    target: gamut_compression::GamutCompressionTarget::DisplayP3,
+                    reach: MasterReach::Stated(2.0),
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "gamut_compression_measured",
+        vec![
+            solid_node(1, [0.85, 0.15, 0.05], 1.0, sdr()),
+            node(
+                2,
+                NodeKind::GamutCompression(gamut_compression::GamutCompression {
+                    target: gamut_compression::GamutCompressionTarget::Rec2020,
+                    reach: MasterReach::Measured,
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    // ConvertTo's: a stated output's primaries (sRGB), the guard first; the
+    // input's green below 0 in PixlRGB is not a colour.
+    for (name, reach) in [
+        ("gamut_compression_stated_target", MasterReach::Stated(2.0)),
+        (
+            "gamut_compression_stated_target_measured",
+            MasterReach::Measured,
+        ),
+    ] {
+        add(
+            name,
+            vec![
+                solid_node(1, [0.85, -0.05, 0.05], 1.0, sdr()),
+                node(
+                    2,
+                    NodeKind::GamutCompression(gamut_compression::GamutCompression {
+                        target: gamut_compression::GamutCompressionTarget::Stated {
+                            primaries: [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]],
+                        },
+                        reach,
+                    }),
+                    &[("image", 1)],
+                ),
+            ],
+            2,
+        );
+    }
+    add(
+        "master_look_pixl",
+        vec![
+            solid_node(1, [0.4, 0.3, 0.2], 1.0, hdr(1000.0, Referred::Scene)),
+            node(
+                2,
+                NodeKind::MasterLook(master_look::MasterLook {
+                    look: master_look::MasterLookKind::Pixl { version: 1 },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "master_look_profile_tone",
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::MasterLook(master_look::MasterLook {
+                    look: master_look::MasterLookKind::ProfileTone {
+                        points: vec![[0.0, 0.0], [0.25, 0.28], [0.75, 0.78], [1.0, 1.0]],
+                    },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    add(
+        "inspect_headroom",
+        vec![
+            solid_node(1, [1.4, 1.1, 0.7], 1.0, hdr(1000.0, Referred::Display)),
+            node(
+                2,
+                NodeKind::InspectPlane(inspect_plane::InspectPlane {
+                    inspect: inspect_plane::InspectKind::Headroom { stops: 2.0 },
+                }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    );
+    cases
+}
+
+fn enc_srgb() -> GradeSpace {
+    GradeSpace::Encoded {
+        space: ColorSpaceRef::Srgb,
+        intent: RenderingIntent::RelativeColorimetric,
+        black_point_compensation: false,
+    }
+}
+
+fn grade_graph(space: GradeSpace, ops: Vec<GradeOp>) -> Graph {
+    graph(
+        vec![
+            gradient_node(1),
+            node(
+                2,
+                NodeKind::GradeOps(grade_ops::GradeOps { space, ops }),
+                &[("image", 1)],
+            ),
+        ],
+        2,
+    )
+}
+
+fn bands() -> HslBands {
+    HslBands {
+        red: BandAdjust {
+            hue: 8.0,
+            saturation: 0.1,
+            luminance: 0.05,
+        },
+        orange: BandAdjust::IDENTITY,
+        yellow: BandAdjust::IDENTITY,
+        green: BandAdjust::IDENTITY,
+        aqua: BandAdjust::IDENTITY,
+        blue: BandAdjust {
+            hue: -6.0,
+            saturation: -0.1,
+            luminance: -0.15,
+        },
+        purple: BandAdjust::IDENTITY,
+        magenta: BandAdjust::IDENTITY,
+        smoothing: None,
+    }
+}
+
+fn cube_3d() -> String {
+    let mut s = String::from("LUT_3D_SIZE 2\n");
+    for b in 0..2 {
+        for g in 0..2 {
+            for r in 0..2 {
+                s.push_str(&format!("{r} {g} {b}\n"));
+            }
+        }
+    }
+    s
+}
+
+fn vignette(amount: f32, style: VignetteStyle) -> Vignette {
+    Vignette {
+        amount,
+        midpoint: 0.45,
+        roundness: 0.15,
+        feather: 0.3,
+        style,
+        centre: Point { x: 0.5, y: 0.5 },
+        half_size: Point { x: 0.52, y: 0.52 },
+        rotation_degrees: 0.0,
+    }
+}
+
+fn case_grades() -> Vec<(String, Graph)> {
+    let mut cases = Vec::new();
+    let mut add = |name: &str, space: GradeSpace, ops: Vec<GradeOp>| {
+        cases.push((name.to_string(), grade_graph(space, ops)));
+    };
+    add(
+        "grade_primary",
+        enc_srgb(),
+        vec![GradeOp::Primary(Primary {
+            exposure: 0.35,
+            lift: Rgb {
+                r: 0.02,
+                g: 0.01,
+                b: 0.0,
+            },
+            gamma: Rgb {
+                r: 1.05,
+                g: 1.0,
+                b: 0.97,
+            },
+            gain: Rgb {
+                r: 1.1,
+                g: 1.0,
+                b: 0.95,
+            },
+            contrast: 1.15,
+            contrast_pivot: 0.4,
+            saturation: 1.1,
+            hue_shift: 12.0,
+        })],
+    );
+    add(
+        "grade_luma_primary",
+        enc_srgb(),
+        vec![GradeOp::LumaPrimary(LumaPrimary {
+            lift: 0.02,
+            gamma: 1.1,
+            gain: 1.05,
+            mix: 0.7,
+        })],
+    );
+    add(
+        "grade_tone",
+        enc_srgb(),
+        vec![GradeOp::Tone(Tone {
+            highlights: -0.4,
+            shadows: 0.3,
+            whites: 0.15,
+            blacks: -0.1,
+            smoothing: None,
+            base: None,
+        })],
+    );
+    add(
+        "grade_tone_local_laplacian",
+        enc_srgb(),
+        vec![GradeOp::Tone(Tone {
+            highlights: -0.35,
+            shadows: 0.25,
+            whites: 0.0,
+            blacks: 0.0,
+            smoothing: None,
+            base: Some(ToneBase::LocalLaplacian(LocalLaplacianBase {
+                radius: 0.08,
+                sigma: 0.2,
+                spacing: 0.05,
+            })),
+        })],
+    );
+    add(
+        "grade_hsl_bands",
+        enc_srgb(),
+        vec![GradeOp::HslBands(bands())],
+    );
+    add(
+        "grade_dehaze",
+        enc_srgb(),
+        vec![GradeOp::Dehaze(Dehaze {
+            amount: 0.35,
+            radius: 0.02,
+            smoothing: None,
+        })],
+    );
+    add(
+        "grade_white_balance",
+        GradeSpace::LinearWorking,
+        vec![GradeOp::WhiteBalance(WhiteBalance {
+            temperature_kelvin: 5200.0,
+            tint: 0.02,
+        })],
+    );
+    add(
+        "grade_channel_mixer",
+        enc_srgb(),
+        vec![GradeOp::ChannelMixer(ChannelMixer {
+            red: Rgb {
+                r: 1.05,
+                g: 0.05,
+                b: -0.02,
+            },
+            green: Rgb {
+                r: 0.02,
+                g: 0.95,
+                b: 0.03,
+            },
+            blue: Rgb {
+                r: 0.01,
+                g: 0.02,
+                b: 1.02,
+            },
+        })],
+    );
+    add(
+        "grade_gain_balance",
+        enc_srgb(),
+        vec![GradeOp::GainBalance(GainBalance {
+            temperature_kelvin: 5600.0,
+            tint: -0.01,
+            hold_luminance: true,
+        })],
+    );
+    add(
+        "grade_levels",
+        enc_srgb(),
+        vec![GradeOp::Levels(Levels {
+            black: -0.05,
+            white: 1.05,
+            gamma: 0.9,
+        })],
+    );
+    add(
+        "grade_threshold",
+        enc_srgb(),
+        vec![GradeOp::Threshold(Threshold { level: 0.45 })],
+    );
+    add(
+        "grade_posterize",
+        enc_srgb(),
+        vec![GradeOp::Posterize(Posterize { levels: 5 })],
+    );
+    add(
+        "grade_gradient_map",
+        enc_srgb(),
+        vec![GradeOp::GradientMap(GradientMap {
+            stops: vec![
+                GradientStop {
+                    position: 0.0,
+                    colour: Rgb {
+                        r: 0.05,
+                        g: 0.02,
+                        b: 0.1,
+                    },
+                },
+                GradientStop {
+                    position: 0.5,
+                    colour: Rgb {
+                        r: 0.8,
+                        g: 0.3,
+                        b: 0.1,
+                    },
+                },
+                GradientStop {
+                    position: 1.0,
+                    colour: Rgb {
+                        r: 0.9,
+                        g: 0.9,
+                        b: 0.7,
+                    },
+                },
+            ],
+        })],
+    );
+    add(
+        "grade_cdl",
+        enc_srgb(),
+        vec![GradeOp::Cdl(Cdl {
+            slope: Rgb {
+                r: 1.1,
+                g: 1.0,
+                b: 0.95,
+            },
+            offset: Rgb {
+                r: 0.02,
+                g: 0.0,
+                b: -0.01,
+            },
+            power: Rgb {
+                r: 1.05,
+                g: 1.0,
+                b: 1.1,
+            },
+            saturation: 1.1,
+        })],
+    );
+    add(
+        "grade_add_color",
+        enc_srgb(),
+        vec![GradeOp::AddColor(AddColor {
+            color: Rgb {
+                r: 0.05,
+                g: 0.03,
+                b: 0.01,
+            },
+            space: ColorSpaceRef::Srgb,
+            amount: 0.6,
+        })],
+    );
+    add(
+        "grade_fill",
+        enc_srgb(),
+        vec![GradeOp::Fill(Fill {
+            color: Rgb {
+                r: 0.6,
+                g: 0.3,
+                b: 0.2,
+            },
+            space: ColorSpaceRef::Srgb,
+        })],
+    );
+    add(
+        "grade_vibrance",
+        enc_srgb(),
+        vec![GradeOp::Vibrance(Vibrance {
+            amount: 0.4,
+            skin_protection: 0.3,
+            smoothing: None,
+        })],
+    );
+    let curve = |pts: &[(f32, f32)]| ToneCurve {
+        points: pts.iter().map(|&(x, y)| CurvePoint { x, y }).collect(),
+    };
+    add(
+        "grade_curves",
+        enc_srgb(),
+        vec![GradeOp::Curves(Curves {
+            master: Some(curve(&[(0.0, 0.0), (0.5, 0.55), (1.0, 1.0)])),
+            red: Some(curve(&[(0.0, 0.02), (1.0, 1.0)])),
+            green: None,
+            blue: None,
+            luma_vs_saturation: Some(curve(&[(0.0, 1.0), (1.0, 0.9)])),
+            hue_vs_saturation: None,
+            hue_vs_hue: Some(curve(&[(0.0, 5.0), (1.0, -5.0)])),
+            hue_vs_luma: None,
+            saturation_vs_saturation: Some(curve(&[(0.0, 1.1), (1.0, 0.9)])),
+            refine_saturation: None,
+        })],
+    );
+    add(
+        "grade_parametric_curve",
+        enc_srgb(),
+        vec![GradeOp::ParametricCurve(ParametricCurve {
+            shadows: 0.1,
+            darks: -0.05,
+            lights: 0.1,
+            highlights: -0.1,
+            splits: CurveSplits {
+                low: 0.25,
+                mid: 0.5,
+                high: 0.75,
+            },
+            reach: CurveReach::HalfGap,
+        })],
+    );
+    add(
+        "grade_selective_color",
+        enc_srgb(),
+        vec![GradeOp::SelectiveColor(SelectiveColor {
+            adjustments: vec![SelectiveAdjustment {
+                colour: SelectiveColour::Reds,
+                cyan: 0.2,
+                magenta: -0.1,
+                yellow: 0.1,
+                black: 0.0,
+            }],
+            relative: false,
+        })],
+    );
+    for ood in [
+        OutOfDomain::Clamp,
+        OutOfDomain::ScaleHeadroom,
+        OutOfDomain::ExtendSlope,
+    ] {
+        add(
+            &format!("grade_lut_3d_{ood:?}"),
+            enc_srgb(),
+            vec![GradeOp::Lut {
+                lut: LutRef::Cube(cube_3d()),
+                amount: 0.8,
+                out_of_domain: ood,
+            }],
+        );
+    }
+    add(
+        "grade_lut_1d",
+        enc_srgb(),
+        vec![GradeOp::Lut {
+            lut: LutRef::Cube("LUT_1D_SIZE 3\n0 0 0\n0.5 0.5 0.5\n1 1 1\n".into()),
+            amount: 0.7,
+            out_of_domain: OutOfDomain::Clamp,
+        }],
+    );
+    for (tag, v) in [
+        (
+            "exposure",
+            vignette(-0.5, VignetteStyle::Exposure { highlights: 0.4 }),
+        ),
+        (
+            "color_priority",
+            vignette(0.4, VignetteStyle::ColorPriority),
+        ),
+        ("paint_overlay", vignette(0.3, VignetteStyle::PaintOverlay)),
+    ] {
+        add(
+            &format!("grade_vignette_{tag}"),
+            enc_srgb(),
+            vec![GradeOp::Vignette(v)],
+        );
+    }
+    add(
+        "grade_grain",
+        enc_srgb(),
+        vec![GradeOp::Grain(Grain {
+            amount: 0.18,
+            size: 0.01,
+            roughness: 0.4,
+            seed: 12_345,
+            response: GrainResponse::Midtones,
+            chroma: ChromaGrain::NONE,
+        })],
+    );
+    add(
+        "grade_grain_chroma_curve",
+        enc_srgb(),
+        vec![GradeOp::Grain(Grain {
+            amount: 0.12,
+            size: 0.01,
+            roughness: 0.3,
+            seed: 9,
+            response: GrainResponse::Curve(curve(&[(0.0, 0.8), (0.5, 1.0), (1.0, 0.6)])),
+            chroma: ChromaGrain {
+                amount: 0.08,
+                size: 2.0,
+            },
+        })],
+    );
+    add(
+        "grade_color_grade",
+        enc_srgb(),
+        vec![GradeOp::ColorGrade(ColorGrade {
+            shadows: Wheel::IDENTITY,
+            midtones: Wheel {
+                hue: 120.0,
+                saturation: 0.3,
+                luminance: 0.05,
+            },
+            highlights: Wheel::IDENTITY,
+            global: Wheel::IDENTITY,
+            blending: 0.4,
+            balance: 0.1,
+            smoothing: None,
+        })],
+    );
+    add(
+        "grade_log_wheels",
+        enc_srgb(),
+        vec![GradeOp::LogWheels(LogWheels {
+            shadow: Rgb {
+                r: 0.02,
+                g: -0.01,
+                b: 0.01,
+            },
+            midtone: Rgb {
+                r: 0.0,
+                g: 0.02,
+                b: -0.01,
+            },
+            highlight: Rgb {
+                r: 0.01,
+                g: 0.0,
+                b: 0.02,
+            },
+            offset: Rgb {
+                r: 0.005,
+                g: 0.005,
+                b: 0.005,
+            },
+            low_range: 0.25,
+            high_range: 0.75,
+            transition: 0.1,
+            smoothing: None,
+        })],
+    );
+    cases
+}
+
+fn on(session: &Arc<GpuSession>) -> Placement {
+    Placement::Gpu(GpuTarget {
+        session: session.clone(),
+        device_outputs: Vec::new(),
+    })
+}
+
+fn check_cases(session: &Arc<GpuSession>, cases: Vec<(String, Graph)>) {
+    let requests = cases
+        .into_iter()
+        .map(|(name, g)| (name, request_at(g, on(session), Time::ZERO)))
+        .collect();
+    check_requests(requests);
+}
+
+fn check_requests(cases: Vec<(String, RenderRequest)>) {
+    let mut failures = Vec::new();
+    for (name, req) in cases {
+        let gpu = req.placement.clone();
+        match parity(req, gpu) {
+            Ok(p) if p.within => {
+                eprintln!("ok   {name} (budget {:?}): {:?}", p.budget, p.outputs);
+            }
+            Ok(p) => {
+                let detail = p
+                    .outputs
+                    .iter()
+                    .map(|o| format!("{o:?}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                failures.push(format!("{name}: parity failed ({detail})"));
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "GPU parity failures:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+#[test]
+fn planes_and_masks_hold_parity() {
+    let Some(s) = open() else { return };
+    eprintln!("adapter: {} ({:.1} ms)", s.adapter(), s.open_ms());
+    check_cases(&s, case_planes());
+}
+
+#[test]
+fn exact_time_and_document_ports_hold_parity() {
+    let Some(s) = open() else { return };
+    check_cases(&s, case_exact_time_doc());
+}
+
+#[test]
+fn master_and_tone_ports_hold_parity() {
+    let Some(s) = open() else { return };
+    check_cases(&s, case_master());
+}
+
+#[test]
+fn grade_ops_hold_parity() {
+    let Some(s) = open() else { return };
+    check_cases(&s, case_grades());
+}
+
+#[test]
+fn gpu_frame_read_equals_the_uploaded_pixels() {
+    let Some(s) = open() else { return };
+    // A frame reads back as uploaded in each sample width, with and without
+    // alpha, at an odd pixel count (an F16 RGB frame then isn't a whole
+    // number of 4-byte words).
+    let (w, h) = (257u32, 3u32);
+    for sample in [GpuSample::F16, GpuSample::F32] {
+        for alpha in [false, true] {
+            let ch = if alpha { 4 } else { 3 };
+            let values = (0..(w * h) as usize * ch).map(|i| {
+                if alpha && i % 4 == 3 {
+                    (i % 97) as f32 / 96.0
+                } else {
+                    (i as f32 * 0.37).sin() * 3.0
+                }
+            });
+            let bytes: Vec<u8> = match sample {
+                GpuSample::F16 => values
+                    .flat_map(|v| half::f16::from_f32(v).to_le_bytes())
+                    .collect(),
+                GpuSample::F32 => values.flat_map(f32::to_le_bytes).collect(),
+            };
+            let spec = GpuFrameSpec {
+                width: w,
+                height: h,
+                sample,
+                alpha,
+            };
+            let frame = GpuFrame::upload(s.clone(), spec, &bytes).expect("upload");
+            assert!(
+                frame.read_back().expect("read back") == bytes,
+                "{sample:?} alpha {alpha}: the readback differs"
+            );
+        }
+    }
+    let pixels: Vec<f32> = (0..W * H * 3)
+        .map(|i| match i % 3 {
+            0 => 0.1 + 0.8 * (i as f32 / (W * H * 3) as f32),
+            1 => 0.25,
+            _ => 0.75,
+        })
+        .collect();
+    let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let frame = GpuFrame::upload(
+        s.clone(),
+        GpuFrameSpec {
+            width: W,
+            height: H,
+            sample: GpuSample::F32,
+            alpha: false,
+        },
+        &bytes,
+    )
+    .expect("upload");
+    assert_eq!(frame.read_back().expect("read back"), bytes);
+    let g = graph(
+        vec![node(
+            1,
+            NodeKind::GpuFrameRead(gpu_frame_read::GpuFrameRead {
+                key: "frame".into(),
+                colour: sdr(),
+            }),
+            &[],
+        )],
+        1,
+    );
+    let mut req = request_at(g, on(&s), Time::ZERO);
+    req.resources.gpu_frames.insert("frame".into(), frame);
+    let report = pixl_engine::graph::render(req).expect("render the frame");
+    let Value::Image(img) = &report.outputs[0].1 else {
+        panic!("a frame renders an image");
+    };
+    let got = img.rgb.cpu().expect("CPU pixels of the readback");
+    assert_eq!(got.len(), pixels.len());
+    for (i, (a, b)) in pixels.iter().zip(got).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "sample {i}");
+    }
+}
+
+/// Node `out`'s samples, rendered.
+fn samples_of(req: RenderRequest) -> (Vec<f32>, Vec<bool>) {
+    let report = pixl_engine::graph::render(req).expect("renders");
+    let Value::Image(img) = &report.outputs[0].1 else {
+        panic!("an image");
+    };
+    (
+        img.rgb.cpu().expect("read back").to_vec(),
+        report.nodes.iter().map(|n| n.cache_hit).collect(),
+    )
+}
+
+/// A cache holds what an uncached render makes, and another frame under the
+/// same key is another picture.
+#[test]
+fn a_cached_gpu_render_knows_its_frame() {
+    let Some(s) = open() else { return };
+    let upload = |v: f32| {
+        let bytes: Vec<u8> = (0..W * H * 3).flat_map(|_| v.to_le_bytes()).collect();
+        GpuFrame::upload(
+            s.clone(),
+            GpuFrameSpec {
+                width: W,
+                height: H,
+                sample: GpuSample::F32,
+                alpha: false,
+            },
+            &bytes,
+        )
+        .expect("upload")
+    };
+    let cache = RenderCache::new(1 << 26);
+    let request = |frame: &Arc<GpuFrame>| {
+        let g = graph(
+            vec![node(
+                1,
+                NodeKind::GpuFrameRead(gpu_frame_read::GpuFrameRead {
+                    key: "frame".into(),
+                    colour: sdr(),
+                }),
+                &[],
+            )],
+            1,
+        );
+        let mut req = request_at(g, on(&s), Time::ZERO);
+        req.resources
+            .gpu_frames
+            .insert("frame".into(), frame.clone());
+        req.cache = Some(cache.clone());
+        req
+    };
+    let (a, b) = (upload(0.25), upload(0.75));
+    let n = (W * H * 3) as usize;
+    assert_eq!(samples_of(request(&a)), (vec![0.25; n], vec![false]));
+    assert_eq!(samples_of(request(&a)), (vec![0.25; n], vec![true]));
+    assert_eq!(samples_of(request(&b)), (vec![0.75; n], vec![false]));
+}
+
+/// A render refused by what its counts say is not kept: the same request is
+/// refused again, not answered from the cache.
+#[test]
+fn a_refused_gpu_render_is_refused_again() {
+    use serde_json::{Value, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Value| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let nodes = vec![
+        node(
+            1,
+            of(
+                json!({"Transform3": {"translate": [0.0, 0.0, -5.0], "rotate": [0.0, 0.0, 0.0],
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        ),
+        node(
+            2,
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": {"Plane": {"width": 3.0, "height": 3.0}}},
+                "morph": [], "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4],
+                "alpha": 1.0, "base_colour_texture": "Untextured",
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": "Unlit", "alpha_mode": "Opaque", "faces": "Both"}}}),
+            ),
+            &[("transform", 1)],
+        ),
+        node(
+            3,
+            of(
+                json!({"Transform3": {"translate": [0.0, 0.0, 0.0], "rotate": [0.0, 0.0, 0.0],
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        ),
+        node(
+            4,
+            of(
+                json!({"Camera": {"projection": {"Orthographic": {"height": 4.0,
+                "depth": "Unclipped"}}, "depth_of_field": "Off",
+                "frame": {"x": 0, "y": 0, "width": 16, "height": 16}}}),
+            ),
+            &[("transform", 3)],
+        ),
+        // Ten stops over an SDR render: far past its headroom.
+        node(
+            5,
+            of(
+                json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": "None",
+                "exposure_stops": 10.0, "colour": {"headroom_nits": null,
+                "referred": "Display", "unbounded": false}}}),
+            ),
+            &[("scene", 2), ("camera", 4)],
+        ),
+    ];
+    let cache = RenderCache::new(1 << 26);
+    for attempt in 0..2 {
+        let mut req = request_at(graph(nodes.clone(), 5), on(&s), Time::ZERO);
+        req.cache = Some(cache.clone());
+        match pixl_engine::graph::render(req) {
+            Err(PixlError::InvalidRequest { field, .. }) => {
+                assert!(field.contains("colour.headroom_nits"), "{field}")
+            }
+            other => panic!("attempt {attempt}: {other:?}"),
+        }
+    }
+}
+
+/// A render left on the device goes into a texture and comes back as a frame,
+/// each value rounded to a half once.
+#[test]
+fn a_render_passes_through_a_texture() {
+    let Some(s) = open() else { return };
+    let on = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: vec!["out".into()],
+    });
+    let g = graph(vec![gradient_node(1)], 1);
+    let report = pixl_engine::graph::render(request_at(g, on, Time::ZERO)).expect("render");
+    let Value::Image(image) = &report.outputs[0].1 else {
+        panic!("a gradient renders an image");
+    };
+    let pixl_engine::graph::Pixels::Gpu(rgb) = &image.rgb else {
+        panic!("the output left the device");
+    };
+    let spec = GpuTextureSpec {
+        width: W,
+        height: H,
+        sample: GpuSample::F16,
+    };
+    let texture = GpuTexture::own(s.clone(), spec).expect("texture");
+    texture.write(image).expect("write");
+    let frame = texture.frame().expect("frame");
+    let bytes = frame.read_back().expect("read back");
+    let halves: Vec<f32> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| f32::from(half::f16::from_le_bytes([b[0], b[1]])))
+        .collect();
+    let want = rgb.read_back().expect("the render");
+    assert_eq!(halves.len(), want.len() / 3 * 4);
+    for (got, want) in halves
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(want.as_chunks::<3>().0)
+    {
+        for (g, w) in got.iter().zip(want) {
+            // Half a step of a half below 1.
+            assert!((g - w).abs() <= 0.5 / 2048.0, "{g} for {w}");
+        }
+        assert_eq!(got[3], 1.0);
+    }
+}
+
+// ── Kinds over textured pictures ────────────────────────────────────────────
+
+const PW: u32 = 97;
+const PH: u32 = 61;
+
+/// Smooth colour under a fine texture, bright and dark enough to clip a
+/// curve, `phase` telling one picture from another; the last channel is
+/// alpha, a soft disc.
+fn picture(channels: u8, phase: f32) -> Arc<CallerPixels> {
+    let samples = (0..PW * PH)
+        .flat_map(|i| {
+            let (x, y) = ((i % PW) as f32, (i / PW) as f32);
+            let fine = 0.5 + 0.5 * (0.9 * x + phase).sin() * (0.7 * y - phase).cos();
+            let edge = if x + 0.6 * y > 60.0 + 9.0 * phase {
+                0.35
+            } else {
+                0.0
+            };
+            let r = ((x - 48.0).powi(2) + (y - 30.0).powi(2)).sqrt();
+            let rgb = [
+                0.05 + 0.9 * x / PW as f32 * fine + edge,
+                0.10 + 0.5 * y / PH as f32 + 0.3 * fine,
+                0.70 - 0.6 * fine * x / PW as f32,
+            ];
+            let alpha = ((26.0 + 3.0 * phase - r) / 6.0).clamp(0.0, 1.0);
+            match channels {
+                1 => vec![rgb[1]],
+                3 => rgb.to_vec(),
+                _ => vec![rgb[0], rgb[1], rgb[2], alpha],
+            }
+        })
+        .collect();
+    Arc::new(CallerPixels {
+        width: PW,
+        height: PH,
+        channels,
+        samples: PixelSamples::F32(samples),
+    })
+}
+
+/// `case` over the three pictures (nodes 1 and 2 RGBA, 3 grey, uploaded from
+/// the CPU) and their planes (4 and 5 the alphas of 1 and 2, 6 the luma of
+/// 1); its last node is the output, whole and over a region.
+fn over_pictures(
+    session: &Arc<GpuSession>,
+    name: &str,
+    case: Vec<Node>,
+) -> [(String, RenderRequest); 2] {
+    let source = |id: u64, key: &str, alpha| {
+        node(
+            id,
+            NodeKind::PixelSource(PixelSource {
+                key: key.into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                range: SignalRange::Full,
+                alpha,
+            }),
+            &[],
+        )
+    };
+    let alpha = |id, of| {
+        node(
+            id,
+            NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+            &[("image", of)],
+        )
+    };
+    let mut nodes = vec![
+        source(1, "a", PixelAlpha::Straight),
+        source(2, "b", PixelAlpha::Straight),
+        source(3, "grey", PixelAlpha::None),
+        alpha(4, 1),
+        alpha(5, 2),
+        node(
+            6,
+            NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {}),
+            &[("image", 1)],
+        ),
+    ];
+    nodes.extend(case);
+    let out = nodes[nodes.len() - 1].uid.0 as u64;
+    [None, Some(Rect::new(31, 14, 40, 29))].map(|roi| {
+        let Placement::Gpu(gpu) = on(session) else {
+            panic!("on() is a whole-GPU placement");
+        };
+        let placement = Placement::PerNode {
+            gpu,
+            cpu_nodes: [1, 2, 3].map(Uid).to_vec(),
+        };
+        let mut req = request_at(graph(nodes.clone(), out), placement, Time::ZERO);
+        req.roi = roi;
+        for (key, channels, phase) in [("a", 4, 0.0), ("b", 4, 1.0), ("grey", 1, 0.5)] {
+            req.resources
+                .pixels
+                .insert(key.into(), picture(channels, phase));
+        }
+        let part = roi.map_or("", |_| "_region");
+        (format!("{name}{part}"), req)
+    })
+}
+
+/// One node a case: its name, itself, and its inputs by port.
+type Inputs = Vec<(&'static str, u64)>;
+type Case = (&'static str, NodeKind, Inputs);
+
+fn check_over_pictures<N: AsRef<str>>(
+    session: &Arc<GpuSession>,
+    cases: Vec<(N, NodeKind, Inputs)>,
+) {
+    check_requests(
+        cases
+            .into_iter()
+            .flat_map(|(name, kind, inputs)| {
+                over_pictures(session, name.as_ref(), vec![node(7, kind, &inputs)])
+            })
+            .collect(),
+    );
+}
+
+fn case_shapers() -> Vec<Case> {
+    let plane = |name, kind| (name, kind, vec![("plane", 4)]);
+    let luma = |name, kind| (name, kind, vec![("plane", 6)]);
+    let band = |width, align| {
+        NodeKind::PlaneStrokeBand(plane_stroke_band::PlaneStrokeBand { width, align })
+    };
+    let bevel = |side| {
+        NodeKind::PlaneBevel(plane_bevel::PlaneBevel {
+            size: 2.0,
+            angle_degrees: 250.0,
+            side,
+        })
+    };
+    vec![
+        luma(
+            "mask_from_plane",
+            NodeKind::MaskFromPlane(mask_from_plane::MaskFromPlane { invert: false }),
+        ),
+        luma(
+            "mask_from_plane_inverted",
+            NodeKind::MaskFromPlane(mask_from_plane::MaskFromPlane { invert: true }),
+        ),
+        luma(
+            "plane_grow",
+            NodeKind::PlaneGrow(plane_grow::PlaneGrow { grow: 0.12 }),
+        ),
+        luma(
+            "plane_shrink",
+            NodeKind::PlaneGrow(plane_grow::PlaneGrow { grow: -0.05 }),
+        ),
+        plane(
+            "plane_smooth",
+            NodeKind::PlaneSmooth(plane_smooth::PlaneSmooth { smooth: 0.05 }),
+        ),
+        luma(
+            "plane_shift_out",
+            NodeKind::PlaneShift(plane_shift::PlaneShift { shift: 0.05 }),
+        ),
+        luma(
+            "plane_shift_in",
+            NodeKind::PlaneShift(plane_shift::PlaneShift { shift: -0.031 }),
+        ),
+        plane("stroke_inside", band(3.5, StrokeAlign::Inside)),
+        plane("stroke_centre", band(5.0, StrokeAlign::Center)),
+        plane("stroke_outside", band(9.0, StrokeAlign::Outside)),
+        (
+            "bevel_highlight",
+            bevel(plane_bevel::BevelSide::Highlight),
+            vec![("plane", 4), ("blurred", 5)],
+        ),
+        (
+            "bevel_shadow",
+            bevel(plane_bevel::BevelSide::Shadow),
+            vec![("plane", 4), ("blurred", 5)],
+        ),
+        plane(
+            "plane_image",
+            NodeKind::PlaneImage(plane_image::PlaneImage {}),
+        ),
+    ]
+}
+
+/// `n / per` seconds.
+fn part(n: i64, per: u32) -> Time {
+    Time {
+        ticks: n,
+        timescale: per,
+    }
+}
+
+/// A clip from `start`, two seconds long, that comes in by `transition_in`.
+fn clip(start: Time, transition_in: sequence::EdgeTransition) -> sequence::SequenceClip {
+    sequence::SequenceClip {
+        start,
+        duration: part(2, 1),
+        opacity: 0.9,
+        transition_in,
+        transition_out: sequence::EdgeTransition::Cut,
+    }
+}
+
+fn track(clips: Vec<sequence::SequenceClip>) -> NodeKind {
+    NodeKind::Sequence(sequence::Sequence {
+        canvas: [PW, PH],
+        colour: hdr(1000.0, Referred::Display),
+        clips,
+    })
+}
+
+/// The ways one picture comes in over another, a third of the way through;
+/// what measures light in its code values; and a cell laid askew.
+fn case_moved() -> Vec<Case> {
+    let coming = |name, transition| {
+        let under = clip(part(-1, 1), sequence::EdgeTransition::Cut);
+        (
+            name,
+            track(vec![under, clip(part(-1, 3), transition)]),
+            vec![("clip0", 1), ("clip1", 2)],
+        )
+    };
+    let duration = part(1, 1);
+    let tiled = |name, resampler| {
+        let node = tile_image::TileImage {
+            canvas: [PW, PH],
+            origin: [3.25, -2.5],
+            steps: [[61.5, 7.0], [-11.0, 47.25]],
+            resampler,
+        };
+        (name, NodeKind::TileImage(node), vec![("image", 1)])
+    };
+    vec![
+        coming(
+            "wipe",
+            sequence::EdgeTransition::Wipe {
+                duration,
+                degrees: 30.0,
+                softness: 12.0,
+            },
+        ),
+        coming(
+            "slide",
+            sequence::EdgeTransition::Slide {
+                duration,
+                side: Side::Right,
+            },
+        ),
+        coming(
+            "zoom",
+            sequence::EdgeTransition::Zoom {
+                duration,
+                scale: 0.4,
+                resampler: Resampler::CatmullRom,
+            },
+        ),
+        (
+            "encoded_luma_to_plane",
+            NodeKind::EncodedLumaToPlane(encoded_luma_to_plane::EncodedLumaToPlane {
+                weights: [0.2125, 0.7154, 0.0721],
+            }),
+            vec![("image", 1)],
+        ),
+        tiled("tile_image", Resampler::Lanczos3),
+        tiled("tile_image_nearest", Resampler::Nearest),
+    ]
+}
+
+/// A frame a third of the way between two of a picture that slides.
+fn cases_between(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    let slide = sequence::EdgeTransition::Slide {
+        duration: part(1, 1),
+        side: Side::Left,
+    };
+    let still = sequence::SequenceClip {
+        duration: part(1, 1),
+        ..clip(Time::ZERO, sequence::EdgeTransition::Cut)
+    };
+    let nodes = vec![
+        // At 1 s the slide is a 32nd of the canvas from home.
+        node(
+            7,
+            track(vec![still, clip(part(1, 32), slide)]),
+            &[("clip0", 1), ("clip1", 1)],
+        ),
+        node(
+            8,
+            NodeKind::FlowFrames(flow_frames::FlowFrames {
+                rate: FrameRate {
+                    fps: Rational { num: 1, den: 1 },
+                },
+                last: part(1, 1),
+                block: 16,
+                search: 6,
+            }),
+            &[("source", 7)],
+        ),
+    ];
+    let mut cases = over_pictures(session, "flow_frames", nodes);
+    for (_, req) in &mut cases {
+        req.at = part(1, 3);
+    }
+    cases.into()
+}
+
+fn case_frames() -> Vec<Case> {
+    let image = |name, kind| (name, kind, vec![("image", 1)]);
+    let glow = |colour| {
+        NodeKind::Glow(glow::Glow {
+            radius: 3.3,
+            strength: 0.7,
+            colour,
+        })
+    };
+    let keyer = |edge_cleanup, light_wrap, grain_sigma| {
+        NodeKind::Keyer(keyer::Keyer {
+            settings: keyer::KeyerSettings {
+                key_colour: [0.2, 0.6, 0.3],
+                tolerance: 0.15,
+                softness: 0.4,
+                spill_suppression: 0.8,
+                edge_cleanup,
+                light_wrap,
+                grain_sigma,
+                seed: 77,
+            },
+        })
+    };
+    let bracket = |exposure_ev, shift_px| merge_hdr::HdrExposure {
+        exposure_ev,
+        shift_px,
+    };
+    vec![
+        (
+            "channels",
+            NodeKind::Channels(channels::Channels { channels: 3 }),
+            vec![("image", 3)],
+        ),
+        image(
+            "chroma_key",
+            NodeKind::ChromaKey(chroma_key::ChromaKey {
+                key: [0.2, 0.6, 0.3],
+                tolerance: 0.2,
+                softness: 0.3,
+            }),
+        ),
+        image("keyer", keyer(0.0, None, 0.0)),
+        image(
+            "keyer_whole_stack",
+            keyer(0.6, Some(([0.1, 0.2, 0.9], 0.5)), 0.04),
+        ),
+        (
+            "temporal_denoise",
+            NodeKind::TemporalDenoise(temporal_denoise::TemporalDenoise {
+                strength: 0.8,
+                sigma: 0.2,
+                step: Time {
+                    ticks: 1,
+                    timescale: 24,
+                },
+            }),
+            vec![("current", 1), ("previous", 2)],
+        ),
+        (
+            "merge_hdr",
+            NodeKind::MergeHdr(merge_hdr::MergeHdr {
+                frames: vec![bracket(0.0, [0, 0]), bracket(1.5, [3, -2])],
+                headroom_nits: 1000.0,
+            }),
+            vec![("frames", 1), ("frames", 2)],
+        ),
+        (
+            "focus_stack",
+            NodeKind::FocusStack(focus_stack::FocusStack {}),
+            vec![("frames", 1), ("frames", 2)],
+        ),
+        image(
+            "fractal_noise",
+            NodeKind::FractalNoise(fractal_noise::FractalNoise {
+                seed: 5,
+                octaves: 6,
+                scale: 17.3,
+                gain: 0.55,
+                animation: fractal_noise::NoiseAnimation::Still,
+            }),
+        ),
+        image(
+            "glitch",
+            NodeKind::Glitch(glitch::Glitch {
+                amount: 0.5,
+                seed: 9,
+            }),
+        ),
+        image(
+            "light_rays",
+            NodeKind::LightRays(light_rays::LightRays {
+                direction: [0.8, -0.5],
+                length: 11.4,
+                strength: 0.6,
+            }),
+        ),
+        image(
+            "lens_flare",
+            NodeKind::LensFlare(lens_flare::LensFlare {
+                centre: [0.3, 0.4],
+                strength: 0.5,
+                ghosts: 4,
+            }),
+        ),
+        image("glow", glow(None)),
+        image("glow_tinted", glow(Some([1.0, 0.6, 0.3]))),
+        ("glow_grey", glow(None), vec![("image", 3)]),
+    ]
+}
+
+/// A grey PNG at twice the pictures' size, for the masks a file holds.
+fn grey_png() -> Vec<u8> {
+    let (w, h) = (2 * PW, 2 * PH);
+    let samples: Vec<u8> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            (127.5 + 127.0 * (0.05 * x).sin() * (0.07 * y).cos()) as u8
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut e = png::Encoder::new(&mut bytes, w, h);
+    e.set_color(png::ColorType::Grayscale);
+    e.set_depth(png::BitDepth::Eight);
+    let mut writer = e.write_header().expect("a PNG header");
+    writer.write_image_data(&samples).expect("a PNG's samples");
+    writer.finish().expect("a PNG's end");
+    bytes
+}
+
+fn case_masks() -> Vec<Case> {
+    let frame = |name, kind| (name, kind, vec![("frame", 1)]);
+    let p3 = || GradeSpace::Encoded {
+        space: ColorSpaceRef::DisplayP3,
+        intent: RenderingIntent::RelativeColorimetric,
+        black_point_compensation: true,
+    };
+    let band = |centre, width, softness| {
+        Some(KeyBand {
+            centre,
+            width,
+            softness,
+        })
+    };
+    let range = |hue, saturation, luma, space| {
+        NodeKind::MaskRange(mask_range::MaskRange {
+            key: HslKey {
+                hue,
+                saturation,
+                luma,
+                blur_radius: 0,
+                invert: false,
+            },
+            space,
+        })
+    };
+    let edges = |low, high| {
+        NodeKind::MaskEdges(mask_edges::MaskEdges {
+            key: EdgeKey {
+                sigma: 0.02,
+                low,
+                high,
+            },
+            space: p3(),
+        })
+    };
+    let dab = |x, y, radius, pressure| Dab {
+        x,
+        y,
+        radius,
+        pressure,
+    };
+    let stroke = |flow, softness, dabs| BrushStroke {
+        dabs,
+        softness,
+        flow,
+    };
+    let refine_by = |refine| {
+        NodeKind::PlaneRefine(plane_refine::PlaneRefine {
+            refine,
+            space: p3(),
+        })
+    };
+    let refine = |radius, epsilon, guide| {
+        refine_by(Refine::Guided(GuidedRefine {
+            radius,
+            epsilon,
+            guide,
+        }))
+    };
+    let refined = |name, kind| (name, kind, vec![("plane", 5), ("image", 1)]);
+    vec![
+        frame(
+            "range_all_bands",
+            range(
+                band(40.0, 60.0, 40.0),
+                band(0.6, 0.5, 0.2),
+                band(0.5, 0.4, 0.3),
+                p3(),
+            ),
+        ),
+        frame(
+            "range_working",
+            range(None, None, band(0.4, 0.2, 0.2), GradeSpace::LinearWorking),
+        ),
+        (
+            "range_grey",
+            range(None, None, band(0.4, 0.2, 0.2), GradeSpace::LinearWorking),
+            vec![("frame", 3)],
+        ),
+        frame("edges", edges(0.05, 0.3)),
+        frame("edges_hard", edges(0.101, 0.101)),
+        frame(
+            "strokes",
+            NodeKind::MaskStrokes(mask_strokes::MaskStrokes {
+                strokes: BrushStrokes {
+                    strokes: vec![
+                        stroke(
+                            0.7,
+                            0.8,
+                            vec![
+                                dab(0.1, 0.2, 0.1, 1.0),
+                                dab(0.5, 0.7, 0.2, 0.4),
+                                dab(0.9, 0.3, 0.05, 0.9),
+                            ],
+                        ),
+                        stroke(0.5, 0.0, vec![dab(0.52, 0.48, 0.3, 1.0)]),
+                        stroke(
+                            1.0,
+                            0.3,
+                            vec![dab(-0.1, 0.9, 0.12, 0.8), dab(1.1, 0.6, 0.12, 0.6)],
+                        ),
+                    ],
+                },
+            }),
+        ),
+        frame(
+            "raster",
+            NodeKind::MaskRaster(mask_raster::MaskRaster {
+                raster: RasterMask {
+                    source: RasterRef::PngBytes(grey_png()),
+                    resampler: Resampler::Lanczos3,
+                },
+            }),
+        ),
+        frame(
+            "depth_range",
+            NodeKind::MaskDepthRange(mask_depth_range::MaskDepthRange {
+                depth: DepthRange {
+                    depth: DepthSource::Raster(RasterRef::PngBytes(grey_png())),
+                    quantity: DepthQuantity::Depth,
+                    near: 0.3,
+                    far: 0.6,
+                    softness: 0.1,
+                    resampler: Resampler::Bilinear,
+                },
+            }),
+        ),
+        refined(
+            "refine_edge_snap",
+            refine_by(Refine::EdgeSnap(EdgeSnap { distance: 0.04 })),
+        ),
+        refined(
+            "refine_bilateral",
+            refine_by(Refine::BilateralSolver(BilateralSolver {
+                sigma_spatial: 0.03,
+                sigma_luma: 0.1,
+                sigma_chroma: 0.1,
+                lambda: 8.0,
+                iterations: 10,
+            })),
+        ),
+        refined(
+            "refine_matting",
+            refine_by(Refine::Matting(Matting {
+                band: 0.04,
+                epsilon: 1e-5,
+                iterations: 40,
+            })),
+        ),
+        refined("refine_luma", refine(0.05, 1e-3, RefineGuide::Luma)),
+        refined("refine_colour", refine(0.05, 1e-3, RefineGuide::Colour)),
+        refined(
+            "refine_colour_tight",
+            refine(0.05, 1e-5, RefineGuide::Colour),
+        ),
+    ]
+}
+
+/// A mask carried over four frames of a picture moving three pixels right
+/// and one down a second.
+fn cases_carried(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    let second = Time {
+        ticks: 1,
+        timescale: 1,
+    };
+    let moving = |path: &str, speed: f64| ParamCurve {
+        path: path.into(),
+        curve: Curve::Keys(
+            [-4.0, 4.0]
+                .map(|t| Key {
+                    at: Time {
+                        ticks: t as i64,
+                        timescale: 1,
+                    },
+                    value: speed * t,
+                    interp: Interp::Linear,
+                })
+                .to_vec(),
+        ),
+    };
+    let still = [0.0; 3];
+    let picture = || {
+        vec![
+            node_curves(
+                7,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: still,
+                    rotate: still,
+                    scale: [1.0; 3],
+                    anchor: still,
+                }),
+                &[],
+                vec![moving("/translate/0", 3.0), moving("/translate/1", 1.0)],
+            ),
+            node(
+                8,
+                NodeKind::Place(place::Place {
+                    resampler: Resampler::Nearest,
+                }),
+                &[("image", 1), ("transform", 7)],
+            ),
+            node(
+                9,
+                NodeKind::Crop(crop_node::Crop {
+                    // Taller than wide: more blocks down than across.
+                    rect: Rect::new(10, 0, 40, 56),
+                }),
+                &[("image", 8)],
+            ),
+            node(
+                10,
+                NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                &[("image", 9)],
+            ),
+        ]
+    };
+    let carried = |name: &str, kind: NodeKind, mask: &str| {
+        let mut nodes = picture();
+        nodes.push(node(11, kind, &[("frames", 9), (mask, 10)]));
+        over_pictures(session, name, nodes)
+    };
+    [
+        carried(
+            "mask_stabilise",
+            NodeKind::MaskStabilise(mask_stabilise::MaskStabilise {
+                frames: 4,
+                step: second,
+                search: 5,
+                flow_block: 9,
+                blend: 0.6,
+            }),
+            "masks",
+        ),
+        carried(
+            "mask_transport",
+            NodeKind::MaskTransport(mask_transport::MaskTransport {
+                frames: 4,
+                step: second,
+                flow_block: 8,
+                search: 4,
+                alpha_pass: 0.8,
+                alpha_cut: 0.3,
+            }),
+            "mask",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn case_paint() -> Vec<Case> {
+    let canvas = [PW, PH];
+    let dab = |x, y, radius, pressure| Dab {
+        x,
+        y,
+        radius,
+        pressure,
+    };
+    let strokes = || BrushStrokes {
+        strokes: vec![
+            BrushStroke {
+                dabs: vec![
+                    dab(0.1, 0.2, 0.12, 1.0),
+                    dab(0.45, 0.6, 0.2, 0.6),
+                    dab(0.6, 0.3, 0.08, 0.9),
+                    dab(1.05, 0.7, 0.15, 0.8),
+                ],
+                softness: 0.7,
+                flow: 0.8,
+            },
+            BrushStroke {
+                dabs: vec![dab(0.55, 0.55, 0.25, 0.7)],
+                softness: 0.2,
+                flow: 0.6,
+            },
+        ],
+    };
+    let bitmap = PaintTip::Bitmap(BitmapTip {
+        source: RasterRef::PngBytes(grey_png()),
+        ink: TipInk::Light,
+        angle_degrees: 25.0,
+        grain: Some(TipGrain {
+            source: RasterRef::PngBytes(grey_png()),
+            ink: TipInk::Dark,
+            scale: 0.6,
+            depth: 0.5,
+        }),
+    });
+    // A picture tip has no falloff of its own.
+    let hard = |kind| match kind {
+        NodeKind::PaintStrokes(mut n) => {
+            n.strokes.strokes.iter_mut().for_each(|s| s.softness = 0.0);
+            NodeKind::PaintStrokes(n)
+        }
+        other => other,
+    };
+    let painted = |tip, size_jitter| {
+        NodeKind::PaintStrokes(paint_strokes::PaintStrokes {
+            canvas,
+            colour: [0.8, 0.3, 0.1],
+            strokes: strokes(),
+            pen: Pen::Unstated,
+            dynamics: PaintDynamics {
+                seed: 3,
+                size_jitter,
+                opacity_jitter: size_jitter,
+                scatter: 0.1 * size_jitter,
+            },
+            tip,
+        })
+    };
+    let erase = |opacity| {
+        NodeKind::EraseStrokes(erase_strokes::EraseStrokes {
+            canvas,
+            strokes: strokes(),
+            opacity,
+        })
+    };
+    vec![
+        ("paint_round", painted(PaintTip::Round, 0.0), vec![]),
+        ("paint_jittered", painted(PaintTip::Round, 0.5), vec![]),
+        (
+            "paint_square",
+            painted(
+                PaintTip::Square {
+                    angle_degrees: 30.0,
+                },
+                0.0,
+            ),
+            vec![],
+        ),
+        (
+            "paint_flat",
+            painted(
+                PaintTip::Flat {
+                    angle_degrees: -20.0,
+                },
+                0.2,
+            ),
+            vec![],
+        ),
+        ("paint_bitmap", hard(painted(bitmap, 0.2)), vec![]),
+        ("erase", erase(1.0), vec![("backdrop", 1)]),
+        (
+            "erase_masked",
+            erase(0.6),
+            vec![("backdrop", 1), ("mask", 6)],
+        ),
+        (
+            "pattern_paint",
+            NodeKind::PatternPaint(pattern_paint::PatternPaint {
+                canvas,
+                source: RasterRef::PngBytes(grey_png()),
+                strokes: strokes(),
+                scale: 0.37,
+            }),
+            vec![],
+        ),
+        (
+            "smudge",
+            NodeKind::Smudge(smudge::Smudge {
+                canvas,
+                strokes: strokes(),
+                strength: 0.4,
+            }),
+            vec![("backdrop", 1)],
+        ),
+        (
+            "mixer",
+            NodeKind::Mixer(mixer::Mixer {
+                canvas,
+                colour: [0.1, 0.5, 0.9],
+                strokes: strokes(),
+                mix_strength: 0.5,
+            }),
+            vec![("backdrop", 1)],
+        ),
+    ]
+}
+
+/// Glyphs in their font's colours and one it draws without colour. No
+/// outline edge lies exactly half a pixel from a pixel's centre: there the
+/// coverage is 0 on one device and 1e-7 on the other, and the straight colour
+/// under it is the ground's or the layer's.
+/// The grade ops that read past a pixel, key it or leave for ICtCp, smoothed
+/// ones among them, in the working space and an encoded one; and every kind of
+/// stage space.
+fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
+    use serde_json::json;
+    let smoothing = json!({"radius": 0.06, "strength": 0.8});
+    let band = |hue: f32, saturation: f32, luminance: f32| json!({"hue": hue, "saturation": saturation, "luminance": luminance});
+    let bands = |smoothing: &serde_json::Value| {
+        json!({
+            "red": band(12.0, 0.3, -0.2), "orange": band(0.0, -0.4, 0.1),
+            "yellow": band(-8.0, 0.2, 0.0), "green": band(15.0, 0.5, 0.25),
+            "aqua": band(0.0, 0.0, -0.3), "blue": band(-20.0, -0.6, 0.2),
+            "purple": band(5.0, 0.1, 0.0), "magenta": band(0.0, 0.4, -0.1),
+            "smoothing": smoothing,
+        })
+    };
+    let none = serde_json::Value::Null;
+    let key = |blur: u32, invert: bool| {
+        json!({
+            "hue": {"centre": 40.0, "width": 90.0, "softness": 60.0},
+            "saturation": {"centre": 0.5, "width": 0.7, "softness": 0.3},
+            "luma": {"centre": 0.4, "width": 0.5, "softness": 0.4},
+            "blur_radius": blur, "invert": invert,
+        })
+    };
+    let primary = json!({
+        "exposure": 0.6, "lift": {"r": 0.02, "g": 0.0, "b": 0.01},
+        "gamma": {"r": 1.1, "g": 1.0, "b": 0.95}, "gain": {"r": 1.1, "g": 1.0, "b": 0.9},
+        "contrast": 1.1, "contrast_pivot": 0.4, "saturation": 1.2, "hue_shift": 10.0,
+    });
+    let red = json!({"r": 1.0, "g": 0.35, "b": 0.1});
+    let tone = |smoothing: &serde_json::Value, base: serde_json::Value| {
+        json!({"Tone": {"highlights": -0.5, "shadows": 0.4, "whites": 0.2, "blacks": -0.15,
+            "smoothing": smoothing, "base": base}})
+    };
+    let fringe = |centre: f32| json!({"hue": {"centre": centre, "width": 70.0, "softness": 40.0}, "amount": 0.8});
+    let ops = [
+        ("blur", json!({"GaussianBlur": {"sigma": 1.7}})),
+        ("high_pass", json!({"HighPass": {"sigma": 2.4}})),
+        (
+            "motion",
+            json!({"MotionBlur": {"distance": 9.5, "angle_degrees": 33.0}}),
+        ),
+        (
+            "sharpen",
+            json!({"Sharpen": {"amount": 1.2, "radius": 1.1, "detail": 0.4, "masking": 0.0}}),
+        ),
+        (
+            "sharpen_masked",
+            json!({"Sharpen": {"amount": 0.9, "radius": 0.8, "detail": 0.7, "masking": 0.6}}),
+        ),
+        (
+            "local_contrast",
+            json!({"LocalContrast": {"amount": 0.7, "radius": 0.08, "midtones": 0.6}}),
+        ),
+        (
+            "halation",
+            json!({"Halation": {"amount": 0.6, "threshold": 0.4, "softness": 0.3, "radius": 0.04, "color": red, "space": "LinearSrgb"}}),
+        ),
+        (
+            "bloom_all",
+            json!({"Bloom": {"amount": 0.4, "radius": 0.05, "source": "All", "color": red, "space": "LinearSrgb"}}),
+        ),
+        (
+            "bloom_highlights",
+            json!({"Bloom": {"amount": 0.5, "radius": 0.03, "source": {"Highlights": {"threshold": 0.3, "softness": 0.4}}, "color": red, "space": "LinearSrgb"}}),
+        ),
+        (
+            "defringe",
+            json!({"Defringe": {"purple": fringe(290.0), "green": fringe(110.0), "edges": {"sigma": 0.02, "low": 0.01, "high": 0.2}}}),
+        ),
+        (
+            "qualifier",
+            json!({"Qualifier": {"key": key(0, false), "correction": primary, "smoothing": null}}),
+        ),
+        (
+            "qualifier_blurred",
+            json!({"Qualifier": {"key": key(3, true), "correction": primary, "smoothing": null}}),
+        ),
+        (
+            "qualifier_smoothed",
+            json!({"Qualifier": {"key": key(2, false), "correction": primary, "smoothing": smoothing}}),
+        ),
+        ("perceptual_hsl", json!({"PerceptualHsl": bands(&none)})),
+        (
+            "perceptual_hsl_smoothed",
+            json!({"PerceptualHsl": bands(&smoothing)}),
+        ),
+        ("hsl_smoothed", json!({"HslBands": bands(&smoothing)})),
+        (
+            "density",
+            json!({"Density": {"amount": 0.8, "bands": {"red": 1.0, "orange": 0.5, "yellow": 0.2, "green": 0.9, "aqua": 1.0, "blue": 0.7, "purple": 0.0, "magenta": 0.3}}}),
+        ),
+        (
+            "denoise",
+            json!({"Denoise": {"luminance": 0.7, "luminance_detail": 0.3, "color": 1.0, "color_detail": 0.5, "reach": 0.1}}),
+        ),
+        (
+            "tone_guided",
+            tone(&none, json!({"Guided": {"radius": 0.07, "epsilon": 0.01}})),
+        ),
+        ("tone_smoothed", tone(&smoothing, json!(null))),
+        (
+            "dehaze_smoothed",
+            json!({"Dehaze": {"amount": 0.5, "radius": 0.03, "smoothing": smoothing}}),
+        ),
+        (
+            "dehaze",
+            json!({"Dehaze": {"amount": 0.6, "radius": 0.02, "smoothing": null}}),
+        ),
+        (
+            "dehaze_veil",
+            json!({"Dehaze": {"amount": -0.5, "radius": 0.02, "smoothing": null}}),
+        ),
+        (
+            "tone_laplacian",
+            json!({"Tone": {"highlights": -1.0, "shadows": 1.0, "whites": 0.0, "blacks": 0.0,
+                "smoothing": null,
+                "base": {"LocalLaplacian": {"radius": 0.05, "sigma": 0.1, "spacing": 0.05}}}}),
+        ),
+    ];
+    let encoded = |space: &str| json!({"Encoded": {"space": space, "intent": "RelativeColorimetric", "black_point_compensation": false}});
+    let graded = |name: String, space: &serde_json::Value, op: &serde_json::Value| {
+        let read = |v: serde_json::Value| {
+            serde_json::from_value(v).unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        let kind: NodeKind = read(json!({"GradeOps": {"space": space, "ops": [op]}}));
+        (name, kind, vec![("image", 1)])
+    };
+    let spaces = [
+        ("working", json!("LinearWorking")),
+        ("srgb", encoded("Srgb")),
+    ];
+    let mut cases = Vec::new();
+    for (name, op) in &ops {
+        for (at, space) in &spaces {
+            cases.push(graded(format!("{name}_{at}"), space, op));
+        }
+    }
+    for space in [
+        "AcesCct",
+        "DavinciIntermediate",
+        "PixlLog",
+        "Rec2100Pq",
+        "Rec2100Hlg",
+    ] {
+        for (name, op) in [
+            ("tone", tone(&none, json!(null))),
+            (
+                "grain",
+                json!({"Grain": {"amount": 0.3, "size": 0.01, "roughness": 0.5, "seed": 7,
+                "chroma": {"amount": 0.2, "size": 2.0}, "response": "Midtones"}}),
+            ),
+        ] {
+            cases.push(graded(format!("{name}_in_{space}"), &encoded(space), &op));
+        }
+    }
+    cases
+}
+
+/// Masked groups and adjustment layers: a drawn mask, one keyed on the
+/// picture, one refined and shaped, inside a stage of plain ops; a layer's
+/// own mask, blend and opacity under the node's.
+fn case_groups() -> Vec<(String, NodeKind, Inputs)> {
+    use serde_json::{Value, json};
+    let srgb = json!({"Encoded": {"space": "Srgb", "intent": "RelativeColorimetric", "black_point_compensation": false}});
+    let radial = json!({"RadialGradient": {"centre": {"x": 0.45, "y": 0.55}, "radii": {"x": 0.4, "y": 0.3},
+        "rotation": 17.0, "feather": 0.35, "ramp": "Smoothstep"}});
+    let range = json!({"Range": {"hue": {"centre": 40.0, "width": 90.0, "softness": 60.0}, "saturation": null,
+        "luma": {"centre": 0.5, "width": 0.5, "softness": 0.3}, "blur_radius": 0, "invert": false}});
+    let part = |shape: &Value, mode: &str, feather: f32, refine: Value| {
+        json!({"shape": shape, "mode": mode, "opacity": 0.9, "invert": false,
+            "feather": {"radius": feather, "edge": "Zero"}, "refine": refine,
+            "smooth": 0.0, "contrast": 0.0, "shift": 0.0})
+    };
+    let mask = |parts: Vec<Value>, space: &Value| json!({"components": parts, "edge": null, "invert": false, "space": space});
+    let none = Value::Null;
+    let guided = json!({"Guided": {"radius": 0.04, "epsilon": 0.01, "guide": "Colour"}});
+    let drawn = mask(vec![part(&radial, "Add", 0.05, json!(null))], &none);
+    let keyed = |space| {
+        mask(
+            vec![
+                part(&range, "Add", 0.0, json!(null)),
+                part(&radial, "Subtract", 0.02, json!(null)),
+            ],
+            space,
+        )
+    };
+    let refined = mask(vec![part(&radial, "Add", 0.0, guided)], &srgb);
+    let tone = json!({"Tone": {"highlights": -0.5, "shadows": 0.4, "whites": 0.2, "blacks": -0.15, "smoothing": null, "base": null}});
+    let blur = json!({"GaussianBlur": {"sigma": 1.5}});
+    let group =
+        |mask: &Value| json!({"Masked": {"mask": mask, "opacity": 0.8, "ops": [tone, blur]}});
+    let mut cases = Vec::new();
+    let mut add = |name: String, inputs: Inputs, kind: Value| {
+        let kind = serde_json::from_value(kind).unwrap_or_else(|e| panic!("{name}: {e}"));
+        cases.push((name, kind, inputs));
+    };
+    for (at, space) in [("working", json!("LinearWorking")), ("srgb", srgb.clone())] {
+        for (name, ops) in [
+            ("drawn", vec![group(&drawn)]),
+            (
+                "keyed",
+                vec![tone.clone(), group(&keyed(&srgb)), blur.clone()],
+            ),
+            ("refined", vec![group(&refined), group(&drawn)]),
+        ] {
+            add(
+                format!("group_{name}_{at}"),
+                vec![("image", 1)],
+                json!({"GradeOps": {"space": space, "ops": ops}}),
+            );
+        }
+    }
+    let qualifier = |blur: u32, smoothing: Value| {
+        json!({"Qualifier": {"key": {"hue": {"centre": 40.0, "width": 90.0, "softness": 60.0}, "saturation": null,
+            "luma": null, "blur_radius": blur, "invert": false},
+            "correction": {"exposure": 0.6, "lift": {"r": 0.0, "g": 0.0, "b": 0.0}, "gamma": {"r": 1.0, "g": 1.0, "b": 1.0},
+                "gain": {"r": 1.0, "g": 1.0, "b": 1.0}, "contrast": 1.0, "contrast_pivot": 0.4, "saturation": 1.0, "hue_shift": 0.0},
+            "smoothing": smoothing}})
+    };
+    // Groups 0 and 1; qualifiers 0 (smoothed), 1 and 2 (in a group), 3.
+    let smoothed = qualifier(0, json!({"radius": 0.05, "strength": 0.5}));
+    let stages = json!([
+        {"space": srgb, "ops": [smoothed, group(&drawn)]},
+        {"space": "LinearWorking", "ops": [
+            {"Masked": {"mask": keyed(&srgb), "opacity": 0.5, "ops": [tone, qualifier(2, json!(null)), qualifier(0, json!(null))]}},
+            qualifier(3, json!(null))]},
+    ]);
+    for (name, plane) in (0..2)
+        .map(|n| (format!("probe_group_{n}"), json!({"Group": {"group": n}})))
+        .chain((0..4).map(|n| {
+            (
+                format!("probe_qualifier_{n}"),
+                json!({"Qualifier": {"qualifier": n}}),
+            )
+        }))
+    {
+        add(
+            name,
+            vec![("image", 1)],
+            json!({"GradeProbe": {"stages": stages, "plane": plane}}),
+        );
+    }
+    let blend = |mode: &str| json!({"mode": mode, "space": srgb});
+    for (name, mask, opacity, inner, outer) in [
+        ("plain", &none, 1.0, "Normal", "Normal"),
+        ("masked", &refined, 0.7, "Normal", "Overlay"),
+        ("keyed", &keyed(&srgb), 1.0, "Multiply", "Normal"),
+        ("dissolve", &drawn, 0.6, "Dissolve", "Luminosity"),
+        ("dissolve_outer", &drawn, 0.6, "Normal", "Dissolve"),
+        ("off", &none, 0.0, "Normal", "Screen"),
+    ] {
+        let layer = json!({"name": name, "enabled": true, "opacity": opacity, "mask": mask, "blend": blend(inner),
+            "stages": [{"space": "LinearWorking", "ops": [blur]}, {"space": srgb, "ops": [tone, group(&drawn)]}]});
+        add(
+            format!("adjustment_{name}"),
+            vec![("backdrop", 1), ("mask", 5)],
+            json!({"Adjustment": {"layer": layer, "opacity": 0.85, "blend": blend(outer)}}),
+        );
+    }
+    cases
+}
+
+/// A room of the scene's every part: lit and unlit, cut out and see-through,
+/// textured by each wrap, under each light, through each camera; its shadows,
+/// a mesh with every map and the light of a panorama; its depth; and one
+/// picture alone, which is placed.
+fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    use serde_json::{Value, json};
+    let of = |kind: Value| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate, "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        )
+    };
+    let lit = |metallic: f32, roughness: f32| json!({"MetallicRoughness": {"metallic": metallic, "roughness": roughness, "emissive": [0.01, 0.0, 0.02]}});
+    let sampled = |resampler: &str, u: &str, v: &str| json!({"Port": {"sampler": {"resampler": resampler, "wrap": [u, v]}}});
+    let mesh = |id,
+                geometry: Value,
+                texture: Value,
+                shading: Value,
+                mode: Value,
+                alpha: f32,
+                edges: &[(&str, u64)]| {
+        let kind = json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [], "skin": "AsBound", "material": {
+            "base_colour": [0.8, 0.6, 0.4], "alpha": alpha, "base_colour_texture": texture,
+            "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                "occlusion": "Untextured", "emissive": "Untextured"},
+            "shading": shading, "alpha_mode": mode, "faces": "Both"}}});
+        node(id, of(kind), edges)
+    };
+    let light = |id, kind: Value, at| {
+        node(
+            id,
+            of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8], "kind": kind}}})),
+            &[("transform", at)],
+        )
+    };
+    let plain = json!("Untextured");
+    let room = vec![
+        pose(20, [-1.1, 0.1, -5.0], [20.0, 35.0, 5.0]),
+        pose(21, [0.9, 0.2, -4.5], [0.0, 0.0, 0.0]),
+        pose(22, [0.0, -0.9, -5.0], [-80.0, 0.0, 10.0]),
+        pose(23, [0.1, 0.1, -3.2], [10.0, -25.0, 15.0]),
+        pose(24, [0.3, 0.0, -3.4], [0.0, 30.0, 0.0]),
+        pose(25, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+        pose(26, [-1.0, 1.0, -2.5], [0.0, 0.0, 0.0]),
+        pose(27, [0.0, 1.5, -3.0], [-50.0, 0.0, 0.0]),
+        mesh(
+            30,
+            json!({"Box": {"size": [1.2, 1.0, 0.8]}}),
+            sampled("Lanczos3", "ClampToEdge", "Repeat"),
+            lit(0.1, 0.6),
+            json!("Opaque"),
+            1.0,
+            &[("transform", 20), ("base_colour_texture", 2)],
+        ),
+        mesh(
+            31,
+            json!({"Sphere": {"radius": 0.7, "segments": 24, "rings": 12}}),
+            plain.clone(),
+            lit(0.9, 0.35),
+            json!("Opaque"),
+            1.0,
+            &[("transform", 21)],
+        ),
+        mesh(
+            32,
+            json!({"Plane": {"width": 6.0, "height": 5.0}}),
+            sampled("Bilinear", "Repeat", "MirroredRepeat"),
+            lit(0.0, 0.9),
+            json!("Opaque"),
+            1.0,
+            &[("transform", 22), ("base_colour_texture", 3)],
+        ),
+        mesh(
+            33,
+            json!({"Cylinder": {"radius": 0.4, "height": 1.0, "segments": 16}}),
+            sampled("CatmullRom", "MirroredRepeat", "ClampToEdge"),
+            lit(0.0, 0.5),
+            json!({"Mask": {"cutoff": 0.5}}),
+            1.0,
+            &[("transform", 23), ("base_colour_texture", 1)],
+        ),
+        mesh(
+            34,
+            json!({"Plane": {"width": 1.4, "height": 1.2}}),
+            plain.clone(),
+            json!("Unlit"),
+            json!("Blend"),
+            0.4,
+            &[("transform", 24)],
+        ),
+        mesh(
+            35,
+            json!({"Plane": {"width": 1.0, "height": 1.6}}),
+            sampled("Nearest", "ClampToEdge", "ClampToEdge"),
+            json!("Unlit"),
+            json!("Blend"),
+            0.7,
+            &[("transform", 23), ("base_colour_texture", 1)],
+        ),
+        light(40, json!({"Directional": {"illuminance_lux": 300.0}}), 25),
+        light(
+            41,
+            json!({"Point": {"intensity_candela": 400.0, "range": {"Window": {"distance": 6.0}}}}),
+            26,
+        ),
+        light(
+            42,
+            json!({"Spot": {"intensity_candela": 900.0, "range": "Unbounded", "inner_cone_degrees": 15.0, "outer_cone_degrees": 40.0}}),
+            27,
+        ),
+        light(43, json!({"Ambient": {"luminance_nits": 25.0}}), 26),
+        node(
+            50,
+            of(json!({"SceneMerge": {}})),
+            &[30, 31, 32, 33, 34, 35, 40, 41, 42, 43].map(|k| ("scenes", k)),
+        ),
+    ];
+    let frame = json!({"x": 0, "y": 0, "width": PW, "height": PH});
+    let camera = |id, projection: Value, dof: Value, at: u64| {
+        node(
+            id,
+            of(
+                json!({"Camera": {"projection": projection, "depth_of_field": dof, "frame": frame}}),
+            ),
+            &[("transform", at)],
+        )
+    };
+    let wide = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5, "far": {"At": {"distance": 7.0}}}});
+    let flat = json!({"Orthographic": {"height": 4.0, "depth": "Unclipped"}});
+    let lens =
+        json!({"ThinLens": {"aperture_diameter": 0.15, "focus_distance": 4.5, "samples": 6}});
+    // The room, a sphere with every map, and a panorama round them.
+    let sampler = json!({"resampler": "Bilinear", "wrap": ["Repeat", "ClampToEdge"]});
+    let scaled = |scale: f32| json!({"Port": {"sampler": sampler, "scale": scale}});
+    let mapped = [
+        node(
+            36,
+            of(json!({"SceneMesh": {
+                "geometry": {"Primitive": {"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}},
+                "morph": [], "skin": "AsBound", "material": {
+                    "base_colour": [0.8, 0.7, 0.6], "alpha": 1.0, "base_colour_texture": "Untextured",
+                    "maps": {"metallic_roughness": {"Port": {"sampler": sampler}}, "normal": scaled(0.7),
+                        "occlusion": scaled(0.8), "emissive": {"Port": {"sampler": sampler}}},
+                    "shading": lit(0.8, 0.9), "alpha_mode": "Opaque", "faces": "Both"}}})),
+            &[
+                ("transform", 24),
+                ("metallic_roughness_texture", 3),
+                ("normal_texture", 1),
+                ("occlusion_texture", 3),
+                ("emissive_texture", 2),
+            ],
+        ),
+        node(
+            44,
+            of(json!({"SceneEnvironment": {"brightness": 0.6}})),
+            &[("image", 2), ("transform", 25)],
+        ),
+        node(
+            51,
+            of(json!({"SceneMerge": {}})),
+            &[50, 36, 44].map(|k| ("scenes", k)),
+        ),
+    ];
+    let maps = |size: u32, softness: u32| json!({"Maps": {"size": size, "bias": 0.01, "softness": softness}});
+    let drawn = |antialiasing: Value, shadows: Value| {
+        of(
+            json!({"SceneRender": {"antialiasing": antialiasing, "shadows": shadows, "exposure_stops": 0.5,
+            "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}}),
+        )
+    };
+    let render = |antialiasing: Value| drawn(antialiasing, json!("None"));
+    let shone = |name: &str, projection: &Value, shadows: Value| {
+        let mut nodes = room.clone();
+        nodes.extend(mapped.clone());
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, projection.clone(), json!("Off"), 60));
+        let last = drawn(json!("Centre"), shadows);
+        nodes.push(node(70, last, &[("scene", 51), ("camera", 61)]));
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    let seen = |name: &str, projection: &Value, dof: Value, last: NodeKind| {
+        let mut nodes = room.clone();
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, projection.clone(), dof, 60));
+        nodes.push(node(70, last, &[("scene", 50), ("camera", 61)]));
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    // One picture in the canvas's own frame.
+    let alone = |name: &str, tilt: f64, opacity: f32, shading: Value| {
+        let nodes = vec![
+            pose(20, [4.0, 2.0, 0.0], [0.0, 0.0, tilt]),
+            node(
+                30,
+                of(
+                    json!({"SceneImagePlane": {"resampler": "Bilinear", "opacity": opacity, "shading": shading}}),
+                ),
+                &[("image", 1), ("transform", 20)],
+            ),
+            pose(
+                60,
+                [f64::from(PW) / 2.0, -f64::from(PH) / 2.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            camera(
+                61,
+                json!({"Orthographic": {"height": PH, "depth": "Unclipped"}}),
+                json!("Off"),
+                60,
+            ),
+            node(
+                70,
+                render(json!("RotatedGrid4")),
+                &[("scene", 30), ("camera", 61)],
+            ),
+        ];
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    // The room deep, a layer over a picture and one that blends.
+    let flattened = {
+        let mut nodes = room.clone();
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, wide.clone(), json!("Off"), 60));
+        nodes.extend([
+            node(
+                62,
+                of(json!({"SceneDeep": {"antialiasing": "RotatedGrid4", "shadows": "None"}})),
+                &[("scene", 50), ("camera", 61)],
+            ),
+            node(
+                63,
+                of(json!({"DeepLayer": {"opacity": 0.7,
+                    "blend": {"mode": "Multiply", "space": "LinearWorking"}}})),
+                &[("deep", 62)],
+            ),
+            node(
+                70,
+                of(json!({"DeepFlatten": {
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}})),
+                &[("deep", 63), ("under", 2)],
+            ),
+        ]);
+        over_pictures(session, "deep_flatten", nodes)
+    };
+    [
+        flattened,
+        seen("centre", &wide, json!("Off"), render(json!("Centre"))),
+        seen(
+            "rotated_grid",
+            &wide,
+            json!("Off"),
+            render(json!("RotatedGrid4")),
+        ),
+        seen(
+            "ordered_grid_flat",
+            &flat,
+            json!("Off"),
+            render(json!({"OrderedGrid": {"per_side": 3}})),
+        ),
+        seen("thin_lens", &wide, lens, render(json!("RotatedGrid4"))),
+        shone("maps_and_panorama", &wide, json!("None")),
+        shone("shadows", &wide, maps(256, 0)),
+        shone("soft_shadows_flat", &flat, maps(128, 2)),
+        seen(
+            "depth",
+            &wide,
+            json!("Off"),
+            of(json!({"SceneDepth": {"empty_depth": 7.0}})),
+        ),
+        seen(
+            "depth_flat",
+            &flat,
+            json!("Off"),
+            of(json!({"SceneDepth": {"empty_depth": -1.0}})),
+        ),
+        alone("placed", 12.0, 0.6, json!("Unlit")),
+        alone("placed_square", 0.0, 1.0, json!("Unlit")),
+        alone("lit_plane", 12.0, 0.6, lit(0.0, 1.0)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Each retouch step, alone and one after another; the last over a grey
+/// picture, whose steps are all the host's.
+fn cases_retouch(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    use serde_json::{Value, json};
+    let point = |x: f32, y: f32| json!({"x": x, "y": y});
+    let feather = |radius: f32| json!({"radius": radius, "edge": "Zero"});
+    let circle = |x: f32, y: f32, r: f32| json!({"Circle": {"centre": point(x, y), "radius": r}});
+    let spot = |shape: Value, dx: f32, soft: f32, opacity: f32| json!({"shape": shape, "source_offset": point(dx, 0.05), "feather": feather(soft), "refine": null, "opacity": opacity});
+    let refined = |mut s: Value| {
+        s["refine"] = json!({"Guided": {"radius": 0.03, "epsilon": 0.001, "guide": "Luma"}});
+        s
+    };
+    let pupils = json!([{"centre": point(0.5, 0.5), "radius_x": 0.12, "radius_y": 0.08, "rotate_degrees": 20.0}]);
+    let stroke = json!({"Stroke": {"points": [point(0.35, 0.4), point(0.5, 0.6)], "radius": 0.06}});
+    let steps = [
+        (
+            "clone_hard",
+            json!({"Clone": spot(circle(0.5, 0.5, 0.15), 0.2, 0.0, 1.0)}),
+        ),
+        ("clone_soft", json!({"Clone": spot(stroke, 0.2, 0.03, 0.8)})),
+        (
+            "clone_refined",
+            json!({"Clone": refined(spot(circle(0.5, 0.5, 0.15), 0.2, 0.02, 1.0))}),
+        ),
+        (
+            "heal",
+            json!({"Heal": spot(circle(0.45, 0.5, 0.14), 0.25, 0.02, 1.0)}),
+        ),
+        (
+            "patch",
+            json!({"Patch": {"spot": spot(circle(0.45, 0.5, 0.12), 0.2, 0.01, 1.0), "feather": 0.03}}),
+        ),
+        (
+            "move",
+            json!({"Move": {"shape": circle(0.4, 0.45, 0.08), "offset": point(0.2, 0.1), "feather": 0.02}}),
+        ),
+        (
+            "fill",
+            json!({"Fill": {"shape": circle(0.5, 0.5, 0.1), "feather": feather(0.02), "refine": null, "opacity": 1.0,
+            "source_area": null, "patch": 5, "iterations": 3, "seed": 7}}),
+        ),
+        (
+            "red_eye",
+            json!({"RedEye": {"pupils": pupils, "feather": feather(0.02), "refine": null, "desaturate": 0.9, "darken": 0.3}}),
+        ),
+        (
+            "pet_eye",
+            json!({"PetEye": {"pupils": pupils, "feather": feather(0.02), "refine": null, "amount": 0.8, "pupil_level": 0.05,
+            "catchlights": [{"centre": point(0.53, 0.46), "radius": 0.03, "level": 0.95, "feather": feather(0.01)}]}}),
+        ),
+    ];
+    let srgb = json!({"Encoded": {"space": "Srgb", "intent": "RelativeColorimetric", "black_point_compensation": false}});
+    let spaces = [("working", json!("LinearWorking")), ("srgb", srgb)];
+    let mut cases: Vec<(String, Value, u8)> = Vec::new();
+    for (space, stated) in &spaces {
+        let retouch = |steps: &[Value]| json!({"space": stated, "steps": steps});
+        for (name, step) in &steps {
+            cases.push((
+                format!("{name}_{space}"),
+                retouch(std::slice::from_ref(step)),
+                3,
+            ));
+        }
+        let all: Vec<Value> = steps.iter().map(|s| s.1.clone()).collect();
+        cases.push((format!("all_{space}"), retouch(&all), 3));
+    }
+    let grey: Vec<Value> = [0, 3, 8].map(|k: usize| steps[k].1.clone()).to_vec();
+    cases.push((
+        "grey".into(),
+        json!({"space": "LinearWorking", "steps": grey}),
+        1,
+    ));
+    // The source also read whole, by a second output: the retouch's input
+    // is wider than its need.
+    let kind: NodeKind = serde_json::from_value(json!({"Retouch": {
+        "retouch": {"space": "LinearWorking", "steps": [steps[0].1]}, "channels": 3}}))
+    .unwrap_or_else(|e| panic!("shared source: {e}"));
+    let crop = NodeKind::Crop(crop_node::Crop {
+        rect: Rect::new(20, 15, 16, 16),
+    });
+    let shared = over_pictures(
+        session,
+        "retouch_shared_source",
+        vec![
+            node(7, kind, &[("image", 1)]),
+            node(8, crop, &[("image", 7)]),
+        ],
+    )
+    .map(|(name, mut req)| {
+        req.graph.outputs.push(Output {
+            name: "source".into(),
+            from: Uid(1),
+        });
+        req.outputs.push("source".into());
+        (name, req)
+    });
+    cases
+        .into_iter()
+        .flat_map(|(name, retouch, channels)| {
+            let kind: NodeKind = serde_json::from_value(
+                json!({"Retouch": {"retouch": retouch, "channels": channels}}),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let of = if channels == 1 { 3 } else { 1 };
+            over_pictures(
+                session,
+                &format!("retouch_{name}"),
+                vec![node(7, kind, &[("image", of)])],
+            )
+        })
+        .chain(shared)
+        .collect()
+}
+
+/// A lens's maps, gains and flat field; the last pictures are sRGB's, whose
+/// red and blue the warp places in sRGB's own primaries.
+fn cases_lens(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    use serde_json::{Value, json};
+    let none = Value::Null;
+    let at = |unit: Value| json!({"centre": {"x": 0.47, "y": 0.52}, "unit": unit});
+    let half = at(json!("HalfShorterSide"));
+    let distortion = |model: Value, amount: f32, scale: f32| json!({"model": model, "geometry": half, "amount": amount, "scale": scale});
+    let rectilinear = |k: [f32; 6]| json!({"k0": k[0], "k1": k[1], "k2": k[2], "k3": k[3], "p1": k[4], "p2": k[5]});
+    let dng = |k1: f32| json!({"kr0": 1.0, "kr1": k1, "kr2": 0.01, "kr3": 0.0});
+    let fisheye = |projection: Value, polynomial: Value| {
+        distortion(
+            json!({"Fisheye": {"projection": projection, "focal": 1.6, "polynomial": polynomial}}),
+            1.0,
+            1.1,
+        )
+    };
+    let ca = json!({"model": {"Scale": {"red": 1.012, "blue": 0.991}}, "geometry": half, "amount": 1.0, "planes": "Frame"});
+    let ca_poly = json!({"model": {"Poly3": {"red": {"v": 1.004, "c": 0.002, "b": -0.003}, "blue": {"v": 0.998, "c": 0.0, "b": 0.002}}},
+        "geometry": at(json!("HalfDiagonal")), "amount": 0.9, "planes": "Frame"});
+    let vignetting = |apply: &str, place: &str| json!({"k": [-0.3, 0.08, -0.02], "apply": apply, "at": place, "geometry": at(json!({"Focal": {"x": 0.7, "y": 0.8}})), "amount": 0.9});
+    let flat = json!({"plane": {"PngBytes": grey_png()}, "resampler": "Bilinear", "apply": "Divide",
+        "full_scale": 3.0, "amount": 0.4, "planes": "Frame"});
+    let lens = |distortion: &Value,
+                lateral_ca: &Value,
+                vignetting: &Value,
+                flat_field: &Value,
+                warp: Option<(&str, &str)>| {
+        json!({"distortion": distortion, "lateral_ca": lateral_ca, "vignetting": vignetting, "flat_field": flat_field,
+            "outside": warp.map(|w| w.0), "resampler": warp.map(|w| w.1)})
+    };
+    let warps = [
+        (
+            "poly3",
+            distortion(json!({"Poly3": {"k1": -0.06}}), 1.0, 1.0),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "poly5",
+            distortion(json!({"Poly5": {"k1": 0.05, "k2": -0.02}}), 0.7, 1.05),
+            "Crop",
+            "Lanczos3",
+        ),
+        (
+            "ptlens",
+            distortion(
+                json!({"PtLens": {"a": 0.01, "b": -0.04, "c": 0.02}}),
+                1.0,
+                1.0,
+            ),
+            "Transparent",
+            "CatmullRom",
+        ),
+        (
+            "rectilinear",
+            distortion(
+                json!({"Rectilinear": rectilinear([1.0, -0.04, 0.01, 0.0, 0.004, -0.003])}),
+                1.0,
+                1.0,
+            ),
+            "Transparent",
+            "Lanczos3",
+        ),
+        (
+            "rectilinear_planes",
+            distortion(
+                json!({"RectilinearPlanes": {
+            "red": rectilinear([1.004, -0.04, 0.01, 0.0, 0.0, 0.0]),
+            "green": rectilinear([1.0, -0.04, 0.01, 0.0, 0.0, 0.0]),
+            "blue": rectilinear([0.997, -0.04, 0.01, 0.0, 0.002, 0.0])}}),
+                1.0,
+                1.0,
+            ),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "dng_fisheye",
+            distortion(json!({"WarpFisheye": dng(-0.05)}), 1.0, 1.0),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "dng_fisheye_planes",
+            distortion(
+                json!({"WarpFisheyePlanes": {"red": dng(-0.05), "green": dng(-0.052), "blue": dng(-0.054)}}),
+                1.0,
+                1.0,
+            ),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "fisheye_equidistant",
+            fisheye(json!("Equidistant"), json!(null)),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "fisheye_equisolid",
+            fisheye(json!("Equisolid"), json!({"Poly3": {"k1": 0.02}})),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "fisheye_orthographic",
+            fisheye(
+                json!("Orthographic"),
+                json!({"Poly5": {"k1": 0.01, "k2": 0.01}}),
+            ),
+            "Transparent",
+            "Nearest",
+        ),
+        (
+            "fisheye_stereographic",
+            fisheye(
+                json!("Stereographic"),
+                json!({"PtLens": {"a": 0.0, "b": 0.02, "c": 0.01}}),
+            ),
+            "Transparent",
+            "Bilinear",
+        ),
+        (
+            "fisheye_thoby",
+            fisheye(json!({"Thoby": {"k1": 1.47, "k2": 0.713}}), json!(null)),
+            "Transparent",
+            "Bilinear",
+        ),
+    ];
+    let mut lenses: Vec<(String, Value, bool)> = warps
+        .iter()
+        .map(|(name, model, outside, kernel)| {
+            (
+                name.to_string(),
+                lens(model, &none, &none, &none, Some((outside, kernel))),
+                false,
+            )
+        })
+        .collect();
+    let warp = Some(("Transparent", "Lanczos3"));
+    for srgb in [false, true] {
+        let of = if srgb { "srgb" } else { "working" };
+        for (name, l) in [
+            ("ca", lens(&none, &ca, &none, &none, warp)),
+            (
+                "ca_poly",
+                lens(
+                    &warps[0].1,
+                    &ca_poly,
+                    &vignetting("Multiply", "Corrected"),
+                    &none,
+                    warp,
+                ),
+            ),
+            ("flat", lens(&none, &none, &none, &flat, None)),
+            (
+                "vignetting",
+                lens(&none, &none, &vignetting("Divide", "Source"), &none, None),
+            ),
+            (
+                "all",
+                lens(
+                    &warps[1].1,
+                    &ca,
+                    &vignetting("Divide", "Source"),
+                    &flat,
+                    Some(("Crop", "Bilinear")),
+                ),
+            ),
+        ] {
+            lenses.push((format!("{name}_{of}"), l, srgb));
+        }
+    }
+    // Kernels with negative lobes over a picture with no thin alpha to divide by.
+    let opaque = [
+        ("dng_fisheye", "Lanczos3"),
+        ("fisheye_stereographic", "CatmullRom"),
+    ]
+    .map(|(name, kernel)| {
+        let model = warps.iter().find(|w| w.0 == name).map(|w| &w.1);
+        let l = lens(
+            model.unwrap_or(&none),
+            &none,
+            &none,
+            &none,
+            Some(("Crop", kernel)),
+        );
+        (format!("{name}_grey"), l, 3, 1)
+    });
+    lenses
+        .into_iter()
+        .map(|(name, lens, srgb)| (name, lens, if srgb { 10 } else { 1 }, 3))
+        .chain(opaque)
+        .flat_map(|(name, lens, of, channels)| {
+            let kind: NodeKind = serde_json::from_value(
+                json!({"LensCorrection": {"lens": lens, "channels": channels}}),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let encoded = NodeKind::PixelSource(PixelSource {
+                key: "a".into(),
+                colour: PixelColour::Space {
+                    space: ColorSpaceRef::Srgb,
+                },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::Straight,
+            });
+            let nodes = vec![node(10, encoded, &[]), node(7, kind, &[("image", of)])];
+            over_pictures(session, &format!("lens_{name}"), nodes).map(|(name, mut req)| {
+                if let Placement::PerNode { cpu_nodes, .. } = &mut req.placement {
+                    cpu_nodes.push(Uid(10));
+                }
+                (name, req)
+            })
+        })
+        .collect()
+}
+
+fn cases_glyphs(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
+    let glyph = |glyph_id, origin, size_px, rotation| glyph_run::RunGlyph {
+        font: "colour".into(),
+        glyph_id,
+        origin,
+        size_px,
+        rotation,
+    };
+    let nodes = vec![
+        node(
+            7,
+            NodeKind::GlyphRun(glyph_run::GlyphRun {
+                glyphs: vec![
+                    glyph(3, [4.0, 40.3], 36.0, 0.0),
+                    glyph(3, [25.0, 45.5], 40.0, 0.4),
+                    glyph(1, [60.0, 30.0], 22.0, -0.2),
+                ],
+            }),
+            &[],
+        ),
+        node(
+            8,
+            NodeKind::GlyphColourLayers(glyph_colour_layers::GlyphColourLayers {
+                canvas: [PW, PH],
+                palette: 0,
+                foreground: [0.2, 0.7, 0.4],
+                resampler: Resampler::Bilinear,
+            }),
+            &[("glyphs", 7)],
+        ),
+    ];
+    [
+        ("glyph_colour_layers", font::colour_font()),
+        ("glyph_colour_gradients", font::layered_font()),
+    ]
+    .into_iter()
+    .flat_map(|(name, bytes)| {
+        let font =
+            Arc::new(FontData::parse(bytes, FontFormat::OpenType, 0).expect("the made font"));
+        let mut cases = over_pictures(session, name, nodes.clone());
+        for (_, req) in &mut cases {
+            req.resources.fonts.insert("colour".into(), font.clone());
+        }
+        cases
+    })
+    .collect()
+}
+
+#[test]
+fn lenses_hold_parity() {
+    let Some(session) = open() else { return };
+    check_requests(cases_lens(&session));
+}
+
+#[test]
+fn documents_comps_and_timelines_hold_parity() {
+    let Some(session) = open() else { return };
+    let requests = documents::cases().into_iter().map(|case| {
+        let placement = Placement::PerNode {
+            gpu: GpuTarget {
+                session: session.clone(),
+                device_outputs: Vec::new(),
+            },
+            cpu_nodes: documents::sources(&case.graph, None),
+        };
+        let request = RenderRequest {
+            outputs: vec![case.output.into()],
+            resources: documents::resources(),
+            ..request_at(case.graph, placement, case.at)
+        };
+        (case.name, request)
+    });
+    check_requests(requests.collect());
+}
+
+#[test]
+fn scenes_hold_parity() {
+    let Some(session) = open() else { return };
+    check_requests(cases_scene(&session));
+}
+
+#[test]
+fn retouches_hold_parity() {
+    let Some(session) = open() else { return };
+    check_requests(cases_retouch(&session));
+}
+
+#[test]
+fn grade_neighbours_hold_parity() {
+    let Some(session) = open() else { return };
+    check_over_pictures(&session, case_grade_neighbours());
+    check_over_pictures(&session, case_groups());
+}
+
+#[test]
+fn paint_and_glyphs_hold_parity() {
+    let Some(s) = open() else { return };
+    check_over_pictures(&s, case_paint());
+    check_requests(cases_glyphs(&s));
+}
+
+/// The last stroke of every brush drawn dab by dab on a canvas of four pages:
+/// what the device shows after each dab against what the CPU does.
+#[test]
+fn live_strokes_hold_parity() {
+    let Some(session) = open() else { return };
+    let canvas = Rect::new(0, 0, 300, 270);
+    let ramp = |per: usize| -> Vec<f32> {
+        let n = canvas.pixels() * per;
+        (0..n).map(|k| 0.1 + 0.8 * k as f32 / n as f32).collect()
+    };
+    let backdrop = Arc::new(ImageValue::new(
+        canvas,
+        3,
+        Pixels::Cpu(ramp(3)),
+        Some(Pixels::Cpu(ramp(1))),
+        sdr(),
+    ));
+    let threads = Threads::Scoped(2);
+    let bar = ParityClass::Spatial.tolerance();
+    let mut drawn = 0;
+    for (name, kind, _) in case_paint() {
+        let size = [canvas.width, canvas.height];
+        let (brush, strokes) = match kind {
+            NodeKind::PaintStrokes(mut n) => {
+                n.canvas = size;
+                let strokes = std::mem::take(&mut n.strokes.strokes);
+                (LiveBrush::Paint(n), strokes)
+            }
+            NodeKind::EraseStrokes(mut node) => {
+                node.canvas = size;
+                let strokes = std::mem::take(&mut node.strokes.strokes);
+                let (backdrop, mask) = (backdrop.clone(), None);
+                (
+                    LiveBrush::Erase {
+                        node,
+                        backdrop,
+                        mask,
+                    },
+                    strokes,
+                )
+            }
+            NodeKind::Smudge(mut node) => {
+                node.canvas = size;
+                let strokes = std::mem::take(&mut node.strokes.strokes);
+                let backdrop = backdrop.clone();
+                (LiveBrush::Smudge { node, backdrop }, strokes)
+            }
+            NodeKind::Mixer(mut node) => {
+                node.canvas = size;
+                let strokes = std::mem::take(&mut node.strokes.strokes);
+                let backdrop = backdrop.clone();
+                (LiveBrush::Mixer { node, backdrop }, strokes)
+            }
+            _ => continue,
+        };
+        drawn += 1;
+        // The first stroke lives; the second is already finished.
+        let (live, finished) = (&strokes[0], strokes[1].clone());
+        let brush = match brush {
+            LiveBrush::Paint(mut n) => {
+                n.strokes.strokes.push(finished);
+                LiveBrush::Paint(n)
+            }
+            LiveBrush::Erase {
+                mut node,
+                backdrop,
+                mask,
+            } => {
+                node.strokes.strokes.push(finished);
+                LiveBrush::Erase {
+                    node,
+                    backdrop,
+                    mask,
+                }
+            }
+            LiveBrush::Smudge { mut node, backdrop } => {
+                node.strokes.strokes.push(finished);
+                LiveBrush::Smudge { node, backdrop }
+            }
+            LiveBrush::Mixer { mut node, backdrop } => {
+                node.strokes.strokes.push(finished);
+                LiveBrush::Mixer { node, backdrop }
+            }
+        };
+        let begin = |on: &LiveDevice| {
+            LiveStroke::begin(brush.clone(), live.softness, live.flow, on, None, &threads).unwrap()
+        };
+        let mut oracle = begin(&LiveDevice::Cpu);
+        let mut device = begin(&LiveDevice::Gpu(session.clone()));
+        for (k, dab) in live.dabs.iter().enumerate() {
+            let dab = std::slice::from_ref(dab);
+            let want = oracle.stamp(dab, &[], &threads, None).unwrap();
+            let got = device.stamp(dab, &[], &threads, None).unwrap();
+            assert_eq!(want.dirty, got.dirty, "{name}: dab {k}");
+            let read = |image: &ImageValue| {
+                let samples = |p: &Pixels| match p {
+                    Pixels::Cpu(v) => v.clone(),
+                    Pixels::Gpu(g) => g.read_back().unwrap(),
+                };
+                let alpha = match &image.alpha {
+                    Some(a) => samples(a),
+                    None => vec![1.0; image.rect.pixels()],
+                };
+                // Paint of its own colour at each dab: where a brush's edge
+                // covers 1e-8 of a pixel on one side and none on the other,
+                // the straight colour is no picture's. What it adds is.
+                let mut all = samples(&image.rgb);
+                for (px, a) in all.as_chunks_mut::<3>().0.iter_mut().zip(&alpha) {
+                    px.iter_mut().for_each(|v| *v *= a);
+                }
+                all.extend(alpha);
+                all
+            };
+            let (want, got) = (read(&want.image), read(&got.image));
+            assert_eq!(want.len(), got.len(), "{name}: dab {k}");
+            let errors = want.iter().zip(&got).map(|(a, b)| f64::from((a - b).abs()));
+            let (max, sum) = errors.fold((0f64, 0f64), |(m, s), e| (m.max(e), s + e));
+            assert!(
+                max <= bar.max_f32 && sum <= bar.mean_f32 * want.len() as f64,
+                "{name}: dab {k} is off by {max}, {} on average",
+                sum / want.len() as f64
+            );
+        }
+    }
+    assert_eq!(drawn, 9);
+}
+
+#[test]
+fn masks_that_read_hold_parity() {
+    let Some(s) = open() else { return };
+    check_over_pictures(&s, case_masks());
+    check_requests(cases_carried(&s));
+}
+
+#[test]
+fn plane_shapers_hold_parity() {
+    let Some(s) = open() else { return };
+    check_over_pictures(&s, case_shapers());
+}
+
+#[test]
+fn frame_effects_and_keys_hold_parity() {
+    let Some(s) = open() else { return };
+    check_over_pictures(&s, case_frames());
+    check_over_pictures(&s, case_moved());
+    check_requests(cases_between(&s));
+}
+
+// ── The RAW develop ─────────────────────────────────────────────────────────
+
+/// A sensor and how it is developed: one row of [`case_raws`].
+struct Raw {
+    /// The filter array, its side, and where on it the frame starts.
+    cfa: (&'static [u8], usize, (usize, usize)),
+    size: (usize, usize),
+    /// EXIF's.
+    orientation: u16,
+    highlights: Highlights,
+    resolution: RawResolution,
+    colour: CameraColour,
+    demosaic: SceneDemosaic,
+    roi: Option<Rect>,
+}
+
+/// A bright disc past the white level on textured colour, with a lone hot
+/// photosite every so often for the defect repair.
+fn raw_scene(row: usize, col: usize) -> [f64; 3] {
+    let (x, y) = (col as f64, row as f64);
+    let ring = (0.35 * x).sin() * (0.27 * y).cos();
+    if row % 23 == 11 && col % 29 == 13 {
+        return [1.0; 3];
+    }
+    let gain = if (x - 40.0).powi(2) + (y - 30.0).powi(2) < 150.0 {
+        5.0
+    } else {
+        1.0
+    };
+    [
+        gain * (0.24 + 0.10 * ring),
+        gain * (0.17 + 0.05 * ring + 0.0006 * x),
+        gain * (0.08 + 0.02 * ring + 0.0008 * y),
+    ]
+}
+
+/// The develop as nodes 1 and 2, then `edits`, each reading the last.
+fn raw_request(session: &Arc<GpuSession>, raw: &Raw, edits: Vec<GradeOp>) -> RenderRequest {
+    let (tile, side, (x, y)) = raw.cfa;
+    let file = dng::dng(
+        side,
+        &dng::shifted(tile, side, x, y),
+        raw.orientation,
+        raw.size.0,
+        raw.size.1,
+        raw_scene,
+    );
+    let mut nodes = vec![
+        node(
+            1,
+            NodeKind::RawDecode(RawDecode {
+                source: FileSource::Key("raw".into()),
+                dng_opcodes: DngOpcodes::APPLY,
+                frame: RawFrame {
+                    crop: DngCrop::Best,
+                    resolution: raw.resolution,
+                    upright: true,
+                },
+            }),
+            &[],
+        ),
+        node(
+            2,
+            NodeKind::RawDevelop(RawDevelop {
+                mode: RawDevelopMode::Scene {
+                    white_balance: RawWhiteBalance::AsShot,
+                    highlights: raw.highlights,
+                    denoise: None,
+                    colour: raw.colour.clone(),
+                    demosaic: raw.demosaic.clone(),
+                },
+                colour: SourceColour::Embedded,
+            }),
+            &[("mosaic", 1)],
+        ),
+    ];
+    for op in edits {
+        let last = nodes.len() as u64;
+        nodes.push(node(
+            last + 1,
+            NodeKind::GradeOps(grade_ops::GradeOps {
+                space: enc_srgb(),
+                ops: vec![op],
+            }),
+            &[("image", last)],
+        ));
+    }
+    let last = nodes.len() as u64;
+    let mut req = request_at(graph(nodes, last), on(session), Time::ZERO);
+    req.roi = raw.roi;
+    req.resources.files.insert("raw".into(), Arc::new(file));
+    req
+}
+
+fn bayer() -> Raw {
+    Raw {
+        cfa: (&dng::RGGB, 2, (0, 0)),
+        size: (96, 64),
+        orientation: 1,
+        highlights: Highlights::InpaintOpposed,
+        resolution: RawResolution::Full,
+        colour: CameraColour::Container,
+        demosaic: SceneDemosaic::Classic,
+        roi: None,
+    }
+}
+
+fn x_trans() -> Raw {
+    Raw {
+        cfa: (&dng::XTRANS, 6, (0, 0)),
+        ..bayer()
+    }
+}
+
+/// A DCP whose two tables turn, saturate and lighten by hue, saturation and
+/// value: one on each value axis.
+fn tabled() -> CameraColour {
+    let table = |val: u32| HueSatTable {
+        hue_divisions: 6,
+        sat_divisions: 3,
+        val_divisions: val,
+        entries: (0..18 * val)
+            .map(|i| {
+                let k = i as f32;
+                [k - 9.0, 1.0 + 0.01 * k, 1.1 - 0.004 * k]
+            })
+            .collect(),
+    };
+    let m = dng::XYZ_TO_CAMERA;
+    CameraColour::Dcp(Box::new(DcpProfile {
+        name: None,
+        unique_camera_model: Some("PIXL Synthetic".into()),
+        calibration_signature: None,
+        copyright: None,
+        camera: CameraProfile {
+            illuminants: vec![ProfileIlluminant {
+                light: ProfileLight::D65,
+                color_matrix: std::array::from_fn(|r| std::array::from_fn(|c| m[3 * r + c])),
+                camera_calibration: None,
+                forward_matrix: None,
+            }],
+            analog_balance: None,
+        },
+        hue_sat_maps: vec![table(1)],
+        hue_sat_map_encoding: TableEncoding::Linear,
+        look_table: Some(table(4)),
+        look_table_encoding: TableEncoding::Srgb,
+        tone_curve: None,
+        baseline_exposure_offset: 0.0,
+    }))
+}
+
+/// Every demosaic, highlight step, resolution and turn, and regions.
+fn case_raws() -> Vec<(String, Raw)> {
+    let mut cases = vec![
+        ("bayer_ppg".to_string(), bayer()),
+        ("xtrans_markesteijn".to_string(), x_trans()),
+        (
+            // Two of Markesteijn's tiles a row.
+            "xtrans_two_tiles".to_string(),
+            Raw {
+                size: (560, 48),
+                ..x_trans()
+            },
+        ),
+        (
+            "xtrans_shifted".to_string(),
+            Raw {
+                cfa: (&dng::XTRANS, 6, (1, 2)),
+                ..x_trans()
+            },
+        ),
+        (
+            // All border.
+            "xtrans_small".to_string(),
+            Raw {
+                size: (48, 20),
+                ..x_trans()
+            },
+        ),
+        (
+            // More than one of the device's AHD windows.
+            "bayer_ahd".to_string(),
+            Raw {
+                size: (64, 300),
+                demosaic: SceneDemosaic::Ahd,
+                ..bayer()
+            },
+        ),
+        (
+            "bayer_profile_tables".to_string(),
+            Raw {
+                colour: tabled(),
+                ..bayer()
+            },
+        ),
+        (
+            "xtrans_cell".to_string(),
+            Raw {
+                resolution: RawResolution::Cell,
+                ..x_trans()
+            },
+        ),
+        (
+            "bayer_binned_diffused".to_string(),
+            Raw {
+                resolution: RawResolution::Binned { factor: 4 },
+                highlights: Highlights::Diffused,
+                ..bayer()
+            },
+        ),
+    ];
+    for highlights in [
+        Highlights::Clip,
+        Highlights::Unclipped,
+        Highlights::Blend,
+        Highlights::Diffused,
+    ] {
+        for (sensor, raw) in [("bayer", bayer()), ("xtrans", x_trans())] {
+            cases.push((
+                format!("{sensor}_{highlights:?}"),
+                Raw { highlights, ..raw },
+            ));
+        }
+    }
+    for (x, y) in [(1, 0), (0, 1), (1, 1)] {
+        cases.push((
+            format!("bayer_phase_{x}{y}"),
+            Raw {
+                cfa: (&dng::RGGB, 2, (x, y)),
+                ..bayer()
+            },
+        ));
+    }
+    for orientation in 2..=8 {
+        cases.push((
+            format!("bayer_turned_{orientation}"),
+            Raw {
+                orientation,
+                ..bayer()
+            },
+        ));
+    }
+    for (name, raw) in [
+        ("ppg", bayer()),
+        ("markesteijn", x_trans()),
+        (
+            "ahd",
+            Raw {
+                demosaic: SceneDemosaic::Ahd,
+                ..bayer()
+            },
+        ),
+        (
+            "turned",
+            Raw {
+                orientation: 6,
+                highlights: Highlights::Diffused,
+                ..bayer()
+            },
+        ),
+    ] {
+        cases.push((
+            format!("region_{name}"),
+            Raw {
+                roi: Some(Rect::new(21, 17, 30, 25)),
+                ..raw
+            },
+        ));
+    }
+    #[cfg(feature = "enhance")]
+    for (name, highlights, orientation, roi) in [
+        ("opposed", Highlights::InpaintOpposed, 1, None),
+        ("diffused", Highlights::Diffused, 1, None),
+        (
+            "region",
+            Highlights::Clip,
+            6,
+            Some(Rect::new(21, 17, 30, 25)),
+        ),
+    ] {
+        cases.push((
+            format!("model_{name}"),
+            Raw {
+                demosaic: SceneDemosaic::Model(DemosaicModel {
+                    model: models::model_ref(models::synthetic("planes3_identity_curve")),
+                    cfa: RawCfa::Bayer,
+                    input: "mosaic".into(),
+                    output: "rgb".into(),
+                    tiling: ModelInput::Dynamic {
+                        tile: 128,
+                        overlap: 8,
+                        multiple: 2,
+                    },
+                    // The graph's own curve (tests/models/synthetic/make.py).
+                    encoding: MosaicEncoding::Curve {
+                        encoding: ModelEncoding::Log {
+                            gain: 16.0,
+                            peak: 8.0,
+                        },
+                    },
+                    noise: DemosaicNoise::None,
+                }),
+                highlights,
+                orientation,
+                roi,
+                ..bayer()
+            },
+        ));
+    }
+    cases
+}
+
+#[test]
+fn raw_develops_hold_parity() {
+    let Some(s) = open() else { return };
+    let requests = case_raws()
+        .into_iter()
+        .map(|(name, raw)| (name, raw_request(&s, &raw, Vec::new())))
+        .collect();
+    check_requests(requests);
+}
+
+/// By hand: the cameras' own files (`tests/raws/fetch.sh`), whole, against
+/// the CPU, and how long each executor takes to develop and make three edits.
+#[test]
+#[ignore = "by hand: needs a GPU and tests/raws/fetch.sh"]
+fn camera_files_hold_parity_and_are_timed() {
+    let Some(s) = open() else { return };
+    let edits = || {
+        vec![
+            GradeOp::LumaPrimary(LumaPrimary {
+                lift: 0.02,
+                gamma: 1.1,
+                gain: 1.05,
+                mix: 0.7,
+            }),
+            GradeOp::HslBands(bands()),
+            GradeOp::LumaPrimary(LumaPrimary {
+                lift: 0.0,
+                gamma: 0.95,
+                gain: 1.0,
+                mix: 1.0,
+            }),
+        ]
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/raws");
+    let mut cases = Vec::new();
+    for (name, demosaic) in [
+        ("canon_r5.CR3", SceneDemosaic::Classic),
+        ("canon_r5.CR3", SceneDemosaic::Ahd),
+        ("sony_a7r4.ARW", SceneDemosaic::Classic),
+        ("nikon_df_portrait.NEF", SceneDemosaic::Classic),
+    ] {
+        let file = Arc::new(std::fs::read(dir.join(name)).expect("run tests/raws/fetch.sh"));
+        let raw = || Raw {
+            demosaic: demosaic.clone(),
+            ..bayer()
+        };
+        let request = |edits| {
+            let mut req = raw_request(&s, &raw(), edits);
+            req.resources.files.insert("raw".into(), file.clone());
+            req
+        };
+        for placement in [Placement::Cpu, on(&s), on(&s)] {
+            let t = std::time::Instant::now();
+            let r = pixl_engine::graph::render(RenderRequest {
+                placement: placement.clone(),
+                threads: pixl_engine::Threads::Scoped(8),
+                ..request(edits())
+            })
+            .expect("renders");
+            let whole = t.elapsed().as_millis();
+            let decode: u64 = r
+                .nodes
+                .iter()
+                .filter(|n| n.kind == "RawDecode")
+                .map(|n| n.micros / 1000)
+                .sum();
+            let on = if matches!(placement, Placement::Cpu) {
+                "CPU"
+            } else {
+                "GPU"
+            };
+            eprintln!("{name} {demosaic:?} {on}: {whole} ms, {decode} ms of it the decode");
+        }
+        cases.push((format!("{name} {demosaic:?}"), request(Vec::new())));
+    }
+    check_requests(cases);
+}
+
+/// A RAW with edits on three nodes: the mosaic and its levels go up, the
+/// finished picture comes back, and nothing crosses in between; the develop
+/// counts what the CPU's does.
+#[test]
+fn a_raws_edits_stay_on_the_device() {
+    let Some(s) = open() else { return };
+    let edits = || {
+        vec![
+            GradeOp::LumaPrimary(LumaPrimary {
+                lift: 0.02,
+                gamma: 1.1,
+                gain: 1.05,
+                mix: 0.7,
+            }),
+            GradeOp::Tone(Tone {
+                highlights: -0.4,
+                shadows: 0.3,
+                whites: 0.15,
+                blacks: -0.1,
+                smoothing: None,
+                base: None,
+            }),
+            GradeOp::HslBands(bands()),
+        ]
+    };
+    check_requests(vec![(
+        "raw_and_edits".into(),
+        raw_request(&s, &bayer(), edits()),
+    )]);
+    let run = |placement| {
+        pixl_engine::graph::render(RenderRequest {
+            placement,
+            ..raw_request(&s, &bayer(), edits())
+        })
+        .expect("renders")
+    };
+    let (cpu, gpu) = (run(Placement::Cpu), run(on(&s)));
+    let moved: Vec<_> = gpu.transfers.iter().map(|t| (t.uid, t.direction)).collect();
+    assert_eq!(
+        moved,
+        [
+            (Uid(2), TransferDirection::Upload),
+            (Uid(2), TransferDirection::Upload),
+            (Uid(5), TransferDirection::Readback),
+        ]
+    );
+    let line = |r: &pixl_engine::graph::RenderReport| {
+        r.nodes
+            .iter()
+            .find(|n| n.kind == "RawDevelop")
+            .and_then(|n| n.detail.clone())
+    };
+    assert!(line(&cpu).is_some());
+    assert_eq!(line(&gpu), line(&cpu));
+}
+
+// ── Over the caller's own samples ───────────────────────────────────────────
+
+/// `nodes` over the caller's linear RGB `samples` (node 1, read on the CPU),
+/// the rest on the device; `out` is the output node.
+fn caller_request(
+    session: &Arc<GpuSession>,
+    samples: &[f32],
+    (width, height): (u32, u32),
+    nodes: Vec<Node>,
+    out: u64,
+) -> RenderRequest {
+    let source = node(
+        1,
+        NodeKind::PixelSource(PixelSource {
+            key: "in".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::None,
+        }),
+        &[],
+    );
+    let Placement::Gpu(gpu) = on(session) else {
+        panic!("on() is a whole-GPU placement");
+    };
+    let placement = Placement::PerNode {
+        gpu,
+        cpu_nodes: vec![Uid(1)],
+    };
+    let nodes = std::iter::once(source).chain(nodes).collect();
+    let mut req = request_at(graph(nodes, out), placement, Time::ZERO);
+    req.resources.pixels.insert(
+        "in".into(),
+        Arc::new(CallerPixels {
+            width,
+            height,
+            channels: 3,
+            samples: PixelSamples::F32(samples.to_vec()),
+        }),
+    );
+    req
+}
+
+/// The output's samples and each `MasterGuard`'s line.
+fn linear_and_pulls(req: RenderRequest) -> (Vec<f32>, Vec<Option<String>>) {
+    let report = pixl_engine::graph::render(req).expect("renders");
+    let Value::Image(img) = &report.outputs[0].1 else {
+        panic!("an image");
+    };
+    (
+        img.rgb.cpu().expect("read back").to_vec(),
+        report
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "MasterGuard")
+            .map(|n| n.detail.clone())
+            .collect(),
+    )
+}
+
+fn p3() -> GradeSpace {
+    GradeSpace::Encoded {
+        space: ColorSpaceRef::DisplayP3,
+        intent: RenderingIntent::RelativeColorimetric,
+        black_point_compensation: false,
+    }
+}
+
+/// The look a drag changes: exposure and contrast, highlights and shadows,
+/// blue and aqua luminance.
+fn look() -> Vec<GradeOp> {
+    let band = BandAdjust {
+        luminance: -0.6,
+        ..BandAdjust::IDENTITY
+    };
+    vec![
+        GradeOp::Primary(Primary {
+            exposure: 0.3,
+            contrast: 1.12,
+            contrast_pivot: 0.435,
+            ..Primary::IDENTITY
+        }),
+        GradeOp::Tone(Tone {
+            highlights: -0.5,
+            shadows: 0.4,
+            whites: 0.0,
+            blacks: 0.0,
+            smoothing: None,
+            base: None,
+        }),
+        GradeOp::HslBands(HslBands {
+            red: BandAdjust::IDENTITY,
+            orange: BandAdjust::IDENTITY,
+            yellow: BandAdjust::IDENTITY,
+            green: BandAdjust::IDENTITY,
+            aqua: band,
+            blue: band,
+            purple: BandAdjust::IDENTITY,
+            magenta: BandAdjust::IDENTITY,
+            smoothing: None,
+        }),
+    ]
+}
+
+/// Negative inputs through the grade kernels, Dehaze and the local Laplacian
+/// among them: parity, and the same device twice to the bit.
+#[test]
+fn negative_inputs_hold_parity_and_the_device_repeats_itself() {
+    let Some(s) = open() else { return };
+    let Some(picture) = Arc::into_inner(picture(3, 0.0)) else {
+        panic!("a picture of one owner");
+    };
+    let PixelSamples::F32(mut samples) = picture.samples else {
+        panic!("an F32 picture");
+    };
+    for (i, px) in samples.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if i % 3 == 1 {
+            px[2] -= 0.08;
+        }
+        if i % 7 == 3 {
+            px[0] = -px[0] * 0.5;
+        }
+    }
+    let hue_shift = GradeOp::Primary(Primary {
+        hue_shift: 25.0,
+        saturation: 1.15,
+        gamma: Rgb {
+            r: 1.1,
+            g: 1.0,
+            b: 0.9,
+        },
+        ..Primary::IDENTITY
+    });
+    let dehaze = GradeOp::Dehaze(Dehaze {
+        amount: 0.6,
+        radius: 0.02,
+        smoothing: None,
+    });
+    let laplacian = GradeOp::Tone(Tone {
+        highlights: -1.0,
+        shadows: 1.0,
+        whites: 0.0,
+        blacks: 0.0,
+        smoothing: None,
+        base: Some(ToneBase::LocalLaplacian(LocalLaplacianBase {
+            radius: 0.05,
+            sigma: 0.1,
+            spacing: 0.05,
+        })),
+    });
+    for (name, space, ops) in [
+        ("look_p3", p3(), look()),
+        ("look_working", GradeSpace::LinearWorking, look()),
+        ("hue_shift", p3(), vec![hue_shift]),
+        ("bands", p3(), vec![GradeOp::HslBands(bands())]),
+        ("dehaze", GradeSpace::LinearWorking, vec![dehaze]),
+        ("laplacian", p3(), vec![laplacian]),
+    ] {
+        let request = || {
+            let grade = node(
+                2,
+                NodeKind::GradeOps(grade_ops::GradeOps {
+                    space: space.clone(),
+                    ops: ops.clone(),
+                }),
+                &[("image", 1)],
+            );
+            caller_request(&s, &samples, (PW, PH), vec![grade], 2)
+        };
+        check_requests(vec![(name.to_string(), request())]);
+        let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        assert_eq!(
+            bits(linear_and_pulls(request()).0),
+            bits(linear_and_pulls(request()).0),
+            "{name}: the same device twice"
+        );
+    }
+}
+
+/// The master's guard on the device against the CPU's: colours from grey to
+/// past every edge of the gamut, grades that move them across the tolerance
+/// line, far out, and out by one stage after another. The pulls are counted
+/// alike and each pixel is within 1e-5 of its size.
+#[test]
+fn the_masters_guard_holds_parity() {
+    let Some(s) = open() else { return };
+    let mut samples = Vec::new();
+    for lum in [1e-4f32, 0.18, 1.0, 4.0] {
+        for end in [
+            [1.0f32, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [-0.1, -0.1, 0.5],
+            [0.0, 0.0, 0.0],
+        ] {
+            for t in [0.0f32, 0.3, 0.6, 0.8, 0.9, 0.95, 1.0, 1.2] {
+                samples.extend(end.map(|e| lum * (1.0 + t * (e - 1.0))));
+            }
+        }
+    }
+    let saturation = |s: f32| {
+        vec![GradeOp::Primary(Primary {
+            saturation: s,
+            ..Primary::IDENTITY
+        })]
+    };
+    let working = GradeSpace::LinearWorking;
+    for (name, stages) in [
+        ("nudged", vec![(working.clone(), saturation(1.0001))]),
+        ("far_out", vec![(working.clone(), saturation(2.0))]),
+        (
+            "out_by_the_second_stage",
+            vec![
+                (working.clone(), saturation(0.99995)),
+                (working.clone(), saturation(2.0)),
+            ],
+        ),
+        ("far_out_through_p3", vec![(p3(), saturation(2.0))]),
+        ("look", vec![(p3(), look())]),
+    ] {
+        let mut nodes = Vec::new();
+        let mut last = 1;
+        for (space, ops) in stages {
+            let (graded, guarded) = (last + 1, last + 2);
+            nodes.push(node(
+                graded,
+                NodeKind::GradeOps(grade_ops::GradeOps { space, ops }),
+                &[("image", last)],
+            ));
+            nodes.push(node(
+                guarded,
+                NodeKind::MasterGuard(master_guard::MasterGuard {}),
+                &[("before", last), ("image", graded)],
+            ));
+            last = guarded;
+        }
+        let request = || caller_request(&s, &samples, (16, 16), nodes.clone(), last);
+        check_requests(vec![(name.to_string(), request())]);
+        let (cpu, cpu_pulls) = linear_and_pulls(RenderRequest {
+            placement: Placement::Cpu,
+            ..request()
+        });
+        let (gpu, gpu_pulls) = linear_and_pulls(request());
+        assert_eq!(cpu_pulls, gpu_pulls, "{name}: the pulls counted apart");
+        if name == "far_out" {
+            assert_ne!(cpu_pulls, [Some("0 pulled back".to_string())], "{name}");
+        }
+        for (i, (c, g)) in cpu
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(gpu.as_chunks::<3>().0)
+            .enumerate()
+        {
+            let size = c.iter().chain(g).fold(1f32, |m, v| m.max(v.abs()));
+            for k in 0..3 {
+                assert!(
+                    (c[k] - g[k]).abs() <= 1e-5 * size,
+                    "{name}: pixel {i}: CPU {c:?}, GPU {g:?}"
+                );
+            }
+        }
+        let (again, _) = linear_and_pulls(request());
+        assert!(
+            gpu.iter()
+                .zip(&again)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{name}: the same device twice"
+        );
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "rust",
+  "include-component-in-tag": false,
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": false,
+  "changelog-sections": [
+    { "type": "feat", "section": "Features" },
+    { "type": "fix", "section": "Bug Fixes" },
+    { "type": "perf", "section": "Performance" },
+    { "type": "refactor", "section": "Refactoring" },
+    { "type": "docs", "section": "Documentation", "hidden": true },
+    { "type": "chore", "section": "Chores", "hidden": true },
+    { "type": "ci", "section": "CI", "hidden": true },
+    { "type": "test", "section": "Tests", "hidden": true }
+  ],
+  "packages": {
+    ".": {
+      "extra-files": [
+        { "type": "json", "path": "bindings/node/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "bindings/node/package-lock.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "bindings/node/package-lock.json", "jsonpath": "$.packages[''].version" },
+        { "type": "toml", "path": "bindings/node/Cargo.toml", "jsonpath": "$.package.version" },
+        { "type": "toml", "path": "bindings/host/Cargo.toml", "jsonpath": "$.package.version" },
+        { "type": "toml", "path": "bindings/c/Cargo.toml", "jsonpath": "$.package.version" },
+        { "type": "json", "path": "bindings/models/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "bindings/agent/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "bindings/agent/package.json", "jsonpath": "$.peerDependencies['@xuckless/pixl-engine']" },
+        { "type": "json", "path": "bindings/agent/package.json", "jsonpath": "$.peerDependencies['@xuckless/pixl-models']" }
+      ]
+    }
+  }
+}

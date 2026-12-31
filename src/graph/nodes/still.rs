@@ -1,0 +1,68 @@
+//! `Still`: a caller-supplied picture (`Resources::stills[key]`) as linear
+//! PixlRGB, alpha split off, its top-left at the canvas origin. The
+//! picture must state its colour (ICC or CICP); an untagged one is refused,
+//! never assumed sRGB. It enters through the one ingest every source
+//! shares (`pipeline::ingest`, as `SourceColour::Embedded`): a PQ still
+//! comes in with its headroom, an HLG one is refused (its OOTF needs a
+//! display peak — hand its samples to a `PixelSource` with
+//! `PixelColour::Hlg`).
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::pipeline::{Decoded, SourceColour, ingest, source_value};
+use crate::error::PixlError;
+use crate::graph::{
+    EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+};
+use crate::image::Image;
+
+/// A picture the caller holds, by its key, at the canvas origin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Still {
+    pub key: String,
+}
+
+impl Still {
+    fn image<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Image>, PixlError> {
+        res.stills.get(&self.key).ok_or_else(|| {
+            PixlError::invalid(
+                "key",
+                format!("no still {:?} in the request's resources", self.key),
+            )
+        })
+    }
+}
+
+impl Op for Still {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        let img = self.image(cx.resources)?;
+        Ok(Some(Rect::new(0, 0, img.width, img.height)))
+    }
+
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+
+    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
+        let img = self.image(cx.plan.resources)?;
+        let value = ingest(
+            Decoded::Image((**img).clone()),
+            &SourceColour::Embedded,
+            "key",
+            cx,
+        )?;
+        source_value(value, cx)
+    }
+}

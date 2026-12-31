@@ -1,0 +1,18 @@
+{
+  "nodes": [
+    {"uid": "1", "name": "shape", "curves": [], "inputs": [], "kind": {"TextShape": {
+      "direction": "FromText",
+      "spans": [{"text": "fi AV a\u0301\tb \u05d0\u05d1 \u0645\u0631 12\u00adab", "font": "f", "fallback_fonts": [], "size_px": 16.0,
+        "features": [], "variations": [], "language": "Unspecified", "script": "FromText",
+        "letter_spacing": 0.0, "word_spacing": 0.0}]}}},
+    {"uid": "2", "name": "layout", "curves": [], "inputs": [{"port": "glyphs", "from": "1"}], "kind": {"TextLayout": {
+      "frame": {"Box": {"origin": [0.0, 0.0], "width": 48.0, "height": "Unbounded"}},
+      "align": "Start", "block_align": "Start", "line_height": {"Multiple": 1.2},
+      "paragraph_spacing": 0.0, "first_line_indent": 0.0,
+      "tabs": {"stops": [], "interval": 32.0}, "overflow": "Clip"}}},
+    {"uid": "3", "name": "outlines", "curves": [], "inputs": [{"port": "glyphs", "from": "2"}], "kind": {"GlyphOutlines": {}}},
+    {"uid": "4", "name": "colour", "curves": [], "inputs": [{"port": "glyphs", "from": "2"}], "kind": {"GlyphColourLayers": {
+      "canvas": [64, 64], "palette": 0, "foreground": [0.0, 0.0, 0.0], "resampler": "Bilinear"}}}
+  ],
+  "outputs": [{"name": "outlines", "from": "3"}, {"name": "colour", "from": "4"}]
+}

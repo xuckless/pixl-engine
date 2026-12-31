@@ -1,0 +1,35 @@
+# Every fuzz target, one per line: name, seed directory (fuzz/seeds/<dir>,
+# made by seeds.sh), longest input. run.sh, ci/fuzz-release.sh and CI's fuzz
+# job all read this list: a new target is a line here (beside its
+# fuzz_targets/ source and [[bin]] in Cargo.toml).
+raw_probe         raw               1048576
+raw_develop       raw               1048576
+decode_jpeg       jpeg              1048576
+decode_png        png               1048576
+decode_heif       heif              1048576
+decode_jxl        jxl               1048576
+decode_webp       webp              1048576
+decode_tiff       tiff              1048576
+exif              exif              65536
+icc               icc               65536
+cube              cube              65536
+embedding         embedding         65536
+jpeg_reconstruct  jpeg_reconstruct  1048576
+grade             grade             65536
+psd               psd               1048576
+gif               gif               1048576
+tiff_layers       tiff              1048576
+svg               svg               1048576
+lottie            lottie            1048576
+pdf               pdf               1048576
+flac              flac              1048576
+web_font          web_font          1048576
+expr              expr              65536
+dcp               dcp               65536
+project_json      project_json      1048576
+gltf              gltf              1048576
+eps               eps               1048576
+jbig2             jbig2             1048576
+jpx               jpx               1048576
+type1             type1             65536
+cmap              cmap              65536

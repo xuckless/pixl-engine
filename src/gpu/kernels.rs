@@ -1,0 +1,2310 @@
+//! What each node runs on the GPU, as data: a node kind's line in
+//! `node_kinds!` names its packer (`Solid(..) => crate::gpu::kernels::solid`),
+//! and the packer turns its payload into a [`GpuWork`]: the [`OpSpec`]s it
+//! dispatches, on which buffers, with which field words. A kind with no
+//! packer is [`GpuKernel::None`], and under `Placement::Gpu` the render
+//! refuses it by the node's field ([`refusal`], the one text).
+//!
+//! The packers are plain data transforms (no device), compiled in every
+//! build; the executor (`exec.rs`) runs them.
+
+use std::sync::Arc;
+
+use super::spec::{
+    BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAMING,
+    GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA, PLANE_OFFSET,
+    POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler, TILE_IMAGE, TO_PLANE,
+    TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
+};
+use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
+use crate::cancel::Cancel;
+use crate::color::cms::AnalyticParts;
+use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
+use crate::color::grade_run::{self};
+use crate::color::mask::{MaskMode, MaskShape};
+use crate::color::mask_run::{self, Gradient};
+use crate::error::PixlError;
+use crate::graph::nodes::planes::{Generator, one_shape};
+use crate::graph::nodes::time::sequence::Motion;
+use crate::graph::{ColourState, ImagePlanes, PlanCx, PlaneRole, Rect};
+
+/// Whether a node runs on the GPU, and how.
+pub enum GpuKernel {
+    /// No kernel: under `Placement::Gpu` the node is refused by its field
+    /// with this reason (place it on the CPU by `Placement::PerNode`).
+    None(NoKernel),
+    /// The node's dispatches.
+    Work(GpuWork),
+}
+
+/// Why a node has no GPU kernel, in words.
+pub struct NoKernel(pub(crate) String);
+
+impl GpuKernel {
+    pub(crate) fn none(why: impl Into<String>) -> GpuKernel {
+        GpuKernel::None(NoKernel(why.into()))
+    }
+}
+
+/// The reason a kind without a packer in `node_kinds!` gives.
+pub(crate) const NO_PACKER: &str = "its work is the CPU's";
+
+/// The kinds whose packer is [`GpuWork::graded`]: they work on their input's
+/// own picture, so one feeding another alone is an intermediate state of a
+/// pass, not a value worth keeping.
+const GRADES: [&str; 8] = [
+    "GradeOps",
+    "ToneMap",
+    "Expand",
+    "PeakLimit",
+    "HeadroomCeiling",
+    "DisplayToneMap",
+    "GamutCompression",
+    "MasterLook",
+];
+
+/// Whether `kind` grades its input in place ([`GRADES`]).
+pub(crate) fn grades(kind: &str) -> bool {
+    GRADES.contains(&kind)
+}
+
+/// The refusal of a node the GPU can't run, by its field: the one text.
+pub(crate) fn refusal(field: &str, kind: &str, why: &str) -> PixlError {
+    PixlError::invalid(
+        field,
+        format!(
+            "{kind} has no GPU kernel ({why}); name it in Placement::PerNode's cpu_nodes, or render on Placement::Cpu"
+        ),
+    )
+}
+
+/// What an image's channels are (`ImageValue`'s `planes` and `primaries`):
+/// kept by a node that only moves or cuts pixels, [`Basis::WORKING`] where
+/// colour is mixed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Basis {
+    pub planes: ImagePlanes,
+    pub primaries: [[f32; 3]; 3],
+}
+
+impl Basis {
+    pub(crate) const WORKING: Basis = Basis {
+        planes: ImagePlanes::Frame,
+        primaries: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+
+    pub(crate) fn of(img: &crate::graph::ImageValue) -> Basis {
+        Basis {
+            planes: img.planes,
+            primaries: img.primaries,
+        }
+    }
+}
+
+/// What a raster value on the device holds, beside its rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Layout {
+    /// Colour (`channels` samples a pixel, interleaved), then the alpha
+    /// plane when `alpha`.
+    Image {
+        channels: u8,
+        alpha: bool,
+        colour: ColourState,
+        basis: Basis,
+    },
+    /// One sample a pixel.
+    Plane { role: PlaneRole },
+}
+
+impl Layout {
+    /// Colour samples a pixel (0 for a plane, whose one sample is counted
+    /// as the "colour" of [`Layout::samples`]).
+    pub(crate) fn channels(self) -> u32 {
+        match self {
+            Layout::Image { channels, .. } => u32::from(channels),
+            Layout::Plane { .. } => 0,
+        }
+    }
+
+    pub(crate) fn has_alpha(self) -> bool {
+        match self {
+            Layout::Image { alpha, .. } => alpha,
+            Layout::Plane { .. } => false,
+        }
+    }
+
+    /// Floats over `pixels` pixels.
+    pub(crate) fn samples(self, pixels: u64) -> u64 {
+        match self {
+            Layout::Image {
+                channels, alpha, ..
+            } => pixels * (u64::from(channels) + u64::from(alpha)),
+            Layout::Plane { .. } => pixels,
+        }
+    }
+
+    /// The first sample held to `0..=1` by the check: the alpha plane, a
+    /// coverage plane's every sample, or none (`samples`).
+    pub(crate) fn bounded_from(self, pixels: u64) -> u64 {
+        match self {
+            Layout::Image { channels, .. } => pixels * u64::from(channels),
+            Layout::Plane {
+                role: PlaneRole::Coverage,
+            } => 0,
+            Layout::Plane {
+                role: PlaneRole::Key | PlaneRole::Depth | PlaneRole::Flow | PlaneRole::Weight,
+            } => pixels,
+        }
+    }
+}
+
+/// A raster value's rectangle and layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    pub rect: Rect,
+    pub layout: Layout,
+}
+
+/// A plane or a list of `w × h` words.
+pub(super) fn words(w: usize, h: usize) -> Shape {
+    Shape {
+        rect: Rect::new(0, 0, w as u32, h as u32),
+        layout: Layout::Plane {
+            role: PlaneRole::Weight,
+        },
+    }
+}
+
+/// What a packer sees: the node's planning context (its inputs' extents,
+/// its parameters' values), its field, the rectangle it makes, and each
+/// raster input's shape as delivered (by its port, in input order).
+pub struct GpuCx<'a> {
+    pub plan: PlanCx<'a>,
+    pub field: &'a str,
+    pub out: Rect,
+    pub inputs: Vec<(usize, Shape)>,
+    /// The caller's frames (`Resources::gpu_frames`).
+    pub frames: &'a std::collections::HashMap<String, Arc<GpuFrame>>,
+    /// The session the node runs on.
+    pub session: &'a Arc<super::GpuSession>,
+    /// The caller's CPU threads and cancel, for the part of a node that
+    /// runs on the host (a learned demosaic).
+    pub threads: usize,
+    pub cancel: Cancel<'a>,
+}
+
+impl GpuCx<'_> {
+    /// The first raster input on `port`: its index in [`GpuCx::inputs`]
+    /// and its shape.
+    pub(crate) fn input(&self, port: usize) -> Option<(usize, Shape)> {
+        self.inputs
+            .iter()
+            .enumerate()
+            .find(|(_, (p, _))| *p == port)
+            .map(|(k, (_, s))| (k, *s))
+    }
+
+    pub(super) fn image(
+        &self,
+        port: usize,
+    ) -> Result<(usize, Shape, u8, bool, ColourState), PixlError> {
+        match self.input(port) {
+            Some((
+                k,
+                s @ Shape {
+                    layout:
+                        Layout::Image {
+                            channels,
+                            alpha,
+                            colour,
+                            ..
+                        },
+                    ..
+                },
+            )) => Ok((k, s, channels, alpha, colour)),
+            Some(_) | None => Err(PixlError::invariant(
+                self.field,
+                format!("no image on port {port}"),
+            )),
+        }
+    }
+
+    pub(super) fn plane(&self, port: usize) -> Result<(usize, Shape), PixlError> {
+        match self.input(port) {
+            Some((
+                k,
+                s @ Shape {
+                    layout: Layout::Plane { .. },
+                    ..
+                },
+            )) => Ok((k, s)),
+            Some(_) | None => Err(PixlError::invariant(
+                self.field,
+                format!("no plane on port {port}"),
+            )),
+        }
+    }
+}
+
+/// Words a packer hands the device: what they are, and themselves.
+pub struct Upload {
+    pub shape: Shape,
+    pub words: Vec<u32>,
+}
+
+/// What a node's kernels count (`flags` holds `len` zeroed words for them
+/// alone), and the report's line (or the refusal) those make, read with whatever the render
+/// reads back.
+pub struct Count {
+    pub len: u64,
+    #[allow(clippy::type_complexity)]
+    pub line: Box<dyn FnOnce(&[u32]) -> Result<String, PixlError> + Send>,
+}
+
+/// A buffer a dispatch binds.
+#[derive(Clone)]
+pub enum Buf {
+    /// The node's output.
+    Output,
+    /// One of [`GpuWork::buffers`].
+    Work(usize),
+    /// Raster input `k` of [`GpuCx::inputs`].
+    Input(usize),
+    /// One of [`GpuWork::uploads`].
+    Upload(usize),
+    /// A caller's frame, read as its raw words.
+    Frame(Arc<GpuFrame>),
+}
+
+/// How many threads a dispatch runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Threads {
+    /// One a pixel of its destination.
+    Destination,
+    /// This many (a pass over another grid than the destination's, as the
+    /// resize's across pass over the source's rows).
+    Count(u32),
+}
+
+/// One dispatch of a spec's entry point.
+pub struct KernelStep {
+    pub spec: &'static OpSpec,
+    pub entry: &'static str,
+    pub threads: Threads,
+    pub dst: Buf,
+    /// Up to three; `None` binds nothing in that place.
+    pub sources: [Option<Buf>; 3],
+    pub fields: Vec<u32>,
+}
+
+/// A grade program (the grade family's kernels, `plan_grade_held`) run on
+/// `from`'s picture into `on`, a buffer of its shape; the executor makes them
+/// one buffer when nothing else reads `from`.
+pub struct GradeStep {
+    pub from: Buf,
+    pub on: Buf,
+    pub program: Program,
+    pub report: GradeReport,
+    pub parity: ParityClass,
+}
+
+/// One step of a node's work, in order.
+pub enum Step {
+    Kernel(KernelStep),
+    Grade(GradeStep),
+    Host(HostStep),
+    /// A line of the node's report, known when planned.
+    Line(String),
+}
+
+/// A part of a node's work that is serial by nature, run on the caller's
+/// threads between dispatches: each of `from`'s samples read back, what `make`
+/// makes of them written to `to`, and its line.
+pub struct HostStep {
+    pub from: Vec<Buf>,
+    pub to: Buf,
+    #[allow(clippy::type_complexity)]
+    pub make:
+        Box<dyn FnOnce(Vec<Vec<f32>>, Cancel) -> Result<(Vec<f32>, String), PixlError> + Send>,
+}
+
+/// A node's work on the device: its output's layout (on the node's
+/// rectangle), what it uploads, intermediate buffers, the scratch's floats,
+/// its steps, and what they count.
+pub struct GpuWork {
+    pub output: Layout,
+    pub uploads: Vec<Upload>,
+    pub buffers: Vec<Shape>,
+    pub scratch: u64,
+    pub steps: Vec<Step>,
+    pub count: Option<Count>,
+}
+
+impl GpuWork {
+    /// No step yet, into `output`.
+    pub(crate) fn of(output: Layout) -> GpuWork {
+        GpuWork {
+            output,
+            uploads: Vec::new(),
+            buffers: Vec::new(),
+            scratch: 0,
+            steps: Vec::new(),
+            count: None,
+        }
+    }
+
+    /// Raster input `k`, of shape `s`, graded over its whole delivered
+    /// rectangle (a measure sees what the CPU's does), then cut to `out`
+    /// where that is another rectangle.
+    pub(crate) fn graded(
+        (k, s): (usize, Shape),
+        out: Rect,
+        output: Layout,
+        program: Program,
+        report: GradeReport,
+        parity: ParityClass,
+    ) -> Result<GpuKernel, PixlError> {
+        let grade = |on: Buf| {
+            Step::Grade(GradeStep {
+                from: Buf::Input(k),
+                on,
+                program,
+                report,
+                parity,
+            })
+        };
+        let (buffers, steps) = match s.rect == out {
+            true => (Vec::new(), vec![grade(Buf::Output)]),
+            false => (
+                vec![s],
+                vec![
+                    grade(Buf::Work(0)),
+                    Step::Kernel(cut(Buf::Work(0), Buf::Output)?),
+                ],
+            ),
+        };
+        Ok(GpuKernel::Work(GpuWork {
+            buffers,
+            steps,
+            ..GpuWork::of(output)
+        }))
+    }
+
+    /// The raster input this work grades straight into its output and reads
+    /// nowhere else, if it is that work.
+    pub(crate) fn grades_whole(&self) -> Option<usize> {
+        match self.steps.as_slice() {
+            [
+                Step::Grade(GradeStep {
+                    from: Buf::Input(k),
+                    on: Buf::Output,
+                    ..
+                }),
+            ] => Some(*k),
+            _ => None,
+        }
+    }
+
+    /// Whether this work is one pass over the picture and nothing else: no
+    /// neighbour read, no pause.
+    pub(crate) fn one_pass(&self) -> bool {
+        self.steps.iter().all(|s| match s {
+            Step::Grade(g) => {
+                g.program.reads.is_empty()
+                    && g.program
+                        .steps
+                        .iter()
+                        .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
+            }
+            Step::Kernel(_) | Step::Host(_) | Step::Line(_) => false,
+        })
+    }
+
+    /// One step into the output, no scratch.
+    pub(crate) fn one(output: Layout, step: KernelStep) -> GpuKernel {
+        GpuKernel::Work(GpuWork {
+            steps: vec![Step::Kernel(step)],
+            ..GpuWork::of(output)
+        })
+    }
+}
+
+pub(crate) fn step(
+    spec: &'static OpSpec,
+    dst: Buf,
+    sources: [Option<Buf>; 3],
+    fields: Pack,
+) -> Result<KernelStep, PixlError> {
+    Ok(KernelStep {
+        spec,
+        entry: "main",
+        threads: Threads::Destination,
+        dst,
+        sources,
+        fields: fields.done()?,
+    })
+}
+
+/// A step of `spec` over `n` threads.
+pub(super) fn over(
+    n: usize,
+    spec: &'static OpSpec,
+    dst: Buf,
+    sources: [Option<Buf>; 3],
+    fields: Pack,
+) -> Result<Step, PixlError> {
+    let n = u32::try_from(n)
+        .map_err(|_| PixlError::invalid("inputs", "more threads than a GPU dispatch counts"))?;
+    Ok(Step::Kernel(KernelStep {
+        threads: Threads::Count(n),
+        ..step(spec, dst, sources, fields)?
+    }))
+}
+
+/// A list of words as a source.
+pub(super) fn table(list: Vec<u32>) -> Vec<Upload> {
+    vec![Upload {
+        shape: words(list.len(), 1),
+        words: list,
+    }]
+}
+
+/// Input `k` cut to `dst`'s rectangle (`ImageValue::cut`, `PlaneValue::cut`).
+pub(crate) fn cut(src: Buf, dst: Buf) -> Result<KernelStep, PixlError> {
+    step(
+        &CUT,
+        dst,
+        [Some(src), None, None],
+        CUT.pack().i("dx", 0).i("dy", 0),
+    )
+}
+
+/// The layout of an image cut from `s` to `out`: an alpha plane when it had
+/// one or `out` reaches past it.
+pub(crate) fn cut_layout(s: Shape, out: Rect) -> Layout {
+    match s.layout {
+        Layout::Image {
+            channels,
+            alpha,
+            colour,
+            basis,
+        } => Layout::Image {
+            channels,
+            alpha: alpha || out.intersect(s.rect) != out,
+            colour,
+            basis,
+        },
+        plane @ Layout::Plane { .. } => plane,
+    }
+}
+
+/// The node's one raster input on `port`, cut to its rectangle.
+pub(super) fn cut_of(cx: &GpuCx, port: usize) -> Result<GpuKernel, PixlError> {
+    let Some((k, s)) = cx.input(port) else {
+        return Err(PixlError::invalid(
+            "inputs",
+            format!("port {port} has no edge; connect it"),
+        ));
+    };
+    Ok(GpuWork::one(
+        cut_layout(s, cx.out),
+        cut(Buf::Input(k), Buf::Output)?,
+    ))
+}
+
+// ── Packers, one per kind (named in `node_kinds!`) ──────────────────────────
+
+pub(crate) fn solid(
+    s: &crate::graph::nodes::solid::Solid,
+    _cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let fields = SOLID.pack().v3("rgb", s.rgb).f("alpha", s.alpha);
+    Ok(GpuWork::one(
+        Layout::Image {
+            channels: 3,
+            alpha: s.alpha != 1.0,
+            colour: s.colour,
+            basis: Basis::WORKING,
+        },
+        step(&SOLID, Buf::Output, [None, None, None], fields)?,
+    ))
+}
+
+pub(crate) fn crop(
+    _: &crate::graph::nodes::crop::Crop,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    cut_of(cx, 0)
+}
+
+pub(crate) fn retime(
+    _: &crate::graph::nodes::retime::Retime,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    cut_of(cx, 0)
+}
+
+pub(crate) fn time_remap(
+    _: &crate::graph::nodes::time::time_remap::TimeRemap,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    cut_of(cx, 0)
+}
+
+pub(crate) fn switch(
+    s: &crate::graph::nodes::time::switch::Switch,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    match cx.input(s.chosen()) {
+        Some(_) => cut_of(cx, s.chosen()),
+        None => Err(PixlError::invalid(
+            "selector",
+            "the chosen port has no edge; connect it",
+        )),
+    }
+}
+
+/// The composite's blend as field words; a blend in a profile's space
+/// (through Little CMS) has no kernel.
+/// A blend as `ops/deep_flatten.wgsl` reads it from its words, or why it has no
+/// kernel: its mode, whether its inputs are held to 0..=1, its moves in and
+/// out.
+pub(super) fn blend_words(
+    blend: &crate::color::grade::Blend,
+    colour: &ColourState,
+) -> Result<Result<Vec<u32>, String>, PixlError> {
+    let hdr = crate::graph::nodes::grade_ops::hdr_scale(colour);
+    let plan = grade_run::plan_blend(blend, "inputs", false, hdr)?;
+    let mode = BLEND_MODES.iter().position(|m| *m == blend.mode);
+    Ok(match plan.device_moves() {
+        Some([enter, leave]) => {
+            let mut words = vec![mode.unwrap_or(0) as u32, u32::from(plan.clamps_inputs())];
+            words.extend(enter.words());
+            words.extend(leave.words());
+            Ok(words)
+        }
+        None => Err("a blend's space moves through Little CMS".to_string()),
+    })
+}
+
+pub(super) fn blend_fields(
+    pack: Pack,
+    blend: &crate::color::grade::Blend,
+    grey: bool,
+    colour: ColourState,
+    opacity: f32,
+) -> Result<Result<Pack, String>, PixlError> {
+    let plan = grade_run::plan_blend(
+        blend,
+        "blend",
+        grey,
+        crate::graph::nodes::grade_ops::hdr_scale(&colour),
+    )?;
+    let mode = BLEND_MODES
+        .iter()
+        .position(|m| *m == blend.mode)
+        .unwrap_or(0) as u32;
+    Ok(match plan.device_moves() {
+        Some([enter, leave]) => Ok(pack
+            .u("mode", mode)
+            .f("opacity", opacity)
+            .u("clamp_inputs", u32::from(plan.clamps_inputs()))
+            .moved("enter", &enter)
+            .moved("leave", &leave)),
+        None => Err("the blend's space moves through Little CMS".to_string()),
+    })
+}
+
+/// The mask bound to a composite's or a layer mix's port 2, refused unless it
+/// is coverage, as on the CPU.
+pub(super) fn coverage_buf(cx: &GpuCx) -> Result<Option<Buf>, PixlError> {
+    match cx.input(2) {
+        Some((
+            k,
+            Shape {
+                layout:
+                    Layout::Plane {
+                        role: PlaneRole::Coverage,
+                    },
+                ..
+            },
+        )) => Ok(Some(Buf::Input(k))),
+        Some((_, s)) => Err(PixlError::invalid(
+            "inputs",
+            format!(
+                "the mask is a {:?}; a composite takes a Coverage plane",
+                s.layout
+            ),
+        )),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn mix(m: &crate::graph::nodes::mix::Mix, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let (under, _, ch, _, under_colour) = cx.image(0)?;
+    let (over, _, over_ch, _, over_colour) = cx.image(1)?;
+    if over_ch != ch && (over_ch, ch) != (1, 3) {
+        return Err(PixlError::invalid(
+            "inputs",
+            "under and over have different channel counts; make both grey or both RGB",
+        ));
+    }
+    let colour = crate::graph::nodes::composite::joined_colour(Some(under_colour), over_colour)?;
+    let mask = coverage_buf(cx)?;
+    Ok(GpuWork::one(
+        Layout::Image {
+            channels: ch,
+            alpha: true,
+            colour,
+            basis: Basis::WORKING,
+        },
+        step(
+            &BACKDROP_MIX,
+            Buf::Output,
+            [Some(Buf::Input(under)), Some(Buf::Input(over)), mask],
+            BACKDROP_MIX.pack().f("opacity", m.opacity),
+        )?,
+    ))
+}
+
+pub(crate) fn composite(
+    c: &crate::graph::nodes::composite::Composite,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (over, _, ch, _, over_colour) = cx.image(1)?;
+    let under = cx.image(0).ok();
+    if under.is_some_and(|u| u.2 != ch) {
+        // A grey `over` on a colour `under` is expanded on the CPU (the
+        // CPU composite's three-equal-channels case); a colour `over` on
+        // a grey `under` is refused by field, as on the CPU.
+        if ch == 1 && under.is_some_and(|u| u.2 == 3) {
+            return Ok(GpuKernel::none(
+                "a grey over on a colour under is expanded on the CPU",
+            ));
+        }
+        return Err(PixlError::invalid(
+            "inputs",
+            "under and over have different channel counts; make both grey or both RGB",
+        ));
+    }
+    let colour = crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), over_colour)?;
+    let mask = coverage_buf(cx)?;
+    let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)? {
+        Ok(p) => p,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    let Some(frame) = cx.plan.extent else {
+        return Err(PixlError::invariant(cx.field, "no frame to composite in"));
+    };
+    let fields = fields
+        .u("under_in_place", 0)
+        .u("over_solid", 0)
+        .v3("over_rgb", [0.0; 3])
+        .u("dissolve", u32::from(c.blend.mode == BlendMode::Dissolve))
+        .v3(
+            "frame",
+            [frame.x as f32, frame.y as f32, frame.width as f32],
+        );
+    Ok(GpuWork::one(
+        Layout::Image {
+            channels: ch,
+            alpha: true,
+            colour,
+            basis: Basis::WORKING,
+        },
+        step(
+            &COMPOSITE,
+            Buf::Output,
+            [under.map(|u| Buf::Input(u.0)), Some(Buf::Input(over)), mask],
+            fields,
+        )?,
+    ))
+}
+
+/// `src` (of shape `s`) as `motion` stands it, in `dst`, and what that makes
+/// (`Motion::moved`).
+fn move_clip(
+    motion: Motion,
+    (src, s): (Buf, Shape),
+    out: Rect,
+    dst: Buf,
+) -> Result<(KernelStep, Shape), PixlError> {
+    let r = s.rect;
+    Ok(match motion {
+        Motion::Shift([dx, dy]) => {
+            let fields = CUT.pack().i("dx", i32_of(-dx)?).i("dy", i32_of(-dy)?);
+            let rect = Rect::new(r.x + dx, r.y + dy, r.width, r.height);
+            (
+                step(&CUT, dst, [Some(src), None, None], fields)?,
+                Shape { rect, ..s },
+            )
+        }
+        Motion::Wipe { way, edge, soft } => {
+            let fields = WIPE
+                .pack()
+                .v2("way", way.map(|v| v as f32))
+                .f("edge", edge as f32)
+                .f("soft", soft as f32);
+            (
+                step(&WIPE, dst, [Some(src), None, None], fields)?,
+                Shape {
+                    rect: r,
+                    layout: warped(s),
+                },
+            )
+        }
+        Motion::Zoom {
+            scale,
+            centre: [cx, cy],
+            resampler,
+        } => {
+            let map = crate::graph::nodes::place::PlaneMap {
+                h: [
+                    scale,
+                    0.0,
+                    cx - scale * cx,
+                    0.0,
+                    scale,
+                    cy - scale * cy,
+                    0.0,
+                    0.0,
+                    1.0,
+                ],
+                depth: [0.0; 3],
+                clip: (f64::NEG_INFINITY, f64::INFINITY),
+            };
+            let (step, layout) = placed(&map, (src, s), out, resampler, dst)?;
+            (step, Shape { rect: out, layout })
+        }
+    })
+}
+
+pub(crate) fn sequence(
+    s: &crate::graph::nodes::time::sequence::Sequence,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let normal = crate::color::grade::Blend::NORMAL;
+    let layout = Layout::Image {
+        channels: 3,
+        alpha: true,
+        colour: s.colour,
+        basis: Basis::WORKING,
+    };
+    let over = |opacity: f32, src: Option<Buf>, rgb: [f32; 3]| -> Result<Step, PixlError> {
+        let fields = match blend_fields(COMPOSITE.pack(), &normal, false, s.colour, opacity)? {
+            Ok(p) => p,
+            Err(why) => return Err(PixlError::invariant(cx.field, why)),
+        };
+        let solid = src.is_none();
+        let fields = fields
+            .u("under_in_place", 1)
+            .u("over_solid", u32::from(solid))
+            .v3("over_rgb", rgb)
+            // `Sequence`'s layers are Normal.
+            .u("dissolve", 0)
+            .v3("frame", [0.0; 3]);
+        Ok(Step::Kernel(step(
+            &COMPOSITE,
+            Buf::Output,
+            [None, src, None],
+            fields,
+        )?))
+    };
+    let mut steps = vec![Step::Kernel(step(
+        &SOLID,
+        Buf::Output,
+        [None, None, None],
+        SOLID.pack().v3("rgb", [0.0; 3]).f("alpha", 0.0),
+    )?)];
+    let mut buffers: Vec<Shape> = Vec::new();
+    let mut ports: Vec<(usize, usize)> = cx
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(k, (p, _))| (*p, k))
+        .collect();
+    ports.sort_by_key(|(p, _)| *p);
+    for (port, k) in ports {
+        let Some(c) = s.clips.get(port) else {
+            return Err(PixlError::invariant(cx.field, "a clip port holds no image"));
+        };
+        let (fade, dip) = c.at(cx.plan.at);
+        if let Some((colour, weight)) = dip {
+            steps.push(over(weight, None, colour)?);
+        }
+        let (mut from, mut shape) = (Buf::Input(k), cx.inputs[k].1);
+        for motion in c.moves(cx.plan.at, s.canvas) {
+            let to = Buf::Work(buffers.len());
+            let (step, moved) = move_clip(motion, (from, shape), cx.out, to.clone())?;
+            steps.push(Step::Kernel(step));
+            buffers.push(moved);
+            (from, shape) = (to, moved);
+        }
+        steps.push(over(c.opacity * fade, Some(from), [0.0; 3])?);
+    }
+    Ok(GpuKernel::Work(GpuWork {
+        buffers,
+        steps,
+        ..GpuWork::of(layout)
+    }))
+}
+
+/// `frame_blend::blend_images` on the device: the inputs on port 0 with
+/// `weights` (in order; extra inputs past the weights are left out, as
+/// there), accumulated in the scratch, then divided out.
+fn blend_images(cx: &GpuCx, weights: &[f64]) -> Result<GpuKernel, PixlError> {
+    let images: Vec<(usize, Shape)> = cx
+        .inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, _))| *p == 0)
+        .map(|(k, (_, s))| (k, *s))
+        .take(weights.len())
+        .collect();
+    let Some(&(_, first)) = images.first() else {
+        return Err(PixlError::invalid("source", "no image to blend"));
+    };
+    let weights = &weights[..images.len()];
+    let total: f64 = weights.iter().sum();
+    if total.is_nan() || total <= 0.0 {
+        return Err(PixlError::invalid("source", "the weights sum to 0"));
+    }
+    if images.iter().any(|(_, s)| {
+        !matches!(
+            (s.layout, first.layout),
+            (Layout::Image { channels: a, colour: ca, .. }, Layout::Image { channels: b, colour: cb, .. })
+                if a == b && ca == cb
+        )
+    }) {
+        return Err(PixlError::invalid(
+            "source",
+            "the blended frames differ in channel count or colour state",
+        ));
+    }
+    let any_alpha = images
+        .iter()
+        .any(|(_, s)| cut_layout(*s, cx.out).has_alpha());
+    let output = match first.layout {
+        Layout::Image {
+            channels, colour, ..
+        } => Layout::Image {
+            channels,
+            alpha: any_alpha,
+            colour,
+            basis: Basis::WORKING,
+        },
+        Layout::Plane { .. } => return Err(PixlError::invariant(cx.field, "a plane to blend")),
+    };
+    let stage = |stage: u32, weight: f64, src: Option<Buf>| {
+        step(
+            &WEIGHTED_SUM,
+            Buf::Output,
+            [src, None, None],
+            WEIGHTED_SUM
+                .pack()
+                .u("stage", stage)
+                .f("weight", weight as f32)
+                .f("weight_total", total as f32),
+        )
+        .map(Step::Kernel)
+    };
+    let mut steps = vec![stage(0, 0.0, None)?];
+    for ((k, _), w) in images.iter().zip(weights) {
+        steps.push(stage(1, *w, Some(Buf::Input(*k)))?);
+    }
+    steps.push(stage(2, 0.0, None)?);
+    Ok(GpuKernel::Work(GpuWork {
+        scratch: cx.out.pixels() as u64 * 4,
+        steps,
+        ..GpuWork::of(output)
+    }))
+}
+
+pub(crate) fn frame_blend(
+    f: &crate::graph::nodes::time::frame_blend::FrameBlend,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    blend_images(cx, &f.weights())
+}
+
+pub(crate) fn shutter_integrate(
+    _: &crate::graph::nodes::time::shutter_integrate::ShutterIntegrate,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let n = cx.inputs.iter().filter(|(p, _)| *p == 0).count();
+    blend_images(cx, &vec![1.0; n])
+}
+
+/// One per-sample plane operation (`PLANE_ALGEBRA`'s numbering) over the
+/// plane on port 0 (and port 1 for the two-input ones), cut to the output.
+pub(super) fn algebra(
+    cx: &GpuCx,
+    operation: u32,
+    amount: f32,
+    second: bool,
+) -> Result<GpuKernel, PixlError> {
+    let (a, _) = cx.plane(0)?;
+    let b = if second {
+        Some(Buf::Input(cx.plane(1)?.0))
+    } else {
+        None
+    };
+    Ok(GpuWork::one(
+        Layout::Plane {
+            role: PlaneRole::Coverage,
+        },
+        step(
+            &PLANE_ALGEBRA,
+            Buf::Output,
+            [Some(Buf::Input(a)), b, None],
+            PLANE_ALGEBRA
+                .pack()
+                .u("operation", operation)
+                .f("amount", amount),
+        )?,
+    ))
+}
+
+pub(crate) fn plane_combine(
+    c: &crate::graph::nodes::planes::plane_combine::PlaneCombine,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let operation = match c.mode {
+        MaskMode::Add => 0,
+        MaskMode::Subtract => 1,
+        MaskMode::Intersect => 2,
+    };
+    algebra(cx, operation, 0.0, true)
+}
+
+pub(crate) fn plane_invert(
+    _: &crate::graph::nodes::planes::plane_invert::PlaneInvert,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    algebra(cx, 3, 0.0, false)
+}
+
+pub(crate) fn plane_opacity(
+    o: &crate::graph::nodes::planes::plane_opacity::PlaneOpacity,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    algebra(cx, 4, o.opacity, false)
+}
+
+pub(crate) fn plane_contrast(
+    c: &crate::graph::nodes::planes::plane_contrast::PlaneContrast,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    algebra(cx, 5, c.contrast, false)
+}
+
+pub(crate) fn plane_curve(
+    c: &crate::graph::nodes::planes::plane_curve::PlaneCurve,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (a, _) = cx.plane(0)?;
+    Ok(GpuKernel::Work(GpuWork {
+        uploads: table(c.values.iter().map(|v| v.to_bits()).collect()),
+        steps: vec![Step::Kernel(step(
+            &PLANE_ALGEBRA,
+            Buf::Output,
+            [Some(Buf::Input(a)), Some(Buf::Upload(0)), None],
+            PLANE_ALGEBRA
+                .pack()
+                .u("operation", 9)
+                .f("amount", (c.values.len() - 1) as f32),
+        )?)],
+        ..GpuWork::of(Layout::Plane {
+            role: PlaneRole::Coverage,
+        })
+    }))
+}
+
+/// The alpha, or the luma by these weights of the light after `encode`.
+fn to_plane(
+    cx: &GpuCx,
+    luma: Option<[f32; 3]>,
+    encode: &AnalyticParts,
+) -> Result<GpuKernel, PixlError> {
+    let (k, _, ch, _, _) = cx.image(0)?;
+    let weights = match (luma, ch) {
+        (Some(_), 1) => Some([1.0, 0.0, 0.0]),
+        (w, _) => w,
+    };
+    Ok(GpuWork::one(
+        Layout::Plane {
+            role: PlaneRole::Coverage,
+        },
+        step(
+            &TO_PLANE,
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            TO_PLANE
+                .pack()
+                .u("luma_on", u32::from(weights.is_some()))
+                .v3("luma", weights.unwrap_or([0.0; 3]))
+                .moved("encode", encode),
+        )?,
+    ))
+}
+
+pub(crate) fn set_alpha(
+    _: &crate::graph::nodes::comp::set_alpha::SetAlpha,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, channels, colour, basis) = match cx.input(0) {
+        Some((
+            k,
+            Shape {
+                layout:
+                    Layout::Image {
+                        channels,
+                        colour,
+                        basis,
+                        ..
+                    },
+                ..
+            },
+        )) => (k, channels, colour, basis),
+        Some(_) | None => return Err(PixlError::invariant(cx.field, "no image")),
+    };
+    let plane = match cx.input(1) {
+        Some(_) => Some(Buf::Input(cx.plane(1)?.0)),
+        None => None,
+    };
+    Ok(GpuWork::one(
+        Layout::Image {
+            channels,
+            alpha: plane.is_some(),
+            colour,
+            basis,
+        },
+        step(
+            &SET_ALPHA,
+            Buf::Output,
+            [Some(Buf::Input(k)), plane, None],
+            SET_ALPHA.pack(),
+        )?,
+    ))
+}
+
+pub(crate) fn alpha_to_plane(
+    _: &crate::graph::nodes::comp::alpha_to_plane::AlphaToPlane,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    to_plane(cx, None, &AnalyticParts::SAME)
+}
+
+pub(crate) fn luma_to_plane(
+    _: &crate::graph::nodes::comp::luma_to_plane::LumaToPlane,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let luma = crate::color::pixlrgb::luma();
+    to_plane(cx, Some(luma), &AnalyticParts::SAME)
+}
+
+pub(crate) fn encoded_luma_to_plane(
+    e: &crate::graph::nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (_, _, channels, _, _) = cx.image(0)?;
+    if channels != 3 {
+        return Err(PixlError::invalid("inputs", "the image must be RGB"));
+    }
+    match e.encode()?.analytic_parts() {
+        Some(encode) => to_plane(cx, Some(e.weights), &encode),
+        None => Err(PixlError::invariant(cx.field, "sRGB has no kernel words")),
+    }
+}
+
+/// The most copies of a cell one pixel may read: past it a dispatch runs long
+/// enough for a driver to stop it.
+const PIXEL_COPIES: f64 = 1024.0;
+
+pub(crate) fn tile_image(
+    t: &crate::graph::nodes::document::tile_image::TileImage,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, channels, _, _) = cx.image(0)?;
+    if channels != 3 {
+        return Err(PixlError::invalid("inputs", "the cell must be RGB"));
+    }
+    t.copies(s.rect, cx.out)?;
+    let (first, last) = t.copies(s.rect, Rect::new(cx.out.x, cx.out.y, 1, 1))?;
+    let each = (last[0] - first[0] + 1.0) * (last[1] - first[1] + 1.0);
+    if each > PIXEL_COPIES {
+        return Ok(GpuKernel::none(format!(
+            "up to {each} copies of the cell meet at a pixel; the kernel lays {PIXEL_COPIES}"
+        )));
+    }
+    let back = t
+        .inverse()
+        .ok_or_else(|| PixlError::invalid("steps", "must span the plane"))?;
+    let pair = |x: f64, y: f64| [x as f32, y as f32];
+    let fields = TILE_IMAGE
+        .pack()
+        .u("kernel", kernel_of(t.resampler, "resampler")?)
+        .f("margin", t.margin() as f32)
+        .v2("origin", pair(t.origin[0], t.origin[1]))
+        .v2("step_i", pair(t.steps[0][0], t.steps[0][1]))
+        .v2("step_j", pair(t.steps[1][0], t.steps[1][1]))
+        .v2("back_x", pair(back[0], back[1]))
+        .v2("back_y", pair(back[3], back[4]));
+    Ok(GpuWork::one(
+        painted(crate::graph::nodes::document::DOCUMENT_COLOUR, true),
+        step(
+            &TILE_IMAGE,
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            fields,
+        )?,
+    ))
+}
+
+/// The most edge tests one sub-scanline of one pixel may cost at worst:
+/// `polygon.wgsl` walks every edge once, and once more for each crossing
+/// inside the pixel. Past it a dispatch can run long enough for a driver to
+/// stop it.
+const POLYGON_TESTS: u64 = 1 << 22;
+
+/// That worst case for `edges` (`y_lo, y_hi, …` five words each): the edges,
+/// times one more than the most a scanline crosses at once.
+fn polygon_tests(edges: &[f32]) -> u64 {
+    let mut ends: Vec<(f32, i32)> = edges
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .flat_map(|e| [(e[0], 1), (e[1], -1)])
+        .collect();
+    // An edge is live on `y_lo <= y < y_hi`: at one `y`, ends before starts.
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let (mut live, mut most) = (0i64, 0i64);
+    for (_, step) in ends {
+        live += i64::from(step);
+        most = most.max(live);
+    }
+    (edges.len() as u64 / 5).saturating_mul(most as u64 + 1)
+}
+
+/// A generator's shape, when it is a closed-form gradient or ellipse, on
+/// its frame (the `frame` port's extent), over the output.
+pub(crate) fn generator<G: Generator>(g: &G, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let Some(frame) = cx.plan.input_extent(crate::graph::nodes::planes::FRAME) else {
+        return Err(PixlError::invariant(
+            cx.field,
+            "no frame to make a mask for",
+        ));
+    };
+    let (w, h) = (frame.width, frame.height);
+    let space = || {
+        g.space()
+            .ok_or_else(|| PixlError::invariant(cx.field, "a shape that reads names no space"))
+    };
+    let gradient = match &g.shape() {
+        MaskShape::LinearGradient(l) => mask_run::plan_linear(l, w, h).0,
+        MaskShape::RadialGradient(r) => mask_run::plan_radial(r, w, h).0,
+        MaskShape::BidirectionalGradient(b) => mask_run::plan_bidirectional(b, "gradient", w, h)?.0,
+        MaskShape::Polygon(p) => {
+            let (fw, fh) = (w as f32, h as f32);
+            let mut edges = Vec::new();
+            for c in &p.contours {
+                let pts: Vec<(f32, f32)> = c.points.iter().map(|q| (q.x * fw, q.y * fh)).collect();
+                for (k, &(ax, ay)) in pts.iter().enumerate() {
+                    let (bx, by) = pts[(k + 1) % pts.len()];
+                    let (y_lo, y_hi, x_lo, dir) = match ay < by {
+                        true => (ay, by, ax, 1.0),
+                        false => (by, ay, bx, -1.0),
+                    };
+                    if ay != by {
+                        edges.extend([y_lo, y_hi, x_lo, (bx - ax) / (by - ay), dir]);
+                    }
+                }
+            }
+            let tests = polygon_tests(&edges);
+            if tests > POLYGON_TESTS {
+                return Ok(GpuKernel::none(format!(
+                    "a polygon of {} edges, so many across one line that a pixel may test {tests}; the kernel tests {POLYGON_TESTS}",
+                    edges.len() / 5
+                )));
+            }
+            let count = u32::try_from(edges.len() / 5)
+                .map_err(|_| PixlError::invalid("shape", "more edges than a GPU word counts"))?;
+            let fields = POLYGON
+                .pack()
+                .v2("frame_origin", [frame.x as f32, frame.y as f32])
+                .f("frame_width", fw)
+                .u(
+                    "rule",
+                    match p.fill_rule {
+                        crate::color::mask::FillRule::NonZero => 0,
+                        crate::color::mask::FillRule::EvenOdd => 1,
+                    },
+                )
+                .u("count", count)
+                .array("edges", &edges);
+            return Ok(GpuWork::one(
+                Layout::Plane {
+                    role: PlaneRole::Coverage,
+                },
+                step(&POLYGON, Buf::Output, [None, None, None], fields)?,
+            ));
+        }
+        MaskShape::Range(key) => return mask::range(key, space()?, cx),
+        MaskShape::Edges(key) => return mask::edges(key, space()?, frame, cx),
+        MaskShape::Strokes(s) => return paint::mask(s, frame, cx),
+        MaskShape::Raster(_) | MaskShape::DepthRange(_) => {
+            return mask::file(&one_shape(g), frame, cx);
+        }
+        MaskShape::Wand(_) => {
+            return Ok(GpuKernel::none(
+                "the wand floods from its seed in order, a serial walk",
+            ));
+        }
+    };
+    let f = |p: (f64, f64)| [p.0 as f32, p.1 as f32];
+    let base = MASK_GRADIENT.pack();
+    let fields = match gradient {
+        Gradient::Linear { from, d, dd, ramp } => base
+            .u("shape", 0)
+            .v2("frame_origin", [frame.x as f32, frame.y as f32])
+            .v2("from", f(from))
+            .v2("d", f(d))
+            .f("dd", dd as f32)
+            .f("k", 0.0)
+            .v2("centre", [0.0; 2])
+            .v2("sin_cos", [0.0; 2])
+            .v2("radii", [1.0; 2])
+            .f("feather", 0.0)
+            .u(
+                "smoothstep",
+                u32::from(ramp == crate::color::mask::Ramp::Smoothstep),
+            ),
+        Gradient::Bidirectional {
+            from,
+            d,
+            dd,
+            k,
+            ramp,
+        } => base
+            .u("shape", 1)
+            .v2("frame_origin", [frame.x as f32, frame.y as f32])
+            .v2("from", f(from))
+            .v2("d", f(d))
+            .f("dd", dd as f32)
+            .f("k", k as f32)
+            .v2("centre", [0.0; 2])
+            .v2("sin_cos", [0.0; 2])
+            .v2("radii", [1.0; 2])
+            .f("feather", 0.0)
+            .u(
+                "smoothstep",
+                u32::from(ramp == crate::color::mask::Ramp::Smoothstep),
+            ),
+        Gradient::Radial {
+            centre,
+            sin,
+            cos,
+            a,
+            b,
+            feather,
+            ramp,
+        } => base
+            .u("shape", 2)
+            .v2("frame_origin", [frame.x as f32, frame.y as f32])
+            .v2("from", [0.0; 2])
+            .v2("d", [0.0; 2])
+            .f("dd", 1.0)
+            .f("k", 0.0)
+            .v2("centre", f(centre))
+            .v2("sin_cos", [sin as f32, cos as f32])
+            .v2("radii", [a as f32, b as f32])
+            .f("feather", feather as f32)
+            .u(
+                "smoothstep",
+                u32::from(ramp == crate::color::mask::Ramp::Smoothstep),
+            ),
+    };
+    Ok(GpuWork::one(
+        Layout::Plane {
+            role: PlaneRole::Coverage,
+        },
+        step(&MASK_GRADIENT, Buf::Output, [None, None, None], fields)?,
+    ))
+}
+
+/// A separable filter over the plane on port 0 as delivered (as the CPU's
+/// shapers filter the input's rectangle): `passes` rounds of `pass_x` then
+/// `pass_y` into work buffer 0, the fields of round `r` from
+/// `fields(r, last)`; then `last`, which takes that buffer to the output.
+pub(super) fn separable(
+    cx: &GpuCx,
+    spec: &'static OpSpec,
+    passes: u32,
+    last: KernelStep,
+    fields: impl Fn(u32, bool) -> Pack,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s) = cx.plane(0)?;
+    let mut steps = Vec::new();
+    for r in 0..passes {
+        let last = r + 1 == passes;
+        for entry in spec.template.entries() {
+            steps.push(Step::Kernel(KernelStep {
+                spec,
+                entry,
+                threads: Threads::Destination,
+                dst: Buf::Work(0),
+                sources: [Some(Buf::Input(k)), None, None],
+                fields: fields(r, last).done()?,
+            }));
+        }
+    }
+    steps.push(Step::Kernel(last));
+    Ok(GpuKernel::Work(GpuWork {
+        buffers: vec![s],
+        scratch: s.rect.pixels() as u64,
+        steps,
+        ..GpuWork::of(s.layout)
+    }))
+}
+
+pub(crate) fn plane_blur(
+    b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let sigma = f64::from(b.sigma) * cx.plan.scale.to_f64();
+    let k = ((3.0 * sigma).ceil() as i64).max(1);
+    let s2 = 2.0 * sigma * sigma;
+    let total: f64 = (-k..=k).map(|j| (-((j * j) as f64) / s2).exp()).sum();
+    let most = match cx.plane(0)?.1.layout.bounded_from(1) {
+        0 => 1.0,
+        _ => f32::MAX,
+    };
+    separable(
+        cx,
+        &GAUSSIAN,
+        1,
+        cut(Buf::Work(0), Buf::Output)?,
+        |_, last| {
+            GAUSSIAN
+                .pack()
+                .i("radius", k as i32)
+                .f("two_sigma_squared", s2 as f32)
+                .f("total", total as f32)
+                .f("most", most)
+                .u("from_output", 0)
+                .u("last", u32::from(last))
+        },
+    )
+}
+
+pub(crate) fn plane_feather(
+    f: &crate::graph::nodes::planes::plane_feather::PlaneFeather,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (Some(frame), Some((_, s))) = (cx.plan.input_extent(0), cx.input(0)) else {
+        return Err(PixlError::invariant(cx.field, "no plane to shape"));
+    };
+    let px = f.feather.pixels(frame.width, frame.height);
+    if px > frame.width.min(frame.height) as usize / 2 {
+        return Err(PixlError::invalid(
+            "feather.radius",
+            format!("{px} px is more than half the frame's shorter side; lower it"),
+        ));
+    }
+    let window = crate::graph::nodes::planes::window_of(frame, s.rect);
+    let e = crate::color::mask_raster::Edges::of(&window, f.feather.edge);
+    let extend = |x: crate::color::mask::FeatherEdge| match x {
+        crate::color::mask::FeatherEdge::Extend => 1.0,
+        crate::color::mask::FeatherEdge::Zero => 0.0,
+    };
+    let sides = [
+        extend(e.left),
+        extend(e.right),
+        extend(e.top),
+        extend(e.bottom),
+    ];
+    boxes(cx, px, sides, cut(Buf::Work(0), Buf::Output)?)
+}
+
+/// `mask_raster::feather`'s three box passes of radius `r`, each side 1
+/// where the taps past it are left out, then `last`.
+pub(super) fn boxes(
+    cx: &GpuCx,
+    r: usize,
+    extend: [f32; 4],
+    last: KernelStep,
+) -> Result<GpuKernel, PixlError> {
+    separable(cx, &FEATHER, 3, last, |round, end| {
+        FEATHER
+            .pack()
+            .i("radius", r as i32)
+            .array("extend", &extend)
+            .u("from_output", u32::from(round > 0))
+            .u("last", u32::from(end))
+    })
+}
+
+pub(crate) fn gpu_frame_read(
+    r: &crate::graph::nodes::gpu_frame_read::GpuFrameRead,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let Some(frame) = cx.frames.get(&r.key) else {
+        return Err(PixlError::invalid(
+            "key",
+            format!("no GPU frame {:?} on the render's GpuTarget", r.key),
+        ));
+    };
+    if !Arc::ptr_eq(frame.session(), cx.session) {
+        return Err(PixlError::invalid(
+            "key",
+            format!(
+                "the GPU frame {:?} lives on another session than the render's",
+                r.key
+            ),
+        ));
+    }
+    let spec = frame.spec();
+    if Rect::new(0, 0, spec.width, spec.height) != cx.out {
+        return Ok(GpuKernel::none(
+            "a region of a GPU frame: render its whole extent",
+        ));
+    }
+    let fields = FRAME_INGEST
+        .pack()
+        .u("channels", if spec.alpha { 4 } else { 3 })
+        .u("f16", u32::from(spec.sample == GpuSample::F16))
+        .u("row", frame.row);
+    Ok(GpuWork::one(
+        Layout::Image {
+            channels: 3,
+            alpha: spec.alpha,
+            colour: r.colour,
+            basis: Basis::WORKING,
+        },
+        step(
+            &FRAME_INGEST,
+            Buf::Output,
+            [Some(Buf::Frame(frame.clone())), None, None],
+            fields,
+        )?,
+    ))
+}
+
+// ── The gather template's kinds (wave 2, item 1) ────────────────────────────
+
+/// A canvas coordinate as the descriptors' i32, refused past it.
+pub(super) fn i32_of(v: i64) -> Result<i32, PixlError> {
+    i32::try_from(v).map_err(|_| {
+        PixlError::invalid(
+            "inputs",
+            "a canvas coordinate past what the GPU's 32-bit descriptors hold",
+        )
+    })
+}
+
+/// The kernel word of a node's resampler, refused by its field for `Ai`.
+pub(super) fn kernel_of(r: crate::request::Resampler, field: &str) -> Result<u32, PixlError> {
+    kernel_word(r).ok_or_else(|| {
+        PixlError::invalid(
+            field,
+            "Ai is a model; state Nearest, Bilinear, CatmullRom or Lanczos3",
+        )
+    })
+}
+
+/// What a gather reads: its sampler, kernel, the box (inclusive canvas
+/// pixels) taps are held to, and whether the source's alpha is read.
+pub(super) struct Reading {
+    pub sampler: Sampler,
+    pub kernel: u32,
+    pub bounds: [i64; 4],
+    pub alpha_in: bool,
+}
+
+/// One gather into `dst`: the template's words, then the spec's.
+pub(super) fn gather(
+    spec: &'static OpSpec,
+    read: Reading,
+    dst: Buf,
+    sources: [Option<Buf>; 3],
+    fields: impl FnOnce(Pack) -> Pack,
+) -> Result<KernelStep, PixlError> {
+    let [lx, ly, hx, hy] = read.bounds;
+    let pack = spec
+        .pack()
+        .u("sampler", read.sampler.word())
+        .u("kernel", read.kernel)
+        .i("lo_x", i32_of(lx)?)
+        .i("lo_y", i32_of(ly)?)
+        .i("hi_x", i32_of(hx)?)
+        .i("hi_y", i32_of(hy)?)
+        .u("alpha_in", u32::from(read.alpha_in));
+    step(spec, dst, sources, fields(pack))
+}
+
+/// `warp_image`'s source box: the delivered rectangle inside its
+/// one-pixel transparent border.
+fn bordered(r: Rect) -> [i64; 4] {
+    [r.x - 1, r.y - 1, r.right(), r.bottom()]
+}
+
+/// A rectangle's own pixels as a box.
+fn inner(r: Rect) -> [i64; 4] {
+    [r.x, r.y, r.right() - 1, r.bottom() - 1]
+}
+
+/// `warp_image`'s output: the input's channels, colour and planes, with
+/// alpha.
+fn warped(s: Shape) -> Layout {
+    match s.layout {
+        Layout::Image {
+            channels,
+            colour,
+            basis,
+            ..
+        } => Layout::Image {
+            channels,
+            alpha: true,
+            colour,
+            basis,
+        },
+        plane @ Layout::Plane { .. } => plane,
+    }
+}
+
+/// The effects' `render` output: RGB, alpha when the input has it, frame
+/// planes.
+pub(super) fn painted(colour: ColourState, alpha: bool) -> Layout {
+    Layout::Image {
+        channels: 3,
+        alpha,
+        colour,
+        basis: Basis::WORKING,
+    }
+}
+
+pub(super) fn f32s(v: impl IntoIterator<Item = f64>) -> Vec<f32> {
+    v.into_iter().map(|x| x as f32).collect()
+}
+
+fn mat3(m: &[f64; 9]) -> [[f32; 3]; 3] {
+    [
+        [m[0] as f32, m[1] as f32, m[2] as f32],
+        [m[3] as f32, m[4] as f32, m[5] as f32],
+        [m[6] as f32, m[7] as f32, m[8] as f32],
+    ]
+}
+
+/// An infinite clip plane as the largest finite f32 (the shader's
+/// comparisons see no infinity).
+fn finite(v: f64) -> f32 {
+    (v as f32).clamp(f32::MIN, f32::MAX)
+}
+
+/// `src` (of shape `s`) through `map` into `dst`, and what that makes
+/// (`PlaneMap::place`): at the identity, its own samples cut.
+pub(super) fn placed(
+    map: &crate::graph::nodes::place::PlaneMap,
+    (src, s): (Buf, Shape),
+    out: Rect,
+    resampler: crate::request::Resampler,
+    dst: Buf,
+) -> Result<(KernelStep, Layout), PixlError> {
+    if map.is_identity() {
+        return Ok((cut(src, dst)?, cut_layout(s, out)));
+    }
+    let inv = crate::graph::nodes::transform3::inv3(&map.h)
+        .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
+    let clip_on = map.clip.0.is_finite() || map.clip.1.is_finite();
+    let step = gather(
+        &PLACE,
+        Reading {
+            sampler: Sampler::Kernel,
+            kernel: kernel_of(resampler, "resampler")?,
+            bounds: bordered(s.rect),
+            alpha_in: true,
+        },
+        dst,
+        [Some(src), None, None],
+        |f| {
+            f.m3("inv", mat3(&inv))
+                .v3("depth", map.depth.map(|v| v as f32))
+                .u("clip_on", u32::from(clip_on))
+                .v2("clip", [finite(map.clip.0), finite(map.clip.1)])
+        },
+    )?;
+    Ok((step, warped(s)))
+}
+
+pub(crate) fn place(
+    p: &crate::graph::nodes::place::Place,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, _, _) = cx.image(0)?;
+    let map = p.map(&cx.plan)?;
+    let (step, layout) = placed(&map, (Buf::Input(k), s), cx.out, p.resampler, Buf::Output)?;
+    Ok(GpuWork::one(layout, step))
+}
+
+pub(crate) fn liquify(
+    l: &crate::graph::nodes::document::liquify::Liquify,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, _, _) = cx.image(0)?;
+    let Some(e) = cx.plan.input_extent(0) else {
+        return Err(PixlError::invariant(cx.field, "no image to liquify"));
+    };
+    // `document::liquify_displacement`'s dabs, placed on the content box.
+    let [x0, y0, x1, y1] = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let shorter = bw.min(bh);
+    let dabs: Vec<f64> = if e.is_empty() || shorter <= 0.0 {
+        Vec::new()
+    } else {
+        l.strokes
+            .iter()
+            .flat_map(|st| &st.dabs)
+            .map(|d| (d, f64::from(d.radius) * shorter))
+            .filter(|(_, r)| *r > 0.0)
+            .flat_map(|(d, r)| {
+                [
+                    x0 + f64::from(d.x) * bw,
+                    y0 + f64::from(d.y) * bh,
+                    r,
+                    f64::from(d.push[0]),
+                    f64::from(d.push[1]),
+                ]
+            })
+            .collect()
+    };
+    Ok(GpuWork::one(
+        warped(s),
+        gather(
+            &LIQUIFY,
+            Reading {
+                sampler: Sampler::Kernel,
+                kernel: kernel_of(l.resampler, "resampler")?,
+                bounds: bordered(s.rect),
+                alpha_in: true,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            |f| {
+                f.f("diag", bw.hypot(bh) as f32)
+                    .u("count", (dabs.len() / 5) as u32)
+                    .array("dabs", &f32s(dabs))
+            },
+        )?,
+    ))
+}
+
+pub(crate) fn warp_grid(
+    g: &crate::graph::nodes::document::warp_grid::WarpGrid,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, _, _) = cx.image(0)?;
+    let Some(e) = cx.plan.input_extent(0) else {
+        return Err(PixlError::invariant(cx.field, "no image to warp"));
+    };
+    let rect = crate::graph::nodes::document::liquify::box_of(e).rect();
+    let offsets: Vec<f32> = g.grid.offsets.iter().flatten().copied().collect();
+    Ok(GpuWork::one(
+        warped(s),
+        gather(
+            &WARP_GRID,
+            Reading {
+                sampler: Sampler::Kernel,
+                kernel: kernel_of(g.resampler, "resampler")?,
+                bounds: bordered(s.rect),
+                alpha_in: true,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            |f| {
+                f.array("rect", &f32s(rect))
+                    .u("cols", g.grid.cols)
+                    .u("rows", g.grid.rows)
+                    .array("offsets", &offsets)
+            },
+        )?,
+    ))
+}
+
+pub(crate) fn mesh_warp(
+    m: &crate::graph::nodes::effects::mesh_warp::MeshWarp,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, alpha, colour) = cx.image(0)?;
+    let Some(frame) = cx.plan.input_extent(0) else {
+        return Err(PixlError::invariant(cx.field, "no image"));
+    };
+    let (w, h) = (f64::from(frame.width), f64::from(frame.height));
+    let offsets: Vec<f32> = m.offsets.iter().flatten().copied().collect();
+    Ok(GpuWork::one(
+        painted(colour, alpha),
+        gather(
+            &MESH_WARP,
+            Reading {
+                sampler: Sampler::BilinearClamp,
+                kernel: 1,
+                bounds: inner(s.rect),
+                alpha_in: alpha,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            |f| {
+                f.array("frame", &f32s([frame.x as f64, frame.y as f64, w, h]))
+                    .v2("d", [(w - 1.0).max(1.0) as f32, (h - 1.0).max(1.0) as f32])
+                    .u("cols", m.cols)
+                    .u("rows", m.rows)
+                    .array("offsets", &offsets)
+            },
+        )?,
+    ))
+}
+
+pub(crate) fn displacement(
+    d: &crate::graph::nodes::effects::displacement::Displacement,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, alpha, colour) = cx.image(0)?;
+    let (m, _, _, _, _) = cx.image(1)?;
+    let (Some(frame), Some(map)) = (cx.plan.input_extent(0), cx.plan.input_extent(1)) else {
+        return Err(PixlError::invariant(cx.field, "image and map needed"));
+    };
+    let rect = |r: Rect| f32s([r.x as f64, r.y as f64, r.width.into(), r.height.into()]);
+    Ok(GpuWork::one(
+        painted(colour, alpha),
+        gather(
+            &DISPLACEMENT,
+            Reading {
+                sampler: Sampler::BilinearClamp,
+                kernel: 1,
+                bounds: inner(s.rect),
+                alpha_in: alpha,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), Some(Buf::Input(m)), None],
+            |f| {
+                f.array("frame", &rect(frame))
+                    .array("map", &rect(map))
+                    .f("scale", d.scale)
+            },
+        )?,
+    ))
+}
+
+pub(crate) fn corner_pin(
+    c: &crate::graph::nodes::motion::corner_pin::CornerPin,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, _, _, colour) = cx.image(0)?;
+    for (i, p) in c.src.iter().chain(&c.dst).enumerate() {
+        if !p.iter().all(|v| v.is_finite()) {
+            let side = if i < 4 { "src" } else { "dst" };
+            return Err(PixlError::invalid(
+                &format!("{side}_corners[{}]", i % 4),
+                "must be finite",
+            ));
+        }
+    }
+    let h = crate::tracking::pin_homography(c.src, c.dst)?;
+    let origin = (i32_of(s.rect.x)?, i32_of(s.rect.y)?);
+    Ok(GpuWork::one(
+        painted(colour, true),
+        gather(
+            &CORNER_PIN,
+            Reading {
+                sampler: Sampler::BilinearTransparent,
+                kernel: 1,
+                bounds: inner(s.rect),
+                alpha_in: true,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            |f| f.m3("h", mat3(&h)).i("ox", origin.0).i("oy", origin.1),
+        )?,
+    ))
+}
+
+pub(crate) fn plane_offset(
+    o: &crate::graph::nodes::document::plane_offset::PlaneOffset,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s) = cx.plane(0)?;
+    let scale = cx.plan.scale.to_f64();
+    let d = o.offset.map(|v| (f64::from(v) * scale) as f32);
+    Ok(GpuWork::one(
+        s.layout,
+        gather(
+            &PLANE_OFFSET,
+            Reading {
+                sampler: Sampler::BilinearZero,
+                kernel: 1,
+                bounds: inner(s.rect),
+                alpha_in: false,
+            },
+            Buf::Output,
+            [Some(Buf::Input(k)), None, None],
+            |f| f.v2("d", d),
+        )?,
+    ))
+}
+
+pub(crate) fn framing(
+    f: &crate::graph::nodes::pipeline::framing::Framing,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    use crate::framing::Orientation;
+    use crate::graph::nodes::pipeline::framing::{rect_of, region};
+    let (k, s, _, alpha, _) = cx.image(0)?;
+    let plan = f.plan(&cx.plan, 1)?;
+    let crop = plan.crop();
+    let canvas = crate::graph::nodes::pipeline::canvas_at_origin(&cx.plan)?;
+    let [o, a, d] = f.framing.orientation.affine((canvas.width, canvas.height));
+    // The canvas pixel `(x, y)` past `from`, read where it was before the turn.
+    let turn = |from: (u32, u32), dst: Buf| {
+        let (x, y) = (i64::from(from.0), i64::from(from.1));
+        step(
+            &TURN,
+            dst,
+            [Some(Buf::Input(k)), None, None],
+            TURN.pack()
+                .i("ox", i32_of(o[0] + x * a[0] + y * d[0])?)
+                .i("oy", i32_of(o[1] + x * a[1] + y * d[1])?)
+                .i("ax", i32_of(a[0])?)
+                .i("ay", i32_of(a[1])?)
+                .i("dx", i32_of(d[0])?)
+                .i("dy", i32_of(d[1])?),
+        )
+    };
+    let Some(map) = &plan.map else {
+        return Ok(GpuWork::one(s.layout, turn((crop.x, crop.y), Buf::Output)?));
+    };
+    if plan.needs_alpha() && !alpha {
+        return Err(PixlError::grade(
+            "framing",
+            "Outside::Transparent reached the warp without an alpha channel",
+        ));
+    }
+    let (cw, ch) = plan.canvas;
+    let origin = (i32_of(crop.x.into())?, i32_of(crop.y.into())?);
+    let rot = map
+        .rotation
+        .as_ref()
+        .map_or([0.0; 4], |r| [r.cos, r.sin, r.cx, r.cy]);
+    let inv = map.inverse.map_or([0.0; 9], |m| {
+        [
+            m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+        ]
+    });
+    // A turned frame is turned first, on what the warp reads of it.
+    let (buffers, mut steps, from) = if f.framing.orientation == Orientation::Normal {
+        (Vec::new(), Vec::new(), Buf::Input(k))
+    } else {
+        let read = rect_of(region(&plan, cx.out, 1).source);
+        (
+            vec![Shape { rect: read, ..s }],
+            vec![Step::Kernel(turn((0, 0), Buf::Work(0))?)],
+            Buf::Work(0),
+        )
+    };
+    steps.push(Step::Kernel(gather(
+        &FRAMING,
+        Reading {
+            sampler: Sampler::Kernel,
+            kernel: kernel_of(plan.resampler, "framing.rotate_resampler")?,
+            bounds: [0, 0, i64::from(cw) - 1, i64::from(ch) - 1],
+            alpha_in: alpha,
+        },
+        Buf::Output,
+        [Some(from), None, None],
+        |p| {
+            p.i("ox", origin.0)
+                .i("oy", origin.1)
+                .u("rot_on", u32::from(map.rotation.is_some()))
+                .array("rot", &f32s(rot))
+                .u("inv_on", u32::from(map.inverse.is_some()))
+                .m3("inv", mat3(&inv))
+                .v2("centre", [cw as f32 / 2.0, ch as f32 / 2.0])
+                .u(
+                    "transparent",
+                    u32::from(plan.outside == Some(crate::framing::Outside::Transparent)),
+                )
+                .v2("canvas", [cw as f32, ch as f32])
+        },
+    )?));
+    Ok(GpuKernel::Work(GpuWork {
+        buffers,
+        steps,
+        ..GpuWork::of(s.layout)
+    }))
+}
+
+pub(crate) fn resample(
+    r: &crate::graph::nodes::pipeline::resample::Resample,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, s, ch, alpha, _) = cx.image(0)?;
+    let canvas = crate::graph::nodes::pipeline::canvas_at_origin(&cx.plan)?;
+    let units = u64::from(ch) + u64::from(alpha);
+    let fields = || {
+        RESAMPLE
+            .pack()
+            .u("kernel", kernel_word(r.resampler).unwrap_or(0))
+            .u("src_w", canvas.width)
+            .u("src_h", canvas.height)
+            .u("dst_w", r.width)
+            .u("dst_h", r.height)
+            .u("alpha_in", u32::from(alpha))
+            .done()
+    };
+    kernel_of(r.resampler, "resampler")?;
+    let across = cx.out.width.checked_mul(s.rect.height).ok_or_else(|| {
+        PixlError::invalid(
+            "width",
+            "the resize's across pass has more threads than a dispatch counts",
+        )
+    })?;
+    let pass = |entry: &'static str, threads: Threads| -> Result<Step, PixlError> {
+        Ok(Step::Kernel(KernelStep {
+            spec: &RESAMPLE,
+            entry,
+            threads,
+            dst: Buf::Output,
+            sources: [Some(Buf::Input(k)), None, None],
+            fields: fields()?,
+        }))
+    };
+    Ok(GpuKernel::Work(GpuWork {
+        scratch: u64::from(across) * units,
+        steps: vec![
+            pass("pass_x", Threads::Count(across))?,
+            pass("pass_y", Threads::Destination)?,
+        ],
+        ..GpuWork::of(s.layout)
+    }))
+}
+
+/// What a vector node's paint is multiplied by.
+enum Cover<'a> {
+    /// Nothing: every pixel the paint, the image opaque.
+    Opaque,
+    /// The coverage plane on port 0.
+    Plane,
+    /// The geometry on port 0, filled.
+    Fill,
+    /// The geometry on port 0, stroked.
+    Stroke(&'a crate::document::VectorStroke),
+}
+
+/// Flattened paths as `ops/flats.wgsl` reads them.
+pub(super) fn flat_words(flats: &[crate::document::Flat]) -> Vec<f32> {
+    use crate::document::PathOp;
+    flats
+        .iter()
+        .flat_map(|f| {
+            let op = match f.op {
+                PathOp::Combine => 0.0,
+                PathOp::Join => 1.0,
+                PathOp::Subtract => 2.0,
+                PathOp::Intersect => 3.0,
+                PathOp::Exclude => 4.0,
+            };
+            [f.pts.len() as f32, f32::from(u8::from(f.closed)), op]
+                .into_iter()
+                .chain(f.pts.iter().flat_map(|q| [q[0] as f32, q[1] as f32]))
+        })
+        .collect()
+}
+
+/// A stroke's runs as `ops/vector.wgsl` reads them.
+fn run_words(runs: &[crate::document::StrokeRun]) -> Vec<f32> {
+    use crate::document::LineCap;
+    let cap = |c| match c {
+        LineCap::Butt => 0.0,
+        LineCap::Round => 1.0,
+        LineCap::Square => 2.0,
+    };
+    runs.iter()
+        .flat_map(|r| {
+            [
+                r.pts.len() as f32,
+                f32::from(u8::from(r.closed)),
+                cap(r.caps[0]),
+                cap(r.caps[1]),
+                r.from as f32,
+                r.total as f32,
+            ]
+            .into_iter()
+            .chain(r.pts.iter().flat_map(|q| [q[0] as f32, q[1] as f32]))
+        })
+        .collect()
+}
+
+/// A document vector node on the device (`vector.wgsl`): the paint over
+/// the canvas at the render's scale times the cover.
+fn vector(
+    cx: &GpuCx,
+    canvas: [u32; 2],
+    paint: &crate::document::VectorPaint,
+    paint_field: &str,
+    cover: Cover,
+) -> Result<GpuKernel, PixlError> {
+    use crate::document::{FillRule, StrokeAlign, VectorPaint, flatten, stroke_runs};
+    let per_canvas = crate::graph::nodes::document::Proxy::of(canvas, cx.plan.scale).per_canvas;
+    let stops_of = |stops: &[crate::document::GradientStopPaint]| -> Vec<f32> {
+        stops
+            .iter()
+            .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2]])
+            .collect()
+    };
+    let mut uploads = Vec::new();
+    let (kind, a, b, radius, solid, stops) = match paint {
+        VectorPaint::Solid(c) => (0, [0.0; 2], [0.0; 2], 0.0, *c, Vec::new()),
+        VectorPaint::LinearGradient { stops, start, end } => {
+            (1, *start, *end, 0.0, [0.0; 3], stops_of(stops))
+        }
+        VectorPaint::RadialGradient {
+            stops,
+            centre,
+            radius,
+        } => (2, *centre, [0.0; 2], *radius, [0.0; 3], stops_of(stops)),
+        VectorPaint::Pattern { source, scale } => {
+            uploads = super::paint::tile_table(
+                (source, paint_field),
+                cx,
+                canvas,
+                per_canvas,
+                scale.map(f64::from),
+            )?;
+            (3, [0.0; 2], [0.0; 2], 0.0, [0.0; 3], Vec::new())
+        }
+    };
+    let geometry = match cx.plan.value(0) {
+        Some(crate::graph::Value::Geometry(path)) => Some(path),
+        _ => None,
+    };
+    let (mode, path) = match (&cover, geometry) {
+        (Cover::Opaque, _) => (0, None),
+        (Cover::Plane, _) => (1, None),
+        (Cover::Fill, Some(p)) => (2, Some(p)),
+        (Cover::Stroke(_), Some(p)) => (3, Some(p)),
+        (Cover::Fill | Cover::Stroke(_), None) => {
+            return Err(PixlError::invariant(cx.field, "no geometry to draw"));
+        }
+    };
+    let flats = path.map(|p| flatten(p)).unwrap_or_default();
+    let (width, opacity, align, profile, drawn, count) = match cover {
+        Cover::Stroke(s) => {
+            let runs = stroke_runs(&flats, s)?;
+            (
+                s.width,
+                s.opacity,
+                match s.align {
+                    StrokeAlign::Inside => 0,
+                    StrokeAlign::Center => 1,
+                    StrokeAlign::Outside => 2,
+                },
+                s.width_profile.as_ref().map_or(&[][..], |p| &p.points),
+                run_words(&runs),
+                runs.len(),
+            )
+        }
+        Cover::Opaque | Cover::Plane | Cover::Fill => {
+            (0.0, 1.0, 0, &[][..], flat_words(&flats), flats.len())
+        }
+    };
+    let head: Vec<f32> = stops
+        .iter()
+        .copied()
+        .chain(profile.iter().flat_map(|&(t, times)| [t, times]))
+        .collect();
+    let data = [&head[..], &drawn].concat();
+    let words = |n: usize| {
+        u32::try_from(n)
+            .map_err(|_| PixlError::invalid(cx.field, "more entries than a GPU word counts"))
+    };
+    let fields = VECTOR
+        .pack()
+        .u("mode", mode)
+        .u("paint", kind)
+        .v2("per_canvas", per_canvas.map(|v| v as f32))
+        .v2("a", a)
+        .v2("b", b)
+        .f("radius", radius)
+        .v3("solid", solid)
+        .u("stop_count", words(stops.len() / 4)?)
+        .u(
+            "rule",
+            u32::from(path.is_some_and(|p| p.fill_rule == FillRule::EvenOdd)),
+        )
+        .u("inverted", u32::from(path.is_some_and(|p| p.inverted)))
+        .f("width", width)
+        .f("opacity", opacity)
+        .u("align", align)
+        .u("profile_count", words(profile.len())?)
+        .u("flats", words(head.len())?)
+        .u("flat_count", words(count)?)
+        .array("data", &data);
+    let source = match cover {
+        Cover::Plane => Some(Buf::Input(cx.plane(0)?.0)),
+        Cover::Opaque | Cover::Fill | Cover::Stroke(_) => None,
+    };
+    let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
+    Ok(GpuKernel::Work(GpuWork {
+        uploads,
+        steps: vec![Step::Kernel(step(
+            &VECTOR,
+            Buf::Output,
+            [source, tile, None],
+            fields,
+        )?)],
+        ..GpuWork::of(Layout::Image {
+            channels: 3,
+            alpha: mode != 0,
+            colour: crate::graph::nodes::document::DOCUMENT_COLOUR,
+            basis: Basis::WORKING,
+        })
+    }))
+}
+
+pub(crate) fn vector_fill(
+    n: &crate::graph::nodes::document::vector_fill::VectorFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    vector(cx, n.canvas, &n.paint, "paint", Cover::Fill)
+}
+
+pub(crate) fn vector_stroke(
+    n: &crate::graph::nodes::document::vector_stroke::VectorStroke,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    vector(
+        cx,
+        n.canvas,
+        &n.stroke.paint,
+        "stroke.paint",
+        Cover::Stroke(&n.stroke),
+    )
+}
+
+pub(crate) fn paint_fill(
+    n: &crate::graph::nodes::document::paint_fill::PaintFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    vector(cx, n.canvas, &n.paint, "paint", Cover::Plane)
+}
+
+pub(crate) fn linear_gradient_fill(
+    n: &crate::graph::nodes::document::linear_gradient_fill::LinearGradientFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let paint = crate::document::VectorPaint::LinearGradient {
+        stops: n.stops.clone(),
+        start: n.start,
+        end: n.end,
+    };
+    vector(cx, n.canvas, &paint, "paint", Cover::Opaque)
+}
+
+pub(crate) fn ramp_fill(
+    n: &crate::graph::nodes::document::ramp_fill::RampFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    use crate::graph::nodes::document::ramp_fill::{Cone, RampShape, RampSpread};
+    let per_canvas = crate::graph::nodes::document::Proxy::of(n.canvas, cx.plan.scale).per_canvas;
+    let narrow = |v: [f64; 2]| v.map(|v| v as f32);
+    let rows = n.rows(&cx.plan)?.map(|r| r.map(|v| v as f32));
+    let (shape, start, axis, lead, focus_radius, growth) = match n.shape {
+        RampShape::Linear { from, to } => {
+            let run = [0, 1].map(|i| f64::from(to[i]) - f64::from(from[i]));
+            let whole = run[0] * run[0] + run[1] * run[1];
+            (0, from, narrow(run), whole, 0.0, 0.0)
+        }
+        RampShape::Radial {
+            centre,
+            radius,
+            focus,
+            focus_radius,
+        } => {
+            let c = Cone::of(centre, radius, focus, focus_radius);
+            (1, focus, narrow(c.axis), c.lead, focus_radius, c.growth)
+        }
+    };
+    let stops: Vec<f32> = n
+        .stops
+        .iter()
+        .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2], s.alpha])
+        .collect();
+    let count = u32::try_from(n.stops.len())
+        .map_err(|_| PixlError::invalid("stops", "more stops than a GPU word counts"))?;
+    let fields = RAMP
+        .pack()
+        .v2("per_canvas", narrow(per_canvas))
+        .v3("row_x", rows[0])
+        .v3("row_y", rows[1])
+        .u("shape", shape)
+        .u(
+            "spread",
+            match n.spread {
+                RampSpread::Pad => 0,
+                RampSpread::Reflect => 1,
+                RampSpread::Repeat => 2,
+            },
+        )
+        .v2("start", start)
+        .v2("axis", axis)
+        .f("lead", lead as f32)
+        .f("focus_radius", focus_radius)
+        .f("growth", growth as f32)
+        .u("stop_count", count)
+        .array("stops", &stops);
+    Ok(GpuKernel::Work(GpuWork {
+        steps: vec![Step::Kernel(step(
+            &RAMP,
+            Buf::Output,
+            [None, None, None],
+            fields,
+        )?)],
+        ..GpuWork::of(Layout::Image {
+            channels: 3,
+            alpha: n.stops.iter().any(|s| s.alpha < 1.0),
+            colour: crate::graph::nodes::document::DOCUMENT_COLOUR,
+            basis: Basis::WORKING,
+        })
+    }))
+}
+
+pub(crate) fn radial_gradient_fill(
+    n: &crate::graph::nodes::document::radial_gradient_fill::RadialGradientFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let paint = crate::document::VectorPaint::RadialGradient {
+        stops: n.stops.clone(),
+        centre: n.centre,
+        radius: n.radius,
+    };
+    vector(cx, n.canvas, &paint, "paint", Cover::Opaque)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `n` edges, each live on `[at(k), at(k) + 1)`.
+    fn edges(n: usize, at: impl Fn(usize) -> f32) -> Vec<f32> {
+        (0..n)
+            .flat_map(|k| [at(k), at(k) + 1.0, 0.0, 0.0, 1.0])
+            .collect()
+    }
+
+    #[test]
+    fn a_polygons_worst_pixel_is_its_edges_times_its_crossings() {
+        // Stacked end to end: one live at a time. All on one line: all live.
+        assert_eq!(polygon_tests(&edges(100, |k| k as f32)), 100 * 2);
+        assert_eq!(polygon_tests(&edges(100, |_| 0.0)), 100 * 101);
+        assert!(polygon_tests(&edges(4096, |k| k as f32)) <= POLYGON_TESTS);
+        assert!(polygon_tests(&edges(16384, |_| 0.0)) > POLYGON_TESTS);
+    }
+}
