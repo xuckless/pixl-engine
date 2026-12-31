@@ -36,7 +36,7 @@ jobs:
         with:
           models: ${{ inputs.suite == 'all' }}
       - if: inputs.suite == 'lib'
-        run: sh tests/models/fetch.sh --vocabulary && sh tests/models/fetch.sh --runtime
+        run: sh tests/models/fetch.sh --unit
       - if: inputs.suite == 'lib'
         run: cargo test --lib --profile ci --features enhance,vendored-jxl
       - if: inputs.suite == 'all'

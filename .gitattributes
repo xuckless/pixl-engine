@@ -1,13 +1,4 @@
-# Shipped, and checked by digest, exactly as they are: the licence texts, the
-# vendored LibRaw tree with PIXL's shim (packed beside the addon; cargo-about
-# holds LibRaw's licence to a SHA-256) and the notices template. A Windows
-# checkout must not turn their line endings into CRLF. PIXL's camera database
-# is embedded in the engine and pinned by SHA-256, and its licence ships.
-# PixlRGB's profiles are held to what the engine writes, byte for byte, and
-# its notice ships. LightCraft's MIT notice for the ported AHD ships.
-bindings/node/licences/** -text
-libraw-src/** -text
-ci/about.hbs -text
-data/camera-colour/** -text
-docs/pixlrgb/** -text
-licences/*.txt -text
+# Every file is checked out byte for byte as it was committed, on Windows too:
+# licences, vendored LibRaw, the camera database, PixlRGB's profiles, kernels
+# and schemas are all held to a digest or compared whole.
+* -text

@@ -1176,9 +1176,10 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
                         [1.5, 1.0],
                         [W as f32 - 1.0, 0.5],
                         [W as f32 - 1.5, H as f32 - 0.5],
-                        // Not 0.5: that edge runs through (1, 6), where
-                        // rounding alone says inside or out.
-                        [0.25, H as f32 - 1.0],
+                        // No pixel within 0.005 of an edge: at 0.5 and at 0.25
+                        // one lay exactly on it, where rounding alone says
+                        // inside or out.
+                        [0.3, H as f32 - 1.0],
                     ],
                 }),
                 &[("image", 1)],
@@ -3991,7 +3992,10 @@ fn cases_lens(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             "fisheye_stereographic",
             fisheye(
                 json!("Stereographic"),
-                json!({"PtLens": {"a": 0.0, "b": 0.02, "c": 0.01}}),
+                // At b = 0.02 one pixel gathers an alpha of 1.4e-5, beside
+                // the 1/65535 under which its colour is 0 by definition:
+                // rounding alone says which side.
+                json!({"PtLens": {"a": 0.0, "b": 0.025, "c": 0.01}}),
             ),
             "Transparent",
             "Bilinear",
