@@ -30,3 +30,8 @@ CFLAGS_aarch64_linux_android = "-ffp-contract=off"
 # For an older CPU: `RUSTFLAGS="-C target-cpu=x86-64" cargo build --release`.
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+# Windows: Microsoft's C runtime is built in, as libjxl's build already has it (the
+# linker refuses a mix), so pixl.dll needs no redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

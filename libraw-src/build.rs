@@ -59,6 +59,8 @@ fn main() {
             config.cxxflag(flag);
         }
     }
+    // The C runtime .cargo/config.toml builds in; read on Windows only.
+    config.define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded");
     // CMake's compiler check links a test program, which a cross build or a
     // sanitizer's flags break. A static archive is never linked here.
     config.define("CMAKE_TRY_COMPILE_TARGET_TYPE", "STATIC_LIBRARY");
