@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24">
+  <marker id="a" viewBox="0 0 10 10" refX="right" refY="50%" markerWidth="4" orient="auto-start-reverse">
+    <path d="M0 0L10 5L0 10z"/>
+  </marker>
+  <symbol id="s" viewBox="-2 -2 4 4" refX="center" refY="0"><circle r="2"/></symbol>
+  <path d="M2 2h0A6 6 0 0 1 14 2C16 4 18 4 20 2Zl4 4M8 8" stroke="red" marker="url(#a)" style="marker:url(#a)" paint-order="markers stroke" vector-effect="non-scaling-stroke"/>
+  <use href="#s" x="10" y="12" width="8" height="8"/>
+</svg>

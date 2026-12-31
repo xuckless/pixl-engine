@@ -19,7 +19,9 @@
 //! |---|---|
 //! | `<svg viewBox>` | canvas `round(w) × round(h)`; geometry translated by `−(minx, miny)`; 1 user unit = 1 px (the caller scales layers). Without a viewBox, plain/`px` `width`/`height` are the canvas. Without either, refused by `source.viewBox` — this importer requires one of them. |
 //! | `<g>`, `<a>` | Group transforms are **baked** into the children's geometry; a group with `opacity < 1`, a non-normal `mix-blend-mode`, or a `clip-path`/`mask` is an isolated `Subgraph` composited with them; any other group's children are composited straight onto the stack. The document's own `<svg>` is one such group. |
-//! | a nested `<svg>`, a `<symbol>` drawn by `<use>` | a viewport: `x`/`y`/`width`/`height` (those of the `<use>` first, 100 % where neither states them), `viewBox` and `preserveAspectRatio`, its content a `Subgraph` cut to it unless `overflow` is `visible` or `auto`. `refX`/`refY` are not read. |
+//! | a nested `<svg>`, a `<symbol>` drawn by `<use>` | a viewport: `x`/`y`/`width`/`height` (those of the `<use>` first, 100 % where neither states them), `viewBox` and `preserveAspectRatio`, its content a `Subgraph` cut to it unless `overflow` is `visible` or `auto`. A symbol's `refX`/`refY` (a number, a percentage or `left`/`center`/`right`, `top`/`center`/`bottom` of its `viewBox`) put that point where the viewport's top-left corner would be; a side not stated is not moved. |
+//! | `<marker>` with `marker-start`, `marker-mid`, `marker-end` and `marker` | on `path`, `line`, `polyline` and `polygon`: the marker's content drawn at each vertex as a viewport of `markerWidth` × `markerHeight`, with `viewBox`, `preserveAspectRatio` and `overflow`, its `refX`/`refY` on the vertex, scaled by the stroke width unless `markerUnits` is `userSpaceOnUse`, turned by `orient` (SVG 2 directions). Its style comes from the `<marker>` alone, not from what draws it or holds it. |
+//! | `paint-order`, `vector-effect: non-scaling-stroke` | fill, stroke and markers in the order stated; the stroke's width and dashes in canvas pixels, under any transform. |
 //! | `rect` (incl. `rx`/`ry`), `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` | `Vector` layers. `path` takes `M L H V C S Q T A Z`, absolute and relative, with arcs converted to cubics by the endpoint→centre parametrisation (SVG F.6.5, split at ≤ 90°; `rx`/`ry` of 0 is a line). Multiple subpaths fill together under `fill-rule` (`nonzero`/`evenodd`). |
 //! | `fill`/`stroke` attributes and inline `style=""` | `VectorPaint`/`VectorStroke`. Colours: `#rgb`, `#rrggbb`, `#rrggbbaa` (and `#rgba`), `rgb()`/`rgba()` (comma and space/slash forms), the CSS basic 16 named colours plus a common extended table (greys spelled both ways), `transparent`, and `currentColor` (the inherited `color`, black where none is stated, per spec). |
 //! | `<linearGradient>` / `<radialGradient>` fills and strokes | a `RampFill` seen through the shape's coverage: both kinds of units, `gradientTransform` (a skewed or squeezed radial one is an ellipse), the focal circle (`fx`/`fy`/`fr`), an alpha per stop, hard stops, `spreadMethod` and an `href` chain. Colours mix on sRGB codes, each stretch between stops as sixteen straight pieces in linear light. A focal circle that does not lie inside the outer one is moved in (noted). A box with no area paints nothing (noted). |
@@ -134,13 +136,21 @@ const MAX_COPIED: usize = 512 << 20;
 /// is CSS's; the attribute of that name is read.
 const UNREAD: &[&str] = &[
     "filter",
-    "marker",
-    "marker-start",
-    "marker-mid",
-    "marker-end",
-    "vector-effect",
-    "paint-order",
     "transform",
+];
+
+/// `refX` and `refY` with the keywords for the near and far sides.
+const REFERENCE: [(&str, [&str; 2]); 2] =
+    [("refX", ["left", "right"]), ("refY", ["top", "bottom"])];
+
+/// The properties naming the markers of the first, middle and last vertices.
+const MARKERS: [&str; 3] = ["marker-start", "marker-mid", "marker-end"];
+
+/// The words of `paint-order`, in the order it has where it states none.
+const PAINT_ORDER: [(&str, Phase); 3] = [
+    ("fill", Phase::Fill),
+    ("stroke", Phase::Stroke),
+    ("markers", Phase::Markers),
 ];
 
 /// The most `:not()`s one inside another a selector may hold.
@@ -1414,6 +1424,9 @@ struct Style {
     anchor: Anchor,
     /// `xml:space="preserve"`.
     preserve: bool,
+    /// The values of [`MARKERS`]; `None` for `none`.
+    markers: [Option<String>; 3],
+    order: [Phase; 3],
 }
 
 /// `text-anchor`.
@@ -1439,7 +1452,8 @@ impl Style {
             PaintVal::Url { .. } => false,
             PaintVal::None | PaintVal::Inherit | PaintVal::Unknown(_) => return false,
         };
-        !(opaque && stroke && self.fill_opacity == 1.0)
+        let fill_under = self.order.iter().find(|p| **p != Phase::Markers) == Some(&Phase::Fill);
+        !(opaque && stroke && fill_under && self.fill_opacity == 1.0)
     }
 }
 
@@ -1469,6 +1483,8 @@ impl Default for Style {
             word_spacing: 0.0,
             anchor: Anchor::Start,
             preserve: false,
+            markers: [None, None, None],
+            order: PAINT_ORDER.map(|p| p.1),
         }
     }
 }
@@ -2118,6 +2134,39 @@ fn corner(p: [f64; 2]) -> KF {
     }
 }
 
+/// A subpath as stated, for markers: every command ends at a vertex, those
+/// the knots leave out (a segment of no length) included.
+#[derive(Debug, Clone)]
+struct Run {
+    from: [f64; 2],
+    /// Whether `from` is a vertex of its own, which it is not where a command
+    /// follows a closepath.
+    starts: bool,
+    segs: Vec<Seg>,
+    closed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Seg {
+    to: [f64; 2],
+    /// The directions it leaves and arrives in; `None` for no length.
+    dirs: Option<[[f64; 2]; 2]>,
+}
+
+impl Seg {
+    /// The segment with the control points `p`, its ends first and last.
+    fn new(p: &[[f64; 2]]) -> Seg {
+        let (from, to) = (p[0], p[p.len() - 1]);
+        let towards = |a: [f64; 2], b: [f64; 2]| (a != b).then(|| [b[0] - a[0], b[1] - a[1]]);
+        let leaves = p.iter().find_map(|c| towards(from, *c));
+        let arrives = p.iter().rev().find_map(|c| towards(*c, to));
+        Seg {
+            to,
+            dirs: leaves.zip(arrives).map(|(a, b)| [a, b]),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct BSub {
     knots: Vec<KF>,
@@ -2133,9 +2182,74 @@ struct PathB {
     cur: Option<BSub>,
     at: [f64; 2],
     sub_start: [f64; 2],
+    runs: Vec<Run>,
 }
 
 impl PathB {
+    /// `seg` from the current point, on the run it belongs to.
+    fn mark(&mut self, seg: Seg) {
+        if self.runs.last().is_none_or(|r| r.closed) {
+            self.runs.push(Run {
+                from: self.at,
+                starts: false,
+                segs: Vec::new(),
+                closed: false,
+            });
+        }
+        if let Some(run) = self.runs.last_mut() {
+            run.segs.push(seg);
+        }
+    }
+
+    /// Each vertex and the way the path heads through it, in degrees (SVG 2,
+    /// `orient: auto`): the bisector of what arrives and what leaves.
+    fn vertices(&self) -> Vec<([f64; 2], f64)> {
+        let heading = |d: [f64; 2]| d[1].atan2(d[0]);
+        let mut out = Vec::new();
+        for run in &self.runs {
+            // A segment of no length heads as the one before it ends, else as
+            // the one after it starts, else along x.
+            let mut before = None;
+            let filled: Vec<_> = run
+                .segs
+                .iter()
+                .map(|s| {
+                    before = s.dirs.map(|d| d[1]).or(before);
+                    s.dirs.or(before.map(|d| [d, d]))
+                })
+                .collect();
+            let mut after = [1.0, 0.0];
+            let mut dirs: Vec<[[f64; 2]; 2]> = filled
+                .into_iter()
+                .rev()
+                .map(|d| {
+                    let d = d.unwrap_or([after, after]);
+                    after = d[0];
+                    d
+                })
+                .collect();
+            dirs.reverse();
+            let ends = std::iter::once(run.from).chain(run.segs.iter().map(|s| s.to));
+            for (i, at) in ends.enumerate().skip(usize::from(!run.starts)) {
+                let into = match i.checked_sub(1) {
+                    Some(before) => dirs.get(before),
+                    None => dirs.last().filter(|_| run.closed),
+                };
+                let out_of = dirs.get(i).or(dirs.first().filter(|_| run.closed));
+                let angle = match (into.map(|d| heading(d[1])), out_of.map(|d| heading(d[0]))) {
+                    (Some(a), Some(b)) if (a - b).abs() > std::f64::consts::PI => {
+                        (a + b) / 2.0 + std::f64::consts::PI
+                    }
+                    (Some(a), Some(b)) => (a + b) / 2.0,
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => 0.0,
+                };
+                out.push((at, angle.to_degrees()));
+            }
+        }
+        out
+    }
+
     fn finish(&mut self) {
         if let Some(s) = self.cur.take()
             && !s.knots.is_empty()
@@ -2170,10 +2284,17 @@ impl PathB {
         });
         self.at = p;
         self.sub_start = p;
+        self.runs.push(Run {
+            from: p,
+            starts: true,
+            segs: Vec::new(),
+            closed: false,
+        });
     }
 
     fn line_to(&mut self, p: [f64; 2]) {
         self.ensure();
+        self.mark(Seg::new(&[self.at, p]));
         if let Some(s) = &mut self.cur {
             if s.knots.last().map(|k| k.anchor) == Some(p) {
                 self.at = p;
@@ -2186,6 +2307,7 @@ impl PathB {
 
     fn cubic_to(&mut self, c1: [f64; 2], c2: [f64; 2], p: [f64; 2]) {
         self.ensure();
+        self.mark(Seg::new(&[self.at, c1, c2, p]));
         if let Some(s) = &mut self.cur {
             if let Some(last) = s.knots.last_mut() {
                 last.out_ctrl = c1;
@@ -2249,10 +2371,23 @@ impl PathB {
             let endp = if i + 1 == n { end } else { p1 };
             self.cubic_to(c1, c2, endp);
         }
+        // An arc is one segment, however many cubics hold it.
+        if let Some(run) = self.runs.last_mut() {
+            let pieces = run.segs.split_off(run.segs.len() - n);
+            let dirs = pieces[0].dirs.zip(pieces[n - 1].dirs);
+            run.segs.push(Seg {
+                to: end,
+                dirs: dirs.map(|(a, b)| [a[0], b[1]]),
+            });
+        }
     }
 
     fn close(&mut self) {
         self.ensure();
+        self.mark(Seg::new(&[self.at, self.sub_start]));
+        if let Some(run) = self.runs.last_mut() {
+            run.closed = true;
+        }
         if let Some(s) = &mut self.cur {
             s.closed = true;
         }
@@ -2637,12 +2772,85 @@ struct View {
     size: [f64; 2],
 }
 
+/// What a shape paints, one after another as `paint-order` states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    Fill,
+    Stroke,
+    Markers,
+}
+
+/// A marker's `orient`.
+#[derive(Clone, Copy)]
+enum Orient {
+    /// Along the path.
+    Auto,
+    /// Along the path, turned about where it is `marker-start`.
+    AutoStartReverse,
+    /// Degrees.
+    Fixed(f64),
+}
+
+impl Orient {
+    /// `auto`, `auto-start-reverse`, or an angle (`deg` where no unit is
+    /// stated); `None` for anything else.
+    fn parse(v: &str) -> Option<Orient> {
+        // `grad` ends in `rad`, so it comes first.
+        const UNITS: [(&str, f64); 4] = [
+            ("deg", 1.0),
+            ("grad", 0.9),
+            ("rad", 180.0 / std::f64::consts::PI),
+            ("turn", 360.0),
+        ];
+        Some(match v.trim() {
+            "auto" => Orient::Auto,
+            "auto-start-reverse" => Orient::AutoStartReverse,
+            angle => {
+                let (number, degrees) = UNITS
+                    .iter()
+                    .find_map(|(unit, d)| angle.strip_suffix(unit).map(|n| (n, *d)))
+                    .unwrap_or((angle, 1.0));
+                let number = number.parse::<f64>().ok().filter(|n| n.is_finite())?;
+                Orient::Fixed(number * degrees)
+            }
+        })
+    }
+}
+
+/// A `refX` or `refY`: a number, or a percentage or keyword of the side that
+/// starts at `from` and is `length` long.
+fn reference(v: &str, [near, far]: [&str; 2], [from, length]: [f64; 2]) -> Option<f64> {
+    let v = v.trim();
+    let part = match v {
+        "center" => Some(0.5),
+        _ if v == near => Some(0.0),
+        _ if v == far => Some(1.0),
+        _ => v
+            .strip_suffix('%')
+            .and_then(|p| p.trim().parse::<f64>().ok())
+            .map(|p| p / 100.0),
+    };
+    part.map(|p| from + p * length)
+        .or_else(|| parse_plain_length(v))
+        .filter(|x| x.is_finite())
+}
+
 /// What a painted shape is painted with.
 enum Ink {
     /// Linear PixlRGB.
     Colour([f32; 3]),
     /// A picture as large as the canvas, seen through the shape.
     Picture(Uid),
+}
+
+impl Ink {
+    /// The colour the shape is filled with, and the picture seen through it.
+    fn split(self) -> ([f32; 3], Option<Uid>) {
+        match self {
+            Ink::Colour(c) => (c, None),
+            Ink::Picture(p) => ([1.0; 3], Some(p)),
+        }
+    }
 }
 
 /// What of an element is read.
@@ -2837,9 +3045,19 @@ impl<'a> Imp<'a> {
         if let Some(id) = self.attr(idx, "id") {
             self.by_id.entry(id).or_insert(idx);
         }
-        if self.name_of(idx) == "marker" {
-            let msg = format!("{} skipped: markers are not imported", self.desc(idx));
-            self.note(msg);
+        if matches!(self.name_of(idx), "marker" | "symbol") {
+            for (name, ends) in REFERENCE {
+                let stated = self.attr(idx, name);
+                if let Some(v) = stated.filter(|v| reference(v, ends, [0.0; 2]).is_none()) {
+                    let msg = format!("{}: {name} `{v}` is not read", self.desc(idx));
+                    self.note(msg);
+                }
+            }
+            let turned = self.attr(idx, "orient");
+            if let Some(v) = turned.filter(|v| Orient::parse(v).is_none()) {
+                let msg = format!("{}: orient `{v}` is not read", self.desc(idx));
+                self.note(msg);
+            }
         }
         for c in self.children_of(idx) {
             self.parent[c] = Some(idx);
@@ -2905,7 +3123,6 @@ impl<'a> Imp<'a> {
             "offset",
             "overflow",
             "filter",
-            "marker",
             "marker-start",
             "marker-mid",
             "marker-end",
@@ -3075,6 +3292,33 @@ impl<'a> Imp<'a> {
         }
         if let Some(v) = props.get("xml:space") {
             s.preserve = v.trim() == "preserve";
+        }
+        // In the order stated, for `marker` sets all three.
+        for (name, v) in &props.0 {
+            let v = v.trim();
+            for (slot, own) in s.markers.iter_mut().zip(MARKERS) {
+                if (name == own || name == "marker") && v != "inherit" {
+                    *slot = (v != "none").then(|| v.to_string());
+                }
+            }
+        }
+        if let Some(v) = props.get("paint-order") {
+            let stated: Option<Vec<Phase>> = v
+                .split_whitespace()
+                .filter(|w| *w != "normal")
+                .map(|w| PAINT_ORDER.iter().find(|(n, _)| *n == w).map(|p| p.1))
+                .collect();
+            if let Some(mut order) = stated {
+                // Those not stated follow; one stated twice is no order.
+                for (_, phase) in PAINT_ORDER {
+                    if !order.contains(&phase) {
+                        order.push(phase);
+                    }
+                }
+                if let Ok(order) = <[Phase; 3]>::try_from(order) {
+                    s.order = order;
+                }
+            }
         }
         if let Some(v) = props.get("text-anchor") {
             s.anchor = match v.trim() {
@@ -3267,6 +3511,31 @@ impl<'a> Imp<'a> {
         if at[2] <= 0.0 || at[3] <= 0.0 {
             return None;
         }
+        let (from, inner) = self.view_box(idx, at)?;
+        let mut view = View {
+            at,
+            inner,
+            size: [from[2], from[3]],
+        };
+        // SVG 2: a symbol's stated reference point stands where its
+        // viewport's top-left corner would.
+        if self.name_of(idx) == "symbol" {
+            for (i, (name, ends)) in REFERENCE.into_iter().enumerate() {
+                let stated = self.attr(idx, name);
+                if let Some(r) = stated.and_then(|v| reference(&v, ends, [from[i], from[i + 2]])) {
+                    let mut back = [0.0; 2];
+                    back[i] = view.at[i] - view.inner.apply([r; 2])[i];
+                    view.at[i] += back[i];
+                    view.inner = Aff::translate(back[0], back[1]).then(view.inner);
+                }
+            }
+        }
+        Some(view)
+    }
+
+    /// The box of `idx`'s own units that fills the viewport `at`, and the way
+    /// from them to it. `None` for a `viewBox` with no area.
+    fn view_box(&self, idx: usize, at: [f64; 4]) -> Option<([f64; 4], Aff)> {
         let stated = self.attr(idx, "viewBox").map(|v| parse_numbers(&v));
         Some(match stated.as_deref() {
             Some(&[left, top, w, h]) => {
@@ -3274,17 +3543,10 @@ impl<'a> Imp<'a> {
                     return None;
                 }
                 let how = self.attr(idx, "preserveAspectRatio").unwrap_or_default();
-                View {
-                    at,
-                    inner: fit([left, top, w, h], at, &how),
-                    size: [w, h],
-                }
+                let from = [left, top, w, h];
+                (from, fit(from, at, &how))
             }
-            _ => View {
-                at,
-                inner: Aff::translate(x, y),
-                size: [at[2], at[3]],
-            },
+            _ => ([0.0, 0.0, at[2], at[3]], Aff::translate(at[0], at[1])),
         })
     }
 
@@ -3545,8 +3807,9 @@ impl<'a> Imp<'a> {
         let blend = blend_of(&props, &self.desc(idx))?;
         let mask = self.masks(idx, &props, aff)?;
         let whole = opacity < 1.0 || blend.mode != BlendMode::Normal;
-        let several =
-            matches!(name.as_str(), "g" | "a" | "svg" | "symbol" | "use") || style.in_two();
+        let several = matches!(name.as_str(), "g" | "a" | "svg" | "symbol" | "use")
+            || style.in_two()
+            || style.markers.iter().any(Option::is_some);
         if mask.is_none() && !(whole && several) {
             return self.element(idx, &props, &child_ctx, use_stack, under);
         }
@@ -3643,6 +3906,20 @@ impl<'a> Imp<'a> {
             ));
             return Ok(under);
         };
+        self.framed(idx, view, ctx, use_stack, under)
+    }
+
+    /// The children of `idx` in the viewport `view` of the space `ctx`, over
+    /// `under`, cut to it unless the `overflow` of `idx` is `visible` or
+    /// `auto`.
+    fn framed(
+        &mut self,
+        idx: usize,
+        view: View,
+        ctx: &Ctx,
+        use_stack: &mut Vec<Used>,
+        under: Option<Uid>,
+    ) -> Result<Option<Uid>, PixlError> {
         let inner = Ctx {
             aff: ctx.aff.then(view.inner),
             style: ctx.style.clone(),
@@ -4010,10 +4287,7 @@ impl<'a> Imp<'a> {
             ));
             return Ok(under);
         };
-        let (colour, picture) = match ink {
-            Ink::Colour(c) => (c, None),
-            Ink::Picture(p) => ([1.0; 3], Some(p)),
-        };
+        let (colour, picture) = ink.split();
         if style.stroke != PaintVal::None {
             self.note(format!("{desc}: a text stroke is not imported"));
         }
@@ -4229,6 +4503,7 @@ impl<'a> Imp<'a> {
         under: Option<Uid>,
     ) -> Result<Option<Uid>, PixlError> {
         let desc = self.desc(idx);
+        let marks = self.marks(idx, style);
         let Some(local) = self.shape_path(idx) else {
             return Ok(under);
         };
@@ -4250,9 +4525,18 @@ impl<'a> Imp<'a> {
         let stroke_ink =
             self.paint_for(&style.stroke.clone(), style, aff, bbox, &desc, "stroke")?;
 
+        // Canvas pixels to a unit of the stroke.
+        let pen = match props.get("vector-effect").map(str::trim) {
+            None | Some("none") => scale,
+            Some("non-scaling-stroke") => 1.0,
+            Some(other) => {
+                self.note(format!("{desc}: vector-effect `{other}` is not imported"));
+                scale
+            }
+        };
         let stroke = match stroke_ink {
             Some((ink, alpha)) => {
-                let width0 = style.stroke_width * scale;
+                let width0 = style.stroke_width * pen;
                 if !width0.is_finite() || width0 <= 0.0 {
                     self.note(format!(
                         "{desc}: stroke-width {} paints nothing — stroke skipped",
@@ -4270,7 +4554,7 @@ impl<'a> Imp<'a> {
                     let mut dashes: Vec<f32> = style
                         .dashes
                         .iter()
-                        .map(|d| ((d * scale / width0) as f32).clamp(0.0, 10_000.0))
+                        .map(|d| ((d * pen / width0) as f32).clamp(0.0, 10_000.0))
                         .collect();
                     if dashes.len() > 32 {
                         self.note(format!(
@@ -4283,12 +4567,9 @@ impl<'a> Imp<'a> {
                         self.note(format!("{desc}: its dash pattern totals under 0.01 widths — the stroke is solid"));
                         dashes.clear();
                     }
-                    let dash_offset = ((style.dash_offset * scale / width0) as f32)
+                    let dash_offset = ((style.dash_offset * pen / width0) as f32)
                         .clamp(-1_000_000.0, 1_000_000.0);
-                    let (colour, picture) = match ink {
-                        Ink::Colour(c) => (c, None),
-                        Ink::Picture(p) => ([1.0; 3], Some(p)),
-                    };
+                    let (colour, picture) = ink.split();
                     let stroke = VectorStroke {
                         width: width as f32,
                         paint: VectorPaint::Solid(colour),
@@ -4307,12 +4588,18 @@ impl<'a> Imp<'a> {
             None => None,
         };
 
-        if fill.is_none() && stroke.is_none() {
+        let marked = marks.iter().any(Option::is_some);
+        if fill.is_none() && stroke.is_none() && !marked {
             self.note(format!(
                 "{desc}: fill and stroke are both none — the shape paints nothing and is skipped"
             ));
             return Ok(under);
         }
+        let vertices = if marked {
+            local.vertices()
+        } else {
+            Vec::new()
+        };
         let path = local.bake(aff, style.fill_rule);
         if !finite(&path) {
             self.note(format!(
@@ -4326,38 +4613,152 @@ impl<'a> Imp<'a> {
         }
         let opacity = opacity_of(props).unwrap_or(1.0).clamp(0.0, 1.0);
         let blend = blend_of(props, &desc)?;
-        let fill = fill.map(|(ink, alpha)| (ink, (style.fill_opacity * alpha).clamp(0.0, 1.0)));
+        let mut fill = fill.map(|(ink, alpha)| {
+            let (colour, picture) = ink.split();
+            (colour, picture, (style.fill_opacity * alpha).clamp(0.0, 1.0))
+        });
+        let mut stroke = stroke;
+        let painted: Vec<Phase> = style
+            .order
+            .into_iter()
+            .filter(|phase| match phase {
+                Phase::Fill => fill.is_some(),
+                Phase::Stroke => stroke.is_some(),
+                Phase::Markers => marked,
+            })
+            .collect();
         // One layer where one can hold both.
-        let (fill, stroke) = match (fill, stroke) {
-            (Some((Ink::Colour(colour), alpha)), stroke)
-                if stroke
-                    .as_ref()
-                    .is_none_or(|(_, p)| p.is_none() && alpha == 1.0) =>
-            {
-                let mut layer = vector_layer(
-                    path,
-                    Some(VectorPaint::Solid(colour)),
-                    stroke.map(|(s, _)| s),
-                );
-                layer.opacity = opacity * alpha;
-                layer.blend = blend;
-                return self.emit(&layer, under).map(Some);
-            }
-            other => other,
-        };
+        let joined = painted.windows(2).any(|w| w == [Phase::Fill, Phase::Stroke])
+            && matches!(&fill, Some((_, None, alpha)) if *alpha == 1.0)
+            && matches!(&stroke, Some((_, None)));
         let mut top = under;
-        if let Some((ink, alpha)) = fill {
-            let (colour, picture) = match ink {
-                Ink::Colour(c) => (c, None),
-                Ink::Picture(p) => ([1.0; 3], Some(p)),
-            };
-            let layer = vector_layer(path.clone(), Some(VectorPaint::Solid(colour)), None);
-            let how = (blend.clone(), opacity * alpha);
-            top = Some(self.part(layer, picture, how, top)?);
+        for phase in painted {
+            match phase {
+                Phase::Fill => {
+                    if let Some((colour, picture, alpha)) = fill.take() {
+                        let over = stroke.take_if(|_| joined).map(|(s, _)| s);
+                        let paint = Some(VectorPaint::Solid(colour));
+                        let layer = vector_layer(path.clone(), paint, over);
+                        let how = (blend.clone(), opacity * alpha);
+                        top = Some(self.part(layer, picture, how, top)?);
+                    }
+                }
+                Phase::Stroke => {
+                    if let Some((pencil, picture)) = stroke.take() {
+                        let layer = vector_layer(path.clone(), None, Some(pencil));
+                        let how = (blend.clone(), opacity);
+                        top = Some(self.part(layer, picture, how, top)?);
+                    }
+                }
+                Phase::Markers => {
+                    let width = style.stroke_width * pen / scale;
+                    top = self.markers(marks, &vertices, width, aff, top)?;
+                }
+            }
         }
-        if let Some((stroke, picture)) = stroke {
-            let layer = vector_layer(path, None, Some(stroke));
-            top = Some(self.part(layer, picture, (blend, opacity), top)?);
+        Ok(top)
+    }
+
+    /// The `<marker>`s the shape `idx` draws at its first, middle and last
+    /// vertices.
+    fn marks(&mut self, idx: usize, style: &Style) -> [Option<usize>; 3] {
+        let mut marks = [None; 3];
+        for ((slot, value), prop) in marks.iter_mut().zip(&style.markers).zip(MARKERS) {
+            let Some(value) = value else {
+                continue;
+            };
+            let named = match parse_paint(value) {
+                PaintVal::Url { id, .. } => self.by_id.get(&id).copied(),
+                _ => None,
+            };
+            let why = if !matches!(self.name_of(idx), "path" | "line" | "polyline" | "polygon") {
+                "markers are drawn on path, line, polyline and polygon only"
+            } else {
+                match named.filter(|d| self.name_of(*d) == "marker") {
+                    Some(def) if self.drawing.contains(&def) => "it is cyclic",
+                    Some(def) => {
+                        *slot = Some(def);
+                        continue;
+                    }
+                    None => "it names no <marker> of this document",
+                }
+            };
+            let msg = format!("{}: {prop} `{value}` is not drawn: {why}", self.desc(idx));
+            self.note_once(&format!("{idx}:{prop}"), msg);
+        }
+        marks
+    }
+
+    /// The markers `defs` at `vertices` (in the user space `aff`), over
+    /// `under`. `width` is the stroke width in that space.
+    fn markers(
+        &mut self,
+        defs: [Option<usize>; 3],
+        vertices: &[([f64; 2], f64)],
+        width: f64,
+        aff: Aff,
+        under: Option<Uid>,
+    ) -> Result<Option<Uid>, PixlError> {
+        let mut top = under;
+        for (k, &(at, heading)) in vertices.iter().enumerate() {
+            let (first, last) = (k == 0, k + 1 == vertices.len());
+            let here = [first, !first && !last, last];
+            for (slot, (def, here)) in defs.into_iter().zip(here).enumerate() {
+                let Some(def) = def.filter(|_| here) else {
+                    continue;
+                };
+                self.tick()?;
+                self.spend(self.weight_of(def))?;
+                let [w, h] = [("markerWidth", 0), ("markerHeight", 1)].map(|(name, axis)| {
+                    self.attr(def, name)
+                        .and_then(|v| parse_user_length(&v, self.across(Some(axis))))
+                        .unwrap_or(3.0)
+                });
+                let unit = match self.attr(def, "markerUnits").as_deref().map(str::trim) {
+                    Some("userSpaceOnUse") => 1.0,
+                    _ => width,
+                };
+                let opened = (w > 0.0 && h > 0.0 && unit > 0.0)
+                    .then(|| self.view_box(def, [0.0, 0.0, w, h]))
+                    .flatten();
+                let Some((from, inner)) = opened else {
+                    let msg = format!("{}: a marker with no size draws nothing", self.desc(def));
+                    self.note_once(&format!("size:{def}"), msg);
+                    continue;
+                };
+                let turn = match self.attr(def, "orient").and_then(|v| Orient::parse(&v)) {
+                    Some(Orient::Auto) => heading,
+                    Some(Orient::AutoStartReverse) if slot == 0 => heading + 180.0,
+                    Some(Orient::AutoStartReverse) => heading,
+                    Some(Orient::Fixed(degrees)) => degrees,
+                    None => 0.0,
+                };
+                let point = [0, 1].map(|i| {
+                    let (name, ends) = REFERENCE[i];
+                    self.attr(def, name)
+                        .and_then(|v| reference(&v, ends, [from[i], from[i + 2]]))
+                        .unwrap_or(0.0)
+                });
+                let point = inner.apply(point);
+                let placed = aff
+                    .then(Aff::translate(at[0], at[1]))
+                    .then(Aff::rotate(turn, 0.0, 0.0))
+                    .then(Aff::scale(unit, unit))
+                    .then(Aff::translate(-point[0], -point[1]));
+                let ctx = Ctx {
+                    aff: placed,
+                    style: self.apply_inherited(&Style::default(), &self.props_of(def)),
+                };
+                let view = View {
+                    at: [0.0, 0.0, w, h],
+                    inner,
+                    size: [from[2], from[3]],
+                };
+                self.drawing.push(def);
+                let drawn = self.follow(|this| this.framed(def, view, &ctx, &mut Vec::new(), top));
+                self.drawing.pop();
+                top = drawn?;
+            }
         }
         Ok(top)
     }
