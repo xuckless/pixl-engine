@@ -64,6 +64,9 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `layout`, `layout_edits` | `root`, `canvas`, `at`, `run` | `graph`, [resources] | |
 | `expand_canvas_edits` | `canvas`, `margins` | `graph` | |
 | `token_edits` | `tokens`, `mode`, `bindings` | `graph` | |
+| `token_usage` | `tokens`, `modes`, `bindings`, `token` | `graph` | |
+| `aspect_margins` | `canvas`, `ratio`, `align` (two of `Start`, `Centre`, `End`) | | |
+| `network_edits` | `nodes`, `change` (a `NetworkChange`) | `graph` | |
 | `instantiate_component` | `output`, `overrides` | `graph` | |
 | `reset_overrides` | `overrides`, `scope` | | |
 | `push_overrides_to_main` | `overrides` | `graph` | `graph` |

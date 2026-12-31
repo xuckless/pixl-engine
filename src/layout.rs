@@ -25,7 +25,17 @@
 //!   authoritative at the root; [`LayoutRun::Resize`] replaces one frame's
 //!   rect by name.
 //! - **Hug** is the bounds of the leaf's own picture (the extent the plan
-//!   gives its `Place`'s `image` input at the stated time).
+//!   gives its `Place`'s `image` input at the stated time), but a vector
+//!   picture hugs its shape, not its canvas: a `VectorFill` or
+//!   `VectorStroke`, or `Composite`s of only those (their union). The box is
+//!   of the curves themselves (at their extrema, not their control points),
+//!   every subpath whatever its op, not clipped to the canvas. A stroke adds
+//!   its reach on every side: its widest width (`width` × the profile's
+//!   largest multiplier) times 0, ½ or 1 for an `Inside`, `Center` or
+//!   `Outside` closed subpath, ½ for an open or dashed one (× √2 for an open
+//!   one with square caps). A text painter hugs its laid lines; an inverted fill, and any
+//!   other picture, its extent. This box is also what placing puts on the
+//!   leaf's rectangle.
 //! - **Where a leaf is now** is its picture's top-left carried through its
 //!   `Transform3` (`translate`, `rotate[2]`, `scale`, `anchor`; layout
 //!   refuses a transform that rotates about X or Y, takes a `parent`, or
@@ -56,10 +66,11 @@
 //! - **Clip**: [`FrameClip::Crop`] sets the `Crop` node's `rect` to the
 //!   frame's rectangle, rounded outward to whole pixels.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::document::{LineCap, StrokeAlign, VectorPath, VectorStroke};
 use crate::error::PixlError;
 use crate::graph::edit::Edit;
 use crate::graph::nodes::transform3::Transform3;
@@ -400,13 +411,86 @@ fn validate_grid_place(
     Ok(())
 }
 
-/// The two nodes a leaf names: the `Place` node's `image` input (the
-/// layer's picture) and its `transform` input, a `Transform3` that layout
-/// may edit.
-/// The `TextLayout` a picture is the fill or stroke of, when it is text
-/// (`VectorFill`/`VectorStroke` over `GlyphOutlines` over `TextLayout`).
-fn text_layout_of(graph: &Graph, picture: Uid) -> Option<Uid> {
-    let node = |uid: Uid| graph.nodes.iter().find(|n| n.uid == uid);
+/// The box, `[x0, y0, x1, y1]`, of the curves of `path` as `stroke` paints
+/// them (the fill's, with no stroke): every subpath whatever its op, each
+/// segment at its ends and where an axis of its derivative is 0, grown by the
+/// stroke's reach (see the module docs). `None` with no knot.
+fn shape_box(path: &VectorPath, stroke: Option<&VectorStroke>) -> Option<[f64; 4]> {
+    let boxes = path.subpaths.iter().filter_map(|sp| {
+        let first = sp.knots.first()?.anchor.map(f64::from);
+        let (mut lo, mut hi) = (first, first);
+        let segments = sp.knots.len() - usize::from(!sp.closed);
+        let next = sp.knots.iter().cycle().skip(1);
+        for (a, b) in sp.knots.iter().zip(next).take(segments) {
+            for (axis, (lo, hi)) in lo.iter_mut().zip(&mut hi).enumerate() {
+                let [p0, p1, p2, p3] = [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor]
+                    .map(|p| f64::from(p[axis]));
+                // The derivative over 3 is `qa t² + qb t + qc`.
+                let (d0, d1, d2) = (p1 - p0, p2 - p1, p3 - p2);
+                let (qa, qb, qc) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+                let q = -0.5 * (qb + (qb * qb - 4.0 * qa * qc).sqrt().copysign(qb));
+                // A root that does not exist is NaN or infinite, outside 0..1.
+                let turns = [q / qa, qc / q]
+                    .into_iter()
+                    .filter(|t| *t > 0.0 && *t < 1.0);
+                for t in turns.chain([1.0]) {
+                    let u = 1.0 - t;
+                    let v = u * u * u * p0
+                        + 3.0 * u * u * t * p1
+                        + 3.0 * u * t * t * p2
+                        + t * t * t * p3;
+                    *lo = lo.min(v);
+                    *hi = hi.max(v);
+                }
+            }
+        }
+        let reach = stroke.map_or(0.0, |s| {
+            let widest = s.width_profile.as_ref().map_or(1.0, |p| {
+                p.points.iter().fold(0.0f32, |m, (_, k)| m.max(*k))
+            });
+            let width = f64::from(s.width) * f64::from(widest);
+            // Open subpaths and dots have ends; they and dashes are centred.
+            let ends = !sp.closed || lo == hi;
+            if !ends && s.dashes.is_empty() {
+                match s.align {
+                    StrokeAlign::Inside => 0.0,
+                    StrokeAlign::Center => width / 2.0,
+                    StrokeAlign::Outside => width,
+                }
+            } else {
+                match s.cap {
+                    // A square cap's corner, at any direction of the end.
+                    LineCap::Square if ends => width / 2.0 * std::f64::consts::SQRT_2,
+                    LineCap::Butt | LineCap::Round | LineCap::Square => width / 2.0,
+                }
+            }
+        });
+        Some([lo[0] - reach, lo[1] - reach, hi[0] + reach, hi[1] + reach])
+    });
+    boxes.reduce(union)
+}
+
+fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// What a leaf's picture hugs when it is vector content: a `VectorFill` or
+/// `VectorStroke`, or `Composite`s of nothing but those. The box of its
+/// shapes in layer space (a text painter's is its laid lines'); `None` for
+/// any other picture, and for one holding an inverted fill, whose shape is
+/// the canvas. Refused when the shapes are empty.
+fn vector_bounds(
+    view: &GraphView,
+    picture: Uid,
+    at: Time,
+    field: &str,
+) -> Result<Option<RectF>, PixlError> {
+    let node = |uid: Uid| view.graph().nodes.iter().find(|n| n.uid == uid);
     let from = |uid: Uid, port: &str| {
         node(uid)?
             .inputs
@@ -414,19 +498,55 @@ fn text_layout_of(graph: &Graph, picture: Uid) -> Option<Uid> {
             .find(|i| i.port == port)
             .map(|i| i.from)
     };
-    let painter = node(picture)?;
-    let geometry = match painter.kind {
-        NodeKind::VectorFill(_) | NodeKind::VectorStroke(_) => from(picture, "geometry")?,
-        _ => return None,
-    };
-    let outlines = node(geometry)?;
-    match outlines.kind {
-        NodeKind::GlyphOutlines(_) => {
-            let laid = from(geometry, "glyphs")?;
-            matches!(node(laid)?.kind, NodeKind::TextLayout(_)).then_some(laid)
+    let mut boxes: Vec<[f64; 4]> = Vec::new();
+    let mut open = vec![picture];
+    let mut seen = HashSet::new();
+    while let Some(uid) = open.pop() {
+        if !seen.insert(uid) {
+            continue;
         }
-        _ => None,
+        let stroke = match node(uid).map(|n| &n.kind) {
+            Some(NodeKind::Composite(_)) => {
+                open.extend(["under", "over"].iter().filter_map(|p| from(uid, p)));
+                continue;
+            }
+            Some(NodeKind::VectorFill(_)) => None,
+            Some(NodeKind::VectorStroke(s)) => Some(&s.stroke),
+            _ => return Ok(None),
+        };
+        let geometry = from(uid, "geometry")
+            .ok_or_else(|| inv(field, format!("{uid} has nothing on its geometry port")))?;
+        let laid = match node(geometry).map(|n| &n.kind) {
+            Some(NodeKind::GlyphOutlines(_)) => from(geometry, "glyphs")
+                .filter(|&g| matches!(node(g).map(|n| &n.kind), Some(NodeKind::TextLayout(_)))),
+            _ => None,
+        };
+        if let Some(laid) = laid {
+            let r = text_bounds(view, laid, at, field)?;
+            let (x, y) = (r.x as f64, r.y as f64);
+            boxes.push([x, y, x + f64::from(r.width), y + f64::from(r.height)]);
+            continue;
+        }
+        let Value::Geometry(path) = view.value(geometry, at)? else {
+            return Err(inv(field, format!("{geometry} made no geometry")));
+        };
+        if path.inverted && stroke.is_none() {
+            return Ok(None);
+        }
+        boxes.extend(shape_box(&path, stroke));
     }
+    let [x0, y0, x1, y1] = boxes.into_iter().reduce(union).ok_or_else(|| {
+        inv(
+            field,
+            format!("the picture {picture} has no shape, so it has no bounds"),
+        )
+    })?;
+    Ok(Some(RectF {
+        x: x0 as f32,
+        y: y0 as f32,
+        width: (x1 - x0) as f32,
+        height: (y1 - y0) as f32,
+    }))
 }
 
 /// A text leaf's hug: the union of its laid lines' bounds, from the real
@@ -450,6 +570,10 @@ fn text_bounds(view: &GraphView, laid: Uid, at: Time, field: &str) -> Result<Rec
         f64::from(y1),
     ))
 }
+
+/// The two nodes a leaf names: the `Place` node's `image` input (the
+/// layer's picture) and its `transform` input, a `Transform3` that layout
+/// may edit.
 
 fn place_parts(
     graph: &Graph,
@@ -675,12 +799,12 @@ impl LeafGeometry {
         field: &str,
     ) -> Result<LeafGeometry, PixlError> {
         let (image, transform_node, transform) = place_parts(view.graph(), place, field)?;
-        let bounds = match text_layout_of(view.graph(), image) {
-            Some(laid) => text_bounds(view, laid, at, field)?,
-            None => view.bounds(image, at)?,
+        let bounds = match vector_bounds(view, image, at, field)? {
+            Some(shape) => shape,
+            None => RectF::of(view.bounds(image, at)?),
         };
         Ok(LeafGeometry {
-            bounds: RectF::of(bounds),
+            bounds,
             transform_node,
             transform,
         })

@@ -33,7 +33,7 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
 pub fn layout(scene: &LayoutScene<'_>, root: &LayoutNode, run: &LayoutRun) -> Result<LayoutReport, PixlError>;
 pub fn layout_edits(graph: &Graph, resources: &Resources, root: &LayoutNode, canvas: Rect, at: Time, run: &LayoutRun) -> Result<Vec<Edit>, PixlError>;
 pub fn expand_canvas_edits(graph: &Graph, old_canvas: [u32; 2], margins: Margins) -> Result<Vec<Edit>, PixlError>;
-pub use design::{detach_instance, instantiate_component, network_to_nodes, push_overrides_to_main, reset_overrides, token_edits};
+pub use design::{aspect_margins, detach_instance, instantiate_component, network_edits, network_to_nodes, push_overrides_to_main, reset_overrides, token_edits, token_usage};
 pub fn parity(request: RenderRequest, gpu: Placement) -> Result<ParityReport, PixlError>;
 
 // Caller-owned objects:
