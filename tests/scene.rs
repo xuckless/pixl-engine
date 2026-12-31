@@ -861,7 +861,8 @@ fn a_mirror_shows_what_it_faces() {
         m["base_colour"] = json!(rgb);
         m
     };
-    let (mirror, box_, sheet) = ([0.8, 0.6, 0.4], [0.2, 0.7, 0.9], [0.9, 0.1, 0.5]);
+    let mirror = [0.8f32, 0.6, 0.4];
+    let (box_, sheet) = ([0.2f32, 0.7, 0.9], [0.9f32, 0.1, 0.5]);
     let n_v = std::f64::consts::FRAC_1_SQRT_2;
     let (scale, offset) = split_sum(n_v, 0.0);
     for blended in [false, true] {

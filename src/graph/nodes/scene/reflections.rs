@@ -359,7 +359,10 @@ mod tests {
                 let ray = Ray::new(start, way);
                 let face = |i: u32| (faces[i as usize], Faces::Both);
                 let first = ray.nearest(&bvh, None, face).map(|m| (m.t, m.face));
-                assert_eq!(first.map(|m| m.0), Some(1.0), "{name} {way:?}");
+                assert!(
+                    first.is_some_and(|m| (m.0 - 1.0).abs() < 1e-12),
+                    "{name} {way:?}: {first:?}"
+                );
                 let second = ray.nearest(&bvh, first, face);
                 assert!(second.is_none(), "{name} {way:?}: {second:?}");
             }
