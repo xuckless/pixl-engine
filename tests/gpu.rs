@@ -54,6 +54,7 @@ use pixl_engine::graph::nodes::planes::{
     plane_invert, plane_opacity, plane_refine, plane_shift, plane_smooth,
 };
 use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_run};
+use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::nodes::time::{
     frame_blend, sequence, shutter_integrate, switch, temporal_denoise, time_remap,
 };
@@ -3490,7 +3491,8 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         )
     };
     let lit = |metallic: f32, roughness: f32| json!({"MetallicRoughness": {"metallic": metallic, "roughness": roughness, "emissive": [0.01, 0.0, 0.02]}});
-    let sampled = |resampler: &str, u: &str, v: &str| json!({"Port": {"sampler": {"resampler": resampler, "wrap": [u, v]}}});
+    let as_is = json!({"set": "First", "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]});
+    let sampled = |resampler: &str, u: &str, v: &str| json!({"Port": {"sampler": {"resampler": resampler, "wrap": [u, v], "coordinates": as_is}}});
     let mesh = |id,
                 geometry: Value,
                 texture: Value,
@@ -3609,7 +3611,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
     let lens =
         json!({"ThinLens": {"aperture_diameter": 0.15, "focus_distance": 4.5, "samples": 6}});
     // The room, a sphere with every map, and a panorama round them.
-    let sampler = json!({"resampler": "Bilinear", "wrap": ["Repeat", "ClampToEdge"]});
+    let sampler = json!({"resampler": "Bilinear", "wrap": ["Repeat", "ClampToEdge"], "coordinates": as_is});
     let scaled = |scale: f32| json!({"Port": {"sampler": sampler, "scale": scale}});
     let mapped = [
         node(
@@ -3656,6 +3658,58 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         let last = drawn(json!("Centre"), shadows);
         nodes.push(node(70, last, &[("scene", 51), ("camera", 61)]));
         over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    // A quad read at its second coordinates, moved, its normal map's another way.
+    let moved = {
+        let read = |rotate: f32| {
+            json!({"resampler": "Bilinear", "wrap": ["Repeat", "MirroredRepeat"], "coordinates":
+                {"set": "Second", "offset": [0.3, -0.2], "rotate_degrees": rotate, "scale": [1.5, -0.75]}})
+        };
+        let quad = node(
+            37,
+            of(json!({"SceneMesh": {
+                "geometry": {"Resource": {"key": "quad"}}, "morph": [], "skin": "AsBound", "material": {
+                    "base_colour": [0.8, 0.7, 0.6], "alpha": 1.0,
+                    "base_colour_texture": {"Port": {"sampler": read(33.0)}},
+                    "maps": {"metallic_roughness": "Untextured",
+                        "normal": {"Port": {"sampler": read(-70.0), "scale": 1.0}},
+                        "occlusion": "Untextured", "emissive": "Untextured"},
+                    "shading": lit(0.2, 0.5), "alpha_mode": "Opaque", "faces": "Both"}}})),
+            &[
+                ("transform", 24),
+                ("base_colour_texture", 1),
+                ("normal_texture", 2),
+            ],
+        );
+        let mut nodes = room.clone();
+        nodes.push(quad);
+        nodes.push(node(
+            52,
+            of(json!({"SceneMerge": {}})),
+            &[50, 37].map(|k| ("scenes", k)),
+        ));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, wide.clone(), json!("Off"), 60));
+        nodes.push(node(70, render(json!("Centre")), &[("scene", 52), ("camera", 61)]));
+        let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let mesh = Arc::new(MeshGeometry {
+            positions: vec![
+                [-0.8, -0.7, 0.0],
+                [0.8, -0.7, 0.0],
+                [0.8, 0.7, 0.0],
+                [-0.8, 0.7, 0.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0; 2]; 4],
+            second_uvs: uvs,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            skin: Vec::new(),
+            targets: Vec::new(),
+        });
+        over_pictures(session, "scene_moved_coordinates", nodes).map(|(name, mut request)| {
+            request.resources.meshes.insert("quad".into(), mesh.clone());
+            (name, request)
+        })
     };
     let seen = |name: &str, projection: &Value, dof: Value, last: NodeKind| {
         let mut nodes = room.clone();
@@ -3721,6 +3775,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         over_pictures(session, "deep_flatten", nodes)
     };
     [
+        moved,
         flattened,
         seen("centre", &wide, json!("Off"), render(json!("Centre"))),
         seen(

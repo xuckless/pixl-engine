@@ -320,6 +320,7 @@ impl MeshGeometry {
         size(self.positions.as_slice())
             + size(self.normals.as_slice())
             + size(self.uvs.as_slice())
+            + size(self.second_uvs.as_slice())
             + size(self.indices.as_slice())
             + size(self.skin.as_slice())
             + targets
@@ -646,8 +647,9 @@ pub struct ImagePlane {
 }
 
 /// Triangles: `positions`, `normals` and `uvs` are per vertex (equal
-/// lengths), `indices` three per triangle, counter-clockwise seen from the
-/// front (glTF's winding). Checked when made (`MeshGeometry::check`).
+/// lengths, `second_uvs` too unless it is empty), `indices` three per
+/// triangle, counter-clockwise seen from the front (glTF's winding). Checked
+/// when made (`MeshGeometry::check`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshGeometry {
     pub positions: Vec<[f32; 3]>,
@@ -655,6 +657,8 @@ pub struct MeshGeometry {
     pub normals: Vec<[f32; 3]>,
     /// Texture coordinates, `(0, 0)` the top-left of a texture (glTF's).
     pub uvs: Vec<[f32; 2]>,
+    /// A second set of them, one a vertex; empty for a mesh with one set.
+    pub second_uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// What each vertex follows, one entry a vertex; empty for a mesh with no
     /// skeleton. `SceneMesh::skin` poses it.
@@ -730,6 +734,42 @@ pub struct TextureSampler {
     pub resampler: crate::request::Resampler,
     /// `[u, v]`.
     pub wrap: [TextureWrap; 2],
+    pub coordinates: TextureCoordinates,
+}
+
+/// Which of a mesh's texture coordinates a texture is read at, and how they
+/// are moved first: scaled, turned about `(0, 0)`, then moved
+/// (`KHR_texture_transform`'s order), and wrapped after.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TextureCoordinates {
+    /// `Second` is refused, by the texture's field, on a mesh without one.
+    pub set: CoordinateSet,
+    /// In textures: 1 is the whole width or height. Finite.
+    pub offset: [f32; 2],
+    /// Counter-clockwise as seen on the picture (`v` runs down). Finite.
+    pub rotate_degrees: f32,
+    /// Finite; negative mirrors.
+    pub scale: [f32; 2],
+}
+
+impl TextureCoordinates {
+    /// The rows that take `(u, v, 1)` to the coordinates read.
+    pub(crate) fn rows(&self) -> [[f64; 3]; 2] {
+        let (sin, cos) = f64::from(self.rotate_degrees).to_radians().sin_cos();
+        let [su, sv] = self.scale.map(f64::from);
+        let [u, v] = self.offset.map(f64::from);
+        [[cos * su, sin * sv, u], [-sin * su, cos * sv, v]]
+    }
+}
+
+/// A mesh's sets of texture coordinates: `uvs` and `second_uvs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum CoordinateSet {
+    First,
+    Second,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

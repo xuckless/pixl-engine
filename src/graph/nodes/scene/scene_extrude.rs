@@ -76,7 +76,9 @@ impl Op for SceneExtrude {
             &cx.field,
         )?;
         cx.detail = Some(format!("{} triangles", mesh.indices.len() / 3));
-        let material = self.material.material(inputs, TEXTURE, "material")?;
+        let material = self
+            .material
+            .material(inputs, TEXTURE, &mesh.second_uvs, "material")?;
         Ok(one_node(
             placement(inputs, TRANSFORM),
             SceneContent::Mesh {

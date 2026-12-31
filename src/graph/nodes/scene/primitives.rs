@@ -62,6 +62,7 @@ impl Build {
             positions: self.g.iter().map(|v| v.0).collect(),
             normals: self.g.iter().map(|v| v.1).collect(),
             uvs: self.g.iter().map(|v| v.2).collect(),
+            second_uvs: Vec::new(),
             indices: self.indices,
             skin: Vec::new(),
             targets: Vec::new(),
@@ -268,6 +269,12 @@ impl MeshGeometry {
                 "positions, normals and uvs must have one entry per vertex",
             ));
         }
+        if !self.second_uvs.is_empty() && self.second_uvs.len() != n {
+            return Err(PixlError::invalid(
+                field,
+                "second_uvs must have one entry per vertex, or none",
+            ));
+        }
         if !self.skin.is_empty() && self.skin.len() != n {
             return Err(PixlError::invalid(
                 field,
@@ -296,6 +303,7 @@ impl MeshGeometry {
         let finite = self.positions.iter().flatten().all(|v| v.is_finite())
             && self.normals.iter().flatten().all(|v| v.is_finite())
             && self.uvs.iter().flatten().all(|v| v.is_finite())
+            && self.second_uvs.iter().flatten().all(|v| v.is_finite())
             && self
                 .skin
                 .iter()

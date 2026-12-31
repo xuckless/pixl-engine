@@ -201,6 +201,7 @@ impl Particles {
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            second_uvs: Vec::new(),
             indices: Vec::new(),
             skin: Vec::new(),
             targets: Vec::new(),
@@ -216,6 +217,7 @@ impl Particles {
             );
             out.normals.extend_from_slice(&shape.normals);
             out.uvs.extend_from_slice(&shape.uvs);
+            out.second_uvs.extend_from_slice(&shape.second_uvs);
             out.indices.extend(shape.indices.iter().map(|i| first + i));
         }
         out
@@ -279,6 +281,7 @@ fn billboard(camera: &[f64; 16]) -> MeshGeometry {
             .iter()
             .map(|(a, b)| [(a + 0.5) as f32, (0.5 - b) as f32])
             .collect(),
+        second_uvs: Vec::new(),
         indices: vec![0, 1, 2, 0, 2, 3],
         skin: Vec::new(),
         targets: Vec::new(),
@@ -379,7 +382,9 @@ impl Op for Particles {
                 ));
             }
         };
-        let material = self.material.material(inputs, TEXTURE, "material")?;
+        let material = self
+            .material
+            .material(inputs, TEXTURE, &shape.second_uvs, "material")?;
         let swarm = run(
             self,
             "Particles",

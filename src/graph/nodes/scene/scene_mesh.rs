@@ -163,7 +163,9 @@ impl Op for SceneMesh {
                 Arc::new(deform::pose(&geometry, &poses)?)
             }
         };
-        let material = self.material.material(inputs, TEXTURE, "material")?;
+        let material = self
+            .material
+            .material(inputs, TEXTURE, &geometry.second_uvs, "material")?;
         Ok(one_node(
             placement(inputs, TRANSFORM),
             SceneContent::Mesh {

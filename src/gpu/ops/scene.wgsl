@@ -8,20 +8,21 @@
 // its depths kept in `tmp`, map after map.
 
 const SCENE_TILE: u32 = 16u;
-// Where a material's textures begin, eight words each: the base colour's,
-// the metallic-roughness, normal, occlusion and emissive maps', then how
-// strongly the normals bend and the occlusion darkens.
+// Where a material's textures begin, fifteen words each (the texels' place,
+// shape and reading; the two rows that take a corner's coordinates to texels;
+// which set): the base colour's, the metallic-roughness, normal, occlusion and
+// emissive maps', then how strongly the normals bend and the occlusion darkens.
 const SCENE_BASE: u32 = 12u;
-const SCENE_STEER: u32 = 20u;
-const SCENE_NORMAL: u32 = 28u;
-const SCENE_OPEN: u32 = 36u;
-const SCENE_GLOW: u32 = 44u;
-const SCENE_BEND: u32 = 52u;
-const SCENE_DARKEN: u32 = 53u;
+const SCENE_STEER: u32 = 27u;
+const SCENE_NORMAL: u32 = 42u;
+const SCENE_OPEN: u32 = 57u;
+const SCENE_GLOW: u32 = 72u;
+const SCENE_BEND: u32 = 87u;
+const SCENE_DARKEN: u32 = 88u;
 const SCENE_VIEW: u32 = 17u;
 const SCENE_AROUND: u32 = 42u;
 const SCENE_LIGHT: u32 = 16u;
-const SCENE_TRIANGLE: u32 = 38u;
+const SCENE_TRIANGLE: u32 = 44u;
 const SCENE_PI: f32 = 3.14159265358979;
 
 fn scene_m(i: u32) -> f32 {
@@ -136,6 +137,22 @@ fn scene_wrap(v: f32, len: f32, mode: u32) -> f32 {
     }
 }
 
+// Corner `k` of triangle `t` in the set the texture at `m` reads, scaled and
+// turned into its texels but not yet moved.
+fn scene_turned(t: u32, m: u32, k: u32) -> vec2<f32> {
+    let at = t + 32u + 4u * k + 2u * src0[m + 14u];
+    let p = vec2<f32>(scene_v(at), scene_v(at + 1u));
+    return vec2<f32>(
+        scene_m(m + 8u) * p.x + scene_m(m + 9u) * p.y,
+        scene_m(m + 11u) * p.x + scene_m(m + 12u) * p.y,
+    );
+}
+
+// That corner where it is read (`raster::coordinates`, in texels).
+fn scene_corner(t: u32, m: u32, k: u32) -> vec2<f32> {
+    return scene_turned(t, m, k) + vec2<f32>(scene_m(m + 10u), scene_m(m + 13u));
+}
+
 // The texture whose words are `place` past its material's at a fragment
 // (`raster::texture_at`); white where there is none.
 fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
@@ -144,12 +161,12 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
         return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
     let t = h.tri;
-    // The corners' points are in the base texture's texels (0..1 with none).
-    let own = max(vec2<f32>(f32(src0[h.mat + SCENE_BASE + 1u]), f32(src0[h.mat + SCENE_BASE + 2u])), vec2<f32>(1.0, 1.0));
     let size = vec2<f32>(f32(src0[m + 1u]), f32(src0[m + 2u]));
-    let ratio = size / own;
-    let u = ratio.x * vec3<f32>(scene_v(t + 32u), scene_v(t + 34u), scene_v(t + 36u));
-    let v = ratio.y * vec3<f32>(scene_v(t + 33u), scene_v(t + 35u), scene_v(t + 37u));
+    let a = scene_corner(t, m, 0u);
+    let b = scene_corner(t, m, 1u);
+    let c = scene_corner(t, m, 2u);
+    let u = vec3<f32>(a.x, b.x, c.x);
+    let v = vec3<f32>(a.y, b.y, c.y);
     let iw = scene_v3(t + 8u);
     // The weights a pixel right and a pixel down, less these: worked out as
     // the change itself.
@@ -190,13 +207,15 @@ fn scene_window(reach: f32, d: f32) -> f32 {
     return clamp(1.0 - r * r * r * r, 0.0, 1.0);
 }
 
-// `raster::bent`: `n` bent by the tangent-space `map`. Texture points may be
-// in any scale along each axis: only their directions count.
-fn scene_bent(t: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
+// `raster::bent`: `n` bent by the tangent-space `map`, whose words are at `m`.
+// Texture points may be in any positive scale along each axis: only their
+// directions count. The offset is left out, where f32 would lose a difference.
+fn scene_bent(t: u32, m: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
     let e1 = scene_v3(t + 17u) - scene_v3(t + 14u);
     let e2 = scene_v3(t + 20u) - scene_v3(t + 14u);
-    let d1 = vec2<f32>(scene_v(t + 34u) - scene_v(t + 32u), scene_v(t + 35u) - scene_v(t + 33u));
-    let d2 = vec2<f32>(scene_v(t + 36u) - scene_v(t + 32u), scene_v(t + 37u) - scene_v(t + 33u));
+    let first = scene_turned(t, m, 0u);
+    let d1 = scene_turned(t, m, 1u) - first;
+    let d2 = scene_turned(t, m, 2u) - first;
     let turn = d1.x * d2.y - d2.x * d1.y;
     if (turn == 0.0) {
         return n;
@@ -205,8 +224,8 @@ fn scene_bent(t: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
     let below = (e2 * d1.x - e1 * d2.x) * sign(turn);
     let across = scene_unit(right - n * dot(right, n));
     let down = scene_unit(below - n * dot(below, n));
-    let m = 2.0 * map - 1.0;
-    return scene_unit(across * m.x * scale - down * m.y * scale + n * m.z);
+    let tilt = 2.0 * map - 1.0;
+    return scene_unit(across * tilt.x * scale - down * tilt.y * scale + n * tilt.z);
 }
 
 // `shadow::Shadow::open`: how much of light `k` reaches `at`, facing `n`.
@@ -333,7 +352,7 @@ fn scene_shade(h: Hit, base: vec3<f32>) -> vec3<f32> {
     let at = h.w.x * scene_v3(t + 14u) + h.w.y * scene_v3(t + 17u) + h.w.z * scene_v3(t + 20u);
     var n = scene_unit(h.w.x * scene_v3(t + 23u) + h.w.y * scene_v3(t + 26u) + h.w.z * scene_v3(t + 29u));
     if (src0[m + SCENE_NORMAL + 1u] != 0u) {
-        n = scene_bent(t, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
+        n = scene_bent(t, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
     if (((src1[t + 1u] >> 3u) & 1u) == 1u) {
         n = -n;
