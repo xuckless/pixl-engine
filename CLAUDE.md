@@ -90,8 +90,8 @@ evaluation paths.
 
 ## Rules for changes
 
-- Keep behaviour as data and state as one value. Choose the simplest code that
-  keeps both: no duplication, no single-use helpers, no throwaway tests.
+- **The coding style is caveman code**:
+  [xuckless/caveman-code](https://github.com/xuckless/caveman-code).
 - **No implicit or undefined state**: a mode is one enum, data sits on the
   variant that owns it, no sentinel values, no `_ =>` arm over an enum this
   crate owns.
