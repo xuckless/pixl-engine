@@ -10,9 +10,9 @@ gives the same picture every time.
 
 | | Milestone | What it gives | Size |
 |---|---|---|---|
-| **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | M |
-| **[M2](#m2--the-gpu-tested)** | The GPU, tested | The same picture on Vulkan and Metal | S |
-| **[M3](#m3--0230)** | 0.23.0 | Depend on a released version | Released 2026-12-30; its rest, M |
+| **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | **Public 2026-12-30.** Left: CI green, values, a fuzz soak: S |
+| **[M2](#m2--the-gpu-tested)** | The GPU, tested | The same picture on Vulkan and Metal | **Passed 2026-12-30** on both drivers |
+| **[M3](#m3--0230)** | 0.23.0, then 0.24.0 | Depend on a released version | 0.23.0: ready, tagged when CI is green. 0.24.0: M |
 | **[M4](#m4--music-vectors-and-your-own-effects)** | Music, vectors and your own effects | Tested as they are, then their gaps closed | L |
 | **[M5](#m5--the-road-to-10)** | The road to 1.0 | Fast by measured numbers, on every platform, with an API that holds | L |
 
@@ -30,7 +30,9 @@ find comes back as fixes.
 | Proofs | 248 theorems in Lean 4: the working space, the curves, the tone maps, the grade's formulas, Rec.709 and Y′CbCr |
 | GPU against CPU | 2026-12-30: every case passes on an RTX 5060 (Vulkan, driver 620.85.02) and an M2 Pro (Metal, macOS 27.3), whole camera files included, and again with validation on |
 | Your decoder and encoder | From Rust and C. FFmpeg tested, every other one on paper only ([the list](docs/guide/bring-your-own-codec.md#decoders-and-encoders-by-platform)) |
-| Fuzzing | 27 targets, clean from their seeds, about a minute each |
+| Public CI | The licence check and the lints pass. The test jobs have not run to the end yet: they wait for the RAW files' mirror (`raws-r1`), which is uploading |
+| Known flaws in dependencies | None in what the engine links, 2026-12-30: serde_json updated. rustybuzz and ttf-parser are sound but no longer maintained (M4). Dependabot watches the rest |
+| Fuzzing |
 | Windows, iOS, Android, wasm | The current engine has never run there |
 | Speed at 120 Hz, 4K playback, live sound | Never measured |
 | An app on the graph API | None. The two published apps are on 0.22.0 |
@@ -39,16 +41,19 @@ find comes back as fixes.
 
 **Goal:** a stranger can read it, build it and believe it.
 
-1. **Every suite green on the public tree**, with the ported tests in.
-2. **The repository goes public** under MPL-2.0: one clean first commit, hosted
-   runners only, every fixture fetched from a public address, no secret and no
-   private photograph in it.
+**Done 2026-12-30:** the repository is public under MPL-2.0, from one clean
+commit, with hosted runners only, no secret and no private photograph; the docs
+are its wiki, written from `docs/` by `ci/wiki.mjs`; PSD layers, TIFF pages and
+a font's looping charstrings are bounded; every orientation has its values.
+
+**Left:**
+
+1. **CI green on the public repository**, every job. raw.pixls.us does not answer
+   GitHub's machines, so the test files come from the `raws-r1` release.
+2. **The model suites in the weekly run**, once `models-r1` is up.
 3. **Values for what still has none.** Expected values come from a closed form, a
-   specification or a reference file, never from what the engine prints. First:
-   every orientation, whole and by region.
-4. **Hostile files:** PSD layers and TIFF pages count together against
-   `max_pixels` as GIF frames do; a font whose charstrings loop is bounded; one
-   overnight fuzz soak.
+   specification or a reference file, never from what the engine prints.
+4. **One overnight fuzz soak**, every target.
 
 **Not in it:** a release, new features, GPU parity (M2), any platform but Linux.
 
@@ -60,23 +65,23 @@ family has a test that fails when its numbers are wrong.
 **Goal:** the GPU's picture is the CPU's, within each kernel's stated tolerance,
 on both drivers that ship.
 
-1. **Vulkan on the RTX 5060 and Metal on a Mac, in one pass:** done 2026-12-30,
-   `MasterGuard` and the by-hand camera files included, again with
-   `PIXL_GPU_VALIDATE=1`. Run again on the commit that is released.
-2. **What a kernel gets wrong is fixed in the kernel.** A tolerance is not
-   widened to pass.
-3. **Every orientation on the device**, whole and by region: `Framing` once
-   ignored the EXIF turn there and no test saw it.
-4. **Software Vulkan in CI**, so parity cannot rot between passes.
+**Done 2026-12-30:** 0 misses on an RTX 5060 (Vulkan) and an M2 Pro (Metal),
+every orientation and the whole camera files included, and again with
+`PIXL_GPU_VALIDATE=1`. What a kernel got wrong (PQ, the PPG demosaic on Metal)
+was fixed in the kernel; no tolerance was widened.
+
+**It stays true by:** a run on both before every release that changed a kernel,
+and software Vulkan in CI, which has yet to pass there once (M1).
 
 **Not in it:** tuning for speed (M5), Windows, iPad and Android.
 
-**Done when** both runs have 0 misses, dated here with the driver's version.
-
 ## M3 — 0.23.0
 
-**Released 2026-12-30** as source, in Rust and C, under MPL-2.0 (D41). The npm
-packages stay at 0.22.0. What it left out comes in 0.24.0:
+**0.23.0** is the first release of the one graph, as source, in Rust and C (D41).
+The npm packages stay at 0.22.0. Everything is in the tree; it is tagged when
+M1's CI is green and the full suite has passed on that commit.
+
+**0.24.0** is what 0.23.0 left out:
 
 1. **The API pass:** one name per idea; units and refusals on every public item;
    nothing public that need not be.
@@ -92,13 +97,13 @@ packages stay at 0.22.0. What it left out comes in 0.24.0:
 
 **Not in it:** new features; new bindings; the frozen API (that is 1.0).
 
-**Done when** each declared set builds in CI, a break in the header fails it, and
-M2's parity holds on the released commit.
+**0.24.0 is done when** each declared set builds in CI, a break in the header
+fails it, and M2's parity holds on the released commit.
 
 ## M4 — Music, vectors and your own effects
 
 **Goal:** what is there is tested as a person would use it, then the gaps that
-stop a creative app from being built on it are closed. The three parts are
+stop a creative app from being built on it are closed. The parts are
 independent: each can land alone.
 
 **First, test what is there.** A song, an illustration and a custom effect are
@@ -165,6 +170,13 @@ does that), OpenFX and After Effects plug-ins.
 
 *Done when* a program outside this repository adds an effect in C, runs it on
 both devices, and the harness passes.
+
+### Text's libraries
+
+rustybuzz and ttf-parser have no maintainer since 2026. Text moves to their
+successors (harfrust and skrifa are the candidates), glyph for glyph.
+
+*Done when* every shaping test passes unchanged and `deny.toml` ignores nothing.
 
 ## M5 — The road to 1.0
 
@@ -309,7 +321,7 @@ Locked 2026-12-14 and 15:
 | D38 | **`pixl-demosaic-v1` is for raw photographs only**, Bayer and X-Trans |
 | D39 | **Formulas follow their proofs.** A change to a proved formula changes the proof with it, and a new one is proved |
 | D40 | **After going public: the GPU tested, 0.23.0, then music, vector export and the host's own effects, then 1.0. Apps are built in their own projects** (2026-12-30). This ends "no new features until the release" of 2026-12-27 |
-| D41 | **0.23.0 goes out with the public repository, as source for Rust and C** (2026-12-30). The API pass, the per-platform feature sets, the header check, the examples and the migration guide follow in 0.24.0 |
+| D41 | **0.23.0 goes out right after the repository is public, as source for Rust and C** (2026-12-30). The API pass, the per-platform feature sets, the header check, the examples and the migration guide follow in 0.24.0 |
 
 Made 2026-12-23, and open to revision:
 

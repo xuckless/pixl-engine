@@ -155,6 +155,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/fedora
         with: { cache-key: node }
+      - uses: ./.github/actions/fixtures
       - run: npm ci
       - run: npm run build:ci -- --features enhance
       - name: The generated files are current
