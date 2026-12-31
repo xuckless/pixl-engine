@@ -39,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use super::transform3::IDENTITY;
 use crate::error::PixlError;
 use crate::graph::value::{
-    AlphaMode, CameraValue, Faces, SceneContent, SceneMaps, SceneMaterial, SceneNode, SceneTexture,
-    SceneValue, Shading, TextureSampler,
+    AlphaMode, CameraValue, CoordinateSet, Faces, SceneContent, SceneMaps, SceneMaterial,
+    SceneNode, SceneTexture, SceneValue, Shading, TextureSampler,
 };
 use crate::graph::{Arity, ImageValue, Inputs, PlanCx, PortSpec, Value, ValueType};
 use crate::request::Resampler;
@@ -154,17 +154,19 @@ impl MaterialSpec {
         if !(0.0..=1.0).contains(&self.alpha) {
             return Err(PixlError::invalid(&f("alpha"), "must be in 0..=1"));
         }
-        let (normal, bend) = self.maps.normal.parts();
-        let (occlusion, strength) = self.maps.occlusion.parts();
-        for (texture, leaf) in [
-            (self.base_colour_texture, "base_colour_texture"),
-            (self.maps.metallic_roughness, "maps.metallic_roughness"),
-            (normal, "maps.normal"),
-            (occlusion, "maps.occlusion"),
-            (self.maps.emissive, "maps.emissive"),
-        ] {
+        let (_, bend) = self.maps.normal.parts();
+        let (_, strength) = self.maps.occlusion.parts();
+        for (texture, leaf) in self.textures() {
             if let TextureInput::Port { sampler } = texture {
                 validate_resampler(sampler.resampler, &f(&format!("{leaf}.sampler.resampler")))?;
+                let c = sampler.coordinates;
+                let mut numbers = c.offset.iter().chain(&c.scale).chain([&c.rotate_degrees]);
+                if !numbers.all(|v| v.is_finite()) {
+                    return Err(PixlError::invalid(
+                        &f(&format!("{leaf}.sampler.coordinates")),
+                        "every number must be finite",
+                    ));
+                }
             }
         }
         if !bend.is_finite() {
@@ -200,15 +202,50 @@ impl MaterialSpec {
         Ok(())
     }
 
-    /// The scene's material, with the textures on [`texture_ports`], the
-    /// first of them the node's port `port`; a missing or extra edge is
-    /// refused by `field`.
+    /// The textures as stated, with their fields, in [`TEXTURES`]' order.
+    fn textures(&self) -> [(TextureInput, &'static str); 5] {
+        [
+            (self.base_colour_texture, "base_colour_texture"),
+            (self.maps.metallic_roughness, "maps.metallic_roughness"),
+            (self.maps.normal.parts().0, "maps.normal"),
+            (self.maps.occlusion.parts().0, "maps.occlusion"),
+            (self.maps.emissive, "maps.emissive"),
+        ]
+    }
+
+    /// Refused by its field: a texture read at a set of coordinates the
+    /// mesh does not have.
+    pub(crate) fn coordinates_on(
+        &self,
+        second_uvs: &[[f32; 2]],
+        field: &str,
+    ) -> Result<(), PixlError> {
+        for (texture, leaf) in self.textures() {
+            if let TextureInput::Port { sampler } = texture
+                && sampler.coordinates.set == CoordinateSet::Second
+                && second_uvs.is_empty()
+            {
+                return Err(PixlError::invalid(
+                    &format!("{field}.{leaf}"),
+                    "read at the Second coordinates, which the mesh does not have",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The scene's material on a mesh with `second_uvs`, with the textures on
+    /// [`texture_ports`], the first of them the node's port `port`; a missing
+    /// or extra edge is refused by `field`, and [`Self::coordinates_on`]'s by
+    /// its own.
     pub(crate) fn material(
         &self,
         inputs: &Inputs,
         port: usize,
+        second_uvs: &[[f32; 2]],
         field: &str,
     ) -> Result<SceneMaterial, PixlError> {
+        self.coordinates_on(second_uvs, field)?;
         let texture =
             |k: usize, stated: TextureInput, leaf: &str| match (stated, inputs.image(port + k)) {
                 (TextureInput::Untextured, None) => Ok(SceneTexture::Untextured),

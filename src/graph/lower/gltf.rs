@@ -11,11 +11,14 @@
 //! `parent`); each mesh primitive as a `SceneMesh` whose triangles go into
 //! `meshes` (keyed `mesh<m>/primitive<p>`; triangle strips and fans become
 //! triangles; missing normals become flat normals, as the specification
-//! asks), its morph targets and their weights, its skin posed by the joints'
+//! asks; `TEXCOORD_0` and `TEXCOORD_1`), its morph targets and their weights,
+//! its skin posed by the joints'
 //! nodes; the metallic-roughness material's core factors and its five
 //! textures (PNG or JPEG decoded by the engine's decoders into `stills` for
 //! `Still` nodes: the base colour and emission as sRGB, keyed `image<i>`,
-//! the maps as plain numbers, keyed `image<i>/numbers`); `alphaMode`, `doubleSided`, `KHR_materials_unlit`; cameras as
+//! the maps as plain numbers, keyed `image<i>/numbers`), each read at its
+//! `texCoord` moved by `KHR_texture_transform`; `alphaMode`, `doubleSided`,
+//! `KHR_materials_unlit`, `KHR_materials_emissive_strength`; cameras as
 //! `Camera` nodes (outputs `camera/<node>`); `KHR_lights_punctual` as
 //! `SceneLight`s; and one animation the caller picks, its node TRS channels
 //! as `Curve::Keys` on the `Transform3`s and its weights on the meshes (LINEAR and STEP as they are,
@@ -26,8 +29,9 @@
 //! `"scene"` is every node merged.
 //!
 //! Colours are linear Rec.709 in glTF and are carried into linear PixlRGB.
-//! Everything else (other extensions, a second texture coordinate set and set
-//! of joints, tangents, points and lines) is
+//! Accessors may be sparse.
+//! Everything else (other extensions, texture coordinates past the second,
+//! a second set of joints, tangents, points and lines) is
 //! named in `skipped`, never dropped silently; an extension the file
 //! *requires* and PIXL does not read is refused. Untrusted input: every
 //! index and length is checked, buffers are sliced only within their
@@ -54,9 +58,9 @@ use crate::graph::nodes::scene::{
 use crate::graph::nodes::still::Still;
 use crate::graph::nodes::transform3::Transform3;
 use crate::graph::value::{
-    AlphaMode, DepthOfField, Faces, FarPlane, FieldOfView, LightKind, LightRange, MeshGeometry,
-    MorphTarget, OrthographicDepth, Projection, SceneLight as Light, Shading, SkinVertex,
-    TextureSampler, TextureWrap,
+    AlphaMode, CoordinateSet, DepthOfField, Faces, FarPlane, FieldOfView, LightKind, LightRange,
+    MeshGeometry, MorphTarget, OrthographicDepth, Projection, SceneLight as Light, Shading,
+    SkinVertex, TextureCoordinates, TextureSampler, TextureWrap,
 };
 use crate::graph::{Graph, NodeKind, Rect, Uid};
 use crate::image::Image;
@@ -211,7 +215,26 @@ struct AccessorJ {
     count: usize,
     #[serde(rename = "type")]
     kind: String,
-    sparse: Option<serde_json::Value>,
+    sparse: Option<SparseJ>,
+}
+
+/// Elements of an accessor stated over its dense ones (or over zeros).
+#[derive(Deserialize)]
+struct SparseJ {
+    count: usize,
+    indices: SparsePartJ,
+    values: SparsePartJ,
+}
+
+/// Tightly packed data of a sparse accessor. `values` take their accessor's
+/// component type and state none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SparsePartJ {
+    buffer_view: usize,
+    #[serde(default)]
+    byte_offset: usize,
+    component_type: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -267,6 +290,30 @@ struct TextureRefJ {
     scale: Option<f64>,
     /// An occlusion map's.
     strength: Option<f64>,
+    extensions: Option<TextureRefExtensions>,
+}
+
+#[derive(Deserialize)]
+struct TextureRefExtensions {
+    #[serde(rename = "KHR_texture_transform")]
+    transform: Option<TransformJ>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransformJ {
+    offset: Option<[f64; 2]>,
+    /// Radians.
+    rotation: Option<f64>,
+    scale: Option<[f64; 2]>,
+    tex_coord: Option<usize>,
+}
+
+/// `KHR_materials_emissive_strength`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmissiveStrengthJ {
+    emissive_strength: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -368,10 +415,22 @@ struct SpotJ {
 }
 
 /// The extensions PIXL reads.
-const READ_EXTENSIONS: [&str; 2] = ["KHR_lights_punctual", "KHR_materials_unlit"];
+const READ_EXTENSIONS: [&str; 4] = [
+    "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+    "KHR_texture_transform",
+];
 
 /// The attributes read off a primitive, and off a morph target.
-const ATTRIBUTES: [&str; 5] = ["POSITION", "NORMAL", "TEXCOORD_0", "JOINTS_0", "WEIGHTS_0"];
+const ATTRIBUTES: [&str; 6] = [
+    "POSITION",
+    "NORMAL",
+    "TEXCOORD_0",
+    "TEXCOORD_1",
+    "JOINTS_0",
+    "WEIGHTS_0",
+];
 const TARGET_ATTRIBUTES: [&str; 2] = ["POSITION", "NORMAL"];
 
 /// What an import may make of a file (geometry, morph targets, meshes,
@@ -386,7 +445,7 @@ const EXPANDED_FLOOR: u64 = 1 << 30;
 type Shape = (
     u32,
     Option<usize>,
-    [Option<usize>; 5],
+    [Option<usize>; ATTRIBUTES.len()],
     Vec<[Option<usize>; 2]>,
 );
 
@@ -508,76 +567,91 @@ fn width_of(kind: &str) -> Option<usize> {
     })
 }
 
-impl Doc<'_> {
-    /// Accessor `i` as `f64`s, `width` per element (normalised integers
-    /// mapped as glTF says), every read inside its view and buffer.
-    fn floats(&self, i: usize, want: &[usize]) -> Result<(Vec<f64>, usize), PixlError> {
-        let field = format!("accessors[{i}]");
-        let a = self
-            .root
-            .accessors
-            .get(i)
-            .ok_or_else(|| PixlError::invalid(&field, "no such accessor"))?;
-        if a.sparse.is_some() {
+/// A component type's size in bytes and reader; refused by `field`.
+fn component(kind: u32, field: &str) -> Result<(usize, ComponentReader), PixlError> {
+    Ok(match kind {
+        5120 => (1, |b, n| {
+            let v = f64::from(b[0] as i8);
+            if n { (v / 127.0).max(-1.0) } else { v }
+        }),
+        5121 => (1, |b, n| {
+            let v = f64::from(b[0]);
+            if n { v / 255.0 } else { v }
+        }),
+        5122 => (2, |b, n| {
+            let v = f64::from(i16::from_le_bytes([b[0], b[1]]));
+            if n { (v / 32767.0).max(-1.0) } else { v }
+        }),
+        5123 => (2, |b, n| {
+            let v = f64::from(u16::from_le_bytes([b[0], b[1]]));
+            if n { v / 65535.0 } else { v }
+        }),
+        5125 => (4, |b, _| {
+            f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        }),
+        5126 => (4, |b, _| {
+            f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        }),
+        other => {
             return Err(PixlError::invalid(
-                &format!("{field}.sparse"),
-                "sparse accessors are not read",
+                field,
+                format!("{other} is not a glTF component type"),
             ));
         }
-        let width = width_of(&a.kind)
-            .filter(|w| want.contains(w))
-            .ok_or_else(|| {
-                PixlError::invalid(
-                    &format!("{field}.type"),
-                    format!("{} is not what this use takes", a.kind),
-                )
-            })?;
-        let (size, read): (usize, ComponentReader) = match a.component_type {
-            5120 => (1, |b, n| {
-                let v = f64::from(b[0] as i8);
-                if n { (v / 127.0).max(-1.0) } else { v }
-            }),
-            5121 => (1, |b, n| {
-                let v = f64::from(b[0]);
-                if n { v / 255.0 } else { v }
-            }),
-            5122 => (2, |b, n| {
-                let v = f64::from(i16::from_le_bytes([b[0], b[1]]));
-                if n { (v / 32767.0).max(-1.0) } else { v }
-            }),
-            5123 => (2, |b, n| {
-                let v = f64::from(u16::from_le_bytes([b[0], b[1]]));
-                if n { v / 65535.0 } else { v }
-            }),
-            5125 => (4, |b, _| {
-                f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            }),
-            5126 => (4, |b, _| {
-                f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            }),
-            other => {
-                return Err(PixlError::invalid(
-                    &format!("{field}.componentType"),
-                    format!("{other} is not a glTF component type"),
-                ));
-            }
-        };
-        let elem = size * width;
-        let Some(v) = a.buffer_view else {
-            // No view: zeros, as the specification says; held to the
-            // file's own size so a forged count cannot allocate.
-            let total: usize = self.buffers.iter().map(Vec::len).sum();
-            if a.count > total.max(1) {
-                return Err(PixlError::invalid(
-                    &format!("{field}.count"),
-                    "an accessor without data larger than the file",
-                ));
-            }
-            return Ok((vec![0.0; a.count * width], width));
-        };
-        let view = self.root.buffer_views.get(v).ok_or_else(|| {
-            PixlError::invalid(&format!("{field}.bufferView"), "no such buffer view")
-        })?;
+    })
+}
+
+/// How an element's bytes are read: `width` components of `size` bytes.
+#[derive(Clone, Copy)]
+struct Element {
+    width: usize,
+    size: usize,
+    read: ComponentReader,
+    normalized: bool,
+}
+
+/// `count` elements `stride` apart from `offset` of a view's `bytes`; refused
+/// by `field` where they run past it.
+fn elements(
+    bytes: &[u8],
+    offset: usize,
+    stride: usize,
+    count: usize,
+    e: Element,
+    field: &str,
+) -> Result<Vec<f64>, PixlError> {
+    if count > 0 {
+        let last = (count - 1)
+            .checked_mul(stride)
+            .and_then(|o| o.checked_add(offset))
+            .and_then(|o| o.checked_add(e.size * e.width));
+        if last.is_none_or(|l| l > bytes.len()) {
+            return Err(PixlError::invalid(
+                field,
+                "its elements run past its buffer view",
+            ));
+        }
+    }
+    let mut out = Vec::with_capacity(count * e.width);
+    for k in 0..count {
+        let at = offset + k * stride;
+        for c in 0..e.width {
+            let o = at + c * e.size;
+            out.push((e.read)(&bytes[o..o + e.size], e.normalized));
+        }
+    }
+    Ok(out)
+}
+
+impl Doc<'_> {
+    /// Buffer view `v` and its bytes, inside its buffer; `field` names what
+    /// asks for it.
+    fn view(&self, v: usize, field: &str) -> Result<(&ViewJ, &[u8]), PixlError> {
+        let view = self
+            .root
+            .buffer_views
+            .get(v)
+            .ok_or_else(|| PixlError::invalid(field, "no such buffer view"))?;
         let buf = self.buffers.get(view.buffer).ok_or_else(|| {
             PixlError::invalid(&format!("bufferViews[{v}].buffer"), "no such buffer")
         })?;
@@ -588,31 +662,109 @@ impl Doc<'_> {
             .ok_or_else(|| {
                 PixlError::invalid(&format!("bufferViews[{v}]"), "runs past its buffer")
             })?;
-        let stride = view.byte_stride.unwrap_or(elem);
-        if stride < elem {
-            return Err(PixlError::invalid(
-                &format!("bufferViews[{v}].byteStride"),
-                "shorter than an element",
-            ));
-        }
-        if a.count > 0 {
-            let last = (a.count - 1)
-                .checked_mul(stride)
-                .and_then(|o| o.checked_add(a.byte_offset))
-                .and_then(|o| o.checked_add(elem));
-            if last.is_none_or(|l| l > bytes.len()) {
+        Ok((view, bytes))
+    }
+
+    /// Accessor `i` as `f64`s, `width` per element (normalised integers
+    /// mapped as glTF says), its sparse elements put over its dense ones (or
+    /// zeros), every read inside its view and buffer.
+    fn floats(&self, i: usize, want: &[usize]) -> Result<(Vec<f64>, usize), PixlError> {
+        let field = format!("accessors[{i}]");
+        let a = self
+            .root
+            .accessors
+            .get(i)
+            .ok_or_else(|| PixlError::invalid(&field, "no such accessor"))?;
+        let width = width_of(&a.kind)
+            .filter(|w| want.contains(w))
+            .ok_or_else(|| {
+                PixlError::invalid(
+                    &format!("{field}.type"),
+                    format!("{} is not what this use takes", a.kind),
+                )
+            })?;
+        let (size, read) = component(a.component_type, &format!("{field}.componentType"))?;
+        let element = Element {
+            width,
+            size,
+            read,
+            normalized: a.normalized,
+        };
+        let mut out = match a.buffer_view {
+            None => {
+                // No view: zeros, as the specification says; held to the
+                // file's own size so a forged count cannot allocate.
+                let total: usize = self.buffers.iter().map(Vec::len).sum();
+                if a.count > total.max(1) {
+                    return Err(PixlError::invalid(
+                        &format!("{field}.count"),
+                        "an accessor without data larger than the file",
+                    ));
+                }
+                vec![0.0; a.count * width]
+            }
+            Some(v) => {
+                let (view, bytes) = self.view(v, &format!("{field}.bufferView"))?;
+                let stride = view.byte_stride.unwrap_or(size * width);
+                if stride < size * width {
+                    return Err(PixlError::invalid(
+                        &format!("bufferViews[{v}].byteStride"),
+                        "shorter than an element",
+                    ));
+                }
+                elements(bytes, a.byte_offset, stride, a.count, element, &field)?
+            }
+        };
+        if let Some(sparse) = &a.sparse {
+            let field = format!("{field}.sparse");
+            if sparse.count == 0 || sparse.count > a.count {
                 return Err(PixlError::invalid(
-                    &field,
-                    "its elements run past its buffer view",
+                    &format!("{field}.count"),
+                    format!("1 to the accessor's {}", a.count),
                 ));
             }
-        }
-        let mut out = Vec::with_capacity(a.count * width);
-        for k in 0..a.count {
-            let at = a.byte_offset + k * stride;
-            for c in 0..width {
-                let o = at + c * size;
-                out.push(read(&bytes[o..o + size], a.normalized));
+            let tight = |part: &SparsePartJ,
+                         e: Element,
+                         field: &str|
+             -> Result<Vec<f64>, PixlError> {
+                let (view, bytes) = self.view(part.buffer_view, &format!("{field}.bufferView"))?;
+                if view.byte_stride.is_some() {
+                    return Err(PixlError::invalid(
+                        &format!("bufferViews[{}].byteStride", part.buffer_view),
+                        "a sparse accessor's data is tightly packed",
+                    ));
+                }
+                elements(bytes, part.byte_offset, e.size * e.width, sparse.count, e, field)
+            };
+            let kind = format!("{field}.indices.componentType");
+            let stated = sparse
+                .indices
+                .component_type
+                .filter(|t| [5121, 5123, 5125].contains(t))
+                .ok_or_else(|| {
+                    PixlError::invalid(&kind, "indices are integers of type [5121, 5123, 5125]")
+                })?;
+            let (size, read) = component(stated, &kind)?;
+            let index = Element {
+                width: 1,
+                size,
+                read,
+                normalized: false,
+            };
+            let at = tight(&sparse.indices, index, &format!("{field}.indices"))?;
+            let values = tight(&sparse.values, element, &format!("{field}.values"))?;
+            let mut next = 0;
+            for (k, value) in at.iter().zip(values.chunks_exact(width)) {
+                // An unsigned integer of at most 32 bits, exact in f64.
+                let k = *k as usize;
+                if k < next || k >= a.count {
+                    return Err(PixlError::invalid(
+                        &format!("{field}.indices"),
+                        "must increase strictly and stay below the accessor's count",
+                    ));
+                }
+                out[k * width..(k + 1) * width].copy_from_slice(value);
+                next = k + 1;
             }
         }
         if out.iter().any(|v| !v.is_finite()) {
@@ -648,20 +800,7 @@ impl Doc<'_> {
             .ok_or_else(|| PixlError::invalid(&field, "no such image"))?;
         let bytes = match (&im.uri, im.buffer_view) {
             (Some(uri), _) => uri_bytes(uri, self.external, &format!("{field}.uri"))?,
-            (None, Some(v)) => {
-                let view = self.root.buffer_views.get(v).ok_or_else(|| {
-                    PixlError::invalid(&format!("{field}.bufferView"), "no such buffer view")
-                })?;
-                self.buffers
-                    .get(view.buffer)
-                    .and_then(|b| {
-                        b.get(view.byte_offset..view.byte_offset.checked_add(view.byte_length)?)
-                    })
-                    .ok_or_else(|| {
-                        PixlError::invalid(&format!("bufferViews[{v}]"), "runs past its buffer")
-                    })?
-                    .to_vec()
-            }
+            (None, Some(v)) => self.view(v, &format!("{field}.bufferView"))?.1.to_vec(),
             (None, None) => {
                 return Err(PixlError::invalid(
                     &field,
@@ -975,6 +1114,7 @@ impl<'a> Build<'a> {
                 self.meshes.insert(key.clone(), g);
             }
             let (material, textures) = self.material(prim.material)?;
+            material.coordinates_on(&self.meshes[&key].second_uvs, &format!("{pf}.material"))?;
             let mut inputs = by.to_vec();
             inputs.extend(textures);
             let count = prim.targets.len();
@@ -1038,22 +1178,21 @@ impl<'a> Build<'a> {
             .ok_or_else(|| PixlError::invalid(&format!("{field}.attributes"), "no POSITION"))?;
         let (positions, _) = self.doc.floats(pos, &[3])?;
         let n = positions.len() / 3;
-        let normals = match prim.attributes.get("NORMAL") {
-            Some(a) => Some(self.doc.floats(*a, &[3])?.0),
-            None => None,
+        let doc = self.doc;
+        let counted = |a: Option<&usize>, width: usize| {
+            let Some(a) = a else { return Ok(None) };
+            let (v, _) = doc.floats(*a, &[width])?;
+            if v.len() != n * width {
+                return Err(PixlError::invalid(
+                    &format!("{field}.attributes"),
+                    "attributes of different counts",
+                ));
+            }
+            Ok(Some(v))
         };
-        let uvs = match prim.attributes.get("TEXCOORD_0") {
-            Some(a) => Some(self.doc.floats(*a, &[2])?.0),
-            None => None,
-        };
-        if normals.as_ref().is_some_and(|v| v.len() != n * 3)
-            || uvs.as_ref().is_some_and(|v| v.len() != n * 2)
-        {
-            return Err(PixlError::invalid(
-                &format!("{field}.attributes"),
-                "attributes of different counts",
-            ));
-        }
+        let normals = counted(prim.attributes.get("NORMAL"), 3)?;
+        let uvs = counted(prim.attributes.get("TEXCOORD_0"), 2)?;
+        let second = counted(prim.attributes.get("TEXCOORD_1"), 2)?;
         let list: Vec<u32> = match prim.indices {
             Some(a) => {
                 self.doc.unsigned(a, &[5121, 5123, 5125])?;
@@ -1069,12 +1208,14 @@ impl<'a> Build<'a> {
             _ => list.len().saturating_sub(2),
         };
         let vertices = if normals.is_some() { n } else { n.max(corners) };
-        let each =
-            32 + if prim.attributes.contains_key("JOINTS_0") {
+        let each = 32
+            + if second.is_some() { 8 } else { 0 }
+            + if prim.attributes.contains_key("JOINTS_0") {
                 24
             } else {
                 0
-            } + 24 * prim.targets.len() as u64;
+            }
+            + 24 * prim.targets.len() as u64;
         let bytes = (vertices as u64)
             .saturating_mul(each)
             .saturating_add(4 * corners as u64);
@@ -1105,17 +1246,7 @@ impl<'a> Build<'a> {
             ));
         }
         let v3 = |v: &[f64], i: usize| [v[i * 3] as f32, v[i * 3 + 1] as f32, v[i * 3 + 2] as f32];
-        let counted = |a: Option<&usize>, width: usize| {
-            let Some(a) = a else { return Ok(None) };
-            let (v, _) = self.doc.floats(*a, &[width])?;
-            if v.len() != n * width {
-                return Err(PixlError::invalid(
-                    &format!("{field}.attributes"),
-                    "attributes of different counts",
-                ));
-            }
-            Ok(Some(v))
-        };
+        let pair = |v: &[f64], i: usize| [v[i * 2] as f32, v[i * 2 + 1] as f32];
         if let Some(a) = prim.attributes.get("JOINTS_0") {
             self.doc.unsigned(*a, &[5121, 5123])?;
         }
@@ -1160,11 +1291,11 @@ impl<'a> Build<'a> {
                 positions: (0..n).map(|i| v3(&positions, i)).collect(),
                 normals: (0..n).map(|i| v3(&nv, i)).collect(),
                 uvs: (0..n)
-                    .map(|i| {
-                        uvs.as_ref()
-                            .map_or([0.0; 2], |u| [u[i * 2] as f32, u[i * 2 + 1] as f32])
-                    })
+                    .map(|i| uvs.as_ref().map_or([0.0; 2], |u| pair(u, i)))
                     .collect(),
+                second_uvs: second
+                    .as_ref()
+                    .map_or_else(Vec::new, |u| (0..n).map(|i| pair(u, i)).collect()),
                 indices: indices[..indices.len() / 3 * 3].to_vec(),
             },
             None => {
@@ -1173,6 +1304,7 @@ impl<'a> Build<'a> {
                     positions: Vec::new(),
                     normals: Vec::new(),
                     uvs: Vec::new(),
+                    second_uvs: Vec::new(),
                     indices: Vec::new(),
                     skin: Vec::new(),
                     targets: targets
@@ -1202,10 +1334,8 @@ impl<'a> Build<'a> {
                         let i = i as usize;
                         g.positions.push(v3(&positions, i));
                         g.normals.push(nrm);
-                        g.uvs.push(
-                            uvs.as_ref()
-                                .map_or([0.0; 2], |u| [u[i * 2] as f32, u[i * 2 + 1] as f32]),
-                        );
+                        g.uvs.push(uvs.as_ref().map_or([0.0; 2], |u| pair(u, i)));
+                        g.second_uvs.extend(second.as_ref().map(|u| pair(u, i)));
                         g.indices.push(g.indices.len() as u32);
                         g.skin.extend(skin.get(i));
                         for (to, from) in g.targets.iter_mut().zip(&targets) {
@@ -1220,7 +1350,7 @@ impl<'a> Build<'a> {
     }
 
     /// Texture `t` of `field` as an input and the node's edge to it; one on
-    /// other coordinates than TEXCOORD_0 is skipped.
+    /// coordinates past TEXCOORD_1 is skipped.
     fn textured(
         &mut self,
         t: Option<&TextureRefJ>,
@@ -1232,14 +1362,32 @@ impl<'a> Build<'a> {
         let Some(t) = t else {
             return Ok(TextureInput::Untextured);
         };
-        if t.tex_coord != 0 {
-            self.skipped.push(format!(
-                "{field}: texCoord {} (only TEXCOORD_0 is read); untextured",
-                t.tex_coord
+        let moved = t.extensions.as_ref().and_then(|e| e.transform.as_ref());
+        let set = match moved.and_then(|m| m.tex_coord).unwrap_or(t.tex_coord) {
+            0 => CoordinateSet::First,
+            1 => CoordinateSet::Second,
+            past => {
+                self.skipped.push(format!(
+                    "{field}: texCoord {past} (only TEXCOORD_0 and TEXCOORD_1 are read); untextured"
+                ));
+                return Ok(TextureInput::Untextured);
+            }
+        };
+        let narrow = |v: [f64; 2]| v.map(|v| v as f32);
+        let coordinates = TextureCoordinates {
+            set,
+            offset: narrow(moved.and_then(|m| m.offset).unwrap_or([0.0; 2])),
+            rotate_degrees: moved.and_then(|m| m.rotation).unwrap_or(0.0).to_degrees() as f32,
+            scale: narrow(moved.and_then(|m| m.scale).unwrap_or([1.0; 2])),
+        };
+        let mut numbers = coordinates.offset.iter().chain(&coordinates.scale);
+        if !(coordinates.rotate_degrees.is_finite() && numbers.all(|v| v.is_finite())) {
+            return Err(PixlError::invalid(
+                &format!("{field}.extensions.KHR_texture_transform"),
+                "a number too large",
             ));
-            return Ok(TextureInput::Untextured);
         }
-        let (still, sampler) = self.texture(t.index, holds)?;
+        let (still, sampler) = self.texture(t.index, holds, coordinates)?;
         edges.push((port, still));
         Ok(TextureInput::Port { sampler })
     }
@@ -1277,7 +1425,7 @@ impl<'a> Build<'a> {
             .get(m)
             .ok_or_else(|| PixlError::invalid(&field, "no such material"))?;
         for e in mat.extensions.keys() {
-            if e != "KHR_materials_unlit" {
+            if !READ_EXTENSIONS.contains(&e.as_str()) {
                 self.skipped
                     .push(format!("{field}.extensions.{e}: not read"));
             }
@@ -1307,6 +1455,22 @@ impl<'a> Build<'a> {
             }
         }
         let base = to_pixlrgb([factor[0], factor[1], factor[2]]);
+        let strong =
+            format!("{field}.extensions.KHR_materials_emissive_strength.emissiveStrength");
+        let strength = match mat.extensions.get("KHR_materials_emissive_strength") {
+            Some(v) => EmissiveStrengthJ::deserialize(v)
+                .map_err(|e| PixlError::invalid(&strong, e.to_string()))?
+                .emissive_strength
+                .unwrap_or(1.0),
+            None => 1.0,
+        };
+        let emissive = to_pixlrgb(glow.map(|v| v * strength)).map(|c| c.max(0.0));
+        if strength < 0.0 || emissive.iter().any(|c| !c.is_finite()) {
+            return Err(PixlError::invalid(
+                &strong,
+                "at least 0, and finite times the factor",
+            ));
+        }
         let shading = if mat.extensions.contains_key("KHR_materials_unlit") {
             Shading::Unlit
         } else {
@@ -1319,7 +1483,7 @@ impl<'a> Build<'a> {
                     pbr.and_then(|p| p.roughness_factor).unwrap_or(1.0),
                     "roughnessFactor",
                 )?,
-                emissive: to_pixlrgb(glow).map(|c| c.max(0.0)),
+                emissive,
             }
         };
         let alpha_mode = match mat.alpha_mode.as_deref().unwrap_or("OPAQUE") {
@@ -1410,7 +1574,12 @@ impl<'a> Build<'a> {
     }
 
     /// Texture `t` as a Still node (decoding its image once) and its sampler.
-    fn texture(&mut self, t: usize, holds: Holds) -> Result<(Uid, TextureSampler), PixlError> {
+    fn texture(
+        &mut self,
+        t: usize,
+        holds: Holds,
+        coordinates: TextureCoordinates,
+    ) -> Result<(Uid, TextureSampler), PixlError> {
         let field = format!("textures[{t}]");
         let tex = self
             .doc
@@ -1453,6 +1622,7 @@ impl<'a> Build<'a> {
                 wrap(s.and_then(|s| s.wrap_s), "wrapS")?,
                 wrap(s.and_then(|s| s.wrap_t), "wrapT")?,
             ],
+            coordinates,
         };
         if let Some(u) = self.textures.get(&(src, holds)) {
             return Ok((*u, sampler));

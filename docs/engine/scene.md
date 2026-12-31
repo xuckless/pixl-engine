@@ -64,7 +64,7 @@ lands on pixel `(u, v)` exactly (the homography is the identity matrix, so
 
 `MaterialSpec { base_colour, alpha, base_colour_texture: Untextured | Port {
 sampler: TextureSampler { resampler, wrap: [ClampToEdge | Repeat |
-MirroredRepeat; 2] } }, maps: { metallic_roughness, normal, occlusion,
+MirroredRepeat; 2], coordinates } }, maps: { metallic_roughness, normal, occlusion,
 emissive }, shading: Unlit | MetallicRoughness { metallic,
 roughness, emissive }, alpha_mode: Opaque | Mask { cutoff } | Blend, faces:
 Front | Both }` is glTF's metallic-roughness model; anything more
@@ -75,6 +75,16 @@ coordinates), `occlusion_texture` (red) and `emissive_texture`; a port's edge
 must match the spec (`Port` with an edge, `Untextured` without), refused by
 the material's field. A map is numbers: its picture is stated linear PixlRGB,
 so nothing converts them.
+
+**Texture coordinates.** A mesh has one set (`uvs`) and may have a second
+(`second_uvs`, one a vertex or empty). `TextureCoordinates { set: First |
+Second, offset, rotate_degrees, scale }` says which a texture reads and moves
+it first, scaled, turned and then offset, before the wrap. `v` runs down, and a
+positive turn is counter-clockwise as seen on the picture: `u' = cos·u +
+sin·v`, `v' = −sin·u + cos·v`. A normal map's tangent frame follows its own
+moved coordinates. `Second` on a mesh without the set is refused by the
+texture's field (`material.maps.normal`); built-in primitives, extruded paths
+and simulations have one set.
 
 **Shape.** Morph targets are weighed in first, then the skeleton: edge `k` on
 `joints` is joint `k`'s Transform now, and a vertex follows up to four. A posed
@@ -196,15 +206,21 @@ core factors, `alphaMode`, `doubleSided`, `KHR_materials_unlit` and its five
 textures (PNG/JPEG through the engine's decoders, held to `limits`: base
 colour and emission stated sRGB, as `Still` over `stills["image<i>"]`, the
 maps stated linear PixlRGB, over `stills["image<i>/numbers"]`; sampler
-`magFilter` NEAREST → Nearest, LINEAR or none → Bilinear; wraps as stated), cameras
+`magFilter` NEAREST → Nearest, LINEAR or none → Bilinear; wraps as stated;
+`TEXCOORD_0` and `TEXCOORD_1`, a texture's `texCoord` choosing, and
+`KHR_texture_transform` (whose `texCoord` overrides) as the sampler's
+`coordinates`; `KHR_materials_emissive_strength` multiplies the emissive
+factor), sparse accessors wherever an accessor is used, cameras
 (`Camera`, outputs `camera/<node>`), `KHR_lights_punctual`, skins (the joints'
 `Transform3`s on the mesh's `joints` port), morph targets, and the chosen
 animation's TRS and weight channels as `Curve::Keys` (LINEAR, STEP; CUBICSPLINE as
 Bézier keys; a rotation's keys as Euler degrees, of the two sets that state
 a key the one nearest the key before, linear between keys). Output `"scene"` is everything merged. Listed in `skipped`, never
-silent: a second texture coordinate set or set of joints, tangents, unknown extensions and attributes, points and lines, a
+silent: texture coordinates past the second, a second set of joints, tangents, unknown extensions and attributes, points and lines, a
 camera's aspect ratio, a cubic rotation read linearly. Refused by field:
-an extension the file requires and PIXL does not read, sparse accessors,
+an extension the file requires and PIXL does not read, a material that reads
+`TEXCOORD_1` on a primitive without it, sparse data that is empty, more than
+its accessor, out of order or past it, or in a view with a stride,
 any index or length outside its buffer, a non-finite number, indices that are
 not unsigned integers, an interpolation, wrap or `magFilter` glTF does not
 name, a negative colour factor, an empty morph target, and a file that expands

@@ -554,6 +554,7 @@ pub(crate) fn extrude(
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            second_uvs: Vec::new(),
             indices: Vec::new(),
             skin: Vec::new(),
             targets: Vec::new(),

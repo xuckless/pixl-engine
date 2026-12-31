@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 
+use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
 use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SkinVertex};
 use pixl_engine::graph::{
     Graph, ImageValue, Input, Node, NodeKind, Output, Placement, RenderRequest, RenderSpan,
@@ -311,6 +312,7 @@ fn a_joint_and_a_morph_target_move_a_mesh() {
         ],
         normals: vec![[0.0, 0.0, 1.0]; 4],
         uvs: vec![[0.0; 2]; 4],
+        second_uvs: Vec::new(),
         indices: vec![0, 1, 2, 0, 2, 3],
         skin: vec![
             SkinVertex {
@@ -366,6 +368,7 @@ fn a_mirrored_mesh_is_drawn_and_lit_as_the_mesh() {
         ],
         normals: vec![[0.0, 0.0, 1.0]; 4],
         uvs: vec![[0.0; 2]; 4],
+        second_uvs: Vec::new(),
         indices: vec![0, 1, 2, 0, 2, 3],
         skin: vec![
             SkinVertex {
@@ -688,5 +691,201 @@ fn a_holdout_cuts_by_what_is_in_front() {
         for a in samples(&picture(&nodes, 6, None)).1 {
             assert!((a - alpha).abs() < 1e-6, "holdout at {depth}: {a}");
         }
+    }
+}
+
+/// The quad that fills [`camera`]'s frame at the origin, facing it, its
+/// corners `(u, v)` from the top-left.
+fn filling(uvs: Vec<[f32; 2]>, second_uvs: Vec<[f32; 2]>) -> MeshGeometry {
+    MeshGeometry {
+        positions: vec![
+            [-2.0, 2.0, 0.0],
+            [-2.0, -2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        uvs,
+        second_uvs,
+        indices: vec![0, 1, 2, 0, 2, 3],
+        skin: Vec::new(),
+        targets: Vec::new(),
+    }
+}
+
+const CORNERS: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+
+/// A request for node `of`, with `texels` (RGB, row by row) as the square
+/// picture under `"t"`.
+fn textured_request(nodes: &[Node], of: u64, mesh: MeshGeometry, texels: Vec<f32>) -> RenderRequest {
+    let side = (texels.len() / 3).isqrt() as u32;
+    let mut req = request(nodes, of, Some(mesh), None);
+    req.resources.pixels.insert(
+        "t".into(),
+        Arc::new(CallerPixels {
+            width: side,
+            height: side,
+            channels: 3,
+            samples: PixelSamples::F32(texels),
+        }),
+    );
+    req
+}
+
+fn texels_node(uid: u64) -> Node {
+    node(
+        uid,
+        json!({"PixelSource": {"key": "t", "colour": {"WorkingLinear": {"peak_nits": 1000.0}},
+            "range": "Full", "alpha": "None"}}),
+        &[],
+    )
+}
+
+fn read(set: &str, offset: [f32; 2], rotate: f32, scale: [f32; 2]) -> Json {
+    json!({"Port": {"sampler": {"resampler": "Nearest", "wrap": ["Repeat", "Repeat"],
+        "coordinates": {"set": set, "offset": offset, "rotate_degrees": rotate, "scale": scale}}}})
+}
+
+/// The `KHR_texture_transform` README's examples: offset (0, 1), turned a
+/// quarter, halved, shows the lower-left quadrant turned 90° clockwise; offset
+/// (0, 1) with scale (1, −1) is the picture upside down.
+#[test]
+fn a_texture_is_read_at_its_set_moved_as_stated() {
+    // Texel (x, y) of a 4 × 4 picture is the colour (0.2 x, 0.2 y, 0.1).
+    let texels: Vec<f32> = (0..16)
+        .flat_map(|i| [0.2 * (i % 4) as f32, 0.2 * (i / 4) as f32, 0.1])
+        .collect();
+    // The texels seen top-left, top-right, bottom-left and bottom-right.
+    let cases = [
+        // The first set is all (0, 0) here.
+        ("First", [0.0; 2], 0.0, [1.0; 2], [[0, 0]; 4]),
+        (
+            "Second",
+            [0.0; 2],
+            0.0,
+            [1.0; 2],
+            [[1, 1], [2, 1], [1, 2], [2, 2]],
+        ),
+        // The quadrant's bottom-left (texel 0, 3) comes to the top-left.
+        (
+            "Second",
+            [0.0, 1.0],
+            90.0,
+            [0.5; 2],
+            [[0, 3], [0, 2], [1, 3], [1, 2]],
+        ),
+        (
+            "Second",
+            [0.0, 1.0],
+            0.0,
+            [1.0, -1.0],
+            [[1, 2], [2, 2], [1, 1], [2, 1]],
+        ),
+    ];
+    for (set, offset, rotate, scale, seen) in cases {
+        let mut m = material(json!("Unlit"), 1.0);
+        m["base_colour"] = json!([1.0, 1.0, 1.0]);
+        m["base_colour_texture"] = read(set, offset, rotate, scale);
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            pose(2, [0.0, 0.0, -5.0], [0.0; 3]),
+            camera(9, 1),
+            texels_node(3),
+            node(
+                4,
+                json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}}, "morph": [],
+                    "skin": "AsBound", "material": m}}),
+                &[("transform", 2), ("base_colour_texture", 3)],
+            ),
+            scene_render(14, 4, 9, json!("None")),
+        ];
+        let mesh = filling(vec![[0.0; 2]; 4], CORNERS.to_vec());
+        let report = render(textured_request(&nodes, 14, mesh, texels.clone())).unwrap();
+        let Value::Image(image) = &report.outputs[0].1 else {
+            panic!("expected an image");
+        };
+        let rgb = samples(image).0;
+        for ((x, y), [tx, ty]) in [(14, 14), (33, 14), (14, 33), (33, 33)].into_iter().zip(seen) {
+            let at = 3 * (y * SIDE as usize + x);
+            let want = [0.2 * tx as f32, 0.2 * ty as f32, 0.1];
+            for c in 0..3 {
+                assert!(
+                    (rgb[at + c] - want[c]).abs() < 1e-5,
+                    "{set} {offset:?} {rotate} {scale:?} at ({x}, {y}): {:?} not {want:?}",
+                    &rgb[at..at + 3]
+                );
+            }
+        }
+    }
+}
+
+/// A normal map that leans wholly along its `u`, lit from below: unmoved its
+/// `u` runs to the right (the light grazes), turned a quarter it runs down (the
+/// surface faces the light), and the other way up (it faces away).
+#[test]
+fn a_normal_map_bends_along_its_own_moved_coordinates() {
+    let lean = [1.0f32, 0.5, 0.5].repeat(4);
+    for (rotate, lit) in [(0.0, false), (90.0, true), (-90.0, false)] {
+        let mut m = material(matt(), 1.0);
+        let mut port = read("First", [0.0; 2], rotate, [1.0; 2]);
+        port["Port"]["scale"] = json!(1.0);
+        m["maps"]["normal"] = port;
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            pose(2, [0.0, 0.0, -5.0], [0.0; 3]),
+            // Down its −Z turned a quarter about X: straight up.
+            pose(5, [0.0; 3], [90.0, 0.0, 0.0]),
+            camera(9, 1),
+            texels_node(3),
+            node(
+                4,
+                json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}}, "morph": [],
+                    "skin": "AsBound", "material": m}}),
+                &[("transform", 2), ("normal_texture", 3)],
+            ),
+            node(
+                7,
+                json!({"SceneLight": {"light": {"colour": [1.0, 1.0, 1.0],
+                    "kind": {"Directional": {"illuminance_lux": 600.0}}}}}),
+                &[("transform", 5)],
+            ),
+            node(8, json!({"SceneMerge": {}}), &[("scenes", 4), ("scenes", 7)]),
+            scene_render(14, 8, 9, json!("None")),
+        ];
+        let mesh = filling(CORNERS.to_vec(), Vec::new());
+        let report = render(textured_request(&nodes, 14, mesh, lean.clone())).unwrap();
+        let Value::Image(image) = &report.outputs[0].1 else {
+            panic!("expected an image");
+        };
+        let red = samples(image).0[3 * (24 * SIDE as usize + 24)];
+        match lit {
+            true => assert!(red > 0.1, "{rotate}: {red}"),
+            false => assert!(red < 1e-3, "{rotate}: {red}"),
+        }
+    }
+}
+
+#[test]
+fn second_coordinates_a_mesh_does_not_have_are_refused() {
+    let mut m = material(json!("Unlit"), 1.0);
+    m["base_colour_texture"] = read("Second", [0.0; 2], 0.0, [1.0; 2]);
+    let nodes = vec![
+        texels_node(3),
+        node(
+            4,
+            json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}}, "morph": [],
+                "skin": "AsBound", "material": m}}),
+            &[("base_colour_texture", 3)],
+        ),
+        pose(1, [0.0; 3], [0.0; 3]),
+        camera(9, 1),
+        scene_render(14, 4, 9, json!("None")),
+    ];
+    let mesh = filling(CORNERS.to_vec(), Vec::new());
+    match render(textured_request(&nodes, 14, mesh, vec![0.5; 12])) {
+        Err(PixlError::InvalidRequest { field, .. }) => {
+            assert!(field.ends_with("material.base_colour_texture"), "{field}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
     }
 }

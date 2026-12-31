@@ -164,6 +164,7 @@ impl Cloth {
                     ]
                 })
                 .collect(),
+            second_uvs: Vec::new(),
             indices,
             skin: Vec::new(),
             targets: Vec::new(),
@@ -295,7 +296,7 @@ impl Op for Cloth {
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let material = self.material.material(inputs, TEXTURE, "material")?;
+        let material = self.material.material(inputs, TEXTURE, &[], "material")?;
         let knots = run(self, "Cloth", &self.clock, &poses(inputs, TRANSFORM), cx)?;
         let mesh = self.mesh(&knots);
         mesh.check(&cx.field)

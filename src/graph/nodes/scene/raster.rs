@@ -36,8 +36,8 @@ use super::shadow::{self, Shadow, ShadowView, Shadows};
 use crate::error::PixlError;
 use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
 use crate::graph::value::{
-    AlphaMode, CameraValue, Faces, MeshGeometry, SceneContent, SceneMaterial, SceneTexture,
-    SceneValue, Shading, TextureSampler, TextureWrap,
+    AlphaMode, CameraValue, CoordinateSet, Faces, MeshGeometry, SceneContent, SceneMaterial,
+    SceneTexture, SceneValue, Shading, TextureCoordinates, TextureSampler, TextureWrap,
 };
 use crate::graph::{ImageValue, Rect};
 use crate::limits::{Cap, Limits};
@@ -153,7 +153,8 @@ struct Tri {
     depth: [f64; 3],
     world: [V3; 3],
     normal: [V3; 3],
-    uv: [[f64; 2]; 3],
+    /// Per vertex, per [`CoordinateSet`].
+    uv: [[[f64; 2]; 2]; 3],
     /// Twice the signed screen area. Screen y runs down, so the front, which
     /// is counter-clockwise in the world, is negative.
     area: f64,
@@ -168,7 +169,7 @@ struct Vert {
     view: V3,
     world: V3,
     normal: V3,
-    uv: [f64; 2],
+    uv: [[f64; 2]; 2],
 }
 
 fn lerp_vert(a: &Vert, b: &Vert, t: f64) -> Vert {
@@ -177,10 +178,7 @@ fn lerp_vert(a: &Vert, b: &Vert, t: f64) -> Vert {
         view: l3(a.view, b.view),
         world: l3(a.world, b.world),
         normal: l3(a.normal, b.normal),
-        uv: [
-            a.uv[0] + (b.uv[0] - a.uv[0]) * t,
-            a.uv[1] + (b.uv[1] - a.uv[1]) * t,
-        ],
+        uv: [0, 1].map(|s| [0, 1].map(|c| a.uv[s][c] + (b.uv[s][c] - a.uv[s][c]) * t)),
     }
 }
 
@@ -224,6 +222,7 @@ fn plane_quad(rect: Rect) -> MeshGeometry {
         // The side the canvas frame's viewer sees (−z, into the screen is +z).
         normals: vec![[0.0, 0.0, -1.0]; 4],
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        second_uvs: Vec::new(),
         // Counter-clockwise from that side, as every mesh is from its front.
         indices: vec![0, 2, 1, 0, 3, 2],
         skin: Vec::new(),
@@ -277,6 +276,12 @@ fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
                         TextureSampler {
                             resampler: p.resampler,
                             wrap: [TextureWrap::ClampToEdge; 2],
+                            coordinates: TextureCoordinates {
+                                set: CoordinateSet::First,
+                                offset: [0.0; 2],
+                                rotate_degrees: 0.0,
+                                scale: [1.0; 2],
+                            },
                         },
                     )],
                     base_texture: Some(0),
@@ -354,7 +359,12 @@ fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector) -> Vec<Tri> {
                     nm[3] * n[0] + nm[4] * n[1] + nm[5] * n[2],
                     nm[6] * n[0] + nm[7] * n[1] + nm[8] * n[2],
                 ],
-                uv: g.uvs[i].map(f64::from),
+                // A mesh without a second set is never asked for it
+                // (`MaterialSpec::coordinates_on`).
+                uv: [
+                    g.uvs[i].map(f64::from),
+                    g.second_uvs.get(i).map_or([0.0; 2], |v| v.map(f64::from)),
+                ],
             }
         };
         for t in g.indices.as_chunks::<3>().0 {
@@ -479,6 +489,15 @@ fn surface_colour(
     )
 }
 
+/// The corners of `t` in the coordinates `s` reads.
+fn coordinates(t: &Tri, s: &TextureSampler) -> [[f64; 2]; 3] {
+    let rows = s.coordinates.rows();
+    t.uv.map(|v| {
+        let [u, v] = v[s.coordinates.set as usize];
+        rows.map(|r| r[0] * u + r[1] * v + r[2])
+    })
+}
+
 /// A texture at the fragment of `t` at `q` (premultiplied) and its alpha.
 fn texture_at(
     t: &Tri,
@@ -488,8 +507,10 @@ fn texture_at(
     sampler: &mut PointSampler,
 ) -> ([f32; 3], f32) {
     let mut texel = [0f32; 4];
-    let uv_at =
-        |w: &[f64; 3]| [0, 1].map(|c| w[0] * t.uv[0][c] + w[1] * t.uv[1][c] + w[2] * t.uv[2][c]);
+    let corners = coordinates(t, s);
+    let uv_at = |w: &[f64; 3]| {
+        [0, 1].map(|c| w[0] * corners[0][c] + w[1] * corners[1][c] + w[2] * corners[2][c])
+    };
     let uv = uv_at(w);
     let ux = uv_at(&weights(t, [q[0] + 1.0, q[1]]).0);
     let uy = uv_at(&weights(t, [q[0], q[1] + 1.0]).0);
@@ -526,10 +547,11 @@ fn texture_at(
 }
 
 /// `normal` bent by a tangent-space `map` (`0..=1` a channel), its x along
-/// the texture's u on the surface and its y against v.
-fn bent(t: &Tri, normal: V3, map: [f32; 3], scale: f64) -> V3 {
+/// the texture's u on the surface and its y against v; `uv` the corners in
+/// the map's own [`coordinates`].
+fn bent(t: &Tri, uv: [[f64; 2]; 3], normal: V3, map: [f32; 3], scale: f64) -> V3 {
     let (e1, e2) = (sub(t.world[1], t.world[0]), sub(t.world[2], t.world[0]));
-    let d = |a: usize, c: usize| t.uv[a][c] - t.uv[0][c];
+    let d = |a: usize, c: usize| uv[a][c] - uv[0][c];
     let turn = d(1, 0) * d(2, 1) - d(2, 0) * d(1, 1);
     if turn == 0.0 {
         return normal;
@@ -574,7 +596,8 @@ fn shade_fragment(
             let at = mix(&t.world);
             let mut normal = unit(mix(&t.normal));
             if let Some((k, scale)) = m.maps.normal {
-                normal = bent(t, normal, map(k), scale);
+                let uv = coordinates(t, &m.textures[k].1);
+                normal = bent(t, uv, normal, map(k), scale);
             }
             if t.area > 0.0 {
                 normal = normal.map(|c| -c);
@@ -993,7 +1016,9 @@ pub(crate) struct DeviceView {
     pub to_eye: [f32; 3],
 }
 
-const MATERIAL_WORDS: usize = 54;
+/// A texture's words in a material (`ops/scene.wgsl`).
+const TEXTURE_WORDS: usize = 15;
+const MATERIAL_WORDS: usize = 14 + 5 * TEXTURE_WORDS;
 
 fn floats(v: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u32> {
     v.into_iter()
@@ -1108,7 +1133,7 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
             places
                 .into_iter()
                 .flat_map(|k| match k.map(|k| &m.textures[k]) {
-                    None => [0; 8],
+                    None => [0; TEXTURE_WORDS],
                     Some((t, s)) => {
                         let at = *written.entry(Arc::as_ptr(t)).or_insert_with(|| {
                             let at = mats.len() * MATERIAL_WORDS + texels.len();
@@ -1123,7 +1148,11 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
                             TextureWrap::Repeat => 1,
                             TextureWrap::MirroredRepeat => 2,
                         };
-                        [
+                        // Coordinates to texels: a row for each axis.
+                        let size = [t.width, t.height].map(f64::from);
+                        let rows = s.coordinates.rows();
+                        let mut words = [0; TEXTURE_WORDS];
+                        words[..8].copy_from_slice(&[
                             at as u32,
                             t.width,
                             t.height,
@@ -1132,7 +1161,13 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
                             crate::warp::support_of(s.resampler).unwrap_or(0) as u32,
                             mode(s.wrap[0]),
                             mode(s.wrap[1]),
-                        ]
+                        ]);
+                        let texels = (0..6).map(|k| rows[k / 3][k % 3] * size[k / 3]);
+                        for (to, v) in words[8..14].iter_mut().zip(floats(texels)) {
+                            *to = v;
+                        }
+                        words[14] = s.coordinates.set as u32;
+                        words
                     }
                 }),
         );
@@ -1160,8 +1195,6 @@ fn device_view(
     };
     let mut words: Vec<u32> = lights.iter().flat_map(|l| l.words(origin)).collect();
     for t in &tris {
-        let texture = mats[t.mat].base_texture.map(|k| &mats[t.mat].textures[k]);
-        let size = texture.map_or([1.0; 2], |(t, _)| [f64::from(t.width), f64::from(t.height)]);
         let edges = EDGES.map(|e| Edge::of(t, e));
         let owns = (0..3).fold(0, |bits, k| bits | u32::from(edges[k].owns()) << k);
         let back = u32::from(t.area > 0.0) << 3;
@@ -1173,10 +1206,7 @@ fn device_view(
         words.extend(floats(t.depth));
         words.extend(floats(t.world.iter().flat_map(|v| sub(*v, origin))));
         words.extend(floats(t.normal.iter().flatten().copied()));
-        words.extend(floats(
-            t.uv.iter()
-                .flat_map(|uv| [uv[0] * size[0], uv[1] * size[1]]),
-        ));
+        words.extend(floats(t.uv.iter().flatten().flatten().copied()));
     }
     let lists = words.len() as u32;
     let bins = binned(&tris, mats, rect, 0, field)?;
@@ -1513,7 +1543,7 @@ mod tests {
             depth: [depth; 3],
             world: [[0.0; 3]; 3],
             normal: [[0.0, 0.0, 1.0]; 3],
-            uv: [[0.0; 2]; 3],
+            uv: [[[0.0; 2]; 2]; 3],
             area: -4.0 * side * side,
             mat,
             order: mat,
@@ -1559,6 +1589,12 @@ mod tests {
             sampler: TextureSampler {
                 resampler: Resampler::Bilinear,
                 wrap: [TextureWrap::Repeat; 2],
+                coordinates: TextureCoordinates {
+                    set: CoordinateSet::First,
+                    offset: [0.0; 2],
+                    rotate_degrees: 0.0,
+                    scale: [1.0; 2],
+                },
             },
         };
         let material = || SceneMaterial {
