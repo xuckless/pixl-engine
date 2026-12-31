@@ -27,7 +27,12 @@ caches and checks it like any node. There is no separate effect trait.
   `time_varying() = true`.
 - **Colour.** Images in and out are linear PixlRGB with straight alpha in its
   own plane; an `Image` value must cover exactly the rectangle asked
-  (`EvalCx::rect`). Use `crate::par` with `cx.threads` and keep results
-  independent of the thread count.
-- **Refusals** are `PixlError::invalid(field, detail)` naming a `params`
+  (`EvalCx::rect`).
+- **Threads and cancel.** The engine's helpers are private: split the work
+  over at most `cx.threads.workers()` threads of your own, keep the result the
+  same at any count, and ask `cx.cancel.check(&cx.field)?` between steps.
+- **Refusals** are `PixlError::invalid_public(field, detail)` naming a `params`
   leaf; a missing plug-in id is refused by `nodes[<uid>].kind.Plugin.id`.
+
+A whole effect, with a reach and an animated parameter:
+[`examples/port_effect.rs`](../../examples/port_effect.rs).

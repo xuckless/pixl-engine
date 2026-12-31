@@ -43,6 +43,10 @@ PixlReply *reply = pixl_frame_source(&source, spec, spec_len);
 that plugs in a decoder and takes frames and sound out. It runs in CI. The
 contract of each function is in [`pixl.h`](../../bindings/c/include/pixl.h).
 
+In Rust, [`examples/port_decoder.rs`](../../examples/port_decoder.rs) is a
+whole frame source over a Y4M stream it makes itself:
+`cargo run --example port_decoder`.
+
 Three things a frame source must do:
 
 1. **Answer any time, in any order.** Frames are shown until the next one, so
@@ -67,6 +71,8 @@ node's report has the frame's MaxCLL and MaxFALL.
 
 The whole frame is rounded once, with the dither you state. PIXL never calls an
 encoder: you ask for a frame, then submit it.
+[`examples/port_encoder.rs`](../../examples/port_encoder.rs) does so frame by
+frame, with the sound.
 
 ## Sound
 

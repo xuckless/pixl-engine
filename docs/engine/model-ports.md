@@ -151,14 +151,19 @@ let request = ConvertRequest {
   runtime is a Rust object.
 
 Held by `tests/model_runtime.rs`: every feature on a runtime of arithmetic, with
-no download and no feature.
+no download and no feature. A whole program:
+[`examples/port_model.rs`](../../examples/port_model.rs), a brightness threshold
+driving class segmentation.
 
 ## Port B: a node
 
 Exists: `Resources::plugins` (`PluginOp` builds an `Op`), `frame_sources`
 (`FrameProvider`) and the audio runtime's `AudioPlugin`
 ([plugins.md](plugins.md), [audio.md](audio.md)). An `Op` states its reach and
-frames like any node, so regions and caching hold. It runs on the CPU.
+frames like any node, so regions and caching hold. It runs on the CPU. Whole
+programs: [`examples/port_effect.rs`](../../examples/port_effect.rs) (a plug-in)
+and [`examples/port_decoder.rs`](../../examples/port_decoder.rs) (a frame
+source).
 
 ## Port C: `Maker`
 
@@ -197,6 +202,8 @@ placed.supply(&mut resources);                                 // what the new n
   calls `place`.
 - An answer of the wrong kind or count is refused as `Model { stage: "make" }`,
   a part that cannot be placed by field (`parts[2].cover.opacity`).
+- A whole program, from the ask to an edited render:
+  [`examples/port_maker.rs`](../../examples/port_maker.rs).
 
 ## What this frees PIXL from
 

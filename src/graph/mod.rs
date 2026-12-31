@@ -169,7 +169,9 @@ impl PortSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Arity {
+    /// Exactly one edge.
     Required,
+    /// One edge or none.
     Optional,
     /// Any number of edges, zero included, in the node's input order.
     Variadic,
@@ -357,6 +359,7 @@ impl<'a> Inputs<'a> {
             .map(|(_, v)| *v)
     }
 
+    /// The first value on `port`, if it is an image.
     pub fn image(&self, port: usize) -> Option<&'a Arc<ImageValue>> {
         match self.one(port) {
             Some(Value::Image(i)) => Some(i),
@@ -461,6 +464,9 @@ pub(crate) fn under(e: PixlError, field: &str) -> PixlError {
 /// compositing): builds the op for a `Plugin` node's parameters (resolved
 /// at the render's time).
 pub trait PluginOp: Send + Sync {
+    /// `params` is the node's JSON with its curves applied. A refusal names a
+    /// leaf of it (`"offset"`), which the plan puts under
+    /// `nodes[<uid>].kind.Plugin.params`.
     fn build(&self, params: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError>;
 }
 
@@ -469,7 +475,10 @@ pub trait PluginOp: Send + Sync {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PluginNode {
+    /// The plug-in's key in `Resources::plugins`.
     pub id: String,
+    /// The plug-in's own parameters; a curve's path reaches them as
+    /// `/params/...`.
     pub params: serde_json::Value,
 }
 
