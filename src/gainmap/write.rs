@@ -29,8 +29,9 @@ use img_parts::jpeg::{Jpeg, JpegSegment};
 use super::{GainMapEncode, Metadata, iso, mpf, xmp};
 use crate::color::{ColorSpaceRef, cms, hdr};
 use crate::error::PixlError;
+use crate::jpeg_sys;
 use crate::metadata;
-use crate::request::{Depth, Resampler};
+use crate::request::{Depth, Resampler, Subsampling};
 use crate::resize;
 use lcms2::Profile;
 
@@ -341,29 +342,14 @@ pub(crate) fn jpeg(
     let with_xmp = !primary_has_xmp;
 
     // The map image.
-    let format = if made.channels == 1 {
-        turbojpeg::PixelFormat::GRAY
-    } else {
-        turbojpeg::PixelFormat::RGB
-    };
-    let source = turbojpeg::Image {
-        pixels: made.samples.as_slice(),
-        width: made.width as usize,
-        pitch: made.width as usize * made.channels as usize,
-        height: made.height as usize,
-        format,
-    };
-    let mut compressor = turbojpeg::Compressor::new().map_err(bad)?;
-    compressor.set_quality(made.quality as i32).map_err(bad)?;
-    compressor
-        .set_subsamp(if made.channels == 1 {
-            turbojpeg::Subsamp::Gray
-        } else {
-            turbojpeg::Subsamp::None
-        })
-        .map_err(bad)?;
-    compressor.set_optimize(optimize).map_err(bad)?;
-    let map = compressor.compress_to_vec(source).map_err(bad)?;
+    let map = jpeg_sys::compress(
+        &made.samples,
+        (made.width, made.height, made.channels),
+        made.quality,
+        Subsampling::None,
+        optimize,
+        "jpeg gain map",
+    )?;
     let mut map = Jpeg::from_bytes(Bytes::from(map)).map_err(bad)?;
     let mut added = Vec::new();
     if with_xmp {

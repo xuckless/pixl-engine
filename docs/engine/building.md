@@ -10,6 +10,38 @@ from source with `--features vendored-jxl`. Every other C library is vendored.
 `--features libheif` also reads HEIC and AVIF and writes AVIF, and needs the system's
 libheif 1.21 or later; the HEIC and AVIF tests need it.
 
+### Features
+
+| Feature | Default | What it builds | C or C++ it needs |
+|---|---|---|---|
+| `jpeg` | yes | JPEG, and JPEG reconstruction | libjpeg-turbo (vendored) |
+| `webp` | yes | WebP | libwebp (vendored) |
+| `jxl` | yes | JPEG XL | the system's libjxl |
+| `vendored-jxl` | no | JPEG XL, linked statically; implies `jxl` | libjxl (from source) |
+| `raw` | yes | camera RAW | LibRaw (vendored) |
+| `libheif` | no | read HEIC and AVIF, write AVIF | the system's libheif |
+| `enhance` | no | ONNX Runtime models | none to build; the runtime is loaded |
+| `gpu` | no | the GPU executor | none; Metal or the Vulkan loader |
+| `schema` | no | the JSON Schema of the types | none |
+
+PNG, TIFF, PSD, GIF, DNG, PDF, SVG and Little CMS are always built. Every type
+and enum variant is the same in every build. Using a format whose feature is off
+is refused: a decode as `Unsupported`, an encode as `EncoderUnavailable`, each
+naming the feature. A DNG needs no `raw`, only the codecs its tiles use. Without
+`raw` a TIFF-structured file that is not plainly an ordinary image is refused by
+`probe`, since nothing can tell it from a camera's RAW.
+
+The sets, one for each platform, are lists of these features and nothing else:
+
+| Set | Features |
+|---|---|
+| `linux`, `windows`, `macos`, `ios`, `android` | `jpeg`, `webp`, `vendored-jxl`, `raw`, `enhance`, `gpu` |
+| `web` | none: what can go to wasm32, no C but Little CMS. `gpu` comes with WebGPU, later |
+
+Build one with `--no-default-features --features linux`. `bash ci/sets.sh` runs
+`cargo check` on each, as CI does. `web` is checked on the host's own target only:
+a wasm32 build is not proven.
+
 No build runs bindgen: `src/jxl_sys.rs` is committed, and `ci/jxl-bindgen.sh`
 regenerates it when libjxl moves. `sh tests/raws/fetch.sh` fetches the real RAW and
 DNG files the RAW tests read (CC0, SHA-pinned, about 360 MB, git-ignored);
@@ -88,7 +120,8 @@ with `PIXL_GPU_REQUIRED=1` so that a missing GPU fails instead of skipping.
 ### What CI runs
 
 - `ci.yml`, one Linux check on a pull request: format, licences and known flaws,
-  clippy, the unit tests, and two C programs against the C library.
+  clippy, each platform's set of features, the unit tests, and two C programs
+  against the C library.
 - `binaries.yml`, by hand: the C library for every platform ([shipping.md](shipping.md)).
 - `wiki.yml`, on a push that changes a doc: the wiki.
 

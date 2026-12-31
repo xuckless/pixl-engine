@@ -9,8 +9,10 @@ name=pixl-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)-$platfor
 stage=$PWD/dist/$name
 rm -rf "$stage"; mkdir -p "$stage"
 
+set=${platform%-*} # the platform's set of Cargo features
 build() { # <target> <crate type> [rustc's own arguments]
-  cargo rustc --release --locked -p pixl-c --lib --crate-type "$2" --target "$1" --features vendored,enhance -- "${@:3}"
+  cargo rustc --release --locked -p pixl-c --lib --crate-type "$2" --target "$1" \
+    --no-default-features --features "$set" -- "${@:3}"
 }
 soname=(-C link-arg=-Wl,-soname,libpixl.so)
 case $platform in
@@ -70,7 +72,7 @@ crate() {
     cat "$file"
   done
   cargo about generate --fail --locked -c ci/about.toml --manifest-path bindings/c/Cargo.toml \
-    --features "vendored enhance" --target $target ci/about.hbs
+    --no-default-features --features "$set" --target $target ci/about.hbs
 } > "$stage/THIRD-PARTY-NOTICES.txt"
 
 cd dist

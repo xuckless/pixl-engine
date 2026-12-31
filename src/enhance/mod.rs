@@ -31,9 +31,21 @@
 //! shown, and decoded. The curve works per sample on stated constants, so
 //! tiles, a region and the thread count see the same numbers.
 
+// JPEG reconstruction, or without `jpeg` its refusal.
+#[cfg_attr(not(feature = "jpeg"), path = "jpeg_absent.rs")]
 pub(crate) mod jpeg;
 
-use crate::request::EnhanceStep;
+use crate::request::{EnhanceStep, JpegReconstructReport};
+
+/// A reconstructed JPEG: `f32` samples in the file's own encoding, `0..=1`
+/// nominal and unclamped, interleaved `channels` per pixel.
+pub(crate) struct Reconstructed {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub samples: Vec<f32>,
+    pub report: JpegReconstructReport,
+}
 
 /// The steps of a chain that run models: everything after a leading
 /// `JpegReconstruct`, and the index of the first of them in the request.

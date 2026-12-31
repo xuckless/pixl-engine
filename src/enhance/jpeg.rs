@@ -34,6 +34,7 @@ use turbojpeg::libc::{c_int, c_short, c_uchar, c_void};
 use turbojpeg::raw;
 use turbojpeg::raw::size_t;
 
+use super::Reconstructed;
 use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::par;
@@ -52,16 +53,6 @@ pub(crate) const DELTA: f32 = 0.01;
 /// (1, 4 and 16 compared with the fidelity term off; 1 was best at every
 /// quality).
 pub(crate) const STEP_BALANCE: f32 = 1.0;
-
-/// `f32` samples in the file's own encoding, `0..=1` nominal and unclamped,
-/// interleaved `channels` per pixel.
-pub(crate) struct Reconstructed {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u8,
-    pub samples: Vec<f32>,
-    pub report: JpegReconstructReport,
-}
 
 fn decode_err(detail: impl std::fmt::Display) -> PixlError {
     PixlError::decode(InputFormat::Jpeg, detail)

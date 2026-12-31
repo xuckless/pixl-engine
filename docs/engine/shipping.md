@@ -16,6 +16,18 @@ Beside each: `pixl.h`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and
 
 ## What is inside
 
+Each library is built with its platform's set of Cargo features and no other
+([building.md](building.md#features) lists them):
+`cargo rustc -p pixl-c --no-default-features --features <set>`.
+
+| File | Set |
+|---|---|
+| `linux-x64` | `linux` |
+| `windows-x64` | `windows` |
+| `macos-arm64` | `macos` |
+| `ios` | `ios` |
+| `android-arm64` | `android` |
+
 - **Everything PIXL needs**: libjpeg-turbo, libjxl, libwebp, Little CMS and LibRaw
   are compiled in. An app ships one file.
 - **The GPU** (Metal, or the system's Vulkan loader) and **ONNX Runtime support**.

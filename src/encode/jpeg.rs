@@ -5,6 +5,7 @@ use img_parts::{Bytes, ImageEXIF, ImageICC};
 
 use crate::error::PixlError;
 use crate::image::Image;
+use crate::jpeg_sys;
 use crate::metadata::{self, Meta};
 use crate::request::{Depth, Subsampling};
 
@@ -27,16 +28,15 @@ pub fn encode(
     }
     super::ensure_complete(img, ENCODER)?;
 
-    let format = match img.channels {
-        1 => turbojpeg::PixelFormat::GRAY,
-        3 => turbojpeg::PixelFormat::RGB,
-        n => {
-            return Err(PixlError::unsupported(
-                "jpeg channels",
-                format!("JPEG takes 1 (grey) or 3 (RGB) channels, got {n} — set pixel.channels"),
-            ));
-        }
-    };
+    if !matches!(img.channels, 1 | 3) {
+        return Err(PixlError::unsupported(
+            "jpeg channels",
+            format!(
+                "JPEG takes 1 (grey) or 3 (RGB) channels, got {} — set pixel.channels",
+                img.channels
+            ),
+        ));
+    }
 
     // One component cannot be described by the RGB profile the three had.
     if img.channels == 3 && subsampling == Subsampling::Grey && meta.icc.is_some() {
@@ -46,35 +46,14 @@ pub fn encode(
         ));
     }
 
-    let subsamp = match (subsampling, img.channels) {
-        (_, 1) | (Subsampling::Grey, _) => turbojpeg::Subsamp::Gray,
-        (Subsampling::None, _) => turbojpeg::Subsamp::None,
-        (Subsampling::Half, _) => turbojpeg::Subsamp::Sub2x1,
-        (Subsampling::Quarter, _) => turbojpeg::Subsamp::Sub2x2,
-    };
-
-    let source = turbojpeg::Image {
-        pixels: img.data.as_slice(),
-        width: img.width as usize,
-        pitch: img.width as usize * img.channels as usize,
-        height: img.height as usize,
-        format,
-    };
-
-    let mut compressor = turbojpeg::Compressor::new().map_err(|e| PixlError::encode(ENCODER, e))?;
-    compressor
-        .set_quality(quality as i32)
-        .map_err(|e| PixlError::encode(ENCODER, e))?;
-    compressor
-        .set_subsamp(subsamp)
-        .map_err(|e| PixlError::encode(ENCODER, e))?;
-    compressor
-        .set_optimize(optimize)
-        .map_err(|e| PixlError::encode(ENCODER, e))?;
-
-    let bytes = compressor
-        .compress_to_vec(source)
-        .map_err(|e| PixlError::encode(ENCODER, e))?;
+    let bytes = jpeg_sys::compress(
+        &img.data,
+        (img.width, img.height, img.channels),
+        quality,
+        subsampling,
+        optimize,
+        ENCODER,
+    )?;
 
     attach_metadata(bytes, meta)
 }

@@ -17,20 +17,89 @@ mod heif_transform;
 #[cfg(feature = "libheif")]
 mod heif_ycbcr;
 pub mod jpeg;
+#[cfg_attr(not(feature = "jxl"), path = "jxl_absent.rs")]
 pub mod jxl;
 pub mod png;
 pub mod psd;
 mod psd_adjust;
 pub mod tiff;
+#[cfg_attr(not(feature = "webp"), path = "webp_absent.rs")]
 pub mod webp;
 
 use crate::error::PixlError;
 use crate::image::Image;
 use crate::limits::Cap;
-use crate::request::InputFormat;
+use crate::metadata::Meta;
+use crate::request::{Depth, InputFormat};
+use crate::source_info::JxlInfo;
 
 pub use jpeg::jpeg_meta;
 pub use jxl::reconstruct_jpeg;
+
+/// The refusal of a decode whose Cargo `feature` this build left out: `what`
+/// names the format.
+pub(crate) fn no_decoder(what: &str, feature: &str) -> PixlError {
+    PixlError::unsupported(
+        &format!("{what} pixels"),
+        format!("this build has no {what} decoder (the `{feature}` feature)"),
+    )
+}
+
+/// What a JXL codestream says about itself, without decoding any pixels.
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub depth: Depth,
+    /// Significant bits per sample as recorded in the codestream.
+    pub bits: u8,
+    pub meta: Meta,
+    pub has_animation: bool,
+    /// True when the file carries JPEG reconstruction data and can be turned back
+    /// into its original JPEG byte-for-byte.
+    pub jpeg_reconstructable: bool,
+    /// The codestream's `uses_original_profile` flag. See [`JxlInfo::lossless`].
+    pub uses_original_profile: bool,
+    /// The `pixl` box of a master cache (`crate::master_cache`).
+    pub(crate) pixl: Option<Vec<u8>>,
+    /// The codestream states an orientation and libjxl has applied it: the
+    /// decode is upright, whatever the Exif box still says.
+    pub(crate) turned: bool,
+}
+
+/// What the file says about its own encoding.
+pub(crate) fn jxl_info(info: &Info) -> JxlInfo {
+    JxlInfo {
+        has_jpeg_reconstruction: info.jpeg_reconstructable,
+        uses_original_profile: info.uses_original_profile,
+        // libjxl records no lossless flag. `uses_original_profile` is what a
+        // lossless encode sets and PIXL's lossy encode clears, so it is the
+        // best the file can say — and "not set" is unknown, not "lossy".
+        lossless: if info.uses_original_profile {
+            Some(true)
+        } else {
+            None
+        },
+    }
+}
+
+/// The samples of a JPEG XL tile, as a DNG stores its raw image in one.
+pub(crate) enum TileSamples {
+    /// Integers at the codestream's own bit depth (a 12-bit tile reads
+    /// 0–4095), never rescaled to 16 bits.
+    U16(Vec<u16>),
+    /// 16-bit floats, widened.
+    F32(Vec<f32>),
+}
+
+/// A decoded DNG tile: `width × height` pixels of `channels` interleaved
+/// colour channels.
+pub(crate) struct Tile {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub samples: TileSamples,
+}
 
 /// Best-effort container sniff, used to catch a caller declaring the wrong
 /// `InputFormat` before a decoder chews on the wrong bytes.

@@ -1,4 +1,5 @@
-//! Links libjxl, whose C API `src/jxl_sys.rs` declares.
+//! Links libjxl, whose C API `src/jxl_sys.rs` declares, in a build with the
+//! `jxl` feature.
 //!
 //! With `vendored-jxl` libjxl is built from source (jpegxl-src, libjxl 0.11.2)
 //! and linked statically, which is what every shipped binary does. Otherwise
@@ -12,7 +13,7 @@ fn main() {
     #[cfg(feature = "vendored-jxl")]
     jpegxl_src::build();
 
-    #[cfg(not(feature = "vendored-jxl"))]
+    #[cfg(all(feature = "jxl", not(feature = "vendored-jxl")))]
     for library in ["libjxl", "libjxl_threads"] {
         if let Err(error) = pkg_config::Config::new()
             .atleast_version("0.11")
@@ -20,8 +21,8 @@ fn main() {
         {
             panic!(
                 "pkg-config cannot find {library} 0.11 or later ({error}). Install libjxl \
-                 (`brew install jpeg-xl`, `dnf install libjxl-devel`) or build with \
-                 `--features vendored-jxl`."
+                 (`brew install jpeg-xl`, `dnf install libjxl-devel`), build with \
+                 `--features vendored-jxl`, or leave the `jxl` feature out."
             );
         }
     }

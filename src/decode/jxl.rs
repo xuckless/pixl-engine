@@ -28,7 +28,9 @@ use crate::image::Image;
 use crate::limits::Cap;
 use crate::metadata::{self, Meta};
 use crate::request::{Depth, InputFormat};
-use crate::source_info::JxlInfo;
+
+pub use super::Info;
+pub(crate) use super::{Tile, TileSamples, jxl_info};
 
 const FORMAT: InputFormat = InputFormat::Jxl;
 
@@ -126,44 +128,6 @@ impl Drop for Decoder {
                 jxl::JxlThreadParallelRunnerDestroy(self.runner);
             }
         }
-    }
-}
-
-/// What a JXL codestream says about itself, without decoding any pixels.
-pub struct Info {
-    pub width: u32,
-    pub height: u32,
-    pub channels: u8,
-    pub depth: Depth,
-    /// Significant bits per sample as recorded in the codestream.
-    pub bits: u8,
-    pub meta: Meta,
-    pub has_animation: bool,
-    /// True when the file carries JPEG reconstruction data and can be turned back
-    /// into its original JPEG byte-for-byte.
-    pub jpeg_reconstructable: bool,
-    /// The codestream's `uses_original_profile` flag. See [`JxlInfo::lossless`].
-    pub uses_original_profile: bool,
-    /// The `pixl` box of a master cache (`crate::master_cache`).
-    pub(crate) pixl: Option<Vec<u8>>,
-    /// The codestream states an orientation and libjxl has applied it: the
-    /// decode is upright, whatever the Exif box still says.
-    pub(crate) turned: bool,
-}
-
-/// What the file says about its own encoding.
-pub(crate) fn jxl_info(info: &Info) -> JxlInfo {
-    JxlInfo {
-        has_jpeg_reconstruction: info.jpeg_reconstructable,
-        uses_original_profile: info.uses_original_profile,
-        // libjxl records no lossless flag. `uses_original_profile` is what a
-        // lossless encode sets and PIXL's lossy encode clears, so it is the
-        // best the file can say — and "not set" is unknown, not "lossy".
-        lossless: if info.uses_original_profile {
-            Some(true)
-        } else {
-            None
-        },
     }
 }
 
@@ -331,24 +295,6 @@ pub(crate) fn decode_with_box(
         FORMAT,
     )?;
     Ok((img, pixl))
-}
-
-/// The samples of a JPEG XL tile, as a DNG stores its raw image in one.
-pub(crate) enum TileSamples {
-    /// Integers at the codestream's own bit depth (a 12-bit tile reads
-    /// 0–4095), never rescaled to 16 bits.
-    U16(Vec<u16>),
-    /// 16-bit floats, widened.
-    F32(Vec<f32>),
-}
-
-/// A decoded DNG tile: `width × height` pixels of `channels` interleaved
-/// colour channels.
-pub(crate) struct Tile {
-    pub width: usize,
-    pub height: usize,
-    pub channels: usize,
-    pub samples: TileSamples,
 }
 
 /// Decode one JPEG XL codestream (bare or in its container) as a DNG tile:
