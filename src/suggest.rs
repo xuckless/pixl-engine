@@ -158,7 +158,7 @@ pub fn suggest_encode(source: SourceInfo, threads: u32) -> Result<Encode, PixlEr
             if webp.animated {
                 return Err(PixlError::unsupported(
                     OPERATION,
-                    "this WebP is an animation; PIXL converts single images and will not pick a frame, so there is no encode to suggest",
+                    "this WebP is an animation; this call reads one picture and will not pick a frame, so there is no encode to suggest",
                 ));
             }
             if webp.lossless {

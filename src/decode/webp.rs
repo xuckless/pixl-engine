@@ -60,7 +60,7 @@ pub(crate) fn decode_webp_capped(data: &[u8], cap: Cap<'_>) -> Result<Image, Pix
     if features.has_animation() {
         return Err(PixlError::unsupported(
             "animated webp",
-            "this file is an animation; PIXL converts single images and will not silently pick a frame",
+            "this file is an animation; this call reads one picture and will not silently pick a frame",
         ));
     }
 

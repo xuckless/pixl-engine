@@ -28,7 +28,7 @@ pub(crate) fn decode_png_capped(data: &[u8], cap: Cap<'_>) -> Result<Image, Pixl
     if reader.info().animation_control.is_some() {
         return Err(PixlError::unsupported(
             "animated png",
-            "this file is an animation; PIXL converts single images and will not silently pick a frame",
+            "this file is an animation; this call reads one picture and will not silently pick a frame",
         ));
     }
     let meta = png_meta(data, reader.info())?;

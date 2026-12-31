@@ -1,6 +1,6 @@
 //! GIF decoding (87a/89a), still-image semantics.
 //!
-//! PIXL converts single images, so an animated GIF decodes as its **final
+//! This decoder reads one picture, so an animated GIF decodes as its **final
 //! composited frame**: every frame is drawn onto a logical-screen canvas
 //! honouring its Graphic Control Extension (transparent colour index —
 //! those pixels are not drawn — and disposal method, applied before the

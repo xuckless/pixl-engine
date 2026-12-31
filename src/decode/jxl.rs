@@ -284,7 +284,7 @@ pub(crate) fn decode_with_box(
     if info.has_animation {
         return Err(PixlError::unsupported(
             "animated jxl",
-            "this file is an animation; PIXL converts single images and will not silently pick a frame",
+            "this file is an animation; this call reads one picture and will not silently pick a frame",
         ));
     }
     if basic.exponent_bits_per_sample != 0 && basic.bits_per_sample != 32 {
