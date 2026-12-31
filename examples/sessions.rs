@@ -320,12 +320,6 @@ struct Host {
     cpu_nodes: Vec<Uid>,
 }
 
-/// The node a refusal for want of a GPU kernel names.
-fn refused(field: &str) -> Option<Uid> {
-    let hex = field.strip_prefix("nodes[")?.split(']').next()?;
-    u128::from_str_radix(hex, 16).ok().map(Uid)
-}
-
 impl Host {
     /// Render `outputs`, those in `left` staying on the device.
     fn render(
@@ -365,7 +359,11 @@ impl Host {
                 Err(PixlError::InvalidRequest { field, detail })
                     if detail.contains("has no GPU kernel") =>
                 {
-                    match refused(&field) {
+                    let named = field
+                        .strip_prefix("nodes[")
+                        .and_then(|f| u128::from_str_radix(f.split(']').next()?, 16).ok())
+                        .map(Uid);
+                    match named {
                         Some(uid) if !self.cpu_nodes.contains(&uid) => self.cpu_nodes.push(uid),
                         _ => return Err(PixlError::InvalidRequest { field, detail }),
                     }
@@ -732,46 +730,15 @@ fn raw_frames(
     let at = format!("{}/tests/raws/{file}", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(&at).map_err(|e| PixlError::invalid_public(&at, e))?;
     host.resources.files.insert("raw".into(), Arc::new(bytes));
-    let node = |uid: u128, kind: Json, inputs: &[(&str, u128)]| {
-        Ok::<_, PixlError>(Node {
-            uid: Uid(uid),
-            name: String::new(),
-            kind: stated(kind)?,
-            curves: Vec::new(),
-            inputs: inputs
-                .iter()
-                .map(|(port, from)| Input {
-                    port: (*port).into(),
-                    from: Uid(*from),
-                })
-                .collect(),
-        })
-    };
-    let out = |from: u128| {
-        vec![Output {
-            name: "out".into(),
-            from: Uid(from),
-        }]
-    };
-    let mut graph = Graph {
-        nodes: vec![
-            node(
-                1,
-                json!({"RawDecode": {"source": {"Key": "raw"},
-                    "dng_opcodes": {"list1": "Apply", "list2": "Apply"},
-                    "frame": {"crop": "Best", "resolution": "Full", "upright": true}}}),
-                &[],
-            )?,
-            node(
-                2,
-                json!({"RawDevelop": {"colour": "Embedded", "mode": {"Scene": {
-                    "white_balance": "AsShot", "highlights": "Clip", "denoise": null,
-                    "colour": "Container", "demosaic": "Classic"}}}}),
-                &[("mosaic", 1)],
-            )?,
-        ],
-        outputs: out(2),
-    };
+    let mut rows = vec![
+        json!([{"RawDecode": {"source": {"Key": "raw"},
+            "dng_opcodes": {"list1": "Apply", "list2": "Apply"},
+            "frame": {"crop": "Best", "resolution": "Full", "upright": true}}}, []]),
+        json!([{"RawDevelop": {"colour": "Embedded", "mode": {"Scene": {
+            "white_balance": "AsShot", "highlights": "Clip", "denoise": null,
+            "colour": "Container", "demosaic": "Classic"}}}}, [["mosaic", FIRST]]]),
+    ];
+    let graph = nodes(json!(rows))?;
     let names = ["out".to_string()];
     let developed = host.render(&graph, &names, Time::ZERO, None, &names)?;
     let Some((_, Value::Image(image))) = developed.outputs.first() else {
@@ -784,24 +751,16 @@ fn raw_frames(
     );
     let fit = (f64::from(SCREEN[0]) / f64::from(w)).min(f64::from(SCREEN[1]) / f64::from(h));
     let side = |s: u32| (f64::from(s) * fit).round() as u32;
-    graph.nodes.push(node(
-        3,
-        json!({"Resample": {"width": side(w), "height": side(h), "resampler": "Lanczos3"}}),
-        &[("image", 2)],
-    )?);
-    graph.nodes.push(node(
-        4,
-        json!({"GradeOps": {"space": srgb(), "ops": [op]}}),
-        &[("image", 3)],
-    )?);
-    graph.outputs = out(4);
+    rows.push(json!([{"Resample": {"width": side(w), "height": side(h),
+        "resampler": "Lanczos3"}}, [["image", FIRST + 1]]]));
+    rows.push(json!([{"GradeOps": {"space": srgb(), "ops": [op]}}, [["image", FIRST + 2]]]));
     let change = Change::Slider {
-        uid: Uid(4),
+        uid: Uid((FIRST + 3).into()),
         path,
         from,
         step,
     };
-    frames(host, graph, change)
+    frames(host, nodes(json!(rows))?, change)
 }
 
 fn raw_drag(b: &mut Bench) -> Res<()> {
@@ -1341,13 +1300,6 @@ fn still_transform(translate: [f64; 3], rotate: [f64; 3], scale: f64, anchor: [f
         "scale": [scale, scale, scale], "anchor": anchor}}, []])
 }
 
-fn camera(w: u32, h: u32) -> Json {
-    json!([{"Camera": {"projection": {"Perspective": {"field_of_view":
-        {"VerticalDegrees": {"degrees": 40.0}}, "near": 0.1, "far": "Infinite"}},
-        "depth_of_field": "Off", "frame": {"x": 0, "y": 0, "width": w, "height": h}}},
-        [["transform", FIRST]]])
-}
-
 fn material() -> Json {
     json!({"base_colour": [0.8, 0.6, 0.4], "alpha": 1.0, "base_colour_texture": "Untextured",
         "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
@@ -1368,7 +1320,10 @@ fn mesh(shape: Json, transform: u64) -> Json {
 fn scene(w: u32, h: u32, things: Vec<Json>, merged: &[u64], shadows: Json) -> Res<Graph> {
     let mut rows = vec![
         still_transform([0.0; 3], [0.0; 3], 1.0, [0.0; 3]),
-        camera(w, h),
+        json!([{"Camera": {"projection": {"Perspective": {"field_of_view":
+            {"VerticalDegrees": {"degrees": 40.0}}, "near": 0.1, "far": "Infinite"}},
+            "depth_of_field": "Off", "frame": {"x": 0, "y": 0, "width": w, "height": h}}},
+            [["transform", FIRST]]]),
     ];
     rows.extend(things);
     let aim = FIRST + rows.len() as u64;
