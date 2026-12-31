@@ -9,6 +9,6 @@
     "without-flag": "electron . --without-jxl-flag"
   },
   "devDependencies": {
-    "electron": "44.4.3"
+    "electron": "44.13.4"
   }
 }
