@@ -6,7 +6,10 @@ mod font;
 mod graph;
 
 use graph::*;
+use pixl_engine::graph::nodes::composite::Composite;
 use pixl_engine::graph::nodes::crop::Crop;
+use pixl_engine::graph::nodes::document::vector_fill::VectorFill;
+use pixl_engine::graph::nodes::document::vector_stroke::VectorStroke as StrokeNode;
 use pixl_engine::graph::nodes::place::Place;
 use pixl_engine::graph::nodes::still::Still;
 use pixl_engine::graph::nodes::transform3::Transform3;
@@ -666,4 +669,141 @@ fn refusals_name_the_field() {
     let root = flow(LayoutSpec::Freeform, FLOW);
     let e = solve(&s, &root, &gone).unwrap_err().to_string();
     assert!(e.contains("run.frame"), "{e}");
+}
+
+/// A vector leaf hugs its shape: the curve's extremum, not its control points
+/// or its canvas, grown by the stroke's reach, and the edits put that box on
+/// the leaf's rectangle.
+#[test]
+fn a_vector_layer_hugs_its_shape_and_lands_in_its_box() {
+    // y(t) = 60(1−t)³ + 60(1−t)²t + 60(1−t)t² + 60t³ is 30 at t = ½; the
+    // handles reach 20. x runs from 20 to 80 without turning.
+    let dome = |closed: bool| {
+        let mut dome = sub(&[[20., 60.], [80., 60.]], closed, PathOp::Combine);
+        dome.knots[0].out_ctrl = [20., 20.];
+        dome.knots[1].in_ctrl = [80., 20.];
+        path(vec![dome])
+    };
+    let fill = || {
+        NodeKind::VectorFill(VectorFill {
+            canvas: [400, 400],
+            paint: VectorPaint::Solid([1.0; 3]),
+        })
+    };
+    let stroke = |align: StrokeAlign| {
+        NodeKind::VectorStroke(StrokeNode {
+            canvas: [400, 400],
+            stroke: VectorStroke {
+                width: 10.0,
+                paint: VectorPaint::Solid([1.0; 3]),
+                opacity: 1.0,
+                align,
+                cap: LineCap::Round,
+                join: LineJoin::Round,
+                miter_limit: 4.0,
+                dashes: Vec::new(),
+                dash_offset: 0.0,
+                width_profile: None,
+            },
+        })
+    };
+    let both = || {
+        NodeKind::Composite(Composite {
+            blend: Blend::NORMAL,
+            opacity: 1.0,
+        })
+    };
+    let one = |kind: NodeKind| vec![node(11, kind, &[("geometry", 10)])];
+    // (name, closed, the painters ending in node 11, the box)
+    for (name, closed, painters, [x, y, w, h]) in [
+        ("fill", true, one(fill()), [20., 30., 60., 30.]),
+        (
+            "centred stroke",
+            true,
+            one(stroke(StrokeAlign::Center)),
+            [15., 25., 70., 40.],
+        ),
+        (
+            "inside stroke",
+            true,
+            one(stroke(StrokeAlign::Inside)),
+            [20., 30., 60., 30.],
+        ),
+        (
+            "outside stroke",
+            true,
+            one(stroke(StrokeAlign::Outside)),
+            [10., 20., 80., 50.],
+        ),
+        (
+            "an open stroke is centred",
+            false,
+            one(stroke(StrokeAlign::Outside)),
+            [15., 25., 70., 40.],
+        ),
+        (
+            "fill under stroke",
+            true,
+            vec![
+                node(12, fill(), &[("geometry", 10)]),
+                node(13, stroke(StrokeAlign::Outside), &[("geometry", 10)]),
+                node(11, both(), &[("under", 12), ("over", 13)]),
+            ],
+            [10., 20., 80., 50.],
+        ),
+    ] {
+        let transform = Transform3 {
+            translate: [0.0; 3],
+            rotate: [0.0; 3],
+            scale: [1.0; 3],
+            anchor: [0.0; 3],
+        };
+        let place = Place {
+            resampler: Resampler::Bilinear,
+        };
+        let mut nodes = vec![literal(10, dome(closed))];
+        nodes.extend(painters);
+        nodes.push(node(20, NodeKind::Transform3(transform), &[]));
+        nodes.push(node(
+            1,
+            NodeKind::Place(place),
+            &[("image", 11), ("transform", 20)],
+        ));
+        let s = Scene {
+            graph: Graph {
+                nodes,
+                outputs: Vec::new(),
+            },
+            resources: resources(),
+        };
+        let root = frame(
+            "f",
+            [100., 200., 300., 100.],
+            row(0.0, 0.0, false, CrossAlign::Start),
+            vec![leaf(1, size(HUG, HUG), FLOW)],
+        );
+        let got = solve(&s, &root, &LayoutRun::Solve).unwrap();
+        assert_eq!(got, [[100., 200., w, h]], "{name}");
+        let edits = layout_edits(
+            &s.graph,
+            &s.resources,
+            &root,
+            CANVAS,
+            Time::ZERO,
+            &LayoutRun::Solve,
+        )
+        .unwrap();
+        let (after, _) = apply_edits(&s.graph, &edits).unwrap();
+        let t = after
+            .nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                NodeKind::Transform3(t) => Some(t.clone()),
+                _ => None,
+            })
+            .unwrap();
+        // Unscaled, so the box's corner (x, y) is carried to the rectangle's.
+        assert_eq!(t.scale, [1.0; 3], "{name}");
+        assert_eq!(t.translate, [100.0 - x, 200.0 - y, 0.0], "{name}");
+    }
 }
