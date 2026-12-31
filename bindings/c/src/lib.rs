@@ -22,6 +22,21 @@ use pixl_host::{Object, Objects, Reply, error_json};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// The ABI `pixl.h` describes; `abi.py` states when it is raised.
+pub const PIXL_ABI_VERSION: u32 = 1;
+
+/// [`PIXL_ABI_VERSION`] of this library.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixl_abi_version() -> u32 {
+    PIXL_ABI_VERSION
+}
+
+/// This crate's version, terminated and static.
+#[unsafe(no_mangle)]
+pub extern "C" fn pixl_version() -> *const c_char {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+}
+
 /// An object of `pixl-host`, one reference to it.
 pub struct PixlObject(Object);
 

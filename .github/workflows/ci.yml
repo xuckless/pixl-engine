@@ -26,6 +26,7 @@ jobs:
         with: { tool: cargo-deny@0.20.2 }
       - run: sudo apt-get install -qy nasm
       - run: cargo fmt --all --check
+      - run: python3 bindings/c/abi.py --self-test && python3 bindings/c/abi.py --check
       - run: cargo deny check licenses advisories
       - run: cargo clippy --profile ci --workspace --features vendored-jxl,enhance,gpu -- -D warnings
       - run: bash ci/sets.sh
