@@ -1,6 +1,6 @@
 {
   "name": "@xuckless/pixl-engine",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "PIXL image engine for Node and Electron — compiled binaries only.",
   "main": "lib.js",
   "types": "lib.d.ts",

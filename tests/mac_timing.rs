@@ -939,7 +939,7 @@ fn subject_provider(name: &str) -> Value {
 ///
 /// ```sh
 /// PIXL_SUBJECT_MODEL=/path/model.onnx PIXL_SUBJECT_PROVIDER=coreml-all /usr/bin/time -l \
-///     target/ci/deps/mac_timing-* --ignored --nocapture the_subject_model_at_1024
+///     target/ci/build/pixl-engine/*/out/mac_timing-* --ignored --nocapture the_subject_model_at_1024
 /// ```
 #[test]
 #[ignore = "a timing, on the MacBook over ssh (decision 46, A2)"]

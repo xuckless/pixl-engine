@@ -16,16 +16,15 @@ export function librawName(platform = process.platform) {
  * The library a build left under a profile's output directory (e.g.
  * target/ci, target/x86_64-apple-darwin/release): libraw-src's build script
  * copies it there; a cache that dropped the copy still has it in the build
- * script's own output (build/libraw-src-<hash>/out/{lib,bin}), newest first.
+ * script's own output (build/libraw-src/<hash>/out/{lib,bin}), newest first.
  * Null when neither has it.
  */
 export function findLibraw(profileDir, name = librawName()) {
   const copied = join(profileDir, name)
   if (existsSync(copied)) return copied
-  const build = join(profileDir, 'build')
+  const build = join(profileDir, 'build', 'libraw-src')
   if (!existsSync(build)) return null
   const found = readdirSync(build)
-    .filter((d) => d.startsWith('libraw-src-'))
     .flatMap((d) => ['lib', 'bin'].map((sub) => join(build, d, 'out', sub, name)))
     .filter(existsSync)
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)

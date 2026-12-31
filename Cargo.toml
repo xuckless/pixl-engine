@@ -1,6 +1,6 @@
 [package]
 name = "pixl-engine"
-version = "0.22.0"
+version = "0.23.0"
 edition = "2024"
 description = "PIXL — a caller-driven image conversion engine. Decodes, resamples, re-encodes and preserves metadata exactly as instructed."
 license = "MPL-2.0"

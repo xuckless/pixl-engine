@@ -16,11 +16,14 @@
 all-features = true
 
 [advisories]
-# A crate with a known vulnerability fails the check. The ignore list is
-# empty by design: an advisory is fixed by updating or removing the crate,
-# never by naming it here — a future exception names the advisory and says
-# why it is tolerated.
-vulnerability = "deny"
+# A crate with a known vulnerability fails the check (cargo-deny always does so). A vulnerability is
+# fixed by updating or removing the crate, never by naming it here.
+
+# "Unmaintained" is not a vulnerability. PIXL shapes text with rustybuzz, which
+# reads fonts through ttf-parser: both are finished work with no known flaw,
+# and every font goes through PIXL's own limits and a fuzz target. Moving to
+# their successors is TODO.md's M4.
+ignore = ["RUSTSEC-2026-0192", "RUSTSEC-2026-0206"]
 
 [licenses]
 allow = [

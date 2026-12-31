@@ -1,6 +1,6 @@
 {
   "name": "@xuckless/pixl-agent",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "PIXL's agent path: the edit document (the engine's own JSON), its tools for a language model (look, find and mask, edit, verify, export), and the no-brain human path (auto, select). Nothing is applied without the host.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -36,8 +36,8 @@
     "node": ">= 20"
   },
   "peerDependencies": {
-    "@xuckless/pixl-engine": "0.22.0",
-    "@xuckless/pixl-models": "0.22.0"
+    "@xuckless/pixl-engine": "0.23.0",
+    "@xuckless/pixl-models": "0.23.0"
   },
   "publishConfig": {
     "registry": "https://npm.pkg.github.com",

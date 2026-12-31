@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## 0.23.0 (2026-12-30)
+
+The first open-source release, under MPL-2.0, and the first on the one graph:
+photo, video, sound, vector, type, design, 3D and effects. Released as source,
+for Rust and C. The npm packages stay at 0.22.0.
 
 ### ⚠ BREAKING CHANGES
 
@@ -27,8 +31,13 @@
 * **rust:** Rust 1.101 and edition 2024.
 * **x86-64:** every build uses AVX2 (x86-64-v3): an Intel CPU from 2013 or an AMD one from 2015 is needed.
 
+### Security
+
+* **deps:** serde_json 1.0.158 fixes three published flaws in reading untrusted JSON (RUSTSEC-2026-0649, 0650, 0659); glTF and Lottie files are read through it.
+
 ### Bug Fixes
 
+* **node:** the addon's build finds pixl_libraw in Cargo 1.101's new target layout.
 * **convert:** a file that is not the format the request names is `FormatMismatch` again, before anything else reads it.
 * **gpu:** PQ is computed to about 2e-6 on the device (5.6e-5 before), and a RAW's PPG demosaic makes the CPU's choices on Metal.
 * **grade:** a keyed mask on a `Masked` group in an encoded, log or HDR stage reads the picture in the space it names; it read the stage's values as if they were linear, and selected other pixels than the same mask on a layer.

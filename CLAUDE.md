@@ -46,12 +46,12 @@ evaluation paths.
 
 ## State of the tree
 
-- `main` = 0.22.0 + the one graph + the feature sprint (F1–F12), not released.
+- 0.23.0 (2026-12-30) is the one graph and the feature sprint (F1–F12), in
+  Rust and C.
   `convert`, documents, comps and timelines all lower onto `src/graph/`; the
   old evaluators are deleted.
-- The order now is proven and public, the GPU tested on Vulkan and Metal,
-  0.23.0, then music, vectors and the host's own effects, then 1.0 (TODO.md
-  M1–M5). Apps are built in their own projects.
+- The order now is music, vectors and the host's own effects, then 1.0 (TODO.md
+  M4, M5), with what 0.23.0 left out (M3). Apps are built in their own projects.
 - The GPU executor holds parity on Vulkan (RTX 5060) and Metal (M2 Pro). DX12
   is dropped: Windows runs on Vulkan (TODO.md D24), not yet tried there.
 - Much of the port has no test of its values yet (TODO.md M1): "present" is

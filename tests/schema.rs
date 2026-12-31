@@ -160,14 +160,6 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
             json!({ "slope": rgb(1.2), "offset": rgb(0.05), "power": rgb(1.2), "saturation": 1.2 }),
         ),
         (
-            "Denoise",
-            "Denoise",
-            json!({
-                "luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
-                "color_detail": 0.5, "reach": 0.02,
-            }),
-        ),
-        (
             "Sharpen",
             "Sharpen",
             json!({ "amount": 1.0, "radius": 1.0, "detail": 0.5, "masking": 0.0 }),
@@ -270,7 +262,7 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
         channels: 3,
         samples: PixelSamples::F32(samples),
     });
-    let made = |ops: Vec<Json>| -> Vec<u32> {
+    let made = |ops: Vec<Json>| -> Result<Vec<u32>, PixlError> {
         let source = json!({ "PixelSource": {
             "key": "ramp",
             "colour": { "WorkingLinear": { "peak_nits": 203.0 } },
@@ -313,16 +305,26 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
                 meshes: HashMap::new(),
                 pixels: HashMap::from([("ramp".to_string(), pixels.clone())]),
             },
-        })
-        .unwrap();
+        })?;
         match &report.outputs[0].1 {
-            Value::Image(i) => i.rgb.cpu().unwrap().iter().map(|v| v.to_bits()).collect(),
+            Value::Image(i) => Ok(i.rgb.cpu().unwrap().iter().map(|v| v.to_bits()).collect()),
             other => panic!("{other:?}"),
         }
     };
-    let input = made(Vec::new());
+    let input = made(Vec::new()).unwrap();
     for (variant, ty, payload) in rows {
         let op = json!({ variant: at_identity(ty, payload) });
-        assert_eq!(made(vec![op]), input, "{variant}");
+        assert_eq!(made(vec![op]).unwrap(), input, "{variant}");
+    }
+    // Denoise has no identity to run: with both amounts at theirs it is refused.
+    let denoise = json!({
+        "luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
+        "color_detail": 0.5, "reach": 0.02,
+    });
+    match made(vec![json!({ "Denoise": at_identity("Denoise", denoise) })]) {
+        Err(PixlError::InvalidRequest { field, .. }) => {
+            assert!(field.ends_with(".ops[0]"), "{field}")
+        }
+        other => panic!("expected a refused Denoise, got {other:?}"),
     }
 }

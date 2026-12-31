@@ -22,9 +22,10 @@ fetch() {
   if [ -f "$1" ] && [ "$(sha256 "$1")" = "$4" ]; then return; fi
   echo "fetching $1"
   url="https://raw.pixls.us/getfile.php/$2/nice/$(printf '%s' "$3" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g; s/,/%2C/g')"
-  # raw.pixls.us is one volunteer server: when it is away, the project's mirror.
-  curl -L --fail --connect-timeout 20 --speed-limit 1000 --speed-time 60 --progress-bar -o "$1.part" "$url" ||
-    curl -L --fail --progress-bar -o "$1.part" "$MIRROR/$1"
+  # The project's mirror first: raw.pixls.us is one volunteer server, and it
+  # does not answer GitHub's machines.
+  curl -L --fail --progress-bar -o "$1.part" "$MIRROR/$1" ||
+    curl -L --fail --connect-timeout 20 --speed-limit 1000 --speed-time 60 --progress-bar -o "$1.part" "$url"
   got="$(sha256 "$1.part")"
   if [ "$got" != "$4" ]; then
     echo "checksum mismatch for $1: $got" >&2; rm -f "$1.part"; exit 1

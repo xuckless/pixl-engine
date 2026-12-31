@@ -1,6 +1,6 @@
 {
   "name": "@xuckless/pixl-models",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "The models PIXL ships: a manifest of engine-typed references, the licences, and a resolver for the per-model packages.",
   "main": "index.js",
   "types": "index.d.ts",

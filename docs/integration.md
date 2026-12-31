@@ -7,11 +7,11 @@ indexed in [CLAUDE.md](../CLAUDE.md).
 
 ## Installing
 
-**Rust.** The crate is not on crates.io. Use it from git, and pin a commit:
+**Rust.** The crate is not on crates.io. Use it from git, at a release's tag:
 
 ```toml
 [dependencies]
-pixl-engine = { git = "https://github.com/xuckless/pixl-engine", rev = "<commit>" }
+pixl-engine = { git = "https://github.com/xuckless/pixl-engine", tag = "v0.23.0" }
 ```
 
 [building.md](engine/building.md) lists the native prerequisites.

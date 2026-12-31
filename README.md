@@ -10,7 +10,7 @@ Photo, video, sound, vector, type, design, 3D and effects, in one engine your ap
 
 [Website](https://engine.pixlfoundation.com) &nbsp;·&nbsp; [What you can build](docs/guide/what-you-can-build.md) &nbsp;·&nbsp; [How it works](docs/guide/how-it-works.md) &nbsp;·&nbsp; [Using it](docs/guide/using-it.md) &nbsp;·&nbsp; [Bring your own codec](docs/guide/bring-your-own-codec.md) &nbsp;·&nbsp; [Measured](docs/guide/measured.md) &nbsp;·&nbsp; [Wiki](https://github.com/xuckless/pixl-engine/wiki) &nbsp;·&nbsp; [Changelog](CHANGELOG.md)
 
-<img alt="Version 0.22.0" src="https://img.shields.io/badge/version-0.22.0-9d8bea?style=flat-square&labelColor=0b0816"/> <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ebe9f3?style=flat-square&logo=rust&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Binding for Node" src="https://img.shields.io/badge/binding-Node-ebe9f3?style=flat-square&logo=nodedotjs&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Ships on macOS and Windows" src="https://img.shields.io/badge/ships%20on-macOS%20%C2%B7%20Windows-ebe9f3?style=flat-square&labelColor=0b0816"/>
+<img alt="Version 0.23.0" src="https://img.shields.io/badge/version-0.23.0-9d8bea?style=flat-square&labelColor=0b0816"/> <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-ebe9f3?style=flat-square&logo=rust&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Binding for Node" src="https://img.shields.io/badge/binding-Node-ebe9f3?style=flat-square&logo=nodedotjs&logoColor=ebe9f3&labelColor=0b0816"/> <img alt="Ships on macOS and Windows" src="https://img.shields.io/badge/ships%20on-macOS%20%C2%B7%20Windows-ebe9f3?style=flat-square&labelColor=0b0816"/>
 
 </div>
 
@@ -22,13 +22,13 @@ PIXL is a media engine: the part of a creative app that makes the picture and th
 
 | Medium | What it covers | Status |
 |:--|:--|:--|
-| **Photo** | RAW development, grading, masks, HDR, retouching, on-device models, every modern format | **Out now, 0.22.0** |
-| **Video and effects** | clips, speed ramps, transitions, comps, keying, tracking, stabilising, effects | Next release |
-| **Sound** | synth, sampler, effects, patterns, automation, live playback, FLAC | Next release |
-| **Design, vector and type** | paths, brushes, OpenType, auto layout, components, print; PSD, PDF, AI, SVG and Lottie in | Next release |
-| **3D and simulation** | scenes, lights, shadows, glTF, particles, cloth, fluid, deep compositing | Next release |
+| **Photo** | RAW development, grading, masks, HDR, retouching, on-device models, every modern format | **Released**, and in two shipping apps |
+| **Video and effects** | clips, speed ramps, transitions, comps, keying, tracking, stabilising, effects | New in 0.23.0 |
+| **Sound** | synth, sampler, effects, patterns, automation, live playback, FLAC | New in 0.23.0 |
+| **Design, vector and type** | paths, brushes, OpenType, auto layout, components, print; PSD, PDF, AI, SVG and Lottie in | New in 0.23.0 |
+| **3D and simulation** | scenes, lights, shadows, glTF, particles, cloth, fluid, deep compositing | New in 0.23.0 |
 
-**Where things stand:** the photo engine is released, and runs inside [Pixl Playroom](https://github.com/xuckless/pixl-playroom) and [Space Pixl](https://github.com/xuckless/space-pixl). The other four are on `main`, tested on Linux and a Mac, with the GPU held to the CPU on Vulkan and Metal, and not yet in a published release. The [roadmap](TODO.md) has the state.
+**Where things stand:** the photo engine is released, and runs inside [Pixl Playroom](https://github.com/xuckless/pixl-playroom) and [Space Pixl](https://github.com/xuckless/space-pixl). The other four are new in 0.23.0, tested on Linux and a Mac, with the GPU held to the CPU on Vulkan and Metal. No app has shipped on them yet. The [roadmap](TODO.md) has the state.
 
 <br/>
 
@@ -134,7 +134,7 @@ await pixl.transcode({
 })
 ```
 
-This is the API in this repository, which is ahead of the last published package (0.22.0): for now, build it from source. The Node package ships as compiled binaries on GitHub Packages, for macOS (arm64 and x64) and Windows (x64). GitHub Packages asks for a [token to install](bindings/node/README.md#install). [Using it](docs/guide/using-it.md) covers Rust, C, Node and the command line. [The full surface](docs/engine/surface.md) lists every field, and [a host's guide](docs/integration.md) walks through building an app on it.
+This is 0.23.0's API, for Rust and C and built from source. The last Node package is 0.22.0, with the earlier API; it ships as compiled binaries on GitHub Packages, for macOS (arm64 and x64) and Windows (x64). GitHub Packages asks for a [token to install](bindings/node/README.md#install). [Using it](docs/guide/using-it.md) covers Rust, C, Node and the command line. [The full surface](docs/engine/surface.md) lists every field, and [a host's guide](docs/integration.md) walks through building an app on it.
 
 <br/>
 

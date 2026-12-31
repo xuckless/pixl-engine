@@ -44,9 +44,11 @@ jobs:
     with:
       ref: ${{ needs.release-please.outputs.tag_name }}
 
+  # The npm packages: off until the repository variable PUBLISH_NPM is true
+  # (0.23.0 is Rust and C only; TODO.md D28).
   publish:
     needs: [release-please, verify]
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    if: ${{ needs.release-please.outputs.release_created == 'true' && vars.PUBLISH_NPM == 'true' }}
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}

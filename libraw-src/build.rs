@@ -118,9 +118,11 @@ fn main() {
     let built = dir.join(name);
     assert!(built.exists(), "CMake built no {}", built.display());
 
-    // OUT_DIR is target/[<triple>/]<profile>/build/libraw-src-<hash>/out.
+    // OUT_DIR is target/[<triple>/]<profile>/build/libraw-src/<hash>/out
+    // (libraw-src-<hash>/out before Cargo 1.101).
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    if let Some(profile_dir) = out.ancestors().nth(3) {
+    let build = out.ancestors().skip(1).find(|d| d.ends_with("build"));
+    if let Some(profile_dir) = build.and_then(|d| d.parent()) {
         let to = profile_dir.join(name);
         std::fs::copy(&built, &to)
             .unwrap_or_else(|e| panic!("copying {} to {}: {e}", built.display(), to.display()));

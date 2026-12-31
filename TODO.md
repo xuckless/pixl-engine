@@ -12,7 +12,7 @@ gives the same picture every time.
 |---|---|---|---|
 | **[M1](#m1--proven-and-public)** | Proven and public | Read, build and trust it | M |
 | **[M2](#m2--the-gpu-tested)** | The GPU, tested | The same picture on Vulkan and Metal | S |
-| **[M3](#m3--0230)** | 0.23.0 | Depend on a released version | M |
+| **[M3](#m3--0230)** | 0.23.0 | Depend on a released version | Released 2026-12-30; its rest, M |
 | **[M4](#m4--music-vectors-and-your-own-effects)** | Music, vectors and your own effects | Tested as they are, then their gaps closed | L |
 | **[M5](#m5--the-road-to-10)** | The road to 1.0 | Fast by measured numbers, on every platform, with an API that holds | L |
 
@@ -75,7 +75,8 @@ on both drivers that ship.
 
 ## M3 — 0.23.0
 
-**Goal:** the first release of the graph engine, in Rust and C.
+**Released 2026-12-30** as source, in Rust and C, under MPL-2.0 (D41). The npm
+packages stay at 0.22.0. What it left out comes in 0.24.0:
 
 1. **The API pass:** one name per idea; units and refusals on every public item;
    nothing public that need not be.
@@ -86,7 +87,8 @@ on both drivers that ship.
    CI. Other languages are generated from it, not written by hand.
 4. **A worked example for every port:** a decoder, an encoder, an effect in Rust, a model,
    and a generative model whose answer lands as layers.
-5. **A migration guide from 0.22.0** for the published apps, then the release.
+5. **A migration guide from 0.22.0** for the published apps, then the npm packages
+   on the graph.
 
 **Not in it:** new features; new bindings; the frozen API (that is 1.0).
 
@@ -307,6 +309,7 @@ Locked 2026-12-14 and 15:
 | D38 | **`pixl-demosaic-v1` is for raw photographs only**, Bayer and X-Trans |
 | D39 | **Formulas follow their proofs.** A change to a proved formula changes the proof with it, and a new one is proved |
 | D40 | **After going public: the GPU tested, 0.23.0, then music, vector export and the host's own effects, then 1.0. Apps are built in their own projects** (2026-12-30). This ends "no new features until the release" of 2026-12-27 |
+| D41 | **0.23.0 goes out with the public repository, as source for Rust and C** (2026-12-30). The API pass, the per-platform feature sets, the header check, the examples and the migration guide follow in 0.24.0 |
 
 Made 2026-12-23, and open to revision:
 
