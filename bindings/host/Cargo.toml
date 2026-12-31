@@ -7,12 +7,20 @@ publish = false
 description = "What every PIXL binding shares: the engine's calls by name, a JSON request and report, and the objects that cross beside them."
 
 [dependencies]
-pixl-engine = { path = "../.." }
+pixl-engine = { path = "../..", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
-default = []
+default = ["pixl-engine/default"]
 vendored = ["pixl-engine/vendored-jxl"]
 enhance = ["pixl-engine/enhance"]
 gpu = ["pixl-engine/gpu"]
+# The engine's platform sets (its Cargo.toml says what each holds). `enhance`
+# and `gpu` are named here too: `version` reports them.
+linux = ["pixl-engine/linux", "enhance", "gpu"]
+windows = ["pixl-engine/windows", "enhance", "gpu"]
+macos = ["pixl-engine/macos", "enhance", "gpu"]
+ios = ["pixl-engine/ios", "enhance", "gpu"]
+android = ["pixl-engine/android", "enhance", "gpu"]
+web = ["pixl-engine/web"]

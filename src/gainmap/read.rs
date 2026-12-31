@@ -11,6 +11,7 @@
 
 use super::{GainMapInfo, GainMapKind, MapImage, Metadata, apple, heif_boxes, iso, mpf, xmp};
 use crate::error::PixlError;
+use crate::jpeg_sys;
 use crate::request::InputFormat;
 
 #[cfg(not(feature = "libheif"))]
@@ -107,17 +108,8 @@ fn find_jpeg(data: &[u8]) -> Result<Option<Found>, PixlError> {
     };
     let start = map.as_ptr() as usize - data.as_ptr() as usize;
     let location = Location::Jpeg(start..start + map.len());
-    let header = turbojpeg::read_header(map)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("gain map image header: {e}")))?;
-    let geometry = (
-        header.width as u32,
-        header.height as u32,
-        if header.subsamp == turbojpeg::Subsamp::Gray {
-            1u8
-        } else {
-            3
-        },
-    );
+    let header = jpeg_sys::header(map, "gain map image header")?;
+    let geometry = (header.width, header.height, header.channels());
     let map_segments = mpf::segments(map);
     // ISO 21496-1: the numbers are in the gain map image's APP2.
     if let Some(body) = map_segments
@@ -198,36 +190,22 @@ pub(crate) fn decode_map(
     match &found.location {
         Location::Jpeg(range) => {
             let bytes = &data[range.clone()];
-            let (format, channels) = if wanted == 1 {
-                (turbojpeg::PixelFormat::GRAY, 1u8)
-            } else {
-                (turbojpeg::PixelFormat::RGB, 3u8)
-            };
+            let channels = if wanted == 1 { 1 } else { 3 };
             crate::decode::jpeg::check_scans(bytes)?;
-            let d = turbojpeg::decompress(bytes, format).map_err(|e| {
-                PixlError::decode(InputFormat::Jpeg, format!("gain map image: {e}"))
-            })?;
-            let row = d.width * channels as usize;
-            let mut samples = Vec::with_capacity(row * d.height);
-            for y in 0..d.height {
-                samples.extend(
-                    d.pixels[y * d.pitch..y * d.pitch + row]
-                        .iter()
-                        .map(|&v| v as f32 / 255.0),
-                );
-            }
+            let (width, height, pixels) =
+                jpeg_sys::decompress(bytes, channels, None, "gain map image")?;
             Ok(MapImage {
-                width: d.width as u32,
-                height: d.height as u32,
+                width,
+                height,
                 channels,
-                samples,
+                samples: pixels.iter().map(|&v| v as f32 / 255.0).collect(),
             })
         }
         Location::HeifItem(id) => decode_item(data, *id, wanted),
     }
 }
 
-#[cfg(all(test, feature = "libheif"))]
+#[cfg(all(test, feature = "libheif", feature = "jpeg"))]
 mod tests {
     use super::*;
 

@@ -18,15 +18,8 @@ use crate::image::Image;
 use crate::metadata::{self, Meta};
 use crate::request::Depth;
 
-/// What the frame should cost, in libjxl's own terms.
-#[derive(Debug, Clone, Copy)]
-pub enum Mode {
-    /// Butteraugli distance; 0.0 is mathematically lossless.
-    Distance(f32),
-    /// True lossless: distance 0 plus the lossless frame flag and the original
-    /// colour profile, which is what actually makes libjxl take the Modular path.
-    Lossless,
-}
+pub(crate) use super::ExtraBox;
+pub use super::Mode;
 
 const ENCODER: &str = "jxl";
 
@@ -231,9 +224,6 @@ fn encoding_from_cicp(cicp: crate::color::Cicp, grey: bool) -> Option<JxlColorEn
     };
     Some(colour)
 }
-
-/// A container box PIXL adds of its own: its type and contents.
-pub(crate) type ExtraBox<'a> = ([u8; 4], &'a [u8]);
 
 /// Encode a decoded buffer as JXL. A `Depth::F32` buffer is stored as
 /// 32-bit floats, losslessly only.

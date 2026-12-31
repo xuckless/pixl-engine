@@ -26,7 +26,9 @@ pub mod dcp;
 pub mod demosaic_model;
 pub(crate) mod develop;
 pub(crate) mod exif;
+#[cfg_attr(not(feature = "raw"), path = "libraw_absent.rs")]
 pub(crate) mod libraw;
+mod libraw_types;
 pub mod look;
 pub mod mosaic_denoise;
 #[cfg(test)]
@@ -36,9 +38,12 @@ pub(crate) mod sensor;
 
 use crate::ai::session::Sessions;
 use crate::cancel::Cancel;
+use crate::decode::jpeg::Header;
+use crate::decode::no_decoder;
 use crate::error::PixlError;
 use crate::framing::{Orientation, orient};
 use crate::image::Image;
+use crate::jpeg_sys;
 use crate::limits::Cap;
 use crate::metadata::Meta;
 use crate::request::{
@@ -460,8 +465,12 @@ pub(crate) fn develop_sensor(
     }
 }
 
-/// Open `data` with LibRaw, frame `shot_select`.
+/// Open `data` with LibRaw, frame `shot_select`. Refused without the `raw`
+/// feature (a DNG never comes here).
 pub(crate) fn open(data: &[u8], shot_select: u32) -> Result<Handle<'_>, PixlError> {
+    if !cfg!(feature = "raw") {
+        return Err(no_decoder("camera RAW", "raw"));
+    }
     Handle::open(data, shot_select).map_err(|e| match e.code {
         libraw::FILE_UNSUPPORTED => PixlError::unsupported(
             "raw decode",
@@ -738,7 +747,7 @@ fn preview_list(handle: &mut Handle<'_>, data: &[u8], count: u32, flip: i32) -> 
                         RawPreviewFormat::Jpeg,
                         (h.width, h.height),
                         true,
-                        !h.is_lossless,
+                        !h.lossless,
                     ),
                     None => (RawPreviewFormat::Jpeg, listed, false, false),
                 },
@@ -784,7 +793,7 @@ fn bitmap_decodable(t: &libraw::Thumb) -> bool {
 /// LibRaw's listed offset and length (clamped to the file, as LibRaw's
 /// read is), without unpacking it. `None` when LibRaw states no offset or
 /// the header does not parse: `EmbeddedPreview` then passes it over too.
-fn preview_jpeg_header(data: &[u8], info: &libraw::ThumbInfo) -> Option<JpegHeader> {
+fn preview_jpeg_header(data: &[u8], info: &libraw::ThumbInfo) -> Option<Header> {
     let start = usize::try_from(info.offset).ok()?;
     let end = start
         .saturating_add(usize::try_from(info.length).ok()?)
@@ -793,28 +802,16 @@ fn preview_jpeg_header(data: &[u8], info: &libraw::ThumbInfo) -> Option<JpegHead
     if bytes.len() < 2 {
         return None;
     }
-    let header = if bytes.starts_with(&[0xff, 0xd8]) {
-        turbojpeg::read_header(bytes).ok()?
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        jpeg_sys::header(bytes, "preview header").ok()
     } else {
         // LibRaw sets the SOI marker itself (a few cameras store something
         // else there); do the same on a copy.
         let mut patched = bytes.to_vec();
         patched[0] = 0xff;
         patched[1] = 0xd8;
-        turbojpeg::read_header(&patched).ok()?
-    };
-    Some(JpegHeader {
-        width: u32::try_from(header.width).unwrap_or(0),
-        height: u32::try_from(header.height).unwrap_or(0),
-        is_lossless: header.is_lossless,
-    })
-}
-
-/// What [`preview_list`] reads from a JPEG preview's header.
-struct JpegHeader {
-    width: u32,
-    height: u32,
-    is_lossless: bool,
+        jpeg_sys::header(&patched, "preview header").ok()
+    }
 }
 
 /// A DNG's container, through PIXL's own reader (no sample decoded).
@@ -1070,11 +1067,11 @@ mod preview_tests {
                     continue;
                 }
                 let unpacked = handle.thumb(index).unwrap();
-                let whole = turbojpeg::read_header(&unpacked.data).ok();
+                let whole = jpeg_sys::header(&unpacked.data, "preview").ok();
                 let in_place = preview_jpeg_header(&data, &t);
                 assert_eq!(
-                    whole.map(|h| (h.width as u32, h.height as u32, h.is_lossless)),
-                    in_place.map(|h| (h.width, h.height, h.is_lossless)),
+                    whole.map(|h| (h.width, h.height, h.lossless)),
+                    in_place.map(|h| (h.width, h.height, h.lossless)),
                     "{name}: preview {index}"
                 );
                 jpegs += 1;

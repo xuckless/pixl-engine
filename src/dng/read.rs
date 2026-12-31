@@ -2775,6 +2775,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "jpeg")]
     #[test]
     fn a_codestream_far_larger_than_its_tile_is_refused_before_it_is_decoded() {
         // 400 x 300 greys in a 4 x 3 tile: past the 65 536-sample floor.

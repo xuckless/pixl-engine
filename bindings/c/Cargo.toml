@@ -11,12 +11,20 @@ name = "pixl"
 crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
-pixl-engine = { path = "../.." }
-pixl-host = { path = "../host", features = ["gpu"] }
+pixl-engine = { path = "../..", default-features = false }
+pixl-host = { path = "../host", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
-default = []
+default = ["pixl-host/default", "pixl-host/gpu"]
 vendored = ["pixl-host/vendored"]
 enhance = ["pixl-host/enhance"]
+# The engine's platform sets, passed through: build one with
+# `--no-default-features --features <set>`, as ci/package.sh does.
+linux = ["pixl-host/linux"]
+windows = ["pixl-host/windows"]
+macos = ["pixl-host/macos"]
+ios = ["pixl-host/ios"]
+android = ["pixl-host/android"]
+web = ["pixl-host/web"]

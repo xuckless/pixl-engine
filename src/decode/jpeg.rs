@@ -2,6 +2,7 @@
 
 use crate::error::PixlError;
 use crate::image::Image;
+use crate::jpeg_sys;
 use crate::limits::Cap;
 use crate::metadata::{self, Meta};
 use crate::request::{DecodeReduce, Depth, InputFormat, Subsampling};
@@ -52,6 +53,26 @@ pub(crate) fn check_scans(data: &[u8]) -> Result<(), PixlError> {
     Ok(())
 }
 
+/// What a JPEG's frame header states, as libjpeg-turbo reads it.
+pub(crate) struct Header {
+    pub width: u32,
+    pub height: u32,
+    /// `None` for one no `Encode::Jpeg` writes.
+    pub subsampling: Option<Subsampling>,
+    pub lossless: bool,
+}
+
+impl Header {
+    /// What a decode gives: grey stays grey, everything else is RGB.
+    pub(crate) fn channels(&self) -> u8 {
+        if self.subsampling == Some(Subsampling::Grey) {
+            1
+        } else {
+            3
+        }
+    }
+}
+
 /// [`decode_jpeg_capped`] at the caller's reduction (OBS-1): `None` is the
 /// full-size decode, unchanged; `Some` is libjpeg-turbo's scaled inverse DCT,
 /// `ceil(w / d) × ceil(h / d)`, refused by `decode_reduce` for a lossless
@@ -65,82 +86,33 @@ pub(crate) fn decode_jpeg_reduced(
     let Some(reduce) = reduce else {
         return decode_jpeg_capped(data, cap);
     };
-    let mut decompressor = turbojpeg::Decompressor::new()
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg: {e}")))?;
-    let header = decompressor
-        .read_header(data)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
-    if header.is_lossless {
+    let header = jpeg_sys::header(data, "turbojpeg header")?;
+    if header.lossless {
         return Err(PixlError::invalid(
             "decode_reduce",
             "this JPEG is lossless (SOF3), which has no DCT to scale — set decode_reduce to None",
         ));
     }
-    let factor = match reduce {
-        DecodeReduce::Half => turbojpeg::ScalingFactor::ONE_HALF,
-        DecodeReduce::Quarter => turbojpeg::ScalingFactor::ONE_QUARTER,
-        DecodeReduce::Eighth => turbojpeg::ScalingFactor::ONE_EIGHTH,
-    };
-    let scaled = header.scaled(factor);
-    cap.check(scaled.width as u64, scaled.height as u64)?;
+    cap.check(
+        u64::from(reduce.side(header.width)),
+        u64::from(reduce.side(header.height)),
+    )?;
     check_scans(data)?;
-    decompressor
-        .set_scaling_factor(factor)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg: {e}")))?;
-
-    let (format, channels) = if header.subsamp == turbojpeg::Subsamp::Gray {
-        (turbojpeg::PixelFormat::GRAY, 1u8)
-    } else {
-        (turbojpeg::PixelFormat::RGB, 3u8)
-    };
-    let pitch = scaled.width * channels as usize;
-    let mut out = turbojpeg::Image {
-        pixels: vec![0u8; pitch * scaled.height],
-        width: scaled.width,
-        pitch,
-        height: scaled.height,
-        format,
-    };
-    decompressor
-        .decompress(data, out.as_deref_mut())
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg: {e}")))?;
-
-    super::complete(
-        Image {
-            width: scaled.width as u32,
-            height: scaled.height as u32,
-            channels,
-            depth: Depth::Eight,
-            data: out.pixels,
-            meta: jpeg_meta(data)?,
-        },
-        InputFormat::Jpeg,
-    )
+    decoded(data, header.channels(), Some(reduce))
 }
 
 /// Decode a JPEG, refusing a frame the cap does not admit before
 /// libjpeg-turbo allocates it.
 pub(crate) fn decode_jpeg_capped(data: &[u8], cap: Cap<'_>) -> Result<Image, PixlError> {
-    let header = turbojpeg::read_header(data)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
-    cap.check(header.width as u64, header.height as u64)?;
+    let header = jpeg_sys::header(data, "turbojpeg header")?;
+    cap.check(u64::from(header.width), u64::from(header.height))?;
     check_scans(data)?;
+    decoded(data, header.channels(), None)
+}
 
-    // Keep greyscale greyscale; everything else comes out as interleaved RGB.
-    let (format, channels) = if header.subsamp == turbojpeg::Subsamp::Gray {
-        (turbojpeg::PixelFormat::GRAY, 1u8)
-    } else {
-        (turbojpeg::PixelFormat::RGB, 3u8)
-    };
-
-    let decoded = turbojpeg::decompress(data, format)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg: {e}")))?;
-
-    let width = decoded.width as u32;
-    let height = decoded.height as u32;
-    let row = width as usize * channels as usize;
-    let pixels = super::strip_padding(&decoded.pixels, decoded.pitch, row, height as usize);
-
+/// The picture of a header the caller's cap has admitted.
+fn decoded(data: &[u8], channels: u8, reduce: Option<DecodeReduce>) -> Result<Image, PixlError> {
+    let (width, height, pixels) = jpeg_sys::decompress(data, channels, reduce, "turbojpeg")?;
     super::complete(
         Image {
             width,
@@ -391,18 +363,9 @@ pub fn jpeg_meta(data: &[u8]) -> Result<Meta, PixlError> {
 pub(crate) fn jpeg_info(data: &[u8]) -> Result<JpegInfo, PixlError> {
     use img_parts::jpeg::Jpeg;
 
-    let header = turbojpeg::read_header(data)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
-    // 4:4:0, 4:1:1 and 4:4:1 decode fine but no `Encode::Jpeg` writes them, so
-    // they are reported as no representable subsampling rather than refused —
+    // A subsampling no `Encode::Jpeg` writes is reported as none, not refused:
     // a probe must never fail because of an encoding the sink cannot reproduce.
-    let subsampling = match header.subsamp {
-        turbojpeg::Subsamp::None => Some(Subsampling::None),
-        turbojpeg::Subsamp::Sub2x1 => Some(Subsampling::Half),
-        turbojpeg::Subsamp::Sub2x2 => Some(Subsampling::Quarter),
-        turbojpeg::Subsamp::Gray => Some(Subsampling::Grey),
-        _ => None,
-    };
+    let header = jpeg_sys::header(data, "turbojpeg header")?;
 
     let jpeg = Jpeg::from_bytes(img_parts::Bytes::copy_from_slice(data))
         .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("segment walk: {e}")))?;
@@ -452,7 +415,7 @@ pub(crate) fn jpeg_info(data: &[u8]) -> Result<JpegInfo, PixlError> {
     // record states none (empty luma, no quality), never a refusal — a probe
     // must not fail on an encoding the sink cannot reproduce, and the
     // decode-side refusal of a reduced decode names `decode_reduce`.
-    let luma = if header.is_lossless {
+    let luma = if header.lossless {
         [0u16; 64]
     } else {
         tables
@@ -469,7 +432,7 @@ pub(crate) fn jpeg_info(data: &[u8]) -> Result<JpegInfo, PixlError> {
         .map(|(_, t)| source_info::unzigzag(t));
     // libjpeg writes tables 0 and 1 only. A file with a third table was not made
     // by scaling the standard pair, whatever its first two tables look like.
-    let quality = if header.is_lossless || tables.iter().any(|(id, _)| *id > 1) {
+    let quality = if header.lossless || tables.iter().any(|(id, _)| *id > 1) {
         None
     } else {
         // Exact only when each component quantises with the table an
@@ -500,13 +463,13 @@ pub(crate) fn jpeg_info(data: &[u8]) -> Result<JpegInfo, PixlError> {
 
     Ok(JpegInfo {
         quality,
-        luma_quant_table: if header.is_lossless {
+        luma_quant_table: if header.lossless {
             Vec::new()
         } else {
             luma.to_vec()
         },
         chroma_quant_table: chroma.map(|t| t.to_vec()),
-        subsampling,
+        subsampling: header.subsampling,
         progressive,
         optimized_huffman,
         restart_interval,
@@ -572,7 +535,7 @@ fn dht_is_standard(body: &[u8]) -> Result<bool, PixlError> {
     Ok(true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "jpeg"))]
 mod tests {
     use super::*;
 

@@ -23,12 +23,12 @@ thiserror = "2"
 log = "0.4"
 
 # Decoders
-turbojpeg = "1.4.0"          # JPEG via libjpeg-turbo (SIMD, builds from vendored source)
+turbojpeg = { version = "1.4.0", optional = true }  # `jpeg`: JPEG via libjpeg-turbo (SIMD, builds from vendored source)
 png = "0.18"                 # PNG decode + encode, keeps native depth/colour and iCCP/eXIf
-libraw-src = { version = "0.22.2", path = "libraw-src" }  # LibRaw 0.22.2 from source (CDDL-1.0) with PIXL's shim (MIT): compiled in, camera RAW decode
+libraw-src = { version = "0.22.2", path = "libraw-src", optional = true }  # `raw`: LibRaw 0.22.2 from source (CDDL-1.0) with PIXL's shim (MIT): compiled in, camera RAW decode
 
 # Encoders: libjxl through PIXL's own declarations (src/jxl_sys.rs, generated
-# once by ci/jxl-bindgen.sh), linked by build.rs.
+# once by ci/jxl-bindgen.sh), linked by build.rs under `jxl`.
 
 # Audio (audio/): the real-time runtime, FLAC, resampling and stretching. Pure
 # Rust, no engine types. Not a listed workspace member, for libraw-src's
@@ -49,7 +49,7 @@ img-parts = "0.3"            # JPEG APP-segment EXIF/ICC read + write
 tiff = { version = "0.11", features = ["lzw", "deflate"] }  # TIFF decode, pure Rust, 8/16-bit
 weezl = "0.1"                # LZW for the TIFF sink
 flate2 = "1"                 # Deflate for the TIFF sink; DNG's deflate tiles and embedded original
-webp = { version = "0.3", default-features = false }  # WebP decode + lossy/lossless encode via libwebp; without `img`, which would bring in the `image` crate PIXL does not use
+webp = { version = "0.3", default-features = false, optional = true }  # `webp`: WebP decode + lossy/lossless encode via libwebp; without `img`, which would bring in the `image` crate PIXL does not use
 
 # Text (src/text/): real fonts the caller supplies as bytes. Shaping (HarfBuzz
 # port, MIT; re-exports ttf-parser, MIT/Apache-2.0, which reads the outlines),
@@ -116,7 +116,7 @@ colorfit = { path = "tools/colorfit" }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic"] }
 
 [build-dependencies]
-pkg-config = "0.3"           # the system libjxl (build.rs)
+pkg-config = { version = "0.3", optional = true }  # `jxl`: the system libjxl (build.rs)
 jpegxl-src = { version = "0.11.4", optional = true }  # libjxl 0.11.2's source, built with cmake for `vendored-jxl` (BSD-3-Clause)
 
 # `fuzzing` is what cargo-fuzz builds with (`pdf_fuzz`).
@@ -127,13 +127,33 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 type_complexity = "allow"  # a test table's row is a tuple
 needless_range_loop = "allow"  # a formula reads its index
 
+# The named sets of features, one for each platform (D44): ci/sets.sh checks
+# each of these.
+[package.metadata]
+sets = ["linux", "windows", "macos", "ios", "android", "web"]
+
 [features]
-default = []
+default = ["jpeg", "webp", "jxl", "raw"]
+jpeg = ["dep:turbojpeg"]  # JPEG, through libjpeg-turbo, and JPEG reconstruction
+webp = ["dep:webp"]  # WebP, through libwebp
+jxl = ["dep:pkg-config"]  # JPEG XL, through the system's libjxl
+raw = ["dep:libraw-src"]  # camera RAW, through LibRaw; DNG is PIXL's own reader and needs no feature
 libheif = ["dep:libheif-rs", "dep:libheif-sys", "dep:four-cc"]  # read HEIC and AVIF, write AVIF, through the system's libheif
 enhance = ["ort", "ort/coreml", "ort/cuda", "ort/directml", "ort/half", "dep:libloading"]  # ONNX Runtime for `ModelRef::Onnx` (src/ai/onnx.rs); a client's own runtime needs no feature
 schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/c/engine.schema.json; in no default, binding or release feature set
-vendored-jxl = ["dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
-gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default, binding or release feature set
+vendored-jxl = ["jxl", "dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
+gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default; the platform sets below ship it
+# The platform sets: what each binding and ci/package.sh ships. Each is only a
+# list of features, the same for every native platform today. libheif is in none
+# (D45), schema in none.
+linux = ["jpeg", "webp", "vendored-jxl", "raw", "enhance", "gpu"]
+windows = ["jpeg", "webp", "vendored-jxl", "raw", "enhance", "gpu"]
+macos = ["jpeg", "webp", "vendored-jxl", "raw", "enhance", "gpu"]
+ios = ["jpeg", "webp", "vendored-jxl", "raw", "enhance", "gpu"]
+android = ["jpeg", "webp", "vendored-jxl", "raw", "enhance", "gpu"]
+# What can go to wasm32: no C but Little CMS, so no jpeg, webp, jxl, raw or
+# enhance; `gpu` comes with WebGPU, later.
+web = []
 
 [[example]]
 name = "schema"

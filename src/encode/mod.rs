@@ -9,10 +9,12 @@ pub mod heif;
 #[cfg(feature = "libheif")]
 pub(crate) mod heif_sys;
 pub mod jpeg;
+#[cfg_attr(not(feature = "jxl"), path = "jxl_absent.rs")]
 pub mod jxl;
 pub mod pixels;
 pub mod png;
 pub mod tiff;
+#[cfg_attr(not(feature = "webp"), path = "webp_absent.rs")]
 pub mod webp;
 
 use crate::error::PixlError;
@@ -50,6 +52,19 @@ pub(crate) fn f32_refused(encoder: &str) -> PixlError {
     )
 }
 
+/// What a JPEG XL frame should cost, in libjxl's own terms.
+#[derive(Debug, Clone, Copy)]
+pub enum Mode {
+    /// Butteraugli distance; 0.0 is mathematically lossless.
+    Distance(f32),
+    /// True lossless: distance 0 plus the lossless frame flag and the original
+    /// colour profile, which is what actually makes libjxl take the Modular path.
+    Lossless,
+}
+
+/// A container box PIXL adds of its own to a JPEG XL: its type and contents.
+pub(crate) type ExtraBox<'a> = ([u8; 4], &'a [u8]);
+
 /// Everything the AVIF encoder can be told.
 pub struct Params {
     pub quality: u8,
@@ -77,11 +92,42 @@ pub(crate) struct TmapGainMap<'a> {
 }
 
 /// Refuses an encoding whose encoder this build does not have, before any
-/// pixel is made for it: AVIF without the `libheif` feature.
+/// pixel is made for it: a format whose Cargo feature was left out. A DNG's
+/// and a linear DNG's codecs are refused where they are used.
 pub(crate) fn available(encode: &Encode) -> Result<(), PixlError> {
-    match encode {
-        Encode::Avif { .. } if !cfg!(feature = "libheif") => Err(no_avif()),
-        _ => Ok(()),
+    let (built, codec, feature) = match encode {
+        Encode::Avif { .. } => {
+            return if cfg!(feature = "libheif") {
+                Ok(())
+            } else {
+                Err(no_avif())
+            };
+        }
+        Encode::Jpeg { .. } => (cfg!(feature = "jpeg"), "jpeg", "jpeg"),
+        Encode::JxlLossy { .. }
+        | Encode::JxlLossless { .. }
+        | Encode::JxlJpegRepack { .. }
+        | Encode::JpegFromJxl
+        | Encode::MasterCache { .. } => (cfg!(feature = "jxl"), "jxl", "jxl"),
+        Encode::WebP { .. } => (cfg!(feature = "webp"), "webp", "webp"),
+        Encode::Png { .. }
+        | Encode::Tiff { .. }
+        | Encode::Pixels { .. }
+        | Encode::LinearDng { .. }
+        | Encode::Dng { .. } => return Ok(()),
+    };
+    if built {
+        Ok(())
+    } else {
+        Err(no_encoder(codec, feature))
+    }
+}
+
+/// The refusal of an encode whose Cargo `feature` this build left out.
+pub(crate) fn no_encoder(encoder: &str, feature: &str) -> PixlError {
+    PixlError::EncoderUnavailable {
+        encoder: encoder.into(),
+        detail: format!("this build has no {encoder} encoder (the `{feature}` feature)"),
     }
 }
 
@@ -179,6 +225,46 @@ pub(crate) fn encode_pixels_with(
                 encode.name(),
                 "this encoder works on the source bytes, not decoded pixels",
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::Subsampling;
+
+    /// An encode is admitted exactly when its format's feature is built, and
+    /// is refused before any pixel is made, naming that feature.
+    #[test]
+    fn an_encoder_left_out_is_refused_naming_its_feature() {
+        let jpeg = Encode::Jpeg {
+            quality: 90,
+            subsampling: Subsampling::Quarter,
+            optimize: true,
+            gain_map: None,
+        };
+        let webp = Encode::WebP {
+            quality: 80,
+            lossless: false,
+            method: 4,
+        };
+        let rows = [
+            (jpeg, "jpeg", cfg!(feature = "jpeg")),
+            (webp, "webp", cfg!(feature = "webp")),
+            (Encode::JpegFromJxl, "jxl", cfg!(feature = "jxl")),
+        ];
+        for (encode, feature, built) in rows {
+            match available(&encode) {
+                Ok(()) => assert!(built, "{feature} was admitted"),
+                Err(e) => {
+                    assert!(!built, "{feature} was refused: {e}");
+                    assert!(
+                        e.to_string().contains(&format!("`{feature}` feature")),
+                        "{e}"
+                    );
+                }
+            }
         }
     }
 }

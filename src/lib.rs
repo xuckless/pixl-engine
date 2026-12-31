@@ -93,6 +93,9 @@ pub(crate) mod held;
 // behind `gpu`.
 pub(crate) mod gpu;
 pub(crate) mod image;
+// The calls into libjpeg-turbo, or without `jpeg` their refusals.
+#[cfg_attr(not(feature = "jpeg"), path = "jpeg_sys_absent.rs")]
+pub(crate) mod jpeg_sys;
 pub(crate) mod jxl_sys;
 pub(crate) mod lateral_ca;
 pub(crate) mod layout;
@@ -114,6 +117,7 @@ pub(crate) mod raw;
 // pixl_libraw (LibRaw and PIXL's shim, a shared library) comes from
 // `libraw-src`; naming the crate is what makes rustc link it (its Rust side
 // is empty).
+#[cfg(feature = "raw")]
 use libraw_src as _;
 pub(crate) mod pdf;
 #[cfg(fuzzing)]
@@ -441,8 +445,10 @@ pub fn probe(source: Source) -> Result<SourceInfo, PixlError> {
         "tiff-or-raw" if exif::looks_like_plain_tiff(&data) => {
             probe_tiff(&data).or_else(|_| probe_raw(&data))?
         }
-        // A DNG is a RAW, read by PIXL's own reader.
-        "tiff-or-raw" if dng::read::is_dng(&data) => probe_raw(&data)?,
+        // A DNG is a RAW, read by PIXL's own reader. Without `raw` nothing can
+        // tell another of these from a camera's file, so it is refused too
+        // rather than reported as the TIFF it is not.
+        "tiff-or-raw" if dng::read::is_dng(&data) || !cfg!(feature = "raw") => probe_raw(&data)?,
         "tiff-or-raw" => probe_raw(&data).or_else(|_| probe_tiff(&data))?,
         "raw" => probe_raw(&data)?,
         other => {
@@ -611,19 +617,14 @@ fn orientation_of(meta: &Meta) -> u16 {
 }
 
 fn probe_jpeg(data: &[u8]) -> Result<Probed, PixlError> {
-    let header = turbojpeg::read_header(data)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
+    let header = jpeg_sys::header(data, "turbojpeg header")?;
     let meta = decode::jpeg_meta(data)?;
     let jpeg = decode::jpeg::jpeg_info(data)?;
     Ok(Probed {
         input: InputFormat::Jpeg,
-        width: header.width as u32,
-        height: header.height as u32,
-        channels: if header.subsamp == turbojpeg::Subsamp::Gray {
-            1
-        } else {
-            3
-        },
+        width: header.width,
+        height: header.height,
+        channels: header.channels(),
         depth: Depth::Eight,
         bits: 8,
         has_exif: meta.exif.is_some(),
@@ -1080,11 +1081,10 @@ fn convert_repack(
         ));
     }
 
-    let header = turbojpeg::read_header(&data)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
+    let header = jpeg_sys::header(&data, "turbojpeg header")?;
     // libjxl holds the JPEG's coefficients while it repacks them.
     limits::Cap::new(request.limits.as_ref(), "source")
-        .check(header.width as u64, header.height as u64)?;
+        .check(u64::from(header.width), u64::from(header.height))?;
     let meta = decode::jpeg_meta(&data)?;
     let present = meta.present();
     let resolved = color::resolve(
@@ -1096,11 +1096,7 @@ fn convert_repack(
     // doesn't describe the pixels would be written as it is.
     color::cms::check_embedded(
         &resolved,
-        if header.subsamp == turbojpeg::Subsamp::Gray {
-            1
-        } else {
-            3
-        },
+        header.channels(),
         "encode",
         "the repack keeps the file's description bit for bit and can't correct it — re-encode with Encode::JxlLossless and color: ColorPolicy::Assign { to } (stating what the pixels are)",
     )?;
@@ -1115,13 +1111,9 @@ fn convert_repack(
     Ok(TranscodeReport {
         input_bytes,
         output_bytes,
-        width: header.width as u32,
-        height: header.height as u32,
-        channels: if header.subsamp == turbojpeg::Subsamp::Gray {
-            1
-        } else {
-            3
-        },
+        width: header.width,
+        height: header.height,
+        channels: header.channels(),
         depth: Depth::Eight,
         encode_ms,
         output,
@@ -1169,8 +1161,7 @@ fn convert_jpeg_from_jxl(
 
     // Report what the recovered JPEG actually is, read back from the bytes
     // themselves rather than assumed from the JXL's header.
-    let header = turbojpeg::read_header(&bytes)
-        .map_err(|e| PixlError::decode(InputFormat::Jpeg, format!("turbojpeg header: {e}")))?;
+    let header = jpeg_sys::header(&bytes, "turbojpeg header")?;
     let meta = decode::jpeg_meta(&bytes)?;
     let present = meta.present();
     let resolved = color::resolve(
@@ -1181,11 +1172,7 @@ fn convert_jpeg_from_jxl(
     // Item 79: the reconstruction is the original JPEG, its profile with it.
     color::cms::check_embedded(
         &resolved,
-        if header.subsamp == turbojpeg::Subsamp::Gray {
-            1
-        } else {
-            3
-        },
+        header.channels(),
         "encode",
         "the reconstruction reproduces the original JPEG bit for bit and can't correct its description — decode the JXL with another Encode and color: ColorPolicy::Assign { to } (stating what the pixels are)",
     )?;
@@ -1198,13 +1185,9 @@ fn convert_jpeg_from_jxl(
     Ok(TranscodeReport {
         input_bytes,
         output_bytes,
-        width: header.width as u32,
-        height: header.height as u32,
-        channels: if header.subsamp == turbojpeg::Subsamp::Gray {
-            1
-        } else {
-            3
-        },
+        width: header.width,
+        height: header.height,
+        channels: header.channels(),
         depth: Depth::Eight,
         encode_ms,
         output,
