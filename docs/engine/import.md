@@ -35,10 +35,12 @@ are `Still`/`RasterImage` -> `Place`; `<text>` is `TextShape` -> `TextLayout`
 | `clip-path`, `mask` | `<clipPath>` as silhouettes under `clip-rule`, `<mask>` by luminance on sRGB codes or by alpha, inside its box; both units; on the root too | basic shapes; the units of a `<text>`'s box |
 | `<style>` | type, class, id and `*`, attributes, `:root`, `:empty`, `:not()`, the child and of-type classes, compounds, all four combinators; specificity, order, `!important` | states (`:hover`), pseudo-elements, escapes, at-rules |
 | `<image>` PNG data URI | yes, `preserveAspectRatio` honoured | other media types, external references; a shear |
-| `<use>`, `<symbol>`, a nested `<svg>` | with their viewports: size, `viewBox`, `preserveAspectRatio`, cut unless `overflow` is `visible` or `auto` | cycles; `refX`/`refY` are not read |
+| `<use>`, `<symbol>`, a nested `<svg>` | with their viewports: size, `viewBox`, `preserveAspectRatio`, cut unless `overflow` is `visible` or `auto`; a symbol's `refX`/`refY` (numbers, percentages or `left`/`center`/`right`, `top`/`center`/`bottom` of its `viewBox`) stand where the viewport's top-left corner would | cycles; a `refX`/`refY` that is none of those |
+| `<marker>` | `marker-start`, `-mid`, `-end` and `marker` on `path`, `line`, `polyline`, `polygon`: `refX`/`refY`, `markerWidth`/`Height`, `markerUnits`, `orient`, `viewBox`, `preserveAspectRatio`, `overflow`; directions by SVG 2 (bisector at a joint, a segment of no length heading as its neighbour, closed subpaths joined). The content's style comes from the `<marker>` alone | markers on other shapes; a value naming no `<marker>`; a marker that draws itself or has no size |
+| `paint-order`, `vector-effect` | fill, stroke and markers in the order stated; `non-scaling-stroke` keeps the stroke's width and dashes in canvas pixels (and `markerUnits="strokeWidth"` follows) | other `vector-effect`s |
 | `mix-blend-mode` | the separable names mapped (`multiply` to `exclusion`); any other mode refuses the import by `source.mix-blend-mode` | |
 | `<text>`, `<tspan>` | `font-family`, `font-weight` and `font-style` through `SvgFonts`; `letter-spacing`, `word-spacing`; the baseline at `y`; `<textPath>` along a `<path>` from `startOffset`; gradients and patterns in user space. Characters keep document order; a `<tspan>` without `x`/`y` is a span of its block with its own font, size and spacing. White space collapses unless `xml:space="preserve"`. Outlines are moved by the transform and then filled on the canvas | a tspan's own paint, opacity or `text-anchor`; a paint measured by the text's box; a stroke; `text-decoration`; `dx`, `dy`, `rotate`, `textLength`, `x`/`y` past the first; `font-size` 0 |
-| `filter`, markers, `vector-effect`, `paint-order` | no | yes |
+| `filter` | no | yes |
 | `foreignObject`, scripts | no | yes |
 
 `SvgImportRequest.fonts: SvgFonts { families: [SvgFontFamily { family, weights:

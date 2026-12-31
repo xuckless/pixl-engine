@@ -256,17 +256,26 @@ fn svg_lists_what_it_leaves_and_still_renders() {
         (r#"<rect width="4" height="4" filter="url(#b)"/>"#, "filter"),
         (
             r#"<path d="M0 0H9" stroke="red" marker-end="url(#a)"/>"#,
-            "marker-end",
+            "names no <marker>",
+        ),
+        (
+            r##"<marker id="m"/><rect width="4" height="4" marker-end="url(#m)" style="marker-end:url(#m)"/>"##,
+            "path, line, polyline and polygon only",
+        ),
+        (
+            r##"<marker id="m"><path d="M0 0H1" style="marker-start:url(#m)"/></marker>
+            <path d="M0 0H9" style="marker-start:url(#m)"/>"##,
+            "cyclic",
+        ),
+        (r#"<marker id="m" orient="north"/>"#, "orient"),
+        (
+            r#"<rect width="4" height="4" vector-effect="fixed-position"/>"#,
+            "vector-effect",
         ),
         (
             r#"<rect width="4" height="4" style="transform:translate(1px)"/>"#,
             "CSS transform",
         ),
-        (
-            r#"<style>rect { paint-order: stroke }</style><rect width="4" height="4"/>"#,
-            "paint-order",
-        ),
-        (r#"<defs><marker id="m"/></defs>"#, "markers"),
         (
             r#"<rect width="4" height="4" style="display:none"/>"#,
             "display:none",
@@ -288,6 +297,157 @@ fn svg_lists_what_it_leaves_and_still_renders() {
             report.skipped
         );
         drawn_svg(report);
+    }
+}
+
+/// SVG 2: a symbol's `refX`/`refY`, in its viewBox's units, lands where the
+/// viewport's corner would. The viewBox is 10 units about the origin in 8
+/// pixels, so a point `p` of it is `(p + 5) * 0.8` into the viewport.
+#[test]
+fn an_svg_symbol_stands_on_its_reference_point() {
+    for (stated, x0, y0) in [
+        ("", 10, 10),
+        (r#"refX="0" refY="0""#, 6, 6),
+        (r#"refX="25%" refY="bottom""#, 8, 2),
+        (r#"refX="right""#, 2, 10),
+        (r#"refX="center" refY="top""#, 6, 10),
+    ] {
+        let i = svg(&format!(
+            r##"<symbol id="s" viewBox="-5 -5 10 10" {stated}><rect x="-5" y="-5" width="10" height="10"/></symbol>
+            <use href="#s" x="10" y="10" width="8" height="8"/>"##
+        ));
+        let rows = [
+            (x0, y0, 1.0),
+            (x0 + 7, y0 + 7, 1.0),
+            (x0 - 1, y0, 0.0),
+            (x0, y0 - 1, 0.0),
+            (x0 + 8, y0, 0.0),
+            (x0, y0 + 8, 0.0),
+        ];
+        assert_alpha(&i, &rows, stated);
+    }
+}
+
+/// Squares of 2, 4 and 6 user units, each centred on its vertex.
+const SQUARES: &str = r#"<marker id="s" markerUnits="userSpaceOnUse" markerWidth="2" markerHeight="2" refX="1" refY="1"><rect width="2" height="2"/></marker>
+    <marker id="m" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4"/></marker>
+    <marker id="e" markerUnits="userSpaceOnUse" markerWidth="6" markerHeight="6" refX="3" refY="3"><rect width="6" height="6"/></marker>"#;
+
+/// Which vertices get which marker, how large, and cut to its viewport.
+#[test]
+fn an_svg_marker_stands_on_its_vertices() {
+    let three = r#"<polyline points="4,4 16,4 16,16" fill="none" marker-start="url(#s)" marker-mid="url(#m)" marker-end="url(#e)"/>"#;
+    // An arc is one segment: it has no vertex at its top.
+    let arc = r#"<path d="M4 10A6 6 0 0 1 16 10" fill="none" style="marker:url(#s)"/>"#;
+    for (body, rows) in [
+        (
+            three,
+            &[
+                (3, 3, 1.0),
+                (2, 3, 0.0),
+                (5, 4, 0.0),
+                (14, 2, 1.0),
+                (13, 2, 0.0),
+                (13, 13, 1.0),
+                (18, 18, 1.0),
+                (12, 13, 0.0),
+            ][..],
+        ),
+        (arc, &[(4, 10, 1.0), (16, 10, 1.0), (10, 4, 0.0)][..]),
+        // The content reaches past the viewport, which cuts it.
+        (
+            r#"<marker id="c" markerUnits="userSpaceOnUse" markerWidth="2" markerHeight="2"><rect width="9" height="9"/></marker>
+            <path d="M10 10" fill="none" marker-start="url(#c)"/>"#,
+            &[(11, 11, 1.0), (12, 11, 0.0), (11, 12, 0.0)][..],
+        ),
+        // The viewBox in the viewport, `refX` in the viewBox's units.
+        (
+            r#"<marker id="v" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4" viewBox="0 0 10 10" refX="center" refY="50%"><rect width="10" height="10"/></marker>
+            <path d="M10 10" fill="none" marker-start="url(#v)"/>"#,
+            &[(8, 8, 1.0), (11, 11, 1.0), (7, 8, 0.0), (12, 11, 0.0)][..],
+        ),
+    ] {
+        assert_alpha(&svg(&format!("{SQUARES}{body}")), rows, body);
+    }
+    // `markerUnits` is the stroke width, on the canvas where the stroke does
+    // not scale: 1 unit of the marker is 8 pixels, then 4.
+    for (effect, left) in [("none", 6), ("non-scaling-stroke", 8)] {
+        let body = format!(
+            r#"<marker id="u" markerWidth="1" markerHeight="1" refX="0.5" refY="0.5"><rect width="1" height="1"/></marker>
+            <g transform="scale(2)"><path d="M5 5" fill="none" stroke-width="4" vector-effect="{effect}" marker-start="url(#u)"/></g>"#
+        );
+        let rows = [(left, 10, 1.0), (left - 1, 10, 0.0)];
+        assert_alpha(&svg(&body), &rows, effect);
+    }
+}
+
+/// A bar 4 long and 2 wide from the vertex along the marker's x axis, so the
+/// pixels it covers say which way it was turned (SVG 2, `orient`).
+#[test]
+fn an_svg_marker_turns_as_the_path_heads() {
+    const DOWN: &str = "M10 10V16";
+    for (orient, at, d, inside, outside) in [
+        ("auto", "end", DOWN, (9, 17), (9, 14)),
+        ("auto", "start", DOWN, (9, 11), (9, 7)),
+        ("auto-start-reverse", "start", DOWN, (9, 7), (9, 11)),
+        ("auto-start-reverse", "end", DOWN, (9, 17), (9, 14)),
+        ("90", "start", "M10 10H16", (9, 11), (12, 10)),
+        ("0.25turn", "start", "M10 10H16", (9, 11), (12, 10)),
+        ("100grad", "start", "M10 10H16", (9, 11), (12, 10)),
+        // A segment of no length heads as the next one does.
+        ("auto", "start", "M10 10L10 10V16", (9, 11), (12, 10)),
+        // Where a closed path starts, between what closes it (up) and what
+        // leaves (right).
+        ("auto", "start", "M4 4H16V16H4Z", (5, 2), (6, 6)),
+        // At a corner, half way: right then down.
+        ("auto", "mid", "M2 10H10V18", (11, 11), (12, 9)),
+        // An arc leaves along its tangent: up, from its left end.
+        ("auto", "start", "M4 10A6 6 0 0 1 16 10", (3, 7), (6, 9)),
+    ] {
+        let i = svg(&format!(
+            r#"<marker id="a" markerUnits="userSpaceOnUse" overflow="visible" orient="{orient}"><rect y="-1" width="4" height="2"/></marker>
+            <path d="{d}" fill="none" marker-{at}="url(#a)"/>"#
+        ));
+        let rows = [(inside.0, inside.1, 1.0), (outside.0, outside.1, 0.0)];
+        assert_alpha(&i, &rows, &format!("{orient} {at} {d}"));
+    }
+}
+
+/// `paint-order` puts what it names first underneath, and a non-scaling
+/// stroke keeps its width and dashes in canvas pixels.
+#[test]
+fn an_svg_stroke_paints_in_order_and_need_not_scale() {
+    let square = r#"<rect x="4" y="4" width="12" height="12" fill="red" stroke="blue" stroke-width="4""#;
+    let marked = r#"<marker id="g" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4" fill="lime"/></marker>
+        <path d="M4 10H16" fill="none" stroke="blue" stroke-width="4" marker-start="url(#g)""#;
+    // The colours are linear PixlRGB: compared with a plain square of each.
+    let plain = |colour: &str| {
+        let i = svg(&format!(r#"<rect width="20" height="20" fill="{colour}"/>"#));
+        let all = i.rgb.cpu().unwrap();
+        [all[0], all[1], all[2]]
+    };
+    for (body, order, want) in [
+        (square, "normal", "blue"),
+        (square, "stroke", "red"),
+        (square, "markers stroke", "red"),
+        (marked, "normal", "lime"),
+        (marked, "markers", "blue"),
+    ] {
+        let i = svg(&format!(r#"{body} paint-order="{order}"/>"#));
+        let at = (10 * 20 + 5) * 3;
+        let got = &i.rgb.cpu().unwrap()[at..at + 3];
+        for (g, w) in got.iter().zip(plain(want)) {
+            assert!((g - w).abs() < 1e-3, "{order}: {got:?} of {body}");
+        }
+    }
+    for (effect, rows) in [
+        ("none", [(4, 8, 1.0), (7, 9, 1.0), (8, 9, 0.0)]),
+        ("non-scaling-stroke", [(4, 8, 0.0), (7, 9, 0.0), (8, 9, 1.0)]),
+    ] {
+        let body = format!(
+            r#"<path d="M2 5H8" stroke="red" stroke-width="2" stroke-dasharray="2" vector-effect="{effect}" transform="scale(2)"/>"#
+        );
+        assert_alpha(&svg(&body), &rows, effect);
     }
 }
 

@@ -955,7 +955,10 @@ ordinary edge once inlined.
 **Not written yet** (each `None` with its reason):
 - *Colour:* `GradeReport.clamped_samples` is
   `ClampedSamples::NotCounted` on the GPU: the kernels that clamp
-  (SelectiveColor, a clamping LUT) do not count yet, and the report says so.
+  (SelectiveColor, a clamping LUT, Levels, Posterize, CDL, the refine of
+  Primary and curves, a clamping blend) do not count yet. No render gives a
+  caller this number, on either processor: a graph node keeps a grade's lines,
+  not its report.
 
 The "80–90%" estimate is met: 91 of 108 (84%), and `tests/documents/cases.rs`
 (every layer kind, comps, a timeline) runs on the device but for the nodes
