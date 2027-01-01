@@ -131,7 +131,7 @@ small() { # source input out encode-args…
     shift 3
     "$PIXL" convert "$src" "$out" --input "$input" --threads 4 "$@" > /dev/null
 }
-for src in jpeg_test.jpeg:jpeg:0.04 png_test.png:png:0.03 sfsfs.png:png:0.1 \
+for src in jpeg_test.jpeg:jpeg:0.04 png_test.png:png:0.03 \
     test222.png:png:0.5 heic_test.heic:heif:0.06; do
     IFS=: read -r file input scale <<< "$src"
     b=${file%.*}
