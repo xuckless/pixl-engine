@@ -786,11 +786,7 @@ impl<'a> Stroke<'a> {
             least = [least[0].min(d), least[1].min(d - w * share)];
             winding += i32::from(crosses(p, a, b));
         }
-        band_excess(
-            self.stroke.align,
-            inside(FillRule::EvenOdd, winding),
-            least,
-        )
+        band_excess(self.stroke.align, inside(FillRule::EvenOdd, winding), least)
     }
 
     /// How far `p` lies outside an open run's band under its caps: the least,
