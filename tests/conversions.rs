@@ -16,7 +16,6 @@ use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour}
 use pixl_engine::graph::render::{Placement, RenderRequest, RenderSpan, Resources, render};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 // ── Graph-era report helpers ─────────────────────────────────────────────────
