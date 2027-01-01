@@ -18,6 +18,7 @@ use crate::time::{Speed, Time};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Retime {
+    /// The source time shown at output time 0, in seconds.
     pub offset: Time,
     /// Source seconds per output second, over output time: 1 is normal, 2
     /// twice as fast, 0 a freeze, negative plays backwards.

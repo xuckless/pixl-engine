@@ -65,6 +65,52 @@ fn boolean_areas_of_two_overlapping_squares() {
     }
 }
 
+/// The same squares, 4 samples a pixel: every edge lands within a quarter of a
+/// pixel, and a corner is cut by less than that cell's diagonal.
+#[test]
+fn a_booleans_result_lies_where_its_operands_edges_are() {
+    let cases: [(BoolOp, [f32; 2], &[[f32; 2]]); 4] = [
+        (BoolOp::Union, [10.0, 70.0], &[[50.0, 30.0], [30.0, 50.0]]),
+        (
+            BoolOp::Intersect,
+            [30.0, 50.0],
+            &[[30.0, 30.0], [50.0, 50.0]],
+        ),
+        (
+            BoolOp::Subtract,
+            [10.0, 50.0],
+            &[[30.0, 30.0], [50.0, 10.0]],
+        ),
+        (BoolOp::Xor, [10.0, 70.0], &[[30.0, 30.0], [50.0, 50.0]]),
+    ];
+    for (op, [low, high], corners) in cases {
+        let kind = NodeKind::PathBoolean(PathBoolean {
+            op,
+            resolution: 4.0,
+        });
+        let nodes = vec![
+            literal(1, one(10., 10., 50., 50.)),
+            literal(2, one(30., 30., 70., 70.)),
+            node(3, kind, &[("a", 1), ("b", 2)]),
+        ];
+        let knots = anchors(&geometry(nodes, 3).unwrap()).concat();
+        for axis in 0..2 {
+            let along = knots.iter().map(|k| k[axis]);
+            let min = along.clone().fold(f32::INFINITY, f32::min);
+            let max = along.fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (min - low).abs() <= 0.26 && (max - high).abs() <= 0.26,
+                "{op:?} axis {axis}: {min}..{max} for {low}..{high}"
+            );
+        }
+        for c in corners {
+            let near = knots.iter().map(|k| (k[0] - c[0]).hypot(k[1] - c[1]));
+            let near = near.fold(f32::INFINITY, f32::min);
+            assert!(near <= 0.36, "{op:?}: {near} from {c:?}");
+        }
+    }
+}
+
 #[test]
 fn a_boolean_keeps_its_holes() {
     for op in [BoolOp::Subtract, BoolOp::Xor] {
@@ -434,13 +480,31 @@ fn simplify_drops_what_is_within_its_tolerance() {
         geometry(vec![literal(1, p), node(2, kind, &[("geometry", 1)])], 2)
     };
     let loose = simplified(line.clone(), 0.5).unwrap();
-    assert_eq!(anchors(&loose)[0].len(), 2, "{loose:?}");
+    assert_eq!(anchors(&loose), [[[0.0, 0.2], [20.0, 0.2]]]);
+    // A corner stands 14 off the chord and is kept; what lies 0.3 and 0.2 off
+    // the two arms goes.
+    let bent = [
+        [10.0, 10.0],
+        [20.0, 10.3],
+        [30.0, 10.0],
+        [30.0, 20.0],
+        [30.2, 25.0],
+        [30.0, 30.0],
+    ];
+    let bent = path(vec![sub(&bent, false, PathOp::Combine)]);
+    assert_eq!(
+        anchors(&simplified(bent, 1.0).unwrap()),
+        [[[10.0, 10.0], [30.0, 10.0], [30.0, 30.0]]]
+    );
     let tight = simplified(line.clone(), 0.01).unwrap();
     assert!(anchors(&tight)[0].len() > 5, "{tight:?}");
     // A closed loop stays closed.
-    let square = simplified(one(0., 0., 20., 20.), 0.5).unwrap();
+    let square = simplified(one(5., 7., 25., 37.), 0.5).unwrap();
     assert!(square.subpaths[0].closed);
-    assert_eq!(anchors(&square)[0].len(), 4, "{square:?}");
+    assert_eq!(
+        anchors(&square),
+        [[[5.0, 7.0], [25.0, 7.0], [25.0, 37.0], [5.0, 37.0]]]
+    );
     let e = simplified(line, 0.0).unwrap_err().to_string();
     assert!(e.contains("tolerance"), "{e}");
 }
@@ -612,6 +676,37 @@ fn rounded_square_area() {
     // Each corner loses r² less its 4-chord quarter disc.
     let lost = 100.0 - 4.0 * 50.0 * (std::f64::consts::PI / 8.0).sin();
     assert!((got - (1600.0 - 4.0 * lost)).abs() < 0.01, "{got}");
+}
+
+/// A 40 × 30 rectangle at `(5, 7)` with radius 10: each corner is the quarter
+/// circle about the point 10 in from both sides, in four steps of 22.5°.
+#[test]
+fn rounded_corners_lie_on_their_circles() {
+    let kind = NodeKind::PathRoundedCorners(PathRoundedCorners { radius: 10.0 });
+    let nodes = vec![
+        literal(1, one(5., 7., 45., 37.)),
+        node(2, kind, &[("geometry", 1)]),
+    ];
+    let knots = anchors(&geometry(nodes, 2).unwrap()).concat();
+    assert_eq!(knots.len(), 20);
+    // Each corner's centre and the angle its arc starts at (y down).
+    for ([x, y], from) in [
+        ([15.0f64, 17.0f64], 180.0f64),
+        ([35.0, 17.0], 270.0),
+        ([35.0, 27.0], 0.0),
+        ([15.0, 27.0], 90.0),
+    ] {
+        for step in 0..=4 {
+            let (sin, cos) = (from + 22.5 * f64::from(step)).to_radians().sin_cos();
+            let want = [(x + 10.0 * cos) as f32, (y + 10.0 * sin) as f32];
+            assert!(
+                knots
+                    .iter()
+                    .any(|k| (k[0] - want[0]).hypot(k[1] - want[1]) < 1e-3),
+                "no knot at {want:?}"
+            );
+        }
+    }
 }
 
 #[test]

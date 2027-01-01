@@ -21,6 +21,7 @@ use crate::graph::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Expand {
+    /// How SDR values are placed on the HDR scale.
     pub operator: ExpandOperator,
     /// The headroom the image is given, cd/m²: what the ops after it read as
     /// its peak. Refused by `peak_nits` unless above 203 and at most 10 000.

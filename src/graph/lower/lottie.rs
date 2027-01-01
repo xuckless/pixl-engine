@@ -114,6 +114,7 @@ pub struct LottieImportRequest {
     pub pictures: Vec<LottiePicture>,
     /// How the file's font names become the caller's.
     pub fonts: LottieFonts,
+    /// The largest canvas or picture allowed; `None` states no cap.
     pub limits: Option<Limits>,
     /// Looked at between layers.
     #[serde(skip)]
@@ -127,7 +128,9 @@ pub struct LottieImportRequest {
 pub struct LottiePicture {
     /// The `id` of the asset it is.
     pub id: String,
+    /// The picture file's bytes or path.
     pub source: Source,
+    /// The picture's format; it is never sniffed.
     pub format: InputFormat,
 }
 
@@ -158,11 +161,15 @@ pub struct LottieFont {
 pub struct LottieImportReport {
     /// One output, `picture`, on a transparent canvas.
     pub graph: Graph,
+    /// The canvas width in pixels.
     pub width: u32,
+    /// The canvas height in pixels.
     pub height: u32,
+    /// The animation's frame rate.
     pub rate: FrameRate,
     /// The first moment shown, and the one after the last.
     pub start: Time,
+    /// The moment after the last one shown.
     pub end: Time,
     /// The embedded pictures, for `Resources::stills`.
     pub stills: HashMap<String, Arc<Image>>,

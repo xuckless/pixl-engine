@@ -19,7 +19,9 @@ use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, Val
 pub struct PatternPaint {
     /// The document's `[width, height]`; the node's extent.
     pub canvas: [u32; 2],
+    /// The tile picture.
     pub source: RasterRef,
+    /// Where the tile shows, in fractions of the canvas.
     pub strokes: BrushStrokes,
     /// Finite and above 0.
     pub scale: f32,

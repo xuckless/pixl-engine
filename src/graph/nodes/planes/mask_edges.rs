@@ -11,7 +11,9 @@ use crate::color::mask::{EdgeKey, MaskShape};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskEdges {
+    /// The scale and thresholds of the edge key.
     pub key: EdgeKey,
+    /// The space whose luminance is read.
     pub space: GradeSpace,
 }
 

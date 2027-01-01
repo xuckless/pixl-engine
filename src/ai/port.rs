@@ -31,12 +31,17 @@ use crate::error::PixlError;
 /// What a tensor's elements are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElementType {
+    /// 32-bit float.
     F32,
     /// IEEE half precision.
     F16,
+    /// 64-bit signed integer.
     I64,
+    /// 32-bit signed integer.
     I32,
+    /// 8-bit unsigned integer.
     U8,
+    /// Boolean.
     Bool,
     /// An element PIXL neither feeds nor reads, by the runtime's name for
     /// it: an ONNX graph may hold one PIXL never touches. Refused in a
@@ -49,11 +54,17 @@ pub enum ElementType {
 /// copies nothing; a runtime makes its own with `values.into()`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TensorData<'a> {
+    /// 32-bit floats.
     F32(Cow<'a, [f32]>),
+    /// Half floats.
     F16(Cow<'a, [f16]>),
+    /// 64-bit signed integers.
     I64(Cow<'a, [i64]>),
+    /// 32-bit signed integers.
     I32(Cow<'a, [i32]>),
+    /// 8-bit unsigned integers.
     U8(Cow<'a, [u8]>),
+    /// Booleans.
     Bool(Cow<'a, [bool]>),
 }
 
@@ -118,6 +129,7 @@ pub struct Tensor<'a> {
     pub name: String,
     /// Every dimension, outermost first; their product is `data`'s length.
     pub shape: Vec<usize>,
+    /// The elements, row-major.
     pub data: TensorData<'a>,
 }
 
@@ -179,7 +191,9 @@ impl Tensor<'_> {
 /// One input or output, as a model declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TensorInfo {
+    /// The tensor's name, by which it is fed and read.
     pub name: String,
+    /// What its elements are.
     pub element: ElementType,
     /// Every dimension, outermost first; `None` is free (any size).
     pub shape: Vec<Option<usize>>,

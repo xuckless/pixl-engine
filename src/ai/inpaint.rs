@@ -29,7 +29,9 @@ use crate::request::Resampler;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InpainterRef {
+    /// The model file and where it runs.
     pub model: ModelRef,
+    /// The encoding the crop is moved into: `Srgb`.
     pub model_space: ModelSpace,
     /// The image tensor: three colour channels.
     pub input: TensorSpec,
@@ -40,6 +42,7 @@ pub struct InpainterRef {
     /// The grid the crop is shown on (`Fixed` for a fixed-shape export such
     /// as LaMa's 512 × 512).
     pub size: SegmentSize,
+    /// How the crop is placed on the grid.
     pub fit: SegmentFit,
     /// The kernel that takes the crop onto the grid and the answer back.
     /// `Resampler::Ai` is refused.
@@ -55,6 +58,7 @@ pub struct MaskTensor {
     pub name: String,
     /// Where its one channel sits (`[1, 1, H, W]` or `[1, H, W, 1]`).
     pub layout: TensorLayout,
+    /// The mask tensor's element type.
     pub element: TensorElement,
     /// The value that marks a pixel to fill (LaMa: 1).
     pub hole: f32,

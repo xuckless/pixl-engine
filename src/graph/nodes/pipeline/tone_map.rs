@@ -20,7 +20,9 @@ use crate::graph::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToneMap {
+    /// The curve that rolls highlights off.
     pub operator: ToneMapOperator,
+    /// What the curve is applied to.
     pub mode: ToneMapMode,
     /// The luminance the operator treats as the source's brightest, cd/m².
     pub source_peak_nits: f32,

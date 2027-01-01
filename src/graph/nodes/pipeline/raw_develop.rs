@@ -40,20 +40,29 @@ pub enum RawDevelopMode {
     /// The classic develop into 16-bit samples (sRGB primaries when
     /// calibrated), each step a stated toggle.
     Clamped {
+        /// Rescale black and white levels to the full sample range.
         scaling: bool,
+        /// Interpolate the colour filter array; off gives the mosaic as grey.
         demosaic: bool,
+        /// Apply the camera's as-shot white balance.
         white_balance: bool,
+        /// Apply the camera's colour, into sRGB primaries.
         calibrate: bool,
+        /// Apply the sRGB curve; off leaves linear light.
         srgb_gamma: bool,
+        /// Where the camera's colour matrix comes from.
         colour: CameraColour,
     },
     /// The scene develop into unclamped linear PixlRGB.
     Scene {
+        /// Which white the frame is balanced to.
         white_balance: RawWhiteBalance,
+        /// What happens to clipped highlights.
         highlights: Highlights,
         /// The wavelet denoise on the developed frame (it measures the
         /// whole frame).
         denoise: Option<Denoise>,
+        /// Where the camera's colour matrix comes from.
         colour: CameraColour,
         /// The denoise on the mosaic, before the demosaic.
         demosaic: SceneDemosaic,
@@ -65,6 +74,7 @@ pub enum RawDevelopMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawDevelop {
+    /// Which develop runs, with its settings.
     pub mode: RawDevelopMode,
     /// What the developed pixels are: `Embedded` reads the develop's own
     /// description (sRGB or linear sRGB when calibrated, linear PixlRGB for

@@ -48,6 +48,7 @@ pub struct RunGlyph {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GlyphRun {
+    /// The placed glyphs, at most 1048576.
     pub glyphs: Vec<RunGlyph>,
 }
 

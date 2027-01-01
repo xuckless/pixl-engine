@@ -23,7 +23,10 @@ pub enum GamutCompressionTarget {
     /// A stated output's primaries (`ConvertTo`'s target). Its input is
     /// any working-space picture, not the master's guarded one, so the
     /// final guard runs first.
-    Stated { primaries: [[f64; 2]; 3] },
+    Stated {
+        /// The red, green and blue primaries as CIE `(x, y)` chromaticities.
+        primaries: [[f64; 2]; 3],
+    },
 }
 
 /// Colours past an output's gamut eased inside it, hue and luminance kept.
@@ -31,6 +34,7 @@ pub enum GamutCompressionTarget {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GamutCompression {
+    /// The gamut colours are eased into.
     pub target: GamutCompressionTarget,
     /// How far past the target the picture reaches: measured on the whole
     /// image, or stated (1–64) as a preview's report gave it.

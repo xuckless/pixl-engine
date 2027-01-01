@@ -55,6 +55,7 @@ pub struct DeepFragment {
 pub struct DeepSamples {
     /// Sample `k`'s fragments are `fragments[starts[k]..starts[k + 1]]`.
     pub starts: Vec<u32>,
+    /// Every sample's fragments, one after another.
     pub fragments: Vec<DeepFragment>,
 }
 
@@ -111,11 +112,13 @@ impl DeepSamples {
 /// A deep picture on `rect`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeepValue {
+    /// The canvas pixels the picture covers.
     pub rect: Rect,
     /// Where a pixel's coverage samples sit.
     pub pattern: SamplePattern,
     /// The blends its fragments name; the first is always `Normal`.
     pub blends: Vec<Blend>,
+    /// Each pixel's coverage samples and their fragments.
     pub samples: DeepSamples,
 }
 

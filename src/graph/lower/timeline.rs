@@ -78,7 +78,9 @@ const DISPLAY: ColourState = ColourState {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimelineAudio {
+    /// Frames per second (Hz).
     pub rate: u32,
+    /// Channels in each frame.
     pub channels: u16,
 }
 

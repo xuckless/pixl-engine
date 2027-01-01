@@ -22,8 +22,11 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SceneDeep {
+    /// Where a pixel's coverage samples sit.
     pub antialiasing: SamplePattern,
+    /// How the lights cast shadows.
     pub shadows: Shadows,
+    /// What surfaces mirror.
     pub reflections: Reflections,
 }
 

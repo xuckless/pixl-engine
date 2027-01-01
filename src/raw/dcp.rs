@@ -109,9 +109,14 @@ pub struct DcpProfile {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HueSatTable {
+    /// Steps round the hue circle, at least 1.
     pub hue_divisions: u32,
+    /// Steps in saturation, at least 2.
     pub sat_divisions: u32,
+    /// Steps in value, at least 1.
     pub val_divisions: u32,
+    /// `(hue shift in degrees, saturation scale, value scale)` per cell, all
+    /// finite.
     pub entries: Vec<[f32; 3]>,
 }
 

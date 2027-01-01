@@ -25,7 +25,9 @@ pub enum Direction {
     FromText,
     /// Vertical columns, top to bottom.
     TopToBottom {
+        /// How characters stand in the column.
         form: VerticalForm,
+        /// Which short runs sit level in one em.
         combine: Combine,
     },
 }
@@ -36,13 +38,16 @@ pub enum Direction {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Combine {
+    /// Nothing is combined.
     None,
     /// Runs of `2..=at_most` ASCII digits; a longer one stays as it stands.
     Digits {
+        /// The longest run combined, `2..=4`.
         at_most: u8,
     },
     /// Runs of `2..=at_most` ASCII digits and letters.
     DigitsAndLetters {
+        /// The longest run combined, `2..=4`.
         at_most: u8,
     },
 }
@@ -246,11 +251,14 @@ pub struct Span {
     pub fallback_fonts: Vec<String>,
     /// Em size in pixels; finite and above 0.
     pub size_px: f32,
+    /// OpenType feature settings.
     pub features: Vec<FeatureRow>,
     /// Applied to `font` (which must have the axis) and to each fallback
     /// that has it.
     pub variations: Vec<AxisRow>,
+    /// The language whose forms are used.
     pub language: Language,
+    /// The script the run is shaped as.
     pub script: ScriptChoice,
     /// Pixels added after every cluster (finite; negative tightens).
     /// Disconnects joined scripts: leave 0 for Arabic and the like.

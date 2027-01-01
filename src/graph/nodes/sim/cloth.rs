@@ -31,6 +31,7 @@ use crate::time::Time;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Cloth {
+    /// When the simulation starts and how it advances.
     pub clock: SimClock,
     /// Its width and height at rest, above 0.
     pub size: [f64; 2],
@@ -38,6 +39,7 @@ pub struct Cloth {
     pub points: [u32; 2],
     /// Mass of a unit of area, above 0.
     pub density: f64,
+    /// Which points are held.
     pub pins: Pins,
     /// How much a thread gives, in length per force: 0 does not stretch.
     pub stretch: f64,
@@ -47,8 +49,11 @@ pub struct Cloth {
     pub substeps: u32,
     /// How far it stays from a collider, at least 0.
     pub thickness: f64,
+    /// What pushes the sheet.
     pub forces: Vec<Force>,
+    /// What it cannot pass through.
     pub colliders: Vec<Collider>,
+    /// What the sheet's surface is made of.
     pub material: MaterialSpec,
 }
 
@@ -56,9 +61,11 @@ pub struct Cloth {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Pins {
+    /// No point is held.
     Free,
     /// The two top corners.
     TopCorners,
+    /// Every point of the top row.
     TopEdge,
     /// Stated points, `[column, row]` from the top left.
     Points(Vec<[u32; 2]>),

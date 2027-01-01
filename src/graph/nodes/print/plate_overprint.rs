@@ -27,7 +27,12 @@ pub enum PlateMeeting {
     Knockout,
     /// Only the plates named in `inks` (`C`, `M`, `Y`, `K` or a spot's name)
     /// take the object's ink; the others keep what is below, so both print.
-    Overprint { inks: Vec<String>, zero: ZeroInk },
+    Overprint {
+        /// Names of the object's plates that print.
+        inks: Vec<String>,
+        /// What a named ink with no coverage does.
+        zero: ZeroInk,
+    },
 }
 
 /// The plates `over` (an object, separated on the whole canvas) printed over
@@ -47,6 +52,7 @@ pub enum PlateMeeting {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlateOverprint {
+    /// Which plates of the object print.
     pub meeting: PlateMeeting,
 }
 

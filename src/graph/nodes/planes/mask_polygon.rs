@@ -11,6 +11,7 @@ use crate::color::mask::{MaskShape, Polygon};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskPolygon {
+    /// The contours and fill rule.
     pub polygon: Polygon,
 }
 

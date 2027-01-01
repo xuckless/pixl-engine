@@ -70,6 +70,7 @@ pub enum EdgeTransition {
     Slide {
         /// Above 0 and at most the clip's duration.
         duration: Time,
+        /// The side of the canvas it comes from, or leaves by.
         side: Side,
     },
     /// The clip grows from `scale` of its size about the canvas's centre while

@@ -32,27 +32,38 @@ pub enum ImageAnalysisKind {
     /// `prompt_embedding`'s embedding (`PromptEmbedding`), recorded as
     /// unturned: the image is already the frame it describes.
     PromptEmbedding {
+        /// The caller's image encoder model.
         encoder: crate::ai::prompt::PromptEncoder,
+        /// Also keep what a guided mask upsample needs.
         guide: bool,
     },
     /// `faces`'s report (`FaceReport`).
     Faces(crate::ai::faces::FacesFrame),
     /// `suggest_upright`'s report (`UprightReport`).
     Upright {
+        /// Which angles are solved for.
         mode: crate::upright::UprightMode,
+        /// The lens's focal length as a fraction of the frame's diagonal, `0.05..=20.0`.
         focal: f32,
     },
     /// `suggest_lateral_ca`'s report (`LateralCaReport`).
     LateralCa {
+        /// The centre and radius unit the fit is stated in.
         geometry: crate::lens::LensGeometry,
+        /// The lateral CA model to fit.
         model: crate::lateral_ca::LateralCaFit,
+        /// Whose red and blue are measured.
         planes: crate::lens::ChannelPlanes,
     },
     /// `suggest_heal_source`'s report (`HealSourceReport`).
     HealSource {
+        /// The spot that needs a source.
         shape: crate::retouch::SpotShape,
+        /// The spot's feather.
         feather: crate::color::mask::Feather,
+        /// The spot's edge refine; `None` leaves the shape as it is.
         refine: Option<crate::color::mask::Refine>,
+        /// What candidates are compared on.
         score: crate::retouch::suggest::HealSourceScore,
     },
 }
@@ -62,6 +73,7 @@ pub enum ImageAnalysisKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageAnalysis {
+    /// Which measurement runs, with its settings.
     pub analysis: ImageAnalysisKind,
 }
 

@@ -30,8 +30,11 @@ pub enum PlaneInput {
     Png16(Vec<u8>),
     /// `width × height` samples, row-major. Each must be finite.
     F32 {
+        /// Samples per row.
         width: u32,
+        /// Number of rows.
         height: u32,
+        /// The samples, row-major, each finite.
         data: Vec<f32>,
     },
 }
@@ -41,6 +44,7 @@ pub enum PlaneInput {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskPlane {
+    /// The plane to binarise.
     pub plane: PlaneInput,
     /// Above 0 and at most 1 (for `F32`, on the plane's own values).
     pub threshold: f32,
@@ -90,9 +94,13 @@ pub struct MaskMeasureRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NormalisedBounds {
+    /// Left edge, as a fraction of the width.
     pub x: f64,
+    /// Top edge, as a fraction of the height.
     pub y: f64,
+    /// Width, as a fraction of the frame's.
     pub width: f64,
+    /// Height, as a fraction of the frame's.
     pub height: f64,
 }
 
@@ -150,6 +158,7 @@ pub struct MaskComparison {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DepthSpread {
+    /// The median depth value, in the plane's own units.
     pub median: f64,
     /// The 75th percentile less the 25th.
     pub iqr: f64,
@@ -183,8 +192,11 @@ pub struct DepthAgreement {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MaskMeasureReport {
+    /// The mask's width in pixels.
     pub width: u32,
+    /// The mask's height in pixels.
     pub height: u32,
+    /// The shape of the binarised mask.
     pub shape: MaskShapeStats,
     /// One per `compare` plane, in order.
     pub compare: Vec<MaskComparison>,

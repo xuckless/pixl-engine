@@ -22,7 +22,7 @@ if [ "$MODE" = run ]; then
     SECONDS_EACH=${1:?seconds per target}
     shift
 fi
-TOOLCHAIN=${FUZZ_TOOLCHAIN:-nightly-2026-10-02}
+TOOLCHAIN=${FUZZ_TOOLCHAIN:-nightly-2026-12-28}
 # FUZZ_LSAN_SUPPRESSIONS (CI: fuzz/lsan-system.supp) names leaks in system
 # libraries to leave out; the path is made absolute for the fuzz binary.
 if [ -n "${FUZZ_LSAN_SUPPRESSIONS:-}" ]; then

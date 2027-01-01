@@ -31,7 +31,10 @@ pub enum SourceGainMap {
     /// The HDR rendition for a display `headroom_stops` above SDR white: the
     /// map applied to the base in linear light. Its headroom is
     /// `203 · 2^headroom_stops` cd/m².
-    Apply { headroom_stops: f32 },
+    Apply {
+        /// The display's headroom above SDR white, in stops.
+        headroom_stops: f32,
+    },
 }
 
 /// An encoded picture file (JPEG, PNG, HEIF, JPEG XL, TIFF, WebP, PSD, GIF) read by the decoder `input` names.

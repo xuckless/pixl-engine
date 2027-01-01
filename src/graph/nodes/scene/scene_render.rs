@@ -36,8 +36,11 @@ use crate::par;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SceneRender {
+    /// Where a pixel's coverage samples sit.
     pub antialiasing: SamplePattern,
+    /// How the lights cast shadows.
     pub shadows: Shadows,
+    /// What surfaces mirror.
     pub reflections: Reflections,
     /// Every output value times `2^exposure_stops` (lights, emission and
     /// unlit colour alike); finite.

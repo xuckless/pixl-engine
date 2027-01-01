@@ -23,13 +23,18 @@ use crate::time::{Rational, Time};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Rect {
+    /// Left edge in canvas pixels; may be negative.
     pub x: i64,
+    /// Top edge in canvas pixels, downwards; may be negative.
     pub y: i64,
+    /// In pixels; 0 is an empty rectangle.
     pub width: u32,
+    /// In pixels; 0 is an empty rectangle.
     pub height: u32,
 }
 
 impl Rect {
+    /// The rectangle with its top-left corner at `(x, y)`, in pixels.
     pub fn new(x: i64, y: i64, width: u32, height: u32) -> Rect {
         Rect {
             x,
@@ -39,18 +44,22 @@ impl Rect {
         }
     }
 
+    /// Whether it covers no pixel (either side is 0).
     pub fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
     }
 
+    /// The `x` just past the last column.
     pub fn right(self) -> i64 {
         self.x + i64::from(self.width)
     }
 
+    /// The `y` just past the last row.
     pub fn bottom(self) -> i64 {
         self.y + i64::from(self.height)
     }
 
+    /// How many pixels it covers.
     pub fn pixels(self) -> usize {
         self.width as usize * self.height as usize
     }
@@ -144,17 +153,29 @@ pub fn copy_overlap(src: &[f32], src_rect: Rect, dst: &mut [f32], dst_rect: Rect
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ValueType {
+    /// A linear PixlRGB colour raster with optional alpha.
     Image,
+    /// A one-channel raster with a stated role.
     Plane,
+    /// A vector path with its fill rule.
     Geometry,
+    /// A 4×4 matrix placing local points in the parent's space.
     Transform,
+    /// One number.
     Scalar,
+    /// A list of numbers.
     Vector,
+    /// Interleaved PCM audio.
     Audio,
+    /// A RAW file's undeveloped photosites.
     Mosaic,
+    /// A typed result that a later node reads.
     Measurement,
+    /// A 3D scene.
     Scene,
+    /// A camera.
     Camera,
+    /// A file's bytes, for a sink.
     Encoded,
     /// Named 8-bit ink plates at one rectangle (`CmykSeparations`, `PlateTrap`).
     Plates,
@@ -179,7 +200,9 @@ impl ValueType {
 /// One node's output.
 #[derive(Clone)]
 pub enum Value {
+    /// A colour raster.
     Image(Arc<ImageValue>),
+    /// A one-channel raster.
     Plane(Arc<PlaneValue>),
     /// A path in the producing node's local coordinates (the document's
     /// [`VectorPath`], with its fill rule).
@@ -188,13 +211,18 @@ pub enum Value {
     /// `c * 4 + r`), mapping local points `(x, y, z, 1)` to its parent's
     /// space. A 2D transform is the `z = 0` case.
     Transform([f64; 16]),
+    /// One number, in the unit of the parameter it feeds.
     Scalar(f64),
+    /// A list of numbers, in the unit of the parameter it feeds.
     Vector(Vec<f64>),
+    /// PCM audio.
     Audio(Arc<AudioValue>),
+    /// RAW photosites.
     Mosaic(Arc<MosaicValue>),
     /// A typed measurement (Dehaze's light, noise curves, a histogram); the
     /// consumer downcasts it. Pinned by [`super::cache::RenderCache::pin`].
     Measurement(Arc<dyn Any + Send + Sync>),
+    /// A 3D scene.
     Scene(Arc<SceneValue>),
     /// A camera (a parameter value: planned before its consumers).
     Camera(Arc<CameraValue>),
@@ -205,10 +233,12 @@ pub enum Value {
     /// Text as glyph runs (`crate::text::GlyphsValue`): shaped by
     /// `TextShape`, positioned by `TextLayout`.
     Glyphs(Arc<crate::text::GlyphsValue>),
+    /// A picture that keeps each pixel's fragments with their depths.
     Deep(Arc<crate::graph::nodes::deep::DeepValue>),
 }
 
 impl Value {
+    /// The type of port this value may travel to.
     pub fn ty(&self) -> ValueType {
         match self {
             Value::Image(_) => ValueType::Image,
@@ -361,6 +391,7 @@ impl fmt::Debug for Value {
 /// behind the caller's back).
 #[derive(Debug, Clone)]
 pub enum Pixels {
+    /// Samples in host memory.
     Cpu(Vec<f32>),
     /// Samples resident on a GPU session's device (a render's output left
     /// there by `GpuTarget::device_outputs`). None exist without the `gpu`
@@ -369,6 +400,7 @@ pub enum Pixels {
 }
 
 impl Pixels {
+    /// How many `f32` samples there are (not pixels).
     pub fn len(&self) -> usize {
         match self {
             Pixels::Cpu(v) => v.len(),
@@ -376,6 +408,7 @@ impl Pixels {
         }
     }
 
+    /// Whether there are no samples.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -402,6 +435,7 @@ pub struct ColourState {
     /// `p` cd/m², with 1.0 at SDR white = 203 cd/m²
     /// (`crate::color::master::WHITE_NITS`).
     pub headroom_nits: Option<f32>,
+    /// Whether the numbers stand for the scene's light or a finished picture.
     pub referred: Referred,
     /// The frame's samples may lie outside `0..=1` (a Scene develop, a
     /// float file, a PQ/HLG or gain-map rendition): a step that clips its
@@ -410,10 +444,13 @@ pub struct ColourState {
     pub unbounded: bool,
 }
 
+/// Whether an image's numbers are the scene's light or a finished picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Referred {
+    /// Scene-referred: proportional to the light of the scene.
     Scene,
+    /// Display-referred: meant for showing as it stands.
     Display,
 }
 
@@ -422,10 +459,15 @@ pub enum Referred {
 /// per pixel, `0..=1`). No alpha means opaque.
 #[derive(Debug, Clone)]
 pub struct ImageValue {
+    /// The canvas pixels the image covers.
     pub rect: Rect,
+    /// Colour samples per pixel: 1 (grey) or 3 (RGB).
     pub channels: u8,
+    /// `channels` samples per pixel, row by row; linear, 1.0 = SDR white.
     pub rgb: Pixels,
+    /// Straight alpha, one sample per pixel, `0..=1`; `None` is opaque.
     pub alpha: Option<Pixels>,
+    /// What the numbers mean beyond linear PixlRGB.
     pub colour: ColourState,
     /// How the colour relates to a camera's own planes: what a lens
     /// correction stated in `ChannelPlanes::Camera` acts on.
@@ -510,20 +552,27 @@ impl ImageValue {
 /// One `f32` channel on `rect`, with a stated role.
 #[derive(Debug, Clone)]
 pub struct PlaneValue {
+    /// The canvas pixels the plane covers.
     pub rect: Rect,
+    /// One sample per pixel, row by row; its meaning follows `role`.
     pub data: Vec<f32>,
+    /// What the samples are.
     pub role: PlaneRole,
 }
 
+/// What the samples of a one-channel plane are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PlaneRole {
     /// A mask or matte, `0..=1` (checked after the node).
     Coverage,
+    /// A key: a value that a keyer or a selection reads.
     Key,
+    /// A distance from the camera per pixel.
     Depth,
     /// One component of a flow field (two planes, two nodes).
     Flow,
+    /// A weight per pixel for what reads it.
     Weight,
 }
 
@@ -548,9 +597,13 @@ impl PlaneValue {
 /// second, the first frame at `start`.
 #[derive(Debug, Clone)]
 pub struct AudioValue {
+    /// Samples in `-1.0..=1.0` full scale, frame by frame, `channels` to a frame.
     pub samples: Vec<f32>,
+    /// Frames per second (Hz).
     pub rate: u32,
+    /// Channels in each frame.
     pub channels: u16,
+    /// The time of the first frame.
     pub start: Time,
 }
 
@@ -564,6 +617,7 @@ pub struct AudioValue {
 /// so), from the canvas origin; a develop makes exactly that frame.
 #[derive(Clone)]
 pub struct MosaicValue {
+    /// The frame a develop of these photosites covers, in pixels.
     pub rect: Rect,
     /// The develop geometry the frame was planned for.
     pub frame: crate::graph::nodes::pipeline::raw_decode::RawFrame,
@@ -594,8 +648,11 @@ impl MosaicValue {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CfaPattern {
+    /// The tile's width in photosites.
     pub width: u8,
+    /// The tile's height in photosites.
     pub height: u8,
+    /// `width × height` colours, row by row: 0 red, 1 green, 2 blue.
     pub colours: Vec<u8>,
 }
 
@@ -629,6 +686,7 @@ pub const CANVAS_TO_WORLD: [f64; 16] = [
 pub struct SceneNode {
     /// Local → world, column-major 4×4, affine.
     pub world: [f64; 16],
+    /// What is there.
     pub content: SceneContent,
 }
 
@@ -637,7 +695,9 @@ pub struct SceneNode {
 pub enum SceneContent {
     /// Triangles drawn with `materials[material]`.
     Mesh {
+        /// The triangles.
         geometry: Arc<MeshGeometry>,
+        /// An index into `SceneValue::materials`.
         material: usize,
     },
     /// A picture as a flat rectangle: its pixel `(u, v)` is the local
@@ -649,7 +709,9 @@ pub enum SceneContent {
     Light(SceneLight),
     /// A picture of the surroundings, at infinity, that lights everything.
     Environment {
+        /// The surroundings' light.
         light: Arc<crate::graph::nodes::scene::environment::Environment>,
+        /// Whether the camera also sees the picture behind the scene.
         background: crate::graph::nodes::scene::scene_environment::EnvironmentBackground,
     },
 }
@@ -657,11 +719,13 @@ pub enum SceneContent {
 /// A picture placed as a plane (see [`SceneContent::ImagePlane`]).
 #[derive(Debug, Clone)]
 pub struct ImagePlane {
+    /// The picture, in linear PixlRGB.
     pub image: Arc<ImageValue>,
     /// The texture kernel (Nearest, Bilinear, CatmullRom, Lanczos3).
     pub resampler: crate::request::Resampler,
     /// Multiplies the picture's alpha, `0..=1`.
     pub opacity: f32,
+    /// Whether and how lights act on it.
     pub shading: Shading,
 }
 
@@ -671,6 +735,7 @@ pub struct ImagePlane {
 /// when made (`MeshGeometry::check`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshGeometry {
+    /// Vertex positions in the mesh's local space, in scene units.
     pub positions: Vec<[f32; 3]>,
     /// Unit length.
     pub normals: Vec<[f32; 3]>,
@@ -678,6 +743,7 @@ pub struct MeshGeometry {
     pub uvs: Vec<[f32; 2]>,
     /// A second set of them, one a vertex; empty for a mesh with one set.
     pub second_uvs: Vec<[f32; 2]>,
+    /// Three vertex indices per triangle.
     pub indices: Vec<u32>,
     /// What each vertex follows, one entry a vertex; empty for a mesh with no
     /// skeleton. `SceneMesh::skin` poses it.
@@ -690,14 +756,18 @@ pub struct MeshGeometry {
 /// much; the weights add up to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkinVertex {
+    /// Indices of the four joints followed.
     pub joints: [u16; 4],
+    /// The share of each joint, adding up to 1.
     pub weights: [f32; 4],
 }
 
 /// How far each vertex moves, and its normal turns, at weight 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MorphTarget {
+    /// Each vertex's offset at weight 1, in the mesh's local units.
     pub positions: Vec<[f32; 3]>,
+    /// Each vertex normal's offset at weight 1.
     pub normals: Vec<[f32; 3]>,
 }
 
@@ -708,10 +778,15 @@ pub struct SceneMaterial {
     pub base_colour: [f32; 3],
     /// `0..=1`, multiplied by the texture's alpha.
     pub alpha: f32,
+    /// Multiplies the base colour (RGB) and the alpha.
     pub base_colour_texture: SceneTexture,
+    /// The textures that steer roughness, metalness, normals, occlusion and emission.
     pub maps: SceneMaps,
+    /// Unlit, or lit by the metallic-roughness model.
     pub shading: Shading,
+    /// How alpha covers what is behind.
     pub alpha_mode: AlphaMode,
+    /// Which sides of each triangle are drawn.
     pub faces: Faces,
 }
 
@@ -734,10 +809,13 @@ pub struct SceneMaps {
 /// One texture of a material.
 #[derive(Debug, Clone)]
 pub enum SceneTexture {
+    /// No texture: the factor stands alone.
     Untextured,
     /// Multiplies what it is the texture of.
     Image {
+        /// The texture's pixels.
         image: Arc<ImageValue>,
+        /// How the texture is read.
         sampler: TextureSampler,
     },
 }
@@ -753,6 +831,7 @@ pub struct TextureSampler {
     pub resampler: crate::request::Resampler,
     /// `[u, v]`.
     pub wrap: [TextureWrap; 2],
+    /// Which texture coordinates are read, and how they are moved.
     pub coordinates: TextureCoordinates,
 }
 
@@ -787,15 +866,21 @@ impl TextureCoordinates {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum CoordinateSet {
+    /// `MeshGeometry::uvs`.
     First,
+    /// `MeshGeometry::second_uvs`.
     Second,
 }
 
+/// What a texture reads past its edge, per axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TextureWrap {
+    /// Coordinates outside `0..=1` read the edge.
     ClampToEdge,
+    /// The texture tiles.
     Repeat,
+    /// The texture tiles, every other copy mirrored.
     MirroredRepeat,
 }
 
@@ -812,8 +897,11 @@ pub enum Shading {
     /// dielectric), per light. `metallic` and `roughness` in `0..=1`;
     /// `emissive` linear PixlRGB in output units (1.0 = SDR white).
     MetallicRoughness {
+        /// `0..=1`: 0 is a dielectric, 1 a metal.
         metallic: f32,
+        /// Perceptual roughness, `0..=1`: 0 is a mirror.
         roughness: f32,
+        /// Light the surface gives off, linear PixlRGB, 1.0 = SDR white.
         emissive: [f32; 3],
     },
 }
@@ -826,7 +914,10 @@ pub enum AlphaMode {
     /// Alpha ignored: fully covering.
     Opaque,
     /// Covering where alpha ≥ `cutoff`, else not there at all.
-    Mask { cutoff: f32 },
+    Mask {
+        /// Alpha, `0..=1`, at or above which the surface is there.
+        cutoff: f32,
+    },
     /// Composited over what is behind it (see `SceneRender`: objects
     /// sorted back to front, triangles in index order).
     Blend,
@@ -847,7 +938,9 @@ pub enum Faces {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SceneLight {
+    /// Linear PixlRGB multiplier, each finite and at least 0.
     pub colour: [f32; 3],
+    /// What sort of light, and how strong.
     pub kind: LightKind,
 }
 
@@ -860,25 +953,37 @@ pub struct SceneLight {
 pub enum LightKind {
     /// Parallel light down the node's −Z: `illuminance_lux` on a surface
     /// facing it.
-    Directional { illuminance_lux: f32 },
+    Directional {
+        /// In lux; finite and at least 0.
+        illuminance_lux: f32,
+    },
     /// From the node's position: `intensity_candela` falling off with the
     /// square of distance (and `range`).
     Point {
+        /// In candela; finite and at least 0.
         intensity_candela: f32,
+        /// How far the light reaches.
         range: LightRange,
     },
     /// A point light in a cone down −Z: full inside `inner_cone_degrees`,
     /// glTF's smooth falloff to nothing at `outer_cone_degrees` (half
     /// angles, `0 ≤ inner < outer ≤ 90`).
     Spot {
+        /// In candela; finite and at least 0.
         intensity_candela: f32,
+        /// How far the light reaches.
         range: LightRange,
+        /// Half angle of the full-strength cone, in degrees.
         inner_cone_degrees: f32,
+        /// Half angle at which the light is gone, in degrees, at most 90.
         outer_cone_degrees: f32,
     },
     /// Uniform light from every direction, `luminance_nits` of radiance:
     /// lights the diffuse term only (no specular, no position).
-    Ambient { luminance_nits: f32 },
+    Ambient {
+        /// In cd/m² (nits); finite and at least 0.
+        luminance_nits: f32,
+    },
 }
 
 /// How far a point or spot light reaches.
@@ -890,7 +995,10 @@ pub enum LightRange {
     Unbounded,
     /// glTF's window: the inverse square times `clamp(1 − (d/distance)⁴, 0, 1)`
     /// (`KHR_lights_punctual`).
-    Window { distance: f32 },
+    Window {
+        /// In world units, finite and above 0: where the light ends.
+        distance: f32,
+    },
 }
 
 /// A camera: where it is and how it sees. The one camera type: `Place`
@@ -901,7 +1009,9 @@ pub struct CameraValue {
     /// Camera → world: the camera sits at its origin looking down its −Z
     /// with +Y up.
     pub world: [f64; 16],
+    /// How view space lands on the frame.
     pub projection: Projection,
+    /// A pinhole or a thin lens.
     pub depth_of_field: DepthOfField,
     /// The output pixels the view fills: the view's centre is the frame's
     /// centre, its height spans the frame's height.
@@ -915,14 +1025,19 @@ pub struct CameraValue {
 pub enum Projection {
     /// Parallel: `height` world units span the frame's height.
     Orthographic {
+        /// The view's height in world units, finite and above 0.
         height: f64,
+        /// Which depths are drawn.
         depth: OrthographicDepth,
     },
     /// Through the eye: the field of view spans the frame's height. Only
     /// what lies between `near` (above 0) and `far` is drawn.
     Perspective {
+        /// The vertical angle of view.
         field_of_view: FieldOfView,
+        /// The closest depth drawn, in world units, finite and above 0.
         near: f64,
+        /// The farthest depth drawn.
         far: FarPlane,
     },
 }
@@ -936,7 +1051,12 @@ pub enum OrthographicDepth {
     /// Every depth.
     Unclipped,
     /// `near ≤ depth ≤ far`.
-    Clipped { near: f64, far: f64 },
+    Clipped {
+        /// The closest depth drawn, in world units along −Z; finite.
+        near: f64,
+        /// The farthest depth drawn, in world units, above `near`; finite.
+        far: f64,
+    },
 }
 
 /// A perspective view's vertical angle.
@@ -945,20 +1065,31 @@ pub enum OrthographicDepth {
 #[serde(deny_unknown_fields)]
 pub enum FieldOfView {
     /// The whole vertical angle, `0 < degrees < 180`.
-    VerticalDegrees { degrees: f64 },
+    VerticalDegrees {
+        /// The whole vertical angle, in degrees.
+        degrees: f64,
+    },
     /// A lens on a sensor: `2·atan(sensor_height_mm / (2·focal_length_mm))`.
     Lens {
+        /// The lens's focal length in millimetres, finite and above 0.
         focal_length_mm: f64,
+        /// The sensor's height in millimetres, finite and above 0.
         sensor_height_mm: f64,
     },
 }
 
+/// How far a perspective view draws.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum FarPlane {
+    /// Every depth past `near`.
     Infinite,
-    At { distance: f64 },
+    At {
+        /// The farthest depth drawn, in world units, finite and beyond
+        /// `near`.
+        distance: f64,
+    },
 }
 
 /// Defocus.
@@ -973,8 +1104,11 @@ pub enum DepthOfField {
     /// on the aperture (a golden-angle spiral, fixed), averaged. Perspective
     /// only.
     ThinLens {
+        /// The aperture's diameter in world units, finite and above 0.
         aperture_diameter: f64,
+        /// The depth that stays sharp, in world units, finite and above 0.
         focus_distance: f64,
+        /// How many views are averaged, `1..=256`.
         samples: u32,
     },
 }

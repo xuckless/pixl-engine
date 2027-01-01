@@ -73,6 +73,7 @@ pub enum HeifCodec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeifInfo {
+    /// Which video codec coded the picture.
     pub codec: HeifCodec,
     /// Chroma sampling from `hvcC` `chromaFormat` or the `av1C` subsampling
     /// flags. `None` for a monochrome bitstream, which neither HEIF encoder
@@ -102,9 +103,13 @@ pub struct HeifInfo {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeifGrid {
+    /// Tiles across, at least 1.
     pub columns: u32,
+    /// Tiles down, at least 1.
     pub rows: u32,
+    /// One tile's width in pixels.
     pub tile_width: u32,
+    /// One tile's height in pixels.
     pub tile_height: u32,
 }
 
@@ -117,11 +122,17 @@ pub struct HeifGrid {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChromaLocation {
+    /// H.273 type 0: level with the left column, midway between the rows.
     Left,
+    /// H.273 type 1: at the centre of the 2 × 2 block.
     Centre,
+    /// H.273 type 2: on the top-left luma sample.
     TopLeft,
+    /// H.273 type 3: level with the top row, midway between the columns.
     Top,
+    /// H.273 type 4: on the bottom-left luma sample.
     BottomLeft,
+    /// H.273 type 5: level with the bottom row, midway between the columns.
     Bottom,
 }
 
@@ -206,6 +217,7 @@ pub struct WebpInfo {
     /// A `VP8L` bitstream (lossless) rather than `VP8 ` (lossy). False for an
     /// animation, whose frames are not inspected.
     pub lossless: bool,
+    /// The bitstream or container declares an alpha channel.
     pub has_alpha: bool,
     /// An animation. PIXL refuses to convert one, and so refuses to suggest an
     /// encode for one.
@@ -259,7 +271,9 @@ pub struct DngInfo {
     /// The opcode IDs of OpcodeList1, 2 and 3, in order (1 WarpRectilinear,
     /// 3 FixVignetteRadial, 9 GainMap, …; the spec's chapter 7).
     pub opcodes1: Vec<u32>,
+    /// The opcode IDs of OpcodeList2, in order.
     pub opcodes2: Vec<u32>,
+    /// The opcode IDs of OpcodeList3, in order.
     pub opcodes3: Vec<u32>,
     /// OpcodeList3's opcodes with their parameters (Pass 60): the lens
     /// corrections the file states for after the demosaic.
@@ -298,6 +312,7 @@ pub enum RawPreviewFormat {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawPreview {
+    /// How the preview is stored.
     pub format: RawPreviewFormat,
     /// The frame `RawMode::EmbeddedPreview` makes of it, upright: the stored
     /// size turned by `orientation` (the sides swapped for 5–8). A camera
@@ -306,6 +321,7 @@ pub struct RawPreview {
     /// listing when the header cannot be read), a camera's bitmap by the
     /// bitmap LibRaw unpacks, a DNG's preview by its directory.
     pub width: u32,
+    /// The height of that upright frame, in pixels.
     pub height: u32,
     /// The EXIF orientation (1–8) `EmbeddedPreview` turns it by: the
     /// preview's own directory's when it states one, else the frame's.
@@ -359,7 +375,9 @@ impl RawPreview {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngGeometry {
+    /// The stored raw image's width in photosites.
     pub stored_width: u32,
+    /// The stored raw image's height in photosites.
     pub stored_height: u32,
     /// The ActiveArea (the whole image when the file states none):
     /// OpcodeList3's image, the spec's demosaiced stage-3 image.
@@ -386,8 +404,11 @@ pub struct DngGeometry {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngCell {
+    /// The cell's side in photosites.
     pub size: u32,
+    /// The first cell's left edge, in stored photosites.
     pub x: u32,
+    /// The first cell's top edge, in stored photosites.
     pub y: u32,
 }
 
@@ -397,6 +418,7 @@ pub struct DngCell {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngOpcode {
+    /// The opcode's number in the specification.
     pub id: u32,
     /// The specification's name, `"WarpRectilinear"`, or `"opcode 99"`.
     pub name: String,
@@ -410,6 +432,8 @@ pub struct DngOpcode {
     /// Its parameters; `None` for an opcode PIXL does not know, or whose
     /// parameters do not read (`problem` says how).
     pub params: Option<DngOpcodeParams>,
+    /// Why its parameters did not read; `None` when they did or PIXL does not
+    /// know the opcode.
     pub problem: Option<String>,
 }
 
@@ -425,37 +449,65 @@ pub enum DngOpcodeParams {
     /// 1: per plane (one set for every plane, or one each) the radial
     /// `k_r0..k_r3` and tangential `k_t0, k_t1` coefficients.
     WarpRectilinear {
+        /// One `[k_r0, k_r1, k_r2, k_r3, k_t0, k_t1]` per plane, or one for
+        /// all.
         planes: Vec<[f64; 6]>,
+        /// The optical centre `[x, y]`, as fractions of the image.
         centre: [f64; 2],
     },
     /// 2: per plane the radial `k_r0..k_r3`, on the angle.
     WarpFisheye {
+        /// One `[k_r0, k_r1, k_r2, k_r3]` per plane, or one for all.
         planes: Vec<[f64; 4]>,
+        /// The optical centre `[x, y]`, as fractions of the image.
         centre: [f64; 2],
     },
     /// 3: the gain `1 + k0 r² + k1 r⁴ + … + k4 r¹⁰`.
-    FixVignetteRadial { k: [f64; 5], centre: [f64; 2] },
+    FixVignetteRadial {
+        /// `k0` to `k4` of the gain polynomial.
+        k: [f64; 5],
+        /// The optical centre `[x, y]`, as fractions of the image.
+        centre: [f64; 2],
+    },
     /// 4: photosites holding `constant` are bad; `bayer_phase` is the
     /// colour of the image's top-left photosite (0 red, 1 green on a red
     /// row, 2 green on a blue row, 3 blue).
-    FixBadPixelsConstant { constant: u32, bayer_phase: u32 },
+    FixBadPixelsConstant {
+        /// The stored value that marks a bad photosite.
+        constant: u32,
+        /// The top-left photosite's colour, 0..=3.
+        bayer_phase: u32,
+    },
     /// 5: bad points `[row, column]` and rectangles `[top, left, bottom,
     /// right]` (bottom and right exclusive).
     FixBadPixelsList {
+        /// The top-left photosite's colour, 0..=3, as for
+        /// `FixBadPixelsConstant`.
         bayer_phase: u32,
+        /// Bad photosites, each `[row, column]`.
         points: Vec<[u32; 2]>,
+        /// Bad rectangles, each `[top, left, bottom, right]`, bottom and
+        /// right exclusive.
         rects: Vec<[u32; 4]>,
     },
     /// 6: `[top, left, bottom, right]`.
-    TrimBounds { rect: [u32; 4] },
+    TrimBounds {
+        /// The part of the image kept, `[top, left, bottom, right]` in
+        /// photosites.
+        rect: [u32; 4],
+    },
     /// 7: a table of 16-bit values indexed by the 16-bit value.
     MapTable {
+        /// The samples it acts on.
         area: DngOpcodeArea,
+        /// Output values, indexed by the stored 16-bit value.
         table: Vec<u16>,
     },
     /// 8: a polynomial of the value in `0..=1`, the constant term first.
     MapPolynomial {
+        /// The samples it acts on.
         area: DngOpcodeArea,
+        /// The polynomial's coefficients, constant term first.
         coefficients: Vec<f64>,
     },
     /// 9: a grid of gains.
@@ -463,16 +515,23 @@ pub enum DngOpcodeParams {
     /// 10–13: one value per affected row (`per_row`) or column, added
     /// (`scale: false`) or multiplied.
     PerRowOrColumn {
+        /// The samples it acts on.
         area: DngOpcodeArea,
+        /// One value per affected row rather than per column.
         per_row: bool,
+        /// Multiply by the value rather than add it.
         scale: bool,
+        /// The value for each affected row or column, in order.
         values: Vec<f32>,
     },
     /// 14: per plane the radial `k_r0..k_r14`, tangential `k_t0, k_t1` and
     /// the valid radii; `reciprocal_radial` divides by the radial term.
     WarpRectilinear2 {
+        /// The coefficients per plane, or one set for all.
         planes: Vec<DngWarpRectilinear2Plane>,
+        /// The optical centre `[x, y]`, as fractions of the image.
         centre: [f64; 2],
+        /// Divide by the radial term instead of multiplying by it.
         reciprocal_radial: bool,
     },
 }
@@ -485,13 +544,21 @@ pub enum DngOpcodeParams {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngOpcodeArea {
+    /// First row affected.
     pub top: u32,
+    /// First column affected.
     pub left: u32,
+    /// The row after the last one affected.
     pub bottom: u32,
+    /// The column after the last one affected.
     pub right: u32,
+    /// First plane affected, from 0.
     pub plane: u32,
+    /// How many planes are affected.
     pub planes: u32,
+    /// Every `row_pitch`-th row from `top`.
     pub row_pitch: u32,
+    /// Every `col_pitch`-th column from `left`.
     pub col_pitch: u32,
 }
 
@@ -502,14 +569,23 @@ pub struct DngOpcodeArea {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngGainMap {
+    /// The samples the gains apply to.
     pub area: DngOpcodeArea,
+    /// Grid points down.
     pub points_v: u32,
+    /// Grid points across.
     pub points_h: u32,
+    /// Distance between points down, as a fraction of the image's height.
     pub spacing_v: f64,
+    /// Distance between points across, as a fraction of the image's width.
     pub spacing_h: f64,
+    /// The first point's position down, as a fraction of the image's height.
     pub origin_v: f64,
+    /// The first point's position across, as a fraction of the image's width.
     pub origin_h: f64,
+    /// Gain planes stored at each point.
     pub map_planes: u32,
+    /// Linear multipliers, indexed `(v × points_h + h) × map_planes + plane`.
     pub gains: Vec<f32>,
 }
 
@@ -518,9 +594,13 @@ pub struct DngGainMap {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngWarpRectilinear2Plane {
+    /// Radial coefficients `k_r0..k_r14`.
     pub radial: [f64; 15],
+    /// Tangential coefficients `k_t0, k_t1`.
     pub tangential: [f64; 2],
+    /// The smallest normalised radius the model holds for.
     pub min_valid_radius: f64,
+    /// The largest normalised radius the model holds for.
     pub max_valid_radius: f64,
 }
 
@@ -555,9 +635,13 @@ pub struct TiffInfo {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WhitePoint {
+    /// CIE 1931 `x`.
     pub x: f32,
+    /// CIE 1931 `y`.
     pub y: f32,
+    /// Correlated colour temperature in kelvin.
     pub temperature_kelvin: f32,
+    /// Offset from the locus in CIE 1960 `Δuv`, positive toward green.
     pub tint: f32,
 }
 
@@ -570,7 +654,9 @@ pub struct WhitePoint {
 pub struct CameraColourInfo {
     /// Which names these are.
     pub form: CameraNameForm,
+    /// The camera's maker, in the `form` above.
     pub make: String,
+    /// The camera's model name, in the `form` above.
     pub model: String,
     /// The versions of PIXL's camera database that hold this camera, oldest
     /// first; empty when none does (the file's own colour, `Container`, is

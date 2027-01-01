@@ -90,7 +90,9 @@ use crate::video::{Lerp, Param, Track};
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompOptions {
+    /// The camera the layers' depth is seen through.
     pub camera: Option<Camera>,
+    /// A key of `Resources::audio_sources` for the `audio` expression variable; `None` for none.
     pub audio: Option<String>,
 }
 

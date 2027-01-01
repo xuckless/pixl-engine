@@ -14,18 +14,30 @@ pub enum OutputParity {
     /// A raster output's error over its every sample (colour and alpha):
     /// absolute at or below 1.0, relative to the CPU's value above it.
     Raster {
+        /// The output's name.
         name: String,
+        /// How many samples were compared.
         samples: u64,
+        /// The largest error of any sample.
         max_error: f64,
+        /// The mean error over the samples.
         mean_error: f64,
         /// Whether both are within the budget's F32 bar.
         within: bool,
     },
     /// The two renders made rasters of different shapes.
-    Mismatched { name: String, detail: String },
+    Mismatched {
+        /// The output's name.
+        name: String,
+        /// How the two shapes differ.
+        detail: String,
+    },
     /// Not a raster (a scalar, geometry, an encoded file): made on the CPU
     /// either way, not compared.
-    NotRaster { name: String },
+    NotRaster {
+        /// The output's name.
+        name: String,
+    },
 }
 
 /// What [`parity`] found.
@@ -33,7 +45,9 @@ pub enum OutputParity {
 pub struct ParityReport {
     /// The loosest parity class among the nodes the GPU ran.
     pub budget: ParityClass,
+    /// The bar of that class.
     pub tolerance: Tolerance,
+    /// Each requested output's comparison.
     pub outputs: Vec<OutputParity>,
     /// Every raster output within the budget, and none mismatched.
     pub within: bool,

@@ -44,10 +44,12 @@ pub struct RawFrame {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawDecode {
+    /// The RAW file.
     pub source: FileSource,
     /// A DNG's OpcodeList1 and 2: each applied or skipped (its value maps
     /// always run, item 51). Ignored by a camera format, which has none.
     pub dng_opcodes: DngOpcodes,
+    /// The area, resolution and orientation the mosaic develops into.
     pub frame: RawFrame,
 }
 

@@ -29,7 +29,9 @@ pub enum MapRange {
     /// The gains, in stops, a map value of 0 and of 1 stand for; a pixel
     /// whose ratio falls outside is clamped and counted.
     Stated {
+        /// The gain, in stops, a map value of 0 stands for; within ±32.
         gain_min_log2: f32,
+        /// The gain a map value of 1 stands for; above `gain_min_log2`.
         gain_max_log2: f32,
     },
     /// Each channel's range fitted to what the pixels need, its top held
@@ -40,7 +42,10 @@ pub enum MapRange {
     /// white)`, so the spec's `hdr_capacity_max` is not used here (the
     /// lowering states a placeholder). An alternate with nothing above
     /// white writes the base alone, no map.
-    Fitted { ceiling_nits: Option<f32> },
+    Fitted {
+        /// The ceiling in cd/m²; `None` takes the alternate image's headroom.
+        ceiling_nits: Option<f32>,
+    },
 }
 
 /// The map's own encoding (`GainMapEncode` with its range stated by
@@ -57,12 +62,17 @@ pub struct GainMapSpec {
     pub quality: u8,
     /// Map values stored raised to `gamma` (> 0).
     pub gamma: f32,
+    /// Added to the base's linear value before the ratio, `0.0..=1.0` (white is 1).
     pub offset_sdr: f32,
+    /// Added to the alternate's linear value before the ratio, `0.0..=1.0`.
     pub offset_hdr: f32,
+    /// The gains the map's values stand for.
     pub range: MapRange,
     /// The display headrooms, in stops, between which a reader blends from
     /// the base to the full alternate.
     pub hdr_capacity_min: f32,
+    /// The headroom in stops, `0..=32`, at which a reader shows the full
+    /// alternate; above `hdr_capacity_min`.
     pub hdr_capacity_max: f32,
 }
 
@@ -131,10 +141,15 @@ pub struct EncodeGainMapFile {
     pub encode: Encode,
     /// The base's egress.
     pub base: SdrSignal,
+    /// The base's sample depth.
     pub depth: Depth,
+    /// Noise added when the base is rounded.
     pub dither: Dither,
+    /// Keep alpha (opaque where the image has none) or drop it.
     pub alpha: bool,
+    /// Which of the source's blocks and the colour description are written.
     pub metadata: MetadataPolicy,
+    /// Rewrite the carried EXIF Orientation to 1.
     pub reset_exif_orientation: bool,
     /// The map's own encoding and range.
     pub map: GainMapSpec,

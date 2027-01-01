@@ -16,7 +16,9 @@ use crate::vector_ops::BoolOp;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathBoolean {
+    /// How the two paths combine.
     pub op: BoolOp,
+    /// Samples per canvas pixel, finite and above 0.
     pub resolution: f32,
 }
 

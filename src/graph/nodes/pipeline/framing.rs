@@ -21,6 +21,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Framing {
+    /// The turn, straighten, transform and crop, as `ConvertRequest` states them.
     pub framing: crate::framing::Framing,
     /// The sink rewrites the output's EXIF orientation tag to 1 (the
     /// source stated one this framing consumed): what the report states.

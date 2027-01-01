@@ -45,20 +45,29 @@ use crate::par::{self, Threads};
 /// lie on the session its stroke is drawn on.
 #[derive(Debug, Clone)]
 pub enum LiveBrush {
+    /// Painting with `PaintStrokes`.
     Paint(PaintStrokes),
+    /// Erasing with `EraseStrokes`.
     Erase {
+        /// The eraser's node, with the strokes finished so far.
         node: EraseStrokes,
+        /// The picture being erased from.
         backdrop: Arc<ImageValue>,
+        /// Coverage, `0..=1`, scaling the erasure; `None` erases at full strength.
         mask: Option<Arc<PlaneValue>>,
     },
     /// The backdrop must cover the canvas.
     Smudge {
+        /// The smudge node, with the strokes finished so far.
         node: Smudge,
+        /// The picture whose colour is dragged.
         backdrop: Arc<ImageValue>,
     },
     /// The backdrop must cover the canvas.
     Mixer {
+        /// The mixer brush's node, with the strokes finished so far.
         node: Mixer,
+        /// The picture whose colour is picked up.
         backdrop: Arc<ImageValue>,
     },
 }

@@ -19,6 +19,7 @@ pub struct ParamCurve {
     /// A JSON pointer into the payload (`"/exposure"`, `"/ops/0/Primary/exposure"`,
     /// `"/offset/1"` for one component of a vector leaf).
     pub path: String,
+    /// What the leaf's value is over time.
     pub curve: Curve,
 }
 
@@ -27,6 +28,7 @@ pub struct ParamCurve {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Curve {
+    /// The same finite value at every time.
     Constant(f64),
     /// Strictly increasing keys; the value is held before the first and
     /// after the last.
@@ -35,36 +37,48 @@ pub enum Curve {
     /// outputs of other nodes at the same time, plus `time` (seconds).
     /// `seed` keys its randomness.
     Expr {
+        /// The expression's text (`crate::expr`).
         source: String,
+        /// Keys the expression's random numbers; the same seed repeats them.
         seed: u32,
+        /// The variables: each a name and the node whose Scalar output it
+        /// reads. A name is stated once and is not `time`.
         inputs: Vec<(String, Uid)>,
     },
     /// Another node's Scalar output at the same time.
     Driven(Uid),
 }
 
+/// One key of a keyed curve.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Key {
+    /// The time of the key; strictly later than the one before.
     pub at: Time,
+    /// The value at that time, finite, in the unit of the leaf driven.
     pub value: f64,
     /// How the segment leaving this key runs to the next.
     pub interp: Interp,
 }
 
+/// How a keyed curve runs from one key to the next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Interp {
+    /// This key's value is held until the next key.
     Step,
+    /// A straight line to the next key.
     Linear,
     /// The graph editor's cubic in (seconds, value): `out` is this key's
     /// handle as an offset `(dt ≥ 0, dvalue)` from it, `in_` the next key's
     /// handle as an offset `(dt ≤ 0, dvalue)` from that key. Each `dt` lies
     /// inside the segment, so time is monotone along the cubic.
     Bezier {
+        /// This key's handle: `[seconds forward, value change]`.
         out: [f64; 2],
+        /// The next key's handle: `[seconds (0 or less), value change]` from that key.
         in_: [f64; 2],
     },
 }

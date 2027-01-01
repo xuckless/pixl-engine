@@ -60,18 +60,24 @@ pub struct HealSourceReport {
     /// For `Spot::source_offset`: `offset_x_px / frame_width`,
     /// `offset_y_px / frame_height`, which round back to those pixels.
     pub source_offset: Point,
+    /// The source's horizontal offset from the spot, in frame pixels, signed.
     pub offset_x_px: i32,
+    /// The source's vertical offset from the spot, in frame pixels, positive down.
     pub offset_y_px: i32,
     /// Its mean squared difference per sample over the ring, in the
     /// sRGB-curve values described on the module.
     pub score: f32,
+    /// How many pixels of the ring around the spot were compared.
     pub ring_pixels: u32,
     /// How many candidates fitted the frame and were scored.
     pub candidates: u32,
     /// The frame the answer is in.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
+    /// Wall-clock time spent decoding, in milliseconds.
     pub decode_ms: u64,
+    /// Wall-clock time spent searching, in milliseconds.
     pub search_ms: u64,
 }
 

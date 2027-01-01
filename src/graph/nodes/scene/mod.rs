@@ -58,10 +58,15 @@ pub struct MaterialSpec {
     pub base_colour: [f32; 3],
     /// `0..=1`.
     pub alpha: f32,
+    /// The base colour's texture.
     pub base_colour_texture: TextureInput,
+    /// The textures that steer roughness, metalness, normals, occlusion and emission.
     pub maps: MaterialMaps,
+    /// Unlit, or lit by the metallic-roughness model; `Unlit` takes no maps.
     pub shading: Shading,
+    /// How alpha covers what is behind.
     pub alpha_mode: AlphaMode,
+    /// Which sides of each triangle are drawn.
     pub faces: Faces,
 }
 
@@ -83,6 +88,7 @@ pub struct MaterialMaps {
 }
 
 impl MaterialMaps {
+    /// No map at all.
     pub const NONE: MaterialMaps = MaterialMaps {
         metallic_roughness: TextureInput::Untextured,
         normal: ScaledInput::Untextured,
@@ -100,7 +106,10 @@ pub enum TextureInput {
     Untextured,
     /// The picture on the node's port of the texture's name (which must
     /// have an edge), read with `sampler`.
-    Port { sampler: TextureSampler },
+    Port {
+        /// How the picture is read.
+        sampler: TextureSampler,
+    },
 }
 
 /// A [`TextureInput`] with a strength.
@@ -108,11 +117,14 @@ pub enum TextureInput {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum ScaledInput {
+    /// No texture: the port must have no edge; the scale is not used.
     Untextured,
     /// `scale` is glTF's: a normal's x and y times it (any finite number);
     /// an occlusion's `strength`, `0..=1`.
     Port {
+        /// How the picture is read.
         sampler: TextureSampler,
+        /// The strength, in the units the variant states.
         scale: f32,
     },
 }

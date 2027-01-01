@@ -23,6 +23,7 @@ use crate::image::Image;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Still {
+    /// The picture's key in `Resources::stills`; refused by `key` when absent.
     pub key: String,
 }
 

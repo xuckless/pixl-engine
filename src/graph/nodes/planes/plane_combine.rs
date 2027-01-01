@@ -26,6 +26,7 @@ const LAYER: usize = 1;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlaneCombine {
+    /// How `layer` joins `base`.
     pub mode: MaskMode,
 }
 

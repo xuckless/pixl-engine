@@ -19,6 +19,7 @@ use crate::request::InputFormat;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SourceMetadata {
+    /// The file the blocks are read from.
     pub source: FileSource,
     /// The format the file is (checked, never sniffed).
     pub input: InputFormat,

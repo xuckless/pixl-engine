@@ -52,6 +52,7 @@ pub struct Overlay {
     /// An 8- or 16-bit PNG, TIFF or JPEG XL (the [`RasterRef`] variant names
     /// which), grey or RGB, with or without alpha.
     pub source: RasterRef,
+    /// Where on the output it sits; its height follows the picture's aspect.
     pub rect: OverlayRect,
     /// `0.0..=1.0`, multiplying the picture's own alpha.
     pub opacity: f32,

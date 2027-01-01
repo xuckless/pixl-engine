@@ -68,7 +68,12 @@ pub enum ModelRef {
     /// and stand where an ONNX file's digest would: in reports, an
     /// embedding's provenance and cache keys, so a changed model needs a new
     /// version.
-    Client { id: String, version: String },
+    Client {
+        /// The client's name for the model, non-empty.
+        id: String,
+        /// Its version, non-empty.
+        version: String,
+    },
 }
 
 /// Which ONNX file, and where and how it runs. Every field is the caller's.
@@ -83,7 +88,9 @@ pub struct OnnxModel {
     /// naming a different library is refused rather than silently served by
     /// the first.
     pub runtime_library: String,
+    /// Where the model executes.
     pub provider: ExecutionProvider,
+    /// How its ONNX Runtime session is built.
     pub session: SessionSpec,
 }
 
@@ -91,15 +98,22 @@ pub struct OnnxModel {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ModelRan {
+    /// An ONNX file run by ONNX Runtime.
     Onnx {
         /// The model file's name, without its directory.
         file: String,
+        /// The provider it ran on.
         provider: ExecutionProvider,
         /// The ONNX Runtime release that ran it.
         runtime_version: String,
     },
     /// A client's, as its `ModelSession::client` states it.
-    Client { id: String, version: String },
+    Client {
+        /// The client's name for the model.
+        id: String,
+        /// Its version.
+        version: String,
+    },
 }
 
 impl std::fmt::Display for ModelRan {
@@ -122,9 +136,17 @@ impl std::fmt::Display for ModelRan {
 #[serde(deny_unknown_fields)]
 pub enum ModelIdentity {
     /// An ONNX file, by its SHA-256: 64 lowercase hex digits.
-    File { sha256: String },
+    File {
+        /// The file's SHA-256, 64 lowercase hex digits.
+        sha256: String,
+    },
     /// A client's model, by the id and version it states.
-    Client { id: String, version: String },
+    Client {
+        /// The client's name for the model.
+        id: String,
+        /// Its version.
+        version: String,
+    },
 }
 
 impl ModelIdentity {
@@ -205,6 +227,7 @@ pub struct SessionSpec {
     /// Intra-op threads, `1..=1024`. The model's own arithmetic may depend on
     /// this count (ONNX Runtime splits reductions by it); PIXL's does not.
     pub threads: u32,
+    /// How far ONNX Runtime rewrites the graph.
     pub optimisation: GraphOptimisation,
     /// Ask ONNX Runtime for deterministic kernels where it has a choice
     /// (`SetDeterministicCompute`). Whether a provider honours it is the
@@ -247,6 +270,7 @@ pub struct DimensionOverride {
     /// The dimension's symbolic name in the ONNX graph (`dim_param`), e.g.
     /// `height`.
     pub name: String,
+    /// The size the dimension takes, 1..=65536.
     pub value: u32,
 }
 
@@ -254,6 +278,7 @@ pub struct DimensionOverride {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum GraphOptimisation {
+    /// No rewrites: the graph as the file has it.
     Disable,
     /// Semantics-preserving rewrites: constant folding, redundant nodes.
     Basic,
@@ -276,11 +301,15 @@ pub enum GraphOptimisation {
 pub struct TensorSpec {
     /// The tensor's name in the graph. Checked when the model loads.
     pub name: String,
+    /// Where the channel axis sits.
     pub layout: TensorLayout,
+    /// Which of red and blue comes first.
     pub order: ChannelOrder,
     /// Checked against the type the model declares.
     pub element: TensorElement,
+    /// Subtracted from each channel of a `0..=1` sample.
     pub mean: Rgb,
+    /// Divides each channel after the mean is subtracted.
     pub std: Rgb,
 }
 
@@ -298,6 +327,7 @@ pub enum TensorLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChannelOrder {
+    /// Red, green, blue.
     Rgb,
     /// OpenCV-trained models.
     Bgr,
@@ -307,6 +337,7 @@ pub enum ChannelOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TensorElement {
+    /// 32-bit float.
     F32,
     /// IEEE half precision: 11 significant bits, so a `0..=1` sample is
     /// carried to about 1/2048 — finer than 8-bit output, coarser than 16.
@@ -327,8 +358,12 @@ pub enum ModelInput {
     /// [`tiling`]). `tile ≥ 32`, `2 · overlap < tile`, `1 ≤ multiple ≤
     /// tile`.
     Dynamic {
+        /// The side of one core, in source pixels, at least 32.
         tile: u32,
+        /// Context fed around each core, in source pixels; twice it is below
+        /// `tile`.
         overlap: u32,
+        /// The model's required multiple of height and width, `1..=tile`.
         multiple: u32,
     },
     /// Exactly `width × height`, as a fixed-shape export demands. Cores are
@@ -337,8 +372,12 @@ pub enum ModelInput {
     /// replication to exactly the model's size and the output cropped back.
     /// `width, height ≥ 8`, `4 · overlap ≤ min(width, height)`.
     Fixed {
+        /// The model's input width in pixels, at least 8.
         width: u32,
+        /// The model's input height in pixels, at least 8.
         height: u32,
+        /// Context inside each window's edge, in pixels; four times it is at
+        /// most the shorter side.
         overlap: u32,
     },
 }
@@ -370,7 +409,10 @@ pub enum ModelSpace {
     /// request's own JSON for this field), which PIXL's exporter writes; a
     /// graph that states none is refused by this field, because a model run
     /// through another curve still answers a picture.
-    PixlRgb { encoding: ModelEncoding },
+    PixlRgb {
+        /// The curve between linear samples and the tensor.
+        encoding: ModelEncoding,
+    },
 }
 
 /// The curve between linear samples and what a model reads (Pass 137). No
@@ -391,7 +433,13 @@ pub enum ModelEncoding {
     /// and `….encoding.peak`). Evaluated in `f64` and rounded once to
     /// `f32`; a file of test vectors holds it and the trainer to
     /// the same numbers.
-    Log { gain: f32, peak: f32 },
+    Log {
+        /// Where the curve bends; finite and above 0.
+        gain: f32,
+        /// The largest linear value carried, in units of white; finite, at
+        /// least 1.
+        peak: f32,
+    },
 }
 
 /// A [`ModelEncoding`]'s constants, worked out once for a buffer.
@@ -615,10 +663,15 @@ impl ModelSpace {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EnhancerRef {
+    /// The model file and how its session is made.
     pub model: ModelRef,
+    /// The encoding pixels are in when the model sees them.
     pub model_space: ModelSpace,
+    /// How the image tensor is laid out and scaled.
     pub input: TensorSpec,
+    /// How the output tensor is laid out and scaled.
     pub output: TensorSpec,
+    /// The sizes the model takes and how the frame is cut to fit them.
     pub tiling: ModelInput,
     /// How much of the model's answer to keep, `0 < strength ≤ 1`. 1 is the
     /// model's answer alone.
@@ -637,11 +690,19 @@ pub enum Conditioning {
     /// three colour channels and in the order stated (DRUNet's noise-level
     /// map: RGB then σ). The value goes into the tensor as it is — the
     /// image's mean and std do not apply to it.
-    Channel { value: ConditionValue },
+    Channel {
+        /// What the plane is filled with.
+        value: ConditionValue,
+    },
     /// A separate input tensor named `name`, every element `value`, of the
     /// shape and element type the model declares (a dynamic dimension is 1):
     /// FFDNet's σ, FBCNN's quality.
-    Tensor { name: String, value: ConditionValue },
+    Tensor {
+        /// The input tensor's name in the graph.
+        name: String,
+        /// What every element is set to.
+        value: ConditionValue,
+    },
 }
 
 /// What a conditioning input is set to.
@@ -651,7 +712,10 @@ pub enum Conditioning {
 pub enum ConditionValue {
     /// Exactly this number, in the model's own units (DRUNet: σ / 255 for a
     /// σ in 8-bit code values; FBCNN: 1 − quality / 100).
-    Stated { value: f32 },
+    Stated {
+        /// The number fed; finite.
+        value: f32,
+    },
     /// `gain × σ̂`, where σ̂ is the noise standard deviation the kernel
     /// denoiser's estimator (`denoise::noise_sigma`) measures on the BT.709
     /// luma of the whole frame as the model is shown it, in `0..=1` units —
@@ -659,7 +723,10 @@ pub enum ConditionValue {
     /// to the model's units and corrects for the estimator reading luma: for
     /// a model that wants the per-channel σ of independent noise, luma σ is
     /// 0.75 of it, so a gain near 1.33.
-    MeasuredNoise { gain: f32 },
+    MeasuredNoise {
+        /// Multiplies the measured noise; finite.
+        gain: f32,
+    },
 }
 
 impl EnhancerRef {

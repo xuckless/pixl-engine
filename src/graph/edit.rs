@@ -8,6 +8,7 @@ use super::curve::{Curve, LeafAssign, ParamCurve, TypedPatch, patch_typed_leaf, 
 use super::{Graph, Input, Node, NodeKind, Output, Uid};
 use crate::error::PixlError;
 
+/// One change to a graph, by uid. A refusal names `edits[i]` and the field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -15,13 +16,18 @@ pub enum Edit {
     /// Set the payload leaf at the JSON pointer `path` (`""` is the whole
     /// payload) to `value`.
     SetParam {
+        /// The node changed; refused by `uid` when there is none.
         uid: Uid,
+        /// A JSON pointer into the node's payload; refused by `path` when it names no field.
         path: String,
+        /// The new value; refused by `value` when the field's type does not take it.
         value: serde_json::Value,
     },
     /// Set (in place, else appended) or remove the curve on `path`.
     SetCurve {
+        /// The node changed; refused by `uid` when there is none.
         uid: Uid,
+        /// The JSON pointer of the payload leaf the curve drives.
         path: String,
         /// Stated even when `null`: a misspelled field must not remove.
         #[serde(deserialize_with = "Option::deserialize")]
@@ -29,50 +35,67 @@ pub enum Edit {
     },
     /// Insert `node` at `index` of `nodes`.
     AddNode {
+        /// The node inserted; refused by `node.uid` when its uid is taken.
         node: Node,
+        /// Its place in `nodes`, from 0, at most the node count.
         index: usize,
     },
     /// Remove the node and every edge and output from it. A curve another
     /// node drives from it is refused (remove the curve first).
     RemoveNode {
+        /// The node removed; refused by `uid` when there is none or a curve reads it.
         uid: Uid,
     },
     /// Remove the node alone: edges, curves and outputs naming it stay. The
     /// exact inverse of `AddNode`.
     TakeNode {
+        /// The node taken out; refused by `uid` when there is none.
         uid: Uid,
     },
     /// Make `port`'s edges exactly `from` (one edge at the first one's
     /// place, else appended) or none.
     Connect {
+        /// The node whose inputs change.
         uid: Uid,
+        /// The name of the input port.
         port: String,
+        /// The node to feed the port; `None` disconnects it.
         #[serde(deserialize_with = "Option::deserialize")]
         from: Option<Uid>,
     },
+    /// Give a node another name.
     Rename {
+        /// The node renamed.
         uid: Uid,
+        /// The new name, for reports only.
         name: String,
     },
     /// Move the node to `index` of `nodes`.
     MoveNode {
+        /// The node moved.
         uid: Uid,
+        /// Its new place in `nodes`, from 0, below the node count.
         index: usize,
     },
     /// Point output `name` at `from` (in place, else appended), or remove it.
     SetOutput {
+        /// The output's name.
         name: String,
+        /// The node it reads; `None` removes the output.
         #[serde(deserialize_with = "Option::deserialize")]
         from: Option<Uid>,
     },
     /// Replace the node with uid `uid` by `node` (same uid), in place. The
     /// inverse of the edits that change a node's lists.
     ReplaceNode {
+        /// The node replaced; refused by `uid` when there is none.
         uid: Uid,
+        /// The new node, with the same uid (else refused by `node.uid`).
         node: Node,
     },
     /// Replace the whole output list.
     SetOutputs {
+        /// The new output list, in order.
         outputs: Vec<Output>,
     },
 }

@@ -14,7 +14,9 @@ use crate::color::mask::MaskShape;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskRange {
+    /// Which hue, saturation and luma are covered.
     pub key: HslKey,
+    /// The space the key reads the pixels in.
     pub space: GradeSpace,
 }
 

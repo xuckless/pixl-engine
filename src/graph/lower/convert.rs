@@ -130,11 +130,17 @@ pub enum RenderArea {
 /// outputs to make, the area to make and where the caller writes the
 /// file's bytes.
 pub struct LoweredConvert {
+    /// The graph to render.
     pub graph: Graph,
+    /// Encoded files, for `Resources::files`.
     pub files: HashMap<String, Arc<Vec<u8>>>,
+    /// Overlay pictures, for `Resources::stills`.
     pub stills: HashMap<String, Arc<Image>>,
+    /// The names of the outputs to render.
     pub outputs: Vec<String>,
+    /// The part of the outputs to make.
     pub area: RenderArea,
+    /// Where the caller writes the encoded file.
     pub sink: Sink,
     /// The node whose picture is the grade's result, before the framing and
     /// the resize: where a caller puts nodes of its own (its layers read this
@@ -2592,7 +2598,12 @@ pub fn graph_from_convert_request(
 #[derive(Debug)]
 pub enum Written {
     /// `Sink::Path`: written whole (a temporary file renamed into place).
-    File { path: String, bytes: u64 },
+    File {
+        /// The path written.
+        path: String,
+        /// The file's size in bytes.
+        bytes: u64,
+    },
     /// `Sink::Bytes`: the file's bytes.
     Bytes(Vec<u8>),
 }
@@ -2602,7 +2613,9 @@ pub enum Written {
 /// measurement).
 #[derive(Debug)]
 pub struct ConvertGraphReport {
+    /// The file written, or its bytes.
     pub written: Written,
+    /// The render's report.
     pub render: RenderReport,
 }
 

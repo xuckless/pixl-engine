@@ -48,8 +48,11 @@ pub const DENSITY_RUN_BYTES: usize = 256 << 20;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ScopeSpec {
+    /// A waveform to measure, if any.
     pub waveform: Option<WaveformSpec>,
+    /// A vectorscope to measure, if any.
     pub vectorscope: Option<VectorscopeSpec>,
+    /// A u′v′ density to measure, if any.
     pub chromaticity: Option<ChromaticitySpec>,
 }
 
@@ -69,6 +72,7 @@ pub struct WaveformSpec {
     pub columns: u32,
     /// `2..=65536`; `columns · levels ≤ 2²⁴`.
     pub levels: u32,
+    /// Which values are binned.
     pub planes: WaveformPlanes,
 }
 
@@ -128,8 +132,11 @@ pub struct ChromaticitySpec {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ScopeReport {
+    /// Present when a waveform was asked for.
     pub waveform: Option<WaveformReport>,
+    /// Present when a vectorscope was asked for.
     pub vectorscope: Option<VectorscopeReport>,
+    /// Present when a u′v′ density was asked for.
     pub chromaticity: Option<ChromaticityReport>,
 }
 
@@ -139,7 +146,9 @@ pub struct ScopeReport {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WaveformReport {
+    /// Vertical strips of the frame.
     pub columns: u32,
+    /// Bins per strip, level 0 black.
     pub levels: u32,
     /// Present for `Luma` and `LumaAndChannels`.
     pub luma: Option<Vec<u64>>,
@@ -153,7 +162,9 @@ pub struct WaveformReport {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct VectorscopeReport {
+    /// Cells along each side of the grid.
     pub size: u32,
+    /// The weight of the pixels in each cell, `size · size` long.
     pub counts: Vec<u64>,
     /// The weight of the pixels whose Cb or Cr lies past `extent`.
     pub outside: u64,
@@ -164,7 +175,9 @@ pub struct VectorscopeReport {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChromaticityReport {
+    /// Cells along each side of the grid.
     pub size: u32,
+    /// The weight of the pixels in each cell, `size · size` long.
     pub counts: Vec<u64>,
     /// The weight of the pixels whose u′ or v′ lies outside
     /// `0..=CHROMATICITY_SPAN` (PixlRGB's primaries are imaginary, so a

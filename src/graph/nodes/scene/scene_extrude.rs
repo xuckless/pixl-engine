@@ -22,8 +22,11 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 pub struct SceneExtrude {
     /// How deep the solid is, in the path's units (pixels), above 0.
     pub depth: f64,
+    /// The edge between the caps and the sides.
     pub bevel: Bevel,
+    /// Whether the sides shade flat or rounded.
     pub sides: Sides,
+    /// What the solid's surface is made of.
     pub material: MaterialSpec,
 }
 

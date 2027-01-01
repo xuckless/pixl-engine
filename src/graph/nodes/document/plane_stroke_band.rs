@@ -22,6 +22,7 @@ use crate::graph::{
 pub struct PlaneStrokeBand {
     /// Canvas pixels, finite and above 0.
     pub width: f32,
+    /// Which side of the edge the band takes.
     pub align: StrokeAlign,
 }
 

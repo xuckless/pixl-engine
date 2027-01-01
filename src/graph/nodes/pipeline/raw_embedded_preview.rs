@@ -16,7 +16,9 @@ use crate::request::{InputFormat, RawMode};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawEmbeddedPreview {
+    /// The RAW file.
     pub source: FileSource,
+    /// What the preview's pixels are.
     pub colour: SourceColour,
     /// `Reduced` for a camera format's JPEG preview only (refused for a
     /// bitmap or a DNG's preview).

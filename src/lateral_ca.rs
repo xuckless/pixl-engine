@@ -68,14 +68,20 @@ pub struct LateralCaReport {
     pub lateral_ca: LateralCa,
     /// Edge points whose red and blue shifts were both measured and kept.
     pub red_points: u32,
+    /// Edge points whose shifts were kept for the blue fit.
     pub blue_points: u32,
     /// RMS radial shift of the kept points, and RMS residual after the fit,
     /// in pixels.
     pub red_before_px: f32,
+    /// The same for red after the fit, in pixels.
     pub red_after_px: f32,
+    /// RMS radial shift of the kept blue points, in pixels.
     pub blue_before_px: f32,
+    /// RMS residual of blue after the fit, in pixels.
     pub blue_after_px: f32,
+    /// Time spent decoding, in milliseconds.
     pub decode_ms: u64,
+    /// Time spent measuring and fitting, in milliseconds.
     pub measure_ms: u64,
 }
 

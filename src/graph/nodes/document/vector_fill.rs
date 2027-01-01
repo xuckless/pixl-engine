@@ -19,6 +19,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 pub struct VectorFill {
     /// The document's `[width, height]`; the node's extent.
     pub canvas: [u32; 2],
+    /// What fills the path's interior.
     pub paint: VectorPaint,
 }
 

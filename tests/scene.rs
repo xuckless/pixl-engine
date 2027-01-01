@@ -1319,3 +1319,187 @@ fn a_scene_at_a_proxy_scale_is_its_cameras_smaller_frame() {
         assert!(samples(half).1.contains(&1.0));
     }
 }
+
+/// A matt white-dielectric plane facing an orthographic camera, lit at the
+/// middle pixel's centre. At roughness 1 GGX's `D` is `1/π` and its
+/// visibility `0.5/(n·l + n·v)`, so with the eye on the normal (`n·v = 1`,
+/// `v·h = √((1 + n·l)/2)`) the radiance is `E/203 · n·l · ((1 − F)·c + F·vis)/π`,
+/// `F = 0.04 + 0.96·(1 − v·h)⁵`. `E` is the lux of a directional light, or
+/// `I/d²` of a point or spot (here `d² = 2`, 45° off the normal). A spot is
+/// whole inside its inner cone and `((cos θ − cos outer)/(cos inner − cos
+/// outer))²` between the two (`KHR_lights_punctual`).
+#[test]
+fn each_punctual_light_lights_a_matt_plane_by_its_formula() {
+    // The middle pixel's centre is (1/24, −1/24): one unit aside and above it.
+    let beside = [1.0 + 1.0 / 24.0, -1.0 / 24.0, -4.0];
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let cone = |inner: f32, outer: f32| {
+        json!({"Spot": {"intensity_candela": 812.0, "range": "Unbounded",
+            "inner_cone_degrees": inner, "outer_cone_degrees": outer}})
+    };
+    let sun = json!({"Directional": {"illuminance_lux": 609.0}});
+    let falloff = ((half - 0.5) / (3f64.sqrt() / 2.0 - 0.5)).powi(2);
+    // The light, its pose, `E/203` and `n·l`.
+    let cases = [
+        ("sun head on", sun.clone(), [0.0; 3], [0.0; 3], 3.0, 1.0),
+        ("sun at 60°", sun, [0.0; 3], [0.0, 60.0, 0.0], 3.0, 0.5),
+        (
+            "point",
+            json!({"Point": {"intensity_candela": 812.0, "range": "Unbounded"}}),
+            beside,
+            [0.0; 3],
+            2.0,
+            half,
+        ),
+        (
+            "spot, inside",
+            cone(60.0, 80.0),
+            beside,
+            [0.0; 3],
+            2.0,
+            half,
+        ),
+        (
+            "spot, falling off",
+            cone(30.0, 60.0),
+            beside,
+            [0.0; 3],
+            2.0 * falloff,
+            half,
+        ),
+    ];
+    let colour_of_light = [1.0, 0.5, 0.25];
+    for (name, kind, at, turn, strength, n_l) in cases {
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            pose(2, [0.0, 0.0, -5.0], [0.0; 3]),
+            pose(3, at, turn),
+            mesh(
+                4,
+                json!({"Primitive": {"Plane": {"width": 4.0, "height": 4.0}}}),
+                material(matt(), 1.0),
+                2,
+            ),
+            node(
+                7,
+                json!({"SceneLight": {"light": {"colour": colour_of_light, "kind": kind}}}),
+                &[("transform", 3)],
+            ),
+            node(
+                8,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 4), ("scenes", 7)],
+            ),
+            camera(9, 1),
+            scene_render(10, 8, 9, json!("None")),
+        ];
+        let (rgb, _) = samples(&picture(&nodes, 10, None));
+        let middle = (SIDE / 2 * SIDE + SIDE / 2) as usize * 3;
+        let fresnel = 0.04 + 0.96 * (1.0 - ((1.0 + n_l) / 2.0f64).sqrt()).powi(5);
+        let visibility = 0.5 / (n_l + 1.0);
+        for (c, (base, tint)) in [0.8, 0.6, 0.4].into_iter().zip(colour_of_light).enumerate() {
+            let brdf = (1.0 - fresnel) * base + fresnel * visibility;
+            let want = strength * n_l * brdf * tint / std::f64::consts::PI;
+            let got = f64::from(rgb[middle + c]);
+            // A pixel is a mean over its samples, which the spot's fall-off
+            // across it lifts by 0.41%.
+            assert!(
+                (got - want).abs() <= 5e-3 * want,
+                "{name} channel {c}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// A pinhole of 90° vertical field over 48 pixels puts the point `(x, y, −z)`
+/// at column `24 + 24·x/z`. A plane 1.3 wide centred at `x = 0.3` therefore has
+/// its sides at `x = −0.35` and `0.95`; a side pixel's coverage places each to a
+/// quarter of a pixel.
+#[test]
+fn a_meshs_edges_project_by_the_pinhole_formula() {
+    for depth in [4.0, 8.0] {
+        let nodes = vec![
+            pose(1, [0.0; 3], [0.0; 3]),
+            pose(2, [0.3, 0.0, -depth], [0.0; 3]),
+            mesh(
+                4,
+                json!({"Primitive": {"Plane": {"width": 1.3, "height": 1.0}}}),
+                material(json!("Unlit"), 1.0),
+                2,
+            ),
+            node(
+                9,
+                json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 90.0}},
+                    "near": 0.1, "far": "Infinite"}},
+                    "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": SIDE, "height": SIDE}}}),
+                &[("transform", 1)],
+            ),
+            scene_render(10, 4, 9, json!("None")),
+        ];
+        let (_, alpha) = samples(&picture(&nodes, 10, None));
+        let row = &alpha[(SIDE / 2 * SIDE) as usize..][..SIDE as usize];
+        let first = row.iter().position(|a| *a > 0.0).unwrap();
+        let last = row.iter().rposition(|a| *a > 0.0).unwrap();
+        for (got, x) in [
+            ((first + 1) as f64 - f64::from(row[first]), -0.35),
+            (last as f64 + f64::from(row[last]), 0.95),
+        ] {
+            let want = 24.0 + 24.0 * x / depth;
+            assert!(
+                (got - want).abs() <= 0.25,
+                "depth {depth}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// The orthographic camera shows 4 units over 48 pixels, 12 pixels a unit. A
+/// 2 × 2 picture posed at canvas `(−1.5, −1)` (world `y` up is canvas `y` down)
+/// covers columns 6 to 30 and rows 12 to 36, its left column the first twelve
+/// pixels of that.
+#[test]
+fn an_image_plane_shows_its_picture_where_its_pose_puts_it() {
+    let (left, right) = ([0.9, 0.3, 0.1], [0.2, 0.5, 0.7]);
+    let solid = |uid, rgb: [f32; 3], x: i32, width: u32| {
+        node(
+            uid,
+            json!({"Solid": {"rgb": rgb, "alpha": 1.0, "colour": colour(),
+                "rect": {"x": x, "y": 0, "width": width, "height": 2}}}),
+            &[],
+        )
+    };
+    let nodes = vec![
+        pose(1, [0.0; 3], [0.0; 3]),
+        pose(2, [-1.5, -1.0, 0.0], [0.0; 3]),
+        solid(3, left, 0, 2),
+        solid(4, right, 1, 1),
+        node(
+            5,
+            json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 1.0}}),
+            &[("under", 3), ("over", 4)],
+        ),
+        node(
+            6,
+            json!({"SceneImagePlane": {"resampler": "Nearest", "opacity": 1.0,
+                "shading": "Unlit"}}),
+            &[("image", 5), ("transform", 2)],
+        ),
+        camera(9, 1),
+        scene_render(10, 6, 9, json!("None")),
+    ];
+    let (rgb, alpha) = samples(&picture(&nodes, 10, None));
+    for (i, a) in alpha.iter().enumerate() {
+        let (x, y) = (i % SIDE as usize, i / SIDE as usize);
+        let inside = (6..30).contains(&x) && (12..36).contains(&y);
+        assert_eq!(*a, if inside { 1.0 } else { 0.0 }, "({x}, {y})");
+        if inside {
+            let want = if x < 18 { left } else { right };
+            for (got, want) in rgb[i * 3..i * 3 + 3].iter().zip(want) {
+                assert!((got - want).abs() < 1e-6, "({x}, {y}): {got} for {want}");
+            }
+        }
+    }
+}

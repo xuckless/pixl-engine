@@ -9,10 +9,14 @@
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::{DecodeFile, SourceGainMap};
 use pixl_engine::graph::nodes::pipeline::encode_file::{
-    EncodeFile, OutputSignal, SdrSignal, SdrSpace,
+    EncodeFile, HdrTransfer, OutputSignal, SdrSignal, SdrSpace,
 };
+use pixl_engine::graph::nodes::pipeline::encode_gain_map_file::{EncodeGainMapFile, GainMapSpec};
 use pixl_engine::graph::nodes::pipeline::source_metadata::SourceMetadata;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
+use pixl_engine::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
+};
 use pixl_engine::graph::*;
 use pixl_engine::*;
 use std::path::PathBuf;
@@ -173,6 +177,15 @@ fn decode_base_pixels(input: InputFormat, bytes: &[u8]) -> Vec<u8> {
     };
     let mut files = std::collections::HashMap::new();
     files.insert("src".to_string(), std::sync::Arc::new(bytes.to_vec()));
+    encoded(graph, files, Default::default())
+}
+
+/// The bytes `graph`'s output "file" writes.
+fn encoded(
+    graph: Graph,
+    files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    pixels: std::collections::HashMap<String, std::sync::Arc<CallerPixels>>,
+) -> Vec<u8> {
     let report = render(RenderRequest {
         graph,
         outputs: vec!["file".into()],
@@ -195,7 +208,7 @@ fn decode_base_pixels(input: InputFormat, bytes: &[u8]) -> Vec<u8> {
             fonts: Default::default(),
             gpu_frames: Default::default(),
             meshes: Default::default(),
-            pixels: Default::default(),
+            pixels,
         },
     })
     .unwrap();
@@ -1185,4 +1198,134 @@ fn a_heif_tmap_reads_back_to_its_master() {
     // p99 0.69 ten-bit codes.
     let (mean, _, p99) = spread(pq_codes(&back, &truth));
     assert!(mean < 0.5 && p99 < 1.0, "{mean} {p99}");
+}
+
+/// ISO 21496-1: a map value is `(log2((hdr + o)/(sdr + o)) − min) / (max −
+/// min)` (gamma 1), stored in 8 bits. Two flat halves: base white under three
+/// times white, and the base's grey code 128 under 0.8. The numbers and the map
+/// are read from the written file itself: its second JPEG and that image's
+/// `hdrgm` packet.
+#[test]
+fn a_two_level_pictures_map_is_its_log_ratios() {
+    let (w, h) = (32u32, 16u32);
+    // IEC 61966-2-1: code 128 in linear light.
+    let grey = ((128.0f64 / 255.0 + 0.055) / 1.055).powf(2.4);
+    let levels = [(1.0f64, 3.0f64), (grey, 0.8)];
+    let flat = |side: fn((f64, f64)) -> f64| {
+        let samples = (0..w * h)
+            .flat_map(|i| [side(levels[usize::from(i % w >= w / 2)]) as f32; 3])
+            .collect();
+        std::sync::Arc::new(CallerPixels {
+            width: w,
+            height: h,
+            channels: 3,
+            samples: PixelSamples::F32(samples),
+        })
+    };
+    let node = |uid: u128, kind, inputs: &[(&str, u128)]| Node {
+        uid: Uid(uid),
+        name: String::new(),
+        kind,
+        curves: Vec::new(),
+        inputs: inputs
+            .iter()
+            .map(|&(port, from)| Input {
+                port: port.into(),
+                from: Uid(from),
+            })
+            .collect(),
+    };
+    let source = |key: &str, peak_nits| {
+        NodeKind::PixelSource(PixelSource {
+            key: key.into(),
+            colour: PixelColour::WorkingLinear { peak_nits },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::None,
+        })
+    };
+    let write = NodeKind::EncodeGainMapFile(EncodeGainMapFile {
+        encode: Encode::Jpeg {
+            quality: 100,
+            subsampling: Subsampling::None,
+            optimize: true,
+            gain_map: None,
+        },
+        base: SdrSignal {
+            space: SdrSpace::Srgb,
+            intent: RenderingIntent::RelativeColorimetric,
+            black_point_compensation: false,
+            gamut: GamutMap::Clip,
+        },
+        depth: Depth::Eight,
+        dither: Dither::None,
+        alpha: false,
+        metadata: MetadataPolicy {
+            icc: true,
+            ..MetadataPolicy::strip_all()
+        },
+        reset_exif_orientation: false,
+        map: GainMapSpec::stated(&map_spec(1, 1, 100)),
+        base_white_nits: 203.0,
+        alternate: HdrTransfer::Pq,
+    });
+    let graph = Graph {
+        nodes: vec![
+            node(1, source("base", 203.0), &[]),
+            node(2, source("alternate", 1000.0), &[]),
+            node(3, write, &[("base", 1), ("alternate", 2)]),
+        ],
+        outputs: vec![Output {
+            name: "file".into(),
+            from: Uid(3),
+        }],
+    };
+    let pixels_in = [
+        ("base".to_string(), flat(|(sdr, _)| sdr)),
+        ("alternate".to_string(), flat(|(_, hdr)| hdr)),
+    ];
+    let file = encoded(graph, Default::default(), pixels_in.into_iter().collect());
+
+    // The map is the last JPEG in the file.
+    let start = file
+        .windows(3)
+        .rposition(|w| w == [0xFF, 0xD8, 0xFF])
+        .unwrap();
+    let map = file[start..].to_vec();
+    let text = String::from_utf8_lossy(&map).into_owned();
+    let stated = |name: &str| -> f64 {
+        let (_, rest) = text.split_once(&format!("<hdrgm:{name}>")).unwrap();
+        rest.split_once('<').unwrap().0.parse().unwrap()
+    };
+    // `map_spec`'s numbers.
+    let (min, max, offset) = (-2.0, 3.0, 1.0 / 64.0);
+    for (name, want) in [
+        ("GainMapMin", min),
+        ("GainMapMax", max),
+        ("Gamma", 1.0),
+        ("OffsetSDR", offset),
+        ("OffsetHDR", offset),
+        ("HDRCapacityMin", 0.0),
+        ("HDRCapacityMax", 3.0),
+    ] {
+        assert_eq!(stated(name), want, "{name}");
+    }
+    let (codes, _) = written(ConvertRequest {
+        source: Source::Bytes(map),
+        // A map states no colour: its codes are kept as they are.
+        color: ColorPolicy::Assign {
+            to: ColorSpaceRef::Srgb,
+        },
+        ..request(InputFormat::Jpeg, JPEG, pixels(PixelSample::U8))
+    });
+    assert_eq!(codes.len(), (w * h) as usize);
+    for (i, &code) in codes.iter().enumerate() {
+        let (sdr, hdr) = levels[usize::from(i as u32 % w >= w / 2)];
+        let log = ((hdr + offset) / (sdr + offset)).log2();
+        let want = (log - min) / (max - min) * 255.0;
+        // The map's own rounding and the codec's, a code each at most.
+        assert!(
+            (f64::from(code) - want).abs() <= 1.5,
+            "sample {i}: {code} for {want}"
+        );
+    }
 }

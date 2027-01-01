@@ -26,7 +26,9 @@ const STAGE: &str = "grade.layers[0].stages[0]";
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GradeOps {
+    /// The space the operations work in.
     pub space: GradeSpace,
+    /// The operations, applied first to last.
     pub ops: Vec<GradeOp>,
 }
 

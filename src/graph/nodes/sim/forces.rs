@@ -19,31 +19,50 @@ const STRONG: std::ops::RangeInclusive<f64> = -1e9..=1e9;
 #[serde(deny_unknown_fields)]
 pub enum Force {
     /// The same everywhere: `[0, −9.81, 0]` is the Earth's, in metres.
-    Gravity { acceleration: [f64; 3] },
+    Gravity {
+        /// Units per second squared along x, y and z.
+        acceleration: [f64; 3],
+    },
     /// Air moving at `velocity`: a point nears it by `drag` of the
     /// difference a second (`0..=1000`). A still wind is plain drag.
-    Wind { velocity: [f64; 3], drag: f64 },
+    Wind {
+        /// The air's velocity, units per second.
+        velocity: [f64; 3],
+        /// How fast a point takes on that velocity, per second, `0..=1000`.
+        drag: f64,
+    },
     /// Toward `at` (away from it below 0): `strength` at the point itself,
     /// a half at `radius`.
     Attract {
+        /// The point pulled to.
         at: [f64; 3],
+        /// Acceleration at the point itself, units per second squared; negative pushes.
         strength: f64,
+        /// The distance at which the pull is half, above 0.
         radius: f64,
     },
     /// Round the line through `at` along `axis`: `strength` near it, a half
     /// at `radius`.
     Vortex {
+        /// A point on the line turned round.
         at: [f64; 3],
+        /// The line's direction; it must have a length.
         axis: [f64; 3],
+        /// Acceleration near the line, units per second squared; negative turns the other way.
         strength: f64,
+        /// The distance from the line at which it is half, above 0.
         radius: f64,
     },
     /// Smooth noise in space and time: up to `strength` along each axis,
     /// changing over about `scale` units and `seconds`.
     Turbulence {
+        /// The most acceleration along each axis, units per second squared.
         strength: f64,
+        /// The size of a swirl of the noise, in scene units, above 0.
         scale: f64,
+        /// The time over which the noise changes, in seconds, above 0.
         seconds: f64,
+        /// Keys the noise; the same seed gives the same noise.
         seed: u32,
     },
 }
@@ -53,6 +72,7 @@ pub enum Force {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Collider {
+    /// Where the solid is.
     pub shape: ColliderShape,
     /// How much of the speed into it comes back, `0..=1`.
     pub bounce: f64,
@@ -60,16 +80,32 @@ pub struct Collider {
     pub friction: f64,
 }
 
+/// The shape of a collider, in scene units.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum ColliderShape {
     /// Everything behind the plane through `point` facing `normal`.
-    Plane { point: [f64; 3], normal: [f64; 3] },
+    Plane {
+        /// A point on the plane.
+        point: [f64; 3],
+        /// The side that is open; it must have a length.
+        normal: [f64; 3],
+    },
     /// A solid ball.
-    Ball { centre: [f64; 3], radius: f64 },
+    Ball {
+        /// The ball's centre.
+        centre: [f64; 3],
+        /// In scene units, at least 0.
+        radius: f64,
+    },
     /// Everything outside a ball: a round room.
-    Room { centre: [f64; 3], radius: f64 },
+    Room {
+        /// The room's centre.
+        centre: [f64; 3],
+        /// In scene units, at least 0.
+        radius: f64,
+    },
 }
 
 pub(super) fn add(a: V3, b: V3, by: f64) -> V3 {

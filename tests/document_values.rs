@@ -29,13 +29,14 @@ fn resources() -> Resources {
         audio_sources: Default::default(),
         files: Default::default(),
         model_sessions: Vec::new(),
-        fonts: [(
-            "made".to_string(),
-            Arc::new(
-                FontData::parse(font::spaced_font(), FontFormat::OpenType, 0)
-                    .expect("the made font"),
-            ),
-        )]
+        fonts: [
+            ("made", font::spaced_font()),
+            ("colour", font::colour_font()),
+        ]
+        .map(|(name, bytes)| {
+            let font = FontData::parse(bytes, FontFormat::OpenType, 0).expect("the made font");
+            (name.to_string(), Arc::new(font))
+        })
         .into(),
         gpu_frames: Default::default(),
         meshes: Default::default(),
@@ -666,6 +667,169 @@ fn a_liquify_dab_reads_its_centre_from_one_push_back() {
     let i = image(run(g, None).expect("renders"));
     assert_eq!(px(&i, 10, 10)[3], 1.0);
     assert_eq!(px(&i, 0, 0)[3], 0.0);
+}
+
+/// A push over a ramp reads the ramp's value one displacement back: the push
+/// times the falloff `u²(3 − 2u)`, `u = 1 − distance / radius`.
+#[test]
+fn a_liquify_push_moves_a_ramp_by_its_slope_times_the_falloff() {
+    // 0 at the first pixel's centre to 1 at the last's: 1/20 a pixel.
+    let ramp = json!({"LinearGradientFill": {"canvas": [21, 21], "start": [0.5, 0.0],
+        "end": [20.5, 0.0], "stops": [{"position": 0.0, "colour": [0.0, 0.0, 0.0]},
+            {"position": 1.0, "colour": [1.0, 1.0, 1.0]}]}});
+    let liquify = json!({"Liquify": {"resampler": "Bilinear",
+        "strokes": [{"dabs": [{"x": 0.5, "y": 0.5, "radius": 0.3, "push": [1.5, 0.0]}]}]}});
+    let g = graph(&[
+        ("ramp", ramp, &[]),
+        ("liquify", liquify, &[("image", "ramp")]),
+    ]);
+    let i = image(run(g, None).expect("renders"));
+    // The dab is on pixel (10, 10), its radius 0.3 · 21.
+    for x in [10, 13, 7, 18] {
+        let u = (1.0 - f64::from((x - 10i32).abs()) / (f64::from(0.3f32) * 21.0)).max(0.0);
+        let v = ((f64::from(x) - 1.5 * u * u * (3.0 - 2.0 * u)) / 20.0) as f32;
+        close(&px(&i, x.into(), 10), &[v, v, v, 1.0], 1e-5);
+    }
+}
+
+/// A straight edge under a blur is the Gaussian's running sum `h`; the light
+/// at 240° faces its slope down by sin 60°, and the amount is
+/// `clamp(|∇h| · (2·size + 1)) · sin 60° · alpha`.
+#[test]
+fn a_bevel_of_a_straight_edge_is_its_light_and_normal() {
+    // Rows 5..=15 at alpha 0.5, the full width.
+    let h = |y: i64| 0.5 * taps(2.0, 5 - y, 15 - y);
+    for (side, lit) in [("Highlight", [5, 6, 8]), ("Shadow", [15, 14, 12])] {
+        let over = json!({"Composite": {"blend": blend("Normal"), "opacity": 1.0}});
+        let g = graph(&[
+            ("zero", blank([0, 0, 21, 21], 0.0), &[]),
+            ("one", blank([0, 5, 21, 11], 0.5), &[]),
+            ("both", over, &[("under", "zero"), ("over", "one")]),
+            ("plane", json!({"AlphaToPlane": {}}), &[("image", "both")]),
+            (
+                "blur",
+                json!({"PlaneBlur": {"sigma": 2.0}}),
+                &[("plane", "plane")],
+            ),
+            (
+                "bevel",
+                json!({"PlaneBevel": {"size": 2.0, "angle_degrees": 240.0, "side": side}}),
+                &[("plane", "plane"), ("blurred", "blur")],
+            ),
+        ]);
+        let Value::Plane(p) = run(g, None).expect("renders") else {
+            panic!("not a plane")
+        };
+        let at = |y: i64| p.data[(y * 21 + 10) as usize];
+        for y in lit {
+            let slope = ((h(y + 1) - h(y - 1)) / 2.0).abs();
+            let want = (slope * 5.0).min(1.0) * 60f64.to_radians().sin() * 0.5;
+            close(&[at(y)], &[want as f32], 1e-5);
+        }
+        // The other edge faces away, and outside the silhouette is nothing.
+        for y in lit.map(|y| 20 - y).into_iter().chain([4, 16]) {
+            assert_eq!(at(y), 0.0, "{side}: row {y}");
+        }
+    }
+}
+
+/// sRGB's decoding (IEC 61966-2-1).
+fn decoded(code: u8) -> f64 {
+    let v = f64::from(code) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// A grey `2 × 2` tile as RGBA codes: its colour and alpha tell where a
+/// texel landed.
+const TEXELS: [[u8; 2]; 4] = [[255, 255], [0, 255], [188, 255], [128, 128]];
+
+fn tile() -> Json {
+    let samples: Vec<u8> = TEXELS.iter().flat_map(|&[v, a]| [v, v, v, a]).collect();
+    png_bytes(png::ColorType::Rgba, 2, 2, &samples)
+}
+
+/// Texel `k` of [`TEXELS`], linear: grey is grey in PixlRGB.
+fn texel(k: usize) -> [f32; 4] {
+    let [v, a] = TEXELS[k];
+    let v = decoded(v) as f32;
+    [v, v, v, f32::from(a) / 255.0]
+}
+
+#[test]
+fn a_tile_lands_where_its_scale_and_steps_put_it() {
+    // Painted at two canvas pixels a texel from the canvas's corner.
+    let paint = json!({"PatternPaint": {"canvas": [8, 8], "source": tile(), "scale": 2.0,
+        "strokes": {"strokes": [{"dabs": [{"x": 0.5, "y": 0.5, "radius": 0.5, "pressure": 1.0}],
+            "softness": 0.0, "flow": 1.0}]}}});
+    let i = image(run(graph(&[("paint", paint, &[])]), None).expect("renders"));
+    for (x, y) in [(2, 2), (3, 3), (4, 3), (5, 2), (2, 4), (4, 4), (5, 5)] {
+        let k = (y / 2 % 2) * 2 + x / 2 % 2;
+        close(&px(&i, x as i64, y as i64), &texel(k), 1e-3);
+    }
+    assert_eq!(px(&i, 0, 0)[3], 0.0, "outside the stroke");
+
+    // A copy every three pixels from (1, 0): a column and a row between them
+    // are clear.
+    let cell = json!({"RasterImage": {"source": tile(), "size": [2, 2]}});
+    let tiled = json!({"TileImage": {"canvas": [8, 6], "origin": [1.0, 0.0],
+        "steps": [[3.0, 0.0], [0.0, 3.0]], "resampler": "Nearest"}});
+    let g = graph(&[("cell", cell, &[]), ("tiled", tiled, &[("image", "cell")])]);
+    let i = image(run(g, None).expect("renders"));
+    for y in 0..6usize {
+        for x in 0..8usize {
+            let (u, v) = ((x + 2) % 3, y % 3);
+            let got = px(&i, x as i64, y as i64);
+            if u < 2 && v < 2 {
+                close(&got, &texel(v * 2 + u), 1e-3);
+            } else {
+                assert_eq!(got[3], 0.0, "({x}, {y}) is between copies");
+            }
+        }
+    }
+}
+
+/// A COLR glyph is its layers in order, each in its CPAL colour, met in
+/// linear light: the square in (30, 80, 200) under the triangle in
+/// (240, 220, 20) at alpha 128/255.
+#[test]
+fn a_colour_glyph_is_its_layers_in_the_palettes_linear_colours() {
+    // Linear sRGB → XYZ (IEC 61966-2-1), then XYZ → PixlRGB
+    // (docs/pixlrgb/README.md).
+    let to_xyz = [
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ];
+    let to_pixl = [
+        [0.9768075112, 0.2414872446, -0.1560061742],
+        [-0.4884438167, 1.3598071400, 0.0958968251],
+        [0.0016544875, -0.0032141070, 0.9197322996],
+    ];
+    let linear = |codes: [u8; 3]| {
+        let times = |m: [[f64; 3]; 3], v: [f64; 3]| {
+            m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+        };
+        times(to_pixl, times(to_xyz, codes.map(decoded)))
+    };
+    // At 100 px to the 1000-unit em, from (10, 90) on the baseline.
+    let run_of = json!({"GlyphRun": {"glyphs": [{"font": "colour", "glyph_id": 3,
+        "origin": [10.0, 90.0], "size_px": 100.0, "rotation": 0.0}]}});
+    let paint = json!({"GlyphColourLayers": {"canvas": [110, 110], "palette": 0,
+        "foreground": [0.0, 0.0, 0.0], "resampler": "Bilinear"}});
+    let g = graph(&[("run", run_of, &[]), ("paint", paint, &[("glyphs", "run")])]);
+    let i = image(run(g, None).expect("renders"));
+    let (under, top) = (linear([30, 80, 200]), linear([240, 220, 20]));
+    let a = 128.0 / 255.0;
+    let both = [0, 1, 2].map(|c| top[c] * a + under[c] * (1.0 - a));
+    for (x, y, colour, alpha) in [(95, 15, under, 1.0), (50, 50, both, 1.0), (34, 92, top, a)] {
+        let [r, g, b] = colour.map(|v| v as f32);
+        close(&px(&i, x, y), &[r, g, b, alpha as f32], 2e-3);
+    }
+    assert_eq!(px(&i, 5, 5)[3], 0.0, "outside both outlines");
 }
 
 #[test]

@@ -3696,7 +3696,8 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         nodes.push(node(70, last, &[("scene", 51), ("camera", 61)]));
         over_pictures(session, &format!("scene_{name}"), nodes)
     };
-    // A quad read at its second coordinates, moved, its normal map's another way.
+    // A quad read at its second coordinates, moved, its normal map's another way;
+    // clear of the panel it is posed with.
     let moved = {
         let read = |rotate: f32| {
             json!({"resampler": "Bilinear", "wrap": ["Repeat", "MirroredRepeat"], "coordinates":
@@ -3735,10 +3736,10 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let mesh = Arc::new(MeshGeometry {
             positions: vec![
-                [-0.8, -0.7, 0.0],
-                [0.8, -0.7, 0.0],
-                [0.8, 0.7, 0.0],
-                [-0.8, 0.7, 0.0],
+                [-0.8, -0.7, 0.25],
+                [0.8, -0.7, 0.25],
+                [0.8, 0.7, 0.25],
+                [-0.8, 0.7, 0.25],
             ],
             normals: vec![[0.0, 0.0, 1.0]; 4],
             uvs: vec![[0.0; 2]; 4],

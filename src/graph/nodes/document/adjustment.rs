@@ -25,9 +25,11 @@ use crate::limits::Cap;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Adjustment {
+    /// The grade run on the backdrop's colour.
     pub layer: GradeLayer,
     /// `0.0..=1.0`, the document layer's.
     pub opacity: f32,
+    /// How the graded colour mixes with the backdrop.
     pub blend: Blend,
 }
 

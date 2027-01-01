@@ -30,6 +30,7 @@ pub struct Mixer {
     pub canvas: [u32; 2],
     /// Linear PixlRGB.
     pub colour: [f32; 3],
+    /// The brush paths, in fractions of the canvas.
     pub strokes: BrushStrokes,
     /// `0.0..=1.0`.
     pub mix_strength: f32,

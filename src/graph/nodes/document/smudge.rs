@@ -33,6 +33,7 @@ use crate::graph::{
 pub struct Smudge {
     /// The document's `[width, height]`; the node's extent.
     pub canvas: [u32; 2],
+    /// The drag paths, in fractions of the canvas.
     pub strokes: BrushStrokes,
     /// `0.0..=1.0`.
     pub strength: f32,

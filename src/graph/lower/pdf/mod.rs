@@ -52,6 +52,7 @@ pub enum PageBox {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PageSelection {
+    /// Every page.
     All,
     /// 1-based page numbers, each at most the page count (refused by `pages`).
     Only(Vec<u32>),
@@ -116,7 +117,9 @@ pub struct PdfPageGraph {
     /// Output `picture`: the page, cropped to the canvas, transparent where
     /// nothing paints.
     pub graph: Graph,
+    /// The canvas width in pixels.
     pub width: u32,
+    /// The canvas height in pixels.
     pub height: u32,
     /// What this page has that the graph leaves out, with the reason.
     pub skipped: Vec<String>,
@@ -125,6 +128,7 @@ pub struct PdfPageGraph {
 /// What an import made.
 #[derive(Debug, Clone)]
 pub struct PdfImportReport {
+    /// The imported pages, in the order asked.
     pub pages: Vec<PdfPageGraph>,
     /// Pictures the graphs' `Still`s read: merge into `Resources::stills`.
     pub stills: Vec<(String, Arc<Image>)>,
