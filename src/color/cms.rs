@@ -1770,7 +1770,7 @@ impl Curve {
 /// its two matrices — curves, matrix (absent when the join is the identity),
 /// curves — or of a grey one: curve, the two grey matrices, curve.
 #[derive(Debug, Clone, Copy)]
-struct Analytic {
+pub(crate) struct Analytic {
     decode: Curve,
     matrix: Stage,
     encode: Curve,
