@@ -958,37 +958,42 @@ impl<'r> Run<'r> {
             .filter(|_| !now.is_empty())
             .map_or_else(HashSet::new, |c| c.asked(now));
         let asked_before = |n: usize| stills.get(n).is_some_and(|k| before.contains(k));
+        // A device output stays whole on the device, and a picture made there
+        // that the host reads would come back whole each time: both are made as
+        // asked.
+        let mut as_asked = vec![false; len];
+        for (k, w) in wanted.iter().enumerate() {
+            let n = idx[w];
+            as_asked[n] |= on_gpu(n) || kept.get(k).copied().unwrap_or(false);
+        }
+        for (k, i) in order.iter().enumerate().filter(|(k, _)| !on_gpu(*k)) {
+            for s in i.srcs.iter().filter(|s| s.param.is_none()) {
+                let n = idx[&s.from];
+                as_asked[n] |= on_gpu(n) && k != n;
+            }
+        }
         // A node is made whole, under a key no asked rectangle changes, where
         // `holds_whole`, when it is a source that reads its whole picture
         // anyway, or the picture under the first layer that changed since the
         // cache's last render, and then for as long as the cache holds it.
         let whole_of = |n: usize, asked: Rect| -> Option<NodeKey> {
             let (i, s, c, all) = (&order[n], &stood[n], cache?, ext[n]?);
-            if s.pinned.is_some() || !holds_whole(i.at.0, all) {
-                return None;
-            }
-            // A device output stays whole on the device, and a picture made
-            // there that the host reads would come back whole each time: both
-            // are made as asked.
-            let output = wanted.iter().enumerate().any(|(k, w)| {
-                *w == i.at && (on_gpu(n) || kept.get(k).copied().unwrap_or(false))
-            });
-            let read_back = on_gpu(n)
-                && order.iter().enumerate().any(|(k, r)| {
-                    !on_gpu(k) && r.srcs.iter().any(|s| s.param.is_none() && s.from == i.at)
-                });
-            if output || read_back {
+            let source = i.op.brings() == Brings::Whole;
+            if !source && lies_under[n].is_empty()
+                || as_asked[n]
+                || s.pinned.is_some()
+                || !holds_whole(i.at.0, all)
+            {
                 return None;
             }
             let key = key_of(i, s, &reads(i, &|m| stills[m]), Some(all), scale, false);
             let beneath = || {
-                !lies_under[n].is_empty()
-                    && (c.get(&key).is_some()
-                        || asked != all
-                            && asked_before(n)
-                            && lies_under[n].iter().any(|&r| !asked_before(r)))
+                c.get(&key).is_some()
+                    || asked != all
+                        && asked_before(n)
+                        && lies_under[n].iter().any(|&r| !asked_before(r))
             };
-            (i.op.brings() == Brings::Whole || beneath()).then_some(key)
+            (source || beneath()).then_some(key)
         };
         let Planned {
             mut rect,
