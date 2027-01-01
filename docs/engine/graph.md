@@ -501,8 +501,9 @@ and gaps is refused by `stroke.dashes`; an odd pattern repeats once, as SVG's
 does. `PathLiveShape` takes `sides` in `3..=10000` and finite numbers.
 
 A document's stack (`lower::document`): the canvas is always under it, so a
-mask or an `Adjustment` reads the backdrop cut to the canvas and its fractions
-are of the canvas; a pass-through group's opacity and mask are a `Mix` of the
+mask that reads pixels, or an `Adjustment`, reads the backdrop cut to the canvas,
+a mask of shapes alone stands on the empty canvas (the same plane whatever
+changes below), and a mask's fractions are of the canvas, in a comp too; a pass-through group's opacity and mask are a `Mix` of the
 backdrop with the group's result; layer styles read a silhouette grown by zeros
 to the widest style's reach; a field a layer's kind does not read
 (`blend.mode`, `transform`, `styles`, `liquify`) is refused by name.

@@ -1127,6 +1127,8 @@ impl<'r> Run<'r> {
         let mut uses = vec![0usize; len];
         // Of those, the readers that take only where the picture lies.
         let mut looks = vec![0usize; len];
+        // The same as (reader, its port).
+        let mut looking: HashSet<(usize, usize)> = HashSet::new();
         for &n in wanted {
             uses[n] += 1;
         }
@@ -1224,7 +1226,10 @@ impl<'r> Run<'r> {
             for (s, m) in wired(i, of) {
                 uses[m] += 1;
                 match i.op.reads_no_sample(s.port, &cx) {
-                    true => looks[m] += 1,
+                    true => {
+                        looks[m] += 1;
+                        looking.insert((n, s.port));
+                    }
                     false => reader[m] = Some(n),
                 }
             }
@@ -1383,7 +1388,9 @@ impl<'r> Run<'r> {
             for (s, m) in wired(i, of) {
                 let from_words =
                     absorbs[n] && (s.port == composite::OVER || s.port == composite::MASK);
-                held[m] |= !(unmade[n] || from_words);
+                // On the device a shape needs only where its frame lies.
+                let stands = drawable(n) && looking.contains(&(n, s.port));
+                held[m] |= !(unmade[n] || from_words || stands);
             }
         }
         // The paths whose words a composite that is made will draw from.

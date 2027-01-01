@@ -971,9 +971,21 @@ impl<'a> Lowering<'a> {
         };
         let mut mask = self.matte(i, camera, library, stack)?;
         if let Some(own) = own_mask {
-            // A document mask reads the backdrop as the layer found it.
+            // Its frame is the canvas, whatever hangs over it. One that reads
+            // the picture has the backdrop as the layer found it, cut to that.
+            let frame = match own.keys_pixels() {
+                true => self.b.add(
+                    &format!("{p}/mask/frame"),
+                    NodeKind::Crop(Crop {
+                        rect: Rect::new(0, 0, self.comp.width, self.comp.height),
+                    }),
+                    &[("image", under)],
+                    Vec::new(),
+                ),
+                false => self.b.uid("canvas"),
+            };
             let ns = Uid::derive(self.b.uid(&p), "mask");
-            let plane = super::masks::mask_to_nodes(own, ns, under, self.b.nodes_mut())?;
+            let plane = super::masks::mask_to_nodes(own, ns, frame, self.b.nodes_mut())?;
             mask = Some(match mask {
                 Some(m) => self.b.add(
                     &format!("{p}/mask/matte"),

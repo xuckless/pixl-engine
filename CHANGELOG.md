@@ -62,6 +62,10 @@
   masks a pass, and a cached picture under them is no longer copied first.
 * **Shapes seen through clips, filled and stroked, or filled with a gradient** are drawn with
   the plain ones in one pass on the GPU, the same bits.
+* **Fixed: a comp layer's mask moved** when a layer below it hung over the canvas's edge. A
+  mask of shapes alone is also kept while the layers below change.
+* **The heal brush solves faster:** its preconditioner is 32-bit, the answer and its stop
+  test still 64-bit, and a spot moved without changing its shape only solves.
 * **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
   camera no longer makes the host project and bin them.
 * **A mesh outside the view costs next to nothing:** it is not projected, and a

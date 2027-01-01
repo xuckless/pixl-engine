@@ -11,8 +11,8 @@ use pixl_engine::graph::{
 };
 use pixl_engine::{
     AnimLayer, Blend, Camera, Comp, CompKind, CompLayer, CompLibrary, DocumentLayer,
-    DocumentLayerKind, Easing, FillRule, Keyframe, Knot, LayerOrdering, LayerTransform, MatteMode,
-    MatteRef, Param, ParamBinding, ParamTarget, PathOp, PixlError, Rational, Shutter, Subpath,
+    DocumentLayerKind, Easing, Feather, FillRule, Keyframe, Knot, LayerOrdering, LayerTransform,
+    LinearGradient, Mask, MaskComponent, MaskMode, MaskShape, MatteMode, MatteRef, Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, Rational, Shutter, Subpath,
     Threads, Time, Track, VectorPaint, VectorPath,
 };
 use std::sync::Arc;
@@ -327,6 +327,49 @@ fn a_comps_layers_land_where_its_formulas_say() {
 }
 
 /// A nested comp composites in the same graph, linear and unquantised.
+/// A mask's fractions are of the canvas, whatever below it hangs over the edge.
+#[test]
+fn a_layers_mask_stays_on_the_canvas() {
+    let masked = |below: CompLayer| {
+        let mut top = solid("top", GREEN);
+        let CompKind::Document(layer) = &mut top.kind else {
+            panic!("a solid is a document layer");
+        };
+        layer.mask = Some(Mask {
+            components: vec![MaskComponent {
+                shape: MaskShape::LinearGradient(LinearGradient {
+                    from: Point { x: 0.0, y: 0.5 },
+                    to: Point { x: 1.0, y: 0.5 },
+                    ramp: Ramp::Linear,
+                }),
+                mode: MaskMode::Add,
+                invert: false,
+                opacity: 1.0,
+                smooth: 0.0,
+                feather: Feather::None,
+                refine: None,
+                contrast: 0.0,
+                shift: 0.0,
+            }],
+            edge: None,
+            invert: false,
+            space: None,
+        });
+        let comp = comp("masked", vec![below, top]);
+        rendered(&comp, &CompLibrary { comps: Vec::new() }, None, Time::ZERO).unwrap()
+    };
+    let inside = square("below");
+    let mut over_the_edge = inside.clone();
+    let CompKind::Document(layer) = &mut over_the_edge.kind else {
+        panic!("a square is a document layer");
+    };
+    layer.transform.offset = [10.0, 0.0];
+    let (inside, over_the_edge) = (masked(inside), masked(over_the_edge));
+    for x in 0..16 {
+        assert_eq!(px(&inside, x, 12), px(&over_the_edge, x, 12), "x {x}");
+    }
+}
+
 #[test]
 fn a_nested_comp_renders_over_the_layers_below() {
     let mut library = CompLibrary::empty();
