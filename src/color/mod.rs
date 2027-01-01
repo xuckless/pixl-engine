@@ -76,8 +76,11 @@ pub struct Cicp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SignalTransfer {
+    /// A display-referred transfer that is neither PQ nor HLG.
     Sdr,
+    /// SMPTE ST 2084, code 16: absolute luminance up to 10 000 cd/m².
     Pq,
+    /// ARIB STD-B67, code 18: display-relative.
     Hlg,
 }
 
@@ -92,6 +95,7 @@ impl SignalTransfer {
 }
 
 impl Cicp {
+    /// BT.709 primaries with the sRGB transfer, RGB, full range.
     pub const SRGB: Cicp = Cicp {
         primaries: 1,
         transfer: 13,
@@ -99,6 +103,7 @@ impl Cicp {
         full_range: true,
     };
 
+    /// Display P3 primaries with the sRGB transfer, RGB, full range.
     pub const DISPLAY_P3: Cicp = Cicp {
         primaries: 12,
         transfer: 13,
@@ -136,6 +141,7 @@ impl Cicp {
         }
     }
 
+    /// A name for the primaries, for messages and reports.
     pub fn primaries_name(self) -> &'static str {
         match self.primaries {
             1 => "BT.709 / sRGB",
@@ -219,6 +225,7 @@ pub enum ColorSpaceRef {
 }
 
 impl ColorSpaceRef {
+    /// The space's name as reports and errors print it.
     pub fn name(&self) -> &'static str {
         match self {
             ColorSpaceRef::Srgb => "sRGB",
@@ -317,6 +324,7 @@ pub enum RenderingIntent {
     /// Clips out-of-gamut colour, leaves in-gamut colour untouched. The usual
     /// choice when exactness of in-gamut colour matters more than gradients.
     RelativeColorimetric,
+    /// The ICC saturation intent: keeps colours vivid over exact.
     Saturation,
     /// Relative colorimetric without white-point adaptation. For proofing.
     AbsoluteColorimetric,
@@ -379,7 +387,11 @@ pub enum ExpandOperator {
     /// `sdr_white_nits`, so SDR white lands at that luminance and nothing
     /// above it is invented. 203 cd/m² is BT.2408's graphics white, 100 a
     /// reference SDR display. The honest default for graphics and photographs.
-    Linear { sdr_white_nits: f32 },
+    Linear {
+        /// The luminance SDR white lands at, in cd/m²; positive and finite,
+        /// else refused by `color.operator.sdr_white_nits`.
+        sdr_white_nits: f32,
+    },
     /// Report ITU-R BT.2446-1 § 4.2, conversion Method A, exactly as its
     /// Table 4 states it: the SDR signal (a reference 100 cd/m² display,
     /// BT.2020 colorimetry, BT.1886 gamma 2.4) is taken to `Y'C'bC'r`, the
@@ -427,7 +439,10 @@ pub enum HdrLimit {
     /// `0 < knee_nits < peak < source_max_nits ≤ 10 000`; everything above
     /// `source_max_nits` is clipped at the peak.
     Rolloff {
+        /// Where the roll-off starts, in cd/m²: above 0, below the peak.
         knee_nits: f32,
+        /// The source luminance that lands on the peak, in cd/m²: above the peak,
+        /// at most 10 000.
         source_max_nits: f32,
     },
 }
@@ -602,10 +617,15 @@ pub enum ColorPolicy {
     /// Re-tag without transforming: the pixels are left exactly as they are and
     /// declared to be in `to`. For sources that lie about their own colour, or
     /// that carry no description at all.
-    Assign { to: ColorSpaceRef },
+    Assign {
+        /// The space the pixels are declared to be in.
+        to: ColorSpaceRef,
+    },
     /// Transform the pixels into `to` and describe the output as `to`.
     ConvertTo {
+        /// The space the pixels are converted into.
         to: ColorSpaceRef,
+        /// How the profile connection treats colours and white.
         intent: RenderingIntent,
         /// Map source black to destination black. Prevents crushed shadows when
         /// the two spaces have different black points.
@@ -618,7 +638,9 @@ pub enum ColorPolicy {
     /// only policy that accepts an HDR source bound for an SDR sink. An SDR
     /// source is refused — there is nothing to tone map.
     ToneMap {
+        /// The SDR space the output is written in.
         to: ColorSpaceRef,
+        /// The curve that rolls highlights off.
         operator: ToneMapOperator,
         /// What the operator's curve is applied to.
         mode: ToneMapMode,
@@ -629,9 +651,11 @@ pub enum ColorPolicy {
         /// The luminance the output's white should represent — 100 for a
         /// reference SDR display, 203 for BT.2408's HDR-aware graphics white.
         target_peak_nits: f32,
+        /// What happens to colours `to` cannot hold.
         gamut: GamutMap,
         /// Intent for the final move from the linear working space into `to`.
         intent: RenderingIntent,
+        /// Map source black to destination black on the move into `to`.
         black_point_compensation: bool,
     },
     /// Place an SDR source into the HDR space `to` (`Rec2100Pq` or
@@ -643,7 +667,9 @@ pub enum ColorPolicy {
     /// produces an HDR output from an SDR source; an HDR source is refused —
     /// there is nothing to expand.
     Expand {
+        /// The HDR space written: `Rec2100Pq` or `Rec2100Hlg`.
         to: ColorSpaceRef,
+        /// How SDR values are placed on the HDR scale.
         operator: ExpandOperator,
         /// For HLG, the nominal display peak the inverse OOTF is evaluated for
         /// (1000 per BT.2100). For PQ, the ceiling the expanded pixels are
@@ -668,6 +694,7 @@ pub enum ColorPolicy {
     /// a request uses the master or the explicit fields, not both. The
     /// report's `master` states every built-in choice.
     Master {
+        /// Whether the output keeps what lies above white.
         headroom: bool,
         /// The picture's highlight peak, measured on this render or stated.
         peak: master::MasterPeak,

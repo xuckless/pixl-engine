@@ -1053,7 +1053,12 @@ pub enum Ceiling {
     /// the picture's peak rolls onto the display's and the master's own
     /// white, and every look built on it, never depends on the display.
     /// The engine never reads a display; the host states both numbers.
-    Display { white_nits: f32, peak_nits: f32 },
+    Display {
+        /// The display's SDR white, in cd/m².
+        white_nits: f32,
+        /// The display's peak, in cd/m², above `white_nits`.
+        peak_nits: f32,
+    },
 }
 
 impl Ceiling {

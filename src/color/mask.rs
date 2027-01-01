@@ -170,7 +170,9 @@ impl Mask {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskComponent {
+    /// The region selected, before the component's other controls.
     pub shape: MaskShape,
+    /// How this component combines with those before it.
     pub mode: MaskMode,
     /// `0.0..=1.0`, multiplying this component's plane before it combines.
     /// `1.0` is the identity; `0.0` makes the component a no-op and is allowed,
@@ -178,6 +180,7 @@ pub struct MaskComponent {
     pub opacity: f32,
     /// `c = 1 − c`, after the feather and the refine, before the opacity.
     pub invert: bool,
+    /// Softens the shape's edge; radius as a fraction of the frame's shorter side.
     pub feather: Feather,
     /// Snap the component's edge to the picture's, after the feather, by one
     /// of [`Refine`]'s methods. It reads the picture, so a refined component
@@ -376,6 +379,7 @@ pub struct GuidedRefine {
     /// of `Δ` across the box holds where `Δ²/4` is well above `ε` (`1e-3`
     /// holds steps from about 0.1 up).
     pub epsilon: f32,
+    /// What the guided filter reads of the picture.
     pub guide: RefineGuide,
 }
 
@@ -576,7 +580,9 @@ pub struct MaskEdge {
     pub grow: f32,
     /// [`MaskComponent::smooth`], `0.0..=0.05` of the shorter side.
     pub smooth: f32,
+    /// Softens the whole mask's edge, after the smooth.
     pub feather: Feather,
+    /// Snaps the whole mask's edge to the picture's; `None` leaves it.
     pub refine: Option<Refine>,
     /// [`MaskComponent::contrast`], `0.0..=1.0`.
     pub contrast: f32,
@@ -756,6 +762,8 @@ pub struct Dab {
     /// The centre, fractions of the frame, `-1.0..=2.0` each (as a
     /// gradient's points): a stroke may run off the picture.
     pub x: f32,
+    /// The centre's vertical position, a fraction of the frame's height,
+    /// `-1.0..=2.0`.
     pub y: f32,
     /// `(0, 1]` of the frame's shorter side.
     pub radius: f32,
@@ -879,6 +887,7 @@ pub struct LinearGradient {
     pub from: Point,
     /// Where coverage reaches 0. Not `from` itself.
     pub to: Point,
+    /// How coverage falls between the two lines.
     pub ramp: Ramp,
 }
 
@@ -925,6 +934,7 @@ pub struct BidirectionalGradient {
     pub centre: Point,
     /// Where coverage reaches 0 on the other side. Not `from` itself.
     pub to: Point,
+    /// How coverage falls from the centre line to each side.
     pub ramp: Ramp,
 }
 
@@ -977,6 +987,7 @@ pub struct RadialGradient {
     /// `0.0..=1.0`: how far in from the drawn ellipse the transition starts,
     /// as a fraction of the radii.
     pub feather: f32,
+    /// How coverage falls across the feathered band.
     pub ramp: Ramp,
 }
 
@@ -985,7 +996,9 @@ pub struct RadialGradient {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Radii {
+    /// The horizontal half-axis, a fraction of the frame's shorter side, in `(0, 4]`.
     pub x: f32,
+    /// The vertical half-axis, in the same unit and range as `x`.
     pub y: f32,
 }
 
@@ -1055,6 +1068,7 @@ fn gradient_point(field: &str, p: Point) -> Result<(), PixlError> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DepthRange {
+    /// The depth map the range is read from.
     pub depth: DepthSource,
     /// What the map holds, which says which way `near` and `far` run.
     pub quantity: DepthQuantity,
@@ -1258,6 +1272,7 @@ pub struct EdgeKey {
     /// `0.0 ≤ low ≤ high ≤ 10.0`, luminance steps. `low == high` is a hard
     /// threshold.
     pub low: f32,
+    /// The step at and above which coverage is full, `low..=10.0`, in luma.
     pub high: f32,
 }
 
@@ -1357,6 +1372,7 @@ pub struct Feather {
     /// half the shorter side has taps outside the picture on both sides at
     /// once, with nothing to say about them.
     pub radius: f32,
+    /// What the blur takes from beyond the frame's edge.
     pub edge: FeatherEdge,
 }
 
@@ -1400,13 +1416,18 @@ pub enum FeatherEdge {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Polygon {
+    /// The closed paths, 1 to 64, sharing one fill rule.
     pub contours: Vec<Contour>,
+    /// Which side of the paths is inside.
     pub fill_rule: FillRule,
 }
 
 impl Polygon {
+    /// The most contours one polygon may hold.
     pub const MAX_CONTOURS: usize = 64;
+    /// The most points one contour may hold.
     pub const MAX_POINTS_PER_CONTOUR: usize = 4096;
+    /// The most points a polygon may hold across its contours.
     pub const MAX_POINTS: usize = 16_384;
 
     fn validate(&self, field: &str) -> Result<(), PixlError> {
@@ -1449,6 +1470,8 @@ impl Polygon {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Contour {
+    /// 3 to 4096 corners, in order, each within the frame (`0.0..=1.0`),
+    /// not all on one line.
     pub points: Vec<Point>,
 }
 
@@ -1528,7 +1551,9 @@ fn outside_unit(field: &str, axis: &str, v: f32) -> PixlError {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Point {
+    /// Horizontal position as a fraction of the frame's width; 0 is the left edge.
     pub x: f32,
+    /// Vertical position as a fraction of the frame's height; 0 is the top edge.
     pub y: f32,
 }
 
@@ -1549,6 +1574,7 @@ pub enum FillRule {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RasterMask {
+    /// The greyscale plane; white selects.
     pub source: RasterRef,
     /// How the plane reaches the frame's geometry. Stated, never chosen:
     /// `Nearest` keeps a hard selection hard, the kernels smooth it.
@@ -1641,9 +1667,13 @@ impl RasterRef {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskBounds {
+    /// Left edge, in frame pixels.
     pub x: u32,
+    /// Top edge, in frame pixels.
     pub y: u32,
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
 }
 
