@@ -11,7 +11,7 @@ use pixl_engine::graph::{
 };
 use pixl_engine::{
     AnimLayer, Blend, Camera, Comp, CompKind, CompLayer, CompLibrary, DocumentLayer,
-    DocumentLayerKind, Easing, Feather, FillRule, Keyframe, Knot, LayerOrdering, LayerTransform,
+    DocumentLayerKind, Easing, Feather, FeatherEdge, FillRule, Keyframe, Knot, LayerOrdering, LayerTransform,
     LinearGradient, Mask, MaskComponent, MaskMode, MaskShape, MatteMode, MatteRef, Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, Rational, Shutter, Subpath,
     Threads, Time, Track, VectorPaint, VectorPath,
 };
@@ -346,7 +346,10 @@ fn a_layers_mask_stays_on_the_canvas() {
                 invert: false,
                 opacity: 1.0,
                 smooth: 0.0,
-                feather: Feather::None,
+                feather: Feather {
+                    radius: 0.0,
+                    edge: FeatherEdge::Zero,
+                },
                 refine: None,
                 contrast: 0.0,
                 shift: 0.0,
@@ -356,7 +359,7 @@ fn a_layers_mask_stays_on_the_canvas() {
             space: None,
         });
         let comp = comp("masked", vec![below, top]);
-        rendered(&comp, &CompLibrary { comps: Vec::new() }, None, Time::ZERO).unwrap()
+        rendered(&comp, &CompLibrary::empty(), None, Time::ZERO).unwrap()
     };
     let inside = square("below");
     let mut over_the_edge = inside.clone();
