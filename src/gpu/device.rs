@@ -3,6 +3,7 @@
 //! graph spec in its own), buffers made, written and read, a batch of graph
 //! dispatches, and a grade program run in place on a buffer.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -20,11 +21,9 @@ use crate::error::PixlError;
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Buffers retained in [`Device::pool`]: at most this many, and at most
-/// [`POOL_MAX_BYTES`] between them; a return past either cap drops the buffer.
-const POOL_MAX_BUFFERS: usize = 8;
-/// [`POOL_MAX_BUFFERS`]'s byte cap (256 MiB).
-const POOL_MAX_BYTES: u64 = 256 << 20;
+/// What [`Device::spare`] holds at most (256 MiB); a return past it frees the
+/// buffer.
+const SPARE_MAX_BYTES: u64 = 256 << 20;
 
 /// Each family's storage bindings from 0: which are read-only.
 const GRADE_READ_ONLY: [bool; 8] = [true, false, true, false, false, false, false, false];
@@ -66,21 +65,12 @@ pub(crate) struct Device {
     /// The first error the device raised outside a batch's scopes, or its
     /// loss: once set, every batch refuses.
     broken: Arc<Mutex<Option<String>>>,
-    /// Storage buffers returned by dropped [`GpuBuffer`]s, keyed by exact
-    /// byte size, capped at [`POOL_MAX_BUFFERS`] buffers and
-    /// [`POOL_MAX_BYTES`] total (a return past either drops the buffer).
-    /// Only `alloc`'s buffers enter, so params, staging and frame buffers
-    /// are never pooled. The pool holds raw `wgpu::Buffer`s, not
-    /// `GpuBuffer`s, whose `Arc` back to this session would cycle.
-    ///
-    /// Same-queue ordering invariant: a pooled buffer may still have
-    /// submitted work reading or writing it when it is returned, and it is
-    /// reused without waiting. That is safe because this session has one
-    /// queue: every reuse (a bind, a `write_buffer`) is enqueued after the
-    /// earlier work on that queue, and the GPU executes one queue in order.
-    /// Work recorded but not submitted has no place in that order, so a
-    /// [`Recorder`] holds every buffer its queued work names until it submits.
-    pool: Mutex<Vec<(u64, wgpu::Buffer)>>,
+    /// Free buffers between renders, by room in words, and their bytes: the
+    /// next frame is mostly the last one's sizes, and a new buffer is the
+    /// driver's work and a clear. Only a [`Pool`]'s buffers enter. All work
+    /// that names one is submitted (a [`Recorder`] holds what its queue names),
+    /// and one queue runs in order, so it is used again without waiting.
+    spare: Mutex<Spare>,
     /// One-word stand-ins for a binding a kernel does not read, made once in
     /// `open`: `read` for a read-only source, `write` for the grade family's
     /// unused writable one (one buffer cannot be bound twice in a dispatch
@@ -91,17 +81,36 @@ pub(crate) struct Device {
     mirror: Option<Mutex<Pipe>>,
 }
 
+/// Free buffers by room in words, and the bytes they take.
+#[derive(Default)]
+struct Spare {
+    bytes: u64,
+    free: HashMap<u64, Vec<wgpu::Buffer>>,
+}
+
 impl Device {
-    /// Return a buffer of `bytes` to the pool, unless it would pass the
-    /// caps in its field's doc.
-    pub(crate) fn release(&self, bytes: u64, buffer: wgpu::Buffer) {
-        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        let retained: u64 = pool.iter().map(|(size, _)| *size).sum();
-        if pool.len() < POOL_MAX_BUFFERS && retained + bytes <= POOL_MAX_BYTES {
-            pool.push((bytes, buffer));
-        } else {
-            self.forget(&buffer);
+    fn spare(&self) -> MutexGuard<'_, Spare> {
+        self.spare.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keep a buffer no render holds for the next one, within
+    /// [`SPARE_MAX_BYTES`].
+    pub(super) fn release(&self, buffer: wgpu::Buffer) {
+        let mut spare = self.spare();
+        if spare.bytes + buffer.size() > SPARE_MAX_BYTES {
+            drop(spare);
+            return self.forget(&buffer);
         }
+        spare.bytes += buffer.size();
+        spare.free.entry(buffer.size() / 4).or_default().push(buffer);
+    }
+
+    /// A kept buffer of `room` words.
+    fn reuse(&self, room: u64) -> Option<wgpu::Buffer> {
+        let mut spare = self.spare();
+        let buffer = spare.free.get_mut(&room)?.pop()?;
+        spare.bytes -= buffer.size();
+        Some(buffer)
     }
 
     /// The mirror's pipe, held: what one request sends and is answered goes
@@ -336,7 +345,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             max_groups,
             offset_align,
             broken,
-            pool: Mutex::new(Vec::new()),
+            spare: Mutex::new(Spare::default()),
             unbound_read,
             unbound_write,
             mirror,
@@ -404,47 +413,97 @@ const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
     .union(wgpu::BufferUsages::COPY_SRC)
     .union(wgpu::BufferUsages::COPY_DST);
 
-/// A storage buffer of `floats` 4-byte words (at least one), uninitialised.
-pub(crate) fn alloc(
-    session: &Arc<GpuSession>,
-    floats: u64,
-    label: &str,
-) -> Result<GpuBuffer, PixlError> {
-    let bytes = floats.max(1) * 4;
-    session.fits(label, bytes)?;
-    scoped(session, || {
-        let pooled = {
-            let mut pool = session.dev.pool.lock().unwrap_or_else(|e| e.into_inner());
-            pool.iter()
-                .position(|(size, _)| *size == bytes)
-                .map(|i| pool.swap_remove(i))
-        };
-        Ok(GpuBuffer {
-            session: session.clone(),
-            floats: floats.max(1),
-            buffer: pooled.map_or_else(
-                || {
-                    session.dev.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(label),
-                        size: bytes,
-                        usage: STORAGE,
-                        mapped_at_creation: false,
-                    })
-                },
-                |(_, buffer)| buffer,
-            ),
-        })
-    })
+/// A buffer's room for `words`: its size class (from 64 words, a quarter of
+/// a power of two apart), no more than `most`.
+fn room(words: u64, most: u64) -> u64 {
+    let words = words.max(64);
+    words.next_multiple_of(1 << (words.ilog2() - 2)).min(most)
 }
 
-/// `words` written into `buffer` from word `at`.
-pub(crate) fn write(buffer: &GpuBuffer, at: u64, words: &[u32]) -> Result<(), PixlError> {
-    scoped(&buffer.session, || {
-        buffer
-            .session
-            .dev
-            .put(&buffer.buffer, at * 4, bytemuck::cast_slice(words))
-    })
+/// Who writes a buffer taken from a [`Pool`] first.
+// A buffer's hash is its identity, which its interior mutability never moves.
+#[allow(clippy::mutable_key_type)]
+#[derive(Clone, Copy)]
+enum First<'a> {
+    /// Work recorded from now on: the queue keeps it after the last use.
+    Recorded,
+    /// The queue's write or a clear, which run before the queued work: never
+    /// a buffer that work names (these).
+    Ahead(&'a HashSet<wgpu::Buffer>),
+}
+
+/// A render's free buffers, by room in words. Its [`Recorder`] owns it and a
+/// [`GpuBuffer`] knows it weakly; what is free at the render's end, and a
+/// buffer that outlives it, go to the session's few ([`Device::spare`]).
+pub(crate) struct Pool {
+    session: Arc<GpuSession>,
+    /// Oldest returned at the front. Raw buffers, so that no [`GpuBuffer`]
+    /// can drop under this lock.
+    free: Mutex<HashMap<u64, VecDeque<wgpu::Buffer>>>,
+}
+
+impl Pool {
+    fn free(&self) -> MutexGuard<'_, HashMap<u64, VecDeque<wgpu::Buffer>>> {
+        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A buffer nobody holds any more. Queued work may still name it: what is
+    /// recorded later runs after that (one queue, in order).
+    pub(super) fn give(&self, buffer: wgpu::Buffer) {
+        self.free()
+            .entry(buffer.size() / 4)
+            .or_default()
+            .push_back(buffer);
+    }
+
+    /// A storage buffer of `floats` 4-byte words (at least one),
+    /// uninitialised: a free one of its class, or a new one.
+    fn take(
+        self: &Arc<Self>,
+        floats: u64,
+        label: &str,
+        first: First<'_>,
+    ) -> Result<Arc<GpuBuffer>, PixlError> {
+        let session = &self.session;
+        let floats = floats.max(1);
+        session.fits(label, floats * 4)?;
+        let room = room(floats, session.dev.max_binding / 4);
+        let free = self.free().get_mut(&room).and_then(|class| match first {
+            First::Recorded => class.pop_back(),
+            First::Ahead(named) => match class.front().is_some_and(|b| !named.contains(b)) {
+                true => class.pop_front(),
+                false => None,
+            },
+        });
+        let buffer = match free.or_else(|| session.dev.reuse(room)) {
+            Some(buffer) => buffer,
+            None => scoped(session, || {
+                Ok(session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: room * 4,
+                    usage: STORAGE,
+                    mapped_at_creation: false,
+                }))
+            })?,
+        };
+        Ok(Arc::new(GpuBuffer {
+            session: session.clone(),
+            floats,
+            buffer,
+            home: Arc::downgrade(self),
+        }))
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let free = self.free.get_mut().unwrap_or_else(|e| e.into_inner());
+        for (_, class) in free.drain() {
+            for buffer in class {
+                self.session.dev.release(buffer);
+            }
+        }
+    }
 }
 
 /// `len` words of `buffer` from word `at`, of work already submitted.
@@ -559,6 +618,9 @@ pub(crate) const HEADER: usize = GRAPH_HEADER as usize;
 const TALLIES: u64 = 1024;
 /// The queued words past which a recorder submits what it has.
 const PARAMS_MAX_BYTES: usize = 32 << 20;
+/// The bytes written since the last submit past which a recorder submits: the
+/// queue stages each write until then.
+const WRITES_MAX_BYTES: u64 = 64 << 20;
 
 /// The bindings a dispatch is laid out by.
 #[derive(Clone, Copy)]
@@ -594,15 +656,19 @@ struct Chain {
 /// be: when something is read back, or at the render's end. Consecutive pixel
 /// kernels on one picture join one pass, whichever nodes they come from; the
 /// scratch and the counters are the render's, not a node's.
+// A buffer's hash is its identity, which its interior mutability never moves.
+#[allow(clippy::mutable_key_type)]
 pub(crate) struct Recorder {
     session: Arc<GpuSession>,
     queued: Vec<Queued>,
     params: Vec<u8>,
     /// Buffers to zero before the queued work.
     clears: Vec<wgpu::Buffer>,
-    /// Every buffer this render made: one nobody else holds is free again,
-    /// for work recorded after its last use.
-    made: Vec<Arc<GpuBuffer>>,
+    /// Every buffer the queued work and the clears name. The queue's writes
+    /// land before them, so writing one of these submits first.
+    named: HashSet<wgpu::Buffer>,
+    /// Bytes written since the last submit.
+    written: u64,
     /// Buffers from outside this render (a cached value) the queued work
     /// names, held until it is submitted.
     borrowed: Vec<Arc<GpuBuffer>>,
@@ -611,13 +677,17 @@ pub(crate) struct Recorder {
     counters: Arc<GpuBuffer>,
     tallied: u64,
     chain: Option<Chain>,
-    /// Each dispatch in order, for a report.
-    pub(crate) log: Vec<String>,
+    /// This render's free buffers.
+    pool: Arc<Pool>,
 }
 
 impl Recorder {
     pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
-        let one = || alloc(session, 1, "scratch").map(Arc::new);
+        let pool = Arc::new(Pool {
+            session: session.clone(),
+            free: Mutex::new(HashMap::new()),
+        });
+        let one = || pool.take(1, "scratch", First::Recorded);
         let scratch = [one()?, one()?, one()?];
         let counters = one()?;
         Ok(Recorder {
@@ -625,79 +695,104 @@ impl Recorder {
             queued: Vec::new(),
             params: Vec::new(),
             clears: Vec::new(),
-            made: scratch.iter().chain([&counters]).cloned().collect(),
+            named: HashSet::new(),
+            written: 0,
             borrowed: Vec::new(),
             scratch,
             // Full from the start: the first program takes a zeroed buffer.
             tallied: counters.floats,
             counters,
             chain: None,
-            log: Vec::new(),
+            pool,
         })
     }
 
-    /// A buffer of `floats` words, uninitialised: one this render made and
-    /// no longer holds, or the session's.
+    /// A buffer of `floats` words, uninitialised, for recorded work to fill:
+    /// one this render made and no longer holds, or a new one.
     pub(crate) fn alloc(&mut self, floats: u64, label: &str) -> Result<Arc<GpuBuffer>, PixlError> {
-        let free = self
-            .made
-            .iter()
-            .find(|b| b.floats == floats.max(1) && Arc::strong_count(b) == 1);
-        if let Some(b) = free {
-            return Ok(b.clone());
-        }
-        let b = Arc::new(alloc(&self.session, floats, label)?);
-        self.made.push(b.clone());
-        Ok(b)
+        self.pool.take(floats, label, First::Recorded)
     }
 
-    /// Counters of `words` words, all 0. Never a buffer this render has used:
-    /// they are zeroed before everything it queued.
+    /// [`Recorder::alloc`] for [`Recorder::write`] to fill: one the write
+    /// reaches without a submit.
+    pub(crate) fn for_writing(
+        &mut self,
+        floats: u64,
+        label: &str,
+    ) -> Result<Arc<GpuBuffer>, PixlError> {
+        self.pool.take(floats, label, First::Ahead(&self.named))
+    }
+
+    /// Counters of `words` words, all 0. Never a buffer the queued work
+    /// names: they are zeroed before everything queued.
     pub(crate) fn zeroed(&mut self, words: u64) -> Result<Arc<GpuBuffer>, PixlError> {
-        let fresh = Arc::new(alloc(&self.session, words, "counters")?);
-        self.made.push(fresh.clone());
+        let fresh = self
+            .pool
+            .take(words, "counters", First::Ahead(&self.named))?;
         self.clears.push(fresh.buffer.clone());
+        self.named.insert(fresh.buffer.clone());
         Ok(fresh)
     }
 
-    /// Whether `buffer` is this render's own and held by nobody but it and
-    /// the one value asked about, so that value may be written over.
-    pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
-        let same = |b: &&Arc<GpuBuffer>| Arc::ptr_eq(b, buffer);
-        let open = self
-            .chain
-            .iter()
-            .flat_map(|c| std::iter::once(&c.on).chain(c.from.iter().map(|(b, _)| b)))
-            .filter(same)
-            .count();
-        Arc::strong_count(buffer) == 2 + open && self.made.iter().filter(same).count() == 1
+    /// Whether `buffer` is this render's own.
+    fn owns(&self, buffer: &GpuBuffer) -> bool {
+        std::ptr::eq(buffer.home.as_ptr(), Arc::as_ptr(&self.pool))
     }
 
+    /// The open pass's pictures: the one it writes, and the one it starts
+    /// from.
+    fn open(&self) -> impl Iterator<Item = &Arc<GpuBuffer>> {
+        self.chain
+            .iter()
+            .flat_map(|c| std::iter::once(&c.on).chain(c.from.iter().map(|(b, _)| b)))
+    }
+
+    /// Whether `buffer` is this render's own and held by nobody but the one
+    /// value asked about (and the open pass), so that value may be written
+    /// over.
+    pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
+        let open = self.open().filter(|b| Arc::ptr_eq(b, buffer)).count();
+        self.owns(buffer) && Arc::strong_count(buffer) == 1 + open
+    }
+
+    /// A buffer this render did not make is kept until the work that names it
+    /// is submitted: its own render may be running, and would use it again.
     fn hold(&mut self, buffer: &Arc<GpuBuffer>) {
-        let mut held = self.made.iter().chain(&self.borrowed);
-        if !held.any(|b| Arc::ptr_eq(b, buffer)) {
+        if !self.owns(buffer) {
             self.borrowed.push(buffer.clone());
         }
     }
 
     /// `words` written into `buffer` from word `at`, after everything
-    /// recorded so far (a queue's writes land before the work submitted
-    /// next, so that work goes first).
+    /// recorded so far. A queue's writes land before the work submitted next,
+    /// so only a buffer that work names makes it go first.
     pub(crate) fn write(
         &mut self,
         buffer: &GpuBuffer,
         at: u64,
         words: &[u32],
     ) -> Result<(), PixlError> {
-        self.submit()?;
-        write(buffer, at, words)
+        if self.named.contains(&buffer.buffer) || self.open().any(|b| b.buffer == buffer.buffer) {
+            self.submit()?;
+        }
+        scoped(&buffer.session, || {
+            buffer
+                .session
+                .dev
+                .put(&buffer.buffer, at * 4, bytemuck::cast_slice(words))
+        })?;
+        self.written += words.len() as u64 * 4;
+        match self.written > WRITES_MAX_BYTES {
+            true => self.submit(),
+            false => Ok(()),
+        }
     }
 
     fn queue(
         &mut self,
         family: Family,
         pipeline: wgpu::ComputePipeline,
-        name: &str,
+        name: std::fmt::Arguments<'_>,
         words: &[u32],
         binds: Vec<wgpu::Buffer>,
     ) -> Result<(), PixlError> {
@@ -721,6 +816,7 @@ impl Recorder {
         self.params.resize(at as usize, 0);
         self.params
             .extend_from_slice(bytemuck::cast_slice::<u32, u8>(words));
+        self.named.extend(binds.iter().cloned());
         self.queued.push(Queued {
             family,
             pipeline,
@@ -729,7 +825,6 @@ impl Recorder {
             bytes,
             groups,
         });
-        self.log.push(format!("{name} ({} words)", words.len()));
         match self.params.len() > PARAMS_MAX_BYTES {
             true => self.encode(&[]).map(drop),
             false => Ok(()),
@@ -757,6 +852,8 @@ impl Recorder {
                 Bound::Frame(_) => {}
             }
         }
+        self.hold(d.tmp);
+        self.hold(d.flags);
         let binds = std::iter::once(d.dst.buffer())
             .chain(d.sources.iter().map(|s| {
                 s.as_ref()
@@ -768,7 +865,7 @@ impl Recorder {
         self.queue(
             Family::Graph,
             pipeline,
-            &format!("{}::{}", d.spec.name, d.entry),
+            format_args!("{}::{}", d.spec.name, d.entry),
             &d.words,
             binds,
         )
@@ -807,7 +904,7 @@ impl Recorder {
         self.queue(
             Family::Grade,
             self.session.dev.chain.clone(),
-            &format!("chain [{}]", chain.names.join(", ")),
+            format_args!("chain {:?}", chain.names),
             &words,
             binds,
         )
@@ -879,7 +976,7 @@ impl Recorder {
                 self.queue(
                     Family::Grade,
                     pipeline,
-                    step.kernel.name(),
+                    format_args!("{}", step.kernel.name()),
                     &step.words,
                     binds,
                 )
@@ -950,17 +1047,10 @@ impl Recorder {
                 Scratchpad::Words => (self.scratch[2].clone(), read.at),
                 Scratchpad::Counters => (counters.clone(), tally + read.at),
             };
-            let started = Instant::now();
             let got = self
                 .read(&[(&*source, at, read.len)])?
                 .pop()
                 .unwrap_or_default();
-            self.log.push(format!(
-                "{}: read {} words ({:.1} ms)",
-                read.what,
-                read.len,
-                started.elapsed().as_secs_f64() * 1e3
-            ));
             let then = (read.then)(&got)?;
             if let (Some(line), Some(op)) = (then.line, read.op) {
                 reword(&mut report, op, line);
@@ -981,7 +1071,7 @@ impl Recorder {
     /// Everything recorded so far on its way to the device.
     pub(crate) fn submit(&mut self) -> Result<(), PixlError> {
         self.close()?;
-        match self.queued.is_empty() {
+        match self.queued.is_empty() && self.clears.is_empty() && self.written == 0 {
             true => Ok(()),
             false => self.encode(&[]).map(drop),
         }
@@ -1065,6 +1155,8 @@ impl Recorder {
             pipe.batch(&clears, &params, &queued)?;
         }
         let got = submit(session, encoder, wants, pipe)?;
+        self.named.clear();
+        self.written = 0;
         self.borrowed.clear();
         Ok(got)
     }
@@ -1279,5 +1371,88 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
         }
+    }
+
+    /// The classes are `q · 2^(k−2)` for `q` in `4..8`, from 64 words: a
+    /// buffer gets the first that holds it, and never more than the device
+    /// binds.
+    #[test]
+    fn a_buffers_room_is_its_size_class() {
+        let classes: Vec<u64> = (6..=20)
+            .flat_map(|k| (4..8).map(move |q| q << (k - 2)))
+            .collect();
+        for words in 1..=5000u64 {
+            let want = classes.iter().copied().find(|&c| c >= words);
+            assert_eq!(Some(super::room(words, u64::MAX)), want, "{words}");
+        }
+        assert_eq!(super::room(1000, 1001), 1001);
+    }
+
+    /// Needs a device (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
+    // A buffer's hash is its identity.
+    #[allow(clippy::mutable_key_type)]
+    #[test]
+    fn a_renders_buffers_are_used_again() {
+        use std::collections::HashSet;
+
+        use crate::gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
+        let opened = GpuSession::open(GpuSpec {
+            backend: if cfg!(target_vendor = "apple") {
+                GpuBackend::Metal
+            } else {
+                GpuBackend::Vulkan
+            },
+            adapter: GpuAdapter::HighPerformance,
+        });
+        let session = match opened {
+            Ok(session) => session,
+            Err(e) if std::env::var_os("PIXL_GPU_REQUIRED").is_none() => {
+                return eprintln!("skipping: {e}");
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let mut rec = super::Recorder::new(&session).expect("a recorder");
+
+        // 300 layers of 300 sizes, two alive at a time: at most two buffers
+        // a class.
+        let (mut made, mut classes) = (HashSet::new(), HashSet::new());
+        let mut under = None;
+        for i in 0..300u64 {
+            let words = 100 + 37 * i;
+            let layer = rec.alloc(words, "layer").expect("a layer");
+            assert_eq!(layer.floats(), words);
+            assert!(layer.buffer.size() >= words * 4);
+            made.insert(layer.buffer.clone());
+            classes.insert(layer.buffer.size());
+            under = Some(layer);
+        }
+        assert!(
+            made.len() <= 2 * classes.len(),
+            "{} buffers, {} classes",
+            made.len(),
+            classes.len()
+        );
+        assert!(rec.spent(under.as_ref().expect("the last")));
+        let also = under.clone();
+        assert!(!rec.spent(also.as_ref().expect("the last")));
+
+        // A buffer queued work names (here a clear) is not written ahead of
+        // it: another is taken until the submit.
+        let first = rec.zeroed(64).expect("zeroed");
+        let named = first.buffer.clone();
+        drop(first);
+        let other = rec.for_writing(64, "upload").expect("another");
+        assert!(other.buffer != named);
+        rec.submit().expect("submits");
+        let again = rec.for_writing(64, "upload").expect("the first");
+        assert!(again.buffer == named);
+
+        // A write to a buffer a queued clear names lands after the clear.
+        let cleared = rec.zeroed(64).expect("zeroed");
+        rec.write(&cleared, 0, &[7]).expect("written");
+        assert_eq!(
+            rec.read(&[(&cleared, 0, 2)]).expect("read"),
+            vec![vec![7, 0]]
+        );
     }
 }

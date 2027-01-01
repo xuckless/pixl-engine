@@ -2434,6 +2434,102 @@ fn a_cached_gpu_render_knows_its_frame() {
     assert_eq!(samples_of(request(&b)), (vec![0.75; n], vec![false]));
 }
 
+/// Uploads alternating with dispatches, past what a recording writes before it
+/// submits (14 layers of 12 MiB): buffers the queued work has finished with are
+/// written again, and no layer is read after another took its room.
+#[test]
+fn uploads_onto_reused_buffers_equal_the_cpu() {
+    const SIDE: u32 = 1024;
+    const LAYERS: u64 = 14;
+    let Some(s) = open() else { return };
+    let mut nodes = Vec::new();
+    let mut under = 1;
+    for k in 1..=LAYERS {
+        nodes.push(node(
+            k,
+            NodeKind::PixelSource(PixelSource {
+                key: format!("layer{k}"),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            }),
+            &[],
+        ));
+        if k > 1 {
+            nodes.push(node(
+                100 + k,
+                NodeKind::Composite(composite::Composite {
+                    blend: Blend {
+                        mode: BlendMode::Normal,
+                        space: GradeSpace::LinearWorking,
+                    },
+                    opacity: 0.5,
+                }),
+                &[("under", under), ("over", k)],
+            ));
+            under = 100 + k;
+        }
+    }
+    let Placement::Gpu(gpu) = on(&s) else {
+        panic!("on() is a whole-GPU placement");
+    };
+    let placement = Placement::PerNode {
+        gpu,
+        cpu_nodes: (1..=LAYERS).map(|k| Uid(u128::from(k))).collect(),
+    };
+    let mut req = request_at(graph(nodes, under), placement, Time::ZERO);
+    for k in 1..=LAYERS {
+        let samples = vec![k as f32 / LAYERS as f32; (SIDE * SIDE * 3) as usize];
+        req.resources.pixels.insert(
+            format!("layer{k}"),
+            Arc::new(CallerPixels {
+                width: SIDE,
+                height: SIDE,
+                channels: 3,
+                samples: PixelSamples::F32(samples),
+            }),
+        );
+    }
+    check_requests(vec![("uploads_onto_reused_buffers".to_string(), req)]);
+}
+
+/// A value the cache keeps keeps its buffer: renders of the same sizes after it
+/// take others.
+#[test]
+fn a_cached_value_is_not_written_over() {
+    let Some(s) = open() else { return };
+    let cache = RenderCache::new(1 << 24);
+    // `over` laid half over 0.25.
+    let request = |over: f32| {
+        let nodes = vec![
+            solid_node(1, [0.25; 3], 1.0, sdr()),
+            solid_node(2, [over; 3], 1.0, sdr()),
+            node(
+                3,
+                NodeKind::Composite(composite::Composite {
+                    blend: Blend {
+                        mode: BlendMode::Normal,
+                        space: GradeSpace::LinearWorking,
+                    },
+                    opacity: 0.5,
+                }),
+                &[("under", 1), ("over", 2)],
+            ),
+        ];
+        let mut req = request_at(graph(nodes, 3), on(&s), Time::ZERO);
+        req.cache = Some(cache.clone());
+        req
+    };
+    let n = (W * H * 3) as usize;
+    assert_eq!(samples_of(request(0.75)).0, vec![0.5; n]);
+    for over in [0.0, 1.0, 0.5] {
+        let _ = samples_of(request(over));
+    }
+    let (kept, hits) = samples_of(request(0.75));
+    assert_eq!(kept, vec![0.5; n]);
+    assert!(hits.contains(&true), "{hits:?}");
+}
+
 /// A render refused by what its counts say is not kept: the same request is
 /// refused again, not answered from the cache.
 #[test]

@@ -940,11 +940,23 @@ F32 ≤ 5e-4, mean ≤ 5e-4); Vote (a demosaic's choice between candidates,
 which may flip where two all but tie, so its bar is the mean: F32 ≤ 5e-6,
 largest ≤ 0.1; measured over three cameras' whole files at 5e-7 and 0.023).
 
+**Buffers** (`device::Pool`). A buffer's room is its length rounded up to a
+size class (from 64 words, quarter steps of a power of two, never past what
+the device binds); `GpuBuffer::floats` stays the length asked, and a cache
+charges the room. A render keeps a free list by class: a buffer goes back to
+it when its last holder drops it, and work recorded later uses it again (one
+queue, in order). The list ends with the render; what is free then, and a
+buffer that outlives it, go to the session, which keeps 256 MiB of them. An upload does not submit:
+the queue's writes run before the work submitted next, so an upload or a
+cleared buffer takes only one the queued work does not name, and a write to
+one it does name submits first. Past 64 MiB of writes since the last submit,
+the recording is submitted.
+
 **Batching.** A render is one recording (`device::Recorder`), submitted
-only when something must come back: a wanted output, a CPU node's input, or
-a measurement that plans what follows (a Dehaze light, a local Laplacian's
-range). Report counts and the check's counters come back with whatever is
-read next, never on their own.
+only when something must come back (a wanted output, a CPU node's input, a
+measurement that plans what follows: a Dehaze light, a local Laplacian's
+range) or when too much is queued or written. Report counts and the check's
+counters come back with whatever is read next, never on their own.
 - *One pass for the edits of several nodes.* A grade whose input nothing
   else reads (one consumer, not an output, not held by the caller's cache)
   is made on that input's own buffer. Its pointwise kernels are functions

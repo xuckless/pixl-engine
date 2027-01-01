@@ -615,7 +615,6 @@ impl Planner<'_> {
             from: Scratchpad::Working,
             at: 0,
             len: u64::from(self.pixels) * 3,
-            what: "denoise: its input, for the noise",
             op: Some(at),
             then: Box::new(move |got| {
                 let mut buf: Vec<f32> = got.iter().map(|v| f32::from_bits(*v)).collect();

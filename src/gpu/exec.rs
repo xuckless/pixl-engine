@@ -80,6 +80,14 @@ mod dev {
             match self.never {}
         }
 
+        pub(crate) fn for_writing(
+            &mut self,
+            _: u64,
+            _: &str,
+        ) -> Result<Arc<GpuBuffer>, PixlError> {
+            match self.never {}
+        }
+
         pub(crate) fn spent(&self, _: &Arc<GpuBuffer>) -> bool {
             match self.never {}
         }
@@ -177,7 +185,7 @@ pub(crate) struct Resident {
 
 impl Resident {
     pub(crate) fn bytes(&self) -> usize {
-        self.buffer.floats as usize * 4
+        self.buffer.held_bytes() as usize
     }
 
     fn pixels(&self) -> u64 {
@@ -298,7 +306,7 @@ impl Direct {
     }
 
     pub(crate) fn upload(&mut self, u: &super::kernels::Upload) -> Result<Resident, PixlError> {
-        let buffer = self.rec.alloc(u.words.len() as u64, "upload")?;
+        let buffer = self.rec.for_writing(u.words.len() as u64, "upload")?;
         self.rec.write(&buffer, 0, &u.words)?;
         Ok(Resident {
             buffer,
@@ -525,7 +533,7 @@ impl Exec {
     pub(crate) fn new(session: &Arc<GpuSession>, checks: Vec<bool>) -> Result<Exec, PixlError> {
         let mut rec = dev::Recorder::new(session)?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
-        let flags = rec.alloc(init.len() as u64, "counters")?;
+        let flags = rec.for_writing(init.len() as u64, "counters")?;
         rec.write(&flags, 0, &init)?;
         Ok(Exec {
             session: session.clone(),
@@ -603,7 +611,7 @@ impl Exec {
             }
         };
         let words = rgb.len() + alpha.map_or(0, <[f32]>::len);
-        let buffer = self.rec.alloc(words as u64, "upload")?;
+        let buffer = self.rec.for_writing(words as u64, "upload")?;
         self.rec
             .write(&buffer, 0, bytemuck::cast_slice::<f32, u32>(rgb))?;
         if let Some(a) = alpha {
@@ -729,7 +737,7 @@ impl Exec {
         }
         let mut uploads = Vec::with_capacity(work.uploads.len());
         for u in &work.uploads {
-            let buffer = self.rec.alloc(u.words.len() as u64, "upload")?;
+            let buffer = self.rec.for_writing(u.words.len() as u64, "upload")?;
             self.rec.write(&buffer, 0, &u.words)?;
             self.transfers.push(Transfer {
                 uid,

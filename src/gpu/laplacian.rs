@@ -279,7 +279,6 @@ pub(crate) fn read(
         from: Scratchpad::Counters,
         at: SPARE_COUNTERS,
         len: 2,
-        what: "tone's base: the luma's range",
         op: Some(op),
         then: Box::new(move |words| after(&l, range(words), depth, sigma, spacing, &t, tone)),
     }
