@@ -1726,7 +1726,7 @@
       ]
     },
     "BoolOp": {
-      "description": "How two filled paths combine in [`boolean`].",
+      "description": "How two filled paths combine in [`boolean_outlines`].",
       "oneOf": [
         {
           "const": "Union",
@@ -24072,7 +24072,7 @@
     },
     "PathBoolean": {
       "additionalProperties": false,
-      "description": "`vector_ops::boolean` of `a` and `b`: union, intersect, subtract (`a`\nminus `b`) or xor. **Not an exact arrangement:** both are rasterised at\n`resolution` samples per canvas pixel and the result is traced by\nmarching squares, so its accuracy is the resolution's. Refused by\n`resolution` when not finite and above 0.",
+      "description": "`vector_ops::boolean_outlines` of `a` and `b`: union, intersect, subtract (`a`\nminus `b`) or xor. **Not an exact arrangement:** both are rasterised at\n`resolution` samples per canvas pixel and the result is traced by\nmarching squares, so its accuracy is the resolution's. Refused by\n`resolution` when not finite and above 0.",
       "properties": {
         "op": {
           "$ref": "#/$defs/BoolOp",
@@ -24167,7 +24167,7 @@
     },
     "PathOffset": {
       "additionalProperties": false,
-      "description": "`vector_ops::offset_path`: the outline moved by `distance` canvas pixels\n(positive grows the filled area, so holes shrink; the path's ops, fill\nrule and `inverted` are kept) with `join` at the vertices. **No self-intersection\ncleanup** (stated in `vector_ops`). Refused by `distance` when not finite.",
+      "description": "`vector_ops::offset_outline`: the outline moved by `distance` canvas pixels\n(positive grows the filled area, so holes shrink; the path's ops, fill\nrule and `inverted` are kept) with `join` at the vertices. **No self-intersection\ncleanup** (stated in `vector_ops`). Refused by `distance` when not finite.",
       "properties": {
         "distance": {
           "description": "Canvas pixels, finite; positive grows the filled area.",
@@ -27323,7 +27323,7 @@
     },
     "RasterImage": {
       "additionalProperties": false,
-      "description": "A PNG, TIFF or JPEG XL (8/16-bit integer) read, its colour resolved and\nlinearised exactly as an overlay's is (an HDR picture is refused), at its\nown pixels with its top-left at the canvas origin. `size` is the\npicture's pixel size, stated because the plan needs the extent before the\nfile is read; a file of another size is refused by `size`. The file is\nread when the node is evaluated.",
+      "description": "A PNG, TIFF or JPEG XL (8/16-bit integer) read, its colour resolved and\nlinearised exactly as an overlay's is (an HDR picture is refused), at its\nown pixels with its top-left at the canvas origin. `size` is the\npicture's pixel size, stated because the plan needs the extent before the\nfile is read; a file of another size is refused by `size`. The file is\nread when the node is evaluated. On a GPU its samples are uploaded as\nstored and read there (`frame_unpack`); a file with an ICC profile has no\nkernel.",
       "properties": {
         "size": {
           "description": "`[width, height]` of the picture.",
@@ -34518,7 +34518,7 @@
     },
     "VectorStroke": {
       "additionalProperties": false,
-      "description": "A shape stroke (Photoshop's shape Stroke options, after PhotoCraft's\n`ShapeStroke`): every field stated by the caller. Dash lengths and the\ndash offset are in multiples of `width`, as Photoshop states them.\n\nRendered by the **distance-band method**, a stated deviation from\nPhotoCraft's outline stroke (union of quads/wedges/caps, miter-limit\nbevel fallback, area-exact round arcs): coverage here is a pixel's\nsigned distance to the flattened path edge tested against the band\n`align` names, so joins render round (segment union) whatever `join`\nstates, and a dashed stroke is centred with butt dash ends. The fill\nlikewise uses signed-distance coverage (`clamp(0.5 − signed_dist)`)\nrather than PhotoCraft's exact-area scanline. Curve flattening is the\nfixed deterministic rule on [`flatten`] below (each cubic subdivided\n`clamp(ceil(control-polygon-length / 2px), 1, 64)` times), not\nPhotoCraft's tolerance-bound uniform subdivision. A stated\n`width_profile` scales the band by the nearest segment's arc-length\nfraction along its subpath (see the field).",
+      "description": "A shape stroke (Photoshop's shape Stroke options, after PhotoCraft's\n`ShapeStroke`): every field stated by the caller. Dash lengths and the\ndash offset are in multiples of `width`, as Photoshop states them.\n\nRendered by the **distance-band method**, a stated deviation from\nPhotoCraft's outline stroke (union of quads/wedges/caps, miter-limit\nbevel fallback, area-exact round arcs): coverage here is a pixel's\nsigned distance to the flattened path edge tested against the band\n`align` names, so joins render round (segment union) whatever `join`\nstates, and a dashed stroke is centred with butt dash ends. The fill\nlikewise uses signed-distance coverage (`clamp(0.5 − signed_dist)`)\nrather than PhotoCraft's exact-area scanline. Curve flattening is the\nfixed deterministic rule on [`flatten`] below (each cubic subdivided\n`clamp(ceil(control-polygon-length / 2px), 1, 64)` times), not\nPhotoCraft's tolerance-bound uniform subdivision. A stated\n`width_profile` scales the band by the arc-length fraction along\nits subpath (see the field).",
       "properties": {
         "align": {
           "$ref": "#/$defs/StrokeAlign",
@@ -34573,7 +34573,7 @@
               "type": "null"
             }
           ],
-          "description": "An optional variable-width profile: the stroke width at a point\nis `width` times the profile's multiplier at that point's\narc-length fraction along its subpath (`0` at the subpath start,\n`1` at its end; a closed subpath measures around the loop). The\nlive rasteriser applies it by the nearest segment's fraction;\n`crate::vector_ops::outline_stroke` outlines it, the width\nread at each vertex. `None` is a constant width."
+          "description": "An optional variable-width profile: the stroke width at a point\nis `width` times the profile's multiplier at that point's\narc-length fraction along its subpath (`0` at the subpath start,\n`1` at its end; a closed subpath measures around the loop). The\nlive rasteriser covers what any point of the path reaches with its\nown width;\n`crate::vector_ops::outline_stroke` outlines it, the width\nread at each vertex. `None` is a constant width."
         }
       },
       "required": [

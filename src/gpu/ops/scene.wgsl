@@ -961,8 +961,8 @@ fn body(t: u32, _x: i32, _y: i32) {
                     // Its place is before all as far as it, which are earlier
                     // entries; each of those moves one on, the last of eight
                     // out.
-                    let a = near_e == vec4<u32>(SCENE_NONE) | near_d >= vec4<f32>(at);
-                    let b = far_e == vec4<u32>(SCENE_NONE) | far_d >= vec4<f32>(at);
+                    let a = (near_e == vec4<u32>(SCENE_NONE)) | (near_d >= vec4<f32>(at));
+                    let b = (far_e == vec4<u32>(SCENE_NONE)) | (far_d >= vec4<f32>(at));
                     more = more || far_e.w != SCENE_NONE;
                     let after_a = vec4<bool>(false, a.xyz);
                     let after_b = vec4<bool>(a.w, b.xyz);
