@@ -505,6 +505,16 @@ impl Fill {
     }
 }
 
+/// The widest `stroke` gets anywhere along a path, in canvas pixels.
+pub(crate) fn widest(stroke: &VectorStroke) -> f64 {
+    let points = stroke.width_profile.iter().flat_map(|p| &p.points);
+    let most = points
+        .map(|&(_, times)| f64::from(times))
+        .reduce(f64::max)
+        .unwrap_or(1.0);
+    f64::from(stroke.width) * most
+}
+
 /// What a stroke's term reads of a segment besides its ends.
 struct Along {
     /// The arc length along the run where it begins.
@@ -536,12 +546,7 @@ impl<'a> Stroke<'a> {
         cancel: Cancel,
         field: &str,
     ) -> Result<Stroke<'a>, PixlError> {
-        let points = stroke.width_profile.iter().flat_map(|p| &p.points);
-        let most = points
-            .map(|&(_, times)| f64::from(times))
-            .reduce(f64::max)
-            .unwrap_or(1.0);
-        let widest = f64::from(stroke.width) * most;
+        let widest = widest(stroke);
         // A band beside its loop reaches the whole width from it.
         let band = match stroke.align {
             StrokeAlign::Centre => widest / 2.0,

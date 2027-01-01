@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
 use crate::document::{ResolvedPaint, VectorPaint, flatten, validate_paint};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::vector_tiles::Fill;
 
 /// The path's interior (its own fill rule, `inverted` honoured), by signed
@@ -44,6 +46,14 @@ impl Op for VectorFill {
     }
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+    fn ink(&self) -> Option<Ink> {
+        // The edge's ramp is half a canvas pixel; one leaves the devices room.
+        Some(Ink::Path {
+            canvas: self.canvas,
+            grow: 1.0,
+            inverts: true,
+        })
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {

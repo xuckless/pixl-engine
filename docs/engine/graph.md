@@ -161,7 +161,8 @@ resolved payload's JSON, the identity of every resource it names (the `Arc`,
 not its bytes: new content under a key is a new `Arc` and a miss; a
 `FrameProvider` or plug-in must answer the same for the same request), the
 length and modification time of every file path it states, the inputs'
-`(port, key)`, rect, scale, and the
+`(port, key)`, rect, scale, whether it
+was made on its ink alone, and the
 time only when the node (a non-`Constant` curve, `time_varying`) or
 anything upstream varies. A resource key is hashed, not what it holds: a
 changed still, file or picture needs a new key. A GPU frame is the
@@ -362,7 +363,27 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
   dense for that takes tiles of 32, 64, and so on, up to one list for the whole
   picture. Past what the device binds, the render is refused by `placement`.
 - The node's extent is still the whole canvas (a `Geometry` is not plan-time);
-  a pixel far from the path reads an empty list.
+  what is made of it may be less (below).
+
+**A picture is made where it can be anything but clear** (`Op::ink`). Planning
+takes extents and rectangles from the payloads as before. When a node is about
+to be made, its inputs' values are at hand, and one that only `Composite`s read
+(never an output) has its rectangle cut to its ink:
+
+- `VectorFill`, `VectorStroke`: the flattened path's box, cut to the canvas,
+  grown by a canvas pixel for a fill and by the stroke's widest width and a
+  pixel for a stroke (past every cap, join and aligned band). An inverted fill
+  is the canvas.
+- `Composite`: where its `under` and `over` lie, so a fill under a stroke stays
+  the size of the two.
+- Nothing there at all (an empty path, a shape off the canvas or outside the
+  region) is one clear pixel: no rectangle is empty.
+
+Outside the ink the picture is colour 0 and alpha 0, which is what a cut pads
+with and where a composite keeps `under`, so no sample differs. Every other
+reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
+handed the whole rectangle it asked for, and extents do not change. The
+`NodeReport`'s `rect` is what was made; the key says it was cut.
 
 Path contracts: `PathBoolean` and `PathOutlineStroke` emit one component per
 shape, later loops `Join`ed, so their holes are holes; a boolean of `inverted`

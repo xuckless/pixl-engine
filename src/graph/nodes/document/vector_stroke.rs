@@ -6,7 +6,9 @@ use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
 use crate::document::VectorStroke as Stroke;
 use crate::document::{ResolvedPaint, flatten, stroke_runs, validate_stroke};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::vector_tiles;
 
 /// The path's stroke band (`stroke.align` against the flattened outline,
@@ -44,6 +46,15 @@ impl Op for VectorStroke {
     }
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+    fn ink(&self) -> Option<Ink> {
+        // The widest width bounds every cap, join and aligned band
+        // (`vector_tiles::Stroke::new`'s reach), a pixel past it.
+        Some(Ink::Path {
+            canvas: self.canvas,
+            grow: vector_tiles::widest(&self.stroke) + 1.0,
+            inverts: false,
+        })
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {
