@@ -1,9 +1,22 @@
 // `mask_raster::feather`'s three box passes each way, in its own fixed point
-// (`to_fixed`, `divide`, `from_fixed`), each by running sums: one thread
-// takes a run of `feather_run()` consecutive samples of a line, adds its
-// first window's taps, then slides (the entering tap added, the leaving one
-// dropped), so a sample costs O(1) whatever the radius. Thread t takes line
-// t % lines, so neighbouring threads are neighbouring lines.
+// (`to_fixed`, `divide`, `from_fixed`), each by running sums, O(1) a sample
+// whatever the radius. The sums are exact integers, so the two ways of
+// walking a line give the same words.
+//
+// Down a column (`pass_y`), one thread takes a run of `feather_run()`
+// consecutive samples of a line, adds its first window's taps, then slides
+// (the entering tap added, the leaving one dropped). Thread t takes line
+// t % lines, so neighbouring threads are neighbouring columns and read one
+// row's neighbours.
+//
+// Along a row (`pass_x`) that walk would put 256 rows under a group, a line
+// of cache each, so a group takes one run of one row instead (`run` a
+// multiple of 256) and sums 256 samples at a time by prefix: each thread
+// reads the taps entering and leaving its own sample, neighbours in memory,
+// and `prefix_stretch` adds them up. Rearranging the rows and runs among
+// the threads instead would leave each thread a run of its own, 64 samples
+// or more from the next, so still a line of cache a thread; reading a run
+// and its reach into workgroup memory would not fit every radius.
 //
 // The input is put on the grid once, as the first pass reads it. Between
 // passes the i32 words lie bitcast in the f32 buffers (the scratch, then the
@@ -132,52 +145,106 @@ fn tap(axis: u32, k: u32) -> vec2<u32> {
     return wide(fixed_of(src_word(0u, k)));
 }
 
-// Thread t's run of pass `axis`.
-fn slide(t: u32, axis: u32) {
-    let d = out_desc();
-    var len = d.w;
-    var lines = d.h;
-    var line_step = d.w;
-    var along = 1u;
-    if (axis == 1u) {
-        len = d.h;
-        lines = d.w;
-        line_step = 1u;
-        along = d.w;
+// The taps sample `i` of a line of `len` divides by, in pass `axis`.
+fn taps_of(axis: u32, i: u32, len: u32) -> u32 {
+    let r = feather_radius();
+    var n = 2u * r + 1u;
+    if (feather_extend(2u * axis) == 1.0 && i < r) {
+        n -= r - i;
     }
-    let base = (t % lines) * line_step;
-    let first = (t / lines) * feather_run();
+    if (feather_extend(2u * axis + 1u) == 1.0 && i + r > len - 1u) {
+        n -= i + r - (len - 1u);
+    }
+    return n;
+}
+
+// A group is a run of a row. p[0] is 256 × rows × runs.
+@compute @workgroup_size(256)
+fn pass_x(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) j: u32,
+) {
+    let g = wg.x + wg.y * groups.x;
+    if (g >= p[0] / 256u) {
+        return;
+    }
+    let d = out_desc();
+    let len = d.w;
+    let base = (g % d.h) * len;
+    let first = (g / d.h) * feather_run();
+    let end = min(first + feather_run(), len);
+    let r = feather_radius();
+    // The run's first window, its taps split among the group.
+    let lo = select(0u, first - r, first >= r);
+    let hi = min(first + r, len - 1u);
+    var opening = vec2<u32>(0u, 0u);
+    for (var i = lo + j; i <= hi; i += 256u) {
+        opening = add64(opening, tap(0u, base + i));
+    }
+    stretch[j] = vec3<u32>(opening, 0u);
+    prefix_stretch(j);
+    var sum = stretch[255].xy;
+    workgroupBarrier();
+    // `sum` is the window of the sample before the stretch (the run's first
+    // window at its start); each sample adds the step from its neighbour's.
+    for (var at = first; at < end; at += 256u) {
+        let i = at + j;
+        var delta = vec2<u32>(0u, 0u);
+        if (i > first && i < end) {
+            if (i + r < len) {
+                delta = tap(0u, base + i + r);
+            }
+            if (i > r) {
+                let gone = tap(0u, base + i - r - 1u);
+                delta = add64(delta, add64(~gone, vec2<u32>(1u, 0u)));
+            }
+        }
+        stretch[j] = vec3<u32>(delta, 0u);
+        prefix_stretch(j);
+        if (i < end) {
+            let m = mean_of(add64(sum, stretch[j].xy), taps_of(0u, i, len));
+            tmp[base + i] = bitcast<f32>(m);
+        }
+        sum = add64(sum, stretch[255].xy);
+        workgroupBarrier();
+    }
+}
+
+// A thread is a run of a column.
+@compute @workgroup_size(256)
+fn pass_y(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let t = thread_index(gid, groups);
+    if (t >= p[0]) {
+        return;
+    }
+    let d = out_desc();
+    let len = d.h;
+    let base = t % d.w;
+    let along = d.w;
+    let first = (t / d.w) * feather_run();
     let end = min(first + feather_run(), len);
     let r = feather_radius();
     var sum = vec2<u32>(0u, 0u);
     let lo = select(0u, first - r, first >= r);
     let hi = min(first + r, len - 1u);
     for (var i = lo; i <= hi; i++) {
-        sum = add64(sum, tap(axis, base + i * along));
+        sum = add64(sum, tap(1u, base + i * along));
     }
     for (var i = first; i < end; i++) {
         if (i > first) {
             // [i - 1 - r, i - 1 + r] becomes [i - r, i + r].
             if (i + r < len) {
-                sum = add64(sum, tap(axis, base + (i + r) * along));
+                sum = add64(sum, tap(1u, base + (i + r) * along));
             }
             if (i > r) {
-                let gone = tap(axis, base + (i - r - 1u) * along);
+                let gone = tap(1u, base + (i - r - 1u) * along);
                 sum = add64(sum, add64(~gone, vec2<u32>(1u, 0u)));
             }
         }
-        var n = 2u * r + 1u;
-        if (feather_extend(2u * axis) == 1.0 && i < r) {
-            n -= r - i;
-        }
-        if (feather_extend(2u * axis + 1u) == 1.0 && i + r > len - 1u) {
-            n -= i + r - (len - 1u);
-        }
-        let m = mean_of(sum, n);
+        let m = mean_of(sum, taps_of(1u, i, len));
         let k = base + i * along;
-        if (axis == 0u) {
-            tmp[k] = bitcast<f32>(m);
-        } else if (feather_last() == 1u) {
+        if (feather_last() == 1u) {
             let v = float_of(m);
             if (v < 1e-6) {
                 dst[k] = 0.0;
@@ -187,21 +254,5 @@ fn slide(t: u32, axis: u32) {
         } else {
             dst[k] = bitcast<f32>(m);
         }
-    }
-}
-
-@compute @workgroup_size(256)
-fn pass_x(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let t = thread_index(gid, groups);
-    if (t < p[0]) {
-        slide(t, 0u);
-    }
-}
-
-@compute @workgroup_size(256)
-fn pass_y(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let t = thread_index(gid, groups);
-    if (t < p[0]) {
-        slide(t, 1u);
     }
 }

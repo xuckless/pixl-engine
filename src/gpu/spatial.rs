@@ -213,7 +213,7 @@ impl Planner<'_> {
     fn spread(&mut self, r: usize) {
         let size = self.frame();
         for _ in 0..3 {
-            box_mean(&mut self.program.steps, 0, self.pixels, size, r, 0);
+            box_mean(&mut self.program.steps, 0, self.pixels, size, r, 0, 1);
         }
     }
 
@@ -275,7 +275,7 @@ impl Planner<'_> {
         .fold(0, |z, (_, side)| z | side);
         let size = self.frame();
         for _ in 0..if r > 0 { 3 } else { 0 } {
-            box_mean(&mut self.program.steps, k, scratch, size, r, zeros);
+            box_mean(&mut self.program.steps, k, scratch, size, r, zeros, 1);
         }
         Ok(k)
     }
@@ -390,7 +390,7 @@ impl Planner<'_> {
         let size = self.frame();
         let average = |steps: &mut Vec<Step>| {
             for plane in [mean, square] {
-                box_mean(steps, plane, scratch, size, r, 0);
+                box_mean(steps, plane, scratch, size, r, 0, 1);
             }
         };
         average(&mut self.program.steps);
@@ -664,9 +664,11 @@ impl Planner<'_> {
         }
         let (n, luma, window, r) = (self.pixels, stage.luma, self.window, plan.radius_px);
         dehaze::counts(r, window, &format!("{field}.smoothing"))?;
-        let cells = dehaze::guided_planes(r, window) / 5;
+        let (lw, lh) = dehaze::cells(r, window);
+        let cells = (lw * lh) as u64;
         let past = inner.program.planes;
-        self.room(past + 8 * u64::from(n) + 9 * cells)?;
+        let guided = dehaze::guided_planes(r, window);
+        self.room(past + 8 * u64::from(n) + 4 * cells + guided)?;
         let (past, cells) = (past as u32, cells as u32);
         let plane = |k: u32| past + k * n;
         let (input, scratch) = (plane(0), plane(8) + 4 * cells);

@@ -309,8 +309,10 @@ pub(crate) enum Kernel {
     /// a colour, 0.0 not), for the tests alone.
     GuardBits,
     /// Dehaze (Pass 116e, `dehaze.wgsl`): a plane's exact box mean along
-    /// its lines, then its steps in order.
+    /// its columns, and (`box_rows`) the same along its rows, then its steps
+    /// in order.
     BoxRuns,
+    BoxRows,
     DehazeDark,
     MinBlocks,
     MinOut,
@@ -371,7 +373,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 82] = [
+    pub(crate) const ALL: [Kernel; 83] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -403,6 +405,7 @@ impl Kernel {
         Kernel::GuardStep,
         Kernel::GuardBits,
         Kernel::BoxRuns,
+        Kernel::BoxRows,
         Kernel::DehazeDark,
         Kernel::MinBlocks,
         Kernel::MinOut,
@@ -527,6 +530,7 @@ impl Kernel {
             | Kernel::LightCut
             | Kernel::LightList
             | Kernel::BoxRuns
+            | Kernel::BoxRows
             | Kernel::MinBlocks
             | Kernel::MinOut
             | Kernel::DehazeT
@@ -590,6 +594,7 @@ impl Kernel {
             Kernel::GuardStep => "guard_step",
             Kernel::GuardBits => "guard_bits",
             Kernel::BoxRuns => "box_runs",
+            Kernel::BoxRows => "box_rows",
             Kernel::DehazeDark => "dehaze_dark",
             Kernel::MinBlocks => "min_blocks",
             Kernel::MinOut => "min_out",
@@ -885,6 +890,23 @@ pub(crate) const COUNTER_WORDS: u64 = 11;
 
 /// Threads per workgroup, as the kernels declare.
 pub(crate) const WORKGROUP: u32 = 256;
+
+/// `common.wgsl`'s `prefix_stretch` over what a group's threads hold, step
+/// for step, for the tests that run its callers.
+#[cfg(test)]
+pub(crate) fn prefix_stretch<T: Copy>(stretch: &mut [T; 256], add: impl Fn(T, T) -> T) {
+    for j in 0..16 {
+        for k in 16 * j + 1..16 * j + 16 {
+            stretch[k] = add(stretch[k - 1], stretch[k]);
+        }
+    }
+    for k in (31..256).step_by(16) {
+        stretch[k] = add(stretch[k - 16], stretch[k]);
+    }
+    for j in (16..256).filter(|j| j % 16 != 15) {
+        stretch[j] = add(stretch[(j & 0xf0) - 1], stretch[j]);
+    }
+}
 
 /// The workgroups a dispatch of `threads` threads takes, 256 to a group,
 /// as `[x, y]` with `x ≤ max_groups` (the kernels fold `y` back with

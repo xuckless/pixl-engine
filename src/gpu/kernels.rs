@@ -18,7 +18,7 @@ use super::spec::{
     STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
     kernel_word,
 };
-use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
+use super::{GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
 use crate::cancel::Cancel;
 use crate::color::ColourSpaceRef;
 use crate::color::cms::{self, AnalyticParts};
@@ -1689,11 +1689,27 @@ pub(super) fn boxes(
             "past the window the GPU's box mean divides by (65535 samples a side); run this node on the CPU (Placement::PerNode)",
         ));
     }
-    let run = (2 * r + 1).max(64) as u32;
+    let window = 2 * r as u32 + 1;
+    // Across, a group is a run of a row, so a run is whole stretches of 256;
+    // down, a thread is a run of a column.
+    let (across, down) = (window.next_multiple_of(WORKGROUP), window.max(64));
     let (w, h) = (s.rect.width, s.rect.height);
+    let rows = h
+        .checked_mul(w.div_ceil(across))
+        .and_then(|groups| groups.checked_mul(WORKGROUP))
+        .ok_or_else(|| {
+            PixlError::invalid(
+                cx.field,
+                "more rows than a GPU dispatch counts; run this node on the CPU (Placement::PerNode)",
+            )
+        })?;
     let mut steps = Vec::new();
     for round in 0..3 {
-        for (entry, lines, len) in [("pass_x", h, w), ("pass_y", w, h)] {
+        let passes = [
+            ("pass_x", rows, across),
+            ("pass_y", w * h.div_ceil(down), down),
+        ];
+        for (entry, threads, run) in passes {
             let fields = FEATHER
                 .pack()
                 .u("radius", r as u32)
@@ -1704,7 +1720,7 @@ pub(super) fn boxes(
             steps.push(Step::Kernel(KernelStep {
                 spec: &FEATHER,
                 entry,
-                threads: Threads::Count(lines * len.div_ceil(run)),
+                threads: Threads::Count(threads),
                 dst: Buf::Work(0),
                 sources: [Some(Buf::Input(k)), None, None],
                 fields: fields.done()?,
@@ -2939,19 +2955,27 @@ mod tests {
         assert!(fell > 0, "no tie fell short: the cases miss what they test");
     }
 
-    /// The device's passes, run by run, against `mask_raster::feather`: radii
-    /// to past the line, sides no multiple of a run, both edge rules.
+    /// The device's passes against `mask_raster::feather`, `pass_x` group by
+    /// group and `pass_y` thread by thread: radii of 1, past a stretch of 256
+    /// and past the line, sides no multiple of a run, one-sample sides, both
+    /// edge rules.
     #[test]
     fn the_runs_are_the_cpus_feather() {
         use crate::color::mask::FeatherEdge;
         use crate::color::mask_raster::{self, Edges};
+        use crate::gpu::prefix_stretch;
         let mut s = 5u64;
         for (w, h, r) in [
             (97, 61, 1),
             (331, 203, 7),
             (331, 203, 100),
             (300, 5, 40),
+            (700, 9, 1),
+            (1100, 5, 200),
+            (270, 4, 400),
             (1, 70, 7),
+            (70, 1, 7),
+            (1, 1, 1),
             (9, 130, 100),
         ] {
             let plane: Vec<f32> = (0..w * h)
@@ -2962,35 +2986,70 @@ mod tests {
                 mask_raster::feather(&mut want, w, h, r, Edges::all(edge), 2);
                 let mut words: Vec<u32> = plane.iter().map(|v| fixed_of(v.to_bits())).collect();
                 let mut other = vec![0u32; w * h];
-                let run = (2 * r + 1).max(64);
+                let taps = |i: usize, len: usize| {
+                    let mut n = 2 * r + 1;
+                    if edge == FeatherEdge::Extend {
+                        n -= r.saturating_sub(i);
+                        n -= (i + r).saturating_sub(len - 1);
+                    }
+                    n as u32
+                };
                 for _ in 0..3 {
-                    for (lines, len, line_step, along) in [(h, w, w, 1), (w, h, 1, w)] {
-                        for t in 0..lines * len.div_ceil(run) {
-                            let base = (t % lines) * line_step;
-                            let first = (t / lines) * run;
-                            let at = |i: usize| i64::from(words[base + i * along] as i32);
-                            let mut sum: i64 = (first.saturating_sub(r)..=(first + r).min(len - 1))
-                                .map(at)
-                                .sum();
-                            for i in first..(first + run).min(len) {
-                                if i > first {
-                                    if i + r < len {
-                                        sum += at(i + r);
+                    let run = (2 * r + 1).next_multiple_of(256);
+                    for g in 0..h * w.div_ceil(run) {
+                        let base = (g % h) * w;
+                        let first = (g / h) * run;
+                        let end = (first + run).min(w);
+                        let at = |i: usize| i64::from(words[base + i] as i32);
+                        let (lo, hi) = (first.saturating_sub(r), (first + r).min(w - 1));
+                        let mut stretch: [i64; 256] = std::array::from_fn(|j| {
+                            (lo + j..=hi).step_by(256).map(at).sum()
+                        });
+                        prefix_stretch(&mut stretch, |a, b| a + b);
+                        let mut sum = stretch[255];
+                        for from in (first..end).step_by(256) {
+                            let mut stretch: [i64; 256] = std::array::from_fn(|j| {
+                                let i = from + j;
+                                let mut delta = 0;
+                                if i > first && i < end {
+                                    if i + r < w {
+                                        delta = at(i + r);
                                     }
                                     if i > r {
-                                        sum -= at(i - r - 1);
+                                        delta -= at(i - r - 1);
                                     }
                                 }
-                                let mut n = 2 * r + 1;
-                                if edge == FeatherEdge::Extend {
-                                    n -= r.saturating_sub(i);
-                                    n -= (i + r).saturating_sub(len - 1);
-                                }
-                                other[base + i * along] = mean_of(sum, n as u32);
+                                delta
+                            });
+                            prefix_stretch(&mut stretch, |a, b| a + b);
+                            for i in from..(from + 256).min(end) {
+                                other[base + i] = mean_of(sum + stretch[i - from], taps(i, w));
                             }
+                            sum += stretch[255];
                         }
-                        std::mem::swap(&mut words, &mut other);
                     }
+                    std::mem::swap(&mut words, &mut other);
+                    let run = (2 * r + 1).max(64);
+                    for t in 0..w * h.div_ceil(run) {
+                        let base = t % w;
+                        let first = (t / w) * run;
+                        let at = |i: usize| i64::from(words[base + i * w] as i32);
+                        let mut sum: i64 = (first.saturating_sub(r)..=(first + r).min(h - 1))
+                            .map(at)
+                            .sum();
+                        for i in first..(first + run).min(h) {
+                            if i > first {
+                                if i + r < h {
+                                    sum += at(i + r);
+                                }
+                                if i > r {
+                                    sum -= at(i - r - 1);
+                                }
+                            }
+                            other[base + i * w] = mean_of(sum, taps(i, h));
+                        }
+                    }
+                    std::mem::swap(&mut words, &mut other);
                 }
                 let got = words.iter().map(|&v| {
                     let f = float_of(v);

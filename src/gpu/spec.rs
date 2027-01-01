@@ -1376,7 +1376,8 @@ pub(crate) static RAMP: OpSpec = OpSpec {
 
 /// A three-pass box blur in each direction with each side's rule
 /// (`mask_raster::feather`) in its fixed point, by running sums over runs of
-/// `run` samples, the last pass snapping below 1e-6 to 0 and above 1 to 1.
+/// `run` samples (across, a group to a run, summed by prefix; down, a thread
+/// to a run), the last pass snapping below 1e-6 to 0 and above 1 to 1.
 /// `PlaneFeather`, `PlaneSmooth`.
 pub(crate) static FEATHER: OpSpec = OpSpec {
     name: "feather",
