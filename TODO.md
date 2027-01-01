@@ -220,7 +220,7 @@ where it says "known".
 | # | What is slow | Measured | Cause | Fix |
 |---|---|---|---|---|
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
-| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills; it grows faster than the paths do | Profile, then bound each fill to its path and keep what did not change |
+| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
