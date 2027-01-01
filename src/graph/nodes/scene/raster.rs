@@ -1982,7 +1982,10 @@ fn device_card<T>(
     // counted from the nearest box.
     let from = if p.perspective { 0.0 } else { near };
     let span = (far - from).max(1e-30);
-    let z = [from as f32, 0.5f64.powi(span.log2().ceil() as i32 + 1) as f32];
+    let z = [
+        from as f32,
+        0.5f64.powi(span.log2().ceil() as i32 + 1) as f32,
+    ];
     DeviceCard {
         table,
         centre: [p.centre[0] - rect.x as f64, p.centre[1] - rect.y as f64],
