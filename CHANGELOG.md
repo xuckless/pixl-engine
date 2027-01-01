@@ -18,6 +18,10 @@
   change that breaks it fails the check.
 * **Node:** a wrapper over the C interface in `bindings/node`, built from source and
   not published.
+* **Every public item is documented**, with its unit, its range and what is refused.
+* **The kernels run on WebGPU:** the parity suite passes on Dawn, Chrome's WebGPU, on an
+  RTX 5060 (`webgpu-mirror`, a test instrument). The engine itself is not built for the
+  web yet.
 * **Codecs and camera RAW are Cargo features**, with a named set for each platform. A
   format left out of a build is refused by the feature that reads it.
 * **`Resources::empty()`**: resources with nothing under any key.
@@ -39,6 +43,12 @@
 * `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
   sampler states `coordinates`, and a mesh `second_uvs`.
 * Two variables of one name in a set of tokens are refused.
+* One spelling, **colour**, in every public name and JSON field: `ColorPolicy` is
+  `ColourPolicy`, `ColorSpaceRef` `ColourSpaceRef`, `ColorSource` `ColourSource`,
+  `ColorReport` `ColourReport`, `AddColor` `AddColour`, `SelectiveColor`
+  `SelectiveColour`, `ColorGrade` `ColourGrade`, the blend modes `Colour`,
+  `ColourBurn`, `ColourDodge`, `DarkerColour` and `LighterColour`, `PixlError::Color`
+  `PixlError::Colour`, and every field `color` is `colour`.
 * `Subsampling::None`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `Chroma::Full`, `Wide`, `Half` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `FrameChroma::Full`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
@@ -56,7 +66,8 @@
   `synthesised` are removed (none was ever set).
 * Glyph `rotation` (radians) is `rotation_radians`.
 * `Cloth::stretch` and `bend` are `stretch_compliance` and `bend_compliance`.
-* The text `LayoutSpec` is `TextLayoutSpec`; `SelectiveColour` is `ColourFamily`.
+* The text `LayoutSpec` is `TextLayoutSpec`; the enum of nine families, `SelectiveColour`
+  until now, is `ColourFamily`.
 * `pixels_under_min_dot_nonzero` is `samples_under_min_dot`.
 * `StrokeAlign::Center` and `FrameSiting::Center` are `Centre`.
 * `TextFont::Builtin` and `Caller`, `GlyphFont` and `GlyphDef` are removed: they were
