@@ -73,6 +73,9 @@
   (`gpu_prepare` in C) compiles the rest on threads the caller gives.
 * **Bringing a picture back to the CPU** costs less than half: the buffers it lands in are kept
   between renders, and it is copied out on the caller's threads.
+* **Reflections on the GPU** trace in about six tenths of the time: the tree of triangles is split
+  where its boxes come out smallest, and a ray walks the nearer one first. A 3D triangle's depth
+  is made only where something is compared with it.
 * **Large graphs:** a render borrows each node's payload, no longer copying it, asks a node's
   ports and validity once, and writes a field's name only to refuse it. A value a zoom cannot
   change (an outline, laid out text, a transform) is found again at every scale.

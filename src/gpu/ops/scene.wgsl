@@ -624,6 +624,18 @@ struct SceneMet {
     back: bool,
 }
 
+// Where the ray meets box `k`, and 1 where that is no farther than `limit`.
+fn scene_enters(k: u32, origin: vec3<f32>, inverse_way: vec3<f32>, limit: f32) -> vec2<f32> {
+    let b = scene_tree() + k * SCENE_BOX;
+    let a = (vec3<f32>(scene_m(b), scene_m(b + 1u), scene_m(b + 2u)) - origin) * inverse_way;
+    let z = (vec3<f32>(scene_m(b + 4u), scene_m(b + 5u), scene_m(b + 6u)) - origin) * inverse_way;
+    let low = min(a, z);
+    let high = max(a, z);
+    let near = max(max(low.x, low.y), max(low.z, 0.0));
+    let far = min(min(high.x, high.y), min(high.z, limit));
+    return vec2<f32>(near, select(0.0, 1.0, near <= far));
+}
+
 // `reflections::Ray::nearest`: the first triangle past `(after_t,
 // after_face)` where `after`, equal distances by number.
 fn scene_nearest(origin: vec3<f32>, way: vec3<f32>, after: bool, after_t: f32, after_face: u32) -> SceneMet {
@@ -642,27 +654,38 @@ fn scene_nearest(origin: vec3<f32>, way: vec3<f32>, after: bool, after_t: f32, a
     let shear = vec3<f32>(way[kx] / way[kz], way[ky] / way[kz], 1.0 / way[kz]);
     let inverse_way = select(vec3<f32>(1e20, 1e20, 1e20), 1.0 / way, size > vec3<f32>(1e-20, 1e-20, 1e-20));
     var best = SceneMet(false, 3.4e38, 0u, 0u, vec3<f32>(0.0, 0.0, 0.0), false);
+    // The boxes met and not walked yet, and where each is met. Of two the nearer
+    // is walked first, so that what it holds hides the other.
     var stack: array<u32, 32>;
+    var from_t: array<f32, 32>;
     var top = select(1u, 0u, scene_tree() == scene_leaves());
     stack[0] = 0u;
+    from_t[0] = 0.0;
     while (top > 0u) {
         top -= 1u;
-        let b = scene_tree() + stack[top] * SCENE_BOX;
-        let a = (vec3<f32>(scene_m(b), scene_m(b + 1u), scene_m(b + 2u)) - origin) * inverse_way;
-        let z = (vec3<f32>(scene_m(b + 4u), scene_m(b + 5u), scene_m(b + 6u)) - origin) * inverse_way;
-        let low = min(a, z);
-        let high = max(a, z);
-        let near = max(max(low.x, low.y), max(low.z, 0.0));
-        let far = min(min(high.x, high.y), min(high.z, best.t));
-        if (!(near <= far)) {
+        if (from_t[top] > best.t) {
             continue;
         }
+        let b = scene_tree() + stack[top] * SCENE_BOX;
         let first = src0[b + 3u];
         let count = src0[b + 7u];
         if (count == 0u) {
-            stack[top] = first;
-            stack[top + 1u] = first + 1u;
-            top += 2u;
+            let one = scene_enters(first, origin, inverse_way, best.t);
+            let two = scene_enters(first + 1u, origin, inverse_way, best.t);
+            let swapped = one.x < two.x;
+            let far = select(one, two, swapped);
+            let near = select(two, one, swapped);
+            let last = select(first, first + 1u, swapped);
+            if (far.y == 1.0) {
+                stack[top] = last;
+                from_t[top] = far.x;
+                top += 1u;
+            }
+            if (near.y == 1.0) {
+                stack[top] = 2u * first + 1u - last;
+                from_t[top] = near.x;
+                top += 1u;
+            }
             continue;
         }
         for (var k = first; k < first + count; k++) {
@@ -876,9 +899,11 @@ fn body(t: u32, _x: i32, _y: i32) {
                 }
                 // The pass has tested the sample: the nearest of the card's.
                 let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
-                let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
-                let h = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s)));
-                depth[s] = h.depth;
+                // Asked only by what the lists hold here.
+                if (first < last) {
+                    let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                    depth[s] = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s))).depth;
+                }
                 numbers[s] = src1[r + 18u];
                 nearest[s] = r;
                 found[s] = true;
