@@ -235,6 +235,9 @@ where it says "known".
 - Video: a scrub to a random frame, and a grade dragged while it plays; the host's
   decode and the engine together.
 - Any use held for ten minutes, for heat and memory.
+- Each use's processor load, graphics load, graphics memory, power and heat, beside
+  its speed: sampled from outside once a second, from `vector_live` on.
+- The start: from opening the engine to the first picture.
 - An M2 Pro, then a phone.
 
 Not speed, found on the way: `roster_golden` uses a picture that states no colour and
