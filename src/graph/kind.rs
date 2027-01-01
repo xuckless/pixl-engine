@@ -8,7 +8,10 @@ use std::sync::{Arc, OnceLock};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use super::{NodeKind, ParamCurve};
+use std::borrow::Cow;
+
+use super::{NodeKind, Op, ParamCurve, PortSpec};
+use crate::error::PixlError;
 
 /// What a node does ([`NodeKind`], which it derefs to), shared by the clones
 /// of a graph. The one way to change it (a mutable deref) copies a shared
@@ -20,8 +23,25 @@ pub struct Kind(Arc<Held>);
 #[derive(Clone)]
 struct Held {
     kind: NodeKind,
-    /// Empty until a render first asks.
+    known: Known,
+}
+
+/// What follows from a kind alone, each empty until a render first asks.
+#[derive(Clone)]
+struct Known {
     written: OnceLock<Arc<Written>>,
+    /// The ports of a payload that is its own op ([`NodeKind::stated`]).
+    ports: OnceLock<Vec<PortSpec>>,
+    /// Set once such a payload has passed its own check.
+    valid: OnceLock<()>,
+}
+
+impl Known {
+    const NOTHING: Known = Known {
+        written: OnceLock::new(),
+        ports: OnceLock::new(),
+        valid: OnceLock::new(),
+    };
 }
 
 /// What a render needs of a kind written as JSON.
@@ -92,11 +112,32 @@ pub(crate) fn json_strings(json: &[u8]) -> Vec<(Option<String>, String)> {
 impl Kind {
     /// The written form, made on first use. A failure is returned, not kept.
     pub(crate) fn written(&self) -> serde_json::Result<Arc<Written>> {
-        if let Some(w) = self.0.written.get() {
+        if let Some(w) = self.0.known.written.get() {
             return Ok(w.clone());
         }
         let w = Arc::new(Written::of(&self.0.kind)?);
-        Ok(self.0.written.get_or_init(|| w).clone())
+        Ok(self.0.known.written.get_or_init(|| w).clone())
+    }
+
+    /// The ports of `op`, this kind's.
+    pub(crate) fn ports(&self, op: &dyn Op) -> Cow<'_, [PortSpec]> {
+        match self.0.kind.stated() {
+            Some(_) => Cow::Borrowed(self.0.known.ports.get_or_init(|| op.ports())),
+            None => Cow::Owned(op.ports()),
+        }
+    }
+
+    /// Whether `op`, this kind's, is valid: a payload asked once. A refusal is
+    /// returned, not kept.
+    pub(crate) fn validate(&self, op: &dyn Op) -> Result<(), PixlError> {
+        if self.0.kind.stated().is_none() {
+            return op.validate();
+        }
+        if self.0.known.valid.get().is_none() {
+            op.validate()?;
+            self.0.known.valid.get_or_init(|| ());
+        }
+        Ok(())
     }
 }
 
@@ -104,7 +145,7 @@ impl From<NodeKind> for Kind {
     fn from(kind: NodeKind) -> Kind {
         Kind(Arc::new(Held {
             kind,
-            written: OnceLock::new(),
+            known: Known::NOTHING,
         }))
     }
 }
@@ -120,7 +161,7 @@ impl Deref for Kind {
 impl DerefMut for Kind {
     fn deref_mut(&mut self) -> &mut NodeKind {
         let held = Arc::make_mut(&mut self.0);
-        held.written = OnceLock::new();
+        held.known = Known::NOTHING;
         &mut held.kind
     }
 }

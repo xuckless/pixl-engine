@@ -87,6 +87,24 @@ impl Done {
     }
 }
 
+/// An instance's op: the graph's own payload, or one built for the render.
+#[derive(Clone)]
+enum OpOf<'g> {
+    Stated(&'g (dyn Op + 'static)),
+    Built(Arc<dyn Op>),
+}
+
+impl std::ops::Deref for OpOf<'_> {
+    type Target = dyn Op;
+
+    fn deref(&self) -> &(dyn Op + 'static) {
+        match self {
+            OpOf::Stated(op) => *op,
+            OpOf::Built(op) => &**op,
+        }
+    }
+}
+
 /// Which payload an instance was built from: the graph's, or the one its
 /// curves resolved at its time.
 #[derive(Clone)]
@@ -107,10 +125,10 @@ struct Src {
 
 /// A node resolved at one time.
 #[derive(Clone)]
-struct Inst {
+struct Inst<'g> {
     at: At,
     node: usize,
-    op: Arc<dyn Op>,
+    op: OpOf<'g>,
     /// The digest of its payload, its curves' samples included.
     payload: [u8; 32],
     kind: &'static str,
@@ -124,9 +142,9 @@ struct Inst {
 }
 
 /// An instance resolved as far as its edges, until what they read is built.
-struct Draft {
+struct Draft<'g> {
     node: usize,
-    op: Arc<dyn Op>,
+    op: OpOf<'g>,
     payload: [u8; 32],
     kind_of: KindOf,
     /// Each edge's port and what it reads.
@@ -134,10 +152,10 @@ struct Draft {
 }
 
 /// What `Run::draft` came to.
-enum Drafted {
+enum Drafted<'g> {
     /// Its curves' drivers, to be built first.
     Needs(Vec<At>),
-    Made(Draft),
+    Made(Draft<'g>),
 }
 
 /// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
@@ -186,7 +204,7 @@ struct Checked<'g> {
     graph: &'g Graph,
     index: HashMap<Uid, usize>,
     /// Each node's op from its stated payload (its ports and output type).
-    base: Vec<Arc<dyn Op>>,
+    base: Vec<OpOf<'g>>,
     /// Each node's stated payload as written (kept on the node itself).
     written: Vec<Arc<Written>>,
     /// Each input's port index.
@@ -195,10 +213,10 @@ struct Checked<'g> {
 
 /// The instances a set of targets reaches and their extents (see
 /// `Run::extents`).
-struct Extents {
+struct Extents<'g> {
     /// The targets' places in `order`.
     wanted: Vec<usize>,
-    order: Vec<Rc<Inst>>,
+    order: Vec<Rc<Inst<'g>>>,
     /// Of each node in `order`, the place of what each of its edges reads
     /// (`None`: a parameter, a value already).
     places: Rows<Option<usize>>,
@@ -277,7 +295,7 @@ pub(crate) struct Run<'r> {
     checks: Checks,
     /// Every instance built, each after what it reads; `ids` is where each
     /// `(uid, time)` lies in it. Past the build an instance is its place.
-    insts: Vec<Rc<Inst>>,
+    insts: Vec<Rc<Inst<'r>>>,
     ids: HashMap<At, usize>,
     /// The walks' scratch, by instance; all `Unseen` between them.
     marks: Vec<Mark>,
@@ -308,10 +326,13 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
         let uid = n.uid;
-        base.push(
-            n.kind
-                .op(&req.resources.plugins, format_args!("nodes[{uid}]"))?,
-        );
+        base.push(match n.kind.stated() {
+            Some(op) => OpOf::Stated(op),
+            None => {
+                let field = format_args!("nodes[{uid}]");
+                OpOf::Built(n.kind.op(&req.resources.plugins, field)?)
+            }
+        });
         written.push(
             n.kind
                 .written()
@@ -325,7 +346,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     let mut count = Vec::new();
     for (ni, n) in graph.nodes.iter().enumerate() {
         let field = LazyCell::new(|| node_field(n.uid));
-        let specs = base[ni].ports();
+        let specs = n.kind.ports(&*base[ni]);
         count.clear();
         count.resize(specs.len(), 0usize);
         for (k, input) in n.inputs.iter().enumerate() {
@@ -351,7 +372,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
-                    &from_field,
+                    &*from_field,
                     format!(
                         "port {:?} takes {:?}; {} outputs {ty:?}",
                         input.port, specs[p].ty, input.from
@@ -500,7 +521,7 @@ impl<'r> Run<'r> {
 
     /// `i`'s payload as it was built: the stated one, or its curves'
     /// resolution.
-    fn kind<'a>(&'a self, i: &'a Inst) -> &'a NodeKind {
+    fn kind<'a>(&'a self, i: &'a Inst<'r>) -> &'a NodeKind {
         match &i.kind_of {
             KindOf::Stated => &self.g.graph.nodes[i.node].kind,
             KindOf::Resolved(k) => k,
@@ -557,7 +578,7 @@ impl<'r> Run<'r> {
         if let Some(&id) = self.ids.get(&at) {
             return Ok(id);
         }
-        let mut stack: Vec<(At, Option<Draft>)> = vec![(at, None)];
+        let mut stack: Vec<(At, Option<Draft<'r>>)> = vec![(at, None)];
         while let Some((top, draft)) = stack.pop() {
             if self.ids.contains_key(&top) {
                 continue;
@@ -594,7 +615,7 @@ impl<'r> Run<'r> {
 
     /// Instance `at` up to its edges, or the drivers to be built before it
     /// can be.
-    fn draft(&mut self, at: At) -> Result<Drafted, PixlError> {
+    fn draft(&mut self, at: At) -> Result<Drafted<'r>, PixlError> {
         let (uid, t) = at;
         let graph = self.g.graph;
         let ni = self.g.index[&uid];
@@ -619,17 +640,21 @@ impl<'r> Run<'r> {
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
             (
-                kind.op(&self.req.resources.plugins, field.as_str())?,
+                OpOf::Built(kind.op(&self.req.resources.plugins, field.as_str())?),
                 self.g.written[ni].driven(&node.curves, &values),
                 KindOf::Resolved(Box::new(kind)),
             )
         };
-        op.validate().map_err(|e| under(e, &field))?;
+        match &kind_of {
+            KindOf::Stated => node.kind.validate(&*op),
+            KindOf::Resolved(_) => op.validate(),
+        }
+        .map_err(|e| under(e, &field))?;
         let scale = self.req.scale;
         if scale.num != scale.den
             && let Some(kind) = op.at_scale(scale)
         {
-            op = kind.op(&self.req.resources.plugins, field.as_str())?;
+            op = OpOf::Built(kind.op(&self.req.resources.plugins, field.as_str())?);
             // A scale above 1 widens a length past what was just validated.
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
@@ -651,7 +676,7 @@ impl<'r> Run<'r> {
     }
 
     /// Insert instance `at` from its `draft`, every producer built.
-    fn build(&mut self, at: At, draft: Draft) -> Result<(), PixlError> {
+    fn build(&mut self, at: At, draft: Draft<'r>) -> Result<(), PixlError> {
         let (uid, t) = at;
         let Draft {
             node: ni,
@@ -748,7 +773,7 @@ impl<'r> Run<'r> {
 
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
-    fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
+    fn extents(&mut self, targets: &[At]) -> Result<Extents<'r>, PixlError> {
         let mut wanted = Vec::with_capacity(targets.len());
         for &t in targets {
             wanted.push(self.target(t)?);
@@ -811,7 +836,7 @@ impl<'r> Run<'r> {
         for &id in &ids {
             self.marks[id] = Mark::Unseen;
         }
-        let order: Vec<Rc<Inst>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
+        let order: Vec<Rc<Inst<'r>>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
@@ -855,7 +880,7 @@ impl<'r> Run<'r> {
     /// rectangles are worked out.
     fn plan(
         &self,
-        of: &Extents,
+        of: &Extents<'r>,
         roi: Option<Rect>,
         whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
     ) -> Result<Planned, PixlError> {

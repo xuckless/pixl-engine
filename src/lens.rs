@@ -575,7 +575,7 @@ pub struct LensReport {
 
 // ── Validation ────────────────────────────────────────────────────────────────
 
-fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
@@ -628,7 +628,7 @@ impl WarpRectilinear {
             ("p1", self.p1),
             ("p2", self.p2),
         ] {
-            finite(&format!("{field}.{name}"), v)?;
+            finite(format_args!("{field}.{name}"), v)?;
         }
         Ok(())
     }
@@ -642,7 +642,7 @@ impl WarpFisheye {
             ("kr2", self.kr2),
             ("kr3", self.kr3),
         ] {
-            finite(&format!("{field}.{name}"), v)?;
+            finite(format_args!("{field}.{name}"), v)?;
         }
         Ok(())
     }
@@ -711,15 +711,15 @@ impl LensCorrection {
             }
             let m = format!("{f}.model");
             match &d.model {
-                DistortionModel::Poly3 { k1 } => finite(&format!("{m}.k1"), *k1)?,
+                DistortionModel::Poly3 { k1 } => finite(format_args!("{m}.k1"), *k1)?,
                 DistortionModel::Poly5 { k1, k2 } => {
-                    finite(&format!("{m}.k1"), *k1)?;
-                    finite(&format!("{m}.k2"), *k2)?;
+                    finite(format_args!("{m}.k1"), *k1)?;
+                    finite(format_args!("{m}.k2"), *k2)?;
                 }
                 DistortionModel::PtLens { a, b, c } => {
-                    finite(&format!("{m}.a"), *a)?;
-                    finite(&format!("{m}.b"), *b)?;
-                    finite(&format!("{m}.c"), *c)?;
+                    finite(format_args!("{m}.a"), *a)?;
+                    finite(format_args!("{m}.b"), *b)?;
+                    finite(format_args!("{m}.c"), *c)?;
                 }
                 DistortionModel::Rectilinear(w) => w.validate(&m)?,
                 DistortionModel::RectilinearPlanes { red, green, blue } => {
@@ -782,15 +782,17 @@ impl LensCorrection {
                     let pm = format!("{m}.polynomial");
                     match fe.polynomial {
                         None => {}
-                        Some(FisheyePolynomial::Poly3 { k1 }) => finite(&format!("{pm}.k1"), k1)?,
+                        Some(FisheyePolynomial::Poly3 { k1 }) => {
+                            finite(format_args!("{pm}.k1"), k1)?
+                        }
                         Some(FisheyePolynomial::Poly5 { k1, k2 }) => {
-                            finite(&format!("{pm}.k1"), k1)?;
-                            finite(&format!("{pm}.k2"), k2)?;
+                            finite(format_args!("{pm}.k1"), k1)?;
+                            finite(format_args!("{pm}.k2"), k2)?;
                         }
                         Some(FisheyePolynomial::PtLens { a, b, c }) => {
-                            finite(&format!("{pm}.a"), a)?;
-                            finite(&format!("{pm}.b"), b)?;
-                            finite(&format!("{pm}.c"), c)?;
+                            finite(format_args!("{pm}.a"), a)?;
+                            finite(format_args!("{pm}.b"), b)?;
+                            finite(format_args!("{pm}.c"), c)?;
                         }
                     }
                 }
@@ -820,9 +822,9 @@ impl LensCorrection {
                 }
                 LateralCaModel::Poly3 { red, blue } => {
                     for (name, p) in [("red", red), ("blue", blue)] {
-                        finite(&format!("{m}.{name}.v"), p.v)?;
-                        finite(&format!("{m}.{name}.c"), p.c)?;
-                        finite(&format!("{m}.{name}.b"), p.b)?;
+                        finite(format_args!("{m}.{name}.v"), p.v)?;
+                        finite(format_args!("{m}.{name}.c"), p.c)?;
+                        finite(format_args!("{m}.{name}.b"), p.b)?;
                     }
                 }
                 LateralCaModel::Rectilinear { red, blue } => {
@@ -842,7 +844,7 @@ impl LensCorrection {
                 ));
             }
             for (i, &k) in v.k.iter().enumerate() {
-                finite(&format!("{f}.k[{i}]"), k)?;
+                finite(format_args!("{f}.k[{i}]"), k)?;
             }
         }
         if let Some(ff) = &self.flat_field {

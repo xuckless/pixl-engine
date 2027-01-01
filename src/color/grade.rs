@@ -3396,7 +3396,7 @@ pub struct GradeStageReport {
 
 // ── Validation ───────────────────────────────────────────────────────────────
 
-fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if !v.is_finite() {
         return Err(PixlError::invalid(
             field,
@@ -3417,7 +3417,7 @@ pub(crate) fn within(field: &str, v: f32, lo: f32, hi: f32) -> Result<(), PixlEr
     Ok(())
 }
 
-fn rgb_finite(field: &str, v: Rgb) -> Result<(), PixlError> {
+fn rgb_finite(field: impl std::fmt::Display, v: Rgb) -> Result<(), PixlError> {
     if !v.is_finite() {
         return Err(PixlError::invalid(
             field,
@@ -3460,19 +3460,19 @@ fn rgb_each(field: &str, v: Rgb, ok: impl Fn(f32) -> bool, rule: &str) -> Result
 
 impl Primary {
     fn validate(&self, field: &str) -> Result<(), PixlError> {
-        finite(&format!("{field}.exposure"), self.exposure)?;
-        rgb_finite(&format!("{field}.lift"), self.lift)?;
+        finite(format_args!("{field}.exposure"), self.exposure)?;
+        rgb_finite(format_args!("{field}.lift"), self.lift)?;
         rgb_each(
             &format!("{field}.gamma"),
             self.gamma,
             |c| c > 0.0,
             "must be > 0",
         )?;
-        rgb_finite(&format!("{field}.gain"), self.gain)?;
-        finite(&format!("{field}.contrast"), self.contrast)?;
-        finite(&format!("{field}.contrast_pivot"), self.contrast_pivot)?;
-        finite(&format!("{field}.saturation"), self.saturation)?;
-        finite(&format!("{field}.hue_shift"), self.hue_shift)?;
+        rgb_finite(format_args!("{field}.gain"), self.gain)?;
+        finite(format_args!("{field}.contrast"), self.contrast)?;
+        finite(format_args!("{field}.contrast_pivot"), self.contrast_pivot)?;
+        finite(format_args!("{field}.saturation"), self.saturation)?;
+        finite(format_args!("{field}.hue_shift"), self.hue_shift)?;
         Ok(())
     }
 
@@ -3497,7 +3497,7 @@ impl Primary {
 impl KeyBand {
     fn validate(&self, field: &str, hue: bool) -> Result<(), PixlError> {
         if hue {
-            finite(&format!("{field}.centre"), self.centre)?;
+            finite(format_args!("{field}.centre"), self.centre)?;
             within(&format!("{field}.width"), self.width, 0.0, 360.0)?;
             within(&format!("{field}.softness"), self.softness, 0.0, 360.0)?;
         } else {
@@ -3559,7 +3559,7 @@ impl Curve {
                     ));
                 }
             }
-            finite(&format!("{field}.points[{i}].y"), p.y)?;
+            finite(format_args!("{field}.points[{i}].y"), p.y)?;
             if p.x <= last_x {
                 return Err(PixlError::invalid(
                     &format!("{field}.points[{i}].x"),
@@ -3792,9 +3792,9 @@ impl GradeOp {
                 }
             }
             GradeOp::LumaPrimary(l) => {
-                finite(&format!("{field}.lift"), l.lift)?;
-                finite(&format!("{field}.gain"), l.gain)?;
-                finite(&format!("{field}.gamma"), l.gamma)?;
+                finite(format_args!("{field}.lift"), l.lift)?;
+                finite(format_args!("{field}.gain"), l.gain)?;
+                finite(format_args!("{field}.gamma"), l.gamma)?;
                 if l.gamma <= 0.0 {
                     return Err(PixlError::invalid(
                         &format!("{field}.gamma"),
@@ -3828,7 +3828,7 @@ impl GradeOp {
                     within(&format!("{field}.{name}"), a, -1.0, 1.0)?;
                 }
                 if let CurveReach::Range(r) = p.reach {
-                    finite(&format!("{field}.reach"), r)?;
+                    finite(format_args!("{field}.reach"), r)?;
                     if !(r > 0.0 && r <= 0.5) {
                         return Err(PixlError::invalid(
                             &format!("{field}.reach"),
@@ -3838,7 +3838,7 @@ impl GradeOp {
                 }
                 let CurveSplits { low, mid, high } = p.splits;
                 for (name, v) in [("low", low), ("mid", mid), ("high", high)] {
-                    finite(&format!("{field}.splits.{name}"), v)?;
+                    finite(format_args!("{field}.splits.{name}"), v)?;
                 }
                 if !(0.0 < low && low < mid && mid < high && high < 1.0) {
                     return Err(PixlError::invalid(
@@ -3898,14 +3898,14 @@ impl GradeOp {
                     |v| v >= 0.0,
                     "must be ≥ 0",
                 )?;
-                rgb_finite(&format!("{field}.offset"), c.offset)?;
+                rgb_finite(format_args!("{field}.offset"), c.offset)?;
                 rgb_each(
                     &format!("{field}.power"),
                     c.power,
                     |v| v > 0.0,
                     "must be > 0",
                 )?;
-                finite(&format!("{field}.saturation"), c.saturation)?;
+                finite(format_args!("{field}.saturation"), c.saturation)?;
                 if c.saturation < 0.0 {
                     return Err(PixlError::invalid(
                         &format!("{field}.saturation"),
@@ -3949,10 +3949,10 @@ impl GradeOp {
                 if let VignetteStyle::Exposure { highlights } = v.style {
                     within(&format!("{field}.style.highlights"), highlights, 0.0, 1.0)?;
                 }
-                finite(&format!("{field}.centre.x"), v.centre.x)?;
-                finite(&format!("{field}.centre.y"), v.centre.y)?;
+                finite(format_args!("{field}.centre.x"), v.centre.x)?;
+                finite(format_args!("{field}.centre.y"), v.centre.y)?;
                 for (name, h) in [("x", v.half_size.x), ("y", v.half_size.y)] {
-                    finite(&format!("{field}.half_size.{name}"), h)?;
+                    finite(format_args!("{field}.half_size.{name}"), h)?;
                     if h <= 0.0 {
                         return Err(PixlError::invalid(
                             &format!("{field}.half_size.{name}"),
@@ -4034,9 +4034,9 @@ impl GradeOp {
                 }
             }
             GradeOp::Levels(l) => {
-                finite(&format!("{field}.black"), l.black)?;
-                finite(&format!("{field}.white"), l.white)?;
-                finite(&format!("{field}.gamma"), l.gamma)?;
+                finite(format_args!("{field}.black"), l.black)?;
+                finite(format_args!("{field}.white"), l.white)?;
+                finite(format_args!("{field}.gamma"), l.gamma)?;
                 if l.gamma <= 0.0 {
                     return Err(PixlError::invalid(
                         &format!("{field}.gamma"),
@@ -4090,7 +4090,7 @@ impl GradeOp {
                             ),
                         ));
                     }
-                    rgb_finite(&format!("{at}.colour"), s.colour)?;
+                    rgb_finite(format_args!("{at}.colour"), s.colour)?;
                     if grey && !(s.colour.r == s.colour.g && s.colour.g == s.colour.b) {
                         return Err(PixlError::invalid(
                             &format!("{at}.colour"),
@@ -4144,7 +4144,7 @@ impl GradeOp {
                 within(&format!("{field}.sigma"), g.sigma, 0.5, 3.0)?;
             }
             GradeOp::MotionBlur(m) => {
-                finite(&format!("{field}.distance"), m.distance)?;
+                finite(format_args!("{field}.distance"), m.distance)?;
                 if m.distance < 0.0 || m.distance > MOTION_BLUR_MAX_DISTANCE {
                     return Err(PixlError::invalid(
                         &format!("{field}.distance"),
@@ -4154,7 +4154,7 @@ impl GradeOp {
                         ),
                     ));
                 }
-                finite(&format!("{field}.angle_degrees"), m.angle_degrees)?;
+                finite(format_args!("{field}.angle_degrees"), m.angle_degrees)?;
             }
             GradeOp::HighPass(h) => {
                 within(&format!("{field}.sigma"), h.sigma, 0.5, 3.0)?;
@@ -4215,15 +4215,15 @@ impl GradeOp {
                     ("offset", w.offset),
                 ] {
                     for (c, x) in [("r", v.r), ("g", v.g), ("b", v.b)] {
-                        finite(&format!("{field}.{name}.{c}"), x)?;
+                        finite(format_args!("{field}.{name}.{c}"), x)?;
                     }
                     // Unequal components on a grey picture are refused by
                     // the grade node (`grade_run`), which knows the
                     // picture's channels even when none are stated here.
                 }
-                finite(&format!("{field}.low_range"), w.low_range)?;
-                finite(&format!("{field}.high_range"), w.high_range)?;
-                finite(&format!("{field}.transition"), w.transition)?;
+                finite(format_args!("{field}.low_range"), w.low_range)?;
+                finite(format_args!("{field}.high_range"), w.high_range)?;
+                finite(format_args!("{field}.transition"), w.transition)?;
                 if w.transition < 0.0 {
                     return Err(PixlError::invalid(
                         &format!("{field}.transition"),
@@ -4245,9 +4245,9 @@ impl GradeOp {
                 }
             }
             GradeOp::ChannelMixer(m) => {
-                rgb_finite(&format!("{field}.red"), m.red)?;
-                rgb_finite(&format!("{field}.green"), m.green)?;
-                rgb_finite(&format!("{field}.blue"), m.blue)?;
+                rgb_finite(format_args!("{field}.red"), m.red)?;
+                rgb_finite(format_args!("{field}.green"), m.green)?;
+                rgb_finite(format_args!("{field}.blue"), m.blue)?;
                 if grey {
                     return Err(PixlError::invalid(
                         field,

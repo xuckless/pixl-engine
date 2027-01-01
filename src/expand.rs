@@ -196,7 +196,7 @@ pub fn margin_mask(old_width: u32, old_height: u32, margins: Margins) -> Mask {
 
 // ── Layers ───────────────────────────────────────────────────────────────────
 
-fn finite2(field: &str, v: [f32; 2]) -> Result<(), PixlError> {
+fn finite2(field: impl std::fmt::Display, v: [f32; 2]) -> Result<(), PixlError> {
     for (i, x) in v.iter().enumerate() {
         if !x.is_finite() {
             return Err(PixlError::invalid(

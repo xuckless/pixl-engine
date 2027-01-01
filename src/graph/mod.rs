@@ -697,6 +697,18 @@ macro_rules! node_kinds {
                 Ok((op.ports(), op.output()))
             }
 
+            /// The payload as its own op; none where the op is built of more
+            /// than the payload (a plug-in, a group that may hold one).
+            pub(crate) fn stated(&self) -> Option<&(dyn Op + 'static)> {
+                if matches!(self, NodeKind::Subgraph(_)) {
+                    return None;
+                }
+                match self {
+                    NodeKind::Plugin(_) => None,
+                    $(NodeKind::$variant(p) => Some(p),)*
+                }
+            }
+
             /// The op, built from this payload; a plug-in id with no plug-in
             /// in `plugins` is refused by `{field}.kind.Plugin.id`.
             pub(crate) fn op(

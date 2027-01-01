@@ -204,7 +204,7 @@ impl PixlError {
 
     /// An `InvalidRequest` naming `field` and why. A caller that validates its
     /// own inputs, or a port of its own, reports them in the same shape.
-    pub fn invalid(field: &str, detail: impl std::fmt::Display) -> Self {
+    pub fn invalid(field: impl std::fmt::Display, detail: impl std::fmt::Display) -> Self {
         PixlError::InvalidRequest {
             field: field.to_string(),
             detail: detail.to_string(),

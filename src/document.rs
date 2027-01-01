@@ -89,6 +89,7 @@
 //!   carves the source file then places it with an `Image` layer.
 
 use std::borrow::Cow;
+use std::fmt::Display;
 
 use crate::color::grade::{Blend, GradeLayer, GradeStage};
 pub(crate) use crate::color::mask::FillRule;
@@ -1324,7 +1325,7 @@ pub enum TextAlign {
 
 // ── Validation ───────────────────────────────────────────────────────────────
 
-pub(crate) fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+pub(crate) fn finite(field: impl Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
@@ -1335,24 +1336,27 @@ pub(crate) fn finite(field: &str, v: f32) -> Result<(), PixlError> {
     }
 }
 
-pub(crate) fn finite2(field: &str, v: [f32; 2]) -> Result<(), PixlError> {
-    finite(&format!("{field}[0]"), v[0])?;
-    finite(&format!("{field}[1]"), v[1])
+pub(crate) fn finite2(field: impl Display, v: [f32; 2]) -> Result<(), PixlError> {
+    finite(format_args!("{field}[0]"), v[0])?;
+    finite(format_args!("{field}[1]"), v[1])
 }
 
-pub(crate) fn finite3(field: &str, v: [f32; 3]) -> Result<(), PixlError> {
-    finite(&format!("{field}[0]"), v[0])?;
-    finite(&format!("{field}[1]"), v[1])?;
-    finite(&format!("{field}[2]"), v[2])
+pub(crate) fn finite3(field: impl Display, v: [f32; 3]) -> Result<(), PixlError> {
+    finite(format_args!("{field}[0]"), v[0])?;
+    finite(format_args!("{field}[1]"), v[1])?;
+    finite(format_args!("{field}[2]"), v[2])
 }
 
-pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_paint(
+    paint: &VectorPaint,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     match paint {
         VectorPaint::Solid(c) => finite3(field, *c),
         VectorPaint::LinearGradient { stops, start, end } => {
             validate_stops(stops, field)?;
-            finite2(&format!("{field}.start"), *start)?;
-            finite2(&format!("{field}.end"), *end)
+            finite2(format_args!("{field}.start"), *start)?;
+            finite2(format_args!("{field}.end"), *end)
         }
         VectorPaint::RadialGradient {
             stops,
@@ -1360,7 +1364,7 @@ pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), Pix
             radius,
         } => {
             validate_stops(stops, field)?;
-            finite2(&format!("{field}.centre"), *centre)?;
+            finite2(format_args!("{field}.centre"), *centre)?;
             if !radius.is_finite() || *radius <= 0.0 || *radius > 1_000_000.0 {
                 return Err(PixlError::invalid(
                     &format!("{field}.radius"),
@@ -1383,7 +1387,10 @@ pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), Pix
     }
 }
 
-pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_stops(
+    stops: &[GradientStopPaint],
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if stops.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.stops"),
@@ -1392,7 +1399,7 @@ pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result
     }
     let mut prev: Option<f32> = None;
     for (i, s) in stops.iter().enumerate() {
-        let sf = format!("{field}.stops[{i}]");
+        let sf = format_args!("{field}.stops[{i}]");
         if !s.position.is_finite() || !(0.0..=1.0).contains(&s.position) {
             return Err(PixlError::invalid(
                 &format!("{sf}.position"),
@@ -1411,12 +1418,15 @@ pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result
             ));
         }
         prev = Some(s.position);
-        finite3(&format!("{sf}.colour"), s.colour)?;
+        finite3(format_args!("{sf}.colour"), s.colour)?;
     }
     Ok(())
 }
 
-pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_path(
+    path: &VectorPath,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if path.subpaths.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.subpaths"),
@@ -1424,7 +1434,7 @@ pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlEr
         ));
     }
     for (si, sp) in path.subpaths.iter().enumerate() {
-        let sf = format!("{field}.subpaths[{si}]");
+        let sf = format_args!("{field}.subpaths[{si}]");
         if sp.knots.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.knots"),
@@ -1432,16 +1442,19 @@ pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlEr
             ));
         }
         for (ki, k) in sp.knots.iter().enumerate() {
-            let kf = format!("{sf}.knots[{ki}]");
-            finite2(&format!("{kf}.anchor"), k.anchor)?;
-            finite2(&format!("{kf}.in_ctrl"), k.in_ctrl)?;
-            finite2(&format!("{kf}.out_ctrl"), k.out_ctrl)?;
+            let kf = format_args!("{sf}.knots[{ki}]");
+            finite2(format_args!("{kf}.anchor"), k.anchor)?;
+            finite2(format_args!("{kf}.in_ctrl"), k.in_ctrl)?;
+            finite2(format_args!("{kf}.out_ctrl"), k.out_ctrl)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_stroke(
+    s: &VectorStroke,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if !s.width.is_finite() || s.width <= 0.0 || s.width > 1_000_000.0 {
         return Err(PixlError::invalid(
             &format!("{field}.width"),
@@ -1451,7 +1464,7 @@ pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlE
             ),
         ));
     }
-    validate_paint(&s.paint, &format!("{field}.paint"))?;
+    validate_paint(&s.paint, format_args!("{field}.paint"))?;
     if let Some(profile) = &s.width_profile {
         profile.validate(&format!("{field}.width_profile"))?;
     }
@@ -1502,7 +1515,10 @@ pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlE
 /// The dab ranges [`BrushStrokes`] states, checked here because its own
 /// validator is crate-private to the mask model and a disabled paint layer
 /// is still validated.
-pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_strokes(
+    s: &BrushStrokes,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if s.strokes.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.strokes"),
@@ -1514,7 +1530,7 @@ pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), Pixl
         &format!("{field}.strokes"),
     )?;
     for (i, st) in s.strokes.iter().enumerate() {
-        let sf = format!("{field}.strokes[{i}]");
+        let sf = format_args!("{field}.strokes[{i}]");
         if st.dabs.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.dabs"),
@@ -1549,9 +1565,9 @@ pub(crate) fn check_dab_count(total: usize, field: &str) -> Result<(), PixlError
 }
 
 /// Each dab's own ranges, by `field.dabs[j]`.
-pub(crate) fn validate_dabs(dabs: &[Dab], field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_dabs(dabs: &[Dab], field: impl Display + Copy) -> Result<(), PixlError> {
     for (j, d) in dabs.iter().enumerate() {
-        let df = format!("{field}.dabs[{j}]");
+        let df = format_args!("{field}.dabs[{j}]");
         for (name, v) in [("x", d.x), ("y", d.y)] {
             if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
                 return Err(PixlError::invalid(
@@ -1682,12 +1698,12 @@ pub(crate) fn validate_tip(tip: &PaintTip, s: &BrushStrokes, field: &str) -> Res
     let bitmap = match tip {
         PaintTip::Round => return Ok(()),
         PaintTip::Square { angle_degrees } | PaintTip::Flat { angle_degrees } => {
-            return finite(&format!("{field}.angle_degrees"), *angle_degrees);
+            return finite(format_args!("{field}.angle_degrees"), *angle_degrees);
         }
         PaintTip::Bitmap(bitmap) => bitmap,
     };
     finite(
-        &format!("{field}.Bitmap.angle_degrees"),
+        format_args!("{field}.Bitmap.angle_degrees"),
         bitmap.angle_degrees,
     )?;
     if let Some(g) = &bitmap.grain {
@@ -3041,7 +3057,7 @@ pub(crate) fn validate_warp(warp: &WarpGrid, field: &str) -> Result<(), PixlErro
         ));
     }
     for (i, o) in warp.offsets.iter().enumerate() {
-        finite2(&format!("{field}.offsets[{i}]"), *o)?;
+        finite2(format_args!("{field}.offsets[{i}]"), *o)?;
     }
     Ok(())
 }
@@ -3058,7 +3074,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
         ));
     }
     for (i, st) in liquify.iter().enumerate() {
-        let sf = format!("{field}[{i}]");
+        let sf = format_args!("{field}[{i}]");
         if st.dabs.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.dabs"),
@@ -3066,7 +3082,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
             ));
         }
         for (j, d) in st.dabs.iter().enumerate() {
-            let df = format!("{sf}.dabs[{j}]");
+            let df = format_args!("{sf}.dabs[{j}]");
             for (name, v) in [("x", d.x), ("y", d.y)] {
                 if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
                     return Err(PixlError::invalid(
@@ -3086,7 +3102,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
                     ),
                 ));
             }
-            finite2(&format!("{df}.push"), d.push)?;
+            finite2(format_args!("{df}.push"), d.push)?;
             if d.push[0].abs() > 1_000_000.0 || d.push[1].abs() > 1_000_000.0 {
                 return Err(PixlError::invalid(
                     &format!("{df}.push"),

@@ -362,11 +362,11 @@ fn inv(field: &str, detail: impl Into<String>) -> PixlError {
     PixlError::invalid(field, detail.into())
 }
 
-fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
-        Err(inv(field, format!("must be finite, got {v}")))
+        Err(inv(&field.to_string(), format!("must be finite, got {v}")))
     }
 }
 
@@ -752,10 +752,10 @@ fn validate_node(
                     ));
                 }
             }
-            finite(&format!("{path}.rect.x"), frame.rect.x)?;
-            finite(&format!("{path}.rect.y"), frame.rect.y)?;
+            finite(format_args!("{path}.rect.x"), frame.rect.x)?;
+            finite(format_args!("{path}.rect.y"), frame.rect.y)?;
             for (v, name) in [(frame.rect.width, "width"), (frame.rect.height, "height")] {
-                finite(&format!("{path}.rect.{name}"), v)?;
+                finite(format_args!("{path}.rect.{name}"), v)?;
                 if v <= 0.0 {
                     return Err(inv(
                         &format!("{path}.rect.{name}"),
@@ -819,8 +819,8 @@ fn validate_node(
             match &leaf.placement {
                 Placement::Flow { .. } => Ok(()),
                 Placement::Absolute { offset } => {
-                    finite(&format!("{path}.placement.offset[0]"), offset[0])?;
-                    finite(&format!("{path}.placement.offset[1]"), offset[1])?;
+                    finite(format_args!("{path}.placement.offset[0]"), offset[0])?;
+                    finite(format_args!("{path}.placement.offset[1]"), offset[1])?;
                     Ok(())
                 }
                 Placement::Grid {
@@ -1809,10 +1809,10 @@ fn resolve_tracks(tracks: &[GridTrack], inner: f32, gap: f32) -> Vec<f32> {
 // ── Public entry points ──────────────────────────────────────────────────────
 
 fn finite_rect(r: RectF, what: &str) -> Result<(), PixlError> {
-    finite(&format!("{what}.x"), r.x)?;
-    finite(&format!("{what}.y"), r.y)?;
+    finite(format_args!("{what}.x"), r.x)?;
+    finite(format_args!("{what}.y"), r.y)?;
     for (v, name) in [(r.width, "width"), (r.height, "height")] {
-        finite(&format!("{what}.{name}"), v)?;
+        finite(format_args!("{what}.{name}"), v)?;
         if v <= 0.0 {
             return Err(inv(
                 &format!("{what}.{name}"),
