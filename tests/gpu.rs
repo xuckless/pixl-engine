@@ -3864,9 +3864,9 @@ fn paths_request(session: &Arc<GpuSession>, plain: bool) -> (RenderRequest, Vec<
 
 /// Sixty layers of paths and clips drawn as their composites lay them
 /// (validation off) are the very bits of each made by itself, being an output
-/// too. With ramps and groups among them they are that within a rounding: a
-/// driver may fuse a product and a sum in one shader and not in another. A
-/// region is the run's picture, cut; a cache keeps none of them.
+/// too. With ramps and groups among them, and for all of them on Metal (pitfall
+/// 83), they are that within a rounding: a driver may fuse a product and a sum
+/// in one shader and not in another. A region is the run's picture, cut; a cache keeps none of them.
 #[test]
 fn a_run_of_paths_is_the_paths_made_alone() {
     let Some(s) = open() else { return };
@@ -3905,7 +3905,7 @@ fn a_run_of_paths_is_the_paths_made_alone() {
         let (made_rgb, made_alpha, nodes) = drawn(alone);
         assert!(!nodes.iter().any(|n| n.1));
         let (rgb, alpha, _) = drawn(request(canvas));
-        if plain {
+        if plain && s.backend() == GpuBackend::Vulkan {
             assert!((&rgb, &alpha) == (&made_rgb, &made_alpha), "plain paths");
         } else {
             let most = far(&rgb, &made_rgb).max(far(&alpha, &made_alpha));
