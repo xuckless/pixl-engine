@@ -206,13 +206,13 @@ impl GpuBuffer {
 }
 
 /// A dropped buffer's room goes back to its render's free list
-/// (`device::Pool`); one that outlives the render is freed.
+/// (`device::Pool`); one that outlives the render, to its session's.
 #[cfg(feature = "gpu")]
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
         match self.home.upgrade() {
             Some(pool) => pool.give(self.buffer.clone()),
-            None => self.session.dev.forget(&self.buffer),
+            None => self.session.dev.release(self.buffer.clone()),
         }
     }
 }

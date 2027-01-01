@@ -945,8 +945,8 @@ size class (from 64 words, quarter steps of a power of two, never past what
 the device binds); `GpuBuffer::floats` stays the length asked, and a cache
 charges the room. A render keeps a free list by class: a buffer goes back to
 it when its last holder drops it, and work recorded later uses it again (one
-queue, in order). The list ends with the render; a buffer that outlives it is
-freed, and the session holds none between renders. An upload does not submit:
+queue, in order). The list ends with the render; what is free then, and a
+buffer that outlives it, go to the session, which keeps 256 MiB of them. An upload does not submit:
 the queue's writes run before the work submitted next, so an upload or a
 cleared buffer takes only one the queued work does not name, and a write to
 one it does name submits first. Past 64 MiB of writes since the last submit,

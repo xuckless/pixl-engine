@@ -21,6 +21,10 @@ use crate::error::PixlError;
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
 
+/// What [`Device::spare`] holds at most (256 MiB); a return past it frees the
+/// buffer.
+const SPARE_MAX_BYTES: u64 = 256 << 20;
+
 /// Each family's storage bindings from 0: which are read-only.
 const GRADE_READ_ONLY: [bool; 8] = [true, false, true, false, false, false, false, false];
 const GRAPH_READ_ONLY: [bool; 7] = [true, false, true, true, true, false, false];
@@ -61,6 +65,12 @@ pub(crate) struct Device {
     /// The first error the device raised outside a batch's scopes, or its
     /// loss: once set, every batch refuses.
     broken: Arc<Mutex<Option<String>>>,
+    /// Free buffers between renders, by room in words, and their bytes: the
+    /// next frame is mostly the last one's sizes, and a new buffer is the
+    /// driver's work and a clear. Only a [`Pool`]'s buffers enter. All work
+    /// that names one is submitted (a [`Recorder`] holds what its queue names),
+    /// and one queue runs in order, so it is used again without waiting.
+    spare: Mutex<Spare>,
     /// One-word stand-ins for a binding a kernel does not read, made once in
     /// `open`: `read` for a read-only source, `write` for the grade family's
     /// unused writable one (one buffer cannot be bound twice in a dispatch
@@ -71,7 +81,38 @@ pub(crate) struct Device {
     mirror: Option<Mutex<Pipe>>,
 }
 
+/// Free buffers by room in words, and the bytes they take.
+#[derive(Default)]
+struct Spare {
+    bytes: u64,
+    free: HashMap<u64, Vec<wgpu::Buffer>>,
+}
+
 impl Device {
+    fn spare(&self) -> MutexGuard<'_, Spare> {
+        self.spare.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keep a buffer no render holds for the next one, within
+    /// [`SPARE_MAX_BYTES`].
+    pub(super) fn release(&self, buffer: wgpu::Buffer) {
+        let mut spare = self.spare();
+        if spare.bytes + buffer.size() > SPARE_MAX_BYTES {
+            drop(spare);
+            return self.forget(&buffer);
+        }
+        spare.bytes += buffer.size();
+        spare.free.entry(buffer.size() / 4).or_default().push(buffer);
+    }
+
+    /// A kept buffer of `room` words.
+    fn reuse(&self, room: u64) -> Option<wgpu::Buffer> {
+        let mut spare = self.spare();
+        let buffer = spare.free.get_mut(&room)?.pop()?;
+        spare.bytes -= buffer.size();
+        Some(buffer)
+    }
+
     /// The mirror's pipe, held: what one request sends and is answered goes
     /// out under one guard. No [`GpuBuffer`] may drop while it is held
     /// ([`Device::forget`] takes it).
@@ -304,6 +345,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             max_groups,
             offset_align,
             broken,
+            spare: Mutex::new(Spare::default()),
             unbound_read,
             unbound_write,
             mirror,
@@ -391,8 +433,8 @@ enum First<'a> {
 }
 
 /// A render's free buffers, by room in words. Its [`Recorder`] owns it and a
-/// [`GpuBuffer`] knows it weakly, so one that outlives the render is freed
-/// and the session holds nothing between renders.
+/// [`GpuBuffer`] knows it weakly; what is free at the render's end, and a
+/// buffer that outlives it, go to the session's few ([`Device::spare`]).
 pub(crate) struct Pool {
     session: Arc<GpuSession>,
     /// Oldest returned at the front. Raw buffers, so that no [`GpuBuffer`]
@@ -433,7 +475,7 @@ impl Pool {
                 false => None,
             },
         });
-        let buffer = match free {
+        let buffer = match free.or_else(|| session.dev.reuse(room)) {
             Some(buffer) => buffer,
             None => scoped(session, || {
                 Ok(session.dev.device.create_buffer(&wgpu::BufferDescriptor {
@@ -456,8 +498,10 @@ impl Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         let free = self.free.get_mut().unwrap_or_else(|e| e.into_inner());
-        for buffer in free.values().flatten() {
-            self.session.dev.forget(buffer);
+        for (_, class) in free.drain() {
+            for buffer in class {
+                self.session.dev.release(buffer);
+            }
         }
     }
 }
