@@ -229,7 +229,12 @@ fn spot_frames(host: Host, step: &'static str) -> Res<Ready> {
     };
     let steps = move |i: usize| -> Vec<Json> {
         (0..i / SPOT_EVERY)
-            .map(|k| spot(0.1 + 0.12 * (k % 6) as f64, 0.15 + 0.15 * (k / 6 % 4) as f64))
+            .map(|k| {
+                spot(
+                    0.1 + 0.12 * (k % 6) as f64,
+                    0.15 + 0.15 * (k / 6 % 4) as f64,
+                )
+            })
             .chain([spot(0.1 + 0.7 * place(i), 0.8)])
             .collect()
     };

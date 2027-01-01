@@ -252,8 +252,8 @@ fn jpegs([width, height]: [u32; 2]) -> Res<Jpegs> {
 impl FrameProvider for Jpegs {
     fn frame(&self, at: Time) -> Res<Frame> {
         let n = at.frame_index(FrameRate::FPS_24) as usize;
-        let image = turbojpeg::decompress_to_yuv(&self.files[n % self.files.len()])
-            .map_err(jpeg_error)?;
+        let image =
+            turbojpeg::decompress_to_yuv(&self.files[n % self.files.len()]).map_err(jpeg_error)?;
         Ok(Frame::Memory {
             frame: self.layout.clone(),
             bytes: Arc::new(image.pixels),

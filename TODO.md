@@ -233,7 +233,7 @@ where it says "known".
 | # | What is slow | Measured | Cause | Fix |
 |---|---|---|---|---|
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
-| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
+| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Known: the fill itself. 500 paths in one `VectorFill` take 1.2 s at 1080p and 9.2 s at 4K, strokes and a page of text the same way; 1 adds to it. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
@@ -241,6 +241,8 @@ where it says "known".
 | 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
 | 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
 | 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
+| 10 | Simulations at 1080p | Particles 53 ms, fluid 483 ms | Not known | Profile |
+| 11 | Files, 24 MP, on the CPU | WebP written in 3.3 s, read in 0.5 s; the others 0.1 to 0.4 s | libwebp's own effort, stated by the caller | Time it at other efforts before anything else |
 
 **Written, not timed yet:** Photoshop's gestures (a mask painted, a layer moved, faded
 and reblended, liquify, heal, clone, smudge, type); video scrubbed, played under a

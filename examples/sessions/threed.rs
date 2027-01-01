@@ -330,8 +330,10 @@ fn under_meshes(mut comp: Graph, size: [u32; 2]) -> Res<Graph> {
     comp.nodes.push(Node {
         uid: over,
         name: String::new(),
-        kind: stated(json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
-            "opacity": 1.0}}))?,
+        kind: stated(
+            json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+            "opacity": 1.0}}),
+        )?,
         curves: Vec::new(),
         inputs,
     });
