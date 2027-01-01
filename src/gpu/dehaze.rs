@@ -15,13 +15,11 @@ use crate::error::PixlError;
 use crate::framing::Window;
 
 /// A Dehaze's steps with its light known, the line the grade reports, and
-/// the scratch (4-byte elements) the steps use: `planes` (f32) and `words`
-/// (u32, the box means' running sums).
+/// the f32 scratch (`planes`) the steps use.
 pub(crate) struct Planned {
     pub steps: Vec<Step>,
     pub line: String,
     pub planes: u64,
-    pub words: u64,
 }
 
 /// The patch radius in pixels on `window`'s frame, as the CPU measures it.
@@ -71,8 +69,8 @@ pub(super) const TOP: u32 = 4;
 pub(super) const BOTTOM: u32 = 8;
 
 /// The `w × h` plane at `plane` box-averaged over radius `r` in place
-/// through `scratch`: rows, then columns, each the lines' running sums into the
-/// words, then every sample's window from them.
+/// through `scratch`: rows, then columns, each by running sums over runs of at
+/// least a window (`box_runs`).
 pub(super) fn box_mean(
     steps: &mut Vec<Step>,
     plane: u32,
@@ -86,15 +84,12 @@ pub(super) fn box_mean(
         (plane, scratch, w, h, w, 1, zeros & 3),
         (scratch, plane, h, w, 1, w, zeros >> 2),
     ] {
+        let run = r.saturating_mul(2).saturating_add(1).max(64).min(len.max(1));
         steps.push(Step {
-            kernel: Kernel::BoxPrefix,
-            words: vec![u(lines), src, u(len), u(line_step), u(along), 0],
-        });
-        steps.push(Step {
-            kernel: Kernel::BoxDiv,
+            kernel: Kernel::BoxRuns,
             words: vec![
-                u(lines * len),
-                0,
+                u(lines * len.div_ceil(run)),
+                src,
                 dst,
                 u(len),
                 u(lines),
@@ -102,6 +97,7 @@ pub(super) fn box_mean(
                 u(along),
                 u(r),
                 zeros,
+                u(run),
             ],
         });
     }
@@ -192,14 +188,6 @@ pub(super) fn guided(
     });
 }
 
-/// The words the box means' running sums take on `window`: three a sum,
-/// `len + 1` sums a line, over the larger of the rows' and the columns'
-/// passes (the coarse grid's are smaller).
-pub(crate) fn words_for(window: &Window) -> u64 {
-    let (w, h) = (u64::from(window.width), u64::from(window.height));
-    3 * (h * (w + 1)).max(w * (h + 1))
-}
-
 /// The cells of the fast guided filter of radius `r` the rectangle touches,
 /// across and down.
 pub(super) fn cells(r: usize, window: &Window) -> (usize, usize) {
@@ -228,7 +216,6 @@ pub(crate) fn plan(
         steps: Vec::new(),
         line,
         planes: 0,
-        words: 0,
     };
     if d.amount == 0.0 {
         return Ok(none("dehaze: amount 0.00, nothing to do".to_string()));
@@ -279,7 +266,6 @@ pub(crate) fn plan(
                 d.amount
             ),
             planes: 0,
-            words: 0,
         });
     }
 
@@ -288,8 +274,7 @@ pub(crate) fn plan(
     let (s, coarse) = detail::fast_guided_geometry(rg);
     counts(rg, window, field)?;
     let total = planes_for(d, window);
-    let words = words_for(window);
-    if total > u64::from(u32::MAX) || words > u64::from(u32::MAX) {
+    if total > u64::from(u32::MAX) {
         return Err(PixlError::invalid(
             "region",
             "Dehaze's planes on this rectangle are past what a GPU word addresses; render a smaller frame",
@@ -380,7 +365,6 @@ pub(crate) fn plan(
             d.amount
         ),
         planes: total,
-        words,
     })
 }
 
@@ -537,9 +521,8 @@ mod tests {
         f32::from_bits((biased << 23) | (mant & 0x7fffff) | if neg { 0x80000000 } else { 0 })
     }
 
-    /// One pass of the device's box mean over a plane, as `box_prefix` and
-    /// `box_div` run it: every line's running sums laid out sum-major
-    /// (`3 (i · lines + l)`), then every sample's window from two of them.
+    /// One pass of the device's box mean over a plane, as `box_runs` runs it:
+    /// every thread a run of one line, its first window added, then slid.
     #[allow(clippy::too_many_arguments)]
     fn box_pass(
         src: &[f32],
@@ -550,23 +533,27 @@ mod tests {
         along: usize,
         r: usize,
     ) {
-        let mut words = vec![0u32; 3 * (len + 1) * lines];
-        for l in 0..lines {
+        let run = (2 * r + 1).max(64).min(len);
+        for t in 0..lines * len.div_ceil(run) {
+            let base = (t % lines) * line_step;
+            let first = (t / lines) * run;
+            let at = |i: usize| box_fixed(src[base + i * along]);
             let mut sum = [0u32; 3];
-            let mut at = 3 * l;
-            words[at..at + 3].copy_from_slice(&sum);
-            for i in 0..len {
-                sum = i96_add(sum, box_fixed(src[l * line_step + i * along]));
-                at += 3 * lines;
-                words[at..at + 3].copy_from_slice(&sum);
+            for i in first.saturating_sub(r)..=(first + r).min(len - 1) {
+                sum = i96_add(sum, at(i));
             }
-        }
-        let at = |k: usize| [words[k], words[k + 1], words[k + 2]];
-        for t in 0..lines * len {
-            let (i, l) = (t / lines, t % lines);
-            let (lo, hi) = (i.saturating_sub(r), (i + r).min(len - 1));
-            let sum = i96_sub(at(3 * ((hi + 1) * lines + l)), at(3 * (lo * lines + l)));
-            dst[l * line_step + i * along] = fixed_mean(sum, (hi - lo + 1) as u32, 1);
+            for i in first..(first + run).min(len) {
+                if i > first {
+                    if i + r < len {
+                        sum = i96_add(sum, at(i + r));
+                    }
+                    if i > r {
+                        sum = i96_sub(sum, at(i - r - 1));
+                    }
+                }
+                let taps = (i + r).min(len - 1) - i.saturating_sub(r) + 1;
+                dst[base + i * along] = fixed_mean(sum, taps as u32, 1);
+            }
         }
     }
 
@@ -670,6 +657,9 @@ mod tests {
             (300, 7, 150),
             (1, 50, 4),
             (33, 1, 40),
+            (331, 203, 1),
+            (331, 203, 7),
+            (331, 203, 100),
         ] {
             let plane: Vec<f32> = (0..w * h).map(|_| sample(&mut s)).collect();
             let mut cpu = plane.clone();

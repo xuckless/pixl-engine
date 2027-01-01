@@ -1421,69 +1421,49 @@ pub(crate) fn generator<G: Generator>(g: &G, cx: &GpuCx) -> Result<GpuKernel, Pi
     ))
 }
 
-/// A separable filter over the plane on port 0 as delivered (as the CPU's
-/// shapers filter the input's rectangle): `passes` rounds of `pass_x` then
-/// `pass_y` into work buffer 0, the fields of round `r` from
-/// `fields(r, last)`; then `last`, which takes that buffer to the output.
-pub(super) fn separable(
+pub(crate) fn plane_blur(
+    b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
     cx: &GpuCx,
-    spec: &'static OpSpec,
-    passes: u32,
-    last: KernelStep,
-    fields: impl Fn(u32, bool) -> Pack,
 ) -> Result<GpuKernel, PixlError> {
+    let sigma = f64::from(b.sigma) * cx.plan.scale.to_f64();
+    let k_taps = ((3.0 * sigma).ceil() as i64).max(1);
+    let s2 = 2.0 * sigma * sigma;
+    let total: f64 = (-k_taps..=k_taps)
+        .map(|j| (-((j * j) as f64) / s2).exp())
+        .sum();
+    let most = match cx.plane(0)?.1.layout.bounded_from(1) {
+        0 => 1.0,
+        _ => f32::MAX,
+    };
+    // Over the plane on port 0 as delivered (as the CPU's shapers filter the
+    // input's rectangle): across into work buffer 0's scratch, down into it.
     let (k, s) = cx.plane(0)?;
     let mut steps = Vec::new();
-    for r in 0..passes {
-        let last = r + 1 == passes;
-        for entry in spec.template.entries() {
-            steps.push(Step::Kernel(KernelStep {
-                spec,
-                entry,
-                threads: Threads::Destination,
-                dst: Buf::Work(0),
-                sources: [Some(Buf::Input(k)), None, None],
-                fields: fields(r, last).done()?,
-            }));
-        }
+    for entry in GAUSSIAN.template.entries() {
+        let fields = GAUSSIAN
+            .pack()
+            .i("radius", k_taps as i32)
+            .f("two_sigma_squared", s2 as f32)
+            .f("total", total as f32)
+            .f("most", most)
+            .u("from_output", 0)
+            .u("last", 1);
+        steps.push(Step::Kernel(KernelStep {
+            spec: &GAUSSIAN,
+            entry,
+            threads: Threads::Destination,
+            dst: Buf::Work(0),
+            sources: [Some(Buf::Input(k)), None, None],
+            fields: fields.done()?,
+        }));
     }
-    steps.push(Step::Kernel(last));
+    steps.push(Step::Kernel(cut(Buf::Work(0), Buf::Output)?));
     Ok(GpuKernel::Work(GpuWork {
         buffers: vec![s],
         scratch: s.rect.pixels() as u64,
         steps,
         ..GpuWork::of(s.layout)
     }))
-}
-
-pub(crate) fn plane_blur(
-    b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
-    cx: &GpuCx,
-) -> Result<GpuKernel, PixlError> {
-    let sigma = f64::from(b.sigma) * cx.plan.scale.to_f64();
-    let k = ((3.0 * sigma).ceil() as i64).max(1);
-    let s2 = 2.0 * sigma * sigma;
-    let total: f64 = (-k..=k).map(|j| (-((j * j) as f64) / s2).exp()).sum();
-    let most = match cx.plane(0)?.1.layout.bounded_from(1) {
-        0 => 1.0,
-        _ => f32::MAX,
-    };
-    separable(
-        cx,
-        &GAUSSIAN,
-        1,
-        cut(Buf::Work(0), Buf::Output)?,
-        |_, last| {
-            GAUSSIAN
-                .pack()
-                .i("radius", k as i32)
-                .f("two_sigma_squared", s2 as f32)
-                .f("total", total as f32)
-                .f("most", most)
-                .u("from_output", 0)
-                .u("last", u32::from(last))
-        },
-    )
 }
 
 pub(crate) fn plane_feather(
@@ -1500,6 +1480,9 @@ pub(crate) fn plane_feather(
             format!("{px} px is more than half the frame's shorter side; lower it"),
         ));
     }
+    if px == 0 {
+        return cut_of(cx, 0);
+    }
     let window = crate::graph::nodes::planes::window_of(frame, s.rect);
     let e = crate::color::mask_raster::Edges::of(&window, f.feather.edge);
     let extend = |x: crate::color::mask::FeatherEdge| match x {
@@ -1515,22 +1498,51 @@ pub(crate) fn plane_feather(
     boxes(cx, px, sides, cut(Buf::Work(0), Buf::Output)?)
 }
 
-/// `mask_raster::feather`'s three box passes of radius `r`, each side 1
-/// where the taps past it are left out, then `last`.
+/// `mask_raster::feather`'s three box passes of radius `r` over the plane on
+/// port 0, each side 1 where the taps past it are left out, into work buffer
+/// 0; then `last`, which takes that buffer to the output.
 pub(super) fn boxes(
     cx: &GpuCx,
     r: usize,
     extend: [f32; 4],
     last: KernelStep,
 ) -> Result<GpuKernel, PixlError> {
-    separable(cx, &FEATHER, 3, last, |round, end| {
-        FEATHER
-            .pack()
-            .i("radius", r as i32)
-            .array("extend", &extend)
-            .u("from_output", u32::from(round > 0))
-            .u("last", u32::from(end))
-    })
+    let (k, s) = cx.plane(0)?;
+    if r >= 1 << 15 {
+        return Err(PixlError::invalid(
+            cx.field,
+            "past the window the GPU's box mean divides by (65535 samples a side); run this node on the CPU (Placement::PerNode)",
+        ));
+    }
+    let run = (2 * r + 1).max(64) as u32;
+    let (w, h) = (s.rect.width, s.rect.height);
+    let mut steps = Vec::new();
+    for round in 0..3 {
+        for (entry, lines, len) in [("pass_x", h, w), ("pass_y", w, h)] {
+            let fields = FEATHER
+                .pack()
+                .u("radius", r as u32)
+                .array("extend", &extend)
+                .u("from_output", u32::from(round > 0))
+                .u("last", u32::from(round == 2))
+                .u("run", run);
+            steps.push(Step::Kernel(KernelStep {
+                spec: &FEATHER,
+                entry,
+                threads: Threads::Count(lines * len.div_ceil(run)),
+                dst: Buf::Work(0),
+                sources: [Some(Buf::Input(k)), None, None],
+                fields: fields.done()?,
+            }));
+        }
+    }
+    steps.push(Step::Kernel(last));
+    Ok(GpuKernel::Work(GpuWork {
+        buffers: vec![s],
+        scratch: s.rect.pixels() as u64,
+        steps,
+        ..GpuWork::of(s.layout)
+    }))
 }
 
 pub(crate) fn gpu_frame_read(
@@ -2539,5 +2551,209 @@ mod tests {
         assert_eq!(polygon_tests(&edges(100, |_| 0.0)), 100 * 101);
         assert!(polygon_tests(&edges(4096, |k| k as f32)) <= POLYGON_TESTS);
         assert!(polygon_tests(&edges(16384, |_| 0.0)) > POLYGON_TESTS);
+    }
+
+    // `ops/feather.wgsl` in Rust's u32 and u64, function for function.
+
+    fn fixed_of(bits: u32) -> u32 {
+        let size = bits & 0x7fff_ffff;
+        if size > 0x7f80_0000 {
+            return 0;
+        }
+        let neg = bits >> 31 == 1;
+        if size >= 0x4100_0000 {
+            return if neg { 0x8000_0000 } else { 0x7fff_ffff };
+        }
+        let e = size >> 23;
+        let frac = bits & 0x7f_ffff;
+        let m = if e != 0 { frac | 0x80_0000 } else { frac };
+        let mag = if e >= 122 {
+            m << (e - 122)
+        } else if 122 - e < 32 {
+            let k = 122 - e;
+            (m + (1 << (k - 1))) >> k
+        } else {
+            0
+        };
+        if neg { mag.wrapping_neg() } else { mag }
+    }
+
+    fn float_of(v: u32) -> f32 {
+        let neg = v >> 31 == 1;
+        let mag = if neg { v.wrapping_neg() } else { v };
+        if mag == 0 {
+            return 0.0;
+        }
+        let mut lead = 31 - mag.leading_zeros();
+        let mant = if lead <= 23 {
+            mag << (23 - lead)
+        } else {
+            let k = lead - 23;
+            let mut mant = mag >> k;
+            let left = mag & ((1 << k) - 1);
+            let tie = 1 << (k - 1);
+            if left > tie || (left == tie && mant & 1 == 1) {
+                mant += 1;
+                if mant == 0x100_0000 {
+                    mant = 0x80_0000;
+                    lead += 1;
+                }
+            }
+            mant
+        };
+        f32::from_bits(((lead + 99) << 23) | (mant & 0x7f_ffff) | (v & 0x8000_0000))
+    }
+
+    fn tie_falls(k: u32, n: u32) -> bool {
+        if n & (n - 1) == 0 {
+            return false;
+        }
+        let c = 32 - (n - 1).leading_zeros();
+        let mut rem = 1u32;
+        for _ in 0..52 + c {
+            rem = (rem << 1) % n;
+        }
+        if 2 * rem > n {
+            return false;
+        }
+        let odd = 2 * k + 1;
+        u64::from(odd << odd.leading_zeros()) * u64::from(rem) > 1u64 << (c + 30)
+    }
+
+    fn mean_of(sum: i64, n: u32) -> u32 {
+        let size = sum.unsigned_abs() + u64::from(n / 2);
+        let upper = (size >> 16) as u32;
+        let q1 = upper / n;
+        let lower = ((upper - q1 * n) << 16) | (size as u32 & 0xffff);
+        let mut q = (q1 << 16) | (lower / n);
+        if n & 1 == 0 && lower.is_multiple_of(n) && q >= 2 && tie_falls(q - 1, n) {
+            q -= 1;
+        }
+        if sum < 0 { q.wrapping_neg() } else { q }
+    }
+
+    /// The CPU's `divide`, as it is defined: the f64 product of the sum and
+    /// `1 / n`, rounded half away from zero, saturated to i32.
+    fn divided(sum: i64, n: u32) -> i32 {
+        let q = sum as f64 * (1.0 / f64::from(n));
+        (q + 0.5f64.copysign(q)) as i32
+    }
+
+    /// SplitMix64, for test data without a crate.
+    fn next(s: &mut u64) -> u64 {
+        *s = s.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = *s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+
+    #[test]
+    fn the_feathers_integers_are_the_cpus_f64() {
+        let mut s = 3u64;
+        // Every bit pattern's neighbourhood: on and off the grid, huge, NaN.
+        for k in 0..200_000u32 {
+            let bits = match k % 2 {
+                0 => next(&mut s) as u32,
+                // Magnitudes a plane holds, 2^-34 to 16.
+                _ => (next(&mut s) as u32 & 0x807f_ffff) | ((93 + k / 2 % 39) << 23),
+            };
+            let v = f32::from_bits(bits);
+            let want = (f64::from(v) * f64::from(1u32 << 28)).round() as i32;
+            assert_eq!(fixed_of(bits) as i32, want, "{v:e} ({bits:#x})");
+            let word = next(&mut s) as u32 >> (k % 31);
+            for word in [word, word.wrapping_neg()] {
+                let want = (f64::from(word as i32) / f64::from(1u32 << 28)) as f32;
+                assert_eq!(float_of(word).to_bits(), want.to_bits(), "{word:#x}");
+            }
+        }
+        // The means: every tie and its neighbours, and sums at random.
+        let mut fell = 0;
+        for n in (1..=700u32).chain([4095, 4098, 40_001, 65_534, 65_535]) {
+            let half = i64::from(n) / 2;
+            for j in 0..200u32 {
+                let k = match j {
+                    0..=32 => i64::from(j),
+                    _ => (next(&mut s) % (1 << (j % 31))) as i64,
+                };
+                let at = i64::from(n) * k + half;
+                let any = (next(&mut s) % (u64::from(n) << 31)) as i64;
+                for sum in [at - 1, at, at + 1, any] {
+                    for sum in [sum, -sum] {
+                        let want = divided(sum, n);
+                        assert_eq!(mean_of(sum, n) as i32, want, "{sum} / {n}");
+                    }
+                }
+                fell += u32::from(n & 1 == 0 && i64::from(divided(at, n)) == k);
+            }
+        }
+        assert!(fell > 0, "no tie fell short: the cases miss what they test");
+    }
+
+    /// The device's passes, run by run, against `mask_raster::feather`: radii
+    /// to past the line, sides no multiple of a run, both edge rules.
+    #[test]
+    fn the_runs_are_the_cpus_feather() {
+        use crate::color::mask::FeatherEdge;
+        use crate::color::mask_raster::{self, Edges};
+        let mut s = 5u64;
+        for (w, h, r) in [
+            (97, 61, 1),
+            (331, 203, 7),
+            (331, 203, 100),
+            (300, 5, 40),
+            (1, 70, 7),
+            (9, 130, 100),
+        ] {
+            let plane: Vec<f32> = (0..w * h)
+                .map(|_| (next(&mut s) % 5) as f32 * (next(&mut s) % 1000) as f32 / 3000.0)
+                .collect();
+            for edge in [FeatherEdge::Zero, FeatherEdge::Extend] {
+                let mut want = plane.clone();
+                mask_raster::feather(&mut want, w, h, r, Edges::all(edge), 2);
+                let mut words: Vec<u32> = plane.iter().map(|v| fixed_of(v.to_bits())).collect();
+                let mut other = vec![0u32; w * h];
+                let run = (2 * r + 1).max(64);
+                for _ in 0..3 {
+                    for (lines, len, line_step, along) in [(h, w, w, 1), (w, h, 1, w)] {
+                        for t in 0..lines * len.div_ceil(run) {
+                            let base = (t % lines) * line_step;
+                            let first = (t / lines) * run;
+                            let at = |i: usize| i64::from(words[base + i * along] as i32);
+                            let mut sum: i64 = (first.saturating_sub(r)
+                                ..=(first + r).min(len - 1))
+                                .map(at)
+                                .sum();
+                            for i in first..(first + run).min(len) {
+                                if i > first {
+                                    if i + r < len {
+                                        sum += at(i + r);
+                                    }
+                                    if i > r {
+                                        sum -= at(i - r - 1);
+                                    }
+                                }
+                                let mut n = 2 * r + 1;
+                                if edge == FeatherEdge::Extend {
+                                    n -= r.saturating_sub(i);
+                                    n -= (i + r).saturating_sub(len - 1);
+                                }
+                                other[base + i * along] = mean_of(sum, n as u32);
+                            }
+                        }
+                        std::mem::swap(&mut words, &mut other);
+                    }
+                }
+                let got = words.iter().map(|&v| {
+                    let f = float_of(v);
+                    if f < 1e-6 { 0.0 } else { f.min(1.0) }
+                });
+                let apart = got
+                    .zip(&want)
+                    .filter(|(g, c)| g.to_bits() != c.to_bits())
+                    .count();
+                assert_eq!(apart, 0, "{w}×{h} r {r} {edge:?}");
+            }
+        }
     }
 }

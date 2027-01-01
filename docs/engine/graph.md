@@ -1040,7 +1040,7 @@ case of theirs has run.
 | MaskRect, MaskPolygon | `polygon` (`rasterise_pixels` per pixel: 16 sub-scanlines, the winding at the pixel's edge, its crossings in order, `add_span`'s formulas; refused when edges × (1 + the most one line crosses) passes 2²²) | Spatial |
 | VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a path as the per-tile lists the CPU reads, see "Vector paths by tile"; a stroke's dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
 | PlaneBlur | `gaussian` (separable) | Spatial |
-| PlaneFeather | `feather` (3× box each way, f32 where the CPU sums fixed point) | Spatial |
+| PlaneFeather | `feather` (3× box each way in the CPU's fixed point, by running sums over runs of `max(2r + 1, 64)` samples) | Exact |
 | Place (identity: `cut`), Liquify, WarpGrid, Framing (its orientation, and a crop alone: `turn`) | `place`, `liquify`, `warp_grid`, `framing` on Gather, sampler `Kernel` | Warp |
 | Retouch | clone, red eye and pet eye: `retouch` over the step's own pixels (their coverage from the CPU's rasteriser), laid back by `lay`. Heal, Patch, Move, Fill, Remove and any step with a refine are the CPU's own code over what the step reads, on the caller's threads (`Step::Host`: those pixels read back, the changed ones uploaded, one wait a step): a membrane solved in f64 and a patch search a rounding would send elsewhere | Pointwise; Exact for a host step |
 | LensCorrection | `lens_gain` on the source (the flat field in its planes, a source vignetting, into the planes red and blue are placed apart in), `lens` on Gather, sampler `Kernel` (every map's displacement worked out by itself, never as the difference of two canvas points), `lens_gain` on the frame (back, its vignetting). A device image carries its `planes` and `primaries` (`Basis`) as the CPU's does | Warp; Pointwise with gains alone |
@@ -1054,7 +1054,7 @@ case of theirs has run.
 | HeadroomCeiling | as above; a measured peak is a histogram counted on the device, its percentile taken by `master::nearest_rank` (shared with the CPU). A measured peak under `Ceiling::Peak` is `None` (the output's headroom is unknown before the measure) | Pointwise |
 | InspectPlane | the headroom plane (`headroom_plane`, graph pointwise). The gamut warning is `None` (Little CMS) | Pointwise |
 | MaskFromPlane | `plane_algebra` | Pointwise |
-| PlaneSmooth | `feather`, then `plane_algebra`'s last step | Spatial |
+| PlaneSmooth | `feather`, then `plane_algebra`'s last step | Pointwise |
 | PlaneGrow | `extreme` (a sliding extreme widened by doubling, each axis) | Exact |
 | PlaneShift | `disc` (a disc's rows read from a table of maxima over 2^level samples, a level at a time, so the cost is the radius, not its square) | Pointwise |
 | PlaneStrokeBand | `band` (the chamfer is the exact Manhattan distance, which is separable: relaxed by doubling strides) | Pointwise |
