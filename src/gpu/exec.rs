@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use super::kernels::{Basis, Buf, GpuWork, Layout, PathStep, Shape, Step, Threads, Upload, Words};
+use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
 use super::spec::{CHECK, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
