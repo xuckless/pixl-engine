@@ -3,7 +3,7 @@
 //! values (held measurements) by node.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
 
@@ -106,6 +106,8 @@ struct Inner {
     /// twice. The `Weak` keeps the allocation, so an address held here is
     /// still the same value, and `Arc::get_mut` cannot change it in place.
     seen: HashMap<usize, (u64, Box<dyn Live>)>,
+    /// The layered pictures the last render asked for ([`RenderCache::asked`]).
+    layered: HashSet<NodeKey>,
 }
 
 /// A `Weak` of any resource type.
@@ -197,6 +199,7 @@ impl RenderCache {
                 tick: 0,
                 serial: 0,
                 seen: HashMap::new(),
+                layered: HashSet::new(),
             }),
         })
     }
@@ -294,6 +297,13 @@ impl RenderCache {
             Held::State(state) => Some(state),
             Held::Output(_) => None,
         }
+    }
+
+    /// The layered pictures this render asks for, given for the ones the render
+    /// before it did: a picture in both, under a layer that changed, is the one
+    /// worth keeping.
+    pub(crate) fn asked(&self, now: HashSet<NodeKey>) -> HashSet<NodeKey> {
+        std::mem::replace(&mut self.lock().layered, now)
     }
 
     fn held(&self, key: &NodeKey) -> Option<Held> {

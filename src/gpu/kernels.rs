@@ -339,6 +339,9 @@ pub struct GpuWork {
     pub scratch: u64,
     pub steps: Vec<Step>,
     pub count: Option<Count>,
+    /// The raster input the output starts as, before the steps: its own buffer
+    /// when nothing else reads it, a copy otherwise.
+    pub onto: Option<usize>,
 }
 
 impl GpuWork {
@@ -351,6 +354,7 @@ impl GpuWork {
             scratch: 0,
             steps: Vec::new(),
             count: None,
+            onto: None,
         }
     }
 
@@ -672,7 +676,7 @@ pub(crate) fn composite(
     c: &crate::graph::nodes::composite::Composite,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let (over, _, ch, _, over_colour) = cx.image(1)?;
+    let (over, over_shape, ch, _, over_colour) = cx.image(1)?;
     let under = cx.image(0).ok();
     if under.is_some_and(|u| u.2 != ch) {
         // A grey `over` on a colour `under` is expanded on the CPU (the
@@ -690,6 +694,11 @@ pub(crate) fn composite(
     }
     let colour = crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), over_colour)?;
     let mask = coverage_buf(cx)?;
+    // Past the picture laid on it, `under` is kept as it is.
+    let area = match under {
+        Some(_) => cx.out.intersect(over_shape.rect),
+        None => cx.out,
+    };
     let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)? {
         Ok(p) => p,
         Err(why) => return Ok(GpuKernel::none(why)),
@@ -698,28 +707,42 @@ pub(crate) fn composite(
         return Err(PixlError::invariant(cx.field, "no frame to composite in"));
     };
     let fields = fields
-        .u("under_in_place", 0)
+        .u("under_in_place", u32::from(under.is_some()))
         .u("over_solid", 0)
         .v3("over_rgb", [0.0; 3])
+        .v3("area", corner(area))
         .u("dissolve", u32::from(c.blend.mode == BlendMode::Dissolve))
         .v3(
             "frame",
             [frame.x as f32, frame.y as f32, frame.width as f32],
         );
-    Ok(GpuWork::one(
-        Layout::Image {
+    let laid = KernelStep {
+        threads: Threads::Count(area.pixels() as u32),
+        ..step(
+            &COMPOSITE,
+            Buf::Output,
+            [None, Some(Buf::Input(over)), mask],
+            fields,
+        )?
+    };
+    Ok(GpuKernel::Work(GpuWork {
+        onto: under.map(|u| u.0),
+        steps: match area.is_empty() {
+            true => Vec::new(),
+            false => vec![Step::Kernel(laid)],
+        },
+        ..GpuWork::of(Layout::Image {
             channels: ch,
             alpha: true,
             colour,
             basis: Basis::WORKING,
-        },
-        step(
-            &COMPOSITE,
-            Buf::Output,
-            [under.map(|u| Buf::Input(u.0)), Some(Buf::Input(over)), mask],
-            fields,
-        )?,
-    ))
+        })
+    }))
+}
+
+/// An area's corner and width, as `COMPOSITE` takes them.
+fn corner(area: Rect) -> [f32; 3] {
+    [area.x as f32, area.y as f32, area.width as f32]
 }
 
 /// `src` (of shape `s`) as `motion` stands it, in `dst`, and what that makes
@@ -801,6 +824,7 @@ pub(crate) fn sequence(
             .u("under_in_place", 1)
             .u("over_solid", u32::from(solid))
             .v3("over_rgb", rgb)
+            .v3("area", corner(cx.out))
             // `Sequence`'s layers are Normal.
             .u("dissolve", 0)
             .v3("frame", [0.0; 3]);

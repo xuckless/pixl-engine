@@ -7,7 +7,7 @@
 //! still needs past the cache, with each value dropped after its last
 //! consumer.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -812,13 +812,37 @@ impl<'r> Run<'r> {
                     })
             })
             .collect();
+        // A composite read by one other alone, as what that one lies on: a step
+        // of a stack of layers, drawn over by the next. None is kept, but the
+        // one under the first layer that changed since the cache's last render.
+        let stacks = |k: usize| order[k].kind == "Composite";
+        let before = cache.map_or_else(HashSet::new, |c| {
+            c.asked((0..len).filter(|n| stacks(*n)).map(|n| keys[n].0).collect())
+        });
+        let step_of_a_stack: Vec<bool> = (0..len)
+            .map(|n| {
+                let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
+                uses[n] == 1
+                    && stacks(n)
+                    && reader[n].is_some_and(|r| {
+                        let under = |s: &Src| s.param.is_none() && s.port == 0 && idx[&s.from] == n;
+                        stacks(r)
+                            && on(n) == on(r)
+                            && rect[n] == rect[r]
+                            && order[r].srcs.iter().any(under)
+                            && (!before.contains(&keys[n].0) || before.contains(&keys[r].0))
+                    })
+            })
+            .collect();
         // Which nodes' outputs are CHECKed on the device: every node when
-        // validation is on, or with a cache (a later render may ask for any
-        // of them, and a hit is not checked again); otherwise only a wanted
+        // validation is on, or with a cache every one it may keep (a later
+        // render may ask for it, and a hit is not checked again); otherwise only a wanted
         // output, or one a CPU node reads back (that node's `host` then runs the checks so far,
         // and the render's end runs the wanted ones).
-        let checks: Vec<bool> = if validation_on() || cache.is_some() {
+        let checks: Vec<bool> = if validation_on() {
             vec![true; len]
+        } else if cache.is_some() {
+            step_of_a_stack.iter().map(|step| !step).collect()
         } else {
             let mut check = vec![false; len];
             for w in &wanted {
@@ -935,7 +959,7 @@ impl<'r> Run<'r> {
                         req.limits.as_ref(),
                     );
                     // A step of a pass is no value to keep.
-                    let mut keep = true;
+                    let mut keep = !step_of_a_stack[n];
                     let slot = match (device, exec.as_mut()) {
                         (NodeDevice::Gpu, Some(x)) => {
                             let Some(out) = rect[n] else {
@@ -991,7 +1015,7 @@ impl<'r> Run<'r> {
                                     return Err(refusal(&field, i.kind, &why.0));
                                 }
                             };
-                            keep = !(passes[n] && work.one_pass());
+                            keep &= !(passes[n] && work.one_pass());
                             let made = brought[n].unwrap_or(out);
                             let (mut r, class) =
                                 x.run(n, uid, &field, made, work, &residents, &last, self.cancel)?;

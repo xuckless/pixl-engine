@@ -1582,6 +1582,45 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
 
 // ── Edits, the cache and bounds ──────────────────────────────────────────
 
+/// A layer dragged in a stack: what lies under it is made once more at most,
+/// whatever its depth, and the picture is the one no cache gives.
+#[test]
+fn a_dragged_layer_keeps_one_picture_of_what_is_under_it() {
+    let layers = (0..6)
+        .map(|k| solid([0.1 * k as f32, 0.5, 0.25], json!({"opacity": 0.5})))
+        .collect();
+    let base = lower([8, 8], layers).expect("lowers");
+    let stack: Vec<Uid> = base
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Composite(_)))
+        .map(|n| n.uid)
+        .collect();
+    let dragged = stack[stack.len() - 2];
+    let cache = RenderCache::new(1 << 20);
+    let made = |opacity: f32| {
+        let edit = Edit::SetParam {
+            uid: dragged,
+            path: "/opacity".into(),
+            value: json!(opacity),
+        };
+        let graph = apply_edits(&base, &[edit]).expect("applies").0;
+        let drawn = |cache| report(graph.clone(), None, cache).expect("renders");
+        let (kept, plain) = (drawn(Some(cache.clone())), drawn(None));
+        assert_eq!(
+            image(kept.outputs[0].1.clone()).rgb.cpu().expect("host"),
+            image(plain.outputs[0].1.clone()).rgb.cpu().expect("host"),
+            "at {opacity}"
+        );
+        let blended = |n: &&pixl_engine::graph::NodeReport| stack.contains(&n.uid) && !n.cache_hit;
+        kept.nodes.iter().filter(blended).count()
+    };
+    assert_eq!(made(0.1), stack.len(), "the first render makes every layer");
+    assert_eq!(made(0.2), stack.len(), "the second finds what is dragged");
+    assert_eq!(made(0.3), 2, "then the dragged layer and the one over it");
+    assert_eq!(made(0.4), 2);
+}
+
 #[test]
 fn an_edit_is_rendered_past_the_cache_and_its_inverse_restores_the_picture() {
     let under = solid([0.5, 0.25, 0.0], json!({}));

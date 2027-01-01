@@ -24,6 +24,7 @@ use super::grade_ops::hdr_scale;
 use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
 use crate::color::grade_run;
 use crate::error::PixlError;
+use crate::graph::value::copy_overlap;
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
     PortSpec, Reach, Rect, Value, ValueType,
@@ -126,10 +127,15 @@ impl Op for Composite {
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let (Some(over), Some(out)) = (inputs.image(OVER), cx.rect) else {
+        let (Some(over), Some(whole)) = (inputs.image(OVER), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no image over"));
         };
         let under = inputs.image(UNDER);
+        // Past the picture laid on it, `under` is kept as it is.
+        let out = match under {
+            Some(_) => whole.intersect(over.rect),
+            None => whole,
+        };
         // A grey `over` on a colour `under` is three equal channels; a
         // colour `over` on a grey `under` is refused. The output takes the
         // under's channels (the over's, with no under).
@@ -226,8 +232,22 @@ impl Op for Composite {
         .into_iter()
         .flatten()
         .collect();
+        let (rgb, alpha) = match under {
+            Some(u) if out != whole => {
+                let u = ImageValue::cut(u, whole)?;
+                let mut all = u.rgb.cpu()?.to_vec();
+                copy_overlap(&rgb, out, &mut all, whole, ch_n);
+                let mut all_alpha = match &u.alpha {
+                    Some(a) => a.cpu()?.to_vec(),
+                    None => vec![1.0; whole.pixels()],
+                };
+                copy_overlap(&alpha, out, &mut all_alpha, whole, 1);
+                (all, all_alpha)
+            }
+            _ => (rgb, alpha),
+        };
         Ok(Value::Image(Arc::new(ImageValue::new(
-            out,
+            whole,
             ch,
             Pixels::Cpu(rgb),
             Some(Pixels::Cpu(alpha)),

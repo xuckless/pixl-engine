@@ -4,7 +4,7 @@
 // / αout, B the blend of under and over in the blend's space (an analytic
 // move in, the formula, the move out; inputs clamped to 0..=1 for a
 // display-range mode in an encoded space). Under is source 0 or (in place,
-// `Sequence`) the output itself; over is source 1 or a solid colour; the
+// `Sequence`, and a `Composite` on a picture) the output itself; over is source 1 or a solid colour; the
 // mask is source 2 when bound. Where s ≤ 0 under is kept, alpha and all.
 // `Dissolve`'s fraction of the pixel's place in the frame (`dissolve_fraction`).
 fn dissolved(x: i32, y: i32) -> f32 {
@@ -24,13 +24,16 @@ fn clamped(c: vec3<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = thread_index(gid, groups);
-    if (i >= p[0]) {
+    let t = thread_index(gid, groups);
+    if (t >= p[0]) {
         return;
     }
     let d = out_desc();
-    let x = d.x + i32(i % d.w);
-    let y = d.y + i32(i / d.w);
+    // A thread a pixel of the area laid on; `i` is then its place in the output.
+    let area = composite_area();
+    let x = i32(area.x) + i32(t % u32(area.z));
+    let y = i32(area.y) + i32(t / u32(area.z));
+    let i = u32(y - d.y) * d.w + u32(x - d.x);
     var cu = vec3<f32>(0.0, 0.0, 0.0);
     var ab = 0.0;
     if (composite_under_in_place() == 1u) {

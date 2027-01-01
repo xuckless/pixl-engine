@@ -1187,6 +1187,7 @@ pub(crate) static COMPOSITE: OpSpec = OpSpec {
         field("under_in_place", FieldKind::U32),
         field("over_solid", FieldKind::U32),
         field("over_rgb", FieldKind::Vec3),
+        field("area", FieldKind::Vec3),
         field("dissolve", FieldKind::U32),
         field("frame", FieldKind::Vec3),
     ],

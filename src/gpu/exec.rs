@@ -691,7 +691,7 @@ impl Exec {
         };
         let pixels = out.pixels() as u64;
         let samples = output.layout.samples(pixels);
-        let taken = work.grades_whole().filter(|&k| {
+        let taken = work.grades_whole().or(work.onto).filter(|&k| {
             spent.get(k).copied().unwrap_or(false)
                 && inputs.get(k).is_some_and(|r| {
                     r.shape.rect == out
@@ -756,7 +756,14 @@ impl Exec {
             }
         };
         let mut parity = ParityClass::Exact;
-        for step in work.steps {
+        let copy = match (work.onto, taken) {
+            (Some(k), None) => Some(Step::Kernel(super::kernels::cut(
+                Buf::Input(k),
+                Buf::Output,
+            )?)),
+            (Some(_), Some(_)) | (None, _) => None,
+        };
+        for step in copy.into_iter().chain(work.steps) {
             cancel.check(field)?;
             match step {
                 Step::Kernel(k) => {
