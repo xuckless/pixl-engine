@@ -3548,6 +3548,12 @@ fn the_layers_under_a_change_are_drawn_once() {
     under::a_change_on_top_leaves_the_layers_under_it(&on(&s));
 }
 
+#[test]
+fn a_stack_is_made_on_one_rectangle() {
+    let Some(s) = open() else { return };
+    under::a_stack_is_made_on_one_rectangle(&on(&s));
+}
+
 /// One node a case: its name, itself, and its inputs by port.
 type Inputs = Vec<(&'static str, u64)>;
 type Case = (&'static str, NodeKind, Inputs);

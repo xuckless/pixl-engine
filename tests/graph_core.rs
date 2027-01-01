@@ -809,6 +809,11 @@ fn the_layers_under_a_change_are_drawn_once() {
 }
 
 #[test]
+fn a_stack_is_made_on_one_rectangle() {
+    under::a_stack_is_made_on_one_rectangle(&Placement::Cpu);
+}
+
+#[test]
 fn a_picture_under_an_opaque_one_is_not_made() {
     covered::a_covered_picture_is_not_made(&Placement::Cpu);
 }

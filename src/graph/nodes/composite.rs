@@ -248,13 +248,13 @@ impl Op for Composite {
                 return Err(PixlError::invariant(&cx.field, "no frame to dissolve in"));
             };
             for (k, w) in weights.iter_mut().enumerate() {
-                let (x, y) = (
-                    k as u64 % u64::from(out.width),
-                    k as u64 / u64::from(out.width),
-                );
-                let at = (out.y - frame.y) as u64 + y;
-                let at = at * u64::from(frame.width) + (out.x - frame.x) as u64 + x;
+                // A fraction only where `over` is, inside the frame: a step of
+                // a stack is made past it, where `w` is 0.
                 if *w > 0.0 && *w < 1.0 {
+                    let x = (k as u64 % u64::from(out.width)) as i64;
+                    let y = (k as u64 / u64::from(out.width)) as i64;
+                    let at = (out.y + y - frame.y) as u64 * u64::from(frame.width);
+                    let at = at + (out.x + x - frame.x) as u64;
                     *w = if dissolve_fraction(at) < *w { 1.0 } else { 0.0 };
                 }
             }
