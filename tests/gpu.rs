@@ -2640,22 +2640,26 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
     let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
         node(
             id,
-            of(json!({"Transform3": {"translate": translate, "rotate": rotate,
-                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}})),
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
             &[],
         )
     };
     let mesh = |id, geometry: Json, at: u64| {
         node(
             id,
-            of(json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
                 "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": 1.0,
                 "base_colour_texture": "Untextured",
                 "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
                     "occlusion": "Untextured", "emissive": "Untextured"},
                 "shading": {"MetallicRoughness": {"metallic": 0.5, "roughness": 0.3,
                     "emissive": [0.0, 0.0, 0.0]}},
-                "alpha_mode": "Opaque", "faces": "Both"}}})),
+                "alpha_mode": "Opaque", "faces": "Both"}}}),
+            ),
             &[("transform", at)],
         )
     };
@@ -2688,10 +2692,12 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
             ),
             node(
                 10,
-                of(json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
+                of(
+                    json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
                     "reflections": reflections, "exposure_stops": 0.0,
                     "colour": {"headroom_nits": 10000.0, "referred": "Display",
-                        "unbounded": true}}})),
+                        "unbounded": true}}}),
+                ),
                 &[("scene", 8), ("camera", 9)],
             ),
         ];

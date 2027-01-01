@@ -500,7 +500,8 @@ fn a_layer_masks_plane_is_its_coverage_exactly() {
     lowered.graph.nodes.push(Node {
         uid: plane_img,
         name: "plane image".into(),
-        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {}).into(),
+        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {})
+            .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "plane".into(),
@@ -918,7 +919,8 @@ fn a_plane_can_be_written_as_a_jpeg() {
     lowered.graph.nodes.push(Node {
         uid: plane_img,
         name: "plane image".into(),
-        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {}).into(),
+        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {})
+            .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "plane".into(),

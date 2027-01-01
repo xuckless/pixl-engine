@@ -1175,12 +1175,37 @@ mod tests {
             ("VectorFill", &fill, "/paint/Solid/1", json!(0.5)),
             ("VectorStroke", &stroked, "/stroke/width", json!(3.5)),
             ("VectorStroke", &stroked, "/stroke/opacity", json!(0.5)),
-            ("VectorStroke", &stroked, "/stroke/paint/Solid/2", json!(0.5)),
+            (
+                "VectorStroke",
+                &stroked,
+                "/stroke/paint/Solid/2",
+                json!(0.5),
+            ),
             ("PathOutlineStroke", &outline, "/stroke/width", json!(0.5)),
-            ("PathLiteral", &path, "/path/subpaths/0/knots/0/anchor", json!([3.0, -4.0])),
-            ("PathLiteral", &path, "/path/subpaths/0/knots/0/in_ctrl/0", json!(-1.5)),
-            ("PathLiteral", &path, "/path/subpaths/0/knots/0/out_ctrl/1", json!(2.5)),
-            ("PlaneOpacity", &json!({ "opacity": 1.0 }), "/opacity", json!(0.25)),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/anchor",
+                json!([3.0, -4.0]),
+            ),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/in_ctrl/0",
+                json!(-1.5),
+            ),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/out_ctrl/1",
+                json!(2.5),
+            ),
+            (
+                "PlaneOpacity",
+                &json!({ "opacity": 1.0 }),
+                "/opacity",
+                json!(0.25),
+            ),
             ("PlaneBlur", &json!({ "sigma": 1.0 }), "/sigma", json!(2.5)),
             (
                 "PathOffset",
@@ -1190,7 +1215,12 @@ mod tests {
             ),
             ("TrimPath", &trim, "/start", json!(0.25)),
             ("TrimPath", &trim, "/end", json!(0.75)),
-            ("TimeRemap", &json!({ "seconds": 0.0 }), "/seconds", json!(1.5)),
+            (
+                "TimeRemap",
+                &json!({ "seconds": 0.0 }),
+                "/seconds",
+                json!(1.5),
+            ),
         ];
         for (name, payload, at, value) in rows {
             let read = |doc| serde_json::from_value::<NodeKind>(doc).expect(name);

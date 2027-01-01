@@ -215,11 +215,7 @@ impl RenderCache {
     /// A string that only happens to equal a key costs a recompute, never a
     /// stale value. A file replaced by one of the same length and time is not
     /// seen.
-    pub(crate) fn outside(
-        &self,
-        names: &[(Option<String>, String)],
-        res: &Resources,
-    ) -> Vec<u8> {
+    pub(crate) fn outside(&self, names: &[(Option<String>, String)], res: &Resources) -> Vec<u8> {
         let mut out = Vec::new();
         for (key, s) in names {
             {

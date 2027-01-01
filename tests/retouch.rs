@@ -2852,10 +2852,7 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
             from: Uid(1),
         };
         let mut resources = Resources::empty();
-        resources.pixels.insert(
-            "px".into(),
-            Arc::clone(&pixels),
-        );
+        resources.pixels.insert("px".into(), Arc::clone(&pixels));
         let report = pixl_engine::graph::render(RenderRequest {
             graph: Graph {
                 nodes: vec![node(1, source, Vec::new()), node(2, retouch, vec![image])],

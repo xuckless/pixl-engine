@@ -200,7 +200,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     for n in &graph.nodes {
         let field = node_field(n.uid);
         base.push(n.kind.op(&req.resources.plugins, &field)?);
-        written.push(n.kind.written().map_err(|e| PixlError::invalid(&field, e))?);
+        written.push(
+            n.kind
+                .written()
+                .map_err(|e| PixlError::invalid(&field, e))?,
+        );
     }
     let find = |u: Uid, f: &str| {
         index
@@ -856,9 +860,7 @@ impl<'r> Run<'r> {
                 None => NodeKey::of(
                     i.kind,
                     &i.payload,
-                    &cache.map_or_else(Vec::new, |c| {
-                        c.outside(&self.g.written[i.node].names, res)
-                    }),
+                    &cache.map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res)),
                     &inputs
                         .iter()
                         .map(|(p, (k, _))| (*p, *k))

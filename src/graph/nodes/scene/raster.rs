@@ -516,52 +516,56 @@ fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector, threads: &par::Threads
         let d = -v.view[2];
         (!p.near.is_finite() || d - p.near >= 0.0) && (!p.far.is_finite() || p.far - d >= 0.0)
     };
-    each_triangle(draws, threads, |(world, g, mat, order), run, first, tris| {
-        let at = corners(world, mul(&p.view, world), g);
-        for (number, k) in (first..).zip(run) {
-            let t = at(k);
-            // Only a triangle the planes cross is given a list of its own.
-            let cut;
-            let (poly, part): (&[Vert], Part) = if t.iter().all(inside) {
-                (&t, Part::Whole(number))
-            } else {
-                let mut left = t.to_vec();
-                if p.near.is_finite() {
-                    left = clip(left, |d| d - p.near);
-                }
-                if p.far.is_finite() {
-                    left = clip(left, |d| p.far - d);
-                }
-                cut = left;
-                (&cut, Part::Clipped)
-            };
-            if poly.len() < 3 {
-                continue;
-            }
-            for k in 1..poly.len() - 1 {
-                let v = [poly[0], poly[k], poly[k + 1]];
-                let projected = v.map(|v| p.project(v.view));
-                let xy = projected.map(|q| q.0);
-                let area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1])
-                    - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
-                if !(area.is_finite() && area != 0.0) {
+    each_triangle(
+        draws,
+        threads,
+        |(world, g, mat, order), run, first, tris| {
+            let at = corners(world, mul(&p.view, world), g);
+            for (number, k) in (first..).zip(run) {
+                let t = at(k);
+                // Only a triangle the planes cross is given a list of its own.
+                let cut;
+                let (poly, part): (&[Vert], Part) = if t.iter().all(inside) {
+                    (&t, Part::Whole(number))
+                } else {
+                    let mut left = t.to_vec();
+                    if p.near.is_finite() {
+                        left = clip(left, |d| d - p.near);
+                    }
+                    if p.far.is_finite() {
+                        left = clip(left, |d| p.far - d);
+                    }
+                    cut = left;
+                    (&cut, Part::Clipped)
+                };
+                if poly.len() < 3 {
                     continue;
                 }
-                if area > 0.0 && mats[*mat].faces == Faces::Front {
-                    continue;
+                for k in 1..poly.len() - 1 {
+                    let v = [poly[0], poly[k], poly[k + 1]];
+                    let projected = v.map(|v| p.project(v.view));
+                    let xy = projected.map(|q| q.0);
+                    let area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1])
+                        - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
+                    if !(area.is_finite() && area != 0.0) {
+                        continue;
+                    }
+                    if area > 0.0 && mats[*mat].faces == Faces::Front {
+                        continue;
+                    }
+                    tris.push(Tri {
+                        face: face(v, *mat),
+                        part,
+                        xy,
+                        inv_w: projected.map(|q| 1.0 / q.1),
+                        depth: projected.map(|q| q.2),
+                        area,
+                        order: *order,
+                    });
                 }
-                tris.push(Tri {
-                    face: face(v, *mat),
-                    part,
-                    xy,
-                    inv_w: projected.map(|q| 1.0 / q.1),
-                    depth: projected.map(|q| q.2),
-                    area,
-                    order: *order,
-                });
             }
-        }
-    })
+        },
+    )
 }
 
 /// The edge opposite each vertex, by its ends.
@@ -1435,8 +1439,7 @@ fn corner_offsets(f: &Face, origin: V3) -> impl Iterator<Item = f64> {
 /// A face's normals and both sets of texture points, as the device reads them:
 /// no camera is in them.
 fn surface_words(f: &Face) -> impl Iterator<Item = u32> {
-    floats(f.normal.into_iter().flatten())
-        .chain(floats(f.uv.into_iter().flatten().flatten()))
+    floats(f.normal.into_iter().flatten()).chain(floats(f.uv.into_iter().flatten().flatten()))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -2110,7 +2113,12 @@ mod tests {
         }
     }
 
-    fn on_device(scene: &SceneValue, camera: &CameraValue, threads: u32, held: bool) -> DeviceScene {
+    fn on_device(
+        scene: &SceneValue,
+        camera: &CameraValue,
+        threads: u32,
+        held: bool,
+    ) -> DeviceScene {
         device(
             scene,
             camera,
@@ -2149,7 +2157,11 @@ mod tests {
             assert_eq!(one.faces.len(), all * SURFACE_WORDS, "{name}");
             let moved = on_device(&scene, &camera(0.25, far), 8, false);
             assert!(moved.faces == one.faces, "{name}: moved");
-            assert!(on_device(&scene, &camera(0.25, far), 8, true).faces.is_empty());
+            assert!(
+                on_device(&scene, &camera(0.25, far), 8, true)
+                    .faces
+                    .is_empty()
+            );
             let words = &one.views[0].words;
             let end = words[one.views[0].lists as usize..one.views[0].entries as usize]
                 .last()
