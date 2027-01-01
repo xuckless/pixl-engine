@@ -19,7 +19,7 @@ use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::environment::RECORD;
 use crate::graph::nodes::scene::raster::{
-    DeviceMaterials, DeviceScene, DeviceView, Held, Output, SamplePattern, Tree, device,
+    DeviceMaterials, DeviceScene, DeviceView, Held, Output, SamplePattern, TILE, Tree, device,
 };
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
@@ -136,6 +136,11 @@ fn fields(
         )
 }
 
+/// The threads that draw `view`, `height` pixels high: every pixel of its tiles.
+fn threads(view: &DeviceView, height: u32) -> usize {
+    (view.across * height.div_ceil(TILE) * TILE * TILE) as usize
+}
+
 /// The materials, view `k`'s lists and the faces' table, as `SCENE` binds
 /// them.
 fn sources(k: usize, [materials, faces]: &[Buf; 2]) -> [Option<Buf>; 3] {
@@ -191,7 +196,7 @@ fn maps(
     for (k, view) in scene.thrown.iter().enumerate() {
         let first = (k as u64 * square) as u32;
         work.steps.push(over(
-            square as usize,
+            threads(view, size),
             &SCENE,
             drawn.clone(),
             sources(scene.views.len() + k, tables),
@@ -463,8 +468,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     _ => Write::Add,
                 };
                 let fields = fields(&on, view, &on.offsets, how, weight, shadows);
-                let one = step(&SCENE, drawn.clone(), sources(k, &tables), fields)?;
-                work.steps.push(Step::Kernel(one));
+                let n = threads(view, cx.out.height);
+                work.steps
+                    .push(over(n, &SCENE, drawn.clone(), sources(k, &tables), fields)?);
             }
             (true, 1.0, SceneRender::line(scene, on.views.len()))
         }
@@ -593,8 +599,9 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     // A depth is seen from one lens point, at one sample.
     for (k, view) in on.views.iter().enumerate() {
         let fields = fields(&on, view, &on.offsets, how, 1.0, Shadows::None);
-        let one = step(&SCENE, Buf::Output, sources(k, &tables), fields)?;
-        work.steps.push(Step::Kernel(one));
+        let n = threads(view, cx.out.height);
+        work.steps
+            .push(over(n, &SCENE, Buf::Output, sources(k, &tables), fields)?);
     }
     Ok(GpuKernel::Work(work))
 }

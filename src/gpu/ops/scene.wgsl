@@ -746,20 +746,32 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
     return back;
 }
 
-fn body(i: u32, x: i32, y: i32) {
+// Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
+// pixels in blocks of 8 by 4, so the threads a device runs as one see the same
+// few triangles.
+fn scene_pixel(t: u32) -> vec2<u32> {
+    let tile = t / (SCENE_TILE * SCENE_TILE);
+    let k = t % (SCENE_TILE * SCENE_TILE);
+    let inner = vec2<u32>((k & 7u) | ((k >> 2u) & 8u), ((k >> 3u) & 3u) | ((k >> 4u) & 12u));
+    return vec2<u32>(tile % scene_across(), tile / scene_across()) * SCENE_TILE + inner;
+}
+
+fn body(t: u32, _x: i32, _y: i32) {
     if (scene_mode() == 4u) {
-        tmp[i] = bitcast<f32>(src2[i]);
+        tmp[t] = bitcast<f32>(src2[t]);
         return;
     }
     if (scene_mode() == 5u) {
-        dst[i] = tmp[i];
+        dst[t] = tmp[t];
         return;
     }
     let on = out_desc();
-    var px = vec2<u32>(u32(x - on.x), u32(y - on.y));
-    if (scene_mode() == 3u) {
-        px = vec2<u32>(i % scene_size(), i / scene_size());
+    let px = scene_pixel(t);
+    let size = select(vec2<u32>(on.w, on.h), vec2<u32>(scene_size(), scene_size()), scene_mode() == 3u);
+    if (any(px >= size)) {
+        return;
     }
+    let i = px.y * size.x + px.x;
     let tile = px / SCENE_TILE;
     let inner = px - tile * SCENE_TILE;
     let corner = vec2<f32>(inner);
