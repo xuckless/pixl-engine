@@ -1618,8 +1618,6 @@ fn made(report: &RenderReport, kind: &str) -> usize {
 
 #[test]
 fn paths_made_on_their_own_box_are_the_paths_made_on_the_canvas() {
-    const RED: [f32; 3] = [1.0, 0.0, 0.0];
-    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
     let stroke = |width: f32, align: &str, cap: &str, dashes: &[f32], profile: Json| {
         json!({"width": width, "paint": {"Solid": BLUE}, "opacity": 0.75, "align": align,
             "cap": cap, "join": "Miter", "miter_limit": 10.0, "dashes": dashes,
@@ -1741,7 +1739,7 @@ fn a_hundred_small_shapes_are_made_on_a_hundred_small_boxes() {
     let layers = (0..100)
         .map(|k| {
             let (x, y) = (2.0 + 25.0 * (k % 10) as f32, 2.0 + 25.0 * (k / 10) as f32);
-            boxed([x, y, x + 4.0, y + 4.0], [1.0, 0.0, 0.0])
+            boxed([x, y, x + 4.0, y + 4.0], RED)
         })
         .collect();
     let done = report(lower([256, 256], layers).expect("lowers"), None, None).expect("renders");
