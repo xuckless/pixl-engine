@@ -664,7 +664,7 @@ macro_rules! node_kinds {
             pub(crate) fn op(
                 &self,
                 plugins: &HashMap<String, Arc<dyn PluginOp>>,
-                field: &str,
+                field: impl std::fmt::Display,
             ) -> Result<Arc<dyn Op>, PixlError> {
                 // Its output's type may be a plug-in's.
                 if let NodeKind::Subgraph(p) = self {

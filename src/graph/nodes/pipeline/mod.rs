@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::apply::FloatFrame;
 use crate::color::hdr::primaries_of_space;
 use crate::color::master::WHITE_NITS;
-use crate::color::{Cicp, ColourSource, ColourSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
+use crate::color::{Cicp, ColourSource, ColourSpaceRef, Resolved, cms, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
     ColourState, EvalCx, ImagePlanes, ImageValue, Inputs, Pixels, PlanCx, Rect, Referred,
@@ -362,7 +362,6 @@ pub(crate) fn ingest(
         ));
     }
     let resolved = colour.resolve(&meta, field)?;
-    let grey = colour_ch == 1;
     // The built-in space these pixels are, when PIXL can name one: a stated
     // space, or an embedded PixlRGB profile byte for byte (a Scene frame's),
     // as in `color::apply`'s egress. A CICP description names primaries too.
@@ -422,7 +421,8 @@ pub(crate) fn ingest(
         field,
         "state what the pixels are with SourceColour::Stated",
     )?;
-    let profile = cms::source_profile(&resolved, grey)?;
+    // A stated space PIXL defines builds no profile: this runs each frame.
+    let entry = cms::Entry::of(&resolved, known.as_ref(), colour_ch)?;
     let frame =
         match decoded {
             Decoded::Image(img) if img.depth == Depth::F32 => {
@@ -437,19 +437,7 @@ pub(crate) fn ingest(
                     (img.data, None)
                 };
                 let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
-                    match &known {
-                        Some(k) => cms::to_linear_f32(
-                            piece,
-                            colour_ch,
-                            img.depth,
-                            &profile,
-                            Some(k),
-                            threads,
-                        ),
-                        None => cms::embedded_to_linear_f32(
-                            piece, colour_ch, img.depth, &profile, threads,
-                        ),
-                    }
+                    entry.linearise(piece, colour_ch, img.depth, threads)
                 })?;
                 return Ok(ImageValue::new(
                     rect,
@@ -468,14 +456,7 @@ pub(crate) fn ingest(
             Decoded::Float(f) => f,
         };
     let mut lin = frame.colour;
-    cms::SpaceMove::out_of_space(
-        known.as_ref(),
-        &profile,
-        colour_ch,
-        RenderingIntent::RelativeColorimetric,
-        true,
-    )?
-    .apply(&mut lin, threads)?;
+    entry.float_move(colour_ch)?.apply(&mut lin, threads)?;
     Ok(ImageValue::new(
         rect,
         colour_ch,

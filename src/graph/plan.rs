@@ -7,7 +7,9 @@
 //! still needs past the cache, with each value dropped after its last
 //! consumer.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -119,9 +121,12 @@ struct Checked<'g> {
 /// The instances a set of targets reaches and their extents (see
 /// `Run::extents`).
 struct Extents {
-    wanted: Vec<At>,
+    /// The targets' places in `order`.
+    wanted: Vec<usize>,
     order: Vec<Rc<Inst>>,
-    idx: BTreeMap<At, usize>,
+    /// Of each node in `order`, the place of what each of its edges reads
+    /// (`None`: a parameter, a value already).
+    places: Vec<Vec<Option<usize>>>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
     /// to `ext` (an `Op::brings` source at a proxy scale).
@@ -174,7 +179,7 @@ pub(crate) fn plan_only(
         }
     }
     Ok(PlanReport {
-        extent: e.idx.get(&e.wanted[0]).and_then(|&n| e.ext[n]),
+        extent: e.ext[e.wanted[0]],
         rects,
     })
 }
@@ -183,7 +188,7 @@ pub(crate) fn plan_only(
 /// asking for its own extent costs one plan a level of nesting.
 pub(crate) fn plan_extent(req: &RenderRequest, target: At) -> Result<Option<Rect>, PixlError> {
     let p = Run::new(req)?.extents(&[target])?;
-    Ok(p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]))
+    Ok(p.ext[p.wanted[0]])
 }
 
 pub(crate) struct Run<'r> {
@@ -191,8 +196,8 @@ pub(crate) struct Run<'r> {
     g: Checked<'r>,
     cancel: Cancel<'r>,
     checks: Checks,
-    insts: BTreeMap<At, Rc<Inst>>,
-    params: BTreeMap<At, Done>,
+    insts: HashMap<At, Rc<Inst>>,
+    params: HashMap<At, Done>,
     reports: Vec<NodeReport>,
     transfers: Vec<Transfer>,
 }
@@ -218,24 +223,22 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     let mut base = Vec::with_capacity(graph.nodes.len());
     let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
-        let field = node_field(n.uid);
-        base.push(n.kind.op(&req.resources.plugins, &field)?);
+        let uid = n.uid;
+        base.push(
+            n.kind
+                .op(&req.resources.plugins, format_args!("nodes[{uid}]"))?,
+        );
         written.push(
             n.kind
                 .written()
-                .map_err(|e| PixlError::invalid(&field, e))?,
+                .map_err(|e| PixlError::invalid(&node_field(uid), e))?,
         );
     }
-    let find = |u: Uid, f: &str| {
-        index
-            .get(&u)
-            .copied()
-            .ok_or_else(|| PixlError::invalid(f, format!("no node has uid {u}")))
-    };
+    let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
     let mut ports = Vec::with_capacity(graph.nodes.len());
     let mut deps: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
     for (ni, n) in graph.nodes.iter().enumerate() {
-        let field = node_field(n.uid);
+        let field = LazyCell::new(|| node_field(n.uid));
         let specs = base[ni].ports();
         let mut count = vec![0usize; specs.len()];
         let mut mine = Vec::with_capacity(n.inputs.len());
@@ -246,7 +249,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                 .position(|s| s.name == input.port)
                 .ok_or_else(|| {
                     PixlError::invalid(
-                        &format!("{field}.inputs[{k}].port"),
+                        &format!("{}.inputs[{k}].port", *field),
                         format!(
                             "{} has no port {:?}; its ports are {:?}",
                             n.kind.name(),
@@ -255,8 +258,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                         ),
                     )
                 })?;
-            let from_field = format!("{field}.inputs[{k}].from");
-            let from = find(input.from, &from_field)?;
+            let from_field = LazyCell::new(|| format!("{}.inputs[{k}].from", *field));
+            let from = index
+                .get(&input.from)
+                .copied()
+                .ok_or_else(|| missing(input.from, &from_field))?;
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
@@ -270,7 +276,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             count[p] += 1;
             if count[p] > 1 && specs[p].arity != Arity::Variadic {
                 return Err(PixlError::invalid(
-                    &format!("{field}.inputs[{k}].port"),
+                    &format!("{}.inputs[{k}].port", *field),
                     format!("port {:?} takes one edge", input.port),
                 ));
             }
@@ -283,12 +289,12 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             .find(|(s, c)| s.arity == Arity::Required && **c == 0)
         {
             return Err(PixlError::invalid(
-                &format!("{field}.inputs"),
+                &format!("{}.inputs", *field),
                 format!("port {:?} is required", s.0.name),
             ));
         }
         for (i, c) in n.curves.iter().enumerate() {
-            let cf = format!("{field}.curves[{i}]");
+            let cf = format!("{}.curves[{i}]", *field);
             if n.curves[..i].iter().any(|o| o.path == c.path) {
                 return Err(PixlError::invalid(
                     &format!("{cf}.path"),
@@ -297,7 +303,10 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             }
             c.curve.validate(&format!("{cf}.curve"))?;
             for u in c.curve.refs() {
-                let d = find(u, &format!("{cf}.curve"))?;
+                let d = index
+                    .get(&u)
+                    .copied()
+                    .ok_or_else(|| missing(u, &format!("{cf}.curve")))?;
                 if base[d].output() != ValueType::Scalar {
                     return Err(PixlError::invalid(
                         &format!("{cf}.curve"),
@@ -314,7 +323,9 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         deps.push(dep);
     }
     for (i, o) in graph.outputs.iter().enumerate() {
-        find(o.from, &format!("graph.outputs[{i}].from"))?;
+        if !index.contains_key(&o.from) {
+            return Err(missing(o.from, &format!("graph.outputs[{i}].from")));
+        }
         if graph.outputs[..i].iter().any(|p| p.name == o.name) {
             return Err(PixlError::invalid(
                 &format!("graph.outputs[{i}].name"),
@@ -387,8 +398,8 @@ impl<'r> Run<'r> {
             g: check(req)?,
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
-            insts: BTreeMap::new(),
-            params: BTreeMap::new(),
+            insts: HashMap::new(),
+            params: HashMap::new(),
             reports: Vec::new(),
             transfers: Vec::new(),
         })
@@ -480,7 +491,7 @@ impl<'r> Run<'r> {
         let graph = self.g.graph;
         let ni = self.g.index[&uid];
         let node = &graph.nodes[ni];
-        let field = node_field(uid);
+        let field = LazyCell::new(|| node_field(uid));
         let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
         let needs = self.unbuilt(drivers.map(|u| (u, t)));
         if !needs.is_empty() {
@@ -495,12 +506,12 @@ impl<'r> Run<'r> {
         } else {
             let mut values = Vec::with_capacity(node.curves.len());
             for (i, c) in node.curves.iter().enumerate() {
-                let cf = format!("{field}.curves[{i}].curve");
+                let cf = format!("{}.curves[{i}].curve", *field);
                 values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
             (
-                kind.op(&self.req.resources.plugins, &field)?,
+                kind.op(&self.req.resources.plugins, field.as_str())?,
                 self.g.written[ni].driven(&node.curves, &values),
                 KindOf::Resolved(Box::new(kind)),
             )
@@ -510,7 +521,7 @@ impl<'r> Run<'r> {
         if scale.num != scale.den
             && let Some(kind) = op.at_scale(scale)
         {
-            op = kind.op(&self.req.resources.plugins, &field)?;
+            op = kind.op(&self.req.resources.plugins, field.as_str())?;
             // A scale above 1 widens a length past what was just validated.
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
@@ -617,7 +628,7 @@ impl<'r> Run<'r> {
         mut visit: impl FnMut(&Rc<Inst>, &[At]),
         first: impl Fn(At) -> usize,
     ) -> Result<(), PixlError> {
-        let mut seen: BTreeSet<At> = BTreeSet::new();
+        let mut seen: HashSet<At> = HashSet::new();
         let open = |run: &mut Self, at: At| -> Result<_, PixlError> {
             let inst = run.instance(at)?;
             let reads = inst.srcs.iter().filter(|s| s.param.is_none());
@@ -661,7 +672,7 @@ impl<'r> Run<'r> {
         // it. Of a node's inputs, the one that has most values waiting while
         // it is made goes first, so a stack of layers holds the picture so far
         // and one layer, never all of them. The check has refused a cycle.
-        let mut waits: BTreeMap<At, usize> = BTreeMap::new();
+        let mut waits: HashMap<At, usize> = HashMap::new();
         self.walk(
             &wanted,
             |inst, before| {
@@ -681,7 +692,16 @@ impl<'r> Run<'r> {
             |inst, _| order.push(inst.clone()),
             |at| waits.get(&at).copied().unwrap_or(0),
         )?;
-        let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
+        // The order is final: each edge is resolved to its place in it, once.
+        let idx: HashMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
+        let places: Vec<Vec<Option<usize>>> = order
+            .iter()
+            .map(|i| {
+                let place = |s: &Src| s.param.is_none().then(|| idx[&s.from]);
+                i.srcs.iter().map(place).collect()
+            })
+            .collect();
+        let wanted = wanted.iter().map(|w| idx[w]).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
@@ -692,7 +712,7 @@ impl<'r> Run<'r> {
             ext[n] =
                 i.op.extent(&plan_cx(
                     i,
-                    &idx,
+                    &places[n],
                     &ext,
                     None,
                     scale,
@@ -712,7 +732,7 @@ impl<'r> Run<'r> {
         Ok(Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
             brought,
         })
@@ -732,7 +752,7 @@ impl<'r> Run<'r> {
         let Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
             ..
         } = of;
@@ -747,10 +767,10 @@ impl<'r> Run<'r> {
         let mut marked: Vec<Option<Rect>> = Vec::with_capacity(len);
         let mut cuts: Vec<bool> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
-            let raster = || i.srcs.iter().filter(|s| s.param.is_none());
-            cuts.push(i.op.exact() && raster().all(|s| cuts[idx[&s.from]]));
+            let read = || wired(i, &places[n]);
+            cuts.push(i.op.exact() && read().all(|(_, m)| cuts[m]));
             let path = |how| -> Option<Rect> {
-                let from = &order[idx[&raster().next()?.from]];
+                let from = &order[read().next()?.1];
                 let NodeKind::PathLiteral(p) = self.kind(from) else {
                     return None;
                 };
@@ -760,8 +780,7 @@ impl<'r> Run<'r> {
                 path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
             };
             let on = |port: usize| -> Option<Rect> {
-                let s = raster().find(|s| s.port == port)?;
-                marked[idx[&s.from]]
+                marked[read().find(|(s, _)| s.port == port)?.1]
             };
             let ink = i.op.ink().filter(|_| stated(i.at.0));
             let mark = ink.and_then(|ink| lies(ink, path, on));
@@ -772,8 +791,7 @@ impl<'r> Run<'r> {
         let mut rect: Vec<Option<Rect>> = vec![None; len];
         let mut part: Vec<Option<Rect>> = vec![None; len];
         let mut whole: Vec<Option<NodeKey>> = vec![None; len];
-        for w in wanted {
-            let n = idx[w];
+        for &n in wanted {
             if let Some(e) = ext[n] {
                 let r = roi.map_or(e, |r| r.intersect(e));
                 rect[n] = Some(rect[n].map_or(r, |d| d.union(r)));
@@ -792,7 +810,7 @@ impl<'r> Run<'r> {
             rect[n] = own;
             let c = plan_cx(
                 i,
-                idx,
+                &places[n],
                 ext,
                 ext[n],
                 scale,
@@ -800,14 +818,8 @@ impl<'r> Run<'r> {
                 res,
                 req.limits.as_ref(),
             );
-            let asked: Vec<(usize, usize, Rect)> = i
-                .srcs
-                .iter()
-                .filter(|s| s.param.is_none())
-                .filter_map(|s| {
-                    let m = idx[&s.from];
-                    ext[m].map(|fe| (s.port, m, fe))
-                })
+            let asked: Vec<(usize, usize, Rect)> = wired(i, &places[n])
+                .filter_map(|(s, m)| ext[m].map(|fe| (s.port, m, fe)))
                 .collect();
             let ports: Vec<usize> = asked.iter().map(|a| a.0).collect();
             let reaches = own.map(|o| i.op.reaches(o, &ports, &c));
@@ -829,11 +841,13 @@ impl<'r> Run<'r> {
             }
         }
 
-        // Limits, before any buffer.
+        // Limits, before any buffer. A node is named only to refuse it.
         for (n, i) in order.iter().enumerate() {
             if let Some(r) = rect[n] {
-                let f = node_field(i.at.0);
-                Cap::new(req.limits.as_ref(), &f).check(u64::from(r.width), u64::from(r.height))?;
+                let (w, h) = (u64::from(r.width), u64::from(r.height));
+                if Cap::new(req.limits.as_ref(), "").check(w, h).is_err() {
+                    Cap::new(req.limits.as_ref(), &node_field(i.at.0)).check(w, h)?;
+                }
             }
         }
         Ok(Planned { rect, part, whole })
@@ -849,7 +863,7 @@ impl<'r> Run<'r> {
         let Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
             brought,
         } = &e;
@@ -870,23 +884,23 @@ impl<'r> Run<'r> {
             .collect();
         for (n, r) in order.iter().enumerate() {
             if !stacks(n) {
-                for s in r.srcs.iter().filter(|s| s.param.is_none()) {
-                    trim[idx[&s.from]] = None;
+                for (_, m) in wired(r, &places[n]) {
+                    trim[m] = None;
                 }
             }
         }
-        for w in wanted {
-            trim[idx[w]] = None;
+        for &n in wanted {
+            trim[n] = None;
         }
         // Where a node's scene may hold its pictures on the device: it is no
         // output, and every node that reads it takes them there.
         let mut there = vec![target.is_some(); len];
-        for w in wanted {
-            there[idx[w]] = false;
+        for &n in wanted {
+            there[n] = false;
         }
         for (n, i) in order.iter().enumerate().rev() {
-            for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                there[idx[&s.from]] &= match i.op.pictures(s.port) {
+            for (s, m) in wired(i, &places[n]) {
+                there[m] &= match i.op.pictures(s.port) {
                     Pictures::Host => false,
                     Pictures::Carried => there[n],
                     Pictures::Kernel => on_gpu(n),
@@ -898,20 +912,17 @@ impl<'r> Run<'r> {
             |n: usize, port: usize| there[n] && order[n].op.pictures(port) == Pictures::Carried;
         // Whether node `n`'s value may hold pictures on the device.
         let holds: Vec<bool> = (0..len)
-            .map(|n| {
-                let mut read = order[n].srcs.iter().filter(|s| s.param.is_none());
-                read.any(|s| carried(n, s.port))
-            })
+            .map(|n| wired(&order[n], &places[n]).any(|(s, _)| carried(n, s.port)))
             .collect();
         // Whether the cache has room for a node's whole picture `all`
         // (beside its upload, on a device), the device binds it and the
         // caller's limits admit it.
-        let holds_whole = |uid: Uid, all: Rect| {
+        let holds_whole = |all: Rect| {
             cache.is_some_and(|c| {
                 let upload = usize::from(target.is_some());
                 all.pixels().saturating_mul(16 * (1 + upload)) <= c.budget()
             }) && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
-                && Cap::new(req.limits.as_ref(), &node_field(uid))
+                && Cap::new(req.limits.as_ref(), "")
                     .check(u64::from(all.width), u64::from(all.height))
                     .is_ok()
         };
@@ -919,10 +930,8 @@ impl<'r> Run<'r> {
         for (n, i) in order.iter().enumerate() {
             let uid = i.at.0;
             let varies = i.varies
-                || i.srcs.iter().any(|s| match &s.param {
-                    Some(d) => d.varies,
-                    None => stood[idx[&s.from]].varies,
-                });
+                || i.srcs.iter().filter_map(|s| s.param.as_ref()).any(|d| d.varies)
+                || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
                 // A scene that holds a device's pictures is that session's.
@@ -941,12 +950,17 @@ impl<'r> Run<'r> {
             });
         }
         // `i`'s inputs' keys by their ports, a node's being `of` it.
-        let reads = |i: &Inst, of: &dyn Fn(usize) -> NodeKey| -> Vec<(usize, NodeKey)> {
-            i.srcs
+        let reads = |n: usize, of: &dyn Fn(usize) -> NodeKey| -> Vec<(usize, NodeKey)> {
+            order[n]
+                .srcs
                 .iter()
-                .map(|s| match &s.param {
-                    Some(d) => (s.port, d.key),
-                    None => (s.port, of(idx[&s.from])),
+                .zip(&places[n])
+                .filter_map(|(s, m)| {
+                    let key = match &s.param {
+                        Some(d) => d.key,
+                        None => of((*m)?),
+                    };
+                    Some((s.port, key))
                 })
                 .collect()
         };
@@ -974,10 +988,10 @@ impl<'r> Run<'r> {
         // keys), a pinned one's being its pin's. A pan or a dab leaves it.
         let mut stills: Vec<NodeKey> = Vec::new();
         if cache.is_some() {
-            for (i, s) in order.iter().zip(&stood) {
+            for (n, (i, s)) in order.iter().zip(&stood).enumerate() {
                 let still = match &s.pinned {
                     Some((_, k)) => *k,
-                    None => key_of(i, s, &reads(i, &|m| stills[m]), None, scale, false),
+                    None => key_of(i, s, &reads(n, &|m| stills[m]), None, scale, false),
                 };
                 stills.push(still);
             }
@@ -986,8 +1000,8 @@ impl<'r> Run<'r> {
         let mut lies_under: Vec<Vec<usize>> = vec![Vec::new(); len];
         for (r, i) in order.iter().enumerate() {
             if stacks(r) {
-                for s in i.srcs.iter().filter(|s| s.param.is_none() && s.port == 0) {
-                    lies_under[idx[&s.from]].push(r);
+                for (_, m) in wired(i, &places[r]).filter(|(s, _)| s.port == 0) {
+                    lies_under[m].push(r);
                 }
             }
         }
@@ -1007,13 +1021,11 @@ impl<'r> Run<'r> {
         // that the host reads would come back whole each time: both are made as
         // asked.
         let mut as_asked = vec![false; len];
-        for (k, w) in wanted.iter().enumerate() {
-            let n = idx[w];
+        for (k, &n) in wanted.iter().enumerate() {
             as_asked[n] |= on_gpu(n) || kept.get(k).copied().unwrap_or(false);
         }
         for (k, i) in order.iter().enumerate().filter(|(k, _)| !on_gpu(*k)) {
-            for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                let n = idx[&s.from];
+            for (_, n) in wired(i, &places[k]) {
                 as_asked[n] |= on_gpu(n) && k != n;
             }
         }
@@ -1027,11 +1039,11 @@ impl<'r> Run<'r> {
             if !source && lies_under[n].is_empty()
                 || as_asked[n]
                 || s.pinned.is_some()
-                || !holds_whole(i.at.0, all)
+                || !holds_whole(all)
             {
                 return None;
             }
-            let key = key_of(i, s, &reads(i, &|m| stills[m]), Some(all), scale, false);
+            let key = key_of(i, s, &reads(n, &|m| stills[m]), Some(all), scale, false);
             let beneath = || {
                 c.get(&key).is_some()
                     || asked != all
@@ -1063,7 +1075,7 @@ impl<'r> Run<'r> {
         let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let s = &stood[n];
-            let read = reads(i, &|m| keys[m]);
+            let read = reads(n, &|m| keys[m]);
             let key = match (&s.pinned, whole[n]) {
                 (Some((_, k)), _) => *k,
                 (None, Some(k)) => k,
@@ -1073,7 +1085,7 @@ impl<'r> Run<'r> {
                     Some(&still)
                         if rect[n].is_none()
                             && trim[n].is_none()
-                            && read == reads(i, &|m| stills[m]) =>
+                            && read == reads(n, &|m| stills[m]) =>
                     {
                         still
                     }
@@ -1082,7 +1094,7 @@ impl<'r> Run<'r> {
             };
             let full = brought[n]
                 .filter(|&all| {
-                    s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(i.at.0, all)
+                    s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(all)
                 })
                 .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), false));
             hits.push(
@@ -1105,19 +1117,25 @@ impl<'r> Run<'r> {
         // not made. What each node states of its picture (`Op::states`) is
         // asked for only here, for such a composite, once a node.
         let mut uses = vec![0usize; len];
-        for w in wanted {
-            uses[idx[w]] += 1;
+        for &n in wanted {
+            uses[n] += 1;
         }
         let mut reader = vec![None; len];
         let mut hides = vec![false; len];
-        let mut seen = order.clone();
+        // Each node as it is made, and the places it reads: a composite that
+        // hides its `under` is seen without it.
+        let mut seen: Vec<(Rc<Inst>, Cow<[Option<usize>]>)> = order
+            .iter()
+            .cloned()
+            .zip(places.iter().map(|p| Cow::Borrowed(p.as_slice())))
+            .collect();
         let mut stated: Vec<Option<Option<Stated>>> = vec![None; len];
         for n in (0..len).rev() {
             if uses[n] == 0 || hits[n].is_some() {
                 continue;
             }
             let i = &order[n];
-            let port = |p: usize| i.srcs.iter().find(|s| s.port == p).map(|s| idx[&s.from]);
+            let port = |p: usize| wired(i, &places[n]).find(|(s, _)| s.port == p).map(|r| r.1);
             if let NodeKind::Composite(c) = self.kind(i)
                 && c.plain()
                 && let (Some(asked), Some(under), Some(over), None) = (
@@ -1130,7 +1148,7 @@ impl<'r> Run<'r> {
                 let cx_of = |m: usize| {
                     plan_cx(
                         &order[m],
-                        idx,
+                        &places[m],
                         ext,
                         ext[m],
                         scale,
@@ -1146,9 +1164,8 @@ impl<'r> Run<'r> {
                     // long as the caller likes.
                     let mut stack = vec![root];
                     while let Some(&m) = stack.last() {
-                        let reads = order[m].srcs.iter().filter(|s| s.param.is_none());
-                        let unasked: Vec<usize> = reads
-                            .map(|s| idx[&s.from])
+                        let unasked: Vec<usize> = wired(&order[m], &places[m])
+                            .map(|r| r.1)
                             .filter(|&k| stated[k].is_none())
                             .collect();
                         if stated[m].is_none() && !unasked.is_empty() {
@@ -1156,13 +1173,9 @@ impl<'r> Run<'r> {
                             continue;
                         }
                         if stated[m].is_none() {
-                            let of: Vec<Option<Stated>> = order[m]
-                                .srcs
+                            let of: Vec<Option<Stated>> = places[m]
                                 .iter()
-                                .map(|s| match s.param {
-                                    Some(_) => None,
-                                    None => stated[idx[&s.from]].flatten(),
-                                })
+                                .map(|k| stated[(*k)?].flatten())
                                 .collect();
                             // A pinned value is the caller's, whatever the
                             // node would state.
@@ -1178,21 +1191,23 @@ impl<'r> Run<'r> {
                         break;
                     }
                 }
-                let of: Vec<Option<Stated>> = i
-                    .srcs
+                let of: Vec<Option<Stated>> = places[n]
                     .iter()
-                    .map(|s| stated[idx[&s.from]].flatten())
+                    .map(|k| stated[(*k)?].flatten())
                     .collect();
                 hides[n] = c.covers(&cx_of(n), &of, asked);
             }
             if hides[n] {
                 let mut over = Inst::clone(i);
                 over.srcs.retain(|s| s.port != composite::UNDER);
-                seen[n] = Rc::new(over);
+                let left = i.srcs.iter().zip(&places[n]);
+                let left = left.filter(|(s, _)| s.port != composite::UNDER);
+                seen[n] = (Rc::new(over), Cow::Owned(left.map(|r| *r.1).collect()));
             }
-            for s in seen[n].srcs.iter().filter(|s| s.param.is_none()) {
-                uses[idx[&s.from]] += 1;
-                reader[idx[&s.from]] = Some(n);
+            let (i, of) = &seen[n];
+            for (_, m) in wired(i, of) {
+                uses[m] += 1;
+                reader[m] = Some(n);
             }
         }
         // A grade read by one other grade alone, both on the device over one
@@ -1240,13 +1255,13 @@ impl<'r> Run<'r> {
             vec![true; len]
         } else {
             let mut check = vec![false; len];
-            for w in wanted {
-                check[idx[w]] = true;
+            for &n in wanted {
+                check[n] = true;
             }
-            for consumer in order {
+            for (k, consumer) in order.iter().enumerate() {
                 if req.placement.of(consumer.at.0, consumer.op.output()) == NodeDevice::Cpu {
-                    for s in consumer.srcs.iter().filter(|s| s.param.is_none()) {
-                        check[idx[&s.from]] = true;
+                    for (_, n) in wired(consumer, &places[k]) {
+                        check[n] = true;
                     }
                 }
             }
@@ -1260,10 +1275,11 @@ impl<'r> Run<'r> {
         let mut stamps: Vec<Option<Drawn>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let lays = |r: usize| {
-                let port = |p: usize| seen[r].srcs.iter().find(|s| s.port == p);
+                let (i, of) = &seen[r];
+                let port = |p: usize| i.srcs.iter().zip(of.iter()).find(|(s, _)| s.port == p);
                 stacks(r)
                     && port(0).is_some()
-                    && port(1).is_some_and(|s| idx[&s.from] == n)
+                    && port(1).is_some_and(|(_, m)| *m == Some(n))
                     && port(2).is_none()
             };
             let alone = hits[n].is_none() && uses[n] == 1 && !validation_on();
@@ -1275,7 +1291,7 @@ impl<'r> Run<'r> {
                 {
                     let cx = plan_cx(
                         i,
-                        idx,
+                        &places[n],
                         ext,
                         ext[n],
                         scale,
@@ -1325,17 +1341,17 @@ impl<'r> Run<'r> {
         // before any picture. None of it reads one, so the order stays
         // topological, and every outline is there to lay the pictures by.
         let mut plain: Vec<bool> = Vec::with_capacity(len);
-        for i in &seen {
+        for (i, of) in &seen {
             let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
-            let mut read = i.srcs.iter().filter(|s| s.param.is_none());
-            plain.push(!raster && read.all(|s| plain[idx[&s.from]]));
+            plain.push(!raster && wired(i, of).all(|(_, m)| plain[m]));
         }
         let mut early = vec![false; len];
         for n in (0..len).rev() {
-            early[n] |= plain[n] && seen[n].op.output() == ValueType::Geometry;
+            let (i, of) = &seen[n];
+            early[n] |= plain[n] && i.op.output() == ValueType::Geometry;
             if early[n] {
-                for s in seen[n].srcs.iter().filter(|s| s.param.is_none()) {
-                    early[idx[&s.from]] = true;
+                for (_, m) in wired(i, of) {
+                    early[m] = true;
                 }
             }
         }
@@ -1347,15 +1363,15 @@ impl<'r> Run<'r> {
                 // Where every picture lies, forward, now its outlines are
                 // made: what `marked` is at plan time from the stated knots.
                 let mut lie: Vec<Option<Rect>> = Vec::with_capacity(len);
-                for (m, i) in seen.iter().enumerate() {
+                for (m, (i, of)) in seen.iter().enumerate() {
                     if let Some((slot, ..)) = &hits[m] {
                         lie.push(slot.rect());
                         continue;
                     }
                     if let (Some(ink), Some(planned)) = (trim[m], rect[m]) {
-                        let raster = || i.srcs.iter().filter(|s| s.param.is_none());
+                        let read = || wired(i, of);
                         let path = |how: ([u32; 2], f64, bool)| -> Option<Rect> {
-                            let from = idx[&raster().next()?.from];
+                            let from = read().next()?.1;
                             match vals[from].as_ref()?.host() {
                                 Some(Value::Geometry(path)) => {
                                     let boxes = path.outline().iter().map(|f| f.bounds);
@@ -1365,7 +1381,7 @@ impl<'r> Run<'r> {
                             }
                         };
                         let on = |port: usize| -> Option<Rect> {
-                            let k = idx[&raster().find(|s| s.port == port)?.from];
+                            let k = read().find(|(s, _)| s.port == port)?.1;
                             match &stamps[k] {
                                 // A stamp holds its source: it marks where it
                                 // is drawn.
@@ -1388,10 +1404,13 @@ impl<'r> Run<'r> {
                     }
                 }
             }
-            let i = seen[n].clone();
+            let (i, of) = &seen[n];
             let (uid, t) = i.at;
-            let field = node_field(uid);
-            self.cancel.check(&field)?;
+            // Written only where something reads it.
+            let field = LazyCell::new(|| node_field(uid));
+            if self.cancel.requested() {
+                self.cancel.check(&field)?;
+            }
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
             let (key, varies) = (keys[n], stood[n].varies);
@@ -1439,8 +1458,8 @@ impl<'r> Run<'r> {
                     // Each raster input moved to where this node runs (a
                     // transfer only for a value not there yet, kept beside
                     // the cached value so no later render repeats it).
-                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                        let Some(d) = vals[idx[&s.from]].as_mut() else {
+                    for (s, m) in wired(i, of) {
+                        let Some(d) = vals[m].as_mut() else {
                             return Err(PixlError::invariant(
                                 &field,
                                 "an input was dropped before its use",
@@ -1477,18 +1496,24 @@ impl<'r> Run<'r> {
                     }
                     let mut ins: Vec<(usize, &Done)> = Vec::with_capacity(i.srcs.len());
                     let mut spent = Vec::with_capacity(i.srcs.len());
-                    for s in &i.srcs {
-                        let (d, last) = match &s.param {
-                            Some(d) => (d, false),
-                            None => (
-                                vals[idx[&s.from]].as_ref().ok_or_else(|| {
+                    for (s, m) in i.srcs.iter().zip(of.iter()) {
+                        let (d, last) = match (&s.param, *m) {
+                            (Some(d), _) => (d, false),
+                            (None, Some(m)) => (
+                                vals[m].as_ref().ok_or_else(|| {
                                     PixlError::invariant(
                                         &field,
                                         "an input was dropped before its use",
                                     )
                                 })?,
-                                uses[idx[&s.from]] == 1,
+                                uses[m] == 1,
                             ),
+                            (None, None) => {
+                                return Err(PixlError::invariant(
+                                    &field,
+                                    "an input has no place",
+                                ));
+                            }
                         };
                         ins.push((s.port, d));
                         spent.push(last);
@@ -1496,14 +1521,7 @@ impl<'r> Run<'r> {
                     // A node made whole is read by its part: copied out here
                     // for a CPU node, cut on the device below for a GPU one (a
                     // grade measures, and a resize walks, all it is handed).
-                    let asked: Vec<Option<Rect>> = i
-                        .srcs
-                        .iter()
-                        .map(|s| match s.param {
-                            Some(_) => None,
-                            None => part[idx[&s.from]],
-                        })
-                        .collect();
+                    let asked: Vec<Option<Rect>> = of.iter().map(|m| part[(*m)?]).collect();
                     // What a CPU node is handed in place of an input's value
                     // on the host.
                     let mut cuts: Vec<Option<Value>> = Vec::with_capacity(ins.len());
@@ -1520,15 +1538,10 @@ impl<'r> Run<'r> {
                     }
                     // The input this node draws itself, by place. A stamp's
                     // source is held there; a path's words.
-                    let drawn = i
-                        .srcs
-                        .iter()
-                        .filter(|s| s.param.is_none())
-                        .map(|s| idx[&s.from])
-                        .find(|&m| stamps[m].is_some());
+                    let drawn = wired(i, of).map(|r| r.1).find(|&m| stamps[m].is_some());
                     let mut pcx = plan_cx(
-                        &i,
-                        idx,
+                        i,
+                        of,
                         ext,
                         ext[n],
                         scale,
@@ -1536,8 +1549,7 @@ impl<'r> Run<'r> {
                         res,
                         req.limits.as_ref(),
                     );
-                    let first = i.srcs.iter().find(|s| s.param.is_none());
-                    let first = first.map(|s| keys[idx[&s.from]]);
+                    let first = wired(i, of).next().map(|(_, m)| keys[m]);
                     // A step of a pass is no value to keep, nor a stamp.
                     let mut keep = !step_of_a_stack[n] && stamps[n].is_none();
                     // The source's picture at its own size, made here to keep.
@@ -1649,7 +1661,7 @@ impl<'r> Run<'r> {
                                             cancel: self.cancel,
                                             kept: cache.zip(first),
                                         };
-                                        let kind = self.kind(&i);
+                                        let kind = self.kind(i);
                                         if stamps[n].is_some() {
                                             // A path, not run either: its
                                             // reader is handed its words.
@@ -1744,7 +1756,7 @@ impl<'r> Run<'r> {
                             pcx.extent = brought[n].or(ext[n]);
                             let mut ecx = EvalCx {
                                 uid,
-                                field: field.clone(),
+                                field: (*field).clone(),
                                 rect: brought[n].or(rect[n]),
                                 threads: threads.clone(),
                                 cancel: self.cancel,
@@ -1850,8 +1862,7 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
-                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                        let m = idx[&s.from];
+                    for (_, m) in wired(i, of) {
                         uses[m] -= 1;
                         if uses[m] == 0 {
                             vals[m] = None;
@@ -1895,15 +1906,16 @@ impl<'r> Run<'r> {
             self.cancel.step();
         }
         let mut out = Vec::with_capacity(wanted.len());
-        for (k, w) in wanted.iter().enumerate() {
-            let Some(mut d) = vals[idx[w]].clone() else {
+        for (k, &n) in wanted.iter().enumerate() {
+            let uid = order[n].at.0;
+            let Some(mut d) = vals[n].clone() else {
                 return Err(PixlError::invariant(
-                    &node_field(w.0),
+                    &node_field(uid),
                     "an output was dropped",
                 ));
             };
-            if let Some(to) = part[idx[w]] {
-                let field = node_field(w.0);
+            if let Some(to) = part[n] {
+                let field = node_field(uid);
                 let v = d.host().ok_or_else(|| {
                     PixlError::invariant(&field, "a whole picture is not on the host")
                 })?;
@@ -1915,12 +1927,12 @@ impl<'r> Run<'r> {
                 (slot @ Slot::Host(_), _, _) => slot,
                 (Slot::Both(v, _), _, false) => Slot::Host(v),
                 (mut slot @ Slot::Device(_), Some(x), false) => {
-                    let v = x.host(w.0, &mut slot)?.clone();
+                    let v = x.host(uid, &mut slot)?.clone();
                     Slot::Host(v)
                 }
                 (Slot::Device(_) | Slot::Both(..), None, _) => {
                     return Err(PixlError::invariant(
-                        &node_field(w.0),
+                        &node_field(uid),
                         "a device value with no device",
                     ));
                 }
@@ -1960,7 +1972,7 @@ impl<'r> Run<'r> {
 #[expect(clippy::too_many_arguments)]
 fn plan_cx<'a>(
     i: &'a Inst,
-    idx: &BTreeMap<At, usize>,
+    places: &[Option<usize>],
     ext: &[Option<Rect>],
     own: Option<Rect>,
     scale: crate::time::Rational,
@@ -1975,9 +1987,10 @@ fn plan_cx<'a>(
         inputs: i
             .srcs
             .iter()
-            .map(|s| PlanIn {
+            .zip(places)
+            .map(|(s, m)| PlanIn {
                 port: s.port,
-                extent: idx.get(&s.from).and_then(|&m| ext[m]),
+                extent: m.and_then(|m| ext[m]),
                 value: s.param.as_ref().and_then(Done::host),
             })
             .collect(),
@@ -1985,6 +1998,18 @@ fn plan_cx<'a>(
         resources: res,
         limits,
     }
+}
+
+/// The edges of `i` that read a node, each with its place (`places` being
+/// `i`'s own).
+fn wired<'a>(
+    i: &'a Inst,
+    places: &'a [Option<usize>],
+) -> impl Iterator<Item = (&'a Src, usize)> + 'a {
+    i.srcs
+        .iter()
+        .zip(places)
+        .filter_map(|(s, m)| Some((s, (*m)?)))
 }
 
 /// Where a node with this `ink` can mark, its raster inputs lying where `on`
