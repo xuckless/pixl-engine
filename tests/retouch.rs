@@ -796,34 +796,40 @@ fn a_retouch_runs_on_an_hdr_master_in_its_working_space() {
 
 #[test]
 fn a_cancel_stops_a_long_retouch_between_steps() {
-    // Forty 480 px heals on a textured frame take seconds; the token is
-    // cancelled well before that.
+    // Forty 480 px heals on a textured frame; the token is cancelled once one
+    // has had time to run, on whatever machine and beside whatever else.
     let png = textured(1600, 1200);
+    let heals = |n: usize, cancel: Option<std::sync::Arc<CancelToken>>| {
+        convert(ConvertRequest {
+            retouch: Some(Retouch {
+                space: srgb(),
+                steps: vec![RetouchStep::Heal(spot(circle(0.25, 0.5, 0.4), 0.3875, 0.0, 0.0)); n],
+            }),
+            threads: 2,
+            limits: None,
+            cancel,
+            ..request(png.clone())
+        })
+    };
+    let started = std::time::Instant::now();
+    heals(1, None).expect("one heal");
+    let one = started.elapsed();
     let token = CancelToken::new();
     let later = token.clone();
     let canceller = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(one);
         later.cancel();
     });
     let started = std::time::Instant::now();
-    let result = convert(ConvertRequest {
-        retouch: Some(Retouch {
-            space: srgb(),
-            steps: vec![RetouchStep::Heal(spot(circle(0.25, 0.5, 0.4), 0.3875, 0.0, 0.0)); 40],
-        }),
-        threads: 2,
-        limits: None,
-        cancel: Some(token),
-        ..request(png)
-    });
+    let result = heals(40, Some(token));
     canceller.join().unwrap();
     match result {
         Err(PixlError::Cancelled { stage }) => assert_eq!(stage, "retouch"),
         other => panic!("expected a cancel, got {:?}", other.map(|r| r.retouch)),
     }
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "{:?}",
+        started.elapsed() < 4 * one,
+        "{:?}, one heal {one:?}",
         started.elapsed()
     );
 }
