@@ -1969,7 +1969,7 @@ fn a_scene_frame_is_stored_exactly_with_its_headroom_in_the_baseline_exposure() 
             "Scene → LinearDng {compression:?}: {} bytes, {written:?}",
             report.output_bytes
         );
-        assert_eq!(written.baseline_exposure, k.max(0) as f32);
+        assert_eq!(written.baseline_exposure, Some(k.max(0) as f32));
         assert!(!report.color.icc_written && !report.color.cicp_written);
         let file = report.output.unwrap();
         let info = probe(Source::Bytes(file)).unwrap();
@@ -1996,7 +1996,7 @@ fn a_linear_develop_round_trips_through_a_16_bit_linear_dng() {
             ColorPolicy::Preserve,
         )
         .unwrap();
-        assert_eq!(report.dng.as_ref().unwrap().baseline_exposure, 0.0);
+        assert_eq!(report.dng.as_ref().unwrap().baseline_exposure, Some(0.0));
         let file = report.output.unwrap();
         // Its ColorMatrix1 is sRGB's: developed again, linear, it is the
         // same frame below Develop's highlight knee (Pass 94b). Above it the

@@ -4227,12 +4227,12 @@ fn cases_lens(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
 }
 
 fn cases_glyphs(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
-    let glyph = |glyph_id, origin, size_px, rotation| glyph_run::RunGlyph {
+    let glyph = |glyph_id, origin, size_px, rotation_radians| glyph_run::RunGlyph {
         font: "colour".into(),
         glyph_id,
         origin,
         size_px,
-        rotation,
+        rotation_radians,
     };
     let nodes = vec![
         node(
