@@ -799,7 +799,21 @@ fn level_peaks_mix_duck_and_resample_have_their_values() {
     assert_eq!(y, signal(FRAMES));
 
     // Peaks are of the channels' mean; a bucket with no frame reads (0, 0).
+    // A bucket's lowest and highest may lie anywhere inside it.
     for (samples, channels, buckets, want) in [
+        (
+            vec![0.1, -0.7, 0.9, 0.2, -0.3, 0.6, -0.8, 0.4],
+            1,
+            2,
+            vec![(-0.7, 0.9), (-0.8, 0.6)],
+        ),
+        // The means are 0.125, −0.75, 0.5 and 0.
+        (
+            vec![0.5, -0.25, -1.0, -0.5, 0.75, 0.25, 0.0, 0.0],
+            2,
+            1,
+            vec![(-0.75, 0.5)],
+        ),
         (
             vec![1.0, -1.0, 0.5, 0.5],
             2,
