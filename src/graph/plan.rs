@@ -1241,11 +1241,10 @@ impl<'r> Run<'r> {
                                 r = small;
                                 parity = parity.max(class);
                             }
-                            self.checks.device(
-                                &field,
-                                r.shape.layout.samples(out.pixels() as u64) as usize,
-                                started,
-                            );
+                            if checks[n] {
+                                let samples = r.shape.layout.samples(out.pixels() as u64);
+                                self.checks.device(&field, samples as usize, started);
+                            }
                             Slot::Device(r)
                         }
                         (NodeDevice::Gpu, None) => {
