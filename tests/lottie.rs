@@ -515,7 +515,10 @@ fn malformed_time_range_is_refused_by_end() {
 fn zero_fps_is_refused_by_fps() {
     let c = comp("Bad", 10, 10, vec![solid("a", [0.0, 0.0, 0.0])]);
     let mut req = request(c);
-    req.fps = FrameRate::new(0, 1);
+    // Not made by `FrameRate::new`, which refuses it.
+    req.fps = FrameRate {
+        fps: Rational { num: 0, den: 1 },
+    };
     match export_lottie(req) {
         Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "fps"),
         other => panic!("expected InvalidRequest(fps), got {other:?}"),

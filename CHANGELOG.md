@@ -43,6 +43,8 @@
 * `Chroma::Full`, `Wide`, `Half` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `FrameChroma::Full`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `PixlError::invalid_public` is `PixlError::invalid`.
+* `Rational::from_fraction` is `Rational::new`.
+* `FrameRate::new` returns an `Option`, reduced; `FrameRate::FPS_60000_1001` is `FPS_5994`.
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.

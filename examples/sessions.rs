@@ -1243,7 +1243,7 @@ const LENGTH: Time = Time {
 
 impl FrameProvider for Decoded {
     fn frame(&self, at: Time) -> Res<Frame> {
-        let n = at.frame_index(FrameRate::new(i64::from(FPS), 1)) as usize;
+        let n = at.frame_index(FrameRate::FPS_24) as usize;
         Ok(Frame::Memory {
             frame: self.layout.clone(),
             bytes: self.frames[n % self.frames.len()].clone(),
@@ -1348,7 +1348,7 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
     let timeline = Timeline {
         width: UHD[0],
         height: UHD[1],
-        fps: FrameRate::new(i64::from(FPS), 1),
+        fps: FrameRate::FPS_24,
         video_tracks,
         audio_tracks: Vec::new(),
     };

@@ -210,7 +210,7 @@ pub fn graph_from_lottie(
     Cap::new(request.limits.as_ref(), "limits").check(canvas[0].into(), canvas[1].into())?;
     let rate = number(&file, "fr")
         .filter(|v| (0.01..=1000.0).contains(v))
-        .map(rate_of)
+        .and_then(rate_of)
         .ok_or_else(|| refuse("frame rate"))?;
     let layers = file
         .get("layers")
@@ -311,7 +311,7 @@ fn assets_of(file: &Json) -> HashMap<&str, &Json> {
 }
 
 /// A stated rate as a fraction: a whole one, an NTSC one, or in thousandths.
-fn rate_of(fr: f64) -> FrameRate {
+fn rate_of(fr: f64) -> Option<FrameRate> {
     let near = |v: f64| (v - v.round()).abs() < 1e-3 && v.round() >= 1.0;
     if near(fr) {
         FrameRate::new(fr.round() as i64, 1)

@@ -247,7 +247,7 @@ fn a_frame_between_two_moves_what_moved() {
         node(
             6,
             NodeKind::FlowFrames(FlowFrames {
-                rate: FrameRate::new(1, 1),
+                rate: FrameRate::new(1, 1).expect("a rate"),
                 last: seconds(1, 1),
                 block: 8,
                 search: 8,
@@ -507,7 +507,7 @@ fn a_range_wider_than_i64_frames_is_refused_by_to() {
     let timeline = Timeline {
         width: 8,
         height: 8,
-        fps: FrameRate::new(24, 1),
+        fps: FrameRate::FPS_24,
         video_tracks: vec![VideoTrack {
             name: "v".into(),
             disabled: false,
@@ -542,6 +542,19 @@ fn rational_is_normalised_and_compares_by_value() {
     // An unnormalised literal (the fields are public) still compares by value.
     assert_eq!(Rational { num: 2, den: 4 }, rat(1, 2));
     assert!(rat(1, 3) < rat(1, 2));
+}
+
+#[test]
+fn a_frame_rate_is_reduced_and_above_zero() {
+    for (num, den, want) in [
+        (60, 2, Some(rat(30, 1))),
+        (-24, -1, Some(rat(24, 1))),
+        (24, 0, None),
+        (0, 1, None),
+        (-24, 1, None),
+    ] {
+        assert_eq!(FrameRate::new(num, den).map(|r| r.fps), want, "{num}/{den}");
+    }
 }
 
 #[test]
