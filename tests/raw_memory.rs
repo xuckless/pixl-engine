@@ -318,7 +318,8 @@ fn render_case(data: Arc<Vec<u8>>, mode: &RawMode) -> (u32, u32) {
                         resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -328,7 +329,8 @@ fn render_case(data: Arc<Vec<u8>>, mode: &RawMode) -> (u32, u32) {
                 kind: NodeKind::RawDevelop(RawDevelop {
                     mode: raw_develop_mode(mode),
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -351,7 +353,8 @@ fn render_case(data: Arc<Vec<u8>>, mode: &RawMode) -> (u32, u32) {
                     alpha: false,
                     metadata: MetadataPolicy::strip_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

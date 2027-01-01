@@ -31,7 +31,7 @@ impl Builder<'_> {
         self.out.push(Node {
             uid,
             name: path,
-            kind,
+            kind: kind.into(),
             curves: Vec::new(),
             inputs: inputs
                 .iter()

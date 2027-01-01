@@ -77,7 +77,8 @@ fn run_measure(
         kind: NodeKind::Measure(MeasureNode {
             measure,
             signal: None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -152,7 +153,8 @@ fn pixels(width: u32, height: u32, channels: u8, data: Vec<u8>) -> (Node, Resour
                 2 | 4 => PixelAlpha::Straight,
                 _ => PixelAlpha::None,
             },
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -212,7 +214,8 @@ fn scopes_of_file(
             },
             gain_map: None,
             scale: DecodeScale::Full,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -744,7 +747,8 @@ fn scopes_through_lens(
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         },
@@ -754,7 +758,8 @@ fn scopes_through_lens(
             kind: NodeKind::LensCorrection(LensNode {
                 lens: barrel(outside),
                 channels: 3,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),

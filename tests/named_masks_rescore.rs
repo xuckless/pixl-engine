@@ -85,7 +85,8 @@ fn segment_path(
                 colour,
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         },
@@ -102,7 +103,8 @@ fn segment_path(
                     png,
                     plane_longest,
                 }),
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),

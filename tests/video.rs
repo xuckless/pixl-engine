@@ -60,7 +60,7 @@ fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)], curves: Vec<ParamCur
     Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves,
         inputs: inputs
             .iter()
@@ -1029,7 +1029,7 @@ fn sequence_of(graph: &Graph) -> (Uid, Vec<SequenceClip>) {
     graph
         .nodes
         .iter()
-        .find_map(|n| match &n.kind {
+        .find_map(|n| match &*n.kind {
             NodeKind::Sequence(s) => Some((n.uid, s.clips.clone())),
             _ => None,
         })

@@ -87,7 +87,7 @@ const GESTURES: [Gesture; 4] = [
         let merge = graph
             .nodes
             .iter()
-            .find(|n| matches!(n.kind, NodeKind::SceneMerge(_)))
+            .find(|n| matches!(*n.kind, NodeKind::SceneMerge(_)))
             .cloned()
             .ok_or_else(missing)?;
         Ok(Change::Edits(Arc::new(move |i: usize| {
@@ -300,7 +300,7 @@ fn posed(size: [u32; 2], ordering: LayerOrdering) -> Res<Graph> {
     let pose = graph
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::Camera(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Camera(_)))
         .and_then(|n| n.inputs.first())
         .ok_or_else(|| PixlError::invalid("row", "no camera"))?
         .from;

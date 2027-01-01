@@ -11,9 +11,16 @@ timecode; moved out of `video.rs`, which re-exports it).
   names a node `nodes[<hex>]`. `Uid::derive(namespace, path)` = the first 16
   bytes of SHA-256(namespace big-endian ‖ path), for importers.
 - **`Graph { nodes, outputs: Vec<Output { name, from }> }`**,
-  **`Node { uid, name (report only), kind: NodeKind, curves, inputs: Vec<Input { port, from }> }`**.
+  **`Node { uid, name (report only), kind: Kind, curves, inputs: Vec<Input { port, from }> }`**.
   Every node has exactly one output. Edges are explicit; a variadic port
   takes several edges in order. Node order means nothing to evaluation.
+- **`Kind`** (`kind.rs`): a `NodeKind` behind an `Arc`, which it derefs to;
+  `From<NodeKind>`, and it serialises, compares and prints as one. Clones of a
+  graph share it, so `apply_edits` copies only the nodes it changes. The first
+  render of a kind writes it down (the digest of its JSON and that JSON's
+  strings) and keeps that on it; the only way to change it, a mutable deref,
+  drops it. So an unchanged node is not written again by a later render, with
+  or without a cache.
 - **`Value`** (`value.rs`): `Image(Arc<ImageValue>)`, `Plane`, `Geometry`
   (the document's `VectorPath`), `Transform([f64; 16]` column-major, element
   `(r, c)` at `c*4 + r`), `Scalar`, `Vector`, `Audio`, `Mosaic`,
@@ -47,11 +54,12 @@ for time (`anim::solve_u`, `anim::bez`), `out` an offset from the left key,
 `crate::expr` with its inputs' Scalars and `time`; `seed` keys its
 randomness (a stated field: the expression context needs one). A curve's
 inputs must output Scalar and are real dependencies (cycle-checked,
-evaluated during resolution). Resolution: serialise the kind, set each
-leaf (a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`;
-a missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and
-a negative sample on an unsigned field by `…curves[i].curve`),
-deserialise. A node with no curves is used as written.
+evaluated during resolution). Resolution sets each leaf on a copy of the kind
+(a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`; a
+missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and a
+negative sample on an unsigned field by `…curves[i].curve`). The leaves graphs
+animate and edit are set in place (`patch_typed_leaf` lists them); any other
+goes through JSON and back. A node with no curves is used as written.
 
 ## Ops: adding a node kind
 
@@ -157,7 +165,9 @@ raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, 
 `RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
 than the budget is not kept; a picture or mesh shared by several values counts
 in each). `NodeKey` = SHA-256 over kind name, the
-resolved payload's JSON, the identity of every resource it names (the `Arc`,
+payload's digest (SHA-256 of the stated JSON; for a node with curves, of that
+digest and each curve's path and sampled value's bits, so nothing is written
+per frame and `-0.0` is not `0.0`), the identity of every resource it names (the `Arc`,
 not its bytes: new content under a key is a new `Arc` and a miss; a
 `FrameProvider` or plug-in must answer the same for the same request), the
 length and modification time of every file path it states, the inputs'

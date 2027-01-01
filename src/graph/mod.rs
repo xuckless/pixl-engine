@@ -12,6 +12,7 @@ pub mod audio;
 pub mod cache;
 pub mod curve;
 pub mod edit;
+mod kind;
 pub mod live;
 pub mod lower;
 pub mod nodes;
@@ -30,6 +31,7 @@ use sha2::{Digest, Sha256};
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use edit::{Edit, apply_edits};
+pub use kind::Kind;
 pub use render::{
     Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
     RenderRequest, RenderSpan, Resources, render,
@@ -128,7 +130,7 @@ pub struct Node {
     /// For reports only; never a key.
     pub name: String,
     /// What the node does, with its parameters.
-    pub kind: NodeKind,
+    pub kind: Kind,
     /// Leaves of the payload overridden over time; each path at most once.
     pub curves: Vec<ParamCurve>,
     /// Explicit edges: `port` names one of the op's [`PortSpec`]s (a

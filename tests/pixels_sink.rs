@@ -77,7 +77,8 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             kind: NodeKind::SourceMetadata(SourceMetadata {
                 source: FileSource::Key("src".into()),
                 input,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -114,7 +115,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -127,7 +129,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -153,7 +156,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {
@@ -245,7 +249,8 @@ fn pixl_icc(space: ColourSpaceRef, channels: u8) -> Vec<u8> {
                     colour: PixelColour::Space { space },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -277,7 +282,8 @@ fn pixl_icc(space: ColourSpaceRef, channels: u8) -> Vec<u8> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -324,7 +330,8 @@ fn linear_pixlrgb_icc() -> Vec<u8> {
                     colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -349,7 +356,8 @@ fn linear_pixlrgb_icc() -> Vec<u8> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

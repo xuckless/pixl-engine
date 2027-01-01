@@ -80,7 +80,7 @@ fn tokens_follow_aliases_and_refuse_cycles_scopes_and_kinds() {
     let edits = bind("size", "/paint/Solid/0", ScopeRule::Any).unwrap();
     let (after, _) = apply_edits(&fill_graph(), &edits).unwrap();
     assert!(
-        matches!(&after.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid([0.5, 1.0, 1.0]))
+        matches!(&*after.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid([0.5, 1.0, 1.0]))
     );
     for (token, at, scope, field) in [
         ("a", "/paint/Solid/0", ScopeRule::Any, "bindings[0].token"),
@@ -293,7 +293,7 @@ fn tokens_resolve_by_the_exact_mode_key_and_refuse_by_binding() {
         let edits = bound(selection, token, 2, "/paint/Solid").unwrap();
         let (after, _) = apply_edits(&fill_graph(), &edits).unwrap();
         assert!(
-            matches!(&after.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid(want)),
+            matches!(&*after.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid(want)),
             "{token} {selection:?}"
         );
     }
@@ -472,7 +472,7 @@ fn bound_tokens_drive_opacity_colour_and_text_in_the_render() {
         .nodes
         .iter()
         .find(|n| {
-            matches!(n.kind, NodeKind::Composite(_))
+            matches!(*n.kind, NodeKind::Composite(_))
                 && n.inputs.iter().any(|i| i.port == "over" && i.from == veil)
         })
         .unwrap()
@@ -510,7 +510,7 @@ fn bound_tokens_drive_opacity_colour_and_text_in_the_render() {
         after
             .nodes
             .iter()
-            .any(|n| matches!(&n.kind, NodeKind::TextShape(t) if t.spans[0].text == "B"))
+            .any(|n| matches!(&*n.kind, NodeKind::TextShape(t) if t.spans[0].text == "B"))
     );
     let i = rendered(after);
     let greenest = i
@@ -562,7 +562,7 @@ fn overrides_survive_a_changed_main_reset_by_scope_and_push_to_it() {
         let (instance, report) = instantiate_component(main, "picture", &overrides).unwrap();
         assert_eq!(instance.graph.nodes[0], main.nodes[0], "{name}");
         assert!(
-            matches!(&instance.graph.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid([0.0, 1.0, 0.0])),
+            matches!(&*instance.graph.nodes[1].kind, NodeKind::VectorFill(f) if f.paint == VectorPaint::Solid([0.0, 1.0, 0.0])),
             "{name}"
         );
         assert_eq!((report.applied, report.dangling.len()), (1, 1), "{name}");
@@ -791,7 +791,7 @@ fn changed(network: VectorNetwork, change: NetworkChange) -> VectorNetwork {
     let edits = network_edits(&graph, &[Uid(1)], &change).unwrap();
     let (after, undo) = apply_edits(&graph, &edits).unwrap();
     assert_eq!(apply_edits(&after, &undo).unwrap().0, graph, "{change:?}");
-    match &after.nodes[0].kind {
+    match &*after.nodes[0].kind {
         NodeKind::VectorNetworkPaths(p) => p.network.clone(),
         other => panic!("{other:?}"),
     }

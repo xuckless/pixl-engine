@@ -1020,7 +1020,8 @@ fn the_subject_model_at_1024() {
                     colour,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1043,7 +1044,8 @@ fn the_subject_model_at_1024() {
                         },
                         plane_longest: None,
                     }),
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

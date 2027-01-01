@@ -190,7 +190,8 @@ fn decode_file(
                 colour: SourceColour::Stated { space },
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -1507,7 +1508,8 @@ fn measure_scene(raw: &[u8], domain: AnalysisDomain) -> Result<RenderReport, Pix
                         resolution: RawResolution::Full,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1523,7 +1525,8 @@ fn measure_scene(raw: &[u8], domain: AnalysisDomain) -> Result<RenderReport, Pix
                         demosaic: SceneDemosaic::Classic,
                     },
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -1548,7 +1551,8 @@ fn measure_scene(raw: &[u8], domain: AnalysisDomain) -> Result<RenderReport, Pix
                         scopes: None,
                     },
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

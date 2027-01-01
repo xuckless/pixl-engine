@@ -206,7 +206,8 @@ fn measure_graph() -> Graph {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -216,7 +217,8 @@ fn measure_graph() -> Graph {
                 kind: NodeKind::Measure(MeasureNode {
                     measure: measure(),
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

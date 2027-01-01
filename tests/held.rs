@@ -151,7 +151,7 @@ fn setup(name: &str, g: Grade) -> Setup {
         .graph
         .nodes
         .iter()
-        .filter_map(|n| match &n.kind {
+        .filter_map(|n| match &*n.kind {
             NodeKind::GradeOps(g) if measures(&g.ops) => {
                 let out = format!("node:{}", n.uid);
                 Some((n.uid, out))

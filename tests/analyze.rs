@@ -222,7 +222,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                         space: ColourSpaceRef::Srgb,
                     },
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -248,7 +249,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                         resolution: *resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -259,7 +261,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                 kind: NodeKind::RawDevelop(RawDevelop {
                     mode: raw_develop_mode(req.raw.as_ref().unwrap()),
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -289,7 +292,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                         resolution: *resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -300,7 +304,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                 kind: NodeKind::RawDevelop(RawDevelop {
                     mode: raw_develop_mode(req.raw.as_ref().unwrap()),
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -372,7 +377,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                         }
                     }),
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -398,7 +404,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                     transform: None,
                     outside: None,
                 },
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),
@@ -419,7 +426,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
             kind: NodeKind::LensCorrection(LensNode {
                 lens: lens.clone(),
                 channels,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),
@@ -438,7 +446,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
             kind: NodeKind::HeadroomCeiling(HeadroomCeiling {
                 peak: MasterPeak::Nits(h.peak_nits),
                 ceiling: Ceiling::Nits(h.peak_nits),
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),
@@ -454,7 +463,8 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
         kind: NodeKind::Measure(MeasureNode {
             measure: knobs(&req),
             signal: None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -928,7 +938,8 @@ fn measure_samples(
                         2 | 4 => PixelAlpha::Straight,
                         _ => PixelAlpha::None,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -950,7 +961,8 @@ fn measure_samples(
                         scopes: None,
                     },
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

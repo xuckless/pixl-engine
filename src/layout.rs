@@ -574,7 +574,7 @@ fn vector_bounds(
         if !seen.insert(uid) {
             continue;
         }
-        let stroke = match node(uid).map(|n| &n.kind) {
+        let stroke = match node(uid).map(|n| &*n.kind) {
             Some(NodeKind::Composite(_)) => {
                 open.extend(["under", "over"].iter().filter_map(|p| from(uid, p)));
                 continue;
@@ -585,9 +585,9 @@ fn vector_bounds(
         };
         let geometry = from(uid, "geometry")
             .ok_or_else(|| inv(field, format!("{uid} has nothing on its geometry port")))?;
-        let laid = match node(geometry).map(|n| &n.kind) {
+        let laid = match node(geometry).map(|n| &*n.kind) {
             Some(NodeKind::GlyphOutlines(_)) => from(geometry, "glyphs")
-                .filter(|&g| matches!(node(g).map(|n| &n.kind), Some(NodeKind::TextLayout(_)))),
+                .filter(|&g| matches!(node(g).map(|n| &*n.kind), Some(NodeKind::TextLayout(_)))),
             _ => None,
         };
         if let Some(laid) = laid {
@@ -650,7 +650,7 @@ fn place_parts(
 ) -> Result<(Uid, Uid, Transform3), PixlError> {
     let node = |uid: Uid| graph.nodes.iter().find(|n| n.uid == uid);
     let p = node(place).ok_or_else(|| inv(field, format!("no node has uid {place}")))?;
-    if !matches!(p.kind, NodeKind::Place(_)) {
+    if !matches!(*p.kind, NodeKind::Place(_)) {
         return Err(inv(
             field,
             format!(
@@ -673,7 +673,7 @@ fn place_parts(
     };
     let (image, transform) = (edge("image")?, edge("transform")?);
     let t = node(transform).ok_or_else(|| inv(field, format!("no node has uid {transform}")))?;
-    let NodeKind::Transform3(payload) = &t.kind else {
+    let NodeKind::Transform3(payload) = &*t.kind else {
         return Err(inv(
             field,
             format!(
@@ -745,7 +745,7 @@ fn validate_node(
                     .iter()
                     .find(|n| n.uid == crop)
                     .ok_or_else(|| inv(&field, format!("no node has uid {crop}")))?;
-                if !matches!(n.kind, NodeKind::Crop(_)) {
+                if !matches!(*n.kind, NodeKind::Crop(_)) {
                     return Err(inv(
                         &field,
                         format!("{crop} is a {}, not a Crop", n.kind.name()),

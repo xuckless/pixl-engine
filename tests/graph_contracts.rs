@@ -372,7 +372,7 @@ fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
     Node {
         uid: Uid(uid),
         name: format!("n{uid}"),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .iter()

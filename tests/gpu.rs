@@ -94,7 +94,7 @@ fn node_curves(id: u64, kind: NodeKind, inputs: &[(&str, u64)], curves: Vec<Para
     Node {
         uid: Uid(u128::from(id)),
         name: format!("n{id}"),
-        kind,
+        kind: kind.into(),
         curves,
         inputs: inputs
             .iter()

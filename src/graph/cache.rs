@@ -14,7 +14,8 @@ use crate::gpu::exec::Slot;
 use crate::time::{Rational, Time};
 
 /// A Merkle key over a node instance: SHA-256 of its kind name, its
-/// resolved payload's canonical JSON, what that payload names outside itself
+/// payload's digest (the stated JSON's, with each curve's path and sampled
+/// bits), what that payload names outside itself
 /// ([`RenderCache::outside`]), its inputs' keys (with their ports),
 /// its rectangle, the render's scale, and its time only when the node or
 /// anything upstream varies with time. Compared in full.
@@ -163,28 +164,6 @@ impl Inner {
     }
 }
 
-/// Each string value of the compact JSON `json`, with its key when it is an
-/// object's value. Nothing is built: a payload may hold a whole raster.
-fn json_strings(json: &[u8], mut each: impl FnMut(Option<&str>, &str)) {
-    let mut key = None;
-    let mut i = 0;
-    while let Some(start) = json[i..].iter().position(|b| *b == b'"').map(|p| i + p) {
-        let mut end = start + 1;
-        while end < json.len() && json[end] != b'"' {
-            end += if json[end] == b'\\' { 2 } else { 1 };
-        }
-        let Some(Ok(s)) = json.get(start..=end).map(serde_json::from_slice::<String>) else {
-            return;
-        };
-        if json.get(end + 1) == Some(&b':') {
-            key = Some(s);
-        } else {
-            each(key.take().as_deref(), &s);
-        }
-        i = end + 1;
-    }
-}
-
 /// What an entry holds.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -226,15 +205,20 @@ impl RenderCache {
         }
     }
 
-    /// What `payload` names outside itself, for its [`NodeKey`]: the identity
+    /// What a payload's strings `names` (each with its key) name outside it,
+    /// for its [`NodeKey`]: the identity
     /// of every resource whose key (or plug-in id) is one of its strings, and
     /// the length and modification time of every file it states a path to.
     /// A string that only happens to equal a key costs a recompute, never a
     /// stale value. A file replaced by one of the same length and time is not
     /// seen.
-    pub(crate) fn outside(&self, payload: &[u8], res: &Resources) -> Vec<u8> {
+    pub(crate) fn outside(
+        &self,
+        names: &[(Option<String>, String)],
+        res: &Resources,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
-        json_strings(payload, |key, s| {
+        for (key, s) in names {
             {
                 let mut g = self.lock();
                 g.identify(0, &res.stills, s, &mut out);
@@ -248,7 +232,7 @@ impl RenderCache {
                 g.identify(8, &res.pixels, s, &mut out);
             }
             // `FileSource::Path` and the `RasterRef` paths.
-            if matches!(key, Some("Path" | "Png" | "Tiff" | "Jxl")) {
+            if matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl")) {
                 // A file that cannot be read adds nothing: its node refuses.
                 if let Ok(m) = std::fs::metadata(s) {
                     let changed = m.modified().ok();
@@ -258,7 +242,7 @@ impl RenderCache {
                     out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
                 }
             }
-        });
+        }
         out
     }
 
@@ -398,25 +382,17 @@ mod tests {
     fn a_rewritten_file_under_a_path_changes_the_key() {
         let cache = RenderCache::new(0);
         let path = std::env::temp_dir().join(format!("pixl-cache-key-{}", std::process::id()));
-        let payload =
-            serde_json::to_vec(&serde_json::json!({ "source": { "Path": &path } })).expect("json");
+        let names = [(
+            Some("Path".to_owned()),
+            path.to_str().expect("utf-8").to_owned(),
+        )];
         let res = Resources::empty();
-        let key = || cache.outside(&payload, &res);
+        let key = || cache.outside(&names, &res);
         std::fs::write(&path, b"one").expect("written");
         let one = key();
         assert_eq!(key(), one);
         std::fs::write(&path, b"three").expect("written");
         assert_ne!(key(), one);
         std::fs::remove_file(&path).expect("removed");
-    }
-
-    #[test]
-    fn json_strings_are_read_with_their_keys() {
-        let mut got = Vec::new();
-        json_strings(br#"{"a":["x","y\"z"],"Path":"/p","n":[1,2]}"#, |k, s| {
-            got.push((k.map(str::to_owned), s.to_owned()));
-        });
-        let want = [(Some("a"), "x"), (None, "y\"z"), (Some("Path"), "/p")];
-        assert_eq!(got, want.map(|(k, s)| (k.map(str::to_owned), s.to_owned())));
     }
 }

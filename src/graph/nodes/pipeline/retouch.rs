@@ -19,6 +19,7 @@ use super::image_in;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::kind::json_strings;
 use crate::graph::nodes::grade_ops::hdr_scale;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, NodeKey, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
@@ -83,7 +84,7 @@ impl Retouch {
             });
         };
         let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
-            let outside = cache.outside(payload, cx.resources);
+            let outside = cache.outside(&json_strings(payload), cx.resources);
             NodeKey::of(
                 kind, payload, &outside, under, None, cx.scale, cx.span, None, device,
             )

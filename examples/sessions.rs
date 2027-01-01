@@ -644,7 +644,7 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
             let sources: Vec<Uid> = graph
                 .nodes
                 .iter()
-                .filter(|n| matches!(n.kind, NodeKind::PixelSource(_)) && read(n.uid))
+                .filter(|n| matches!(*n.kind, NodeKind::PixelSource(_)) && read(n.uid))
                 .map(|n| n.uid)
                 .collect();
             let mut made = Vec::new();
@@ -1047,7 +1047,7 @@ fn painted_document() -> Res<Graph> {
 fn brush_frames(mut host: Host) -> Res<Ready> {
     let graph = painted_document()?;
     let Some((uid, paint)) = graph.nodes.iter().find_map(|n| {
-        let NodeKind::PaintStrokes(p) = &n.kind else {
+        let NodeKind::PaintStrokes(p) = &*n.kind else {
             return None;
         };
         Some((n.uid, p.clone()))
@@ -1805,7 +1805,7 @@ fn vector_frames(mut host: Host, count: u32, gesture: Gesture) -> Res<Ready> {
     let uid = graph
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::PathLiteral(_)))
+        .filter(|n| matches!(*n.kind, NodeKind::PathLiteral(_)))
         .nth(middle as usize)
         .map(|n| n.uid)
         .ok_or_else(|| PixlError::invalid("vector", "no path node"))?;

@@ -247,7 +247,8 @@ fn solid_frame(nodes: &mut Vec<Node>, next: &mut u128) -> Uid {
                 referred: Referred::Display,
                 unbounded: false,
             },
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     });
@@ -290,7 +291,7 @@ fn validate_analysis(analysis: ImageAnalysisKind, runtime: &str, id: &str) {
     nodes.push(Node {
         uid,
         name: "analysis".into(),
-        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }),
+        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }).into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -354,14 +355,15 @@ fn validate_prompt_segment(request: PromptSegmentRequest, runtime: &str, id: &st
         kind: NodeKind::Plugin(PluginNode {
             id: "embedding".into(),
             params: json!({}),
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     });
     nodes.push(Node {
         uid: seg,
         name: "prompt_segment".into(),
-        kind: NodeKind::PromptSegment(PromptSegment { request }),
+        kind: NodeKind::PromptSegment(PromptSegment { request }).into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "embedding".into(),

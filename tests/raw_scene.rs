@@ -204,7 +204,8 @@ fn decode_file(input: InputFormat, bytes: Vec<u8>) -> (u32, u32, u8, Vec<f32>) {
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -710,7 +711,8 @@ fn encode_float_tiff(values: &[f32], width: u32, height: u32) -> Vec<u8> {
                     },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -730,7 +732,8 @@ fn encode_float_tiff(values: &[f32], width: u32, height: u32) -> Vec<u8> {
                     alpha: false,
                     metadata: MetadataPolicy::strip_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

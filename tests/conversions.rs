@@ -113,7 +113,8 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             kind: NodeKind::SourceMetadata(SourceMetadata {
                 source: FileSource::Key("src".into()),
                 input,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -153,7 +154,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -166,7 +168,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -192,7 +195,8 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {
@@ -1761,7 +1765,8 @@ fn sdr_reference_linear() -> Vec<f32> {
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1772,7 +1777,8 @@ fn sdr_reference_linear() -> Vec<f32> {
                     width: 1200,
                     height: 523,
                     resampler: Resampler::Lanczos3,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

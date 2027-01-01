@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::curve::{self, Curve};
+use super::kind::Written;
 use super::nodes::pipeline::reframed;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
@@ -83,7 +84,8 @@ struct Inst {
     at: At,
     node: usize,
     op: Arc<dyn Op>,
-    payload: Arc<Vec<u8>>,
+    /// The digest of its payload, its curves' samples included.
+    payload: [u8; 32],
     kind: &'static str,
     srcs: Vec<Src>,
     kind_of: KindOf,
@@ -99,8 +101,8 @@ struct Checked<'g> {
     index: HashMap<Uid, usize>,
     /// Each node's op from its stated payload (its ports and output type).
     base: Vec<Arc<dyn Op>>,
-    /// The serialised payload of a node with no curves.
-    json: Vec<Arc<Vec<u8>>>,
+    /// Each node's stated payload as written (kept on the node itself).
+    written: Vec<Arc<Written>>,
     /// Each input's port index.
     ports: Vec<Vec<usize>>,
 }
@@ -193,13 +195,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         }
     }
     let mut base = Vec::with_capacity(graph.nodes.len());
-    let mut json = Vec::with_capacity(graph.nodes.len());
+    let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
         let field = node_field(n.uid);
         base.push(n.kind.op(&req.resources.plugins, &field)?);
-        json.push(Arc::new(
-            serde_json::to_vec(&n.kind).map_err(|e| PixlError::invalid(&field, e))?,
-        ));
+        written.push(n.kind.written().map_err(|e| PixlError::invalid(&field, e))?);
     }
     let find = |u: Uid, f: &str| {
         index
@@ -314,7 +314,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         graph,
         index,
         base,
-        json,
+        written,
         ports,
     })
 }
@@ -455,7 +455,7 @@ impl<'r> Run<'r> {
         let (mut op, payload, mut kind_of) = if node.curves.is_empty() {
             (
                 self.g.base[ni].clone(),
-                self.g.json[ni].clone(),
+                self.g.written[ni].digest,
                 KindOf::Stated,
             )
         } else {
@@ -465,10 +465,9 @@ impl<'r> Run<'r> {
                 values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
-            let json = serde_json::to_vec(&kind).map_err(|e| PixlError::invalid(&field, e))?;
             (
                 kind.op(&self.req.resources.plugins, &field)?,
-                Arc::new(json),
+                self.g.written[ni].driven(&node.curves, &values),
                 KindOf::Resolved(Box::new(kind)),
             )
         };
@@ -800,7 +799,9 @@ impl<'r> Run<'r> {
                 None => NodeKey::of(
                     i.kind,
                     &i.payload,
-                    &cache.map_or_else(Vec::new, |c| c.outside(&i.payload, res)),
+                    &cache.map_or_else(Vec::new, |c| {
+                        c.outside(&self.g.written[i.node].names, res)
+                    }),
                     &inputs
                         .iter()
                         .map(|(p, (k, _))| (*p, *k))
@@ -1077,7 +1078,7 @@ impl<'r> Run<'r> {
                                 }
                             }
                             let kind = match &i.kind_of {
-                                KindOf::Stated => &self.g.graph.nodes[i.node].kind,
+                                KindOf::Stated => &*self.g.graph.nodes[i.node].kind,
                                 KindOf::Resolved(k) => k,
                             };
                             let Some(t) = target else {

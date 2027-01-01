@@ -268,7 +268,7 @@ fn smudge_frames(mut host: Host) -> Res<Ready> {
             [["under", FIRST], ["over", FIRST + 1]]]),
     ])?;
     let uid = Uid((FIRST + 1).into());
-    let Some(node) = graph.nodes.iter().find_map(|n| match &n.kind {
+    let Some(node) = graph.nodes.iter().find_map(|n| match &*n.kind {
         NodeKind::Smudge(s) => Some(s.clone()),
         _ => None,
     }) else {

@@ -117,7 +117,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let read = Node {
         uid: Uid(1),
         name: String::new(),
-        kind: NodeKind::FrameSourceRead(FrameSourceRead { key: "clip".into() }),
+        kind: NodeKind::FrameSourceRead(FrameSourceRead { key: "clip".into() }).into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -138,7 +138,8 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
                 gamut: GamutMap::Clip,
             }),
             dither: Dither::None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),

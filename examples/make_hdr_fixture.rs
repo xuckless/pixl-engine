@@ -59,10 +59,10 @@ fn run() -> Result<(), PixlError> {
     let info = probe(Source::Path(input.clone()))?;
     let height = (((info.height as f64) * width as f64 / info.width as f64).round() as u32).max(1);
     let (decode, resample, encode) = (Uid(1), Uid(2), Uid(3));
-    let node = |uid, kind, inputs: Vec<(&str, Uid)>| Node {
+    let node = |uid, kind: NodeKind, inputs: Vec<(&str, Uid)>| Node {
         uid,
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .into_iter()

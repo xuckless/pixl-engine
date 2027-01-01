@@ -180,7 +180,7 @@ fn patch_node(
     };
     let mut inputs: Vec<Edge> = n.inputs.iter().map(|i| edge(&i.port, i.from)).collect();
     let mut automation = Vec::new();
-    let unit = match &n.kind {
+    let unit = match &*n.kind {
         NodeKind::AudioUnit(unit) => {
             for (i, c) in n.curves.iter().enumerate() {
                 automation.push(Automation {
@@ -235,7 +235,7 @@ fn patch_node(
                 .ok_or_else(|| PixlError::invalid(&format!("{field}.inputs"), "has no gain"))?;
             let gain = find(graph, from, &format!("{field}.inputs"))?;
             let at = format!("nodes[{from}]");
-            let NodeKind::Constant(c) = &gain.kind else {
+            let NodeKind::Constant(c) = &*gain.kind else {
                 return Err(PixlError::invalid(
                     &format!("{at}.kind"),
                     format!(

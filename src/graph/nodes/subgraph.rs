@@ -52,7 +52,7 @@ pub const MAX_SUBGRAPH_DEPTH: usize = 32;
 
 /// Whether `graph` nests `Subgraph`s more than `left` deep.
 fn nests_past(graph: &Graph, left: usize) -> bool {
-    graph.nodes.iter().any(|n| match &n.kind {
+    graph.nodes.iter().any(|n| match &*n.kind {
         NodeKind::Subgraph(s) => left == 0 || nests_past(&s.graph, left - 1),
         _ => false,
     })
@@ -159,7 +159,7 @@ impl Subgraph {
             .nodes
             .iter()
             .filter_map(|n| {
-                if let NodeKind::SubgraphInput(p) = &n.kind {
+                if let NodeKind::SubgraphInput(p) = &*n.kind {
                     Some((n.uid, p))
                 } else {
                     None
@@ -192,7 +192,7 @@ impl Subgraph {
         let mut resources = base.clone();
         let mut held = held.into_iter();
         for node in &mut graph.nodes {
-            if matches!(node.kind, NodeKind::SubgraphInput(_))
+            if matches!(*node.kind, NodeKind::SubgraphInput(_))
                 && let Some(h) = held.next()
             {
                 let id = format!("subgraph-input:{}", node.uid);
@@ -202,7 +202,8 @@ impl Subgraph {
                 node.kind = NodeKind::Plugin(PluginNode {
                     id,
                     params: serde_json::Value::Null,
-                });
+                })
+                .into();
             }
         }
         (graph, resources)
@@ -262,7 +263,7 @@ impl Subgraph {
         let inner = self
             .output_uid()
             .and_then(|u| self.graph.nodes.iter().find(|n| n.uid == u));
-        match inner.map(|n| &n.kind) {
+        match inner.map(|n| &*n.kind) {
             // Walked, not built: building a nested one asks this again.
             Some(NodeKind::Subgraph(s)) => s.output_type(plugins),
             kind => kind

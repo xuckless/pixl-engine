@@ -74,7 +74,7 @@ fn node(uid: u64, name: &str, kind: NodeKind, inputs: Vec<(&str, u64)>) -> Node 
     Node {
         uid: Uid(uid.into()),
         name: name.into(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .into_iter()
@@ -626,7 +626,7 @@ fn a_block_too_large_or_a_gain_past_f32_is_refused_by_field() {
     };
     let mut loud = vec![source(1)];
     loud.extend(gain_chain(1, 2, 3));
-    loud[1].kind = NodeKind::Constant(Constant { value: 1e39 });
+    loud[1].kind = NodeKind::Constant(Constant { value: 1e39 }).into();
     let second = seconds(1, 1);
     let cases = [
         (

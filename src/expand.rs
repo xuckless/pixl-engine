@@ -841,7 +841,7 @@ pub mod on_graph {
         let cells: HashSet<Uid> = g
             .nodes
             .iter()
-            .filter(|n| matches!(n.kind, NodeKind::TileImage(_)))
+            .filter(|n| matches!(*n.kind, NodeKind::TileImage(_)))
             .flat_map(|n| n.inputs.iter().map(|i| i.from))
             .collect();
         for node in &mut g.nodes {
@@ -850,10 +850,12 @@ pub mod on_graph {
                 mover(&mut node.kind, ctx)
                     .map_err(|e| crate::graph::under(e, &format!("nodes[{}]", node.uid)))?;
             }
-            if let NodeKind::Subgraph(sub) = &mut node.kind {
-                if cells.contains(&node.uid) {
-                    continue;
-                }
+            // A look before the `&mut`: taking one drops what the node has
+            // written.
+            if matches!(*node.kind, NodeKind::Subgraph(_))
+                && !cells.contains(&node.uid)
+                && let NodeKind::Subgraph(sub) = &mut *node.kind
+            {
                 *sub.graph = expanded(&sub.graph, ctx)
                     .map_err(|e| crate::graph::under(e, &format!("nodes[{}].graph", node.uid)))?;
             }
@@ -862,7 +864,7 @@ pub mod on_graph {
         let transforms: HashSet<Uid> = g
             .nodes
             .iter()
-            .filter(|n| matches!(n.kind, NodeKind::Place(_)))
+            .filter(|n| matches!(*n.kind, NodeKind::Place(_)))
             .flat_map(|n| {
                 n.inputs
                     .iter()
@@ -871,7 +873,7 @@ pub mod on_graph {
             })
             .collect();
         for node in g.nodes.iter_mut().filter(|n| transforms.contains(&n.uid)) {
-            if let NodeKind::Transform3(t) = &mut node.kind
+            if let NodeKind::Transform3(t) = &mut *node.kind
                 && node.inputs.is_empty()
             {
                 for (axis, by) in [(0usize, ctx.left), (1, ctx.top)] {
@@ -897,7 +899,7 @@ pub mod on_graph {
         for from in origin {
             let loose = |n: &Node| {
                 n.inputs.iter().any(|i| i.from == from)
-                    && !(matches!(n.kind, NodeKind::Place(_) | NodeKind::TileImage(_))
+                    && !(matches!(*n.kind, NodeKind::Place(_) | NodeKind::TileImage(_))
                         && n.inputs.iter().all(|i| i.from != from || i.port == "image"))
             };
             if !g.nodes.iter().any(loose) && !g.outputs.iter().any(|o| o.from == from) {
@@ -927,7 +929,8 @@ pub mod on_graph {
                         rotate: [0.0; 3],
                         scale: [1.0; 3],
                         anchor: [0.0; 3],
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: Vec::new(),
                 },
@@ -939,7 +942,8 @@ pub mod on_graph {
                     name: "expand/place".to_string(),
                     kind: NodeKind::Place(Place {
                         resampler: Resampler::Nearest,
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: vec![
                         Input {

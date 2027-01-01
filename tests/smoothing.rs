@@ -70,7 +70,8 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
                     },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -96,7 +97,8 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
                     alpha: false,
                     metadata: MetadataPolicy::preserve_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![pixl_engine::graph::Input {
                     port: "image".into(),

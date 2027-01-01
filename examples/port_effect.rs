@@ -135,7 +135,8 @@ fn graph() -> Graph {
             colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
             range: SignalRange::Full,
             alpha: PixelAlpha::None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -145,7 +146,8 @@ fn graph() -> Graph {
         kind: NodeKind::Plugin(PluginNode {
             id: "fringe".into(),
             params: serde_json::json!({ "offset": 0.0 }),
-        }),
+        })
+        .into(),
         curves: vec![ParamCurve {
             path: "/params/offset".into(),
             curve: Curve::Keys(

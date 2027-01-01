@@ -178,14 +178,15 @@ fn render_encoded_f32(
                     },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
             Node {
                 uid: grade_uid,
                 name: "grade".into(),
-                kind: NodeKind::GradeOps(GradeOps { space, ops }),
+                kind: NodeKind::GradeOps(GradeOps { space, ops }).into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -211,7 +212,8 @@ fn render_encoded_f32(
                     alpha: false,
                     metadata: MetadataPolicy::strip_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

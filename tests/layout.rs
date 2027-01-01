@@ -525,7 +525,7 @@ fn a_text_hugs_its_laid_line() {
     let place = graph
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::Place(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Place(_)))
         .unwrap()
         .uid;
     let mut res = Resources::empty();
@@ -573,7 +573,7 @@ fn edits_put_mirrored_pictures_on_their_rectangles() {
         let t = after
             .nodes
             .iter()
-            .find_map(|n| match &n.kind {
+            .find_map(|n| match &*n.kind {
                 NodeKind::Transform3(t) => Some(t.clone()),
                 _ => None,
             })
@@ -590,7 +590,7 @@ fn edits_put_mirrored_pictures_on_their_rectangles() {
         let crop = after
             .nodes
             .iter()
-            .find_map(|n| match &n.kind {
+            .find_map(|n| match &*n.kind {
                 NodeKind::Crop(c) => Some(c.rect),
                 _ => None,
             })
@@ -797,7 +797,7 @@ fn a_vector_layer_hugs_its_shape_and_lands_in_its_box() {
         let t = after
             .nodes
             .iter()
-            .find_map(|n| match &n.kind {
+            .find_map(|n| match &*n.kind {
                 NodeKind::Transform3(t) => Some(t.clone()),
                 _ => None,
             })

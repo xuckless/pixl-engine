@@ -262,7 +262,7 @@ fn inlined(
 ) -> Result<Graph, PixlError> {
     let mut graph = graph.clone();
     while let Some((uid, sub)) = graph.nodes.iter().find_map(|n| {
-        let NodeKind::Subgraph(sub) = &n.kind else {
+        let NodeKind::Subgraph(sub) = &*n.kind else {
             return None;
         };
         let stays = !n.curves.is_empty()
@@ -372,7 +372,8 @@ mod tests {
             kind: NodeKind::SubgraphInput(SubgraphInput {
                 name: "a".into(),
                 value_type: ValueType::Scalar,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         };
@@ -389,7 +390,8 @@ mod tests {
                         }],
                     }),
                     output: "out".into(),
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "a".into(),
@@ -430,14 +432,15 @@ mod tests {
                                 referred: Referred::Display,
                                 unbounded: false,
                             },
-                        }),
+                        })
+                        .into(),
                         curves: Vec::new(),
                         inputs: Vec::new(),
                     },
                     Node {
                         uid: Uid(2),
                         name: "luma".into(),
-                        kind: NodeKind::LumaToPlane(LumaToPlane {}),
+                        kind: NodeKind::LumaToPlane(LumaToPlane {}).into(),
                         curves: Vec::new(),
                         inputs: vec![Input {
                             port: "image".into(),

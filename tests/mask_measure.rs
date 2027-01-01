@@ -160,7 +160,8 @@ fn measure_raw(
                 referred: Referred::Display,
                 unbounded: false,
             },
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     });
@@ -183,7 +184,8 @@ fn measure_raw(
                         referred: Referred::Display,
                         unbounded: false,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -198,7 +200,8 @@ fn measure_raw(
                     source: RasterRef::PngBytes(png16(p)),
                     resampler: Resampler::Nearest,
                 },
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "frame".into(),
@@ -235,7 +238,8 @@ fn measure_raw(
             compare: compare.iter().map(|(_, t)| *t).collect(),
             boundary_tolerance,
             depth,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs,
     });

@@ -216,7 +216,8 @@ fn raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, PixlError> {
             name: "raw_noise".into(),
             kind: NodeKind::RawNoise(RawNoiseNode {
                 request: request.clone(),
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -338,7 +339,8 @@ fn develop(r: ConvertRequest) -> Render {
                             resolution,
                             upright: true,
                         },
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: Vec::new(),
                 },
@@ -354,7 +356,8 @@ fn develop(r: ConvertRequest) -> Render {
                             demosaic,
                         },
                         colour: SourceColour::Embedded,
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: vec![Input {
                         port: "mosaic".into(),

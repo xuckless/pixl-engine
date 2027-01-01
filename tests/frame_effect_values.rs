@@ -32,7 +32,7 @@ fn node(uid: u64, kind: Json, edges: &[(&str, u64)]) -> Node {
         uid: Uid(uid.into()),
         name: format!("n{uid}"),
         kind: serde_json::from_value::<NodeKind>(kind.clone())
-            .unwrap_or_else(|e| panic!("{kind}: {e}")),
+            .unwrap_or_else(|e| panic!("{kind}: {e}")).into(),
         curves: Vec::new(),
         inputs: edges
             .iter()

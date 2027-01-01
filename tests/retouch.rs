@@ -1965,7 +1965,8 @@ fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceRepo
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1979,7 +1980,8 @@ fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceRepo
                         refine: None,
                         score,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -2694,7 +2696,7 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
     let node = |uid: Uid, kind: NodeKind, from: Option<Uid>| Node {
         uid,
         name: format!("n{uid}"),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: from
             .map(|from| Input {
@@ -2818,10 +2820,10 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
         }
     };
     let run = |steps: &[usize], roi: Option<Rect>, cache: Option<Arc<RenderCache>>| {
-        let node = |uid, kind, inputs| Node {
+        let node = |uid, kind: NodeKind, inputs| Node {
             uid: Uid(uid),
             name: format!("n{uid}"),
-            kind,
+            kind: kind.into(),
             curves: Vec::new(),
             inputs,
         };

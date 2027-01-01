@@ -27,7 +27,7 @@ pub fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
     Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .iter()

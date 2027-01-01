@@ -469,7 +469,7 @@ fn svg_points_follow_the_rules() {
         let paths = report.graph.nodes.into_iter();
         // `e0/blank` is the empty canvas the drawing goes on.
         let paths = paths.filter(|n| !n.name.contains("blank"));
-        let paths = paths.filter_map(|n| match n.kind {
+        let paths = paths.filter_map(|n| match (*n.kind).clone() {
             NodeKind::PathLiteral(p) => Some(p.path),
             _ => None,
         });

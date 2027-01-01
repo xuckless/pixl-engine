@@ -24,7 +24,7 @@ fn node(uid: Uid, kind: NodeKind, inputs: Vec<Input>) -> Node {
     Node {
         uid,
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs,
     }

@@ -55,7 +55,7 @@ fn chain_of<'a>(graph: &'a Graph, node: &Node, i: usize) -> Vec<&'a Node> {
     let mut at = feeder(graph, node, &port(i));
     while let Some(n) = at.filter(|_| chain.len() <= graph.nodes.len()) {
         chain.push(n);
-        if matches!(n.kind, NodeKind::Retime(_)) {
+        if matches!(*n.kind, NodeKind::Retime(_)) {
             return chain;
         }
         at = ["image", "source"].iter().find_map(|p| feeder(graph, n, p));
@@ -66,7 +66,7 @@ fn chain_of<'a>(graph: &'a Graph, node: &Node, i: usize) -> Vec<&'a Node> {
 fn track(graph: &Graph, uid: Uid) -> Result<Track<'_>, PixlError> {
     let node = node_of(graph, uid)
         .ok_or_else(|| PixlError::invalid("sequence", format!("no node has uid {uid}")))?;
-    let NodeKind::Sequence(seq) = &node.kind else {
+    let NodeKind::Sequence(seq) = &*node.kind else {
         return Err(PixlError::invalid("sequence", "the node is not a Sequence"));
     };
     let retimes: Vec<Option<&Node>> = (0..seq.clips.len())
@@ -96,7 +96,7 @@ fn clip_of<'a>(t: &Track<'a>, clip: usize, field: &str) -> Result<&'a SequenceCl
 }
 
 fn retime_payload(n: &Node) -> Result<&Retime, PixlError> {
-    if let NodeKind::Retime(r) = &n.kind
+    if let NodeKind::Retime(r) = &*n.kind
         && n.curves.is_empty()
     {
         return Ok(r);
@@ -178,13 +178,13 @@ fn commit(
             }
         }
         let mut n = n.clone();
-        n.kind = NodeKind::Retime(r);
+        n.kind = NodeKind::Retime(r).into();
         edits.push(Edit::ReplaceNode {
             uid: n.uid,
             node: n,
         });
     }
-    node.kind = NodeKind::Sequence(seq);
+    node.kind = NodeKind::Sequence(seq).into();
     edits.push(Edit::ReplaceNode {
         uid: node.uid,
         node,

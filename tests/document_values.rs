@@ -1591,7 +1591,7 @@ fn a_layer_is_drawn_just_before_it_is_laid_down() {
         .collect();
     let mut graph = lower([8, 8], layers).expect("lowers");
     // The order a graph lists its nodes in says nothing.
-    graph.nodes.sort_by_key(|n| matches!(n.kind, NodeKind::Composite(_)));
+    graph.nodes.sort_by_key(|n| matches!(*n.kind, NodeKind::Composite(_)));
     let made = report(graph, None, None).expect("renders").nodes;
     let waiting = made.iter().scan(0i32, |drawn, n| {
         *drawn += if n.kind == "Composite" { -1 } else { 1 };
@@ -1611,7 +1611,7 @@ fn a_dragged_layer_keeps_one_picture_of_what_is_under_it() {
     let stack: Vec<Uid> = base
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Composite(_)))
+        .filter(|n| matches!(*n.kind, NodeKind::Composite(_)))
         .map(|n| n.uid)
         .collect();
     let dragged = stack[stack.len() - 2];
@@ -1649,7 +1649,7 @@ fn an_edit_is_rendered_past_the_cache_and_its_inverse_restores_the_picture() {
         .nodes
         .iter()
         .rev()
-        .find(|n| matches!(n.kind, NodeKind::Composite(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Composite(_)))
         .expect("a composite")
         .uid;
     let cache = RenderCache::new(1 << 20);
@@ -1696,7 +1696,7 @@ fn a_placed_picture_is_bounded_by_where_it_lies() {
     let place = g
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::Place(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Place(_)))
         .expect("a placement")
         .uid;
     let view = GraphView::new(&g, &resources());
@@ -1798,7 +1798,7 @@ fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
     let warp = graph
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::WarpGrid(_)))
+        .find(|n| matches!(*n.kind, NodeKind::WarpGrid(_)))
         .expect("a warp");
     let from = warp.inputs[0].from;
     let cut = graph
@@ -1806,7 +1806,7 @@ fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
         .iter()
         .find(|n| n.uid == from)
         .expect("its input");
-    let NodeKind::Crop(cut) = &cut.kind else {
+    let NodeKind::Crop(cut) = &*cut.kind else {
         panic!("the warp reads the canvas: {:?}", cut.kind);
     };
     // The shape's box is 7..25, its shadow ends at 28.

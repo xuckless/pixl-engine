@@ -116,7 +116,8 @@ fn graph() -> Graph {
                 referred: Referred::Display,
                 unbounded: false,
             },
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -137,7 +138,8 @@ fn graph() -> Graph {
                 gamut: GamutMap::Clip,
             }),
             dither: Dither::None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
