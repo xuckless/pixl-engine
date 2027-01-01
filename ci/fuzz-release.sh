@@ -48,7 +48,8 @@ podman run --rm "${CAP[@]}" -v "$PWD":/work:Z -v pixl-cargo:/usr/local/cargo/reg
 
 mkdir -p fuzz/logs
 for t in $TARGETS; do
-    podman run --rm "${CAP[@]}" -v "$PWD":/work:Z -v pixl-cargo:/usr/local/cargo/registry \
+    # Four units at once: instrumented, eight pass the memory limit.
+    podman run --rm "${CAP[@]}" -e CARGO_BUILD_JOBS=4 -v "$PWD":/work:Z -v pixl-cargo:/usr/local/cargo/registry \
         -w /work "$FUZZ_IMAGE" taskset -c $CORES bash fuzz/run.sh run "$SECONDS_EACH" "$t" \
         2>&1 | tee "fuzz/logs/$t.log" | grep -E '^(==|#[0-9]+ +DONE|stat::number_of_executed_units|SUMMARY)' || {
         echo "$t failed: see fuzz/logs/$t.log and fuzz/artifacts/$t/" >&2

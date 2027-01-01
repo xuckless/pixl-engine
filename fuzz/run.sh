@@ -28,6 +28,9 @@ TOOLCHAIN=${FUZZ_TOOLCHAIN:-nightly-2026-12-28}
 if [ -n "${FUZZ_LSAN_SUPPRESSIONS:-}" ]; then
     export LSAN_OPTIONS="suppressions=$(realpath "$FUZZ_LSAN_SUPPRESSIONS")${LSAN_OPTIONS:+:$LSAN_OPTIONS}"
 fi
+# The engine as one unit (cargo-fuzz's default), instrumented, does not compile
+# in 10 GB.
+UNITS=32
 read -ra EXTRA <<< "${FUZZ_CARGO_ARGS:-}"
 LIST=fuzz/targets
 
@@ -48,14 +51,14 @@ for t in "${TARGETS[@]}"; do
     case $MODE in
         run)
             echo "== $t: ${SECONDS_EACH}s from fuzz/seeds/$seeds"
-            cargo "+$TOOLCHAIN" fuzz run -O --target x86_64-unknown-linux-gnu "${EXTRA[@]}" "$t" \
+            cargo "+$TOOLCHAIN" fuzz run -O --codegen-units "$UNITS" --target x86_64-unknown-linux-gnu "${EXTRA[@]}" "$t" \
                 "fuzz/corpus/$t" "fuzz/seeds/$seeds" "fuzz/regressions/$t" -- \
                 -max_total_time="$SECONDS_EACH" -max_len="$max_len" \
                 -rss_limit_mb=4096 -timeout=60 -print_final_stats=1
             ;;
         cmin)
             echo "== $t: minimising fuzz/corpus/$t"
-            cargo "+$TOOLCHAIN" fuzz cmin -O --target x86_64-unknown-linux-gnu "${EXTRA[@]}" "$t" \
+            cargo "+$TOOLCHAIN" fuzz cmin -O --codegen-units "$UNITS" --target x86_64-unknown-linux-gnu "${EXTRA[@]}" "$t" \
                 "fuzz/corpus/$t" -- -max_len="$max_len" -rss_limit_mb=4096 -timeout=60
             ;;
         *)
