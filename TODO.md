@@ -266,6 +266,13 @@ the same picture, each only for a row above that is still missed:
   kernel of their own, where the host places them on the GPU; never a quiet move of a
   node it placed on the CPU.
 - **Denoise's estimate** reads the whole picture back, as Dehaze did.
+- **The card's own triangle hardware for 3D** (the main 3D item): a game draws 100,000
+  triangles in about a millisecond, we in 16. First keep the meshes on the device and
+  project them there (double-single, as the tile entries are), so a camera move sends a
+  matrix. Then a render pass that writes only which triangle is nearest at each sample,
+  our kernel shading from that number. The hardware snaps corners to a 1/256 pixel grid,
+  so edge samples may differ from the CPU's: inside `Vote`'s bars it is the normal path,
+  else a path the caller states.
 - **For the cold start** (Impeller): today every kernel is compiled one after another
   when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
   it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
