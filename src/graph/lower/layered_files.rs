@@ -59,6 +59,7 @@ use crate::time::Time;
 /// A layered file as a graph. Render output `"image"` with `roi` = the
 /// canvas (`(0, 0, width, height)`).
 pub struct LayeredGraph {
+    /// The graph, with one output `image`.
     pub graph: Graph,
     /// The pictures the graph's `Still` nodes read, by key.
     pub stills: HashMap<String, Arc<Image>>,
@@ -69,6 +70,7 @@ pub struct LayeredGraph {
 
 /// An animated GIF as a graph: [`LayeredGraph`] plus how long it plays.
 pub struct AnimatedGraph {
+    /// The graph and its pictures.
     pub content: LayeredGraph,
     /// The sum of the frames' delays; render `"image"` at any time in
     /// `[0, duration)`.

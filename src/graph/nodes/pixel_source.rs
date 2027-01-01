@@ -33,20 +33,26 @@ use crate::request::Depth;
 /// A caller's decoded samples, `width × height × channels` of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallerPixels {
+    /// In pixels.
     pub width: u32,
+    /// In pixels.
     pub height: u32,
     /// 1 = grey, 2 = grey + alpha, 3 = RGB, 4 = RGBA.
     pub channels: u8,
+    /// `width × height × channels` samples, row by row, channels interleaved.
     pub samples: PixelSamples,
 }
 
 /// The samples, by their type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PixelSamples {
+    /// 8-bit integers.
     U8(Vec<u8>),
+    /// 16-bit integers.
     U16(Vec<u16>),
     /// IEEE half floats, as their bits.
     F16(Vec<u16>),
+    /// 32-bit floats.
     F32(Vec<f32>),
 }
 
@@ -58,14 +64,23 @@ pub enum PixelColour {
     /// Encoded in `space` (its primaries and transfer; SDR, or PQ as
     /// `Rec2100Pq`). `Rec2100Hlg` is refused by `colour.space` (state
     /// `Hlg`).
-    Space { space: ColorSpaceRef },
+    Space {
+        /// The colour space the samples are encoded in.
+        space: ColorSpaceRef,
+    },
     /// HLG (Rec.2100), its OOTF evaluated for a display of
     /// `display_peak_nits` (above 0, at most 10 000).
-    Hlg { display_peak_nits: f32 },
+    Hlg {
+        /// The display's peak in cd/m², above 0, at most 10 000.
+        display_peak_nits: f32,
+    },
     /// The working space's own linear light (linear PixlRGB, 1.0 = SDR
     /// white, 203 cd/m²), reaching `peak_nits` (at least 203): taken as it
     /// stands, values above 1.0 kept.
-    WorkingLinear { peak_nits: f32 },
+    WorkingLinear {
+        /// The highest light the samples reach, in cd/m², at least 203.
+        peak_nits: f32,
+    },
 }
 
 /// The range integer samples use.
@@ -84,6 +99,7 @@ pub enum SignalRange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PixelAlpha {
+    /// No alpha: every pixel is opaque.
     None,
     /// Colour independent of alpha.
     Straight,
@@ -97,9 +113,13 @@ pub enum PixelAlpha {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PixelSource {
+    /// The samples' key in `Resources::pixels`; refused by `key` when absent.
     pub key: String,
+    /// What the samples' colour is.
     pub colour: PixelColour,
+    /// The range integer samples use.
     pub range: SignalRange,
+    /// How the samples' alpha is to be read.
     pub alpha: PixelAlpha,
 }
 

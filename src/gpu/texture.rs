@@ -51,10 +51,12 @@ impl fmt::Debug for GpuTexture {
 }
 
 impl GpuTexture {
+    /// The shape and format the texture was made with.
     pub fn spec(&self) -> GpuTextureSpec {
         self.spec
     }
 
+    /// The session whose device holds it.
     pub fn session(&self) -> &Arc<GpuSession> {
         &self.session
     }

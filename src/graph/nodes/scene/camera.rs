@@ -20,7 +20,9 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
+    /// How view space lands on the frame.
     pub projection: Projection,
+    /// Whether, and how, the view is defocused.
     pub depth_of_field: DepthOfField,
     /// The output pixels the view fills (not empty).
     pub frame: Rect,

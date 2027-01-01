@@ -18,15 +18,20 @@ pub struct DeepFromImage {
     /// The pattern of the pictures it will be merged with; every sample of a
     /// pixel gets the pixel's fragment.
     pub pattern: SamplePattern,
+    /// Where in depth each pixel's fragment lies.
     pub depth: DeepDepth,
 }
 
+/// Where a flat picture's fragments get their depth.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum DeepDepth {
     /// The whole picture at one depth, in world units from the camera.
-    At { depth: f32 },
+    At {
+        /// World units from the camera, finite.
+        depth: f32,
+    },
     /// Each pixel at the `depth` port's value (`SceneDepth`'s, a camera's
     /// depth map); a pixel past the plane is at its value there, 0.
     Port,

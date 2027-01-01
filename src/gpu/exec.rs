@@ -139,14 +139,17 @@ pub struct GpuPixels {
 }
 
 impl GpuPixels {
+    /// How many `f32` samples there are (not bytes).
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether there are no samples.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// The device buffer that holds them.
     pub fn buffer(&self) -> &Arc<GpuBuffer> {
         &self.buffer
     }
@@ -421,8 +424,11 @@ pub enum TransferDirection {
 /// and its bytes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Transfer {
+    /// The node whose value moved.
     pub uid: Uid,
+    /// Which way it moved.
     pub direction: TransferDirection,
+    /// In bytes.
     pub bytes: u64,
 }
 

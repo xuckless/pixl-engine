@@ -30,17 +30,23 @@ use crate::time::{Rational, Time};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RectF {
+    /// Left edge, in canvas pixels.
     pub x: f32,
+    /// Top edge, in canvas pixels, downwards.
     pub y: f32,
+    /// In canvas pixels.
     pub width: f32,
+    /// In canvas pixels.
     pub height: f32,
 }
 
 impl RectF {
+    /// The `x` of the right edge, in canvas pixels.
     pub fn right(&self) -> f32 {
         self.x + self.width
     }
 
+    /// The `y` of the bottom edge, in canvas pixels.
     pub fn bottom(&self) -> f32 {
         self.y + self.height
     }
@@ -63,7 +69,9 @@ impl RectF {
 /// A snap guide line in canvas pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum SnapLine {
+    /// An upright line at this `x`.
     Vertical(f32),
+    /// A level line at this `y`.
     Horizontal(f32),
 }
 
@@ -95,6 +103,7 @@ impl GraphView {
         }
     }
 
+    /// The graph the view was built from.
     pub fn graph(&self) -> &Graph {
         &self.request.graph
     }
@@ -190,8 +199,11 @@ pub fn hit_test_bounds(
 
 /// What an exact hit test renders with.
 pub struct HitRender {
+    /// Threads for each render, `1..=1024`.
     pub threads: u32,
+    /// The size cap for each render; `None` for none.
     pub limits: Option<Limits>,
+    /// A token that stops the test between steps; `None` for none.
     pub cancel: Option<Arc<CancelToken>>,
 }
 

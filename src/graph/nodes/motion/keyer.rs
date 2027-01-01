@@ -21,6 +21,7 @@ use crate::keying::{KeyerOutput, KeyerParams, LightWrap, keyer};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeyerSettings {
+    /// The colour removed, RGB in the input's units (linear PixlRGB).
     pub key_colour: [f32; 3],
     /// At least 0.
     pub tolerance: f32,
@@ -34,6 +35,7 @@ pub struct KeyerSettings {
     pub light_wrap: Option<([f32; 3], f32)>,
     /// At least 0; 0 adds no grain.
     pub grain_sigma: f32,
+    /// Keys the grain; the same seed gives the same grain.
     pub seed: u32,
 }
 

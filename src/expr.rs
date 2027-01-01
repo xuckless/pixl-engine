@@ -84,9 +84,14 @@ use crate::error::PixlError;
 /// `random`), so identical contexts render identically anywhere.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExprCtx {
+    /// The `time` the expression reads, in seconds.
     pub time_secs: f64,
+    /// The variables it may name, each with its value.
     pub vars: HashMap<String, f64>,
+    /// Keys every random function; the same seed gives the same values.
     pub seed: u32,
+    /// `(duration in seconds, start value, end value)` for `loopIn` and
+    /// `loopOut`; `None` makes them an error.
     pub cycle: Option<(f64, f64, f64)>,
 }
 

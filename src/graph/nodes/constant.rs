@@ -10,6 +10,7 @@ use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Constant {
+    /// The number, finite (refused by `value`), in the unit of what reads it.
     pub value: f64,
 }
 

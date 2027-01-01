@@ -98,12 +98,15 @@ pub struct MasterCacheInfo {
     /// The original's SHA-256, lowercase hex, and its length: what a host
     /// checks a cache belongs to, which the engine cannot.
     pub source_sha256: String,
+    /// The original's length in bytes.
     pub source_bytes: u64,
     /// The original's format.
     pub input: InputFormat,
     /// The frame the cache holds: the master after the optics.
     pub width: u32,
+    /// In pixels.
     pub height: u32,
+    /// Colour channels: 1 (grey) or 3 (RGB).
     pub channels: u8,
     /// The request fields that shaped it, each held to its value by a
     /// digest: a render whose field differs is refused, naming it.

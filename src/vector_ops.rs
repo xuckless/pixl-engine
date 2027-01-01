@@ -211,6 +211,8 @@ fn inward(pts: &[P]) -> (f64, P) {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WidthProfile {
+    /// `(position, multiplier)` pairs: the position a fraction of the path's
+    /// length, `0..=1`, the multiplier applied to the stroke's width.
     pub points: Vec<(f32, f32)>,
 }
 
@@ -1206,9 +1208,13 @@ fn is_hole(flats: &[Flat], comp: &std::ops::Range<usize>, probe: P, rule: DocFil
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BoolOp {
+    /// The area in either path.
     Union,
+    /// The area in both.
     Intersect,
+    /// The first path's area without the second's.
     Subtract,
+    /// The area in exactly one of the two.
     Xor,
 }
 

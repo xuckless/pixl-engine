@@ -17,10 +17,14 @@
 use crate::color::Cicp;
 use crate::request::MetadataPolicy;
 
+/// What a picture file states beside its pixels.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Meta {
+    /// The EXIF block, as a TIFF blob.
     pub exif: Option<Vec<u8>>,
+    /// The ICC profile.
     pub icc: Option<Vec<u8>>,
+    /// The XMP packet.
     pub xmp: Option<Vec<u8>>,
     /// Colour signalled numerically rather than by profile — a HEIF `nclx` box
     /// or a PNG `cICP` chunk. Governed by the same policy flag as `icc`, since
@@ -63,6 +67,7 @@ pub struct Meta {
 /// warp commutes with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraPlanes {
+    /// Row-major matrix taking camera RGB to the frame's linear RGB.
     pub to_frame: [[f32; 3]; 3],
     /// Pixels the develop changed after the matrix (Develop's highlight
     /// knee: a negative channel to 0, and since 0.18.0 every pixel whose

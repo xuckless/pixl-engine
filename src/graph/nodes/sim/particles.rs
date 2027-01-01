@@ -34,18 +34,24 @@ const MAX_VERTICES: usize = 1 << 26;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Particles {
+    /// When the simulation starts and how it advances.
     pub clock: SimClock,
     /// Keys every random number: the same seed, the same particles.
     pub seed: u32,
+    /// Where particles are born and how they leave.
     pub emitter: Emitter,
+    /// What pushes them.
     pub forces: Vec<Force>,
+    /// What they cannot pass through.
     pub colliders: Vec<Collider>,
     /// The most alive at once, `1..=1000000`; a birth past it does not
     /// happen, and the node's report counts them.
     pub max_particles: u32,
+    /// What each particle is drawn as.
     pub shape: ParticleShape,
     /// Its size, colour and alpha are multiplied by `life`'s.
     pub material: MaterialSpec,
+    /// How size, colour and alpha change from birth to death.
     pub life: Life,
 }
 
@@ -54,6 +60,7 @@ pub struct Particles {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Emitter {
+    /// The region particles are born in.
     pub shape: EmitterShape,
     /// Born at the clock's start, all at once.
     pub burst: u32,
@@ -73,15 +80,21 @@ pub struct Emitter {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum EmitterShape {
+    /// Every particle at the emitter's origin.
     Point,
+    /// Anywhere inside a ball.
     Ball {
+        /// In scene units, at least 0.
         radius: f64,
     },
+    /// Anywhere inside a box.
     Box {
+        /// Edge lengths along x, y and z, in scene units.
         size: [f64; 3],
     },
     /// Flat, facing +Y.
     Disc {
+        /// In scene units, at least 0.
         radius: f64,
     },
 }
@@ -92,7 +105,10 @@ pub enum EmitterShape {
 #[serde(deny_unknown_fields)]
 pub enum ParticleShape {
     /// A small mesh, upright.
-    Solid { geometry: Primitive },
+    Solid {
+        /// The mesh, at size 1.
+        geometry: Primitive,
+    },
     /// A 1 × 1 square facing the camera, the whole texture on it.
     Billboard,
 }

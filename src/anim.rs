@@ -81,9 +81,15 @@ impl Lerp for f64 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BezierKey {
+    /// When the key sits, on the curve's clock.
     pub at: Time,
+    /// The value at that time, in the unit of what the curve drives.
     pub value: f64,
+    /// `(seconds, value)` offset from the key to its handle towards the
+    /// previous key; the seconds are 0 or less.
     pub in_handle: (f64, f64),
+    /// `(seconds, value)` offset from the key to its handle towards the next
+    /// key; the seconds are 0 or more.
     pub out_handle: (f64, f64),
 }
 
@@ -93,6 +99,7 @@ pub struct BezierKey {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BezierCurve {
+    /// At least one, strictly increasing in time.
     pub keys: Vec<BezierKey>,
 }
 

@@ -30,13 +30,19 @@ pub enum Placement {
     /// Every raster node on the GPU but those named, which run on the CPU,
     /// with the transfers between them inserted by the executor. A node inside
     /// a `Subgraph` is named `Uid::derive(subgraph, &inner.to_string())`.
-    PerNode { gpu: GpuTarget, cpu_nodes: Vec<Uid> },
+    PerNode {
+        /// The device the other raster nodes run on.
+        gpu: GpuTarget,
+        /// The uids of the raster nodes that run on the CPU.
+        cpu_nodes: Vec<Uid>,
+    },
 }
 
 /// The device a GPU placement runs on, and which requested outputs stay
 /// there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuTarget {
+    /// The caller's GPU session.
     pub session: Arc<crate::gpu::GpuSession>,
     /// Outputs (by name) left on the device as `Pixels::Gpu` images; every
     /// other output is read back. A plane output is always read back.
@@ -46,7 +52,9 @@ pub struct GpuTarget {
 /// Where one node runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum NodeDevice {
+    /// On the CPU.
     Cpu,
+    /// On the session's GPU.
     Gpu,
 }
 
@@ -118,7 +126,9 @@ pub enum Frame {
     Picture(Image),
     /// A decoder's own buffer, as `frame` describes it.
     Memory {
+        /// What the bytes are: layout, depth, colour.
         frame: crate::frame::MemoryFrame,
+        /// The frame's sample bytes.
         bytes: Arc<Vec<u8>>,
     },
 }
@@ -151,10 +161,13 @@ pub enum RenderSpan {
     },
 }
 
+/// One render: a graph, the outputs wanted, when, where and under what limits.
 pub struct RenderRequest {
+    /// The nodes and named outputs.
     pub graph: Graph,
     /// Names from `graph.outputs`, made together (one plan, shared work).
     pub outputs: Vec<String>,
+    /// The time to render, in seconds.
     pub at: Time,
     /// Whether the render makes an instant or an interval from `at`.
     pub span: RenderSpan,
@@ -164,28 +177,40 @@ pub struct RenderRequest {
     /// 1/1 is exact; a smaller scale is a proxy the ops scale their pixel
     /// parameters for (not promised equal to the full render downsampled).
     pub scale: Rational,
+    /// Which nodes run on the CPU and which on a GPU.
     pub placement: Placement,
     /// How the render's pixel work is threaded: a scoped count
     /// (`Threads::Scoped`, 1..=1024 threads) or a caller-owned
     /// `Threads::Pool`. Never changes a sample.
     pub threads: crate::par::Threads,
+    /// The render's size cap; `None` states none.
     pub limits: Option<Limits>,
+    /// A token that stops the render between steps; `None` for none.
     pub cancel: Option<Arc<CancelToken>>,
+    /// Node results kept between renders; `None` keeps none.
     pub cache: Option<Arc<RenderCache>>,
+    /// What the nodes name by key.
     pub resources: Resources,
 }
 
 /// One node instance that was made (or found in the cache).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct NodeReport {
+    /// The node.
     pub uid: Uid,
+    /// Its kind's name.
     pub kind: &'static str,
+    /// The time it was made for, in seconds.
     pub at: Time,
+    /// How long it took, in microseconds.
     pub micros: u64,
+    /// The canvas pixels made; `None` for a value that is no raster.
     pub rect: Option<Rect>,
+    /// Whether the value came from the cache.
     pub cache_hit: bool,
     /// `false`: the node measures what it sees (`Op::exact`).
     pub exact: bool,
+    /// A line the node left about what it did.
     pub detail: Option<String>,
     /// Where it ran.
     pub device: NodeDevice,
@@ -194,12 +219,14 @@ pub struct NodeReport {
     pub parity: crate::gpu::spec::ParityClass,
 }
 
+/// What a render made and how.
 #[derive(Debug)]
 pub struct RenderReport {
     /// In the order asked.
     pub outputs: Vec<(String, Value)>,
     /// In evaluation order, drivers' sub-renders included.
     pub nodes: Vec<NodeReport>,
+    /// Every sanity check run, with its result.
     pub checks: Vec<CheckReport>,
     /// Every move of a value between the CPU and the device, in order.
     pub transfers: Vec<crate::gpu::exec::Transfer>,

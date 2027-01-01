@@ -186,8 +186,11 @@ pub struct LottieExportReport {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LottieStats {
+    /// Layers written.
     pub layers: usize,
+    /// Keyframes written.
     pub keyframes: usize,
+    /// Compositions written.
     pub comps: usize,
 }
 

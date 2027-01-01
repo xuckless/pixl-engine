@@ -292,17 +292,21 @@ pub enum ParityClass {
 /// the CPU's value above it (HDR).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tolerance {
+    /// The class this row is the bar for.
     pub class: ParityClass,
     /// 8-bit: the largest code difference, and the largest fraction of
     /// samples that may differ at all.
     pub codes_8: u32,
+    /// The largest share of 8-bit samples that may differ, `0..=1`.
     pub differing_8: f64,
     /// 16-bit: the largest code difference and the largest mean difference.
     pub codes_16: u32,
+    /// The largest mean difference, in 16-bit codes.
     pub mean_16: f64,
     /// F32: the largest error (absolute, relative above 1.0) and the
     /// largest mean error.
     pub max_f32: f64,
+    /// The largest mean error of `f32` samples.
     pub mean_f32: f64,
 }
 

@@ -37,9 +37,18 @@ pub enum Bevel {
     /// Square edges.
     None,
     /// A quarter circle of `radius` (path pixels), `segments` steps (`1..=64`).
-    Round { radius: f64, segments: u32 },
+    Round {
+        /// The circle's radius in path pixels, above 0, at most half the depth.
+        radius: f64,
+        /// Steps round the quarter circle, `1..=64`.
+        segments: u32,
+    },
     /// A 45° cut `size` (path pixels) deep and wide.
-    Chamfer { size: f64 },
+    Chamfer {
+        /// Depth and width of the cut in path pixels, above 0, at most half
+        /// the depth.
+        size: f64,
+    },
 }
 
 /// How the solid's sides and bevels are shaded.
@@ -52,7 +61,10 @@ pub enum Sides {
     /// Facets that meet at `max_degrees` or less (above 0, at most 180) shade
     /// as one curve; a sharper corner stays sharp. 30 rounds an outline's
     /// curves and keeps its corners.
-    Smooth { max_degrees: f64 },
+    Smooth {
+        /// The sharpest corner still rounded, in degrees.
+        max_degrees: f64,
+    },
 }
 
 impl Sides {
