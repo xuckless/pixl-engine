@@ -135,7 +135,6 @@ fn measured(
     steps: Vec<super::Step>,
     bins: u64,
     then: ThenFn,
-    what: &'static str,
     line: impl FnOnce(u64, u64) -> String + Send + 'static,
 ) -> Program {
     let at = steps.len();
@@ -146,7 +145,6 @@ fn measured(
             from: Scratchpad::Words,
             at: 0,
             len: bins,
-            what,
             op: Some((0, 0, 0)),
             then,
         }],
@@ -415,7 +413,7 @@ pub(crate) fn headroom_ceiling(h: &HeadroomCeiling, cx: &GpuCx) -> Result<GpuKer
                             line: Some(format!("peak {peak} cd/m² (measured), ceiling {ceiling}")),
                         })
                     });
-                    measured(steps, bins, then, "the peak's histogram", counts)
+                    measured(steps, bins, then, counts)
                 }
             };
             Ok((program, report("headroom ceiling".to_string(), true)))
@@ -462,7 +460,7 @@ pub(crate) fn display_tone_map(d: &DisplayToneMap, cx: &GpuCx) -> Result<GpuKern
                             line: Some(format!("from {peak} cd/m² (measured)")),
                         })
                     });
-                    measured(steps, bins, then, "the peak's histogram", counts)
+                    measured(steps, bins, then, counts)
                 }
             };
             Ok((program, report("display tone map".to_string(), true)))
@@ -562,7 +560,6 @@ pub(crate) fn gamut_compression(g: &GamutCompression, cx: &GpuCx) -> Result<GpuK
                         steps,
                         bins,
                         then,
-                        "the reach's histogram",
                         move |moved, g| match guard {
                             false => format!("{moved} pixels moved"),
                             true => format!("{moved} pixels moved, {g} guarded"),

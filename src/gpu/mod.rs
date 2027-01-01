@@ -177,6 +177,9 @@ pub struct GpuBuffer {
     pub(crate) floats: u64,
     #[cfg(feature = "gpu")]
     pub(crate) buffer: wgpu::Buffer,
+    /// The free list of the render that made it.
+    #[cfg(feature = "gpu")]
+    pub(crate) home: std::sync::Weak<device::Pool>,
     #[cfg(not(feature = "gpu"))]
     pub(crate) never: std::convert::Infallible,
 }
@@ -191,18 +194,26 @@ impl GpuBuffer {
     pub fn session(&self) -> &Arc<GpuSession> {
         &self.session
     }
+
+    /// The bytes it holds on the device: its length rounded up to its size
+    /// class.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        #[cfg(feature = "gpu")]
+        return self.buffer.size();
+        #[cfg(not(feature = "gpu"))]
+        match self.never {}
+    }
 }
 
-/// A dropped buffer returns to its session's pool for the next `alloc` of
-/// the same byte size (the pool's caps and ordering invariant are in
-/// `device::Device`); a clone goes in, so the pool never holds a
-/// `GpuBuffer` and its `Arc` back to the session cannot cycle.
+/// A dropped buffer's room goes back to its render's free list
+/// (`device::Pool`); one that outlives the render is freed.
 #[cfg(feature = "gpu")]
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
-        self.session
-            .dev
-            .release(self.floats.max(1) * 4, self.buffer.clone());
+        match self.home.upgrade() {
+            Some(pool) => pool.give(self.buffer.clone()),
+            None => self.session.dev.forget(&self.buffer),
+        }
     }
 }
 
@@ -755,8 +766,6 @@ pub(crate) struct Read {
     pub from: Scratchpad,
     pub at: u64,
     pub len: u64,
-    /// What it reads, for the device's report line.
-    pub what: &'static str,
     pub op: Option<(usize, usize, usize)>,
     pub then: ThenFn,
 }
@@ -1052,7 +1061,6 @@ fn dehaze_read(
         from: Scratchpad::Working,
         at: 0,
         len,
-        what: "a Dehaze's input, its atmospheric light measured on the CPU",
         op: Some(op),
         then,
     })
@@ -2116,7 +2124,6 @@ mod tests {
             from: Scratchpad::Counters,
             at: SPARE_COUNTERS,
             len: 2,
-            what: "test",
             op: None,
             then: Box::new(|_| {
                 Ok(Then {
