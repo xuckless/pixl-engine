@@ -3613,9 +3613,10 @@ fn star_of(k: u32) -> VectorPath {
 /// ramp fill), each laid by its composite `300 + k` over a ramp, in six
 /// blends: some through a clip (an inverted path's alpha, two such
 /// intersected, a white layer's alpha over nothing), some as a group (`500 +
-/// k`) with a stroke (`400 + k`) on them. With the request, the nodes whose
+/// k`) with a stroke (`400 + k`) on them; `plain` has no ramp fill and no
+/// group. With the request, the nodes whose
 /// pictures a run draws that can be asked for as outputs.
-fn paths_request(session: &Arc<GpuSession>) -> (RenderRequest, Vec<u64>) {
+fn paths_request(session: &Arc<GpuSession>, plain: bool) -> (RenderRequest, Vec<u64>) {
     let stops = vec![
         GradientStopPaint {
             position: 0.0,
@@ -3755,7 +3756,7 @@ fn paths_request(session: &Arc<GpuSession>) -> (RenderRequest, Vec<u64>) {
             .clone();
         let (path, drawn, laid) = (u64::from(100 + k), u64::from(200 + k), u64::from(300 + k));
         nodes.push(literal(path, star_of(k)));
-        if k % 6 == 4 {
+        if !plain && k % 6 == 4 {
             // Opaque every other time: a ramp with no alpha plane.
             let alpha = |a: f32| if k % 12 == 4 { 1.0 } else { a };
             let stops = [
@@ -3795,7 +3796,7 @@ fn paths_request(session: &Arc<GpuSession>) -> (RenderRequest, Vec<u64>) {
         }
         asked.push(drawn);
         let mut over = drawn;
-        if k % 8 == 4 {
+        if !plain && k % 8 == 4 {
             let (line, group) = (u64::from(400 + k), u64::from(500 + k));
             let stroke = NodeKind::VectorStroke(vector_stroke::VectorStroke {
                 canvas: [PW, PH],
@@ -3845,33 +3846,15 @@ fn paths_request(session: &Arc<GpuSession>) -> (RenderRequest, Vec<u64>) {
     (request, asked)
 }
 
-/// Sixty layers of paths, ramps, groups and clips drawn as their composites lay
-/// them (validation off) are the very bits of each made by itself, being an
-/// output too; a region is that picture, cut; a cache keeps none of them.
+/// Sixty layers of paths and clips drawn as their composites lay them
+/// (validation off) are the very bits of each made by itself, being an output
+/// too. With ramps and groups among them they are that within a rounding: a
+/// driver may fuse a product and a sum in one shader and not in another. A
+/// region is the run's picture, cut; a cache keeps none of them.
 #[test]
 fn a_run_of_paths_is_the_paths_made_alone() {
     let Some(s) = open() else { return };
     let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
-    let request = |roi| {
-        let mut req = paths_request(&s).0;
-        req.roi = Some(roi);
-        req
-    };
-    let asked = paths_request(&s).1;
-    // Past those, the planes 12, 15, 16 and 21, the solid 17 and the layer 18
-    // are not made either.
-    let runs = if validated() { 0 } else { asked.len() + 6 };
-    let mut alone = request(canvas);
-    for id in asked {
-        let name = format!("node{id}");
-        alone.graph.outputs.push(Output {
-            name: name.clone(),
-            from: Uid(u128::from(id)),
-        });
-        alone.outputs.push(name);
-    }
-    let (rgb, alpha, nodes) = drawn(alone);
-    assert!(!nodes.iter().any(|n| n.1));
     let cut = |v: &[u32], channels: usize| -> Vec<u32> {
         v.chunks(PW as usize * channels)
             .skip(region.y as usize)
@@ -3880,25 +3863,58 @@ fn a_run_of_paths_is_the_paths_made_alone() {
             .copied()
             .collect()
     };
-    let cache = RenderCache::new(1 << 24);
-    let cases = [
-        (canvas, (rgb.clone(), alpha.clone())),
-        (region, (cut(&rgb, 3), cut(&alpha, 1))),
-    ];
-    for cached in [false, true] {
-        for (roi, want) in &cases {
-            let mut req = request(*roi);
-            req.cache = cached.then(|| cache.clone());
-            let (rgb, alpha, nodes) = drawn(req);
-            assert!((&rgb, &alpha) == (&want.0, &want.1), "{roi:?} {cached}");
-            assert_eq!(
-                nodes.iter().filter(|n| n.1).count(),
-                runs,
-                "{roi:?} {cached}"
-            );
+    let far = |a: &[u32], b: &[u32]| {
+        let apart = |(a, b): (&u32, &u32)| (f32::from_bits(*a) - f32::from_bits(*b)).abs();
+        a.iter().zip(b).map(apart).fold(0f32, f32::max)
+    };
+    for plain in [true, false] {
+        let request = |roi| {
+            let mut req = paths_request(&s, plain).0;
+            req.roi = Some(roi);
+            req
+        };
+        let asked = paths_request(&s, plain).1;
+        // Past those, the planes 12, 15, 16 and 21, the solid 17 and the layer
+        // 18 are not made either.
+        let runs = if validated() { 0 } else { asked.len() + 6 };
+        let mut alone = request(canvas);
+        for id in asked {
+            let name = format!("node{id}");
+            alone.graph.outputs.push(Output {
+                name: name.clone(),
+                from: Uid(u128::from(id)),
+            });
+            alone.outputs.push(name);
         }
+        let (made_rgb, made_alpha, nodes) = drawn(alone);
+        assert!(!nodes.iter().any(|n| n.1));
+        let (rgb, alpha, _) = drawn(request(canvas));
+        if plain {
+            assert!((&rgb, &alpha) == (&made_rgb, &made_alpha), "plain paths");
+        } else {
+            let most = far(&rgb, &made_rgb).max(far(&alpha, &made_alpha));
+            assert!(most < 1e-6, "{most} apart");
+        }
+        let cache = RenderCache::new(1 << 24);
+        let cases = [
+            (canvas, (rgb.clone(), alpha.clone())),
+            (region, (cut(&rgb, 3), cut(&alpha, 1))),
+        ];
+        for cached in [false, true] {
+            for (roi, want) in &cases {
+                let mut req = request(*roi);
+                req.cache = cached.then(|| cache.clone());
+                let (rgb, alpha, nodes) = drawn(req);
+                assert!((&rgb, &alpha) == (&want.0, &want.1), "{roi:?} {cached}");
+                assert_eq!(
+                    nodes.iter().filter(|n| n.1).count(),
+                    runs,
+                    "{roi:?} {cached}"
+                );
+            }
+        }
+        check_requests(vec![("paths".into(), request(canvas))]);
     }
-    check_requests(vec![("paths".into(), request(canvas))]);
 }
 
 /// With a cache, a layer is stamped the first time it is seen, made and kept

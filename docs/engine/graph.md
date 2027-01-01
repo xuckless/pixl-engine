@@ -1163,7 +1163,9 @@ counters come back with whatever is read next, never on their own.
   one buffer, a path there once however often it is drawn, and a run ends
   where its words or that buffer would pass a binding. The coverage and paint
   (`ops/vector_parts.wgsl`, `ops/ramp_parts.wgsl`) and the source-over are
-  `vector`'s, `ramp`'s and `composite`'s own, so the bits are theirs. A
+  `vector`'s, `ramp`'s and `composite`'s own: paths and their clips are the
+  very bits of those made alone, ramps and groups within a rounding (a driver
+  may fuse a product and a sum in one shader and not in another). A
   pattern, a soft mask or any other made plane as a mask, a group with an
   opacity or a blend of its own, a picture read twice and a picture that is no
   path's are made as before.

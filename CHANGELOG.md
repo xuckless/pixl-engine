@@ -61,7 +61,7 @@
 * **Layers on the GPU share a pass:** masked, moved and in any blend, up to six pictures and
   masks a pass, and a cached picture under them is no longer copied first.
 * **Shapes seen through clips, filled and stroked, or filled with a gradient** are drawn with
-  the plain ones in one pass on the GPU, the same bits.
+  the plain ones in one pass on the GPU.
 * **Fixed: a comp layer's mask moved** when a layer below it hung over the canvas's edge. A
   mask of shapes alone is also kept while the layers below change.
 * **The heal brush solves faster:** its preconditioner is 32-bit, the answer and its stop
