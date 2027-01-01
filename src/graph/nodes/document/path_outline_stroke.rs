@@ -14,6 +14,7 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathOutlineStroke {
+    /// The stroke whose outline is made; paint and opacity are ignored.
     pub stroke: VectorStroke,
 }
 

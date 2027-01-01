@@ -14,6 +14,7 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathRoundedCorners {
+    /// Canvas pixels, finite and at least 0.
     pub radius: f32,
 }
 

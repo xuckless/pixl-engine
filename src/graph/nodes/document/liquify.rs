@@ -20,6 +20,7 @@ use crate::warp;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Liquify {
+    /// The dabs, whose displacements sum.
     pub strokes: Vec<LiquifyStroke>,
     /// Nearest, Bilinear, CatmullRom or Lanczos3.
     pub resampler: Resampler,

@@ -19,6 +19,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 pub struct VectorStroke {
     /// The document's `[width, height]`; the node's extent.
     pub canvas: [u32; 2],
+    /// The stroke's look, in canvas pixels.
     pub stroke: Stroke,
 }
 

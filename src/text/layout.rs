@@ -14,8 +14,11 @@ const EPS: f32 = 1e-3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum LastLine {
+    /// Flush to the paragraph's start edge.
     Start,
+    /// Centred.
     Centre,
+    /// Flush to the paragraph's end edge.
     End,
 }
 
@@ -26,14 +29,19 @@ pub enum LastLine {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Alignment {
+    /// The paragraph's start edge.
     Start,
+    /// Centred.
     Centre,
+    /// The paragraph's end edge.
     End,
     /// Spaces inside every line but a paragraph's last are widened to fill
     /// the frame (a line with no inner space stays as set); the last line
     /// is set as `last_line`. Needs a box or chain frame.
     Justify {
+        /// Where a paragraph's last line sits.
         last_line: LastLine,
+        /// Which gaps widen.
         gaps: JustifyGaps,
     },
 }
@@ -56,6 +64,7 @@ pub enum JustifyGaps {
 pub enum BlockAlign {
     /// From the top (vertical text: from the right).
     Start,
+    /// Centred in the box.
     Centre,
     /// The last line at the bottom (vertical text: at the left).
     End,
@@ -113,9 +122,11 @@ pub enum BoxHeight {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextBox {
+    /// The top left corner, in pixels, y down.
     pub origin: [f32; 2],
     /// Pixels, above 0.
     pub width: f32,
+    /// Fixed, or as tall as the text needs.
     pub height: BoxHeight,
 }
 
@@ -230,18 +241,24 @@ pub struct LaidLine {
     /// `[x0, y0, x1, y1]`: the ink-box-free line box (visible advance by
     /// ascent + descent), pixels.
     pub bounds: [f32; 4],
+    /// The line's baseline, or column axis.
     pub baseline: Baseline,
+    /// Pixels above the baseline, positive.
     pub ascent: f32,
+    /// Pixels below the baseline, positive.
     pub descent: f32,
     /// Visible advance (trailing spaces excluded), pixels.
     pub width: f32,
+    /// The paragraph runs right to left.
     pub rtl: bool,
 }
 
 /// A layout: the lines, every placed glyph, and the text that did not fit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Laid {
+    /// The lines, in order.
     pub lines: Vec<LaidLine>,
+    /// Every placed glyph; lines index into it.
     pub placed: Vec<PlacedGlyph>,
     /// Text byte ranges that overflowed and, under `Report`, were laid out
     /// anyway (empty when nothing overflowed or when `Clip` dropped it).
@@ -253,7 +270,9 @@ pub struct Laid {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TextMetricsReport {
+    /// The laid lines, in order.
     pub lines: Vec<LaidLine>,
+    /// Byte ranges of the text that did not fit.
     pub overflow: Vec<Range<usize>>,
     /// Union of the lines' bounds; `None` when no line was laid.
     pub bounds: Option<[f32; 4]>,

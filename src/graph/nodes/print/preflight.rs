@@ -20,7 +20,9 @@ pub enum ResolutionCheck {
     /// `effective_ppi` (pixels at final size over inches at final size, the
     /// caller's own number) must be at least `ppi_minimum`.
     Check {
+        /// Pixels per inch at final size, above 0.
         effective_ppi: f32,
+        /// The least acceptable pixels per inch, at least 0.
         ppi_minimum: f32,
     },
 }
@@ -44,6 +46,7 @@ pub struct Preflight {
     /// The smallest dot that holds, `0..=1`; an ink strictly between 0 and
     /// it is counted. `0` counts nothing.
     pub min_dot: f32,
+    /// Whether resolution is judged too.
     pub resolution: ResolutionCheck,
 }
 

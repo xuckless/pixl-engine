@@ -32,9 +32,13 @@ pub struct PaintStrokes {
     pub canvas: [u32; 2],
     /// Linear PixlRGB.
     pub colour: [f32; 3],
+    /// The strokes, in fractions of the canvas.
     pub strokes: BrushStrokes,
+    /// What the stylus reported.
     pub pen: Pen,
+    /// Per-dab jitter and scatter.
     pub dynamics: PaintDynamics,
+    /// The shape of every dab.
     pub tip: PaintTip,
 }
 

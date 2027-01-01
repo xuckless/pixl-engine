@@ -12,7 +12,9 @@ use crate::graph::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BevelSide {
+    /// The side toward the light.
     Highlight,
+    /// The side away from the light.
     Shadow,
 }
 
@@ -30,7 +32,9 @@ pub enum BevelSide {
 pub struct PlaneBevel {
     /// Canvas pixels, finite and above 0.
     pub size: f32,
+    /// The light's direction in degrees, y down; 270 is from above.
     pub angle_degrees: f32,
+    /// Which side's amount the node makes.
     pub side: BevelSide,
 }
 

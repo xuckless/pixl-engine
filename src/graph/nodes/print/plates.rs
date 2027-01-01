@@ -12,9 +12,13 @@ use crate::graph::Rect;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ProcessInk {
+    /// The cyan process ink.
     Cyan,
+    /// The magenta process ink.
     Magenta,
+    /// The yellow process ink.
     Yellow,
+    /// The black (key) process ink.
     Black,
 }
 
@@ -32,12 +36,14 @@ const PROCESS_DENSITY: [(ProcessInk, f32); 4] = [
 const MAX_DENSITY: f32 = 2.0;
 
 impl ProcessInk {
+    /// The ink's neutral density at full coverage.
     pub fn density(self) -> f32 {
         PROCESS_DENSITY
             .iter()
             .find(|(i, _)| *i == self)
             .map_or(0.0, |(_, d)| *d)
     }
+    /// The plate's letter: `C`, `M`, `Y` or `K`.
     pub fn name(self) -> &'static str {
         match self {
             ProcessInk::Cyan => "C",
@@ -58,7 +64,14 @@ pub enum SpotAlternate {
     /// Process inks, each `0..=1`.
     Cmyk([f32; 4]),
     /// CIE L*a*b* (D50) at full coverage: `L` in `0..=100`, `a` and `b` finite.
-    Lab { l: f32, a: f32, b: f32 },
+    Lab {
+        /// L*, `0..=100`.
+        l: f32,
+        /// a*, finite.
+        a: f32,
+        /// b*, finite.
+        b: f32,
+    },
 }
 
 /// A spot ink as the caller defines it: a name and its alternate colour.
@@ -68,6 +81,7 @@ pub enum SpotAlternate {
 pub struct SpotColour {
     /// Non-empty; unique among a node's spots and not `C`, `M`, `Y`, `K`.
     pub name: String,
+    /// What the ink looks like.
     pub alternate: SpotAlternate,
 }
 
@@ -120,17 +134,21 @@ impl SpotColour {
 /// What a plate is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlateInk {
+    /// One of C, M, Y, K.
     Process(ProcessInk),
+    /// A caller-defined spot ink.
     Spot(SpotColour),
 }
 
 impl PlateInk {
+    /// The process letter or the spot's name.
     pub fn name(&self) -> &str {
         match self {
             PlateInk::Process(p) => p.name(),
             PlateInk::Spot(s) => &s.name,
         }
     }
+    /// Neutral density at full coverage, used to order trapping.
     pub fn density(&self) -> f32 {
         match self {
             PlateInk::Process(p) => p.density(),
@@ -142,14 +160,18 @@ impl PlateInk {
 /// One plate: `0` no ink, `255` full ink, row-major over the value's rect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plate {
+    /// The ink this plate carries.
     pub ink: PlateInk,
+    /// One byte a pixel of the value's rectangle.
     pub samples: Vec<u8>,
 }
 
 /// Plates at one rectangle, C M Y K first, then the spots in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlatesValue {
+    /// The rectangle every plate covers, in pixels.
     pub rect: Rect,
+    /// The plates, in print order.
     pub plates: Vec<Plate>,
 }
 

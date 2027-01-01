@@ -21,11 +21,17 @@ pub enum FontFormat {
     OpenType,
     /// WOFF 1.0. `max_bytes` is the most the unpacked font may take, checked
     /// before anything is unpacked. At least 1.
-    Woff { max_bytes: u64 },
+    Woff {
+        /// The most bytes the unpacked font may take, at least 1.
+        max_bytes: u64,
+    },
     /// WOFF 2.0, a collection's faces included. `max_bytes` as for `Woff`:
     /// it holds the decompressed tables and, apart from them, the font
     /// rebuilt from them.
-    Woff2 { max_bytes: u64 },
+    Woff2 {
+        /// The most bytes of tables, and of rebuilt font, at least 1.
+        max_bytes: u64,
+    },
 }
 
 type Tag = [u8; 4];

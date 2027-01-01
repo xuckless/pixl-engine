@@ -62,12 +62,17 @@ use crate::par;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Ink {
+    /// The cyan process ink.
     Cyan,
+    /// The magenta process ink.
     Magenta,
+    /// The yellow process ink.
     Yellow,
+    /// The black (key) process ink.
     Black,
     /// A spot colour, by the name the caller gave its plate.
     Spot {
+        /// The name the caller gave the plate.
         name: String,
     },
 }
@@ -78,6 +83,7 @@ impl Ink {}
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PlateStats {
+    /// The ink measured.
     pub ink: Ink,
     /// Mean ink over the frame, `0..=1` — the coverage fraction.
     pub coverage: f32,
@@ -92,7 +98,9 @@ pub struct PlateStats {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PreflightReport {
+    /// Pixels across the frame.
     pub width: u32,
+    /// Pixels down the frame.
     pub height: u32,
     /// The CMYK profile's stated description, as on [`SeparationsReport`].
     pub profile_description: String,
@@ -111,6 +119,7 @@ pub struct PreflightReport {
     /// `effective_ppi >= ppi_minimum` when both are stated; `None` when
     /// `effective_ppi` was not stated.
     pub effective_ppi_ok: Option<bool>,
+    /// The overall judgement.
     pub verdict: PreflightVerdict,
 }
 
@@ -123,8 +132,11 @@ pub struct PreflightReport {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreflightVerdict {
+    /// No failure and no warning.
     Pass,
+    /// Messages saying what to look at; nothing fails.
     Warnings(Vec<String>),
+    /// Messages saying what breaks a stated limit.
     Failures(Vec<String>),
 }
 

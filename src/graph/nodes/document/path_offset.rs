@@ -14,7 +14,9 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathOffset {
+    /// Canvas pixels, finite; positive grows the filled area.
     pub distance: f32,
+    /// The shape of the moved corners.
     pub join: LineJoin,
 }
 

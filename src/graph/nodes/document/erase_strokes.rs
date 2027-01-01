@@ -23,6 +23,7 @@ use crate::graph::{
 pub struct EraseStrokes {
     /// The document's `[width, height]`.
     pub canvas: [u32; 2],
+    /// Where to erase, in fractions of the canvas.
     pub strokes: BrushStrokes,
     /// `0.0..=1.0`.
     pub opacity: f32,

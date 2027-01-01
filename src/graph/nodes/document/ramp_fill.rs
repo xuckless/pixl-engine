@@ -27,7 +27,9 @@ pub struct RampFill {
     /// The rows of the map from canvas pixels to the ramp's own space:
     /// `x' = r[0][0]·x + r[0][1]·y + r[0][2]`, and `y'` by `r[1]`.
     pub to_ramp: [[f32; 3]; 2],
+    /// What the ramp runs along.
     pub shape: RampShape,
+    /// What is painted past the ends.
     pub spread: RampSpread,
     /// In order; two at one position are a hard edge, the later one's colour
     /// from there on.
@@ -41,14 +43,21 @@ pub struct RampFill {
 pub enum RampShape {
     /// From `from` to `to`, the same across it. Two equal points paint the
     /// last stop.
-    Linear { from: [f32; 2], to: [f32; 2] },
+    Linear {
+        /// Where position 0 is, in ramp space.
+        from: [f32; 2],
+        /// Where position 1 is, in ramp space.
+        to: [f32; 2],
+    },
     /// From the circle `focus_radius` round `focus` out to the circle
     /// `radius` round `centre`. The first lies inside the second; a plain
     /// radial ramp has its focus at the centre and a `focus_radius` of 0.
     Radial {
+        /// The outer circle's centre, in ramp space.
         centre: [f32; 2],
         /// Above 0.
         radius: f32,
+        /// The inner circle's centre, in ramp space.
         focus: [f32; 2],
         /// 0 or more.
         focus_radius: f32,

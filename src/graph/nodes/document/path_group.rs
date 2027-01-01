@@ -16,7 +16,10 @@ pub enum PathMeeting {
     /// Each by its own operation, under the first path's fill rule.
     AsStated,
     /// All as one shape under `rule`: a subpath inside another may cut a hole.
-    Joined { rule: FillRule },
+    Joined {
+        /// The fill rule over every subpath.
+        rule: FillRule,
+    },
 }
 
 /// The `paths` in edge order as one path, its points moved by `transform`
@@ -27,6 +30,7 @@ pub enum PathMeeting {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathGroup {
+    /// How the subpaths combine.
     pub meeting: PathMeeting,
 }
 
