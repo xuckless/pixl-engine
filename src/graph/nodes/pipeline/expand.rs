@@ -69,6 +69,10 @@ impl Op for Expand {
         Some(0)
     }
 
+    fn shows_hidden(&self) -> bool {
+        true
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = image_in(inputs, 0, cx)?;
         if img.colour.headroom_nits.is_some() {

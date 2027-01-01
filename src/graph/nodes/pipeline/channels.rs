@@ -56,6 +56,10 @@ impl Op for Channels {
         Some(0)
     }
 
+    fn shows_hidden(&self) -> bool {
+        true
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = image_in(inputs, 0, cx)?;
         let out = cx.rect.unwrap_or(img.rect);

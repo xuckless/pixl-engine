@@ -43,6 +43,10 @@ impl Op for Crop {
     fn takes_short(&self, _port: usize) -> Option<usize> {
         Some(0)
     }
+
+    fn shows_hidden(&self) -> bool {
+        true
+    }
     // The cut pads with alpha 0, and keeps what lies inside it.
     fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
         let of = inputs.first().copied().flatten()?;

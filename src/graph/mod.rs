@@ -381,6 +381,13 @@ pub trait Op: Send + Sync {
         None
     }
 
+    /// `true`: the colour its input has under a clear pixel is its own there,
+    /// for a reader that gives the pixel another alpha to show. Its inputs are
+    /// then given short only where its own readers take it short.
+    fn shows_hidden(&self) -> bool {
+        false
+    }
+
     /// `Some`: what the payload and the inputs' own statements (`inputs`, one
     /// for each of `cx.inputs`) prove of the picture ([`Stated`]); `cx.extent`
     /// is the node's own. Never a guess, and only of a picture the node makes

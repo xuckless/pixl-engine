@@ -1002,16 +1002,25 @@ impl<'r> Run<'r> {
             .map(|i| i.op.ink().filter(|ink| *ink != Ink::Nowhere))
             .collect();
         let mut round = vec![0usize; len];
-        for (n, r) in order.iter().enumerate() {
+        // Whether what lies under a node's clear pixels is never seen.
+        let mut unseen = vec![true; len];
+        for &n in wanted {
+            unseen[n] = false;
+        }
+        // Readers first.
+        for (n, r) in order.iter().enumerate().rev() {
+            let through = r.op.shows_hidden() && !unseen[n];
             for (s, m) in wired(r, &places[n]) {
-                match r.op.takes_short(s.port) {
+                match r.op.takes_short(s.port).filter(|_| !through) {
                     Some(clear) => round[m] = round[m].max(clear),
-                    None => trim[m] = None,
+                    None => unseen[m] = false,
                 }
             }
         }
-        for &n in wanted {
-            trim[n] = None;
+        for (ink, unseen) in trim.iter_mut().zip(&unseen) {
+            if !unseen {
+                *ink = None;
+            }
         }
         // Where a node's scene may hold its pictures on the device: it is no
         // output, and every node that reads it takes them there.

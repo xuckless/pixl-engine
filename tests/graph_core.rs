@@ -1443,9 +1443,6 @@ fn a_plane_is_made_where_its_shape_has_paint() {
                 rect: Rect::new(100, 100, 210, 220),
             }),
         ),
-        ("alpha", alpha()),
-        ("luma", NodeKind::LumaToPlane(LumaToPlane {})),
-        ("encoded luma", encoded()),
         ("channels", NodeKind::Channels(Channels { channels: 3 })),
         ("tone map", tone()),
         (
@@ -1485,25 +1482,23 @@ fn a_plane_is_made_where_its_shape_has_paint() {
             }),
         ),
     ] {
+        // Its picture's hidden colour may be shown: asked for, it reads the
+        // whole; under a node that shows none, nothing but the shape.
+        let under = |kind| node(11, kind, &[("image", 2)]);
+        let lit = vec![under(kind.clone()), node(10, alpha(), &[("image", 11)])];
+        cases.push((name, lit, vec![2, 11]));
+        let shown = [("image", 11), ("plane", 6)];
+        let set = node(10, NodeKind::SetAlpha(SetAlpha {}), &shown);
+        cases.push((name, vec![under(kind), set], vec![6]));
+    }
+    for (name, kind) in [
+        ("alpha", alpha()),
+        ("luma", NodeKind::LumaToPlane(LumaToPlane {})),
+        ("encoded luma", encoded()),
+    ] {
         cases.push((name, vec![node(10, kind, &[("image", 2)])], vec![2]));
     }
     // What lies under another node: its ink is what makes it small.
-    let nodes = vec![
-        node(
-            11,
-            NodeKind::Crop(Crop {
-                rect: Rect::new(0, 0, PAGE, PAGE),
-            }),
-            &[("image", 2)],
-        ),
-        node(10, alpha(), &[("image", 11)]),
-    ];
-    cases.push(("crop under", nodes, vec![2, 11]));
-    let nodes = vec![
-        node(11, tone(), &[("image", 2)]),
-        node(10, alpha(), &[("image", 11)]),
-    ];
-    cases.push(("tone map under", nodes, vec![2, 11]));
     let nodes = vec![
         node(11, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 2)]),
         node(10, opacity(), &[("plane", 11)]),
