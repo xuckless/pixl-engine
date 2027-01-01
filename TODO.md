@@ -222,6 +222,9 @@ late one is a click.
 
 #### Fixes the timings ask for
 
+The order: each row below on the exact path, timed before and after; then a fast path
+where one is still needed (D47); then [what is still missing](#what-is-still-missing).
+
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only
 where it says "known".
@@ -231,12 +234,12 @@ where it says "known".
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
 | 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
-| 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
-| 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
-| 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
+| 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
+| 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
+| 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
 
 **Not timed yet**, to be added to `examples/sessions.rs` once this run is over:
 
@@ -258,8 +261,16 @@ Not speed, found on the way: `roster_golden` uses a picture that states no colou
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
 clean).
 
-**What After Effects, Acrobat and Photoshop files have that PIXL does not** (read in the
-code 2026-12-31, not tried one by one):
+*Not in it:* speed nobody measured.
+
+*Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
+met or its miss is explained.
+
+### What is still missing
+
+After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What After
+Effects, Acrobat and Photoshop have that PIXL does not, read in the code 2026-12-31 and
+not tried one by one:
 
 - *3D in a comp:* light layers, shadows and materials on layers; a model or extruded
   text as a layer; a camera that moves, turns or blurs by depth, or several of them;
@@ -271,10 +282,7 @@ code 2026-12-31, not tried one by one):
   text and smart objects arrive as pixels.
 - Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
 
-*Not in it:* speed nobody measured.
-
-*Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
-met or its miss is explained.
+*Done when* each line is built with a test of its values, or refused here with its reason.
 
 ### Inside another app's window
 
