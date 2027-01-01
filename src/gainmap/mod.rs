@@ -249,7 +249,10 @@ pub enum GainMapMode {
     /// base's white stands for; `Preserve` writes `signal`; `ToneMap` and
     /// `sdr` take it down.
     Apply {
+        /// The display's headroom above SDR white in stops, finite and at
+        /// least 0.
         headroom_stops: f32,
+        /// The HDR signal the result is described as.
         signal: crate::color::ColorSpaceRef,
     },
 }
@@ -271,10 +274,13 @@ pub enum GainMapKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GainMapInfo {
+    /// Which dialect the file speaks.
     pub kind: GainMapKind,
     /// The map image's own geometry and channels (1 or 3).
     pub width: u32,
+    /// The map image's height in pixels.
     pub height: u32,
+    /// The map image's channels, 1 or 3.
     pub channels: u8,
     /// The headroom, in stops, the base is meant for (0 for an SDR base).
     /// `None` for an Apple map whose headroom the file does not state.
@@ -305,14 +311,19 @@ pub struct GainMapEncode {
     /// Added to the SDR and HDR linear values before the ratio, so a black
     /// pixel has a gain (1/64 is Adobe's default).
     pub offset_sdr: f32,
+    /// As `offset_sdr`, for the HDR value; 0..=1.
     pub offset_hdr: f32,
     /// The gains, in stops, a map value of 0 and of 1 stand for. A pixel
     /// whose ratio falls outside is clamped and counted.
     pub gain_min_log2: f32,
+    /// The gain a map value of 1 stands for, in stops; within ±32 and above
+    /// `gain_min_log2`.
     pub gain_max_log2: f32,
     /// The display headrooms, in stops, between which a reader blends from
     /// the base (at `hdr_capacity_min`) to the full alternate (at max).
     pub hdr_capacity_min: f32,
+    /// The display headroom in stops at which the full alternate is shown;
+    /// 0..=32 and above `hdr_capacity_min`.
     pub hdr_capacity_max: f32,
 }
 

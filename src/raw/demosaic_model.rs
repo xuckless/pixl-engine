@@ -162,7 +162,10 @@ pub enum MosaicEncoding {
     /// (`pixl.mosaic_encoding`: the request's own JSON for this field),
     /// which PIXL's exporter writes; refused by `raw.demosaic.encoding`
     /// otherwise.
-    Curve { encoding: crate::ai::ModelEncoding },
+    Curve {
+        /// The curve each sample goes through into the model and back.
+        encoding: crate::ai::ModelEncoding,
+    },
 }
 
 impl MosaicEncoding {
@@ -292,7 +295,10 @@ pub enum DemosaicNoise {
     /// refused by `raw.demosaic.noise`), and the graph must state
     /// `pixl.mosaic_noise` = `"Map"` in its metadata, which PIXL's exporter
     /// writes; a graph that states nothing reads no noise.
-    Map { noise: MosaicNoise },
+    Map {
+        /// Where the frame's noise comes from.
+        noise: MosaicNoise,
+    },
 }
 
 /// The key a learned demosaic's graph states its noise input under, in its
@@ -462,6 +468,7 @@ impl NoiseMap {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DemosaicModel {
+    /// The model file and how its session is made.
     pub model: ModelRef,
     /// The filter the model was made for; refused by `raw.demosaic.cfa`
     /// on a file with another.

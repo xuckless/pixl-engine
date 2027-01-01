@@ -40,6 +40,7 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MosaicDenoise {
+    /// The denoiser model and its noise anchor.
     pub model: RawDenoiserRef,
     /// The frame's noise, which the transform carries onto the model's.
     pub noise: MosaicNoise,
@@ -55,7 +56,14 @@ pub struct MosaicDenoise {
 #[serde(deny_unknown_fields)]
 pub enum MosaicNoise {
     /// Stated, the same for every plane: `k > 0`, `σ² ≥ 0`.
-    Stated { k: f32, sigma2: f32 },
+    Stated {
+        /// Shot noise slope in sensor units (0 black, 1 white), finite and
+        /// above 0.
+        k: f32,
+        /// Read noise variance in the same units squared, finite and at least
+        /// 0.
+        sigma2: f32,
+    },
     /// The DNG's NoiseProfile (tag 51041: `S` and `O` per colour plane, or
     /// one pair for all, in the same units), refused by
     /// `raw.mosaic_denoise.noise` when the file carries none — a camera
@@ -151,6 +159,7 @@ pub(crate) struct Read {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawDenoiserRef {
+    /// The model file and how its session is made.
     pub model: ModelRef,
     /// The input tensor's name.
     pub input: String,
@@ -172,9 +181,13 @@ pub struct RawDenoiserRef {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KSigmaAnchor {
+    /// Noise slope in the training sensor's codes, finite and above 0.
     pub k: f32,
+    /// Read noise variance in codes squared, finite and at least 0.
     pub sigma2: f32,
+    /// White level above black in codes, finite and above 0.
     pub white: f32,
+    /// Factor on the transformed values going in, finite and above 0.
     pub scale: f32,
 }
 
@@ -210,7 +223,9 @@ pub struct MosaicPlaneNoise {
     /// `"R"`, `"Gr"`, `"Gb"` or `"B"`; for an X-Trans sensor's learned
     /// demosaic `"R"`, `"G"` or `"B"`.
     pub plane: String,
+    /// The variance's slope in `x`.
     pub k: f32,
+    /// The variance at `x = 0`, in scaled units squared.
     pub sigma2: f32,
     /// How a measured noise read it; `None` otherwise, and for the planes
     /// told green's line: an X-Trans sensor's R and B, and a Bayer

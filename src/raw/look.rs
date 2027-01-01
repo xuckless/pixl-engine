@@ -486,7 +486,10 @@ pub enum RawLook {
     Colorimetric,
     /// PIXL's colour science at a version; any change to it is a new
     /// version, so a recipe reproduces. Version 1 is "natural plus".
-    Pixl { version: u32 },
+    Pixl {
+        /// The look's version, 1 or 2; any other is refused by `color.look`.
+        version: u32,
+    },
 }
 
 /// The versions PIXL holds.

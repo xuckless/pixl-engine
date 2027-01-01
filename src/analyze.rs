@@ -81,13 +81,23 @@ pub struct Measure {
     /// white and peak, which needs a conversion that states them (`hdr`,
     /// `ToneMap`, `Expand`). At `Working` it must be `Linear`.
     pub domain: AnalysisDomain,
+    /// Histogram bins over `0..=range_max`, 2..=65536.
     pub bins: u32,
+    /// Luma percentiles to report, each 0.0..=100.0.
     pub percentiles: Vec<f32>,
+    /// A channel at or below this counts as clipped low, as a fraction of
+    /// `range_max`; at least 0 and below `clip_high`.
     pub clip_low: f32,
+    /// A channel at or above this counts as clipped high, as a fraction of
+    /// `range_max`; at most 1.
     pub clip_high: f32,
+    /// Slices of the hue circle in the hue histogram, 1..=360.
     pub hue_bins: u32,
+    /// Measure every `stride`-th pixel each way; at least 1.
     pub stride: u32,
+    /// Whether fully transparent pixels are measured.
     pub transparent: TransparentPixels,
+    /// Also estimate the noise.
     pub noise: bool,
     /// E76: the scopes of the buffer measured. `None` measures none.
     pub scopes: Option<ScopeSpec>,
@@ -235,6 +245,7 @@ pub struct NoiseEstimate {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Histogram {
+    /// The pixels (their weight, with `weights`) in each bin.
     pub counts: Vec<u64>,
 }
 
@@ -243,7 +254,9 @@ pub struct Histogram {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Percentile {
+    /// The percentile asked for, 0.0..=100.0.
     pub percentile: f32,
+    /// The luma at it, `0..=range_max`.
     pub value: f32,
 }
 
@@ -252,8 +265,11 @@ pub struct Percentile {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HueBin {
+    /// Where the slice starts, in degrees, inclusive.
     pub hue_start: f32,
+    /// Where the slice ends, in degrees, exclusive.
     pub hue_end: f32,
+    /// Measured pixels whose hue falls in the slice.
     pub count: u64,
     /// Mean HSV saturation of the pixels in this bin; 0 when the bin is empty.
     pub mean_saturation: f32,
@@ -263,10 +279,15 @@ pub struct HueBin {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ImageStats {
+    /// Width in pixels of the frame measured.
     pub width: u32,
+    /// Height in pixels of the frame measured.
     pub height: u32,
+    /// Channels of the frame measured, alpha included.
     pub channels: u8,
+    /// The sample depth of the frame measured.
     pub depth: Depth,
+    /// Whether the values are encoded or linear light.
     pub domain: AnalysisDomain,
     /// A description of the space the values were measured in, e.g.
     /// `"sRGB (encoded)"`, `"linear PixlRGB"` or, for an HDR source,
@@ -297,7 +318,9 @@ pub struct ImageStats {
     /// interpolated linearly within the histogram bin the cumulative count
     /// crosses — so its resolution is the caller's `bins`.
     pub luma_percentiles: Vec<Percentile>,
+    /// Mean luma over the measured pixels, `0..=range_max`.
     pub luma_mean: f32,
+    /// Standard deviation of luma, in the same units.
     pub luma_stddev: f32,
     /// Mean of each colour channel, `0..=range_max`.
     pub channel_mean: Vec<f32>,
