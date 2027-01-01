@@ -754,7 +754,7 @@ fallback_fonts }`.
 | `TextMetrics` | `glyphs` → Measurement (`TextMetricsReport`) | none | Whole | the 0.62 em hug measure in `layout.rs` |
 | `GlyphOutlines` | `glyphs` → Geometry | none | Whole | `TextOutline`, `TextOnPath` |
 | `GlyphColourLayers` | `glyphs` → Image | canvas, palette, foreground, resampler | Whole | — (COLR, SVG and bitmap glyphs, see [text.md](text.md)) |
-| `GlyphRun` | → Glyphs | `glyphs: [RunGlyph { font, glyph_id, origin, size_px, rotation }]` | Whole | — (PDF text at the file's own positions) |
+| `GlyphRun` | → Glyphs | `glyphs: [RunGlyph { font, glyph_id, origin, size_px, rotation_radians }]` | Whole | — (PDF text at the file's own positions) |
 | `TextAnimatorOpacity` | `path`, `glyphs` → Plane | canvas, range_start, range_end, feather, opacity | Whole | — (per-glyph opacity as a Composite `mask`) |
 
 A glyph's contours are one `Join` component (non-zero winding, the font's own
