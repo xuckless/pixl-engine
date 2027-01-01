@@ -57,11 +57,17 @@
 * **Grades on the GPU take fewer passes:** a picture's three channels are blurred together,
   and ops that touch different planes share a pass. With a render cache a drag starts
   again from the picture before the op dragged, and Dehaze keeps the light it found.
-* **See-through 3D layers** are gathered in one walk a sample, not one a layer.
+* **See-through 3D layers** are gathered in one walk a sample, eight at a time, not one a
+  layer.
 * **Layers on the GPU share a pass:** masked, moved and in any blend, up to six pictures and
   masks a pass, and a cached picture under them is no longer copied first.
 * **Shapes seen through clips, filled and stroked, or filled with a gradient** are drawn with
   the plain ones in one pass on the GPU.
+* **A picture is made only where it has paint**, through a move, a 3D pose, a mask, a blur, a
+  crop, a brush or a grade: a small shape on a large page costs its own size
+  (`Op::takes_short`, `Op::moved`).
+* **3D layers and textures on the GPU** read only the texels that weigh anything, and pass
+  over the clear parts of a picture.
 * **Fixed: a comp layer's mask moved** when a layer below it hung over the canvas's edge. A
   mask of shapes alone is also kept while the layers below change.
 * **The heal brush solves faster:** its preconditioner is 32-bit, the answer and its stop
@@ -110,6 +116,8 @@
 * Below full scale every picture and every length in pixels is made at that scale, so
   a small preview shows what the full picture does. A crop there cuts the same part.
 * A warp or a push on text spans its letters, on a styled shape its shadow too.
+* **A picture given a new alpha** (`SetAlpha`) and then composited shows wherever the new
+  alpha does; it was cut to where the old one was.
 
 ### Breaking
 

@@ -347,8 +347,7 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   region = the full render cut with chained steps whose sources lie outside the
   context, through a lens too; 1 = 7 threads; a planted heal source found
   exactly; cancel between steps; a fill continues a periodic pattern exactly,
-  reproducibly per seed. 24 MP, 8 threads: a 320 px fill +0.89 s, a 400 px heal
-  +1.0 s (MEASURE cycles and time; plain SOR took 2881 sweeps).
+  reproducibly per seed. 24 MP, 8 threads: a 320 px fill +0.89 s.
 
 ### Framing and regions
 

@@ -66,7 +66,7 @@
 //! - **It stops** after the first step that leaves the largest residual —
 //!   `|r| / a`, the change one more sweep would make — below [`TOLERANCE`],
 //!   or after [`MAX_CYCLES`]; the report says which, with the cycles run and
-//!   that residual. The shapes the tests hold take MEASURE cycles.
+//!   that residual.
 //!
 //! # Layout
 //!
