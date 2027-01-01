@@ -2944,6 +2944,53 @@ fn over_pictures(
     })
 }
 
+/// `Place`'s sampler, each resampler at each way a layer can lie: half a
+/// pixel off (unstretched taps), turned, whole pixels over at scale 1, shrunk
+/// (the stretched taps) and mostly off the canvas (points whose every tap is
+/// clear). The pictures have alpha, so its border is gathered too.
+#[test]
+fn placed_layers_hold_parity() {
+    let Some(s) = open() else { return };
+    let moves = [
+        ("half_pixel", [0.5, 0.5], 0.0, 1.0),
+        ("turned", [0.0, 0.0], 17.0, 1.0),
+        ("whole_pixels", [3.0, -2.0], 0.0, 1.0),
+        ("shrunk", [0.0, 0.0], 0.0, 0.3),
+        ("mostly_off", [60.0, 38.0], 11.0, 1.0),
+    ];
+    let mut cases = Vec::new();
+    for resampler in [
+        Resampler::Nearest,
+        Resampler::Bilinear,
+        Resampler::CatmullRom,
+        Resampler::Lanczos3,
+    ] {
+        for (name, [x, y], turn, scale) in moves {
+            let transform = node(
+                7,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [x, y, 0.0],
+                    rotate: [0.0, 0.0, turn],
+                    scale: [scale, scale, 1.0],
+                    anchor: [f64::from(PW) * 0.5, f64::from(PH) * 0.5, 0.0],
+                }),
+                &[],
+            );
+            let placed = node(
+                8,
+                NodeKind::Place(place::Place { resampler }),
+                &[("image", 1), ("transform", 7)],
+            );
+            cases.extend(over_pictures(
+                &s,
+                &format!("place_{name}_{resampler:?}"),
+                vec![transform, placed],
+            ));
+        }
+    }
+    check_requests(cases);
+}
+
 /// One node a case: its name, itself, and its inputs by port.
 type Inputs = Vec<(&'static str, u64)>;
 type Case = (&'static str, NodeKind, Inputs);
