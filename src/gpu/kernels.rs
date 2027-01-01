@@ -36,6 +36,7 @@ use crate::limits::Cap;
 use crate::metadata::Meta;
 
 /// Whether a node runs on the GPU, and how.
+#[allow(clippy::large_enum_variant)]
 pub enum GpuKernel {
     /// No kernel: under `Placement::Gpu` the node is refused by its field
     /// with this reason (place it on the CPU by `Placement::PerNode`).
