@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::layout::{
-    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops,
-    TextBox, TextLayoutSpec, lay_out_flow, lay_out_on_path,
+    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops, TextBox,
+    TextLayoutSpec, lay_out_flow, lay_out_on_path,
 };
 use super::outline::placed_paths;
 use super::shape::{Combine, Direction, Language, ScriptChoice, Span, VerticalForm, shape};
@@ -475,7 +475,10 @@ fn a_path_turns_its_glyphs() {
     };
     let third = l.placed[2];
     assert_eq!(third.origin.map(near), [10.0, 0.0]);
-    assert_eq!(near(third.rotation_radians), near(std::f32::consts::FRAC_PI_2));
+    assert_eq!(
+        near(third.rotation_radians),
+        near(std::f32::consts::FRAC_PI_2)
+    );
 }
 
 /// Line lays at baseline 13: 5 of half-leading and 8 of ascent. A quadratic

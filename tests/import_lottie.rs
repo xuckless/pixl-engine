@@ -323,7 +323,11 @@ fn a_lottie_draws_what_its_geometry_says() {
     ];
     for (name, layers, frame, probes) in cases {
         let report = lottie(&animation("", &layers));
-        let i = picture(report.graph, Resources::empty(), Time::new(frame, 10).unwrap());
+        let i = picture(
+            report.graph,
+            Resources::empty(),
+            Time::new(frame, 10).unwrap(),
+        );
         for (x, y, want) in probes {
             let got = alpha(&i, x, y);
             assert!((got - want).abs() < 2e-3, "{name} ({x}, {y}): {got}");

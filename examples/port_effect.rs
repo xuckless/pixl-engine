@@ -42,8 +42,8 @@ struct Params {
 
 impl PluginOp for Fringe {
     fn build(&self, params: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError> {
-        let p: Params = serde::Deserialize::deserialize(params)
-            .map_err(|e| PixlError::invalid("offset", e))?;
+        let p: Params =
+            serde::Deserialize::deserialize(params).map_err(|e| PixlError::invalid("offset", e))?;
         if !(0.0..=4096.0).contains(&p.offset) {
             return Err(PixlError::invalid("offset", "must be 0..=4096"));
         }

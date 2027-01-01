@@ -934,10 +934,7 @@ fn raw_frames(
     let names = ["out".to_string()];
     let developed = host.render(&graph, &names, Time::ZERO, None, &names)?;
     let Some((_, Value::Image(image))) = developed.outputs.first() else {
-        return Err(PixlError::invalid(
-            "raw",
-            "the develop made no picture",
-        ));
+        return Err(PixlError::invalid("raw", "the develop made no picture"));
     };
     let (w, h) = (image.rect.width, image.rect.height);
     println!(

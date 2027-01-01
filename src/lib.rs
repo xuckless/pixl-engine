@@ -214,12 +214,12 @@ pub use cancel::Cancel;
 pub use color::grade::{
     AddColor, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
     ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, ColourFamily, Curve, CurvePoint,
-    CurveReach, CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill, FringeBand,
-    GainBalance, GaussianBlur, Grade, GradeLayer, GradeLayerReport, GradeOp, GradeReport,
-    GradeSpace, GradeStage, GradeStageReport, GradientMap, GradientStop, Grain, GrainResponse,
-    GuidedBase, Halation, HighPass, HslBands, HslKey, KeyBand, Levels, LocalContrast,
-    LocalLaplacianBase, LogWheels, LumaPrimary, LutRef, MotionBlur, OutOfDomain, OutputSharpen,
-    ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor,
+    CurveReach, CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill,
+    FringeBand, GainBalance, GaussianBlur, Grade, GradeLayer, GradeLayerReport, GradeOp,
+    GradeReport, GradeSpace, GradeStage, GradeStageReport, GradientMap, GradientStop, Grain,
+    GrainResponse, GuidedBase, Halation, HighPass, HslBands, HslKey, KeyBand, Levels,
+    LocalContrast, LocalLaplacianBase, LogWheels, LumaPrimary, LutRef, MotionBlur, OutOfDomain,
+    OutputSharpen, ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor,
     Sharpen, Threshold, Tone, ToneBase, Vibrance, Vignette, VignetteStyle, Wheel, WhiteBalance,
 };
 pub use color::mask::{
@@ -245,11 +245,11 @@ pub use design::{
     TokenSet, TokenUsage, TokenUse, TokenValue, Variable, VectorNetwork,
 };
 pub use document::{
-    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GradientStopPaint,
-    GroupIsolation, Knot, LayerStyle, LayerTransform, LineCap, LineJoin, LiquifyDab, LiquifyStroke,
-    LiveShape, PaintDynamics, PaintTip, PathOp, Pen, PenResponse, PenState, StrokeAlign, Subpath,
-    TextAlign, TextFont, TextFrame, TipGrain, TipInk, TipTurn, VectorPaint, VectorPath,
-    VectorStroke, WarpGrid,
+    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GradientStopPaint, GroupIsolation, Knot,
+    LayerStyle, LayerTransform, LineCap, LineJoin, LiquifyDab, LiquifyStroke, LiveShape,
+    PaintDynamics, PaintTip, PathOp, Pen, PenResponse, PenState, StrokeAlign, Subpath, TextAlign,
+    TextFont, TextFrame, TipGrain, TipInk, TipTurn, VectorPaint, VectorPath, VectorStroke,
+    WarpGrid,
 };
 pub use expand::Margins;
 pub use framing::{CropRect, Framing, Orientation, Outside, Region, Transform};

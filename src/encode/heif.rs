@@ -535,11 +535,14 @@ mod tests {
 
         let info = crate::probe(Source::Bytes(file.clone())).unwrap();
         assert_eq!((info.width, info.height), (h, w), "the upright frame");
-        assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(5)));
+        assert_eq!(
+            (info.orientation, info.exif_orientation),
+            (Some(1), Some(5))
+        );
         let plain_info = crate::probe(Source::Bytes(plain)).unwrap();
         assert_eq!(
             (plain_info.orientation, plain_info.exif_orientation),
-            (5, 5)
+            (Some(5), Some(5))
         );
 
         let upright = orient(stored.clone(), Orientation::from_exif(5).unwrap());
@@ -609,7 +612,7 @@ mod tests {
             assert_eq!((back.width, back.height), (h, w), "{name}: upright");
             assert_eq!(
                 (back.orientation, back.exif_orientation),
-                (1, 1),
+                (Some(1), Some(1)),
                 "{name}: the tag says the pixels are upright"
             );
             if name != "jpeg" {

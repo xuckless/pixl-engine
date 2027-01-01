@@ -234,10 +234,7 @@ impl GraphBuilder {
                 ));
             }
             (None, InputFormat::Raw) => {
-                return Err(PixlError::invalid(
-                    "raw",
-                    "a RAW source needs its mode",
-                ));
+                return Err(PixlError::invalid("raw", "a RAW source needs its mode"));
             }
             (None, input) => {
                 let p = probe(probe_source)?;
@@ -2444,9 +2441,9 @@ fn run_probe(args: &[String]) -> Result<(), PixlError> {
         println!("peak        {peak} cd/m² (stated by the file)");
     }
     match (info.orientation, info.exif_orientation) {
-        (Some(left), Some(tag)) if left != tag => println!(
-            "orientation {left} (the file's EXIF tag says {tag}: the decoder applied it)"
-        ),
+        (Some(left), Some(tag)) if left != tag => {
+            println!("orientation {left} (the file's EXIF tag says {tag}: the decoder applied it)")
+        }
         (Some(left), _) => println!("orientation {left}"),
         (None, _) => println!("orientation not stated"),
     }
@@ -2576,10 +2573,7 @@ fn rgb_flag(args: &[String], name: &str) -> Result<Option<Rgb>, PixlError> {
     let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     match n[..] {
         [r, g, b] => Ok(Some(Rgb { r, g, b })),
-        _ => Err(PixlError::invalid(
-            name,
-            format!("expected r,g,b, got {v}"),
-        )),
+        _ => Err(PixlError::invalid(name, format!("expected r,g,b, got {v}"))),
     }
 }
 

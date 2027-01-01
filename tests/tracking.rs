@@ -14,9 +14,7 @@ use pixl_engine::graph::nodes::motion::planar_track::PlanarTrack;
 use pixl_engine::graph::nodes::motion::stabilise::Stabilise;
 use pixl_engine::graph::nodes::time::frame_source_read::FrameSourceRead;
 use pixl_engine::graph::query::GraphView;
-use pixl_engine::graph::{
-    Frame, FrameProvider, Graph, NodeKind, Op, Resources, Uid, Value,
-};
+use pixl_engine::graph::{Frame, FrameProvider, Graph, NodeKind, Op, Resources, Uid, Value};
 use pixl_engine::{Cicp, Depth, Image, Meta, PixlError, Time};
 
 const SIDE_PX: u32 = 48;

@@ -10,8 +10,8 @@
 
 use super::psd::Reader;
 use crate::color::grade::{
-    Cdl, ChannelMixer, ColourFamily, Curve, CurvePoint, Curves, GradeOp, GradientMap,
-    GradientStop, Levels, Posterize, Rgb, SelectiveAdjustment, SelectiveColor, Threshold,
+    Cdl, ChannelMixer, ColourFamily, Curve, CurvePoint, Curves, GradeOp, GradientMap, GradientStop,
+    Levels, Posterize, Rgb, SelectiveAdjustment, SelectiveColor, Threshold,
 };
 use crate::error::PixlError;
 

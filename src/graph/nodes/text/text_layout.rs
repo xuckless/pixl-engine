@@ -8,8 +8,8 @@ use crate::document::flatten;
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::text::layout::{
-    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops,
-    TextBox, TextLayoutSpec, lay_out_flow, lay_out_on_path,
+    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops, TextBox,
+    TextLayoutSpec, lay_out_flow, lay_out_on_path,
 };
 
 /// Where the text is set.

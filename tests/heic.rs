@@ -523,10 +523,7 @@ fn every_corpus_file_is_what_its_manifest_says() {
         assert_eq!((info.width, info.height), (f.width, f.height), "{}", f.name);
         assert_eq!(
             (info.orientation, info.exif_orientation),
-            (
-                (f.exif != 0).then_some(1),
-                (f.exif != 0).then_some(f.exif)
-            ),
+            ((f.exif != 0).then_some(1), (f.exif != 0).then_some(f.exif)),
             "{}: the decoder applies the turn; nothing is left to apply",
             f.name
         );

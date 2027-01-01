@@ -2007,7 +2007,7 @@ impl<'a> Interp<'a> {
                     glyph_id,
                     origin: [n[4] as f32, n[5] as f32],
                     size_px: n[0].hypot(n[1]) as f32,
-                    rotation: n[1].atan2(n[0]) as f32,
+                    rotation_radians: n[1].atan2(n[0]) as f32,
                 })
             })
             .collect();

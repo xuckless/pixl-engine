@@ -1292,9 +1292,8 @@ fn stroke_begin_call(request: Json, o: &Objects) -> Answer {
             ));
         }
     };
-    let unread = |name: &str| {
-        PixlError::invalid(name, "is attached, but this brush does not read it")
-    };
+    let unread =
+        |name: &str| PixlError::invalid(name, "is attached, but this brush does not read it");
     if mask.is_some() && !matches!(r.brush, StrokeBrush::Erase(_)) {
         return Err(unread("mask"));
     }
@@ -1398,10 +1397,7 @@ fn sound_call(request: Json, o: &Objects) -> Answer {
         ));
     }
     if Time::new(r.start.ticks, r.start.timescale).is_none() {
-        return Err(PixlError::invalid(
-            "start",
-            "timescale must be at least 1",
-        ));
+        return Err(PixlError::invalid("start", "timescale must be at least 1"));
     }
     if !samples.len().is_multiple_of(usize::from(r.channels)) {
         return Err(PixlError::invalid(

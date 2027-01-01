@@ -541,10 +541,7 @@ pub unsafe extern "C" fn pixl_frame_source(
         };
         let spec = spec.map_err(|e| release(PixlError::invalid("spec", e.to_string())))?;
         if source.frame.is_none() {
-            return Err(release(PixlError::invalid(
-                "source.frame",
-                "is null",
-            )));
+            return Err(release(PixlError::invalid("source.frame", "is null")));
         }
         Ok(Reply {
             json: serde_json::json!({}),
@@ -596,8 +593,8 @@ pub unsafe extern "C" fn pixl_texture_from_metal(
         let Some(PixlObject(Object::Gpu(session))) = gpu else {
             return Err(PixlError::invalid("gpu", "needs a GPU session"));
         };
-        let spec = serde_json::from_slice(spec)
-            .map_err(|e| PixlError::invalid("spec", e.to_string()))?;
+        let spec =
+            serde_json::from_slice(spec).map_err(|e| PixlError::invalid("spec", e.to_string()))?;
         let texture =
             NonNull::new(texture).ok_or_else(|| PixlError::invalid("texture", "is null"))?;
         // SAFETY: the caller's promise is this function's own.

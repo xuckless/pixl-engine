@@ -432,18 +432,18 @@ mod tests {
         // SHORT, big-endian (the spec form).
         let mut be_short = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00".to_vec();
         assert!(reset_orientation(&mut be_short));
-        assert_eq!(orientation(&be_short), 1);
+        assert_eq!(orientation(&be_short), Some(1));
         assert!(!reset_orientation(&mut be_short), "already 1: no rewrite");
         // LONG, big-endian: value 6 is 00 00 00 06; a SHORT write made
         // 00 01 00 06 (65542). The reset writes all four bytes.
         let mut be_long = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x04\x00\x00\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00".to_vec();
         assert!(reset_orientation(&mut be_long));
         assert_eq!(&be_long[18..22], &[0, 0, 0, 1]);
-        assert_eq!(orientation(&be_long), 1);
+        assert_eq!(orientation(&be_long), Some(1));
         // LONG, little-endian.
         let mut le_long = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x04\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00".to_vec();
         assert!(reset_orientation(&mut le_long));
         assert_eq!(&le_long[18..22], &[1, 0, 0, 0]);
-        assert_eq!(orientation(&le_long), 1);
+        assert_eq!(orientation(&le_long), Some(1));
     }
 }

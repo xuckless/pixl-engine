@@ -2288,7 +2288,10 @@ fn an_iphone_heic_turned_by_its_irot_is_written_upright_under_orientation_1() {
         info.width < info.height,
         "the decoded frame is the portrait"
     );
-    assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(6)));
+    assert_eq!(
+        (info.orientation, info.exif_orientation),
+        (Some(1), Some(6))
+    );
 
     for (name, encode) in [
         ("jpg", jpeg_encode()),
