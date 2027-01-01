@@ -18,6 +18,7 @@ use pixl_engine::graph::{
 };
 use pixl_engine::*;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -305,17 +306,22 @@ fn a_cancel_from_another_thread_stops_a_slow_grade_between_operations_and_writes
     let _ = std::fs::remove_file(&sink);
 
     let token = CancelToken::new();
+    let ended = Arc::new(AtomicBool::new(false));
     let canceller = {
-        let token = Arc::clone(&token);
+        let (token, ended) = (Arc::clone(&token), Arc::clone(&ended));
         std::thread::spawn(move || {
-            // The grade and the sink are the last two steps: with two left
-            // the grade is running, and it takes seconds.
-            loop {
-                let p = token.progress();
-                if p.total > 2 && p.done == p.total - 2 {
+            // The grade is the one step after the decode that takes more than
+            // a moment: whichever it is counted as, the count stands on it.
+            let (mut last, mut since) = (token.progress(), Instant::now());
+            while !ended.load(Ordering::Relaxed) {
+                if last.done > 0 && since.elapsed() > Duration::from_millis(150) {
                     return token.cancel();
                 }
                 std::thread::sleep(Duration::from_millis(2));
+                let now = token.progress();
+                if now != last {
+                    (last, since) = (now, Instant::now());
+                }
             }
         })
     };
@@ -326,6 +332,7 @@ fn a_cancel_from_another_thread_stops_a_slow_grade_between_operations_and_writes
         ..request(Sink::Path(sink.clone()))
     });
     let took = started.elapsed();
+    ended.store(true, Ordering::Relaxed);
     canceller.join().unwrap();
 
     assert_eq!(cancelled_at(result), "grade");
