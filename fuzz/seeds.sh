@@ -20,7 +20,7 @@
 # - grade: eight bytes (the frame's size, the path, the seed) and a grade's
 #   JSON, for each of fuzz/grade-seeds/ (committed; tests/sanity.rs holds
 #   them to `Grade`'s JSON).
-# - psd, gif, svg, lottie, pdf, flac, expr, dcp, project_json, gltf, eps: the small committed inputs
+# - png, psd, gif, svg, lottie, pdf, flac, expr, dcp, project_json, gltf, eps: the small committed inputs
 #   under fuzz/parser-seeds/ (the layered PSD/PSB, GIF, SVG, PDF, expression,
 #   DCP and project JSON shapes). The layered-TIFF seeds are copied into the
 #   TIFF directory beside the single-page seeds the CLI makes.
@@ -43,6 +43,7 @@ mkdir -p $S/raw $S/jpeg $S/png $S/heif $S/jxl $S/webp $S/tiff $S/exif $S/icc \
 # layered TIFFs join $S/tiff, which decode_tiff and tiff_layers both read.
 PARSER_SEEDS=parser-seeds
 cp "$PARSER_SEEDS"/jpeg/* "$S/jpeg/"
+cp "$PARSER_SEEDS"/png/* "$S/png/"
 cp "$PARSER_SEEDS"/psd/* "$S/psd/"
 cp "$PARSER_SEEDS"/gif/* "$S/gif/"
 cp "$PARSER_SEEDS"/tiff_layers/* "$S/tiff/"
@@ -136,7 +137,6 @@ for src in jpeg_test.jpeg:jpeg:0.04 png_test.png:png:0.03 sfsfs.png:png:0.1 \
     b=${file%.*}
     small $IMG/$file $input $S/jpeg/$b.jpg --scale $scale --encode jpeg --depth 8 --channels 3
     small $IMG/$file $input $S/jpeg/${b}_q30.jpg --scale $scale --encode jpeg --quality 30 --depth 8 --channels 3
-    small $IMG/$file $input $S/jpeg/${b}_grey.jpg --scale $scale --encode jpeg --depth 8 --channels 1
     small $IMG/$file $input $S/png/$b.png --scale $scale --encode png
     small $IMG/$file $input $S/png/${b}_rgba.png --scale $scale --encode png --channels 4
     small $IMG/$file $input $S/png/${b}_p3.png --scale $scale --encode png --color p3
@@ -149,8 +149,11 @@ for src in jpeg_test.jpeg:jpeg:0.04 png_test.png:png:0.03 sfsfs.png:png:0.1 \
     small $IMG/$file $input $S/webp/$b.webp --scale $scale --encode webp --depth 8 --channels 3
     small $IMG/$file $input $S/webp/${b}_lossless.webp --scale $scale --encode webp --lossless --depth 8 --channels 4
     small $IMG/$file $input $S/tiff/$b.tif --scale $scale --encode tiff
-    small $IMG/$file $input $S/tiff/${b}_grey.tif --scale $scale --encode tiff --channels 1
 done
+# One grey channel, from a grey picture: a conversion keeps its source's.
+GREY=$PARSER_SEEDS/png/grey.png
+small $GREY png $S/jpeg/grey.jpg --encode jpeg --depth 8 --channels 1
+small $GREY png $S/tiff/grey.tif --encode tiff --channels 1
 # A JPEG for the bitstream copy, and a JXL that can give it back.
 small $S/jpeg/jpeg_test.jpg jpeg $S/jxl/repack.jxl --encode jxl-repack
 # The HDR and gain-map fixtures as they are, and the iPhone corpus's heads.

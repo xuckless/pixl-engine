@@ -44,7 +44,7 @@ fi
 
 podman run --rm "${CAP[@]}" -v "$PWD":/work:Z -v pixl-cargo:/usr/local/cargo/registry \
     -w /work "$DEV_IMAGE" taskset -c $CORES sh -c \
-    'cargo build --profile ci --example pixl && PIXL=target/ci/examples/pixl bash fuzz/seeds.sh'
+    'cargo build --profile ci --features libheif --example pixl && PIXL=target/ci/examples/pixl bash fuzz/seeds.sh'
 
 mkdir -p fuzz/logs
 for t in $TARGETS; do
