@@ -6292,8 +6292,10 @@ fn the_hardwares_edges_are_nearly_ours() {
     }
     nodes.push(node(
         5,
-        of(json!({"Transform3": {"translate": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0],
-            "rotate": [0.0, 0.0, 0.0], "anchor": [0.0, 0.0, 0.0]}})),
+        of(
+            json!({"Transform3": {"translate": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0],
+            "rotate": [0.0, 0.0, 0.0], "anchor": [0.0, 0.0, 0.0]}}),
+        ),
         &[],
     ));
     let light = json!({"SceneLight": {"light": {"colour": [1.0, 1.0, 1.0],
