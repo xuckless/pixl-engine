@@ -253,7 +253,10 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   V(2,2) cycles (red-black Gauss–Seidel; a coarse cell is solved only when all
   four of its cells are — item 34) to a largest `|r|/a` of 1e-11, at most 60
   cycles (`HealReport { ring_pixels, cycles, residual, converged }`).
-  Thread-invariant by construction.
+  Thread-invariant by construction. One set of scoped workers
+  (`par::with_team`) serves the whole solve, waiting between passes; a pass
+  under 4096 cells a worker stays on the calling thread. A caller's
+  `Threads::Pool` does not run it: a pool's job must not wait.
 - **Patch** (Photoshop's Patch, Normal mode; `Patch { spot, feather }`): the
   heal arm whole (same membrane, `HealReport`), the difference being
   destination feathering only — `feather` (0–0.5 of the shorter side) is added

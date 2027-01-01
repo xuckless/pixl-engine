@@ -2099,20 +2099,23 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64 + dx, y as i64 + dy);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let soft: Vec<usize> = (0..cells.len()).filter(|&k| cells[k].2 < 1.0).collect();
             let mut dest_s: Vec<f32> = soft
                 .iter()
                 .flat_map(|&k| {
                     let i = at_buf(cells[k].0 as i64, cells[k].1 as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut src_s: Vec<f32> = soft
                 .iter()
-                .flat_map(|&k| source[k * ch..(k + 1) * ch].to_vec())
+                .flat_map(|&k| &source[k * ch..(k + 1) * ch])
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
@@ -2178,16 +2181,18 @@ fn run_step(
                 .flat_map(|&k| {
                     let (x, y) = frame_of(k);
                     let i = at_buf(x, y);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut src_s: Vec<f32> = used
                 .iter()
                 .flat_map(|&k| {
                     let (x, y) = frame_of(k);
                     let i = at_buf(x + dx, y + dy);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
@@ -2274,8 +2279,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64 - dx, y as i64 - dy);
-                    snapshot[i..i + ch].to_vec()
+                    &snapshot[i..i + ch]
                 })
+                .copied()
                 .collect();
             let soft: Vec<usize> = (0..dest_cells.len())
                 .filter(|&k| dest_cells[k].2 < 1.0)
@@ -2284,12 +2290,14 @@ fn run_step(
                 .iter()
                 .flat_map(|&k| {
                     let i = at_buf(dest_cells[k].0 as i64, dest_cells[k].1 as i64);
-                    snapshot[i..i + ch].to_vec()
+                    &snapshot[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut src_s: Vec<f32> = soft
                 .iter()
-                .flat_map(|&k| source[k * ch..(k + 1) * ch].to_vec())
+                .flat_map(|&k| &source[k * ch..(k + 1) * ch])
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
@@ -2314,8 +2322,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    img[i..i + ch].to_vec()
+                    &img[i..i + ch]
                 })
+                .copied()
                 .collect();
             let holes: Vec<(u32, u32)> = cells.iter().map(|&(x, y, _)| (x, y)).collect();
             let filled = fill::fill(
@@ -2381,8 +2390,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    img[i..i + ch].to_vec()
+                    &img[i..i + ch]
                 })
+                .copied()
                 .collect();
             let holes: Vec<(u32, u32)> = cells.iter().map(|&(x, y, _)| (x, y)).collect();
             // The source area, rasterised over the whole frame with no
@@ -2448,8 +2458,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut result = values;
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
@@ -2506,8 +2517,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             let mut out = dest_s.clone();
@@ -2551,8 +2563,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             let mut target = dest_s.clone();
