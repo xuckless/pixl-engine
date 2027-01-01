@@ -1,7 +1,7 @@
 //! `SceneRender` and `SceneDepth` (`nodes::scene::raster`), and
 //! `DeepFlatten`, which ends as they do. A scene: the view's
 //! triangles clipped, culled and binned by the CPU's own code, then one
-//! dispatch a shadow map, into the scratch, and one a coverage sample. The
+//! dispatch a shadow map, into the scratch, and one a lens point. The
 //! faces' table, the shadow maps and the reflections' tree hold no camera, so
 //! the caller's cache keeps them while the scene stands.
 
@@ -37,14 +37,14 @@ fn scene_of<'a>(cx: &GpuCx<'a>) -> Result<&'a SceneValue, PixlError> {
     }
 }
 
-/// What a sample's dispatch does with its colour.
+/// What a dispatch does with what its samples see.
 #[derive(Clone, Copy)]
 enum Write {
-    /// Added to the samples before it.
+    /// Added to the views before it.
     Add,
     /// Its depth instead, or this where there is none.
     Depth { empty: f32 },
-    /// The first sample's.
+    /// The first view's.
     First,
     /// Its depth, kept in the scratch from this word.
     Map { first: u32 },
@@ -79,7 +79,7 @@ fn uploads(scene: &mut DeviceScene) -> Vec<Upload> {
 fn fields(
     scene: &DeviceScene,
     view: &DeviceView,
-    offset: [f64; 2],
+    taps: &[[f64; 2]],
     how: Write,
     weight: f32,
     shadows: Shadows,
@@ -109,7 +109,6 @@ fn fields(
         .pack()
         .u("mode", mode)
         .f("weight", weight)
-        .v2("offset", offset.map(|v| v as f32))
         .f("empty", empty)
         .u("across", view.across)
         .u("lights", view.lights)
@@ -130,6 +129,15 @@ fn fields(
         .u("tree", tree)
         .u("leaves", leaves)
         .u("rays", view.rays)
+        .u("taps", taps.len() as u32)
+        .array(
+            "offsets",
+            &taps
+                .iter()
+                .flatten()
+                .map(|v| *v as f32)
+                .collect::<Vec<_>>(),
+        )
 }
 
 /// The materials, view `k`'s lists and the faces' table, as `SCENE` binds
@@ -171,7 +179,7 @@ fn maps(
     }
     work.scratch = whole;
     // A copy reads no view, but takes a view's fields.
-    let copy = |how| fields(scene, &scene.views[0], [0.5; 2], how, 1.0, shadows);
+    let copy = |how| fields(scene, &scene.views[0], &[[0.5; 2]], how, 1.0, shadows);
     if let Some(held) = held {
         let from = [None, None, Some(Buf::Held(held))];
         let load = over(
@@ -191,7 +199,7 @@ fn maps(
             &SCENE,
             drawn.clone(),
             sources(scene.views.len() + k, faces),
-            fields(scene, view, [0.5; 2], Write::Map { first }, 1.0, shadows),
+            fields(scene, view, &[[0.5; 2]], Write::Map { first }, 1.0, shadows),
         )?);
     }
     if let Some(key) = key {
@@ -381,15 +389,13 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             let (on, faces) = readied(cx, &mut work, &camera, how, &drawn)?;
             let weight = 1.0 / (on.offsets.len() * on.views.len()) as f32;
             for (k, view) in on.views.iter().enumerate() {
-                for (s, offset) in on.offsets.iter().enumerate() {
-                    let how = match (k, s) {
-                        (0, 0) => Write::First,
-                        _ => Write::Add,
-                    };
-                    let fields = fields(&on, view, *offset, how, weight, shadows);
-                    let one = step(&SCENE, drawn.clone(), sources(k, &faces), fields)?;
-                    work.steps.push(Step::Kernel(one));
-                }
+                let how = match k {
+                    0 => Write::First,
+                    _ => Write::Add,
+                };
+                let fields = fields(&on, view, &on.offsets, how, weight, shadows);
+                let one = step(&SCENE, drawn.clone(), sources(k, &faces), fields)?;
+                work.steps.push(Step::Kernel(one));
             }
             (true, 1.0, SceneRender::line(scene, on.views.len()))
         }
@@ -515,12 +521,11 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
         output,
     );
     let (on, faces) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
+    // A depth is seen from one lens point, at one sample.
     for (k, view) in on.views.iter().enumerate() {
-        for offset in &on.offsets {
-            let fields = fields(&on, view, *offset, how, 1.0, Shadows::None);
-            let one = step(&SCENE, Buf::Output, sources(k, &faces), fields)?;
-            work.steps.push(Step::Kernel(one));
-        }
+        let fields = fields(&on, view, &on.offsets, how, 1.0, Shadows::None);
+        let one = step(&SCENE, Buf::Output, sources(k, &faces), fields)?;
+        work.steps.push(Step::Kernel(one));
     }
     Ok(GpuKernel::Work(work))
 }

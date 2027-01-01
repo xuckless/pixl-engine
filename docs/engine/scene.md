@@ -170,12 +170,18 @@ corner).
 bin, write the words) runs on the caller's threads, in runs joined in scene
 order, and allocates nothing for a triangle the near and far planes leave
 whole; the CPU renderer shares the projecting and binning. A view's record is
-24 words a triangle. Its normals and texture points hold no camera: they stand
+18 words a triangle. Its normals and texture points hold no camera: they stand
 once a render in a table of 21 words a triangle, which a whole triangle's
-record refers to (a clipped one carries its own). Corners stay with each view,
-relative to its origin: f32 holds what is near the eye, which one fixed origin
-would not do for a camera far from it. A tile's solid triangles are listed
-apart from its blended ones, so a pixel walks the blended list only for what
+record refers to (a clipped one carries its own). A tile list's entry is 11
+words: the triangle; its box of pixels in the tile, so a pixel outside it reads
+no more, and which edges it owns; its edges' values at the tile's corner and
+their slopes, so coverage is settled before the record is read. The box was
+chosen over smaller tiles: one word, and the tiles, the CPU's samples and the
+refusals stay as they were. One device dispatch takes all of a lens point's
+coverage samples. Corners stay with each view, relative to its origin: f32
+holds what is near the eye, which one fixed origin would not do for a camera
+far from it. A tile's solid triangles are listed apart from its blended ones,
+so a pixel walks the blended list only for what
 is blended. With a `RenderCache`, three things are kept under the scene input's
 key (and the scale, span and session), so a camera that moves does not make
 them again: the table and the shadow maps on the device, and the reflections'
@@ -184,8 +190,9 @@ frame). Any change upstream of the scene, a light's too, makes all three anew.
 
 **Working memory** is bounded, refused by the node's `scene`: at most 2^24
 triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples
-under blended surfaces' boxes in one tile. A texture is held and uploaded once
-however many materials read it.
+under blended surfaces' boxes in one tile; on the device, a view whose words
+are more than a GPU word counts. A texture is held and uploaded once however
+many materials read it.
 
 **Shadows** (`shadow.rs`): `Shadows::Maps` draws the scene's depth from each
 light through the same rasteriser: one map over the whole scene for a

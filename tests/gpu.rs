@@ -4216,6 +4216,13 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             json!("Off"),
             render(json!({"OrderedGrid": {"per_side": 3}})),
         ),
+        // 64 samples in one dispatch: both words of the mask of the covered.
+        seen(
+            "ordered_grid_full",
+            &wide,
+            json!("Off"),
+            render(json!({"OrderedGrid": {"per_side": 8}})),
+        ),
         seen(
             "thin_lens",
             &wide,
