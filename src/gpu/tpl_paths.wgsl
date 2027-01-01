@@ -42,8 +42,26 @@ fn shape_data(i: u32) -> f32 {
     return bitcast<f32>(src0[data_at + i]);
 }
 
+// The picture drawn on, or the one in source 1 where the run starts from that.
 fn start_at(i: u32, x: i32, y: i32) -> vec4<f32> {
-    return vec4<f32>(get_rgb(i), get_alpha(i));
+    let d = src_desc(1u);
+    if (d.w == 0u) {
+        return vec4<f32>(get_rgb(i), get_alpha(i));
+    }
+    if (!inside(d, x, y)) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let k = pixel_of(d, x, y);
+    let o = k * d.ch;
+    var c = vec3<f32>(src_value(1u, o), 0.0, 0.0);
+    if (d.ch == 3u) {
+        c = vec3<f32>(c.x, src_value(1u, o + 1u), src_value(1u, o + 2u));
+    }
+    var a = 1.0;
+    if (d.alpha == 1u) {
+        a = src_value(1u, d.w * d.h * d.ch + k);
+    }
+    return vec4<f32>(c, a);
 }
 
 fn ramp_stop(i: u32) -> f32 {

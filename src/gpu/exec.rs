@@ -853,7 +853,7 @@ impl Exec {
         let mut base = None;
         let copy = match (work.onto, held) {
             (Some(k), None) => match work.steps.first() {
-                Some(Step::Stamp(_)) => {
+                Some(Step::Stamp(_) | Step::Path(_)) => {
                     base = Some(k);
                     None
                 }
@@ -942,9 +942,16 @@ impl Exec {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
-                    let bytes = self
-                        .rec
-                        .path(&dst.buffer, head, s, area, self.cache.as_deref())?;
+                    let base = match base.take() {
+                        Some(k) => {
+                            let (buffer, shape) = pick(&Buf::Input(k))?;
+                            Some((buffer.clone(), desc(shape.rect, shape.layout, field)?))
+                        }
+                        None => None,
+                    };
+                    let bytes =
+                        self.rec
+                            .path((&dst.buffer, base), head, s, area, self.cache.as_deref())?;
                     // Words the device already holds do not move.
                     if bytes > 0 {
                         self.transfers.push(Transfer {

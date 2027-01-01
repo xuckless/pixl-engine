@@ -779,6 +779,8 @@ enum RunOf {
     Paths {
         /// The picture's descriptor.
         head: [u32; 7],
+        /// The picture the run starts from in place of the one drawn on.
+        base: Option<Source>,
         from: PathSource,
     },
 }
@@ -899,7 +901,7 @@ impl Run {
     fn sources(&self) -> &[Source] {
         match &self.of {
             RunOf::Stamps { sources, .. } => sources,
-            RunOf::Paths { .. } => &[],
+            RunOf::Paths { base, .. } => base.as_slice(),
         }
     }
 
@@ -1314,14 +1316,14 @@ impl Recorder {
 
     /// One layer of document paths laid on `on` (its descriptor `head`)
     /// through the `paths` kernel, after what is recorded so far, over `area`
-    /// as [`Recorder::stamp`] takes it. It joins the open run on `on` while the
+    /// as [`Recorder::stamp`] takes it, `base` too. It joins the open run on `on` while the
     /// run's words still bind and they are read from the same place: `cache`'s
     /// shelf ([`Recorder::shelve`]), or without a cache (or past a shelf) a
     /// table uploaded with the run. Returns the bytes of path words it
     /// uploads.
     pub(crate) fn path(
         &mut self,
-        on: &Arc<GpuBuffer>,
+        (on, base): (&Arc<GpuBuffer>, Option<Source>),
         head: [u32; 7],
         step: PathStep,
         area: [u32; 4],
@@ -1340,7 +1342,7 @@ impl Recorder {
             words,
             area,
             |of| {
-                matches!(of, RunOf::Paths { head: h, from }
+                matches!(of, RunOf::Paths { head: h, from, .. }
                 if *h == head && match (from, &shelved) {
                     (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
                     (PathSource::Table { table, .. }, None) => {
@@ -1351,6 +1353,7 @@ impl Recorder {
             },
             || RunOf::Paths {
                 head,
+                base,
                 from: match &shelved {
                     Some((shelf, _)) => PathSource::Shelf(shelf.clone()),
                     None => PathSource::Table {
@@ -1407,7 +1410,7 @@ impl Recorder {
         // The thread count, known once the tiles are.
         let mut words = vec![0];
         // Whether every tile is laid: the picture holds nothing yet.
-        let mut every = false;
+        let every;
         let (spec, build, family, fields, sources) = match run.of {
             RunOf::Stamps {
                 head,
@@ -1427,10 +1430,14 @@ impl Recorder {
                 let build = stamps_build(&run.records);
                 (&STAMPS, build, Family::Tiles, fields, sources)
             }
-            RunOf::Paths { head, from } => {
+            RunOf::Paths { head, base, from } => {
+                every = base.is_some();
                 words.extend(head);
-                // No source stated, and the word that is always 0.
-                words.extend([0; 22]);
+                // The paths' words are no picture; the one the run starts from
+                // (none: zeros); the third source and the word that is always 0.
+                words.extend([0; 7]);
+                words.extend(base.as_ref().map_or([0; 7], |b| b.1));
+                words.extend([0; 8]);
                 let from = match from {
                     PathSource::Shelf(shelf) => {
                         // The queue stages them until a submit.
@@ -1443,7 +1450,8 @@ impl Recorder {
                         from
                     }
                 };
-                (&PATHS, Build::Whole, Family::Graph, Vec::new(), vec![from])
+                let sources = std::iter::once(from).chain(base.map(|b| b.0)).collect();
+                (&PATHS, Build::Whole, Family::Graph, Vec::new(), sources)
             }
         };
         debug_assert_eq!(words.len(), HEADER);
