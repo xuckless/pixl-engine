@@ -263,7 +263,8 @@ fn grey_png(w: u32, h: u32, data: &[u8]) -> Vec<u8> {
 }
 
 /// A grey source keeps its one channel with `None`, and `Some(3)` expands
-/// it: the frame is the linear render of the same grey expanded.
+/// it into three equal ones: the frame is the linear render of the same grey
+/// expanded, and each sample is its code through IEC 61966-2-1's curve.
 #[test]
 fn grade_input_expands_a_grey_source() {
     let (w, h) = (40u32, 24u32);
@@ -284,6 +285,22 @@ fn grade_input_expands_a_grey_source() {
     })
     .expect("a grey frame with channels None keeps its channel");
     assert_eq!(sink_shape(&none).2, 1);
+    let linear: Vec<f32> = data
+        .iter()
+        .map(|&code| {
+            let v = f64::from(code) / 255.0;
+            if v <= 0.04045 {
+                (v / 12.92) as f32
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4) as f32
+            }
+        })
+        .collect();
+    let kept = floats(&written(&none));
+    assert_eq!(kept.len(), linear.len());
+    for (i, (got, want)) in kept.iter().zip(&linear).enumerate() {
+        assert!((got - want).abs() < 3e-5, "pixel {i}: {got} for {want}");
+    }
     let reference_none = convert(ConvertRequest {
         pixel: PixelSpec {
             depth: Some(Depth::F32),
@@ -312,4 +329,10 @@ fn grade_input_expands_a_grey_source() {
         .map(|(a, b)| (a - b).abs() / b.abs().max(1.0))
         .fold(0f32, f32::max);
     assert!(worst <= 1e-6, "{worst:e} from the linear render");
+    for (i, (got, want)) in f.as_chunks::<3>().0.iter().zip(&linear).enumerate() {
+        assert!(
+            got.iter().all(|g| (g - want).abs() < 3e-5),
+            "pixel {i}: {got:?} for {want}"
+        );
+    }
 }
