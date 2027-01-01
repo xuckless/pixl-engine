@@ -31,7 +31,7 @@ use pixl_engine::graph::nodes::comp::{
 use pixl_engine::graph::nodes::document::{
     erase_strokes, linear_gradient_fill, liquify, mixer, paint_fill, paint_strokes, path_literal,
     pattern_paint, plane_bevel, plane_blur, plane_offset, plane_stroke_band, radial_gradient_fill,
-    ramp_fill, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
+    ramp_fill, raster_image, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
 };
 use pixl_engine::graph::nodes::effects::{
     displacement, fractal_noise, glitch, glow, lens_flare, light_rays, mesh_warp,
@@ -87,6 +87,8 @@ mod font;
 mod models;
 #[path = "common/under.rs"]
 mod under;
+#[path = "common/zoomed.rs"]
+mod zoomed;
 
 const W: u32 = 16;
 const H: u32 = 12;
@@ -5462,6 +5464,24 @@ fn cases_glyphs(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         cases
     })
     .collect()
+}
+
+/// A composite on the device reads a paint and a mask smaller than itself.
+#[test]
+fn shapes_painted_through_a_mask_hold_parity() {
+    let Some(session) = open() else { return };
+    let requests = zoomed::cases().into_iter().flat_map(|(name, g)| {
+        let session = session.clone();
+        [1, 3].into_iter().map(move |num| {
+            let request = RenderRequest {
+                outputs: vec!["picture".into()],
+                scale: Rational { num, den: 1 },
+                ..request_at(g.clone(), on(&session), Time::ZERO)
+            };
+            (format!("{name}_{num}x"), request)
+        })
+    });
+    check_requests(requests.collect());
 }
 
 #[test]

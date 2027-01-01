@@ -33,7 +33,7 @@
 
 use std::sync::Arc;
 
-use crate::document::{Content, NOWHERE, ResolvedPaint, RunCtx, union};
+use crate::document::{Bounds, Content, NOWHERE, ResolvedPaint, RunCtx, union};
 use crate::error::PixlError;
 use crate::graph::{
     ColourState, EvalCx, Geometry, ImageValue, Pixels, PlaneRole, PlaneValue, Rect, Referred, Value,
@@ -49,21 +49,20 @@ pub(crate) const DOCUMENT_COLOUR: ColourState = ColourState {
     unbounded: false,
 };
 
-/// The part of `canvas` at `scale` that `path`, drawn with a reach of `grow`
-/// canvas pixels, can mark; `None` when it may mark any of it (an inverted
-/// path the node fills outside of, a point that is no number).
+/// The part of `canvas` at `scale` that a path lying within `boxes` (its
+/// flattened outline's, or its knots' and handles'), drawn with a reach of
+/// `grow` canvas pixels, can mark; `None` when it may mark any of it (an
+/// `inverted` path the node fills outside of, a point that is no number).
 pub(crate) fn path_ink(
-    path: &Geometry,
+    boxes: impl Iterator<Item = Bounds>,
+    inverted: bool,
     (canvas, grow, inverts): ([u32; 2], f64, bool),
     scale: Rational,
 ) -> Option<Rect> {
-    if inverts && path.inverted {
+    if inverts && inverted {
         return None;
     }
-    let [[x0, y0], [x1, y1]] = path
-        .outline()
-        .iter()
-        .fold(NOWHERE, |b, f| union(b, f.bounds));
+    let [[x0, y0], [x1, y1]] = boxes.fold(NOWHERE, union);
     if x0 > x1 {
         return Some(Rect::new(0, 0, 0, 0));
     }

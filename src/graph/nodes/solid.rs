@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Stated,
+    ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Stated,
     Value, ValueType,
 };
 
@@ -52,6 +52,10 @@ impl Op for Solid {
 
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+
+    fn ink(&self) -> Option<Ink> {
+        (self.alpha == 0.0).then_some(Ink::Nowhere)
     }
 
     fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {

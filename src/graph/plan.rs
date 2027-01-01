@@ -740,6 +740,34 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
 
+        // Forward, where each picture can be anything but clear (`Op::ink`),
+        // and whether a part of it is the whole's, cut, all the way down.
+        let cache = req.cache.as_deref();
+        let stated = |uid: Uid| cache.is_none_or(|c| c.pinned(uid).is_none());
+        let mut marked: Vec<Option<Rect>> = Vec::with_capacity(len);
+        let mut cuts: Vec<bool> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let raster = || i.srcs.iter().filter(|s| s.param.is_none());
+            cuts.push(i.op.exact() && raster().all(|s| cuts[idx[&s.from]]));
+            let path = |how| -> Option<Rect> {
+                let from = &order[idx[&raster().next()?.from]];
+                let NodeKind::PathLiteral(p) = self.kind(from) else {
+                    return None;
+                };
+                let knots = p.path.subpaths.iter().flat_map(|s| &s.knots);
+                let points = knots.flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl]);
+                let boxes = points.map(|q| [q.map(f64::from); 2]);
+                path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
+            };
+            let on = |port: usize| -> Option<Rect> {
+                let s = raster().find(|s| s.port == port)?;
+                marked[idx[&s.from]]
+            };
+            let ink = i.op.ink().filter(|_| stated(i.at.0));
+            let mark = ink.and_then(|ink| lies(ink, path, on));
+            marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
+        }
+
         // Rectangles, backward.
         let mut rect: Vec<Option<Rect>> = vec![None; len];
         let mut part: Vec<Option<Rect>> = vec![None; len];
@@ -783,11 +811,24 @@ impl<'r> Run<'r> {
                 .collect();
             let ports: Vec<usize> = asked.iter().map(|a| a.0).collect();
             let reaches = own.map(|o| i.op.reaches(o, &ports, &c));
-            for (k, &(_, m, fe)) in asked.iter().enumerate() {
-                let need = match reaches.as_ref().and_then(|r| r.get(k)) {
+            // What a composite lays shows only where `over` and the mask can
+            // both mark.
+            let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
+            let shows = (i.op.ink() == Some(Ink::Laid) && lays().all(|a| cuts[a.1]))
+                .then(|| {
+                    lays()
+                        .filter_map(|a| marked[a.1])
+                        .reduce(Rect::intersect)
+                })
+                .flatten();
+            for (k, &(port, m, fe)) in asked.iter().enumerate() {
+                let mut need = match reaches.as_ref().and_then(|r| r.get(k)) {
                     Some(Reach::Rect(r)) => r.intersect(fe),
                     Some(Reach::Whole) | None => fe,
                 };
+                if let Some(shows) = shows.filter(|_| port != composite::UNDER) {
+                    need = part_or_pixel(shows, need);
+                }
                 rect[m] = Some(rect[m].map_or(need, |d| d.union(need)));
             }
         }
@@ -826,7 +867,11 @@ impl<'r> Run<'r> {
         // A picture that only composites read is made only where it can be
         // anything but clear (`Op::ink`); an output is made as asked.
         let stacks = |k: usize| order[k].kind == "Composite";
-        let mut trim: Vec<Option<Ink>> = order.iter().map(|i| i.op.ink()).collect();
+        // A clear picture is not trimmed: a composite over it takes it whole.
+        let mut trim: Vec<Option<Ink>> = order
+            .iter()
+            .map(|i| i.op.ink().filter(|ink| *ink != Ink::Nowhere))
+            .collect();
         for (n, r) in order.iter().enumerate() {
             if !stacks(n) {
                 for s in r.srcs.iter().filter(|s| s.param.is_none()) {
@@ -1878,38 +1923,37 @@ fn plan_cx<'a>(
     }
 }
 
-/// The part of `planned` that a picture with this `ink` is made on: all it
-/// can mark there, or one clear pixel where that is nothing (no rectangle is
-/// empty, which a device cannot hold).
-fn inked(
+/// Where a node with this `ink` can mark, its raster inputs lying where `on`
+/// says (`None`: not connected), a drawn path where `path` does. `None`:
+/// anywhere.
+fn lies(
     ink: Ink,
-    inputs: &[(usize, &Done)],
-    stamped: Option<(usize, Rect)>,
-    scale: crate::time::Rational,
-    planned: Rect,
-) -> Rect {
-    let marked = match ink {
+    path: impl FnOnce(([u32; 2], f64, bool)) -> Option<Rect>,
+    on: impl Fn(usize) -> Option<Rect>,
+) -> Option<Rect> {
+    match ink {
         Ink::Path {
             canvas,
             grow,
             inverts,
-        } => match inputs.first().and_then(|(_, d)| d.host()) {
-            Some(Value::Geometry(path)) => path_ink(path, (canvas, grow, inverts), scale),
-            Some(_) | None => None,
-        },
-        Ink::Inputs => inputs
+        } => path((canvas, grow, inverts)),
+        Ink::All(ports) => ports
             .iter()
-            .filter(|(_, d)| d.ty() == ValueType::Image)
-            // A stamp's input holds its source: it marks where it is drawn.
-            .filter_map(|(port, d)| match stamped {
-                Some((at, rect)) if at == *port => Some(rect),
-                Some(_) | None => d.slot.rect(),
-            })
-            .reduce(Rect::union),
-    };
-    let Some(marked) = marked else {
-        return planned;
-    };
+            .map(|&p| on(p))
+            .reduce(|a, b| Some(a?.intersect(b?)))
+            .flatten(),
+        Ink::Laid => {
+            let over = on(composite::OVER)?;
+            let shown = on(composite::MASK).map_or(over, |m| over.intersect(m));
+            Some(on(composite::UNDER).map_or(shown, |u| u.union(shown)))
+        }
+        Ink::Nowhere => Some(Rect::new(0, 0, 0, 0)),
+    }
+}
+
+/// The part of `planned` that `marked` covers, or one clear pixel where that is
+/// nothing (no rectangle is empty, which a device cannot hold).
+fn part_or_pixel(marked: Rect, planned: Rect) -> Rect {
     let part = marked.intersect(planned);
     if part.is_empty() {
         Rect::new(
@@ -1921,6 +1965,33 @@ fn inked(
     } else {
         part
     }
+}
+
+/// The part of `planned` that a picture with this `ink` is made on, by what its
+/// inputs' values say when it is about to be made.
+fn inked(
+    ink: Ink,
+    inputs: &[(usize, &Done)],
+    stamped: Option<(usize, Rect)>,
+    scale: crate::time::Rational,
+    planned: Rect,
+) -> Rect {
+    let path = |how: ([u32; 2], f64, bool)| match inputs.first().and_then(|(_, d)| d.host()) {
+        Some(Value::Geometry(path)) => {
+            let boxes = path.outline().iter().map(|f| f.bounds);
+            path_ink(boxes, path.inverted, how, scale)
+        }
+        Some(_) | None => None,
+    };
+    let on = |port: usize| -> Option<Rect> {
+        let (_, d) = inputs.iter().find(|(p, _)| *p == port)?;
+        match stamped {
+            // A stamp's input holds its source: it marks where it is drawn.
+            Some((at, rect)) if at == port => Some(rect),
+            Some(_) | None => d.slot.rect(),
+        }
+    };
+    lies(ink, path, on).map_or(planned, |marked| part_or_pixel(marked, planned))
 }
 
 /// The asked part of a whole picture.

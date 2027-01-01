@@ -195,7 +195,7 @@ impl Op for Composite {
     // Where neither picture lies, `s` is 0 and `under` is the zeros a cut
     // pads with.
     fn ink(&self) -> Option<Ink> {
-        Some(Ink::Inputs)
+        Some(Ink::Laid)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

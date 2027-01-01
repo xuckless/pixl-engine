@@ -9,7 +9,7 @@ use crate::color::cms::{self, SpaceMove};
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
 
@@ -67,6 +67,11 @@ impl Op for EncodedLumaToPlane {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // The weighted sum is times the alpha.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

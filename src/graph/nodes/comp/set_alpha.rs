@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
 
@@ -36,6 +36,11 @@ impl Op for SetAlpha {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // The alpha is the plane's, on the picture.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0, 1]))
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
