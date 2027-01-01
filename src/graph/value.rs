@@ -293,7 +293,7 @@ impl Value {
             Value::Glyphs(g) => {
                 g.glyphs.len() * std::mem::size_of::<crate::text::Glyph>() + g.text.len()
             }
-            _ => 128,
+            Value::Transform(_) | Value::Scalar(_) | Value::Camera(_) => 128,
         }
     }
 }

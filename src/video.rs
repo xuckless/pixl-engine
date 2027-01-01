@@ -545,7 +545,7 @@ pub struct AudioTrack {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AudioClip {
-    /// The host's identifier for this clip (never interpreted here).
+    /// The key of the clip's PCM in `Resources::audio_sources`.
     pub id: String,
     /// Where the clip starts on the timeline, at least 0.
     pub start: Time,

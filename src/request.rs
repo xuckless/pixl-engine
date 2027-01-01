@@ -1477,7 +1477,7 @@ pub enum Encode {
         crop: DngCrop,
         /// Scale black/white levels to the full range of the sample type.
         apply_scaling: bool,
-        /// Lossless JPEG predictor, 1–7. 1 is the safe default for Bayer data.
+        /// Lossless JPEG predictor, 1–7 (ITU-T T.81 Table H.1).
         predictor: u8,
         /// Which image inside the RAW container to convert (0 = primary).
         index: u32,
