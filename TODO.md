@@ -319,6 +319,41 @@ clean).
 *Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
 met or its miss is explained.
 
+#### Fast paths, each one stated
+
+Built after the exact paths (D47; the owner, 2027-01-01: build them, for who needs them).
+The rules: the caller states each by name and no path is ever taken for it; the report
+says which ran; the exact path is unchanged and is what an export uses; a fast picture is
+never kept under an exact one's key; each has a stated error, measured against the exact
+picture and tested as a bar of its own. What a path gains is **not known until timed**:
+one that gains under a fifth is not built.
+
+| # | Where | The exact path now | The fast path | What is given up |
+|---|---|---|---|---|
+| P1 | Every picture on the GPU | 32-bit float, 16 bytes a pixel | 16-bit float for what is between nodes: half the memory to move, which is what a long photo or 4K chain waits for | About 11 bits a sample: clean at 8 and most 10-bit output; long sums and deep shadows may band |
+| P2 | Photo, RAW, video while a control moves | The whole chain at the size shown | The chain at half or quarter size, settling to full when the hand stops | Fine detail while dragging; effects with a radius look a little different |
+| P3 | Clarity, dehaze, glow, blurs, denoise | Every pixel of every pass | The wide part worked out at a quarter size and laid back along edges | Slight halos at hard edges |
+| P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
+| P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | The last picture stretched, redrawn sharp when it stops | Soft while zooming |
+| P6 | Edges of shapes and glyphs | The exact area of each pixel | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
+| P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
+| P8 | 3D: which triangle is at a pixel | Hardware finds it, our code checks each edge (being built) | The hardware's answer as it is | A hair's width at edges |
+| P9 | 3D: smooth edges | Every sample shaded | Shaded once a pixel, or smoothed from the frames before | Shimmer on fine shine; trails on fast motion |
+| P10 | 3D: shadows, reflections | Kept maps, traced rays | Lower-size shadows; reflections from what is on screen | Softer shadows; what is off screen is not mirrored |
+| P11 | 3D: far and tiny meshes | Every triangle | Simpler meshes by size on screen | Small pops |
+| P12 | Depth-sorted comps | Sorted at every sample | Sorted a layer | Layers that cross each other are wrong |
+| P13 | Healing | Solved to 1e-11 on the CPU | Solved on the GPU in 32-bit, to what a screen shows | Not the same bits as the export |
+| P14 | RAW | The stated demosaic | Half-size from each 2 by 2 cell while dragging | Detail while dragging |
+| P15 | Denoise, motion, optical flow | Full search | Fewer frames, a smaller search | More noise left; fast motion torn |
+| P16 | Fluids, particles, liquify | 32-bit at the stated grid | A coarser grid, 16-bit | Small swirls |
+| P17 | Every frame | Checked for bad numbers | Checked every so many frames | A bad number shows before it is refused |
+| P18 | Showing the picture | Waits for this frame | The frame before is shown while this one is made | One frame later to the hand, more frames a second |
+| P19 | First use | Every shader before the first picture | The ones asked for, the rest as they come | A hitch the first time a tool is used |
+| P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
+
+Order: P1 first (it helps all of them, and needs the card's 16-bit shader support to be
+asked, not assumed), then P2 and P5 (what is felt most), P8 and P9 (games), P7, P13.
+
 ### What is still missing
 
 After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What After
