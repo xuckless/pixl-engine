@@ -206,13 +206,11 @@ impl<'a> Planner<'a> {
                         let planned = dehaze::plan(d, a, "held", self.window, luma, field)?;
                         self.program.steps.extend(planned.steps);
                         self.program.planes = self.program.planes.max(planned.planes);
-                        self.program.words = self.program.words.max(planned.words);
                         own_line = Some(planned.line);
                     }
                     None => {
                         self.program.planes =
                             self.program.planes.max(dehaze::planes_for(d, self.window));
-                        self.program.words = self.program.words.max(dehaze::words_for(self.window));
                         self.program.reads.push(dehaze_read(
                             *d,
                             self.program.steps.len(),

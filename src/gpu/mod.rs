@@ -298,8 +298,7 @@ pub(crate) enum Kernel {
     GuardBits,
     /// Dehaze (Pass 116e, `dehaze.wgsl`): a plane's exact box mean along
     /// its lines, then its steps in order.
-    BoxPrefix,
-    BoxDiv,
+    BoxRuns,
     DehazeDark,
     MinBlocks,
     MinOut,
@@ -353,7 +352,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 79] = [
+    pub(crate) const ALL: [Kernel; 78] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -384,8 +383,7 @@ impl Kernel {
         Kernel::GuardMark,
         Kernel::GuardStep,
         Kernel::GuardBits,
-        Kernel::BoxPrefix,
-        Kernel::BoxDiv,
+        Kernel::BoxRuns,
         Kernel::DehazeDark,
         Kernel::MinBlocks,
         Kernel::MinOut,
@@ -501,8 +499,7 @@ impl Kernel {
             | Kernel::SignedLuma
             | Kernel::SmoothField => Way::Pixel(Touch::Writes),
             Kernel::ZeroWords
-            | Kernel::BoxPrefix
-            | Kernel::BoxDiv
+            | Kernel::BoxRuns
             | Kernel::MinBlocks
             | Kernel::MinOut
             | Kernel::DehazeT
@@ -565,8 +562,7 @@ impl Kernel {
             Kernel::GuardMark => "guard_mark",
             Kernel::GuardStep => "guard_step",
             Kernel::GuardBits => "guard_bits",
-            Kernel::BoxPrefix => "box_prefix",
-            Kernel::BoxDiv => "box_div",
+            Kernel::BoxRuns => "box_runs",
             Kernel::DehazeDark => "dehaze_dark",
             Kernel::MinBlocks => "min_blocks",
             Kernel::MinOut => "min_out",
