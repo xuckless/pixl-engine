@@ -29,7 +29,7 @@ use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, draws_path, grades, laid,
-    path_ink, refusal, resized,
+    ink_path, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
@@ -1591,7 +1591,7 @@ impl<'r> Run<'r> {
                                         if stamps[n].is_some() {
                                             // A path, not run either: its
                                             // reader is handed its words.
-                                            let words = path_ink(kind, &gcx);
+                                            let words = ink_path(kind, &gcx);
                                             stamps[n] = Some(words.map_err(|e| under(e, &field))?);
                                             detail = Some("drawn with its reader".to_string());
                                             (x.unmade(out), PATHS.parity)

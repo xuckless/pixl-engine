@@ -367,7 +367,7 @@ pub(crate) enum Drawn {
     },
     /// A document path ([`draws_path`]) before its turn in the plan,
     Path,
-    /// and after it: its words ([`path_ink`]).
+    /// and after it: its words ([`ink_path`]).
     Inked(PathInk),
 }
 
@@ -2627,7 +2627,7 @@ pub(crate) fn draws_path(kind: &NodeKind) -> bool {
 }
 
 /// The words of a path a composite draws ([`draws_path`]), on `cx.out`.
-pub(crate) fn path_ink(kind: &NodeKind, cx: &GpuCx) -> Result<Drawn, PixlError> {
+pub(crate) fn ink_path(kind: &NodeKind, cx: &GpuCx) -> Result<Drawn, PixlError> {
     let (ink, _) = if let NodeKind::VectorFill(n) = kind {
         ink_of(cx, n.canvas, &n.paint, "paint", Cover::Fill)?
     } else if let NodeKind::VectorStroke(n) = kind {
