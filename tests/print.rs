@@ -1,5 +1,5 @@
-//! `CmykSeparations` and `Preflight` on synthetic pictures and a real CMYK
-//! profile.
+//! `CmykSeparations`, `PlateTrap`, `PlateProof`, `EncodePlates` and
+//! `Preflight` on synthetic pictures and a real CMYK profile.
 //!
 //! The profile embedded below is Ghostscript's `ps_cmyk.icc` ("Artifex PS
 //! CMYK Profile", a small perceptual CMYK output profile): enough to hold
@@ -15,6 +15,9 @@ use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::nodes::planes::mask_raster::MaskRaster;
 use pixl_engine::graph::nodes::print::cmyk_separations::CmykSeparations;
+use pixl_engine::graph::nodes::print::encode_plates::EncodePlates;
+use pixl_engine::graph::nodes::print::plate_proof::PlateProof;
+use pixl_engine::graph::nodes::print::plate_trap::PlateTrap;
 use pixl_engine::graph::nodes::print::plates::{PlateInk, PlatesValue, SpotAlternate, SpotColour};
 use pixl_engine::graph::nodes::print::preflight::{Preflight, ResolutionCheck};
 use pixl_engine::graph::{Graph, Node, NodeKind, Resources, Uid, Value};
@@ -406,4 +409,177 @@ fn preflight_fails_a_stated_resolution_below_the_minimum() {
 fn an_out_of_range_limit_is_refused_by_its_field() {
     let got = refused(preflight(rgb(&[255, 255, 255]), 4.5, 300.0));
     assert!(got.ends_with("total_ink_limit"), "{got}");
+}
+
+/// What `kind` makes of the plates of a white `w × h` picture, whose C, M, Y
+/// and K hold no ink, with one spot plate per `spots` row as stated.
+fn of_spots(
+    kind: NodeKind,
+    [w, h]: [u32; 2],
+    spots: &[(SpotAlternate, Vec<u8>)],
+) -> Result<Value, PixlError> {
+    let mut nodes = vec![decode(PICTURE, "picture")];
+    let mut colours = Vec::new();
+    let mut planes = Vec::new();
+    for (i, (alternate, plane)) in spots.iter().enumerate() {
+        let uid = 20 + i as u128;
+        let png = png_of(png::ColorType::Grayscale, plane, w, h);
+        nodes.push(coverage(uid, PICTURE, png));
+        planes.push(("spots", uid));
+        colours.push(SpotColour {
+            name: format!("spot {i}"),
+            alternate: *alternate,
+        });
+    }
+    let mut separated = separations_of(colours, &planes);
+    separated.uid = Uid(8);
+    nodes.extend([separated, node(OUT, kind, &[("plates", 8)])]);
+    let white = vec![255; (w * h * 3) as usize];
+    let picture = png_of(png::ColorType::Rgb, &white, w, h);
+    run(nodes, picture, Vec::new(), cmyk_profile(), 2)
+}
+
+/// A light ink on the middle pixel of 7 × 7 and a darker one everywhere else:
+/// the light one spreads under the darker over a disc, as far as the width at
+/// this scale, weighted by the difference of their densities; the darker one
+/// does not move. Yellow is 0.16 dense, cyan 0.61 and black 1.70.
+#[test]
+fn a_trap_spreads_the_lighter_ink_under_the_darker() {
+    let yellow = SpotAlternate::Cmyk([0.0, 0.0, 1.0, 0.0]);
+    let cyan = SpotAlternate::Cmyk([1.0, 0.0, 0.0, 0.0]);
+    let black = SpotAlternate::Cmyk([0.0, 0.0, 0.0, 1.0]);
+    // Each pixel's squared distance from the middle.
+    let at = || {
+        (0..7i32).flat_map(|y| (0..7i32).map(move |x| (x - 3) * (x - 3) + (y - 3) * (y - 3)))
+    };
+    let light: Vec<u8> = at().map(|d| if d == 0 { 255 } else { 0 }).collect();
+    let dark: Vec<u8> = at().map(|d| if d == 0 { 0 } else { 255 }).collect();
+    // (the darker ink, min_step, width, scale, radius, the ink spread)
+    for (darker, min_step, width, scale, radius, spread) in [
+        // 255 × (0.61 − 0.16) = 114.75.
+        (cyan, 0.0, 2.0, 1.0, 2, 115),
+        // The weight stops at 1.
+        (black, 0.0, 2.0, 1.0, 2, 255),
+        (cyan, 0.5, 2.0, 1.0, 2, 0),
+        (cyan, 0.0, 4.0, 0.25, 1, 115),
+        // Thinner than a proxy pixel: nothing.
+        (cyan, 0.0, 1.0, 0.25, 0, 0),
+    ] {
+        let kind = NodeKind::PlateTrap(PlateTrap {
+            width,
+            scale,
+            min_step,
+        });
+        let spots = [(yellow, light.clone()), (darker, dark.clone())];
+        let Ok(Value::Plates(p)) = of_spots(kind, [7, 7], &spots) else {
+            panic!("not plates");
+        };
+        let trapped: Vec<u8> = at()
+            .map(|d| match d {
+                0 => 255,
+                d if d <= radius * radius => spread,
+                _ => 0,
+            })
+            .collect();
+        let case = (darker, min_step, width, scale);
+        assert_eq!(p.plates.len(), 6, "{case:?}");
+        assert!(
+            p.plates[..4].iter().all(|p| p.samples == [0; 49]),
+            "{case:?}"
+        );
+        assert_eq!(p.plates[4].samples, trapped, "{case:?}");
+        assert_eq!(p.plates[5].samples, dark, "{case:?}");
+    }
+    for (width, scale, min_step, field) in [
+        (-1.0, 1.0, 0.0, "width"),
+        (33.0, 1.0, 0.0, "width"),
+        (1.0, 0.0, 0.0, "scale"),
+        (1.0, 1.5, 0.0, "scale"),
+        (1.0, 1.0, 2.5, "min_step"),
+    ] {
+        let kind = NodeKind::PlateTrap(PlateTrap {
+            width,
+            scale,
+            min_step,
+        });
+        let got = refused(of_spots(kind, [1, 1], &[]));
+        assert!(got.ends_with(field), "{got} for {field}");
+    }
+}
+
+fn proof_of(w: u32) -> NodeKind {
+    NodeKind::PlateProof(PlateProof {
+        canvas: [w, 1],
+        profile: FileSource::Key("profile".to_string()),
+    })
+}
+
+/// The proof's linear PixlRGB, pixel by pixel, of `spots` over white paper.
+fn proofed(spots: &[(SpotAlternate, Vec<u8>)]) -> Vec<[f32; 3]> {
+    let w = spots[0].1.len() as u32;
+    match of_spots(proof_of(w), [w, 1], spots).expect("proofs") {
+        Value::Image(i) => i.rgb.cpu().unwrap().as_chunks::<3>().0.to_vec(),
+        other => panic!("not a picture: {other:?}"),
+    }
+}
+
+#[test]
+fn a_proof_filters_the_paper_by_each_ink() {
+    // A neutral Lab spot is a grey of CIE luminance ((L + 16) / 116)³.
+    let grey = |l: f32| SpotAlternate::Lab { l, a: 0.0, b: 0.0 };
+    let y = |l: f32| ((l + 16.0) / 116.0).powi(3);
+    let (half, light) = (y(50.0), y(75.0));
+    let got = proofed(&[
+        (grey(50.0), vec![0, 255, 0, 255, 128]),
+        (grey(75.0), vec![0, 0, 255, 255, 0]),
+    ]);
+    let paper = got[0];
+    assert!(paper.iter().all(|v| (v - 1.0).abs() < 0.02), "{paper:?}");
+    let s = 128.0 / 255.0;
+    let factors = [1.0, half, light, half * light, 1.0 - s + s * half];
+    for (i, (px, factor)) in got.iter().zip(factors).enumerate() {
+        for c in 0..3 {
+            let want = paper[c] * factor;
+            assert!((px[c] - want).abs() < 2e-3, "{i}: {px:?} for {want}");
+        }
+    }
+
+    // A CMYK spot goes through the profile: each solid takes most from the
+    // light it is named against, and black from all of it.
+    for (inks, absorbed) in [
+        ([1.0, 0.0, 0.0, 0.0], 0),
+        ([0.0, 1.0, 0.0, 0.0], 1),
+        ([0.0, 0.0, 1.0, 0.0], 2),
+    ] {
+        let solid = proofed(&[(SpotAlternate::Cmyk(inks), vec![0, 255])])[1];
+        assert!(
+            (0..3).all(|c| c == absorbed || solid[absorbed] < solid[c]),
+            "{inks:?}: {solid:?}"
+        );
+    }
+    let black = proofed(&[(SpotAlternate::Cmyk([0.0, 0.0, 0.0, 1.0]), vec![0, 255])])[1];
+    assert!(black.iter().all(|v| *v < 0.5), "{black:?}");
+
+    let got = refused(of_spots(proof_of(2), [1, 1], &[]));
+    assert!(got.ends_with("canvas"), "{got}");
+}
+
+#[test]
+fn encoded_plates_are_the_stated_bytes() {
+    let spot = (
+        SpotAlternate::Cmyk([0.0, 0.5, 1.0, 0.0]),
+        vec![1, 2, 3, 4, 5, 6],
+    );
+    let kind = NodeKind::EncodePlates(EncodePlates {});
+    let Ok(Value::Encoded(got)) = of_spots(kind, [3, 2], &[spot]) else {
+        panic!("not a file");
+    };
+    let mut want = b"PXPL".to_vec();
+    // Width, height and five plates, then C, M, Y, K and the spot.
+    for n in [3u32, 2, 5] {
+        want.extend(n.to_le_bytes());
+    }
+    want.extend([0; 24]);
+    want.extend([1, 2, 3, 4, 5, 6]);
+    assert_eq!(*got, want);
 }
