@@ -211,8 +211,12 @@ impl<'a> Planner<'a> {
                     None => {
                         self.program.planes =
                             self.program.planes.max(dehaze::planes_for(d, self.window));
+                        let mut light = dehaze::light(d, self.window)?;
+                        self.program.steps.append(&mut light.steps);
+                        self.program.words = self.program.words.max(light.words);
                         self.program.reads.push(dehaze_read(
                             *d,
+                            &light,
                             self.program.steps.len(),
                             at,
                             self.window,
@@ -566,10 +570,11 @@ impl<'a> Planner<'a> {
 pub(super) const COUNTED: &str = "counted on the device (this line is replaced when it is read)";
 
 /// [`plan_grade_as`] with the request's held measurements: a Dehaze with
-/// its light held runs on the device from it; one without pauses the
-/// render to read its input back, measures the light on the CPU (the
-/// CPU's own arithmetic) and goes on, keeping the light for the report
-/// when the render is the whole frame.
+/// its light held runs on the device from it; one without lists on the
+/// device the pixels the light can be made of, pauses the render to read
+/// them back, measures the light on the CPU (the CPU's own arithmetic) and
+/// goes on, keeping the light for the report when the render is the whole
+/// frame.
 #[cfg(test)]
 pub(crate) fn plan_grade_held(
     plan: &crate::color::grade_run::GradePlan,

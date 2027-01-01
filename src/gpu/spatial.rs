@@ -618,7 +618,7 @@ impl Planner<'_> {
                 let mut buf: Vec<f32> = got.iter().map(|v| f32::from_bits(*v)).collect();
                 let size = (window.width as usize, window.height as usize);
                 let curves = denoise::measure(&mut buf, size, levels, &d, luma, threads)?;
-                let then = Then {
+                let then = Then::Steps {
                     steps: denoised(&d, &curves, levels, &window, luma),
                     line: Some(denoise_line(&d, levels, &curves)),
                 };
