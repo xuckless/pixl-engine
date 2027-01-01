@@ -200,26 +200,26 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 | Session | Budget | On the GPU, median (99 in 100), 2027-01-01 |
 |---|---|---|
 | A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.0 ms (2.6), clarity 8.0 (9.1) |
-| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 12.3 ms (14.3); **missed** at full, 39 (43): 24 million pixels at full precision through 89 passes, which fast path P1 is for |
+| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 13.1 ms (16.1); **missed** at full, 39 (44): 24 million pixels at full precision through 89 passes, which fast path P1 is for |
 | A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.6 ms (1.9) |
-| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 4.8 ms (7.2) and 8.1 (10.6) |
+| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 4.9 ms (7.1) and 7.9 (10.8) |
 | Masks, clone | 8.3 ms (120 a second) | **Met**: 1.5 ms (2.9), 2.4 (4.8) |
-| Heal | 8.3 ms (120 a second) | On the edge: 8.3 ms, **missed** at worst (16.7) |
-| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 9.6 ms (11.4); P010 11.6 (13.4) |
-| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 23.2 ms (26.1) |
-| The same at 1080p | 16.7 ms (60 a second) | **Met**: 9.3 ms (10.3) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**, just: 28.1 ms (33.2) |
+| Heal | 8.3 ms (120 a second) | On the edge: 8.3 ms; **missed** (16.1) where a spot is set down and the next begun, two solves in one frame |
+| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 7.4 ms (8.9); P010 11.1 (13.2) |
+| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 23.3 ms (25.9) |
+| The same at 1080p | 16.7 ms (60 a second) | **Met**: 11.7 ms (13.0) |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**, just: 28.2 ms (32.4) |
 | A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 22.5 ms (24.8) |
-| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.9 ms (3.6), 8.8 (10.5), 13.4 (16.3) |
-| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met** at 200, 4.7 ms (6.3); **missed** by a little at 1,000, 14.1 (18.5) |
-| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 6.1 ms (7.7); **missed** at 1,000, 19.1 (23.0) |
+| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.9 ms (3.6), 8.5 (10.7), 12.1 (14.0) |
+| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 3.4 ms (5.5), 10.5 (13.0) |
+| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 4.1 ms (6.6); at 1,000 the rate holds, 13.7 ms, but 99 in 100 come in 19.4: **missed** by a little, where a zoom doubles and every path is filed again |
 | A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 5 to 8 ms (7 to 10), with shadows 7 to 9 (9 to 11) |
-| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 9.8 ms (11.4), 11.1 (12.5); **missed** for one added, 17.9 (24) |
-| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 5.1 ms (7.2), sorted by depth 11.5 (13.2); with lit meshes 12.2 (17.3) |
-| The same at 4K | 33.3 ms (30 a second) | **Missed**: 72 ms (83), 85 (98), by depth 455 |
-| A PDF and an SVG page, first shown | 200 ms | **Met**: 171 ms (180), 152 (159); they were over 10 s |
-| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Missed** by a little: 20.9 ms (24.8), 17.6 (21.4) |
-| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 3.7 ms (6.6) |
+| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 10.0 ms (11.4), 9.7 (11.0); one added each frame, from 50 meshes to some 350, 16.3 (26.7): **missed** once the scene is large |
+| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 5.1 ms (7.2), sorted by depth 11.4 (12.9); with lit meshes 10.1 (12.2) |
+| The same at 4K | 33.3 ms (30 a second) | **Met**: 13.7 ms (18.0); with lit meshes the rate holds at 29.8 but 99 in 100 come in 36.2, **missed** by a little; **missed** sorted by depth, 42.6 (47.5) |
+| A PDF and an SVG page, first shown | 200 ms | **Met**: 136 ms (148), 25 (30); they were over 10 s |
+| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 9.6 ms (11.8), 11.4 (13.8) |
+| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 2.8 ms (5.6) |
 | 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.16 ms, 0.31 at worst, of 1.33 |
 
 The card was not free: the desktop and a terminal took 35 to 45 % of it while these were
@@ -272,8 +272,8 @@ the same picture, each only for a row above that is still missed:
   every sample): shadow maps and `SceneDepth` still have the processor place and sort every
   triangle; so do meshes that are see-through, cut out, or cross the near or far plane.
 - **Left of pictures made on the device** (built for `RasterImage`, `PixelSource`, `Still`): one
-  with an ICC profile is refused there and must be placed on the processor, so a PNG or
-  layered file with a profile is still resized and sent at each zoom.
+  with an ICC profile is still read on the processor. It is sent once and resized on the
+  device at each zoom (built); reading it there is left.
 - **Left of Denoise's estimate** (built: a few numbers come back, not the picture): it is not
   kept for a grade with a mask input, and with two Denoises a change to one measures both.
 - **Several layers blending in one ICC profile** each build that profile once a frame.
