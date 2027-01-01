@@ -21,7 +21,9 @@ use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, 
 use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
-use crate::graph::{ImageValue, NodeKey, Pixels, PlaneValue, Rect, Uid, Value, under};
+use crate::graph::{
+    ImageValue, NodeKey, Pixels, PlaneRole, PlaneValue, Rect, Uid, Value, ValueType, under,
+};
 
 #[cfg(feature = "gpu")]
 use super::device as dev;
@@ -720,15 +722,19 @@ impl Exec {
         })
     }
 
-    /// A path's picture on `rect` that is never made, for a node its reader
-    /// draws: its shape, on a buffer nothing reads.
-    pub(crate) fn unmade(&self, rect: Rect) -> Resident {
+    /// A picture or a coverage plane on `rect` that is never made, for a node
+    /// its readers draw from words: its shape, on a buffer nothing reads.
+    pub(crate) fn unmade(&self, rect: Rect, ty: ValueType) -> Resident {
+        let layout = if matches!(ty, ValueType::Plane) {
+            Layout::Plane {
+                role: PlaneRole::Coverage,
+            }
+        } else {
+            super::paint::PICTURE
+        };
         Resident {
             buffer: self.flags.clone(),
-            shape: Shape {
-                rect,
-                layout: super::paint::PICTURE,
-            },
+            shape: Shape { rect, layout },
         }
     }
 
@@ -906,10 +912,12 @@ impl Exec {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
+                    let words = s.entries.iter();
+                    let words = words.map(|(_, ink)| ink.lists.len() + ink.data.len());
                     self.transfers.push(Transfer {
                         uid,
                         direction: TransferDirection::Upload,
-                        bytes: (s.ink.lists.len() + s.ink.data.len()) as u64 * 4,
+                        bytes: words.sum::<usize>() as u64 * 4,
                     });
                     self.rec.path(&dst.buffer, head, s, area)?;
                 }

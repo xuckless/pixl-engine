@@ -1100,19 +1100,30 @@ counters come back with whatever is read next, never on their own.
   stamped: a `Place` whose still key ("The picture under a change.") the render
   before also asked for is made, and kept.
 - *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
-  solid or a ramp (a glyph outline filled is one) that stands to its
-  `Composite` as a stamp does, and of which the cache holds no picture, is not
-  made by itself either, whether or not the render before asked for it (what
-  stands under a change is what is kept): its report says "drawn with its
-  reader". Composites that draw paths onto one picture, one after another,
-  whatever their paths, paints, blends and opacities, are one dispatch of the
-  `paths` kernel, binned and laid as the stamps are. A record is the path's
-  header and blend; the lists and stops of all of them lie end to end in one
-  buffer, and a run ends where its words or that buffer would pass a binding.
-  The coverage and paint (`ops/vector_parts.wgsl`) and the source-over are
-  `vector`'s and `composite`'s own, so the bits are theirs. A pattern, a path
-  under a composite with a mask (a clip, a soft mask) or read twice, and a
-  picture that is no path's are made as before.
+  solid or a ramp (a glyph outline filled is one), or a `RampFill`, that one
+  `Composite` alone lays as `over` on a picture, is not made by itself either,
+  whether or not the render before asked for it: its report says "drawn with
+  its reader". Nor is a group of them (plain composites with no mask, one of
+  them on another, as a layer's fill and stroke are), nor a mask that is paths'
+  coverage alone: a fill's or stroke's `AlphaToPlane`, the same through a plain
+  composite over a clear solid, and such planes intersected (nested clips). A
+  group holds 8 paints and a mask multiplies 8 clips at most. A clip's plane is
+  still made for a reader that needs the picture of it (an image, a soft mask
+  met with it); the paths beside it draw from the words all the same.
+  Composites that draw paths onto one picture, one after another, whatever
+  their paths, paints, blends, opacities and clips, are one dispatch of the
+  `paths` kernel, binned and laid as the stamps are. A record is the blend and
+  a list of entries, each a path's header or a ramp's: the paints, then the
+  clips. The mask is found before any paint's edge is read, no pixel outside a
+  clip's picture is visited, and a tile inside a path reads no segment of it
+  but for the steps that do not cancel. The lists and stops lie end to end in
+  one buffer, a path there once however often it is drawn, and a run ends
+  where its words or that buffer would pass a binding. The coverage and paint
+  (`ops/vector_parts.wgsl`, `ops/ramp_parts.wgsl`) and the source-over are
+  `vector`'s, `ramp`'s and `composite`'s own, so the bits are theirs. A
+  pattern, a soft mask or any other made plane as a mask, a group with an
+  opacity or a blend of its own, a picture read twice and a picture that is no
+  path's are made as before.
   With a cache a path's words (its tile lists and its paint) are kept under its
   key, so one that stands still is only laid.
 - *Only what is needed.* Cache keys are looked up before the plan runs and

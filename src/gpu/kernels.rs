@@ -381,26 +381,40 @@ pub struct KernelStep {
     pub fields: Vec<u32>,
 }
 
-/// A node not made by itself: its reader, a composite, draws it as it lays it
+/// What a composite draws as it lays it, its inputs not made by themselves
 /// (`plan.rs`).
 pub(crate) enum Drawn {
-    /// A `Place`: the placement, and the rectangle it would have made.
-    Stamp {
-        map: PlaneMap,
-        resampler: crate::request::Resampler,
-        rect: Rect,
+    /// A `Place` as `over`.
+    Stamp(Stamp),
+    /// `over` as document paths, bottom first, each laid Normal at opacity 1
+    /// on the one before, seen where every path of `clips` covers (as its
+    /// mask does; none for no mask).
+    Paths {
+        paints: Vec<Inked>,
+        clips: Vec<Inked>,
     },
-    /// A document path ([`draws_path`]) before its turn in the plan,
-    Path,
-    /// and after it: its words ([`ink_path`]).
-    Inked(Arc<PathInk>),
+}
+
+/// A `Place` not made: the placement, and the rectangle it would have made.
+pub(crate) struct Stamp {
+    pub map: PlaneMap,
+    pub resampler: crate::request::Resampler,
+    pub rect: Rect,
+}
+
+/// A document path's words ([`ink_path`]) and the rectangle its picture would
+/// have been made on, which its tiles count in.
+#[derive(Clone)]
+pub(crate) struct Inked {
+    pub ink: Arc<PathInk>,
+    pub rect: Rect,
 }
 
 /// What a document path's coverage and paint are read from
 /// (`ops/vector_parts.wgsl`).
 pub(crate) struct PathInk {
-    /// The header (`load_ink`).
-    shape: [u32; PATH_SHAPE_WORDS as usize],
+    /// The header (`load_ink`, or `load_ramp` for a ramp fill).
+    pub(super) shape: [u32; PATH_SHAPE_WORDS as usize],
     /// The paint's stops, then a stroke's width profile.
     pub(super) data: Vec<u32>,
     /// `vector_tiles`' upload; none without a path.
@@ -414,13 +428,18 @@ impl PathInk {
     }
 }
 
-/// One document path laid on the output by the `paths` kernel; a run of these
-/// on one picture is one dispatch (`device::Recorder::path`).
+/// One layer of document paths laid on the output by the `paths` kernel; a run
+/// of these on one picture is one dispatch (`device::Recorder::path`).
 pub struct PathStep {
-    /// This one's record (`tpl_paths.wgsl`), but for where its lists and data
-    /// lie in the run's table, which the recorder states.
+    /// This one's record (`tpl_paths.wgsl`), but for its last three words
+    /// (where its entries lie and how many paint and clip), which the recorder
+    /// states.
     pub record: Vec<u32>,
-    pub(crate) ink: Arc<PathInk>,
+    /// Its paints, then its clips: each one's picture (x, y, width, height)
+    /// and words.
+    pub(crate) entries: Vec<([u32; 4], Arc<PathInk>)>,
+    /// How many of `entries` paint.
+    pub paints: u32,
     /// What it may touch, on the canvas: inside the output.
     pub area: Rect,
 }
@@ -859,7 +878,8 @@ pub(crate) fn composite(
 
 /// [`composite`]'s work. Where port 1 is a node not made by itself, the
 /// composite draws it as it lays it, onto the picture under it: a stamp, whose
-/// source port 1 then holds, or a path.
+/// source port 1 then holds, or paths, whose words replace port 1 and the
+/// mask.
 pub(crate) fn laid(
     c: &crate::graph::nodes::composite::Composite,
     cx: &GpuCx,
@@ -882,15 +902,19 @@ pub(crate) fn laid(
         ));
     }
     let colour = crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), over_colour)?;
-    let mask = coverage_buf(cx)?;
     // Past the picture laid on it, `under` is kept as it is.
     let over_rect = match &drawn {
-        Some(Drawn::Stamp { rect, .. }) => *rect,
-        Some(Drawn::Path | Drawn::Inked(_)) | None => over_shape.rect,
+        Some(Drawn::Stamp(s)) => s.rect,
+        Some(Drawn::Paths { .. }) | None => over_shape.rect,
     };
     let area = match under {
         Some(_) => cx.out.intersect(over_rect),
         None => cx.out,
+    };
+    // Nothing shows past a clip's picture either: no pixel there is visited.
+    let area = match &drawn {
+        Some(Drawn::Paths { clips, .. }) => clips.iter().fold(area, |a, c| a.intersect(c.rect)),
+        Some(Drawn::Stamp(_)) | None => area,
     };
     let Some(frame) = cx.plan.extent else {
         return Err(PixlError::invariant(cx.field, "no frame to composite in"));
@@ -917,24 +941,17 @@ pub(crate) fn laid(
                 ..step(
                     &COMPOSITE,
                     Buf::Output,
-                    [None, Some(Buf::Input(over)), mask],
+                    [None, Some(Buf::Input(over)), coverage_buf(cx)?],
                     fields,
                 )?
             })
         }
-        Some(Drawn::Path) => {
-            return Err(PixlError::invariant(cx.field, "a path with no words"));
-        }
-        Some(Drawn::Inked(ink)) => {
+        Some(Drawn::Paths { paints, clips }) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
-            let mut record = ink.shape.to_vec();
-            // Where its lists and data lie: the recorder's to state.
-            record.extend([0, 0]);
-            let r = over_shape.rect;
-            record.extend([i32_of(r.x)? as u32, i32_of(r.y)? as u32, r.width]);
+            let mut record = Vec::new();
             for v in [area.x, area.y, area.right(), area.bottom()] {
                 record.push(i32_of(v)? as u32);
             }
@@ -944,9 +961,21 @@ pub(crate) fn laid(
             }
             record.push(frame.width);
             record.extend(words);
-            Step::Path(PathStep { record, ink, area })
+            let count = u32::try_from(paints.len())
+                .map_err(|_| PixlError::invariant(cx.field, "paints past a GPU word"))?;
+            let mut entries = Vec::with_capacity(paints.len() + clips.len());
+            for Inked { ink, rect: r } in paints.into_iter().chain(clips) {
+                let corner = [i32_of(r.x)? as u32, i32_of(r.y)? as u32, r.width, r.height];
+                entries.push((corner, ink));
+            }
+            Step::Path(PathStep {
+                record,
+                entries,
+                paints: count,
+                area,
+            })
         }
-        Some(Drawn::Stamp { map, resampler, .. }) => {
+        Some(Drawn::Stamp(Stamp { map, resampler, .. })) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
@@ -2904,9 +2933,12 @@ fn vector(
 }
 
 /// Whether a composite can draw `kind` as it lays it: a fill or a stroke of a
-/// solid or a ramp. A pattern has a tile of its own to read.
+/// solid or a ramp, or a ramp fill. A pattern has a tile of its own to read.
 pub(crate) fn draws_path(kind: &NodeKind) -> bool {
     use crate::document::VectorPaint;
+    if let NodeKind::RampFill(_) = kind {
+        return true;
+    }
     let paint = if let NodeKind::VectorFill(n) = kind {
         &n.paint
     } else if let NodeKind::VectorStroke(n) = kind {
@@ -2922,7 +2954,7 @@ pub(crate) fn draws_path(kind: &NodeKind) -> bool {
     }
 }
 
-/// The words of a path a composite draws ([`draws_path`]), on `cx.out`: those
+/// The words of what a composite draws ([`draws_path`]), on `cx.out`: those
 /// `kept` under the node's own key, else made and kept there.
 pub(crate) fn ink_path(
     kind: &NodeKind,
@@ -2933,11 +2965,13 @@ pub(crate) fn ink_path(
     if let Some(ink) = held {
         return Ok(ink);
     }
-    let (ink, _) = if let NodeKind::VectorFill(n) = kind {
-        ink_of(cx, n.canvas, &n.paint, "paint", Cover::Fill)?
+    let ink = if let NodeKind::VectorFill(n) = kind {
+        ink_of(cx, n.canvas, &n.paint, "paint", Cover::Fill)?.0
     } else if let NodeKind::VectorStroke(n) = kind {
         let cover = Cover::Stroke(&n.stroke);
-        ink_of(cx, n.canvas, &n.stroke.paint, "stroke.paint", cover)?
+        ink_of(cx, n.canvas, &n.stroke.paint, "stroke.paint", cover)?.0
+    } else if let NodeKind::RampFill(n) = kind {
+        Ramp::of(n, cx)?.ink()
     } else {
         return Err(PixlError::invariant(cx.field, "no path to draw"));
     };
@@ -2987,58 +3021,117 @@ pub(crate) fn linear_gradient_fill(
     vector(cx, n.canvas, &paint, "paint", Cover::Opaque)
 }
 
-pub(crate) fn ramp_fill(
-    n: &crate::graph::nodes::document::ramp_fill::RampFill,
-    cx: &GpuCx,
-) -> Result<GpuKernel, PixlError> {
-    use crate::graph::nodes::document::ramp_fill::{Cone, RampShape, RampSpread};
-    let per_canvas = crate::graph::nodes::document::Proxy::of(n.canvas, cx.plan.scale).per_canvas;
-    let narrow = |v: [f64; 2]| v.map(|v| v as f32);
-    let rows = n.rows(&cx.plan)?.map(|r| r.map(|v| v as f32));
-    let (shape, start, axis, lead, focus_radius, growth) = match n.shape {
-        RampShape::Linear { from, to } => {
-            let run = [0, 1].map(|i| f64::from(to[i]) - f64::from(from[i]));
-            let whole = run[0] * run[0] + run[1] * run[1];
-            (0, from, narrow(run), whole, 0.0, 0.0)
-        }
-        RampShape::Radial {
-            centre,
-            radius,
-            focus,
-            focus_radius,
-        } => {
-            let c = Cone::of(centre, radius, focus, focus_radius);
-            (1, focus, narrow(c.axis), c.lead, focus_radius, c.growth)
-        }
-    };
-    let stops: Vec<f32> = n
-        .stops
-        .iter()
-        .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2], s.alpha])
-        .collect();
-    let count = u32::try_from(n.stops.len())
-        .map_err(|_| PixlError::invalid("stops", "more stops than a GPU word counts"))?;
-    let fields = RAMP
-        .pack()
-        .v2("per_canvas", narrow(per_canvas))
-        .v3("row_x", rows[0])
-        .v3("row_y", rows[1])
-        .u("shape", shape)
-        .u(
-            "spread",
-            match n.spread {
+/// A `RampFill`'s numbers as the device reads them (`ops/ramp_parts.wgsl`).
+struct Ramp {
+    per_canvas: [f32; 2],
+    rows: [[f32; 3]; 2],
+    shape: u32,
+    spread: u32,
+    start: [f32; 2],
+    axis: [f32; 2],
+    lead: f32,
+    focus_radius: f32,
+    growth: f32,
+    stop_count: u32,
+    /// Five a stop: position, colour, alpha.
+    stops: Vec<f32>,
+    opaque: bool,
+}
+
+impl Ramp {
+    fn of(
+        n: &crate::graph::nodes::document::ramp_fill::RampFill,
+        cx: &GpuCx,
+    ) -> Result<Ramp, PixlError> {
+        use crate::graph::nodes::document::ramp_fill::{Cone, RampShape, RampSpread};
+        let per_canvas =
+            crate::graph::nodes::document::Proxy::of(n.canvas, cx.plan.scale).per_canvas;
+        let narrow = |v: [f64; 2]| v.map(|v| v as f32);
+        let rows = n.rows(&cx.plan)?.map(|r| r.map(|v| v as f32));
+        let (shape, start, axis, lead, focus_radius, growth) = match n.shape {
+            RampShape::Linear { from, to } => {
+                let run = [0, 1].map(|i| f64::from(to[i]) - f64::from(from[i]));
+                let whole = run[0] * run[0] + run[1] * run[1];
+                (0, from, narrow(run), whole, 0.0, 0.0)
+            }
+            RampShape::Radial {
+                centre,
+                radius,
+                focus,
+                focus_radius,
+            } => {
+                let c = Cone::of(centre, radius, focus, focus_radius);
+                (1, focus, narrow(c.axis), c.lead, focus_radius, c.growth)
+            }
+        };
+        Ok(Ramp {
+            per_canvas: narrow(per_canvas),
+            rows,
+            shape,
+            spread: match n.spread {
                 RampSpread::Pad => 0,
                 RampSpread::Reflect => 1,
                 RampSpread::Repeat => 2,
             },
-        )
-        .v2("start", start)
-        .v2("axis", axis)
-        .f("lead", lead as f32)
-        .f("focus_radius", focus_radius)
-        .f("growth", growth as f32)
-        .u("stop_count", count)
-        .array("stops", &stops);
+            start,
+            axis,
+            lead: lead as f32,
+            focus_radius,
+            growth: growth as f32,
+            stop_count: u32::try_from(n.stops.len())
+                .map_err(|_| PixlError::invalid("stops", "more stops than a GPU word counts"))?,
+            stops: n
+                .stops
+                .iter()
+                .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2], s.alpha])
+                .collect(),
+            opaque: n.stops.iter().all(|s| s.alpha >= 1.0),
+        })
+    }
+
+    /// The same numbers as a run of paths reads them (`load_ramp`).
+    fn ink(self) -> PathInk {
+        let mut shape = [0; PATH_SHAPE_WORDS as usize];
+        // 4: `tpl_paths.wgsl`'s `RAMP_COVER`.
+        shape[..2].copy_from_slice(&[4, u32::from(self.opaque)]);
+        let numbers = self.per_canvas.iter().chain(self.rows.as_flattened());
+        for (word, v) in shape[2..10].iter_mut().zip(numbers) {
+            *word = v.to_bits();
+        }
+        shape[10..12].copy_from_slice(&[self.shape, self.spread]);
+        let numbers = self.start.iter().chain(&self.axis).copied();
+        let numbers = numbers.chain([self.lead, self.focus_radius, self.growth]);
+        for (word, v) in shape[12..19].iter_mut().zip(numbers) {
+            *word = v.to_bits();
+        }
+        shape[19] = self.stop_count;
+        PathInk {
+            shape,
+            data: self.stops.iter().map(|v| v.to_bits()).collect(),
+            lists: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn ramp_fill(
+    n: &crate::graph::nodes::document::ramp_fill::RampFill,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let r = Ramp::of(n, cx)?;
+    let fields = RAMP
+        .pack()
+        .v2("per_canvas", r.per_canvas)
+        .v3("row_x", r.rows[0])
+        .v3("row_y", r.rows[1])
+        .u("shape", r.shape)
+        .u("spread", r.spread)
+        .v2("start", r.start)
+        .v2("axis", r.axis)
+        .f("lead", r.lead)
+        .f("focus_radius", r.focus_radius)
+        .f("growth", r.growth)
+        .u("stop_count", r.stop_count)
+        .array("stops", &r.stops);
     Ok(GpuKernel::Work(GpuWork {
         steps: vec![Step::Kernel(step(
             &RAMP,
@@ -3048,7 +3141,7 @@ pub(crate) fn ramp_fill(
         )?)],
         ..GpuWork::of(Layout::Image {
             channels: 3,
-            alpha: n.stops.iter().any(|s| s.alpha < 1.0),
+            alpha: !r.opaque,
             colour: crate::graph::nodes::document::DOCUMENT_COLOUR,
             basis: Basis::WORKING,
         })

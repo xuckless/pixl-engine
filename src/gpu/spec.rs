@@ -1356,7 +1356,10 @@ pub(crate) static VECTOR: OpSpec = OpSpec {
 pub(crate) static RAMP: OpSpec = OpSpec {
     name: "ramp",
     template: Template::Pointwise,
-    body: include_str!("ops/ramp.wgsl"),
+    body: concat!(
+        include_str!("ops/ramp_parts.wgsl"),
+        include_str!("ops/ramp.wgsl")
+    ),
     fields: &[
         field("per_canvas", FieldKind::Vec2),
         field("row_x", FieldKind::Vec3),
@@ -1516,14 +1519,16 @@ pub(crate) static STAMPS: OpSpec = OpSpec {
 };
 
 /// A run of document paths laid on one picture: `Composite`s whose `over` is a
-/// `VectorFill` or a `VectorStroke` that is not made by itself.
+/// `VectorFill`, a `VectorStroke`, a `RampFill` or a group of them that is not
+/// made by itself, seen through no mask or one that is paths' coverage.
 pub(crate) static PATHS: OpSpec = OpSpec {
     name: "paths",
     template: Template::Paths,
     body: concat!(
         include_str!("ops/blend.wgsl"),
         include_str!("ops/flats.wgsl"),
-        include_str!("ops/vector_parts.wgsl")
+        include_str!("ops/vector_parts.wgsl"),
+        include_str!("ops/ramp_parts.wgsl")
     ),
     fields: &[field("words", FieldKind::Tail)],
     parity: ParityClass::Spatial,

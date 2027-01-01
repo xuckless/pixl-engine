@@ -27,11 +27,12 @@ use super::{
     PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
+use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, draws_path, grades,
-    ink_path, laid, refusal, resized,
+    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Inked, Layout, Stamp, Step, cut, cut_layout,
+    draws_path, grades, ink_path, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
@@ -41,6 +42,11 @@ use crate::sanity::Checks;
 use crate::time::{Rational, Time};
 
 type At = (Uid, Time);
+
+/// The most paints a group drawn by its reader holds, and the most clips one
+/// mask drawn so multiplies: each pixel walks them all, so past either the
+/// picture or plane is made.
+const RUN_LAYERS: usize = 8;
 
 /// A finished value (where it is: the CPU, the device, or both), its key,
 /// whether it varies with time, and what the cache keeps beside it.
@@ -1265,12 +1271,122 @@ impl<'r> Run<'r> {
             }
             check
         };
-        // A `Place` or a document path that only a `Composite` reads, as what
-        // it lays on a picture, is not made by itself: that composite draws it
-        // as it lays it (`gpu::kernels::laid`). A `Place` only where it moved:
-        // one the cache's last render asked for is made, and kept. A path
-        // wherever the cache holds no picture of it.
-        let mut stamps: Vec<Option<Drawn>> = Vec::with_capacity(len);
+        // What a composite may draw from paths' words in place of a picture
+        // or a mask, by node (`Drawn::Paths`). `paints`: the paths a picture
+        // is, bottom first, each laid Normal at opacity 1 on the one before (a
+        // drawable node itself, or a group of them). `outlines`: the paths a
+        // coverage plane multiplies, in order (one path's alpha, and such
+        // planes intersected).
+        let port_of = |n: usize, p: usize| -> Option<usize> {
+            let (i, of) = &seen[n];
+            wired(i, of).find(|(s, _)| s.port == p).map(|r| r.1)
+        };
+        let drawable = |n: usize| hits[n].is_none() && on_gpu(n) && !validation_on();
+        let mut paints: Vec<Vec<usize>> = vec![Vec::new(); len];
+        let mut outlines: Vec<Vec<usize>> = vec![Vec::new(); len];
+        for n in 0..len {
+            if !drawable(n) {
+                continue;
+            }
+            let kind = self.kind(&seen[n].0);
+            if draws_path(kind) {
+                paints[n] = vec![n];
+            } else if let NodeKind::Composite(c) = kind {
+                if let (true, Some(under), Some(over), None) = (
+                    c.plain(),
+                    port_of(n, composite::UNDER),
+                    port_of(n, composite::OVER),
+                    port_of(n, composite::MASK),
+                ) && !paints[under].is_empty()
+                    && paints[over].len() == 1
+                    && paints[under].len() < RUN_LAYERS
+                    && uses[under] == 1
+                    && uses[over] == 1
+                {
+                    paints[n] = [&paints[under][..], &paints[over][..]].concat();
+                }
+            } else if let NodeKind::AlphaToPlane(_) = kind {
+                let Some(mut from) = port_of(n, 0) else {
+                    continue;
+                };
+                // A layer alone over nothing has its own alpha.
+                if let NodeKind::Composite(c) = self.kind(&seen[from].0)
+                    && c.plain()
+                    && drawable(from)
+                    && port_of(from, composite::MASK).is_none()
+                    && let Some(under) = port_of(from, composite::UNDER)
+                    && let NodeKind::Solid(nothing) = self.kind(&seen[under].0)
+                    && nothing.alpha == 0.0
+                    && let Some(over) = port_of(from, composite::OVER)
+                {
+                    from = over;
+                }
+                // A path's alpha is its coverage; a ramp's is its stops'.
+                if paints[from] == [from]
+                    && !matches!(self.kind(&seen[from].0), NodeKind::RampFill(_))
+                {
+                    outlines[n] = vec![from];
+                }
+            } else if let NodeKind::PlaneCombine(c) = kind
+                && c.mode == MaskMode::Intersect
+                && let (Some(base), Some(layer)) = (port_of(n, 0), port_of(n, 1))
+                && !outlines[base].is_empty()
+                // Left-deep only: the order the plane multiplies in.
+                && outlines[layer].len() == 1
+                && outlines[base].len() < RUN_LAYERS
+            {
+                outlines[n] = [&outlines[base][..], &outlines[layer][..]].concat();
+            }
+        }
+        // A composite that draws its `over`, and what its mask lets through,
+        // from those words.
+        let absorbs: Vec<bool> = (0..len)
+            .map(|n| {
+                drawable(n)
+                    && matches!(self.kind(&seen[n].0), NodeKind::Composite(_))
+                    && port_of(n, composite::UNDER).is_some()
+                    && port_of(n, composite::OVER)
+                        .is_some_and(|o| uses[o] == 1 && !paints[o].is_empty())
+                    && port_of(n, composite::MASK).is_none_or(|m| !outlines[m].is_empty())
+            })
+            .collect();
+        // A raster no reader needs as a picture is not made, nor what only it
+        // reads.
+        let mut held = vec![false; len];
+        for &n in wanted {
+            held[n] = true;
+        }
+        let mut unmade = vec![false; len];
+        for n in (0..len).rev() {
+            if uses[n] == 0 || hits[n].is_some() {
+                continue;
+            }
+            let (i, of) = &seen[n];
+            let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
+            unmade[n] = !held[n] && raster && drawable(n);
+            for (s, m) in wired(i, of) {
+                let from_words =
+                    absorbs[n] && (s.port == composite::OVER || s.port == composite::MASK);
+                held[m] |= !(unmade[n] || from_words);
+            }
+        }
+        // The paths whose words a composite that is made will draw from.
+        let mut leaf = vec![false; len];
+        for n in 0..len {
+            if !absorbs[n] || unmade[n] || uses[n] == 0 {
+                continue;
+            }
+            let over = port_of(n, composite::OVER).map(|o| &paints[o]);
+            let mask = port_of(n, composite::MASK).map(|m| &outlines[m]);
+            for &p in over.into_iter().chain(mask).flatten() {
+                leaf[p] = true;
+            }
+        }
+        // A `Place` that only a `Composite` reads, as what it lays on a
+        // picture, is not made by itself either: that composite draws it as it
+        // lays it (`gpu::kernels::laid`). Only where it moved: one the cache's
+        // last render asked for is made, and kept.
+        let mut stamps: Vec<Option<Stamp>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let lays = |r: usize| {
                 let (i, of) = &seen[r];
@@ -1298,16 +1414,18 @@ impl<'r> Run<'r> {
                         req.limits.as_ref(),
                     );
                     let map = p.map(&cx).map_err(|e| under(e, &node_field(i.at.0)))?;
-                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Drawn::Stamp {
+                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Stamp {
                         map,
                         resampler: p.resampler,
                         rect,
                     })
                 } else {
-                    (read.is_some() && draws_path(self.kind(i))).then_some(Drawn::Path)
+                    None
                 },
             );
         }
+        // Each leaf's words, once its turn has come.
+        let mut inks: Vec<Option<Inked>> = vec![None; len];
         // The device's executor, when the placement names one and a value read
         // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
@@ -1380,11 +1498,11 @@ impl<'r> Run<'r> {
                         };
                         let on = |port: usize| -> Option<Rect> {
                             let k = read().find(|(s, _)| s.port == port)?.1;
+                            // A stamp holds its source: it marks where it is
+                            // drawn.
                             match &stamps[k] {
-                                // A stamp holds its source: it marks where it
-                                // is drawn.
-                                Some(Drawn::Stamp { rect, .. }) => Some(*rect),
-                                Some(Drawn::Path | Drawn::Inked(_)) | None => lie[k],
+                                Some(s) => Some(s.rect),
+                                None => lie[k],
                             }
                         };
                         let marked = lies(ink, path, on);
@@ -1516,7 +1634,14 @@ impl<'r> Run<'r> {
                     // A node made whole is read by its part: copied out here
                     // for a CPU node, cut on the device below for a GPU one (a
                     // grade measures, and a resize walks, all it is handed).
-                    let asked: Vec<Option<Rect>> = of.iter().map(|m| part[(*m)?]).collect();
+                    // (One not made has nothing to cut.)
+                    let asked: Vec<Option<Rect>> = of
+                        .iter()
+                        .map(|m| {
+                            let m = (*m)?;
+                            part[m].filter(|_| !unmade[m])
+                        })
+                        .collect();
                     // What a CPU node is handed in place of an input's value
                     // on the host.
                     let mut cuts: Vec<Option<Value>> = Vec::with_capacity(ins.len());
@@ -1532,7 +1657,7 @@ impl<'r> Run<'r> {
                         });
                     }
                     // The input this node draws itself, by place. A stamp's
-                    // source is held there; a path's words.
+                    // source is held there.
                     let drawn = wired(i, of).map(|r| r.1).find(|&m| stamps[m].is_some());
                     let mut pcx = plan_cx(
                         i,
@@ -1545,8 +1670,9 @@ impl<'r> Run<'r> {
                         req.limits.as_ref(),
                     );
                     let first = wired(i, of).next().map(|(_, m)| keys[m]);
-                    // A step of a pass is no value to keep, nor a stamp.
-                    let mut keep = !step_of_a_stack[n] && stamps[n].is_none();
+                    // A step of a pass is no value to keep, nor a stamp, nor
+                    // what is not made.
+                    let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
                     // The source's picture at its own size, made here to keep.
                     let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
@@ -1625,7 +1751,7 @@ impl<'r> Run<'r> {
                                             last.push(spent);
                                         }
                                     }
-                                    if let Some(Drawn::Stamp { .. }) = stamps[n] {
+                                    if stamps[n].is_some() {
                                         // Not run: its reader is handed its
                                         // source, cut as it would have read it.
                                         let &[source] = residents.as_slice() else {
@@ -1665,26 +1791,57 @@ impl<'r> Run<'r> {
                                             })),
                                         };
                                         let kind = self.kind(i);
-                                        if stamps[n].is_some() {
-                                            // A path, not run either: its
-                                            // reader is handed its words.
+                                        if leaf[n] {
                                             let ink =
                                                 ink_path(kind, &gcx, cache.zip(Some(keys[n])))
                                                     .map_err(|e| under(e, &field))?;
-                                            stamps[n] = Some(Drawn::Inked(ink));
+                                            inks[n] = Some(Inked { ink, rect: out });
+                                        }
+                                        if unmade[n] {
+                                            // Not run: its readers draw from
+                                            // words.
                                             detail = Some("drawn with its reader".to_string());
-                                            (x.unmade(out), PATHS.parity)
+                                            (x.unmade(out, i.op.output()), PATHS.parity)
                                         } else {
-                                            let packed = match drawn {
+                                            let lay = match drawn {
+                                                Some(m) => stamps[m].take().map(Drawn::Stamp),
+                                                None if absorbs[n] => {
+                                                    let words =
+                                                        |of: Option<usize>, by: &[Vec<usize>]| {
+                                                            of.map_or(&[][..], |k| &by[k])
+                                                                .iter()
+                                                                .map(|&p| inks[p].clone())
+                                                                .collect::<Option<Vec<_>>>()
+                                                                .ok_or_else(|| {
+                                                                    PixlError::invariant(
+                                                                        &field,
+                                                                        "a path with no words",
+                                                                    )
+                                                                })
+                                                        };
+                                                    Some(Drawn::Paths {
+                                                        paints: words(
+                                                            port_of(n, composite::OVER),
+                                                            &paints,
+                                                        )?,
+                                                        clips: words(
+                                                            port_of(n, composite::MASK),
+                                                            &outlines,
+                                                        )?,
+                                                    })
+                                                }
+                                                None => None,
+                                            };
+                                            let packed = match lay {
                                                 None => kind.gpu(&gcx),
-                                                Some(m) => {
+                                                Some(lay) => {
                                                     let NodeKind::Composite(c) = kind else {
                                                         return Err(PixlError::invariant(
                                                             &field,
-                                                            "a stamp read by no composite",
+                                                            "a picture drawn by no composite",
                                                         ));
                                                     };
-                                                    laid(c, &gcx, stamps[m].take())
+                                                    laid(c, &gcx, Some(lay))
                                                 }
                                             };
                                             let work = match packed.map_err(|e| under(e, &field))? {

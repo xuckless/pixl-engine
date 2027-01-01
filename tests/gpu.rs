@@ -3338,9 +3338,13 @@ fn star_of(k: u32) -> VectorPath {
     }
 }
 
-/// Sixty fills and strokes (`200 + k`, of path `100 + k`), each laid by its
-/// composite `300 + k` over a ramp, in six blends.
-fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
+/// Sixty layers (`200 + k`: fills and strokes of path `100 + k`, every sixth a
+/// ramp fill), each laid by its composite `300 + k` over a ramp, in six
+/// blends: some through a clip (an inverted path's alpha, two such
+/// intersected, a white layer's alpha over nothing), some as a group (`500 +
+/// k`) with a stroke (`400 + k`) on them. With the request, the nodes whose
+/// pictures a run draws that can be asked for as outputs.
+fn paths_request(session: &Arc<GpuSession>) -> (RenderRequest, Vec<u64>) {
     let stops = vec![
         GradientStopPaint {
             position: 0.0,
@@ -3365,6 +3369,63 @@ fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
         }),
         &[],
     )];
+    let white = || {
+        NodeKind::VectorFill(vector_fill::VectorFill {
+            canvas: [PW, PH],
+            paint: VectorPaint::Solid([1.0; 3]),
+        })
+    };
+    let literal = |id, path| {
+        node(
+            id,
+            NodeKind::PathLiteral(path_literal::PathLiteral { path }),
+            &[],
+        )
+    };
+    let alpha = || NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {});
+    let normal = Blend {
+        mode: BlendMode::Normal,
+        space: GradeSpace::LinearWorking,
+    };
+    // Planes 12 (a clip), 16 (two, nested) and 21 (a white layer's, as the
+    // SVG importer cuts a ramp to a shape).
+    nodes.extend([
+        literal(10, star_of(12)),
+        node(11, white(), &[("geometry", 10)]),
+        node(12, alpha(), &[("image", 11)]),
+        literal(13, star_of(47)),
+        node(14, white(), &[("geometry", 13)]),
+        node(15, alpha(), &[("image", 14)]),
+        node(
+            16,
+            NodeKind::PlaneCombine(plane_combine::PlaneCombine {
+                mode: MaskMode::Intersect,
+            }),
+            &[("base", 12), ("layer", 15)],
+        ),
+        node(
+            17,
+            NodeKind::Solid(solid::Solid {
+                rect: Rect::new(0, 0, PW, PH),
+                rgb: [0.0; 3],
+                alpha: 0.0,
+                colour: sdr(),
+            }),
+            &[],
+        ),
+        literal(20, star_of(6)),
+        node(19, white(), &[("geometry", 20)]),
+        node(
+            18,
+            NodeKind::Composite(composite::Composite {
+                blend: normal.clone(),
+                opacity: 1.0,
+            }),
+            &[("under", 17), ("over", 19)],
+        ),
+        node(21, alpha(), &[("image", 18)]),
+    ]);
+    let mut asked = vec![11, 14, 19];
     let mut top = 3;
     for k in 0..60u32 {
         let paint = match k % 3 {
@@ -3422,44 +3483,119 @@ fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
         ][(k % 7 % 6) as usize]
             .clone();
         let (path, drawn, laid) = (u64::from(100 + k), u64::from(200 + k), u64::from(300 + k));
-        nodes.push(node(
-            path,
-            NodeKind::PathLiteral(path_literal::PathLiteral { path: star_of(k) }),
-            &[],
-        ));
-        nodes.push(node(drawn, kind, &[("geometry", path)]));
+        nodes.push(literal(path, star_of(k)));
+        if k % 6 == 4 {
+            // Opaque every other time: a ramp with no alpha plane.
+            let alpha = |a: f32| if k % 12 == 4 { 1.0 } else { a };
+            let stops = [
+                (0.0, [0.7, 0.2, 0.1], alpha(0.3)),
+                (0.6, [0.1, 0.6, 0.8], alpha(1.0)),
+                (1.0, [0.9, 0.9, 0.2], alpha(0.7)),
+            ];
+            let shape = if k % 4 == 0 {
+                ramp_fill::RampShape::Linear {
+                    from: [0.0, 3.0],
+                    to: [31.0, 17.0],
+                }
+            } else {
+                ramp_fill::RampShape::Radial {
+                    centre: [40.0, 30.0],
+                    radius: 25.0,
+                    focus: [45.0, 28.0],
+                    focus_radius: 2.0,
+                }
+            };
+            let ramp = NodeKind::RampFill(ramp_fill::RampFill {
+                canvas: [PW, PH],
+                to_ramp: [[1.0, 0.2, -1.0], [-0.1, 0.8, 2.0]],
+                shape,
+                spread: ramp_fill::RampSpread::Reflect,
+                stops: stops
+                    .map(|(position, colour, alpha)| ramp_fill::RampStop {
+                        position,
+                        colour,
+                        alpha,
+                    })
+                    .to_vec(),
+            });
+            nodes.push(node(drawn, ramp, &[]));
+        } else {
+            nodes.push(node(drawn, kind, &[("geometry", path)]));
+        }
+        asked.push(drawn);
+        let mut over = drawn;
+        if k % 8 == 4 {
+            let (line, group) = (u64::from(400 + k), u64::from(500 + k));
+            let stroke = NodeKind::VectorStroke(vector_stroke::VectorStroke {
+                canvas: [PW, PH],
+                stroke: VectorStroke {
+                    width: 2.0,
+                    paint: VectorPaint::Solid([0.2, 0.9, 0.4]),
+                    opacity: 0.8,
+                    align: StrokeAlign::Centre,
+                    cap: LineCap::Round,
+                    join: LineJoin::Round,
+                    miter_limit: 4.0,
+                    dashes: Vec::new(),
+                    dash_offset: 0.0,
+                    width_profile: None,
+                },
+            });
+            nodes.push(node(line, stroke, &[("geometry", path)]));
+            nodes.push(node(
+                group,
+                NodeKind::Composite(composite::Composite {
+                    blend: normal.clone(),
+                    opacity: 1.0,
+                }),
+                &[("under", drawn), ("over", line)],
+            ));
+            asked.extend([line, group]);
+            over = group;
+        }
+        let mut inputs = vec![("under", top), ("over", over)];
+        inputs.extend(
+            [(1, 12), (2, 16), (3, 21)]
+                .iter()
+                .find(|m| m.0 == k % 5)
+                .map(|m| ("mask", m.1)),
+        );
         nodes.push(node(
             laid,
             NodeKind::Composite(composite::Composite {
                 blend: Blend { mode, space },
                 opacity: 0.4 + 0.1 * (k % 7) as f32,
             }),
-            &[("under", top), ("over", drawn)],
+            &inputs,
         ));
         top = laid;
     }
-    request_at(graph(nodes, top), on(session), Time::ZERO)
+    let request = request_at(graph(nodes, top), on(session), Time::ZERO);
+    (request, asked)
 }
 
-/// Sixty fills and strokes drawn as their composites lay them (validation off)
-/// are the very bits of each made by itself, being an output too; a region is
-/// that picture, cut; a cache keeps none of them.
+/// Sixty layers of paths, ramps, groups and clips drawn as their composites lay
+/// them (validation off) are the very bits of each made by itself, being an
+/// output too; a region is that picture, cut; a cache keeps none of them.
 #[test]
 fn a_run_of_paths_is_the_paths_made_alone() {
     let Some(s) = open() else { return };
     let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
-    let runs = if validated() { 0 } else { 60 };
     let request = |roi| {
-        let mut req = paths_request(&s);
+        let mut req = paths_request(&s).0;
         req.roi = Some(roi);
         req
     };
+    let asked = paths_request(&s).1;
+    // Past those, the planes 12, 15, 16 and 21, the solid 17 and the layer 18
+    // are not made either.
+    let runs = if validated() { 0 } else { asked.len() + 6 };
     let mut alone = request(canvas);
-    for k in 0..60u128 {
-        let name = format!("path{k}");
+    for id in asked {
+        let name = format!("node{id}");
         alone.graph.outputs.push(Output {
             name: name.clone(),
-            from: Uid(200 + k),
+            from: Uid(u128::from(id)),
         });
         alone.outputs.push(name);
     }

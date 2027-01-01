@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 use super::card::{self, Card, Targets};
-use super::kernels::PathStep;
+use super::kernels::{PathInk, PathStep};
 use super::mirror::{self, Pipe};
 use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
 use super::{
@@ -19,6 +19,10 @@ use super::{
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
+
+/// A `paths` entry's words (`tpl_paths.wgsl`): a header, where its lists and
+/// data begin, and its picture's corner, width and height.
+const PATH_ENTRY_WORDS: usize = PATH_SHAPE_WORDS as usize + 6;
 
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
@@ -778,6 +782,8 @@ struct Run {
     spans: Vec<[u32; 4]>,
     /// The tiles touched, summed over the records.
     entries: u64,
+    /// Words after the tile lists: a run of paths' entries.
+    tail: Vec<u32>,
 }
 
 /// What a run's records lay.
@@ -794,8 +800,11 @@ enum RunOf {
     Paths {
         /// The picture's descriptor.
         head: [u32; 7],
-        /// Every record's lists and data, end to end.
+        /// Every entry's lists and data, end to end.
         table: Vec<u32>,
+        /// Where each path's lie in it, by its address; held so that no
+        /// other path takes the address while the run is open.
+        placed: HashMap<usize, (Arc<PathInk>, [u32; 2])>,
     },
 }
 
@@ -1049,7 +1058,7 @@ impl Recorder {
             Some(Open::Run(run))
                 if Arc::ptr_eq(&run.on, on)
                     && same(&run.of)
-                    && (HEADER + 2 + run.records.len() + words) as u64
+                    && (HEADER + 2 + run.records.len() + run.tail.len() + words) as u64
                         + 3 * (run.entries + touched)
                         < most =>
             {
@@ -1064,6 +1073,7 @@ impl Recorder {
                     records: Vec::new(),
                     spans: Vec::new(),
                     entries: 0,
+                    tail: Vec::new(),
                 })
             }
         }
@@ -1107,9 +1117,9 @@ impl Recorder {
         Ok(())
     }
 
-    /// One document path laid on `on` (its descriptor `head`) through the
-    /// `paths` kernel, after what is recorded so far, over `area` as
-    /// [`Recorder::stamp`] takes it. It joins the open run on `on` while the
+    /// One layer of document paths laid on `on` (its descriptor `head`)
+    /// through the `paths` kernel, after what is recorded so far, over `area`
+    /// as [`Recorder::stamp`] takes it. It joins the open run on `on` while the
     /// run's words and its table still bind.
     pub(crate) fn path(
         &mut self,
@@ -1118,31 +1128,51 @@ impl Recorder {
         step: PathStep,
         area: [u32; 4],
     ) -> Result<(), PixlError> {
-        let ink = step.ink;
-        let more = ink.lists.len() + ink.data.len();
+        // At most: a path the run holds already adds nothing.
+        let more: usize = step
+            .entries
+            .iter()
+            .map(|(_, ink)| ink.lists.len() + ink.data.len())
+            .sum();
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
+        let words = step.record.len() + 3 + step.entries.len() * PATH_ENTRY_WORDS;
         let mut run = self.run_on(
             on,
-            step.record.len(),
+            words,
             area,
             |of| {
-                matches!(of, RunOf::Paths { head: h, table }
+                matches!(of, RunOf::Paths { head: h, table, .. }
                     if *h == head && (table.len() + more) as u64 <= bound)
             },
             || RunOf::Paths {
                 head,
                 table: Vec::new(),
+                placed: HashMap::new(),
             },
         )?;
         let mut record = step.record;
-        if let RunOf::Paths { table, .. } = &mut run.of {
-            // Where its lists and its data begin: the record's two words
-            // after its header.
-            let at = PATH_SHAPE_WORDS as usize;
-            record[at] = table.len() as u32;
-            table.extend_from_slice(&ink.lists);
-            record[at + 1] = table.len() as u32;
-            table.extend_from_slice(&ink.data);
+        // The entries fit a word: `run_on` holds a run's words to a binding.
+        let first = (run.tail.len() / PATH_ENTRY_WORDS) as u32;
+        let clips = step.entries.len() as u32 - step.paints;
+        record.extend([first, step.paints, clips]);
+        if let Run {
+            of: RunOf::Paths { table, placed, .. },
+            tail,
+            ..
+        } = &mut run
+        {
+            for (corner, ink) in step.entries {
+                let at = placed.entry(Arc::as_ptr(&ink) as usize).or_insert_with(|| {
+                    let lists = table.len() as u32;
+                    table.extend_from_slice(&ink.lists);
+                    let data = table.len() as u32;
+                    table.extend_from_slice(&ink.data);
+                    (ink.clone(), [lists, data])
+                });
+                tail.extend_from_slice(&ink.shape);
+                tail.extend(at.1);
+                tail.extend(corner);
+            }
         }
         self.join(run, &record, area);
         Ok(())
@@ -1162,7 +1192,7 @@ impl Recorder {
                 words.extend([0; 15]);
                 (&STAMPS, fields.to_vec(), from)
             }
-            RunOf::Paths { head, table } => {
+            RunOf::Paths { head, table, .. } => {
                 words.extend(head);
                 // No source stated, and the word that is always 0.
                 words.extend([0; 22]);
@@ -1209,6 +1239,7 @@ impl Recorder {
         words.extend(tiles);
         words.extend(starts);
         words.extend(entries);
+        words.extend(run.tail);
         self.hold(&run.on);
         self.hold(&from);
         let unread = &self.session.dev.unbound_read;
