@@ -138,9 +138,8 @@ fn stroke_node(g: Uid, stroke: &Stroke, canvas: (u32, u32), at: &str, b: &mut Lo
 }
 
 /// Text as `TextShape → TextLayout → GlyphOutlines → VectorFill`. The
-/// document's `Text` fields map as: `font` must be `TextFont::Resource` (the
-/// key and its fallbacks; `Builtin` and `Caller` have no font bytes and are
-/// refused by `font`), `text` and `size_px` into one span (direction
+/// document's `Text` fields map as: `font` is the `TextFont::Resource` key
+/// and its fallbacks, `text` and `size_px` into one span (direction
 /// `FromText`, no features, axes, spacing or language), `at` / `frames` into
 /// a point or a chain of boxes (overflow `Clip`, as the old layer clipped),
 /// the frames' alignment into `align`, lines `Multiple(1.25)` tall (the old
@@ -227,17 +226,12 @@ pub(crate) fn plain_span(text: &str, size_px: f32, font: (&str, &[String])) -> S
 }
 
 /// The span a document layer's text is.
-fn layer_span(text: &str, size_px: f32, font: &TextFont, field: &str) -> Result<Span, PixlError> {
-    match font {
-        TextFont::Resource {
-            key,
-            fallback_fonts,
-        } => Ok(plain_span(text, size_px, (key, fallback_fonts))),
-        TextFont::Builtin | TextFont::Caller(_) => Err(PixlError::invalid(
-            &format!("{field}.font"),
-            "the graph shapes real fonts: state TextFont::Resource with a key in Resources::fonts (Builtin and Caller glyph tables are gone)",
-        )),
-    }
+fn layer_span(text: &str, size_px: f32, font: &TextFont) -> Span {
+    let TextFont::Resource {
+        key,
+        fallback_fonts,
+    } = font;
+    plain_span(text, size_px, (key, fallback_fonts))
 }
 
 fn add_image<T: Into<NodeKind>>(
@@ -413,7 +407,7 @@ fn kind_content(
                 }
             };
             let (fill, outlines) = text_nodes(
-                (layer_span(text, *size_px, font, &field)?, *colour),
+                (layer_span(text, *size_px, font), *colour),
                 (frame, align, None),
                 canvas,
                 &at,
@@ -432,7 +426,7 @@ fn kind_content(
         } => {
             let line = geometry(p, &format!("{at}/path"), b);
             let (fill, outlines) = text_nodes(
-                (layer_span(text, *size_px, font, &field)?, *colour),
+                (layer_span(text, *size_px, font), *colour),
                 (
                     Frame::Path {
                         start_offset: *start_offset,

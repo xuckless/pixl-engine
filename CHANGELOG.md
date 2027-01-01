@@ -59,6 +59,8 @@
 * The text `LayoutSpec` is `TextLayoutSpec`; `SelectiveColour` is `ColourFamily`.
 * `pixels_under_min_dot_nonzero` is `samples_under_min_dot`.
 * `StrokeAlign::Center` and `FrameSiting::Center` are `Centre`.
+* `TextFont::Builtin` and `Caller`, `GlyphFont` and `GlyphDef` are removed: they were
+  always refused. State `TextFont::Resource`.
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.

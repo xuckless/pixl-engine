@@ -432,7 +432,10 @@ fn adjustment_and_text_on_path_are_skipped_with_hidden_nulls() {
                 },
                 size_px: 12.0,
                 colour: [1.0, 0.0, 0.0],
-                font: TextFont::Builtin,
+                font: TextFont::Resource {
+                    key: "made".to_string(),
+                    fallback_fonts: Vec::new(),
+                },
                 start_offset: 0.0,
             },
         )),
@@ -470,7 +473,10 @@ fn text_layer_is_ty5_with_minimal_document() {
                 at: [4.0, 6.0],
                 size_px: 20.0,
                 colour: [1.0, 0.0, 0.0],
-                font: TextFont::Builtin,
+                font: TextFont::Resource {
+                    key: "made".to_string(),
+                    fallback_fonts: Vec::new(),
+                },
                 frames: Vec::new(),
             },
         )),

@@ -245,7 +245,7 @@ pub use design::{
     TokenSet, TokenUsage, TokenUse, TokenValue, Variable, VectorNetwork,
 };
 pub use document::{
-    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GlyphDef, GlyphFont, GradientStopPaint,
+    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GradientStopPaint,
     GroupIsolation, Knot, LayerStyle, LayerTransform, LineCap, LineJoin, LiquifyDab, LiquifyStroke,
     LiveShape, PaintDynamics, PaintTip, PathOp, Pen, PenResponse, PenState, StrokeAlign, Subpath,
     TextAlign, TextFont, TextFrame, TipGrain, TipInk, TipTurn, VectorPaint, VectorPath,

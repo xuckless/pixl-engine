@@ -403,10 +403,9 @@ pub enum ClipSource {
     #[cfg_attr(feature = "schema", schemars(with = "()"))]
     Frames(Arc<dyn FrameSource>),
     /// A line of text at `at` in document pixels. `colour` is linear
-    /// PixlRGB, as every document colour is. `font` is stated: the graph
-    /// shapes real fonts, so it must be `TextFont::Resource { key,
-    /// fallback_fonts }` naming `Resources::fonts` (`Builtin` and `Caller`
-    /// are refused by the lowering, field `font`).
+    /// PixlRGB, as every document colour is. `font` is stated:
+    /// `TextFont::Resource { key, fallback_fonts }` naming
+    /// `Resources::fonts`.
     Title {
         /// The characters; `'
         /// '` breaks the line.

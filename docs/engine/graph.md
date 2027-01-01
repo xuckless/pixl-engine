@@ -741,11 +741,11 @@ enums are named.
 
 Text is shaped by real fonts the caller supplies (`Resources::fonts`,
 `crate::text::FontData::parse`, its format stated), through `Value::Glyphs`. The built-in
-single-stroke font and the caller `GlyphFont` path are gone from the graph;
+single-stroke font and the caller's glyph tables are gone;
 `TextOutline` and `TextOnPath` are replaced by the four kinds below. A
 document `Text` / `TextOnPath` layer lowers to `TextShape → TextLayout →
 GlyphOutlines → VectorFill` and must state `TextFont::Resource { key,
-fallback_fonts }` (Builtin and Caller are refused by `kind.font`).
+fallback_fonts }`.
 
 | Kind | Ports → out | Payload (short) | Reach | Replaces |
 |---|---|---|---|---|

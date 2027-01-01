@@ -1514,11 +1514,6 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
             "strokes": dab(), "scale": 0.0}}),
         json!({}),
     );
-    let builtin = layer(
-        json!({"Text": {"text": "A", "at": [0.0, 0.0], "size_px": 8.0, "colour": RED,
-            "font": "Builtin", "frames": []}}),
-        json!({}),
-    );
     let ring = path_of(vec![loop_of([2.0, 2.0, 20.0, 20.0], "Combine")], "NonZero");
     let closed = layer(
         json!({"TextOnPath": {"text": "A", "path": ring, "size_px": 8.0, "colour": RED,
@@ -1568,7 +1563,6 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
             "layers[1].transform",
         ),
         ("a pattern at scale 0", vec![pattern], "scale"),
-        ("a built-in font", vec![builtin], "layers[0].kind.font"),
         ("text along a closed path", vec![closed], "path"),
     ] {
         refused(name, lower([32, 32], layers), field);
