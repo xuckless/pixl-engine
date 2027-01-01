@@ -8,7 +8,8 @@
 //!
 //! Sessions: `raw_drag`, `brush`, `comp_4k`, `timeline_4k`, `voices`,
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
-//! `catalogue`; none named is all of them. `--device` is `both` in a `gpu`
+//! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`; none named
+//! is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
 //!
@@ -53,6 +54,8 @@
 
 #[path = "../tests/common/font.rs"]
 mod font;
+#[path = "sessions/video.rs"]
+mod video;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -2455,7 +2458,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 12] = [
+const SESSIONS: [(&str, Session); 16] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2468,6 +2471,10 @@ const SESSIONS: [(&str, Session); 12] = [
     ("dj", dj),
     ("mix", mix),
     ("catalogue", catalogue),
+    ("scrub", video::scrub),
+    ("play_graded", video::play_graded),
+    ("play_one", video::play_one),
+    ("decode_play", video::decode_play),
 ];
 
 fn main() -> Res<()> {
