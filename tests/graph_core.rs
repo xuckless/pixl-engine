@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pixl_engine::graph::nodes::anim::path_point::PathPoint;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
@@ -22,10 +23,10 @@ use pixl_engine::graph::query::{
 };
 use pixl_engine::graph::value::{ImagePlane, SceneContent, SceneNode, SceneValue, Shading};
 use pixl_engine::graph::{
-    ColourState, Curve, Edit, EvalCx, Graph, Input, Inputs, Node, NodeKind, Op, Output, ParamCurve,
-    Placement, PlanCx, PlaneRole, PlaneValue, PluginNode, PluginOp, PortSpec, Reach, Rect,
-    Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, ValueType,
-    apply_edits, render,
+    Brings, ColourState, Curve, Edit, EvalCx, Graph, ImageValue, Input, Inputs, Node, NodeKind, Op,
+    Output, ParamCurve, Pixels, Placement, PlanCx, PlaneRole, PlaneValue, PluginNode, PluginOp,
+    PortSpec, Reach, Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
+    ValueType, apply_edits, render,
 };
 use pixl_engine::{
     FillRule, Knot, PathOp, PixlError, Rational, Resampler, Subpath, Threads, Time, VectorPath,
@@ -786,6 +787,94 @@ fn a_cached_source_is_read_once_and_cut_to_what_is_asked() {
                         assert_eq!(kept, want, "{what}");
                     }
                 }
+            }
+        }
+    }
+}
+
+// ── A source over zooms ─────────────────────────────────────────────────────
+
+/// A 16 × 12 source that counts its reads and says it was counted.
+struct Counted(Arc<AtomicUsize>);
+
+impl PluginOp for Counted {
+    fn build(&self, _: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError> {
+        Ok(Arc::new(Counted(self.0.clone())))
+    }
+}
+
+impl Op for Counted {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+    fn extent(&self, _: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Rect::new(0, 0, 16, 12)))
+    }
+    fn reach(&self, _: Rect, _: usize, _: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn brings(&self) -> Brings {
+        Brings::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, _: &Inputs) -> Result<Value, PixlError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        cx.detail = Some("counted".into());
+        let rect = cx.rect.unwrap();
+        let rgb = (0..rect.pixels() * 3).map(|i| (i % 7) as f32 / 7.0);
+        Ok(Value::Image(Arc::new(ImageValue::new(
+            rect,
+            3,
+            Pixels::Cpu(rgb.collect()),
+            None,
+            DISPLAY,
+        ))))
+    }
+}
+
+/// With room for its own size, a source is read once whatever proxy scales and
+/// full sizes are rendered, in either order, to the bits a render without a
+/// cache makes; without that room each new scale reads it.
+#[test]
+fn a_source_is_read_once_over_zooms() {
+    let zoomed = [(1, 2), (1, 4), (3, 4), (1, 1)];
+    let full_first = [(1, 1), (1, 2), (1, 4), (3, 4)];
+    // The budget, and whether the whole (16 × 12 × 16 = 3072 bytes) fits it.
+    for (budget, fits) in [(1 << 20, true), (3000, false)] {
+        for scales in [zoomed, full_first] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::new(Counted(reads.clone())) as Arc<dyn PluginOp>;
+            let cache = RenderCache::new(budget);
+            let run = |(num, den): (i64, i64), op: &Arc<dyn PluginOp>, cache| {
+                let source = NodeKind::Plugin(PluginNode {
+                    id: "counted".into(),
+                    params: serde_json::Value::Null,
+                });
+                let res = Resources {
+                    plugins: HashMap::from([("counted".to_string(), op.clone())]),
+                    ..Resources::empty()
+                };
+                let mut req = request(graph(vec![node(1, source, &[])], 1), res);
+                req.scale = Rational { num, den };
+                req.cache = cache;
+                let mut report = render(req).unwrap();
+                let made = samples(&report.outputs.remove(0).1);
+                (made, report.nodes.remove(0))
+            };
+            for (k, scale) in scales.into_iter().enumerate() {
+                let what = format!("budget {budget}, {scales:?}, {scale:?}");
+                let (kept, said) = run(scale, &counted, Some(cache.clone()));
+                let fresh = Arc::new(Counted(Arc::new(AtomicUsize::new(0)))) as Arc<dyn PluginOp>;
+                assert_eq!(kept, run(scale, &fresh, None).0, "{what}");
+                let want = if fits { 1 } else { k + 1 };
+                assert_eq!(reads.load(Ordering::SeqCst), want, "{what}");
+                // Only the full size after a zoom is the node's own kept output.
+                let hit = fits && scale == (1, 1) && k > 0;
+                assert_eq!(said.cache_hit, hit, "{what}");
+                let detail = (!hit).then_some("counted");
+                assert_eq!(said.detail.as_deref(), detail, "{what}");
             }
         }
     }
