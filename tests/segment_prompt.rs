@@ -175,7 +175,7 @@ fn source_chain(
                 SourceColour::Embedded
             } else {
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 }
             };
             let gain_map = gain_map.map(|m| match m {
@@ -1362,8 +1362,8 @@ fn road() -> Image {
             },
             encode: png_encode(),
             metadata: MetadataPolicy::strip_all(),
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: true,
                 gamut: pixl_engine::ConvertGamut::Clip,

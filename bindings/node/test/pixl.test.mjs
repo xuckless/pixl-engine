@@ -29,7 +29,7 @@ const convert = (width, height) => ({
   pixel: { depth: null, channels: null },
   encode: { Png: { compression: "Fast", filter: "NoFilter" } },
   metadata: { exif: false, icc: true, xmp: false, iptc: false },
-  color: "Preserve",
+  colour: "Preserve",
   raw: null,
   decode_reduce: null,
   upscaler: null,

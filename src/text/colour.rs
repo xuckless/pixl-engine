@@ -107,8 +107,8 @@ impl Meeting {
             M::Overlay => Meeting::Blend(BlendMode::Overlay),
             M::Darken => Meeting::Blend(BlendMode::Darken),
             M::Lighten => Meeting::Blend(BlendMode::Lighten),
-            M::ColorDodge => Meeting::Blend(BlendMode::ColorDodge),
-            M::ColorBurn => Meeting::Blend(BlendMode::ColorBurn),
+            M::ColorDodge => Meeting::Blend(BlendMode::ColourDodge),
+            M::ColorBurn => Meeting::Blend(BlendMode::ColourBurn),
             M::HardLight => Meeting::Blend(BlendMode::HardLight),
             M::SoftLight => Meeting::Blend(BlendMode::SoftLight),
             M::Difference => Meeting::Blend(BlendMode::Difference),
@@ -116,7 +116,7 @@ impl Meeting {
             M::Multiply => Meeting::Blend(BlendMode::Multiply),
             M::Hue => Meeting::Blend(BlendMode::Hue),
             M::Saturation => Meeting::Blend(BlendMode::Saturation),
-            M::Color => Meeting::Blend(BlendMode::Color),
+            M::Color => Meeting::Blend(BlendMode::Colour),
             M::Luminosity => Meeting::Blend(BlendMode::Luminosity),
         }
     }

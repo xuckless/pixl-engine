@@ -293,7 +293,7 @@ fn every_document_layer_moves_once() {
             "opacity": 1.0, "blend": {"mode": "Normal", "space": "LinearWorking"},
             "stages": [{"space": "LinearWorking", "ops": [op]}]}}})
     };
-    let fill = json!({"Fill": {"color": {"r": 0.0, "g": 1.0, "b": 0.0}, "space": "LinearSrgb"}});
+    let fill = json!({"Fill": {"colour": {"r": 0.0, "g": 1.0, "b": 0.0}, "space": "LinearSrgb"}});
     let inside = polygon()["mask"].take();
     let masked_group = json!({"Masked": {"mask": inside, "opacity": 1.0, "ops": [fill]}});
     let grade = adjust(Json::Null, fill.clone());

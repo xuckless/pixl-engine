@@ -57,7 +57,7 @@ fn request(sink: Sink) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

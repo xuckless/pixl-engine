@@ -547,7 +547,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     but `Preserve`'s copy path builds none and would write the lie, and a node
     that passes a description without a transform would label its pixels with
     it. So the check is made right after the decode, on every node or call that
-    honours the profile (`cms::check_embedded`), by the call's field: `color`
+    honours the profile (`cms::check_embedded`), by the call's field: `colour`
     (`Assign` is the override and skips it), `encode` on the repacks,
     `source`, `overlays[i].source.*`, and `inputs` on a caller's image. A new
     call that reads a source's own description calls it before its plan; a new

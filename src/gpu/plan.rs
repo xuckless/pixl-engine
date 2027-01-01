@@ -299,10 +299,10 @@ impl<'a> Planner<'a> {
                     .f("saturation", c.saturation)
                     .v3("luma", crate::color::grade_run::BT709),
             )?,
-            PlannedOp::AddColor { colour, amount, .. } => {
+            PlannedOp::AddColour { colour, amount, .. } => {
                 let add = colour.map(|c| amount * c);
                 match *amount != 0.0 && add.iter().any(|&a| a != 0.0) {
-                    true => op_step(Kernel::AddColor, spec::ADD_COLOR.pack().v3("add", add))?,
+                    true => op_step(Kernel::AddColour, spec::ADD_COLOR.pack().v3("add", add))?,
                     false => None,
                 }
             }
@@ -381,8 +381,8 @@ impl<'a> Planner<'a> {
                 ));
                 None
             }
-            PlannedOp::SelectiveColor(s) if s.is_identity() => None,
-            PlannedOp::SelectiveColor(s) => {
+            PlannedOp::SelectiveColour(s) if s.is_identity() => None,
+            PlannedOp::SelectiveColour(s) => {
                 let adjustments: Vec<f32> = s
                     .adjustments
                     .iter()
@@ -392,7 +392,7 @@ impl<'a> Planner<'a> {
                     })
                     .collect();
                 op_step(
-                    Kernel::SelectiveColor,
+                    Kernel::SelectiveColour,
                     spec::SELECTIVE_COLOR
                         .pack()
                         .u("relative", u32::from(s.relative))
@@ -408,7 +408,7 @@ impl<'a> Planner<'a> {
                 effect = Some(effects::grain(g, &stage_cx)?);
                 None
             }
-            PlannedOp::ColorGrade(c) => {
+            PlannedOp::ColourGrade(c) => {
                 effect = Some(effects::color_grade(c, &stage_cx)?);
                 None
             }

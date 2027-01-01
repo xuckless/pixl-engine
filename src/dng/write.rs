@@ -1517,8 +1517,8 @@ pub(crate) fn linear(
     use crate::request::Depth;
     let Some(primaries) = linear_primaries(described.cicp, described.icc.as_deref()) else {
         return Err(PixlError::invalid(
-            "color",
-            "a linear DNG holds linear light in primaries its ColorMatrix1 states, and this frame is described otherwise — convert to ColorSpaceRef::LinearSrgb or LinearPixlRgb, or keep a linear PixlRGB frame (RawMode::Scene) with ColorPolicy::Preserve",
+            "colour",
+            "a linear DNG holds linear light in primaries its ColorMatrix1 states, and this frame is described otherwise — convert to ColourSpaceRef::LinearSrgb or LinearPixlRgb, or keep a linear PixlRGB frame (RawMode::Scene) with ColourPolicy::Preserve",
         ));
     };
     if img.channels != 3 {

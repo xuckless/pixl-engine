@@ -1289,14 +1289,14 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
         BlendMode::Dissolve,
         BlendMode::Darken,
         BlendMode::Multiply,
-        BlendMode::ColorBurn,
+        BlendMode::ColourBurn,
         BlendMode::LinearBurn,
-        BlendMode::DarkerColor,
+        BlendMode::DarkerColour,
         BlendMode::Lighten,
         BlendMode::Screen,
-        BlendMode::ColorDodge,
+        BlendMode::ColourDodge,
         BlendMode::Add,
-        BlendMode::LighterColor,
+        BlendMode::LighterColour,
         BlendMode::Overlay,
         BlendMode::SoftLight,
         BlendMode::HardLight,
@@ -1310,11 +1310,11 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
         BlendMode::Divide,
         BlendMode::Hue,
         BlendMode::Saturation,
-        BlendMode::Color,
+        BlendMode::Colour,
         BlendMode::Luminosity,
     ];
     let encoded_srgb = GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };
@@ -1589,7 +1589,7 @@ fn case_master() -> Vec<(String, Graph)> {
 
 fn enc_srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -1853,13 +1853,13 @@ fn case_grades() -> Vec<(String, Graph)> {
     add(
         "grade_add_color",
         enc_srgb(),
-        vec![GradeOp::AddColor(AddColor {
-            color: Rgb {
+        vec![GradeOp::AddColour(AddColour {
+            colour: Rgb {
                 r: 0.05,
                 g: 0.03,
                 b: 0.01,
             },
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             amount: 0.6,
         })],
     );
@@ -1867,12 +1867,12 @@ fn case_grades() -> Vec<(String, Graph)> {
         "grade_fill",
         enc_srgb(),
         vec![GradeOp::Fill(Fill {
-            color: Rgb {
+            colour: Rgb {
                 r: 0.6,
                 g: 0.3,
                 b: 0.2,
             },
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         })],
     );
     add(
@@ -1922,7 +1922,7 @@ fn case_grades() -> Vec<(String, Graph)> {
     add(
         "grade_selective_color",
         enc_srgb(),
-        vec![GradeOp::SelectiveColor(SelectiveColor {
+        vec![GradeOp::SelectiveColour(SelectiveColour {
             adjustments: vec![SelectiveAdjustment {
                 colour: ColourFamily::Reds,
                 cyan: 0.2,
@@ -1964,7 +1964,7 @@ fn case_grades() -> Vec<(String, Graph)> {
         ),
         (
             "color_priority",
-            vignette(0.4, VignetteStyle::ColorPriority),
+            vignette(0.4, VignetteStyle::ColourPriority),
         ),
         ("paint_overlay", vignette(0.3, VignetteStyle::PaintOverlay)),
     ] {
@@ -2004,7 +2004,7 @@ fn case_grades() -> Vec<(String, Graph)> {
     add(
         "grade_color_grade",
         enc_srgb(),
-        vec![GradeOp::ColorGrade(ColorGrade {
+        vec![GradeOp::ColourGrade(ColourGrade {
             shadows: Wheel::IDENTITY,
             midtones: Wheel {
                 hue: 120.0,
@@ -2844,7 +2844,7 @@ fn grey_png() -> Vec<u8> {
 fn case_masks() -> Vec<Case> {
     let frame = |name, kind| (name, kind, vec![("frame", 1)]);
     let p3 = || GradeSpace::Encoded {
-        space: ColorSpaceRef::DisplayP3,
+        space: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: true,
     };
@@ -3284,15 +3284,15 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
         ),
         (
             "halation",
-            json!({"Halation": {"amount": 0.6, "threshold": 0.4, "softness": 0.3, "radius": 0.04, "color": red, "space": "LinearSrgb"}}),
+            json!({"Halation": {"amount": 0.6, "threshold": 0.4, "softness": 0.3, "radius": 0.04, "colour": red, "space": "LinearSrgb"}}),
         ),
         (
             "bloom_all",
-            json!({"Bloom": {"amount": 0.4, "radius": 0.05, "source": "All", "color": red, "space": "LinearSrgb"}}),
+            json!({"Bloom": {"amount": 0.4, "radius": 0.05, "source": "All", "colour": red, "space": "LinearSrgb"}}),
         ),
         (
             "bloom_highlights",
-            json!({"Bloom": {"amount": 0.5, "radius": 0.03, "source": {"Highlights": {"threshold": 0.3, "softness": 0.4}}, "color": red, "space": "LinearSrgb"}}),
+            json!({"Bloom": {"amount": 0.5, "radius": 0.03, "source": {"Highlights": {"threshold": 0.3, "softness": 0.4}}, "colour": red, "space": "LinearSrgb"}}),
         ),
         (
             "defringe",
@@ -3322,7 +3322,7 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
         ),
         (
             "denoise",
-            json!({"Denoise": {"luminance": 0.7, "luminance_detail": 0.3, "color": 1.0, "color_detail": 0.5, "reach": 0.1}}),
+            json!({"Denoise": {"luminance": 0.7, "luminance_detail": 0.3, "colour": 1.0, "colour_detail": 0.5, "reach": 0.1}}),
         ),
         (
             "tone_guided",
@@ -4210,7 +4210,7 @@ fn cases_lens(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             let encoded = NodeKind::PixelSource(PixelSource {
                 key: "a".into(),
                 colour: PixelColour::Space {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 },
                 range: SignalRange::Full,
                 alpha: PixelAlpha::Straight,
@@ -5092,7 +5092,7 @@ fn linear_and_pulls(req: RenderRequest) -> (Vec<f32>, Vec<Option<String>>) {
 
 fn p3() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::DisplayP3,
+        space: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }

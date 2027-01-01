@@ -236,7 +236,7 @@ pub struct NoiseEstimate {
     /// The luminance plane.
     pub luminance: f32,
     /// The two chroma-difference planes (red − L and blue − L). Empty for grey.
-    pub color: Vec<f32>,
+    pub colour: Vec<f32>,
 }
 
 /// Counts per bin over `0..=range_max` (`ImageStats::range_max`, 1 unless an
@@ -810,7 +810,7 @@ fn noise<S: Samples>(
     let counted = flagged.then_some(counted.as_slice());
     NoiseEstimate {
         luminance: denoise::noise_sigma(&l, gw, gh, counted, threads),
-        color: if colour == 3 {
+        colour: if colour == 3 {
             vec![
                 denoise::noise_sigma(&red, gw, gh, counted, threads),
                 denoise::noise_sigma(&blue, gw, gh, counted, threads),
@@ -1096,7 +1096,7 @@ fn finish(
         neutral_pixels: whole(counts.neutral),
         noise: noise_estimate.map(|n| NoiseEstimate {
             luminance: in_units(n.luminance as f64),
-            color: n.color.iter().map(|&c| in_units(c as f64)).collect(),
+            colour: n.colour.iter().map(|&c| in_units(c as f64)).collect(),
         }),
         scopes: scoped.transpose()?,
         analyze_ms: 0,

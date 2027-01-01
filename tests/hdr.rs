@@ -378,7 +378,7 @@ fn request(input: InputFormat, source: &str, sink: &str, encode: Encode) -> Conv
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -450,7 +450,7 @@ fn sdr_reference_linear() -> Vec<f32> {
                     source: FileSource::Path(fixture(PNG_SDR)),
                     input: InputFormat::Png,
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,
@@ -552,8 +552,8 @@ fn tone_map_back(
     white: f32,
 ) -> Image {
     convert(ConvertRequest {
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Clip,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(source_peak),
@@ -572,8 +572,8 @@ fn tone_map_back(
     decode_png_bytes(&std::fs::read(out).unwrap())
 }
 
-fn expand(to: ColorSpaceRef, operator: ExpandOperator, peak_nits: f32) -> ColorPolicy {
-    ColorPolicy::Expand {
+fn expand(to: ColourSpaceRef, operator: ExpandOperator, peak_nits: f32) -> ColourPolicy {
+    ColourPolicy::Expand {
         to,
         operator,
         peak_nits,
@@ -594,13 +594,13 @@ fn expanding_the_sdr_original_and_tone_mapping_back_reproduces_it() {
     // which is the resampler's business, not the expansion's.
     let reference = sdr_reference(false);
     for (space, label, transfer) in [
-        (ColorSpaceRef::Rec2100Pq, "pq", 16u8),
-        (ColorSpaceRef::Rec2100Hlg, "hlg", 18u8),
+        (ColourSpaceRef::Rec2100Pq, "pq", 16u8),
+        (ColourSpaceRef::Rec2100Hlg, "hlg", 18u8),
     ] {
         let hdr = scratch(&format!("expanded_{label}.jxl"));
         let report = convert(ConvertRequest {
             pixel: sixteen_bit_rgb(),
-            color: expand(space.clone(), linear_at(HDR_WHITE), 1000.0),
+            colour: expand(space.clone(), linear_at(HDR_WHITE), 1000.0),
             ..request(InputFormat::Png, &fixture(PNG_SDR), &hdr, jxl_lossless())
         })
         .unwrap();
@@ -625,9 +625,9 @@ fn expanding_the_sdr_original_and_tone_mapping_back_reproduces_it() {
         assert_eq!(light.working_white_nits, HDR_WHITE);
 
         let info = probe(Source::Path(hdr.clone())).unwrap();
-        assert!(info.has_cicp && !info.has_icc, "{label}: {}", info.color);
-        assert!(info.transfer.is_hdr(), "{label}: {}", info.color);
-        assert!(info.color.contains(match transfer {
+        assert!(info.has_cicp && !info.has_icc, "{label}: {}", info.colour);
+        assert!(info.transfer.is_hdr(), "{label}: {}", info.colour);
+        assert!(info.colour.contains(match transfer {
             16 => "PQ",
             _ => "HLG",
         }));
@@ -664,7 +664,7 @@ fn an_expanded_png_carries_cicp_and_the_measured_light_level() {
     let _report = convert(ConvertRequest {
         resize: Resize::Scale { factor: 0.25 },
         pixel: sixteen_bit_rgb(),
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &hdr, png_encode())
     })
     .unwrap();
@@ -697,7 +697,7 @@ fn bt2446_puts_sdr_white_at_1000_nits() {
     let _report = convert(ConvertRequest {
         resize: Resize::Scale { factor: 0.25 },
         pixel: sixteen_bit_rgb(),
-        color: expand(ColorSpaceRef::Rec2100Pq, ExpandOperator::Bt2446A, 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, ExpandOperator::Bt2446A, 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &hdr, jxl_lossless())
     })
     .unwrap();
@@ -715,7 +715,7 @@ fn bt2446_puts_sdr_white_at_1000_nits() {
     let _linear_report = convert(ConvertRequest {
         resize: Resize::Scale { factor: 0.25 },
         pixel: sixteen_bit_rgb(),
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &linear, jxl_lossless())
     })
     .unwrap();
@@ -839,8 +839,8 @@ fn linear_expansion_places_white_where_it_is_told() {
 fn assign_replaces_the_description_without_converting() {
     let out = scratch("assigned_p3.png");
     convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::DisplayP3,
         },
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, png_encode())
     })
@@ -891,9 +891,9 @@ fn a_pq_source_graded_up_a_stop_stays_pq_and_comes_back_twice_as_bright() {
 
     let info = probe(Source::Path(out.clone())).unwrap();
     assert!(
-        info.has_cicp && info.transfer.is_hdr() && info.color.contains("PQ"),
+        info.has_cicp && info.transfer.is_hdr() && info.colour.contains("PQ"),
         "{}",
-        info.color
+        info.colour
     );
 
     // Twice the nits everywhere: tone mapped back with twice the white as both
@@ -927,7 +927,7 @@ fn a_pq_grade_stage_enters_and_leaves_through_the_transfer_function() {
         grade: Some(Grade {
             layers: vec![one_layer(vec![GradeStage {
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Rec2100Pq,
+                    space: ColourSpaceRef::Rec2100Pq,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -981,8 +981,8 @@ fn tone_mapping_pq_into_hlg_is_a_remaster_that_round_trips() {
     let hlg = scratch("pq_to_hlg.jxl");
     let report = convert(ConvertRequest {
         pixel: sixteen_bit_rgb(),
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Rec2100Hlg,
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Rec2100Hlg,
             operator: ToneMapOperator::Clip,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(HDR_WHITE),
@@ -1014,11 +1014,11 @@ fn tone_mapping_pq_into_hlg_is_a_remaster_that_round_trips() {
         light.max_cll_nits
     );
     let info = probe(Source::Path(hlg.clone())).unwrap();
-    assert!(info.has_cicp && !info.has_icc, "{}", info.color);
+    assert!(info.has_cicp && !info.has_icc, "{}", info.colour);
     assert!(
-        info.transfer.is_hdr() && info.color.contains("HLG"),
+        info.transfer.is_hdr() && info.colour.contains("HLG"),
         "{}",
-        info.color
+        info.colour
     );
 
     // The HLG was encoded for a 203 cd/m² nominal display (the target peak),
@@ -1110,8 +1110,8 @@ fn hdr_working_is_refused_wherever_nothing_would_use_it() {
     let err = convert(ConvertRequest {
         hdr: hdr_working(),
         grade: identity_grade(),
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Clip,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(HDR_WHITE),
@@ -1143,8 +1143,8 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
     let out = scratch("hdr_pairing.jxl");
     // ConvertTo cannot reach an HDR space.
     let err = convert(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Rec2100Pq,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1158,29 +1158,29 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
     );
     // Expand needs an SDR source…
     let err = convert(ConvertRequest {
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
         ..request(InputFormat::Heif, &fixture(PQ), &out, jxl_lossless())
     })
     .unwrap_err();
     assert_eq!(field_of(err), "inputs");
     // …an HDR target…
     let err = convert(ConvertRequest {
-        color: expand(ColorSpaceRef::Srgb, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Srgb, linear_at(HDR_WHITE), 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, jxl_lossless())
     })
     .unwrap_err();
-    assert_eq!(field_of(err), "color.to");
+    assert_eq!(field_of(err), "colour.to");
     // …sane numbers…
     let err = convert(ConvertRequest {
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(-1.0), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(-1.0), 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, jxl_lossless())
     })
     .unwrap_err();
-    assert_eq!(field_of(err), "color.operator.sdr_white_nits");
+    assert_eq!(field_of(err), "colour.operator.sdr_white_nits");
     // Converting out of PQ is tone mapping by another name, whatever the sink.
     let err = convert(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::Perceptual,
             black_point_compensation: true,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1191,8 +1191,8 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
     assert_eq!(field_of(err), "hdr → sdr");
     // Colour pixels cannot be tagged as grey.
     let err = convert(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::GenericGray22,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::GenericGray22,
             intent: RenderingIntent::Perceptual,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1210,14 +1210,14 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
         "{err:?}"
     );
     let err = convert(ConvertRequest {
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 20_000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 20_000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, jxl_lossless())
     })
     .unwrap_err();
-    assert_eq!(field_of(err), "color.peak_nits");
+    assert_eq!(field_of(err), "colour.peak_nits");
     // …and a sink that can say PQ.
     let err = convert(ConvertRequest {
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
         pixel: PixelSpec {
             depth: Some(Depth::Eight),
             channels: Some(3),
@@ -1244,7 +1244,7 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
         grade: Some(Grade {
             layers: vec![one_layer(vec![GradeStage {
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Rec2100Pq,
+                    space: ColourSpaceRef::Rec2100Pq,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -1267,8 +1267,8 @@ fn assigning_pq_to_sdr_pixels_retags_without_touching_them() {
     let report = convert(ConvertRequest {
         resize: Resize::Scale { factor: 0.25 },
         pixel: sixteen_bit_rgb(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Rec2100Pq,
         },
         hdr: hdr_working(),
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, jxl_lossless())
@@ -1278,11 +1278,11 @@ fn assigning_pq_to_sdr_pixels_retags_without_touching_them() {
     assert!(!has_kind(&report, "GradeOps"));
     assert!(!has_kind(&report, "ToneMap"));
     let info = probe(Source::Path(out)).unwrap();
-    assert!(info.has_cicp && !info.has_icc, "{}", info.color);
+    assert!(info.has_cicp && !info.has_icc, "{}", info.colour);
     assert!(
-        info.transfer.is_hdr() && info.color.contains("PQ"),
+        info.transfer.is_hdr() && info.colour.contains("PQ"),
         "{}",
-        info.color
+        info.colour
     );
 }
 
@@ -1292,7 +1292,7 @@ fn assigning_pq_to_sdr_pixels_retags_without_touching_them() {
 fn every_hdr_path_is_byte_identical_whatever_the_thread_count() {
     let pq_stage = GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -1316,8 +1316,8 @@ fn every_hdr_path_is_byte_identical_whatever_the_thread_count() {
         (
             "tone map with gamut compression, graded, dithered",
             ConvertRequest {
-                color: ColorPolicy::ToneMap {
-                    to: ColorSpaceRef::DisplayP3,
+                colour: ColourPolicy::ToneMap {
+                    to: ColourSpaceRef::DisplayP3,
                     operator: ToneMapOperator::Bt2390,
                     mode: ToneMapMode::PerChannel,
                     source_peak: Peak::Nits(1000.0),
@@ -1351,7 +1351,7 @@ fn every_hdr_path_is_byte_identical_whatever_the_thread_count() {
         (
             "SDR expanded into HLG by BT.2446",
             ConvertRequest {
-                color: expand(ColorSpaceRef::Rec2100Hlg, ExpandOperator::Bt2446A, 1000.0),
+                colour: expand(ColourSpaceRef::Rec2100Hlg, ExpandOperator::Bt2446A, 1000.0),
                 pixel: sixteen_bit_rgb(),
                 grade: Some(Grade {
                     layers: vec![one_layer(vec![lift.clone(), pq_stage])],
@@ -1362,8 +1362,8 @@ fn every_hdr_path_is_byte_identical_whatever_the_thread_count() {
         (
             "SDR expanded into PQ, pushed past the peak and rolled off",
             ConvertRequest {
-                color: ColorPolicy::Expand {
-                    to: ColorSpaceRef::Rec2100Pq,
+                colour: ColourPolicy::Expand {
+                    to: ColourSpaceRef::Rec2100Pq,
                     operator: linear_at(HDR_WHITE),
                     peak_nits: 1000.0,
                     limit: HdrLimit::Rolloff {
@@ -1419,7 +1419,7 @@ fn every_hdr_path_is_byte_identical_whatever_the_thread_count() {
             (
                 bytes,
                 info.peak_nits,
-                info.color_source,
+                info.colour_source,
                 info.transfer,
                 info.has_icc,
                 info.has_cicp,
@@ -1457,8 +1457,8 @@ fn eight_bit_rgb() -> PixelSpec {
 
 #[test]
 fn pq_or_hlg_computed_at_eight_bits_is_refused_by_name() {
-    let tone_map_into_pq = ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Rec2100Pq,
+    let tone_map_into_pq = ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Rec2100Pq,
         operator: ToneMapOperator::Clip,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(1000.0),
@@ -1472,14 +1472,14 @@ fn pq_or_hlg_computed_at_eight_bits_is_refused_by_name() {
             "an expansion at 8 bits",
             ConvertRequest {
                 pixel: eight_bit_rgb(),
-                color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+                colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
                 ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
             },
         ),
         (
             "an expansion of an 8-bit source at the source's depth",
             ConvertRequest {
-                color: expand(ColorSpaceRef::Rec2100Hlg, linear_at(HDR_WHITE), 1000.0),
+                colour: expand(ColourSpaceRef::Rec2100Hlg, linear_at(HDR_WHITE), 1000.0),
                 ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
             },
         ),
@@ -1503,7 +1503,7 @@ fn pq_or_hlg_computed_at_eight_bits_is_refused_by_name() {
             "a remaster into PQ at 8 bits",
             ConvertRequest {
                 pixel: eight_bit_rgb(),
-                color: tone_map_into_pq,
+                colour: tone_map_into_pq,
                 ..request(InputFormat::Heif, &fixture(PQ), "", png_encode())
             },
         ),
@@ -1528,8 +1528,8 @@ fn pq_or_hlg_computed_at_eight_bits_is_refused_by_name() {
 fn eight_bit_pq_file() -> String {
     let report = convert(ConvertRequest {
         sink: Sink::Bytes,
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Rec2100Pq,
         },
         resize: Resize::Scale { factor: 0.25 },
         pixel: eight_bit_rgb(),
@@ -1563,8 +1563,8 @@ fn an_eight_bit_pq_file_still_copies_resizes_and_retags() {
         Depth::Eight
     );
     convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Rec2100Hlg,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Rec2100Hlg,
         },
         ..base()
     })
@@ -1658,7 +1658,7 @@ fn the_headroom_plane_of_pq_test_is_zero_where_the_sdr_original_was_at_or_below_
         InputFormat::Png,
         HDR_WHITE,
         SourceColour::Stated {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
         },
     );
     let stops = light.headroom_stops.unwrap();
@@ -1730,15 +1730,15 @@ fn headroom_is_refused_on_an_sdr_pipeline_and_named_sinks() {
     // A policy that lands in SDR.
     assert_eq!(
         field(ConvertRequest {
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,
             },
             ..base()
         }),
-        "color"
+        "colour"
     );
     // A PQ source without the working-space numbers.
     assert_eq!(field(base()), "hdr");
@@ -1814,7 +1814,7 @@ fn two_stops_under_expand_put_highlights_at_812_nits() {
             } else {
                 sixteen_bit_rgb()
             },
-            color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+            colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
             grade: Some(exposure_grade(2.0)),
             inspect,
             ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
@@ -1828,7 +1828,7 @@ fn two_stops_under_expand_put_highlights_at_812_nits() {
         InputFormat::Png,
         HDR_WHITE,
         SourceColour::Stated {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
         },
     );
     assert!(
@@ -1849,7 +1849,7 @@ fn two_stops_under_expand_put_highlights_at_812_nits() {
         InputFormat::Png,
         HDR_WHITE,
         SourceColour::Stated {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
         },
     );
     // The same picture measured from the plane run's file: that run is
@@ -1883,8 +1883,8 @@ fn a_rolloff_changes_only_what_is_above_its_knee() {
             metadata: MetadataPolicy::strip_all(),
             resize: Resize::Scale { factor: 0.25 },
             pixel: sixteen_bit_rgb(),
-            color: ColorPolicy::Expand {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Expand {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: linear_at(HDR_WHITE),
                 peak_nits: 1000.0,
                 limit,
@@ -1916,7 +1916,7 @@ fn a_rolloff_changes_only_what_is_above_its_knee() {
                 InputFormat::Png,
                 HDR_WHITE,
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Rec2100Pq,
+                    space: ColourSpaceRef::Rec2100Pq,
                 },
             ),
         )
@@ -1978,8 +1978,8 @@ fn every_hdr_limit_field_is_refused_by_name() {
     let expanded = |limit: HdrLimit| ConvertRequest {
         sink: Sink::Bytes,
         pixel: sixteen_bit_rgb(),
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: linear_at(HDR_WHITE),
             peak_nits: 1000.0,
             limit,
@@ -1994,10 +1994,10 @@ fn every_hdr_limit_field_is_refused_by_name() {
         (graded(rolloff(1000.0, 2000.0)), "hdr.limit.knee_nits"),
         (graded(rolloff(900.0, 2000.0)), "hdr.limit.knee_nits"),
         (graded(rolloff(500.0, 1000.0)), "hdr.limit.source_max_nits"),
-        (expanded(rolloff(-1.0, 2000.0)), "color.limit.knee_nits"),
+        (expanded(rolloff(-1.0, 2000.0)), "colour.limit.knee_nits"),
         (
             expanded(rolloff(500.0, 20_000.0)),
-            "color.limit.source_max_nits",
+            "colour.limit.source_max_nits",
         ),
     ];
     for (req, want) in cases {
@@ -2014,7 +2014,7 @@ fn every_hdr_limit_field_is_refused_by_name() {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -2063,12 +2063,12 @@ fn a_screen_blend_in_srgb_inside_an_hdr_pipeline_reads_the_tone_scale() {
         resize: Resize::Scale { factor: 0.25 },
         pixel: sixteen_bit_rgb(),
         grade: Some(screen_layer(srgb())),
-        color: expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
+        colour: expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0),
         ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
     });
     // In the PQ signal itself it is in range, and runs.
     convert(graded_pq(screen_layer(GradeSpace::Encoded {
-        space: ColorSpaceRef::Rec2100Pq,
+        space: ColourSpaceRef::Rec2100Pq,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     })))
@@ -2082,8 +2082,8 @@ fn a_screen_blend_in_srgb_inside_an_hdr_pipeline_reads_the_tone_scale() {
             channels: Some(3),
         },
         grade: Some(screen_layer(srgb())),
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(1000.0),
@@ -2119,7 +2119,7 @@ fn a_linear_curve_shapes_headroom() {
     // No resize, as in `two_stops_under_expand_...`: a linear resample
     // rings past the values the curve shaped, and this test asserts
     // exactly where they land.
-    let expanded = |stages: Vec<GradeStage>, color: ColorPolicy| {
+    let expanded = |stages: Vec<GradeStage>, colour: ColourPolicy| {
         convert(ConvertRequest {
             sink: Sink::Bytes,
             metadata: MetadataPolicy::strip_all(),
@@ -2127,7 +2127,7 @@ fn a_linear_curve_shapes_headroom() {
             grade: Some(Grade {
                 layers: vec![one_layer(stages)],
             }),
-            color,
+            colour,
             ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
         })
     };
@@ -2138,7 +2138,7 @@ fn a_linear_curve_shapes_headroom() {
             ..Primary::IDENTITY
         })],
     };
-    let pq = || expand(ColorSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0);
+    let pq = || expand(ColourSpaceRef::Rec2100Pq, linear_at(HDR_WHITE), 1000.0);
     // White at 4.0 bent down to 2.0 by a point in the headroom: 406 cd/m².
     let report = expanded(
         vec![
@@ -2158,7 +2158,7 @@ fn a_linear_curve_shapes_headroom() {
         InputFormat::Png,
         HDR_WHITE,
         SourceColour::Stated {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
         },
     )
     .max_cll_nits;
@@ -2182,7 +2182,7 @@ fn a_linear_curve_shapes_headroom() {
         InputFormat::Png,
         HDR_WHITE,
         SourceColour::Stated {
-            space: ColorSpaceRef::Rec2100Pq,
+            space: ColourSpaceRef::Rec2100Pq,
         },
     )
     .max_cll_nits;
@@ -2199,7 +2199,7 @@ fn a_linear_curve_shapes_headroom() {
     // In an SDR conversion an sRGB stage's values stop at 1.
     let err = expanded(
         vec![curve(srgb(), &[(0.0, 0.0), (1.0, 1.0), (2.5, 2.0)])],
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
     )
     .unwrap_err();
     assert_eq!(field_of(err), "ops[0].master.points[2].x");
@@ -2211,7 +2211,7 @@ fn a_linear_curve_shapes_headroom() {
 /// (1000 cd/m², `hdr_working`) to BT.2408 graphics white.
 fn rendition(operator: ToneMapOperator, gamut: GamutMap) -> SdrRendition {
     SdrRendition {
-        to: ColorSpaceRef::Srgb,
+        to: ColourSpaceRef::Srgb,
         operator,
         mode: ToneMapMode::PerChannel,
         source_peak_nits: 1000.0,
@@ -2228,7 +2228,7 @@ fn saturation_grade(saturation: f32) -> Grade {
     Grade {
         layers: vec![one_layer(vec![GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -2269,8 +2269,8 @@ fn the_sdr_rendition_of_an_hdr_edit_equals_a_tone_map_of_its_pq_export() {
         let tone_mapped = convert(ConvertRequest {
             source: Source::Bytes(exported),
             sink: Sink::Bytes,
-            color: ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Srgb,
                 operator,
                 mode: ToneMapMode::PerChannel,
                 source_peak: Peak::Nits(1000.0),
@@ -2362,7 +2362,7 @@ fn sdr_is_refused_by_name() {
     // An HDR target is not a rendition for an SDR display.
     let err = convert(ConvertRequest {
         sdr: Some(SdrRendition {
-            to: ColorSpaceRef::Rec2100Pq,
+            to: ColourSpaceRef::Rec2100Pq,
             ..rendition(ToneMapOperator::Bt2390, GamutMap::Clip)
         }),
         ..pq()
@@ -2381,8 +2381,8 @@ fn sdr_is_refused_by_name() {
     // ToneMap already renders for a display.
     let err = convert(ConvertRequest {
         hdr: None,
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(1000.0),
@@ -2472,15 +2472,15 @@ fn the_sdr_preview_of_an_expand_edit_equals_a_tone_map_of_its_pq_export() {
     // An SDR photograph placed into PQ and pushed a stop into the headroom:
     // its SDR preview is the same `sdr` field on the same request, and equals
     // a tone map of the PQ export with the same numbers.
-    let expand_pq = ColorPolicy::Expand {
-        to: ColorSpaceRef::Rec2100Pq,
+    let expand_pq = ColourPolicy::Expand {
+        to: ColourSpaceRef::Rec2100Pq,
         operator: linear_at(HDR_WHITE),
         peak_nits: 1000.0,
         limit: HdrLimit::Clip,
     };
     let base = || ConvertRequest {
         sink: Sink::Bytes,
-        color: expand_pq.clone(),
+        colour: expand_pq.clone(),
         grade: Some(exposure_grade(1.0)),
         resize: Resize::Scale { factor: 0.5 },
         ..request(InputFormat::Png, &fixture(PNG_SDR), "", png_encode())
@@ -2505,8 +2505,8 @@ fn the_sdr_preview_of_an_expand_edit_equals_a_tone_map_of_its_pq_export() {
         let tone_mapped = convert(ConvertRequest {
             source: Source::Bytes(exported),
             sink: Sink::Bytes,
-            color: ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Srgb,
                 operator,
                 mode: ToneMapMode::PerChannel,
                 source_peak: Peak::Nits(1000.0),
@@ -2550,7 +2550,7 @@ fn the_sdr_preview_of_an_expand_edit_equals_a_tone_map_of_its_pq_export() {
 #[test]
 fn a_region_of_an_sdr_rendition_is_the_full_rendition_cut() {
     let srgb = GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };
@@ -2687,9 +2687,9 @@ fn a_pq_jxl_copied_into_avif_carries_nclx_and_no_icc() {
     })
     .unwrap();
     let info = probe(Source::Path(jxl.clone())).unwrap();
-    assert_eq!(info.color_source, ColorSource::Cicp, "{}", info.color);
+    assert_eq!(info.colour_source, ColourSource::Cicp, "{}", info.colour);
     assert!(!info.has_icc, "the JXL was read with libjxl's profile");
-    assert!(info.has_cicp && info.transfer.is_hdr(), "{}", info.color);
+    assert!(info.has_cicp && info.transfer.is_hdr(), "{}", info.colour);
 
     let avif = scratch("pq_enumerated.avif");
     let report = convert(ConvertRequest {
@@ -2715,15 +2715,15 @@ fn a_pq_jxl_copied_into_avif_carries_nclx_and_no_icc() {
     .unwrap();
     assert!(has_kind(&report, "EncodeFile"));
     let info = probe(Source::Path(avif)).unwrap();
-    assert_eq!(info.color_source, ColorSource::Cicp, "{}", info.color);
+    assert_eq!(info.colour_source, ColourSource::Cicp, "{}", info.colour);
     assert!(
         !info.has_icc,
         "the AVIF states an ICC profile beside its nclx"
     );
     assert!(
-        info.has_cicp && info.transfer.is_hdr() && info.color.contains("PQ"),
+        info.has_cicp && info.transfer.is_hdr() && info.colour.contains("PQ"),
         "{}",
-        info.color
+        info.colour
     );
     assert_eq!(info.heif.unwrap().matrix, Some(YCbCrMatrix::Bt2020Ncl));
 }
@@ -2743,7 +2743,7 @@ fn a_lightening_colour_priority_vignette_is_refused_with_headroom_by_its_style()
                     midpoint: 0.4,
                     roundness: 0.0,
                     feather: 0.5,
-                    style: VignetteStyle::ColorPriority,
+                    style: VignetteStyle::ColourPriority,
                     centre: Point { x: 0.5, y: 0.5 },
                     half_size: Point { x: 0.5, y: 0.5 },
                     rotation_degrees: 0.0,
@@ -2842,9 +2842,9 @@ fn lifted_luma_keyed() -> Grade {
     g
 }
 
-fn tone_map_to_srgb() -> ColorPolicy {
-    ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Srgb,
+fn tone_map_to_srgb() -> ColourPolicy {
+    ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Clip,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(1000.0),
@@ -2870,7 +2870,7 @@ fn a_mask_plane_under_a_tone_map_is_the_one_the_picture_applied() {
                 depth: Some(Depth::Eight),
                 channels: if plane { None } else { Some(3) },
             },
-            color: tone_map_to_srgb(),
+            colour: tone_map_to_srgb(),
             grade,
             inspect,
             threads,

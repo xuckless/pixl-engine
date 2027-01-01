@@ -46,14 +46,14 @@ const BLEND_MODES: [BlendMode; 27] = [
     BlendMode::Dissolve,
     BlendMode::Darken,
     BlendMode::Multiply,
-    BlendMode::ColorBurn,
+    BlendMode::ColourBurn,
     BlendMode::LinearBurn,
-    BlendMode::DarkerColor,
+    BlendMode::DarkerColour,
     BlendMode::Lighten,
     BlendMode::Screen,
-    BlendMode::ColorDodge,
+    BlendMode::ColourDodge,
     BlendMode::Add,
-    BlendMode::LighterColor,
+    BlendMode::LighterColour,
     BlendMode::Overlay,
     BlendMode::SoftLight,
     BlendMode::HardLight,
@@ -67,7 +67,7 @@ const BLEND_MODES: [BlendMode; 27] = [
     BlendMode::Divide,
     BlendMode::Hue,
     BlendMode::Saturation,
-    BlendMode::Color,
+    BlendMode::Colour,
     BlendMode::Luminosity,
 ];
 
@@ -249,7 +249,7 @@ impl GraphBuilder {
                     SourceColour::Embedded
                 } else {
                     SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     }
                 };
                 let gain_map = gain_map.map(|m| match m {
@@ -1120,7 +1120,7 @@ fn run_analyze(args: &[String]) -> Result<(), PixlError> {
     if let Some(noise) = &stats.noise {
         println!(
             "noise       luma {:.5}, chroma {:?}",
-            noise.luminance, noise.color
+            noise.luminance, noise.colour
         );
     }
     println!("time        analyze {} ms", stats.analyze_ms);
@@ -1412,13 +1412,13 @@ fn grade_from_flags(args: &[String]) -> Result<Option<Grade>, PixlError> {
     }
     if let Some(v) = numbers::<f32>(args, "--add-color", 4)? {
         // Light of an sRGB colour, added in linear light.
-        linear.push(GradeOp::AddColor(AddColor {
-            color: Rgb {
+        linear.push(GradeOp::AddColour(AddColour {
+            colour: Rgb {
                 r: v[0],
                 g: v[1],
                 b: v[2],
             },
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             amount: v[3],
         }));
     }
@@ -1428,8 +1428,8 @@ fn grade_from_flags(args: &[String]) -> Result<Option<Grade>, PixlError> {
         srgb.push(GradeOp::Denoise(Denoise {
             luminance: f("--denoise").unwrap_or(0.0),
             luminance_detail: 0.5,
-            color: f("--denoise-color").unwrap_or(0.0),
-            color_detail: 0.5,
+            colour: f("--denoise-color").unwrap_or(0.0),
+            colour_detail: 0.5,
             reach: f("--denoise-reach").unwrap_or(DENOISE_REACH),
         }));
     }
@@ -1555,7 +1555,7 @@ fn grade_from_flags(args: &[String]) -> Result<Option<Grade>, PixlError> {
     if !srgb.is_empty() {
         stages.push(GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -1577,7 +1577,7 @@ fn grade_from_flags(args: &[String]) -> Result<Option<Grade>, PixlError> {
                     // display-referred range are refused in linear light, and
                     // sRGB is what a user comparing against an editor means.
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -1827,7 +1827,7 @@ fn mask_from_flags(args: &[String]) -> Result<Option<Mask>, PixlError> {
         .iter()
         .any(|c| matches!(c.shape, MaskShape::Edges(_)) || c.refine.is_some())
         .then_some(GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         });
@@ -2192,7 +2192,7 @@ fn output_sharpen_from_flags(args: &[String]) -> Result<Option<OutputSharpen>, P
     Ok(
         numbers::<f32>(args, "--sharpen-output", 4)?.map(|v| OutputSharpen {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -2429,7 +2429,10 @@ fn run_probe(args: &[String]) -> Result<(), PixlError> {
         info.channels, info.depth, info.bits
     );
     println!("bytes       {}", info.bytes);
-    println!("colour      {} (from {:?})", info.color, info.color_source);
+    println!(
+        "colour      {} (from {:?})",
+        info.colour, info.colour_source
+    );
     if info.transfer.is_hdr() {
         println!("            HDR transfer — SDR sinks will refuse this source");
     }
@@ -2761,7 +2764,7 @@ fn retouch_from_flags(args: &[String]) -> Result<Option<Retouch>, PixlError> {
     }
     let space = match flag(args, "--retouch-space").unwrap_or("srgb") {
         "srgb" => GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -3917,7 +3920,7 @@ fn present(args: &[String], name: &str) -> bool {
 /// `--raw develop | scene | preview`, with the Scene develop's own flags:
 /// `--highlights clip|unclipped|blend|opposed` (clip by default here — the
 /// engine has no default, the CLI picks one), `--raw-wb <kelvin>,<tint>`
-/// (as shot otherwise) and `--raw-denoise <luminance>,<color>`.
+/// (as shot otherwise) and `--raw-denoise <luminance>,<colour>`.
 /// `--raw-half`: develop one pixel per cell of the colour filter array
 /// (each colour the mean of its photosites; no demosaic), half the size.
 fn raw_resolution(args: &[String]) -> RawResolution {
@@ -3992,8 +3995,8 @@ fn raw_mode(args: &[String]) -> Result<Option<RawMode>, PixlError> {
                 Denoise {
                     luminance: n.first().copied().unwrap_or(0.5),
                     luminance_detail: 0.5,
-                    color: n.get(1).copied().unwrap_or(0.5),
-                    color_detail: 0.5,
+                    colour: n.get(1).copied().unwrap_or(0.5),
+                    colour_detail: 0.5,
                     reach: n.get(2).copied().unwrap_or(DENOISE_REACH),
                 }
             }),
@@ -4033,22 +4036,22 @@ fn tone_map_mode(args: &[String], name: &str) -> ToneMapMode {
 }
 
 /// A named space on the command line.
-fn space(name: &str) -> Option<ColorSpaceRef> {
+fn space(name: &str) -> Option<ColourSpaceRef> {
     Some(match name {
-        "srgb" => ColorSpaceRef::Srgb,
-        "p3" | "displayp3" => ColorSpaceRef::DisplayP3,
-        "adobergb" => ColorSpaceRef::AdobeRgb,
-        "rec2020" => ColorSpaceRef::Rec2020,
-        "pq" | "rec2100pq" => ColorSpaceRef::Rec2100Pq,
-        "hlg" | "rec2100hlg" => ColorSpaceRef::Rec2100Hlg,
-        "lineargb" | "linear" => ColorSpaceRef::LinearSrgb,
-        "pixlrgb" => ColorSpaceRef::PixlRgb,
-        "linear-pixlrgb" | "linearpixlrgb" => ColorSpaceRef::LinearPixlRgb,
-        "linear-p3" | "linear-display-p3" | "lineardisplayp3" => ColorSpaceRef::LinearDisplayP3,
-        "grey" | "gray" => ColorSpaceRef::GenericGray22,
-        "acescct" => ColorSpaceRef::AcesCct,
-        "davinci" | "davinci-intermediate" | "di" => ColorSpaceRef::DavinciIntermediate,
-        "pixllog" | "pixl-log" => ColorSpaceRef::PixlLog,
+        "srgb" => ColourSpaceRef::Srgb,
+        "p3" | "displayp3" => ColourSpaceRef::DisplayP3,
+        "adobergb" => ColourSpaceRef::AdobeRgb,
+        "rec2020" => ColourSpaceRef::Rec2020,
+        "pq" | "rec2100pq" => ColourSpaceRef::Rec2100Pq,
+        "hlg" | "rec2100hlg" => ColourSpaceRef::Rec2100Hlg,
+        "lineargb" | "linear" => ColourSpaceRef::LinearSrgb,
+        "pixlrgb" => ColourSpaceRef::PixlRgb,
+        "linear-pixlrgb" | "linearpixlrgb" => ColourSpaceRef::LinearPixlRgb,
+        "linear-p3" | "linear-display-p3" | "lineardisplayp3" => ColourSpaceRef::LinearDisplayP3,
+        "grey" | "gray" => ColourSpaceRef::GenericGray22,
+        "acescct" => ColourSpaceRef::AcesCct,
+        "davinci" | "davinci-intermediate" | "di" => ColourSpaceRef::DavinciIntermediate,
+        "pixllog" | "pixl-log" => ColourSpaceRef::PixlLog,
         _ => return None,
     })
 }
@@ -4390,7 +4393,7 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         _ => RenderingIntent::RelativeColorimetric,
     };
 
-    let color = if let Some(h) = flag(args, "--master") {
+    let colour = if let Some(h) = flag(args, "--master") {
         // The engine's own numbers: the CLI states only the flag, the
         // ceiling and, when given, the peak.
         let peak = match stated(args, "--master-peak")? {
@@ -4441,7 +4444,7 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
                 None => return Err(bad()),
             },
         };
-        ColorPolicy::Master {
+        ColourPolicy::Master {
             headroom: ceiling.is_some(),
             peak,
             ceiling,
@@ -4454,10 +4457,10 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
             }),
         }
     } else if let Some(op) = flag(args, "--expand") {
-        ColorPolicy::Expand {
+        ColourPolicy::Expand {
             to: flag(args, "--color")
                 .and_then(space)
-                .unwrap_or(ColorSpaceRef::Rec2100Pq),
+                .unwrap_or(ColourSpaceRef::Rec2100Pq),
             operator: match op {
                 "bt2446a" | "bt2446" => ExpandOperator::Bt2446A,
                 _ => ExpandOperator::Linear {
@@ -4470,10 +4473,10 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
     } else if let Some(op) = flag(args, "--tonemap") {
         // Every judgement in an HDR → SDR conversion is stated on the command
         // line; the engine takes them as given.
-        ColorPolicy::ToneMap {
+        ColourPolicy::ToneMap {
             to: flag(args, "--color")
                 .and_then(space)
-                .unwrap_or(ColorSpaceRef::Srgb),
+                .unwrap_or(ColourSpaceRef::Srgb),
             operator: match op {
                 "bt2390" => ToneMapOperator::Bt2390,
                 "hable" => ToneMapOperator::Hable,
@@ -4495,7 +4498,7 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
             black_point_compensation: !present(args, "--no-bpc"),
         }
     } else if let Some(to) = flag(args, "--color").and_then(space) {
-        ColorPolicy::ConvertTo {
+        ColourPolicy::ConvertTo {
             to,
             intent,
             black_point_compensation: !present(args, "--no-bpc"),
@@ -4511,9 +4514,9 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
             },
         }
     } else if let Some(to) = flag(args, "--assign").and_then(space) {
-        ColorPolicy::Assign { to }
+        ColourPolicy::Assign { to }
     } else {
-        ColorPolicy::Preserve
+        ColourPolicy::Preserve
     };
 
     let raw = raw_mode(args)?;
@@ -4547,7 +4550,7 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         } else {
             MetadataPolicy::preserve_all()
         },
-        color,
+        colour,
         raw,
         upscaler,
         grade: grade_from_flags(args)?,
@@ -4622,10 +4625,10 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         );
         println!(
             "  colour: {} (source {:?})  icc={} cicp={}",
-            report.color.space,
-            report.color.source,
-            report.color.icc_written,
-            report.color.cicp_written
+            report.colour.space,
+            report.colour.source,
+            report.colour.icc_written,
+            report.colour.cicp_written
         );
         let l = &report.loss;
         println!(
@@ -4686,8 +4689,8 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         info.channels,
         info.depth,
         info.bits,
-        info.color,
-        info.color_source
+        info.colour,
+        info.colour_source
     );
     if raw_samples
         && let Some(node) = report.render.nodes.iter().find(|n| n.kind == "EncodeFile")

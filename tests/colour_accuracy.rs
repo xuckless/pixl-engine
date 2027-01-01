@@ -233,7 +233,7 @@ fn request(raw: Vec<u8>, colour: CameraColour, threads: u32) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(RawMode::Scene {
             white_balance: RawWhiteBalance::AsShot,
             highlights: Highlights::Unclipped,
@@ -315,8 +315,8 @@ fn develop_as(
     let raw = dng::chart_of(camera, &exposure.raw, exposure.neutral, container);
     let mut req = request(raw, colour, threads);
     req.pixel.depth = Some(Depth::F32);
-    req.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::Icc(linear_pixlrgb_icc()),
+    req.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::Icc(linear_pixlrgb_icc()),
     };
     let report = convert(req).map_err(normalize)?;
     let cells = w.chart.reflectances.len();
@@ -627,9 +627,9 @@ fn the_fitter_gives_a_colorimetric_camera_its_own_matrices() {
                 &matrix::diag(camera_white.map(|v| v / tristimulus[1])),
             ),
         );
-        let color = k.map(|row| row.map(|v| v * tristimulus[1] / top));
+        let colour = k.map(|row| row.map(|v| v * tristimulus[1] / top));
         let forward_off = largest_difference(&calibration.forward_matrix, &forward);
-        let color_off = largest_difference(&calibration.color_matrix, &color);
+        let color_off = largest_difference(&calibration.color_matrix, &colour);
         // From a start well away: every free parameter 0.05 off.
         let wrong = forward.map(|row| [row[0] + 0.05, row[1] - 0.05, row[2]]);
         let wrong = std::array::from_fn(|r| {
@@ -1814,8 +1814,8 @@ fn the_fixture_bodies_through_their_real_decode() {
             *resolution = RawResolution::Cell;
         }
         req.pixel.depth = Some(Depth::F32);
-        req.color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Icc(linear_pixlrgb_icc()),
+        req.colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Icc(linear_pixlrgb_icc()),
         };
         convert(req).map_err(normalize).unwrap();
         eprintln!(

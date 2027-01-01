@@ -153,10 +153,10 @@ fn to_working(rgb: Rgb, space: &GradeSpace) -> Result<[f64; 3], PixlError> {
 mod tests {
     use super::*;
     use crate::color::grade::{Blend, Grade, GradeLayer, GradeOp, GradeStage};
-    use crate::color::{ColorSpaceRef, RenderingIntent};
+    use crate::color::{ColourSpaceRef, RenderingIntent};
     use crate::framing::Window;
 
-    fn encoded(space: ColorSpaceRef) -> GradeSpace {
+    fn encoded(space: ColourSpaceRef) -> GradeSpace {
         GradeSpace::Encoded {
             space,
             intent: RenderingIntent::RelativeColorimetric,
@@ -255,21 +255,21 @@ mod tests {
     #[test]
     fn a_pixel_lit_by_a_known_white_gives_that_white_back_in_every_space() {
         let p3_icc = crate::color::cms::icc_bytes(
-            &crate::color::cms::profile_for(&ColorSpaceRef::DisplayP3).unwrap(),
+            &crate::color::cms::profile_for(&ColourSpaceRef::DisplayP3).unwrap(),
         )
         .unwrap();
         let spaces = [
             GradeSpace::LinearWorking,
-            encoded(ColorSpaceRef::Srgb),
-            encoded(ColorSpaceRef::LinearSrgb),
-            encoded(ColorSpaceRef::DisplayP3),
-            encoded(ColorSpaceRef::AdobeRgb),
-            encoded(ColorSpaceRef::Rec2020),
-            encoded(ColorSpaceRef::PixlRgb),
-            encoded(ColorSpaceRef::LinearPixlRgb),
-            encoded(ColorSpaceRef::Rec2100Pq),
-            encoded(ColorSpaceRef::Rec2100Hlg),
-            encoded(ColorSpaceRef::Icc(p3_icc)),
+            encoded(ColourSpaceRef::Srgb),
+            encoded(ColourSpaceRef::LinearSrgb),
+            encoded(ColourSpaceRef::DisplayP3),
+            encoded(ColourSpaceRef::AdobeRgb),
+            encoded(ColourSpaceRef::Rec2020),
+            encoded(ColourSpaceRef::PixlRgb),
+            encoded(ColourSpaceRef::LinearPixlRgb),
+            encoded(ColourSpaceRef::Rec2100Pq),
+            encoded(ColourSpaceRef::Rec2100Hlg),
+            encoded(ColourSpaceRef::Icc(p3_icc)),
         ];
         // The white the op itself treats as the reference, and D65, both
         // map to the identity's neighbourhood; a lit pixel maps to its light.
@@ -329,12 +329,12 @@ mod tests {
         // The op's tint reaches ±0.1 Δuv, which takes in even sRGB's green
         // primary (0.096 off the locus); its blue primary is far outside.
         assert_eq!(
-            field(rgb(0.0, 0.0, 1.0), encoded(ColorSpaceRef::Srgb)),
+            field(rgb(0.0, 0.0, 1.0), encoded(ColourSpaceRef::Srgb)),
             "rgb",
             "sRGB's blue primary is not a neutral under any light the op can name"
         );
         assert_eq!(
-            field(rgb(0.5, 0.5, 0.5), encoded(ColorSpaceRef::GenericGray22)),
+            field(rgb(0.5, 0.5, 0.5), encoded(ColourSpaceRef::GenericGray22)),
             "space"
         );
     }

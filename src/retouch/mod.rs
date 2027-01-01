@@ -1336,22 +1336,22 @@ fn model_moves(
     field: &str,
 ) -> Result<ModelMoves, PixlError> {
     use crate::color::cms::{self, SpaceMove};
-    use crate::color::{ColorSpaceRef, RenderingIntent};
+    use crate::color::{ColourSpaceRef, RenderingIntent};
     let (into, out) = match model.model_space {
         crate::ai::ModelSpace::Srgb => {
             let profile = if grey {
                 cms::source_profile(
-                    &crate::color::resolve(None, None, ColorSpaceRef::Srgb),
+                    &crate::color::resolve(None, None, ColourSpaceRef::Srgb),
                     true,
                 )?
             } else {
-                cms::profile_for(&ColorSpaceRef::Srgb)?
+                cms::profile_for(&ColourSpaceRef::Srgb)?
             };
             let ch = if grey { 1 } else { 3 };
             let intent = RenderingIntent::RelativeColorimetric;
             (
-                SpaceMove::into_space(Some(&ColorSpaceRef::Srgb), &profile, ch, intent, true)?,
-                SpaceMove::out_of_space(Some(&ColorSpaceRef::Srgb), &profile, ch, intent, true)?,
+                SpaceMove::into_space(Some(&ColourSpaceRef::Srgb), &profile, ch, intent, true)?,
+                SpaceMove::out_of_space(Some(&ColourSpaceRef::Srgb), &profile, ch, intent, true)?,
             )
         }
         // `InpainterRef::validate` refuses it first; this keeps the

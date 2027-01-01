@@ -5,7 +5,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::{
-    convert, Blend, ColorSpaceRef, ConvertRequest, Grade, GradeLayer, GradeOp, GradeSpace,
+    convert, Blend, ColourSpaceRef, ConvertRequest, Grade, GradeLayer, GradeOp, GradeSpace,
     GradeStage, InputFormat, LutRef, OutOfDomain, RenderingIntent,
 };
 use pixl_engine_fuzz::{request, tiff_rgb8};
@@ -30,7 +30,7 @@ fuzz_target!(|data: &[u8]| {
                 blend: Blend::NORMAL,
                 stages: vec![GradeStage {
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },

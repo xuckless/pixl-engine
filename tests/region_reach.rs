@@ -234,7 +234,7 @@ fn request(grade: Option<Grade>, region: Option<Region>) -> ConvertRequest {
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade,
@@ -404,7 +404,7 @@ fn convert_error(req: ConvertRequest) -> String {
 
 fn encoded() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -464,12 +464,12 @@ fn halation(radius: f32) -> GradeOp {
         threshold: 0.55,
         softness: 0.2,
         radius,
-        color: Rgb {
+        colour: Rgb {
             r: 1.0,
             g: 0.35,
             b: 0.05,
         },
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
     })
 }
 
@@ -479,12 +479,12 @@ fn bloom(radius: f32, source: BloomSource) -> GradeOp {
         amount: 0.5,
         radius,
         source,
-        color: Rgb {
+        colour: Rgb {
             r: 1.0,
             g: 0.92,
             b: 0.8,
         },
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
     })
 }
 
@@ -855,8 +855,8 @@ fn the_ops_that_measure_report_inexact_and_their_windows_counted() {
                 vec![vec![GradeOp::Denoise(Denoise {
                     luminance: 0.5,
                     luminance_detail: 0.5,
-                    color: 0.3,
-                    color_detail: 0.5,
+                    colour: 0.3,
+                    colour_detail: 0.5,
                     reach: 0.02,
                 })]],
                 None,
@@ -987,7 +987,7 @@ fn region_and_reach_refusals_are_by_field() {
             limit: HdrLimit::Clip,
         }),
         sdr: Some(SdrRendition {
-            to: ColorSpaceRef::Srgb,
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak_nits: 1000.0,
@@ -1035,7 +1035,7 @@ fn the_sdr_looks_edge_is_stated() {
                 limit: HdrLimit::Clip,
             }),
             sdr: Some(SdrRendition {
-                to: ColorSpaceRef::Srgb,
+                to: ColourSpaceRef::Srgb,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::PerChannel,
                 source_peak_nits: 1000.0,
@@ -1079,8 +1079,8 @@ fn a_regions_denoise_runs_the_frames_levels() {
     let grade = Some(one(vec![GradeOp::Denoise(Denoise {
         luminance: 0.6,
         luminance_detail: 0.5,
-        color: 0.4,
-        color_detail: 0.5,
+        colour: 0.4,
+        colour_detail: 0.5,
         reach: 0.02,
     })]));
     let s = setup(grade);
@@ -1213,7 +1213,7 @@ fn a_region_with_an_sdr_look_is_the_full_render_cut_at_its_reach() {
             limit: HdrLimit::Clip,
         }),
         sdr: Some(SdrRendition {
-            to: ColorSpaceRef::Srgb,
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak_nits: 1000.0,

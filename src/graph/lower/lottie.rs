@@ -40,7 +40,7 @@ use crate::cancel::{Cancel, CancelToken};
 use crate::color::cms::SpaceMove;
 use crate::color::grade::{Blend, BlendMode, GradeSpace};
 use crate::color::mask::MaskMode;
-use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::document::{
     FillRule, Knot, LineCap, LineJoin, PathOp, StrokeAlign, Subpath, VectorPaint, VectorPath,
     VectorStroke,
@@ -241,7 +241,7 @@ pub fn graph_from_lottie(
         pictures: &request.pictures,
         fonts: &request.fonts,
         to_linear: Rc::new(SpaceMove::out_of_named(
-            &ColorSpaceRef::Srgb,
+            &ColourSpaceRef::Srgb,
             3,
             RenderingIntent::RelativeColorimetric,
             false,
@@ -1149,15 +1149,15 @@ impl<'a> Lowering<'a> {
             BlendMode::Overlay,
             BlendMode::Darken,
             BlendMode::Lighten,
-            BlendMode::ColorDodge,
-            BlendMode::ColorBurn,
+            BlendMode::ColourDodge,
+            BlendMode::ColourBurn,
             BlendMode::HardLight,
             BlendMode::SoftLight,
             BlendMode::Difference,
             BlendMode::Exclusion,
             BlendMode::Hue,
             BlendMode::Saturation,
-            BlendMode::Color,
+            BlendMode::Colour,
             BlendMode::Luminosity,
         ];
         let stated = whole(layer, "bm").unwrap_or(0);
@@ -1167,7 +1167,7 @@ impl<'a> Lowering<'a> {
             Some(mode) => Blend {
                 mode: *mode,
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -1471,7 +1471,7 @@ impl<'a> Lowering<'a> {
             SourceColour::Embedded
         } else {
             SourceColour::Stated {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
             }
         };
         tag(&mut image, &colour, "colour")?;

@@ -26,9 +26,9 @@ fn pixlrgb_icc() -> Vec<u8> {
     std::fs::read(root("docs/pixlrgb/PixlRGB.icc")).unwrap()
 }
 
-fn into_pixlrgb() -> ColorPolicy {
-    ColorPolicy::ConvertTo {
-        to: ColorSpaceRef::Icc(pixlrgb_icc()),
+fn into_pixlrgb() -> ColourPolicy {
+    ColourPolicy::ConvertTo {
+        to: ColourSpaceRef::Icc(pixlrgb_icc()),
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
         gamut: pixl_engine::ConvertGamut::Clip,
@@ -48,7 +48,7 @@ fn request(source: Source, input: InputFormat, encode: Encode, depth: Depth) -> 
         },
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -77,7 +77,7 @@ fn request(source: Source, input: InputFormat, encode: Encode, depth: Depth) -> 
 fn photo(encode: Encode, depth: Depth) -> ConvertRequest {
     ConvertRequest {
         resize: Resize::Scale { factor: 0.125 },
-        color: into_pixlrgb(),
+        colour: into_pixlrgb(),
         ..request(
             Source::Path(root("tests/images/jpeg_test.jpeg")),
             InputFormat::Jpeg,
@@ -91,8 +91,8 @@ fn photo(encode: Encode, depth: Depth) -> ConvertRequest {
 /// yardstick a codec's loss in PixlRGB is held to.
 fn p3(encode: Encode) -> ConvertRequest {
     ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -265,8 +265,8 @@ fn eight_bit_pixlrgb_is_refused_by_pixel_depth() {
     };
     refused(photo(png(), Depth::Eight));
     refused(photo(avif(8, false, YCbCrMatrix::Bt709), Depth::Eight));
-    let named = |to: ColorSpaceRef, depth| ConvertRequest {
-        color: ColorPolicy::ConvertTo {
+    let named = |to: ColourSpaceRef, depth| ConvertRequest {
+        colour: ColourPolicy::ConvertTo {
             to,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
@@ -274,8 +274,8 @@ fn eight_bit_pixlrgb_is_refused_by_pixel_depth() {
         },
         ..photo(png(), depth)
     };
-    refused(named(ColorSpaceRef::PixlRgb, Depth::Eight));
-    refused(named(ColorSpaceRef::LinearPixlRgb, Depth::Eight));
+    refused(named(ColourSpaceRef::PixlRgb, Depth::Eight));
+    refused(named(ColourSpaceRef::LinearPixlRgb, Depth::Eight));
     let scene = |depth| ConvertRequest {
         resize: Resize::Scale { factor: 0.25 },
         raw: Some(RawMode::Scene {
@@ -305,13 +305,13 @@ fn eight_bit_pixlrgb_is_refused_by_pixel_depth() {
     // own s15.16 numbers computing the pixels, so sample for sample the
     // render by the profile.
     let (by_name, icc) = read_back(
-        written(named(ColorSpaceRef::PixlRgb, Depth::Sixteen)),
+        written(named(ColourSpaceRef::PixlRgb, Depth::Sixteen)),
         InputFormat::Png,
     );
     assert_eq!(icc, Some(pixlrgb_icc()));
     assert!(by_name == by_profile);
     let (_, icc) = read_back(
-        written(named(ColorSpaceRef::LinearPixlRgb, Depth::Sixteen)),
+        written(named(ColourSpaceRef::LinearPixlRgb, Depth::Sixteen)),
         InputFormat::Png,
     );
     assert!(icc.is_some_and(|i| i == written_linear_profile()));
@@ -349,7 +349,7 @@ fn a_pixlrgb_avif_at_10_and_12_bits_reads_back() {
             Depth::Sixteen,
         ));
         let info = probe(Source::Bytes(file.clone())).unwrap();
-        assert!(info.has_icc && !info.has_cicp, "{bits}: {}", info.color);
+        assert!(info.has_icc && !info.has_cicp, "{bits}: {}", info.colour);
         let heif = info.heif.as_ref().unwrap();
         assert_eq!(heif.bit_depth, bits);
         assert_eq!(heif.matrix, Some(YCbCrMatrix::Identity));

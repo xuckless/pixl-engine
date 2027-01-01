@@ -27,7 +27,7 @@ use img_parts::Bytes;
 use img_parts::jpeg::{Jpeg, JpegSegment};
 
 use super::{GainMapEncode, Metadata, iso, mpf, xmp};
-use crate::color::{ColorSpaceRef, cms, hdr};
+use crate::color::{ColourSpaceRef, cms, hdr};
 use crate::error::PixlError;
 use crate::jpeg_sys;
 use crate::metadata;
@@ -100,7 +100,7 @@ pub(crate) fn make(
     (w, h): (u32, u32),
     white_nits: f32,
     profile: &Profile,
-    known: Option<&ColorSpaceRef>,
+    known: Option<&ColourSpaceRef>,
     fit: Option<Fit>,
     threads: usize,
 ) -> Result<Made, PixlError> {
@@ -431,7 +431,7 @@ mod tests {
         };
         let white = 203.0;
         let master = [1.0, 3.0, 4.0, 1.0].map(|k| k * white);
-        let profile = cms::grey_profile_for(&ColorSpaceRef::Srgb).unwrap();
+        let profile = cms::grey_profile_for(&ColourSpaceRef::Srgb).unwrap();
         for (fit, codes, top) in [
             (None, [0, 202, 255, 0], 2.0),
             (Some(Fit { ceiling: 2.0 }), [0, 255, 255, 0], 1.0),
@@ -445,7 +445,7 @@ mod tests {
                 (4, 1),
                 white,
                 &profile,
-                Some(&ColorSpaceRef::Srgb),
+                Some(&ColourSpaceRef::Srgb),
                 fit,
                 1,
             )

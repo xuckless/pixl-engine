@@ -22,7 +22,7 @@ use crate::color::mask::{
 };
 use std::sync::Arc;
 
-use crate::color::{ColorSpaceRef, cms, hdr, pixlrgb};
+use crate::color::{ColourSpaceRef, cms, hdr, pixlrgb};
 use crate::color::{mask_raster, mask_snap, mask_stroke};
 use crate::error::PixlError;
 use crate::framing::Window;
@@ -832,7 +832,7 @@ pub(crate) fn plan_space(
     grey: bool,
     hdr_scale: Option<HdrScale>,
 ) -> Result<SpacePlan, PixlError> {
-    let luma_for = |s: &ColorSpaceRef| {
+    let luma_for = |s: &ColourSpaceRef| {
         if grey {
             [1.0, 0.0, 0.0]
         } else {

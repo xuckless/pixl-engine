@@ -177,7 +177,7 @@ fn source_chain(
                 SourceColour::Embedded
             } else {
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 }
             };
             let gain_map = gain_map.map(|m| match m {
@@ -554,7 +554,7 @@ fn request(source: Source, input: InputFormat) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -1404,8 +1404,8 @@ fn every_hdr_chain_refusal_names_its_field() {
     assert_eq!(
         refused(convert(ConvertRequest {
             hdr: None,
-            color: ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Srgb,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::MaxRgb,
                 source_peak: Peak::Nits(1000.0),

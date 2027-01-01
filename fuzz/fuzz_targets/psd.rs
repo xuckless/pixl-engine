@@ -7,12 +7,12 @@
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::graph::lower::layered_files::graph_from_psd;
 use pixl_engine::graph::nodes::pipeline::SourceColour;
-use pixl_engine::{ColorSpaceRef, InputFormat, graph::Uid};
+use pixl_engine::{ColourSpaceRef, InputFormat, graph::Uid};
 use pixl_engine_fuzz::{LIMITS, probe_and_convert, render_layers};
 
 fuzz_target!(|data: &[u8]| {
     probe_and_convert(data, InputFormat::Psd);
-    let space = ColorSpaceRef::Srgb;
+    let space = ColourSpaceRef::Srgb;
     let made = graph_from_psd(
         data,
         &SourceColour::Stated {

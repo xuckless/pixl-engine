@@ -8,7 +8,7 @@
 use lcms2::Profile;
 
 use crate::color::mask::MaskBounds;
-use crate::color::{Cicp, ColorSpaceRef, GamutMap, RenderingIntent, Resolved, cms, dither, hdr};
+use crate::color::{Cicp, ColourSpaceRef, GamutMap, RenderingIntent, Resolved, cms, dither, hdr};
 use crate::error::PixlError;
 use crate::framing;
 use crate::image::Image;
@@ -23,17 +23,17 @@ pub struct Plan {
     /// The space `resolved`'s profile is built from, when it is a built-in
     /// one: its float ends are computed analytically, to lcms2's own
     /// numbers.
-    src_space: Option<ColorSpaceRef>,
+    src_space: Option<ColourSpaceRef>,
 }
 
 /// Bytes for a named space: a caller-supplied profile is embedded verbatim
 /// rather than rebuilt, so nothing about it is lost in translation, and
 /// PixlRGB is the published profile (`docs/pixlrgb/`), its ID included.
-pub(crate) fn icc_for(space: &ColorSpaceRef) -> Result<Vec<u8>, PixlError> {
+pub(crate) fn icc_for(space: &ColourSpaceRef) -> Result<Vec<u8>, PixlError> {
     match space {
-        ColorSpaceRef::Icc(bytes) => Ok(bytes.clone()),
-        ColorSpaceRef::PixlRgb => cms::pixlrgb_icc(false),
-        ColorSpaceRef::LinearPixlRgb => cms::pixlrgb_icc(true),
+        ColourSpaceRef::Icc(bytes) => Ok(bytes.clone()),
+        ColourSpaceRef::PixlRgb => cms::pixlrgb_icc(false),
+        ColourSpaceRef::LinearPixlRgb => cms::pixlrgb_icc(true),
         _ => cms::icc_bytes(&cms::profile_for(space)?),
     }
 }
@@ -42,10 +42,10 @@ pub(crate) fn icc_for(space: &ColorSpaceRef) -> Result<Vec<u8>, PixlError> {
 /// builds it from a space: an embedded profile comes first there, and is a
 /// built-in space only when it is PixlRGB's own, byte for byte (so a PixlRGB
 /// file takes the analytic moves as a profile PIXL built does).
-fn known_space(resolved: &Resolved) -> Option<ColorSpaceRef> {
+fn known_space(resolved: &Resolved) -> Option<ColourSpaceRef> {
     match resolved.icc.as_deref() {
-        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColorSpaceRef::LinearPixlRgb),
-        Some(icc) if cms::is_pixlrgb(icc) => Some(ColorSpaceRef::PixlRgb),
+        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColourSpaceRef::LinearPixlRgb),
+        Some(icc) if cms::is_pixlrgb(icc) => Some(ColourSpaceRef::PixlRgb),
         Some(_) => None,
         None => resolved.space.clone(),
     }
@@ -99,12 +99,15 @@ impl Plan {
 /// enhance chain reads it: `meta` names the frame's description (linear
 /// PixlRGB on the graph), nothing is converted and nothing is written.
 pub(crate) fn plan_working(meta: &Meta, channels: u8) -> Result<Plan, PixlError> {
-    let resolved =
-        crate::color::resolve(meta.icc.as_deref(), meta.cicp, ColorSpaceRef::LinearPixlRgb);
+    let resolved = crate::color::resolve(
+        meta.icc.as_deref(),
+        meta.cicp,
+        ColourSpaceRef::LinearPixlRgb,
+    );
     cms::check_embedded(
         &resolved,
         resize::colour_channels(channels),
-        "color",
+        "colour",
         "the frame's description does not fit its channels",
     )?;
     Ok(Plan {
@@ -404,28 +407,28 @@ pub(crate) fn encode_sdr(
 }
 
 /// The colour space PIXL assumes for a format that carries no description.
-pub fn fallback_for(format: crate::request::InputFormat) -> ColorSpaceRef {
+pub fn fallback_for(format: crate::request::InputFormat) -> ColourSpaceRef {
     use crate::request::InputFormat as F;
     match format {
         // Every one of these is sRGB by documented convention when untagged.
         F::Jpeg | F::Png | F::Heif | F::Jxl | F::Tiff | F::WebP | F::Psd | F::Gif => {
-            ColorSpaceRef::Srgb
+            ColourSpaceRef::Srgb
         }
         // `RawMode::Develop` places a frame in sRGB (and says so); a Scene
         // frame states linear PixlRGB itself, by PIXL's profile.
-        F::Raw => ColorSpaceRef::Srgb,
+        F::Raw => ColourSpaceRef::Srgb,
         // Never asked: a render from a cache plans with its original's
         // format, which the cache records.
-        F::MasterCache => ColorSpaceRef::Srgb,
+        F::MasterCache => ColourSpaceRef::Srgb,
     }
 }
 
 /// Where an SDR egress lands, and how: the destination, and a gamut
 /// compression into a target's own primaries when one was asked for.
 pub(crate) struct SdrTarget<'a> {
-    pub compress: Option<(&'a ColorSpaceRef, GamutMap)>,
+    pub compress: Option<(&'a ColourSpaceRef, GamutMap)>,
     pub dst: &'a Profile,
-    pub dst_space: Option<&'a ColorSpaceRef>,
+    pub dst_space: Option<&'a ColourSpaceRef>,
     pub intent: RenderingIntent,
     pub black_point_compensation: bool,
 }

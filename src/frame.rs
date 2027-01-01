@@ -1014,7 +1014,7 @@ impl Encoded<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColorSpaceRef;
+    use crate::color::ColourSpaceRef;
 
     const ONE: Threads = Threads::Scoped(1);
     const LEFT: FrameChroma = FrameChroma::Yuv420 {
@@ -1059,7 +1059,7 @@ mod tests {
             layout,
             planes: layout.packed(size.0, size.1).0,
             colour: PixelColour::Space {
-                space: ColorSpaceRef::Rec709,
+                space: ColourSpaceRef::Rec709,
             },
         }
     }

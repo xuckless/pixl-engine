@@ -27,7 +27,7 @@
 //!     pixel: PixelSpec::keep(),
 //!     encode: Encode::JxlLossless { effort: 7, threads: 4 },
 //!     metadata: MetadataPolicy::preserve_all(),
-//!     color: ColorPolicy::Preserve,
+//!     colour: ColourPolicy::Preserve,
 //!     raw: None,
 //!     upscaler: None,
 //!     grade: None,
@@ -212,14 +212,14 @@ pub use analyze::{
 pub use anim::{BezierCurve, BezierKey};
 pub use cancel::Cancel;
 pub use color::grade::{
-    AddColor, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
-    ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, ColourFamily, Curve, CurvePoint,
+    AddColour, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
+    ChannelMixer, ChromaGrain, ClampedSamples, ColourFamily, ColourGrade, Curve, CurvePoint,
     CurveReach, CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill,
     FringeBand, GainBalance, GaussianBlur, Grade, GradeLayer, GradeLayerReport, GradeOp,
     GradeReport, GradeSpace, GradeStage, GradeStageReport, GradientMap, GradientStop, Grain,
     GrainResponse, GuidedBase, Halation, HighPass, HslBands, HslKey, KeyBand, Levels,
     LocalContrast, LocalLaplacianBase, LogWheels, LumaPrimary, LutRef, MotionBlur, OutOfDomain,
-    OutputSharpen, ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor,
+    OutputSharpen, ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColour,
     Sharpen, Threshold, Tone, ToneBase, Vibrance, Vignette, VignetteStyle, Wheel, WhiteBalance,
 };
 pub use color::mask::{
@@ -232,7 +232,7 @@ pub use color::mask::{
 pub use color::master::{Ceiling, MasterFloat, MasterPeak, MasterReach, SdrCompanion};
 pub use color::overlay::{Overlay, OverlayRect};
 pub use color::{
-    Cicp, ColorPolicy, ColorSource, ColorSpaceRef, ConvertGamut, ExpandOperator, GamutMap,
+    Cicp, ColourPolicy, ColourSource, ColourSpaceRef, ConvertGamut, ExpandOperator, GamutMap,
     HdrLimit, HdrWorking, Peak, RenderingIntent, SignalTransfer, ToneMapMode, ToneMapOperator,
 };
 pub use comp::{
@@ -293,7 +293,7 @@ pub use raw_noise::{RawNoiseReport, RawNoiseRequest, RawPlaneReading};
 pub use request::{
     AVIF_GRID_MAX_COUNT, AVIF_SINGLE_MAX_PIXELS, AVIF_SINGLE_MAX_SIDE, AVIF_TILE_MAX, AlphaUpscale,
     AvifTiling, AvifTune, CameraColour, CameraProfile, CheckReport, Chroma, ChromaUpsample,
-    ColorReport, CoreMlCache, CoreMlCacheUse, CoreMlFormat, CoreMlUnits, DecodeReduce, Depth,
+    ColourReport, CoreMlCache, CoreMlCacheUse, CoreMlFormat, CoreMlUnits, DecodeReduce, Depth,
     Dither, DngCompression, DngCrop, DngOpcodeLine, DngOpcodes, DngWritten, Encode, EnhanceStep,
     ExecutionProvider, Highlights, InputFormat, Inspect, JpegReconstruct, LinearDngCompression,
     LossReport, MaskProbe, MetadataPolicy, OpcodeUse, PixelSample, PixelSpec, PngCompression,
@@ -481,8 +481,8 @@ pub fn probe(source: Source) -> Result<SourceInfo, PixlError> {
         has_xmp: probed.meta.xmp.is_some(),
         has_cicp: probed.meta.cicp.is_some(),
         has_iptc: probed.meta.iptc.is_some(),
-        color: resolved.describe(),
-        color_source: resolved.source,
+        colour: resolved.describe(),
+        colour_source: resolved.source,
         transfer: resolved.signal_transfer(),
         peak_nits: probed.meta.peak_nits,
         orientation: probed.orientation,
@@ -980,10 +980,10 @@ pub fn transcode(mut request: ConvertRequest) -> Result<TranscodeReport, PixlErr
 }
 
 /// The colour report for a path that never looks at colour at all.
-fn passthrough_color(space: &str) -> ColorReport {
-    ColorReport {
+fn passthrough_color(space: &str) -> ColourReport {
+    ColourReport {
         space: space.to_string(),
-        source: ColorSource::Assumed,
+        source: ColourSource::Assumed,
         icc_written: false,
         cicp_written: false,
     }
@@ -1061,7 +1061,7 @@ fn convert_dng(
         output,
         metadata_written: MetadataPolicy::dng(),
         // A DNG's colour is its ColorMatrix tags: the camera's.
-        color: passthrough_color("camera colour matrix (the DNG's ColorMatrix tags)"),
+        colour: passthrough_color("camera colour matrix (the DNG's ColorMatrix tags)"),
         loss,
         dng: Some(written),
     })
@@ -1099,7 +1099,7 @@ fn convert_repack(
         &resolved,
         header.channels(),
         "encode",
-        "the repack keeps the file's description bit for bit and can't correct it — re-encode with Encode::JxlLossless and color: ColorPolicy::Assign { to } (stating what the pixels are)",
+        "the repack keeps the file's description bit for bit and can't correct it — re-encode with Encode::JxlLossless and colour: ColourPolicy::Assign { to } (stating what the pixels are)",
     )?;
 
     cancel.check("encode")?;
@@ -1119,7 +1119,7 @@ fn convert_repack(
         encode_ms,
         output,
         metadata_written: present,
-        color: ColorReport {
+        colour: ColourReport {
             space: resolved.describe(),
             source: resolved.source,
             icc_written: present.icc,
@@ -1175,7 +1175,7 @@ fn convert_jpeg_from_jxl(
         &resolved,
         header.channels(),
         "encode",
-        "the reconstruction reproduces the original JPEG bit for bit and can't correct its description — decode the JXL with another Encode and color: ColorPolicy::Assign { to } (stating what the pixels are)",
+        "the reconstruction reproduces the original JPEG bit for bit and can't correct its description — decode the JXL with another Encode and colour: ColourPolicy::Assign { to } (stating what the pixels are)",
     )?;
     // Last check, immediately before the write, as every sibling path
     // does: a token cancelled during the header/profile work above must
@@ -1193,7 +1193,7 @@ fn convert_jpeg_from_jxl(
         encode_ms,
         output,
         metadata_written: present,
-        color: ColorReport {
+        colour: ColourReport {
             space: resolved.describe(),
             source: resolved.source,
             icc_written: present.icc,

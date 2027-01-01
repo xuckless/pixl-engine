@@ -221,7 +221,7 @@ fn is_colour(face: &ttf_parser::Face<'_>, id: GlyphId) -> bool {
 
 /// The contours of every placed glyph of a laid value, in placed order.
 /// A colour glyph (COLR, bitmap or SVG) is refused by `glyphs`: only
-/// monochrome outlines are made here ([`super::colour::placed_colour`] has the rest).
+/// monochrome outlines are made here ([`super::color::placed_colour`] has the rest).
 pub fn placed_paths(
     g: &GlyphsValue,
     fonts: &HashMap<String, Arc<FontData>>,

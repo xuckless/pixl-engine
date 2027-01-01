@@ -133,7 +133,7 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         },
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -166,15 +166,15 @@ fn grade(reach: f32, sharpen: Option<f32>) -> Grade {
         ops: vec![GradeOp::Denoise(Denoise {
             luminance: 0.6,
             luminance_detail: 0.5,
-            color: 0.6,
-            color_detail: 0.5,
+            colour: 0.6,
+            colour_detail: 0.5,
             reach,
         })],
     }];
     if let Some(masking) = sharpen {
         stages.push(GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::DisplayP3,
+                space: ColourSpaceRef::DisplayP3,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },

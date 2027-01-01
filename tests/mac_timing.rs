@@ -320,7 +320,7 @@ fn photo_through(step: EnhancerRef) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -571,7 +571,7 @@ fn raw_through(demosaic: SceneDemosaic) -> ConvertRequest {
         }),
         sink: Sink::Bytes,
         resize: Resize::None,
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         upscaler: None,
         grade: None,
         dither: Dither::None,
@@ -704,7 +704,7 @@ fn p3_grade(op: GradeOp) -> Grade {
             blend: Blend::NORMAL,
             stages: vec![GradeStage {
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::DisplayP3,
+                    space: ColourSpaceRef::DisplayP3,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -752,8 +752,8 @@ fn hsl_render(tiff: &str, grade: Option<Grade>) -> f64 {
             sample: PixelSample::F32,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -823,8 +823,8 @@ fn photo_proxy(tagged: bool) -> String {
         } else {
             MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1004,7 +1004,7 @@ fn the_subject_model_at_1024() {
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let image = Uid(1);

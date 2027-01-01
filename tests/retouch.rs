@@ -193,7 +193,7 @@ fn request(png: Vec<u8>) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -265,7 +265,7 @@ struct LossInfo {
 #[derive(Debug)]
 struct ConvertReport {
     retouch: Option<RetouchInfo>,
-    color: ColorInfo,
+    colour: ColorInfo,
     loss: LossInfo,
     frame_width: u32,
     frame_height: u32,
@@ -348,7 +348,7 @@ fn converted(req: ConvertRequest) -> Result<(ConvertReport, Image), PixlError> {
     Ok((
         ConvertReport {
             retouch,
-            color: ColorInfo { light_level },
+            colour: ColorInfo { light_level },
             loss,
             frame_width: image.width,
             frame_height: image.height,
@@ -369,7 +369,7 @@ fn render(req: ConvertRequest) -> (ConvertReport, Image) {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -767,7 +767,7 @@ fn a_retouch_runs_on_an_hdr_master_in_its_working_space() {
     let (report, out) = render(hdr_request(clone));
     assert!(report.retouch.unwrap().steps[0].ran);
     assert!(
-        report.color.light_level.is_some(),
+        report.colour.light_level.is_some(),
         "the output is still HDR"
     );
     let (w, h) = (out.width, out.height);
@@ -1110,7 +1110,7 @@ fn a_catchlight_above_white_reaches_the_headroom_of_an_hdr_master() {
             ..request(Vec::new())
         })
         .unwrap()
-        .color
+        .colour
         .light_level
         .expect("the output is HDR")
         .max_cll_nits
@@ -2168,7 +2168,7 @@ fn every_refusal_names_what_to_change() {
     match refused(ConvertRequest {
         retouch: Some(Retouch {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Rec2100Pq,
+                space: ColourSpaceRef::Rec2100Pq,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },

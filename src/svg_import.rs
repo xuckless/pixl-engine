@@ -44,7 +44,7 @@
 //!
 //! SVG colours are sRGB-encoded. They are converted to linear PixlRGB with
 //! the crate's analytic sRGB→working-space move (`cms::SpaceMove::out_of_named`
-//! for `ColorSpaceRef::Srgb`) — the same move a model's sRGB output takes —
+//! for `ColourSpaceRef::Srgb`) — the same move a model's sRGB output takes —
 //! never a hand-rolled gamma.
 //!
 //! A [`VectorPaint`] solid carries no alpha, so a colour's alpha folds into the
@@ -74,7 +74,7 @@ use crate::cancel::{Cancel, CancelToken};
 use crate::color::cms::SpaceMove;
 use crate::color::grade::{Blend, BlendMode, GradeSpace};
 use crate::color::mask::{MaskMode, RasterRef};
-use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::document::{
     DocumentLayer, DocumentLayerKind, FillRule as DocFillRule, Knot, LayerTransform, LineCap,
     LineJoin, PathOp, StrokeAlign, Subpath, VectorPaint, VectorPath, VectorStroke,
@@ -390,7 +390,7 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
     Cap::new(limits.as_ref(), "document").check(u64::from(width), u64::from(height))?;
 
     let move_ = SpaceMove::out_of_named(
-        &ColorSpaceRef::Srgb,
+        &ColourSpaceRef::Srgb,
         3,
         RenderingIntent::RelativeColorimetric,
         false,
@@ -2092,8 +2092,8 @@ fn blend_of(props: &Props, desc: &str) -> Result<Blend, PixlError> {
         "difference" => BlendMode::Difference,
         "soft-light" => BlendMode::SoftLight,
         "hard-light" => BlendMode::HardLight,
-        "color-burn" => BlendMode::ColorBurn,
-        "color-dodge" => BlendMode::ColorDodge,
+        "color-burn" => BlendMode::ColourBurn,
+        "color-dodge" => BlendMode::ColourDodge,
         "exclusion" => BlendMode::Exclusion,
         other => {
             return Err(PixlError::invalid(
@@ -2107,7 +2107,7 @@ fn blend_of(props: &Props, desc: &str) -> Result<Blend, PixlError> {
     Ok(Blend {
         mode,
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },

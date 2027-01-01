@@ -329,14 +329,14 @@ fn shift_op(op: &mut GradeOp, field: &str, ctx: &Ctx) -> Result<(), PixlError> {
         | GradeOp::Threshold { .. }
         | GradeOp::Posterize { .. }
         | GradeOp::GradientMap { .. }
-        | GradeOp::SelectiveColor { .. }
+        | GradeOp::SelectiveColour { .. }
         | GradeOp::GaussianBlur { .. }
         | GradeOp::MotionBlur { .. }
         | GradeOp::HighPass { .. }
-        | GradeOp::ColorGrade { .. }
+        | GradeOp::ColourGrade { .. }
         | GradeOp::LogWheels { .. }
         | GradeOp::ChannelMixer { .. }
-        | GradeOp::AddColor { .. }
+        | GradeOp::AddColour { .. }
         | GradeOp::Fill { .. } => Ok(()),
     }
 }

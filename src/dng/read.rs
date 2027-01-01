@@ -1610,14 +1610,14 @@ impl<'a> Dng<'a> {
                 },
                 (3, 3) => Meta {
                     icc: Some(crate::color::cms::icc_bytes(
-                        &crate::color::cms::profile_for(&crate::color::ColorSpaceRef::AdobeRgb)?,
+                        &crate::color::cms::profile_for(&crate::color::ColourSpaceRef::AdobeRgb)?,
                     )?),
                     ..Meta::default()
                 },
                 (0 | 1, 1) => Meta {
                     icc: Some(crate::color::cms::icc_bytes(
                         &crate::color::cms::profile_for(
-                            &crate::color::ColorSpaceRef::GenericGray22,
+                            &crate::color::ColourSpaceRef::GenericGray22,
                         )?,
                     )?),
                     ..Meta::default()

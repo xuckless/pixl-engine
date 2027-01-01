@@ -55,29 +55,29 @@ fn images(name: &str) -> Vec<u8> {
 /// An untagged RAW developed to linear PixlRGB/sRGB/linear sRGB needs
 /// the caller to state that colour; Preserve cannot read the source's
 /// space from the file's own metadata.
-fn auto_color(raw: Option<&RawMode>, color: ColorPolicy) -> ColorPolicy {
-    if color != ColorPolicy::Preserve {
-        return color;
+fn auto_color(raw: Option<&RawMode>, colour: ColourPolicy) -> ColourPolicy {
+    if colour != ColourPolicy::Preserve {
+        return colour;
     }
     match raw {
-        Some(RawMode::Scene { .. }) => ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+        Some(RawMode::Scene { .. }) => ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
         Some(RawMode::Develop {
             calibrate: true,
             srgb_gamma,
             ..
-        }) => ColorPolicy::Assign {
+        }) => ColourPolicy::Assign {
             to: if *srgb_gamma {
-                ColorSpaceRef::Srgb
+                ColourSpaceRef::Srgb
             } else {
-                ColorSpaceRef::LinearSrgb
+                ColourSpaceRef::LinearSrgb
             },
         },
-        Some(RawMode::EmbeddedPreview) => ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        Some(RawMode::EmbeddedPreview) => ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
-        _ => color,
+        _ => colour,
     }
 }
 
@@ -87,7 +87,7 @@ fn request(data: Vec<u8>, raw: Option<RawMode>, encode: Encode) -> ConvertReques
         Some(RawMode::EmbeddedPreview) => Some(Depth::Eight),
         _ => None,
     };
-    let color = auto_color(raw.as_ref(), ColorPolicy::Preserve);
+    let colour = auto_color(raw.as_ref(), ColourPolicy::Preserve);
     ConvertRequest {
         source: Source::Bytes(data),
         sink: Sink::Bytes,
@@ -107,7 +107,7 @@ fn request(data: Vec<u8>, raw: Option<RawMode>, encode: Encode) -> ConvertReques
         } else {
             MetadataPolicy::dng()
         },
-        color,
+        colour,
         raw,
         upscaler: None,
         grade: None,
@@ -247,7 +247,7 @@ struct ConvertReport {
     encode_ms: u64,
     output_bytes: u64,
     dng: Option<DngSummary>,
-    color: ColorSummary,
+    colour: ColorSummary,
     dng_opcodes: Vec<DngOpcodeLine>,
     lens: Option<LensInfo>,
 }
@@ -336,9 +336,9 @@ fn convert(request: ConvertRequest) -> Result<ConvertReport, PixlError> {
         let report = pixl_engine::transcode(request).map_err(normalize)?;
         let output = report.output.clone();
         let dng = report.dng.as_ref().map(DngSummary::from_written);
-        let color = ColorSummary {
-            icc_written: report.color.icc_written,
-            cicp_written: report.color.cicp_written,
+        let colour = ColorSummary {
+            icc_written: report.colour.icc_written,
+            cicp_written: report.colour.cicp_written,
         };
         return Ok(ConvertReport {
             output_bytes: report.output_bytes,
@@ -348,7 +348,7 @@ fn convert(request: ConvertRequest) -> Result<ConvertReport, PixlError> {
             height: report.height,
             encode_ms: report.encode_ms,
             dng,
-            color,
+            colour,
             dng_opcodes: Vec::new(),
             lens: None,
         });
@@ -367,7 +367,7 @@ fn convert(request: ConvertRequest) -> Result<ConvertReport, PixlError> {
         .map(|n| n.micros / 1000)
         .sum();
     let info = probe(Source::Bytes(output.clone())).ok();
-    let color = ColorSummary {
+    let colour = ColorSummary {
         icc_written: info.as_ref().is_some_and(|i| i.has_icc),
         cicp_written: info.as_ref().is_some_and(|i| i.has_cicp),
     };
@@ -386,7 +386,7 @@ fn convert(request: ConvertRequest) -> Result<ConvertReport, PixlError> {
         height,
         encode_ms,
         dng,
-        color,
+        colour,
         dng_opcodes: Vec::new(),
         lens,
     })
@@ -1069,8 +1069,8 @@ fn jpeg_xl_tiles_read_back_exactly() {
                 let jxl = pixl_engine::convert(ConvertRequest {
                     input: InputFormat::Png,
                     metadata: MetadataPolicy::strip_all(),
-                    color: ColorPolicy::Assign {
-                        to: ColorSpaceRef::Srgb,
+                    colour: ColourPolicy::Assign {
+                        to: ColourSpaceRef::Srgb,
                     },
                     ..request(
                         file,
@@ -1940,11 +1940,11 @@ fn linear_dng(
     data: Vec<u8>,
     mode: RawMode,
     compression: LinearDngCompression,
-    color: ColorPolicy,
+    colour: ColourPolicy,
 ) -> Result<ConvertReport, PixlError> {
-    let color = auto_color(Some(&mode), color);
+    let colour = auto_color(Some(&mode), colour);
     convert(ConvertRequest {
-        color,
+        colour,
         metadata: MetadataPolicy {
             exif: true,
             ..MetadataPolicy::strip_all()
@@ -1963,14 +1963,14 @@ fn a_scene_frame_is_stored_exactly_with_its_headroom_in_the_baseline_exposure() 
         LinearDngCompression::Uncompressed,
         LinearDngCompression::Deflate,
     ] {
-        let report = linear_dng(cr2.clone(), SCENE, compression, ColorPolicy::Preserve).unwrap();
+        let report = linear_dng(cr2.clone(), SCENE, compression, ColourPolicy::Preserve).unwrap();
         let written = report.dng.clone().unwrap();
         eprintln!(
             "Scene → LinearDng {compression:?}: {} bytes, {written:?}",
             report.output_bytes
         );
         assert_eq!(written.baseline_exposure, Some(k.max(0) as f32));
-        assert!(!report.color.icc_written && !report.color.cicp_written);
+        assert!(!report.colour.icc_written && !report.colour.cicp_written);
         let file = report.output.unwrap();
         let info = probe(Source::Bytes(file)).unwrap();
         let dng = info.dng.unwrap();
@@ -1993,7 +1993,7 @@ fn a_linear_develop_round_trips_through_a_16_bit_linear_dng() {
             cr2.clone(),
             LINEAR_DEVELOP,
             compression,
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         )
         .unwrap();
         assert_eq!(report.dng.as_ref().unwrap().baseline_exposure, Some(0.0));
@@ -2038,14 +2038,14 @@ fn a_linear_dng_refuses_what_it_cannot_state() {
             cr2.clone(),
             LINEAR_DEVELOP,
             LinearDngCompression::Uncompressed,
-            ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,
             },
         )),
-        "color"
+        "colour"
     );
     assert_eq!(
         field(linear_dng(
@@ -2062,9 +2062,9 @@ fn a_linear_dng_refuses_what_it_cannot_state() {
                 dng_opcodes: DngOpcodes::APPLY,
             },
             LinearDngCompression::Uncompressed,
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         )),
-        "color"
+        "colour"
     );
     // Lossless JPEG holds integers; deflate here is for floats.
     assert_eq!(
@@ -2072,7 +2072,7 @@ fn a_linear_dng_refuses_what_it_cannot_state() {
             cr2.clone(),
             SCENE,
             LinearDngCompression::Lossless { predictor: 1 },
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         )),
         "encode.compression"
     );
@@ -2081,7 +2081,7 @@ fn a_linear_dng_refuses_what_it_cannot_state() {
             cr2.clone(),
             LINEAR_DEVELOP,
             LinearDngCompression::Deflate,
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         )),
         "encode.compression"
     );
@@ -2090,7 +2090,7 @@ fn a_linear_dng_refuses_what_it_cannot_state() {
             cr2,
             LINEAR_DEVELOP,
             LinearDngCompression::Lossless { predictor: 9 },
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         )),
         "encode.compression.predictor"
     );
@@ -2600,8 +2600,8 @@ fn mosaic_of(
     };
     let mut report = convert(ConvertRequest {
         // A name for the grey mosaic; Assign moves no sample.
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::GenericGray22,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::GenericGray22,
         },
         ..request(
             data.clone(),

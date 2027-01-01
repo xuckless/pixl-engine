@@ -34,7 +34,7 @@ fn sample(rel: &str) -> PathBuf {
 fn request(
     file: &std::path::Path,
     raw: RawMode,
-    color: ColorPolicy,
+    colour: ColourPolicy,
     threads: u32,
 ) -> ConvertRequest {
     ConvertRequest {
@@ -55,7 +55,7 @@ fn request(
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color,
+        colour,
         raw: Some(raw),
         upscaler: None,
         grade: None,
@@ -142,8 +142,8 @@ fn scene_input(file: &std::path::Path) -> (Vec<[f32; 3]>, usize, usize) {
     run(request(
         file,
         scene,
-        ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::LinearSrgb,
+        ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::LinearSrgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -163,7 +163,7 @@ fn develop_knee_keeps_the_red_sofa_smooth() {
         .flat_map(|y| (CROP.0..CROP.2).map(move |x| y * w + x))
         .collect();
     let share = |n: usize, of: usize| 100.0 * n as f64 / of as f64;
-    let ((out, ow, oh), ms) = run(request(&sofa, DEVELOP, ColorPolicy::Preserve, 8));
+    let ((out, ow, oh), ms) = run(request(&sofa, DEVELOP, ColourPolicy::Preserve, 8));
     assert_eq!((ow, oh), (w, h), "Develop and Scene frame the same pixels");
     // K5: an output step > 0.1 where the input steps < 0.03.
     let speckle = crop
@@ -205,8 +205,8 @@ fn develop_knee_keeps_the_red_sofa_smooth() {
         share(speckle, crop.len())
     );
     // K6.
-    let ((one, ..), _) = run(request(&sofa, DEVELOP, ColorPolicy::Preserve, 1));
-    let ((seven, ..), _) = run(request(&sofa, DEVELOP, ColorPolicy::Preserve, 7));
+    let ((one, ..), _) = run(request(&sofa, DEVELOP, ColourPolicy::Preserve, 1));
+    let ((seven, ..), _) = run(request(&sofa, DEVELOP, ColourPolicy::Preserve, 7));
     assert!(
         one.iter()
             .zip(&seven)

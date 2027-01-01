@@ -162,7 +162,7 @@ fn request(grade: Option<Grade>) -> ConvertRequest {
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade,
@@ -189,7 +189,7 @@ fn request(grade: Option<Grade>) -> ConvertRequest {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -249,12 +249,12 @@ fn halation(amount: f32) -> GradeOp {
         threshold: 0.8,
         softness: 0.1,
         radius: 0.02,
-        color: Rgb {
+        colour: Rgb {
             r: 1.0,
             g: 0.3,
             b: 0.05,
         },
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
     })
 }
 
@@ -263,12 +263,12 @@ fn bloom(amount: f32, source: BloomSource) -> GradeOp {
         amount,
         radius: 0.03,
         source,
-        color: Rgb {
+        colour: Rgb {
             r: 1.0,
             g: 0.92,
             b: 0.8,
         },
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
     })
 }
 
@@ -513,8 +513,8 @@ fn one_channel_refuses_the_colour_looks_by_field() {
         let mut req = request(graded(GradeSpace::LinearWorking, ops));
         req.source = Source::Path(grey_source().to_string());
         req.pixel.channels = None;
-        req.color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        req.colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         };
         req
     };
@@ -707,8 +707,8 @@ fn smoothed_ops_over_negatives_are_regional_and_thread_free() {
     };
     let tagged = written_bytes(
         &convert(ConvertRequest {
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Rec2020,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Rec2020,
             },
             encode: Encode::Tiff {
                 compression: TiffCompression::None,
@@ -753,15 +753,15 @@ fn smoothed_ops_over_negatives_are_regional_and_thread_free() {
         }),
     ];
     let space = GradeSpace::Encoded {
-        space: ColorSpaceRef::DisplayP3,
+        space: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };
     let graded_bytes = |threads: u32, region: Option<Region>| {
         written_bytes(
             &convert(ConvertRequest {
-                color: ColorPolicy::ConvertTo {
-                    to: ColorSpaceRef::DisplayP3,
+                colour: ColourPolicy::ConvertTo {
+                    to: ColourSpaceRef::DisplayP3,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                     gamut: pixl_engine::ConvertGamut::Clip,

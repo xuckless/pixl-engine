@@ -69,7 +69,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -260,9 +260,9 @@ fn samples(img: &Image) -> Vec<f64> {
         .collect()
 }
 
-fn linear_srgb() -> ColorPolicy {
-    ColorPolicy::Assign {
-        to: ColorSpaceRef::LinearSrgb,
+fn linear_srgb() -> ColourPolicy {
+    ColourPolicy::Assign {
+        to: ColourSpaceRef::LinearSrgb,
     }
 }
 
@@ -384,7 +384,7 @@ fn a_keystoned_scene_is_rectified_within_a_tenth_of_a_pixel() {
         };
         let crop = framing_crop(the_framing, w, h).unwrap();
         let r = convert(ConvertRequest {
-            color: linear_srgb(),
+            colour: linear_srgb(),
             framing: Some(the_framing),
             ..request(&src, &out)
         })
@@ -579,7 +579,7 @@ fn a_squeeze_averages_fine_detail_instead_of_aliasing_it() {
     let the_framing = framing(squeeze, Outside::Crop);
     let crop = framing_crop(the_framing, w, h).unwrap();
     let r = convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         framing: Some(the_framing),
         ..request(&src, &out)
     })

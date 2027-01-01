@@ -228,7 +228,7 @@ fn request(input: InputFormat, source: &str, encode: Encode) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -268,7 +268,7 @@ fn working(white: f32, peak: f32) -> Option<HdrWorking> {
 fn apply(stops: f32) -> Option<GainMapMode> {
     Some(GainMapMode::Apply {
         headroom_stops: stops,
-        signal: ColorSpaceRef::Rec2100Pq,
+        signal: ColourSpaceRef::Rec2100Pq,
     })
 }
 
@@ -521,8 +521,8 @@ fn an_applied_map_at_no_headroom_is_the_base_placed_at_its_white() {
         ..request(InputFormat::Jpeg, ULTRAHDR, pixels(PixelSample::U16))
     });
     let (expanded, _) = pq16(ConvertRequest {
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: 203.0,
             },
@@ -613,8 +613,8 @@ fn apples_legacy_maps_lift_their_base_by_at_most_their_headroom() {
         assert_eq!(info.kind, GainMapKind::AppleLegacy, "{name}");
         assert!((info.alternate_headroom_stops.unwrap() - stops).abs() < 1e-5);
         let (base, _) = pq16(ConvertRequest {
-            color: ColorPolicy::Expand {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Expand {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: ExpandOperator::Linear {
                     sdr_white_nits: 203.0,
                 },
@@ -644,8 +644,8 @@ fn apples_legacy_maps_lift_their_base_by_at_most_their_headroom() {
 /// it down as it would its PQ export, and `sdr` renders it as `ToneMap`.
 #[test]
 fn an_applied_map_tone_maps_as_its_pq_export_does() {
-    let tone_map = ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Srgb,
+    let tone_map = ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Bt2390,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(1000.0),
@@ -655,7 +655,7 @@ fn an_applied_map_tone_maps_as_its_pq_export_does() {
         black_point_compensation: true,
     };
     let (direct, report) = written(ConvertRequest {
-        color: tone_map.clone(),
+        colour: tone_map.clone(),
         hdr: working(203.0, 1000.0),
         gain_map: apply(16.0),
         pixel: eight(),
@@ -677,7 +677,7 @@ fn an_applied_map_tone_maps_as_its_pq_export_does() {
     });
     let (via_export, _) = written(ConvertRequest {
         source: Source::Bytes(export),
-        color: tone_map,
+        colour: tone_map,
         pixel: eight(),
         ..request(InputFormat::Png, ULTRAHDR, pixels(PixelSample::U8))
     });
@@ -697,7 +697,7 @@ fn an_applied_map_tone_maps_as_its_pq_export_does() {
         gain_map: apply(16.0),
         pixel: eight(),
         sdr: Some(SdrRendition {
-            to: ColorSpaceRef::Srgb,
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak_nits: 1000.0,
@@ -746,7 +746,7 @@ fn applying_is_refused_by_name() {
         ConvertRequest {
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: -1.0,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             }),
             ..base()
         },
@@ -756,7 +756,7 @@ fn applying_is_refused_by_name() {
         ConvertRequest {
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: 3.0,
-                signal: ColorSpaceRef::Srgb,
+                signal: ColourSpaceRef::Srgb,
             }),
             ..base()
         },
@@ -764,8 +764,8 @@ fn applying_is_refused_by_name() {
     );
     refused(
         ConvertRequest {
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Rec2100Pq,
             },
             ..base()
         },
@@ -773,8 +773,8 @@ fn applying_is_refused_by_name() {
     );
     refused(
         ConvertRequest {
-            color: ColorPolicy::Expand {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Expand {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: ExpandOperator::Linear {
                     sdr_white_nits: 203.0,
                 },
@@ -783,12 +783,12 @@ fn applying_is_refused_by_name() {
             },
             ..base()
         },
-        "color",
+        "colour",
     );
     refused(
         ConvertRequest {
-            color: ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Rec2100Hlg,
+            colour: ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Rec2100Hlg,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::PerChannel,
                 source_peak: Peak::Nits(1000.0),
@@ -799,12 +799,12 @@ fn applying_is_refused_by_name() {
             },
             ..base()
         },
-        "color.to",
+        "colour.to",
     );
     refused(
         ConvertRequest {
-            color: ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Srgb,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::PerChannel,
                 source_peak: Peak::FromFile,
@@ -817,7 +817,7 @@ fn applying_is_refused_by_name() {
             encode: pixels(PixelSample::U8),
             ..base()
         },
-        "color.source_peak",
+        "colour.source_peak",
     );
     refused(
         ConvertRequest {
@@ -846,7 +846,7 @@ fn applying_is_refused_by_name() {
 
 fn rendition() -> Option<SdrRendition> {
     Some(SdrRendition {
-        to: ColorSpaceRef::Srgb,
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Bt2390,
         mode: ToneMapMode::PerChannel,
         source_peak_nits: 1000.0,
@@ -1059,8 +1059,8 @@ fn a_tmap_over_another_base_is_not_the_primarys_map() {
 fn a_base_with_its_own_xmp_gets_the_iso_block_alone() {
     let (file, report) = written(ConvertRequest {
         resize: Resize::Scale { factor: 0.05 },
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Bt2446A,
             peak_nits: 1000.0,
             limit: HdrLimit::Clip,
@@ -1166,7 +1166,7 @@ fn writing_is_refused_by_name() {
                 channels: Some(1),
             },
             sdr: Some(SdrRendition {
-                to: ColorSpaceRef::GenericGray22,
+                to: ColourSpaceRef::GenericGray22,
                 ..rendition().unwrap()
             }),
             encode: jpeg_with(map_spec(2, 3, 90)),
@@ -1312,8 +1312,8 @@ fn a_two_level_pictures_map_is_its_log_ratios() {
     let (codes, _) = written(ConvertRequest {
         source: Source::Bytes(map),
         // A map states no colour: its codes are kept as they are.
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(InputFormat::Jpeg, JPEG, pixels(PixelSample::U8))
     });

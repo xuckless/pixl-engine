@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use super::{FileSource, SourceColour, cut_to, image_in};
 use crate::color::apply::{SdrTarget, encode_sdr, icc_for};
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColorSpaceRef, GamutMap, HdrLimit, RenderingIntent, cms, dither, hdr, pixlrgb};
+use crate::color::{
+    ColourSpaceRef, GamutMap, HdrLimit, RenderingIntent, cms, dither, hdr, pixlrgb,
+};
 use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
@@ -51,7 +53,7 @@ pub enum SdrSpace {
     GenericGray22,
     /// An ICC profile, embedded as given.
     Icc(Vec<u8>),
-    /// The source file's own description (`ColorPolicy::Preserve`).
+    /// The source file's own description (`ColourPolicy::Preserve`).
     Source,
 }
 
@@ -66,17 +68,17 @@ impl SdrSpace {
         &self,
         source: Option<&Meta>,
         field: &str,
-    ) -> Result<(ColorSpaceRef, bool), PixlError> {
+    ) -> Result<(ColourSpaceRef, bool), PixlError> {
         Ok(match self {
-            SdrSpace::Srgb => (ColorSpaceRef::Srgb, true),
-            SdrSpace::LinearSrgb => (ColorSpaceRef::LinearSrgb, true),
-            SdrSpace::DisplayP3 => (ColorSpaceRef::DisplayP3, true),
-            SdrSpace::AdobeRgb => (ColorSpaceRef::AdobeRgb, true),
-            SdrSpace::Rec2020 => (ColorSpaceRef::Rec2020, true),
-            SdrSpace::Rec709 => (ColorSpaceRef::Rec709, true),
-            SdrSpace::PixlRgb => (ColorSpaceRef::PixlRgb, true),
-            SdrSpace::GenericGray22 => (ColorSpaceRef::GenericGray22, true),
-            SdrSpace::Icc(bytes) => (ColorSpaceRef::Icc(bytes.clone()), false),
+            SdrSpace::Srgb => (ColourSpaceRef::Srgb, true),
+            SdrSpace::LinearSrgb => (ColourSpaceRef::LinearSrgb, true),
+            SdrSpace::DisplayP3 => (ColourSpaceRef::DisplayP3, true),
+            SdrSpace::AdobeRgb => (ColourSpaceRef::AdobeRgb, true),
+            SdrSpace::Rec2020 => (ColourSpaceRef::Rec2020, true),
+            SdrSpace::Rec709 => (ColourSpaceRef::Rec709, true),
+            SdrSpace::PixlRgb => (ColourSpaceRef::PixlRgb, true),
+            SdrSpace::GenericGray22 => (ColourSpaceRef::GenericGray22, true),
+            SdrSpace::Icc(bytes) => (ColourSpaceRef::Icc(bytes.clone()), false),
             SdrSpace::Source => {
                 let meta = source.ok_or_else(|| {
                     PixlError::invalid(
@@ -89,12 +91,12 @@ impl SdrSpace {
                     // the analytic moves (which carry values past white and
                     // below black) rather than an lcms transform.
                     (Some(icc), _) if cms::is_linear_pixlrgb(icc) => {
-                        (ColorSpaceRef::LinearPixlRgb, true)
+                        (ColourSpaceRef::LinearPixlRgb, true)
                     }
-                    (Some(icc), _) if cms::is_pixlrgb(icc) => (ColorSpaceRef::PixlRgb, true),
-                    (Some(icc), _) if !icc.is_empty() => (ColorSpaceRef::Icc(icc.clone()), false),
+                    (Some(icc), _) if cms::is_pixlrgb(icc) => (ColourSpaceRef::PixlRgb, true),
+                    (Some(icc), _) if !icc.is_empty() => (ColourSpaceRef::Icc(icc.clone()), false),
                     (_, Some(cicp)) if !cicp.is_hdr() => (
-                        ColorSpaceRef::Icc(cms::icc_bytes(&cms::profile_from_cicp(cicp, false)?)?),
+                        ColourSpaceRef::Icc(cms::icc_bytes(&cms::profile_from_cicp(cicp, false)?)?),
                         false,
                     ),
                     (_, Some(_)) => {
@@ -146,10 +148,10 @@ pub enum HdrTransfer {
 
 impl HdrTransfer {
     /// The space as the colour engine names it.
-    pub fn space(self) -> ColorSpaceRef {
+    pub fn space(self) -> ColourSpaceRef {
         match self {
-            HdrTransfer::Pq => ColorSpaceRef::Rec2100Pq,
-            HdrTransfer::Hlg => ColorSpaceRef::Rec2100Hlg,
+            HdrTransfer::Pq => ColourSpaceRef::Rec2100Pq,
+            HdrTransfer::Hlg => ColourSpaceRef::Rec2100Hlg,
         }
     }
 
@@ -173,10 +175,10 @@ pub enum LinearSpace {
 }
 
 impl LinearSpace {
-    fn space(self) -> ColorSpaceRef {
+    fn space(self) -> ColourSpaceRef {
         match self {
-            LinearSpace::PixlRgb => ColorSpaceRef::LinearPixlRgb,
-            LinearSpace::DisplayP3 => ColorSpaceRef::LinearDisplayP3,
+            LinearSpace::PixlRgb => ColourSpaceRef::LinearPixlRgb,
+            LinearSpace::DisplayP3 => ColourSpaceRef::LinearDisplayP3,
         }
     }
 }
@@ -250,8 +252,8 @@ pub(crate) fn egress(
             }
             if depth == Depth::Eight
                 && match space {
-                    ColorSpaceRef::PixlRgb | ColorSpaceRef::LinearPixlRgb => true,
-                    ColorSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
+                    ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => true,
+                    ColourSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
                     _ => false,
                 }
             {
@@ -593,7 +595,7 @@ fn direct_egress(
         // before ingest.
         if let SourceColour::Stated { space } = &direct.colour {
             (decoded.meta.icc, decoded.meta.cicp) = match space {
-                ColorSpaceRef::Icc(b) => (Some(b.clone()), None),
+                ColourSpaceRef::Icc(b) => (Some(b.clone()), None),
                 s if s.cicp().is_some() => (None, s.cicp()),
                 s => (Some(cms::icc_bytes(&cms::profile_for(s)?)?), None),
             };
@@ -670,8 +672,8 @@ fn direct_egress(
         }
         if depth == Depth::Eight
             && match &space {
-                ColorSpaceRef::PixlRgb | ColorSpaceRef::LinearPixlRgb => true,
-                ColorSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
+                ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => true,
+                ColourSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
                 _ => false,
             }
         {
@@ -692,7 +694,7 @@ fn direct_egress(
         ) && direct.colour == SourceColour::Embedded;
         let same = own
             || match &space {
-                ColorSpaceRef::Icc(icc) => resolved.icc.as_ref() == Some(icc),
+                ColourSpaceRef::Icc(icc) => resolved.icc.as_ref() == Some(icc),
                 named => resolved.space.as_ref() == Some(named),
             };
         let bytes = match (same, decoded.depth) {
@@ -941,7 +943,7 @@ impl Op for EncodeFile {
         {
             return Err(PixlError::invalid(
                 "metadata.icc",
-                "a JPEG XL always states its colour, and these samples are not sRGB — keep metadata.icc, convert them to sRGB (ColorPolicy::ConvertTo), or write a format that can be untagged",
+                "a JPEG XL always states its colour, and these samples are not sRGB — keep metadata.icc, convert them to sRGB (ColourPolicy::ConvertTo), or write a format that can be untagged",
             ));
         }
         let mut meta = carried_meta(

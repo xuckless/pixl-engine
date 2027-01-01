@@ -219,7 +219,7 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                 kind: NodeKind::RawEmbeddedPreview(RawEmbeddedPreview {
                     source: source_file,
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     scale: DecodeScale::Full,
                 }),
@@ -348,7 +348,7 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
                 }
                 _ => (
                     SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     3,
                 ),
@@ -689,7 +689,7 @@ fn sdr_reference() -> String {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -1003,8 +1003,8 @@ fn noise_on_a_flat_patch_is_measured_as_the_noise_added() {
         .collect();
     let n = measure(3, grey_noise);
     assert!(within(n.luminance, sigma), "luminance {}", n.luminance);
-    assert_eq!(n.color.len(), 2);
-    assert!(n.color.iter().all(|&c| c < sigma * 0.1), "{:?}", n.color);
+    assert_eq!(n.colour.len(), 2);
+    assert!(n.colour.iter().all(|&c| c < sigma * 0.1), "{:?}", n.colour);
 
     // Independent noise per channel: each difference plane carries its
     // share, by the working space's luma weights.
@@ -1018,11 +1018,11 @@ fn noise_on_a_flat_patch_is_measured_as_the_noise_added() {
     let red = sigma * ((1.0 - wts[0]).powi(2) + wts[1].powi(2) + wts[2].powi(2)).sqrt() as f32;
     let blue = sigma * (wts[0].powi(2) + wts[1].powi(2) + (1.0 - wts[2]).powi(2)).sqrt() as f32;
     assert!(within(n.luminance, l), "luminance {} vs {l}", n.luminance);
-    assert!(within(n.color[0], red), "red − L {} vs {red}", n.color[0]);
+    assert!(within(n.colour[0], red), "red − L {} vs {red}", n.colour[0]);
     assert!(
-        within(n.color[1], blue),
+        within(n.colour[1], blue),
         "blue − L {} vs {blue}",
-        n.color[1]
+        n.colour[1]
     );
 
     // Grey has one plane and no colour.
@@ -1032,7 +1032,7 @@ fn noise_on_a_flat_patch_is_measured_as_the_noise_added() {
         .collect();
     let n = measure(1, grey);
     assert!(within(n.luminance, sigma), "grey {}", n.luminance);
-    assert!(n.color.is_empty());
+    assert!(n.colour.is_empty());
 }
 
 #[test]
@@ -1140,8 +1140,8 @@ fn balanced_png(source: &str, out: &str, wb: WhiteBalance) {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         raw: None,
         upscaler: None,
@@ -1261,7 +1261,7 @@ fn to_png(source: &str, input: InputFormat, out: &str) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

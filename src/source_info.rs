@@ -164,7 +164,7 @@ impl ChromaLocation {
 }
 
 /// How a subsampled picture's chroma siting was determined, the way
-/// [`crate::color::ColorSource`] tells a stated colour from an assumed one.
+/// [`crate::color::ColourSource`] tells a stated colour from an assumed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ChromaSiting {

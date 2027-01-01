@@ -174,7 +174,7 @@ fn render_encoded_f32(
                 kind: NodeKind::PixelSource(PixelSource {
                     key: "pixels".into(),
                     colour: PixelColour::Space {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
@@ -263,7 +263,7 @@ fn render_encoded_f32(
 
 fn srgb_space() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -271,7 +271,7 @@ fn srgb_space() -> GradeSpace {
 
 fn grey_space() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::GenericGray22,
+        space: ColourSpaceRef::GenericGray22,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -374,7 +374,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -402,7 +402,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
 fn srgb_stage(ops: Vec<GradeOp>) -> GradeStage {
     GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -462,8 +462,8 @@ fn grain_op(seed: u64) -> Grain {
     }
 }
 
-fn quiet() -> ColorGrade {
-    ColorGrade {
+fn quiet() -> ColourGrade {
+    ColourGrade {
         shadows: Wheel::IDENTITY,
         midtones: Wheel::IDENTITY,
         highlights: Wheel::IDENTITY,
@@ -759,7 +759,7 @@ fn moves(src: &[f32], out: &[f32], lo: f32, hi: f32) -> Vec<([f32; 3], f32)> {
         .collect()
 }
 
-fn graded_scene(c: &ColorGrade) -> (Vec<f32>, Vec<f32>) {
+fn graded_scene(c: &ColourGrade) -> (Vec<f32>, Vec<f32>) {
     let src = scene();
     let (w, h) = (1024u32, 768u32);
     let base = render_encoded_f32(
@@ -777,7 +777,7 @@ fn graded_scene(c: &ColorGrade) -> (Vec<f32>, Vec<f32>) {
         h,
         3,
         srgb_space(),
-        vec![GradeOp::ColorGrade(*c)],
+        vec![GradeOp::ColourGrade(*c)],
         4,
     );
     (base, out)
@@ -786,7 +786,7 @@ fn graded_scene(c: &ColorGrade) -> (Vec<f32>, Vec<f32>) {
 #[test]
 fn a_shadow_tint_moves_dark_pixels_toward_its_hue_and_leaves_bright_ones_and_luminance_alone() {
     // Blue: in the shadows blue rises against red, and luminance stays put.
-    let (src, out) = graded_scene(&ColorGrade {
+    let (src, out) = graded_scene(&ColourGrade {
         shadows: tint(240.0),
         ..quiet()
     });
@@ -806,7 +806,7 @@ fn a_shadow_tint_moves_dark_pixels_toward_its_hue_and_leaves_bright_ones_and_lum
 #[test]
 fn a_highlight_tint_moves_bright_pixels_and_leaves_dark_ones_alone() {
     // Warm highlights: red rises against blue in the sky.
-    let (src, out) = graded_scene(&ColorGrade {
+    let (src, out) = graded_scene(&ColourGrade {
         highlights: tint(40.0),
         ..quiet()
     });
@@ -822,7 +822,7 @@ fn a_highlight_tint_moves_bright_pixels_and_leaves_dark_ones_alone() {
 
 #[test]
 fn the_global_wheel_moves_every_pixel_by_the_same_amount() {
-    let (src, out) = graded_scene(&ColorGrade {
+    let (src, out) = graded_scene(&ColourGrade {
         global: Wheel {
             hue: 120.0,
             saturation: 0.5,
@@ -847,7 +847,7 @@ fn the_global_wheel_moves_every_pixel_by_the_same_amount() {
 
 #[test]
 fn balance_and_blending_move_and_widen_the_shadow_range() {
-    let shadows = |balance: f32, blending: f32| ColorGrade {
+    let shadows = |balance: f32, blending: f32| ColourGrade {
         shadows: tint(240.0),
         balance,
         blending,
@@ -955,7 +955,7 @@ fn every_new_op() -> Vec<GradeOp> {
             ..vignette_op()
         }),
         GradeOp::Grain(grain_op(99)),
-        GradeOp::ColorGrade(ColorGrade {
+        GradeOp::ColourGrade(ColourGrade {
             shadows: Wheel {
                 hue: 200.0,
                 saturation: 0.2,
@@ -1050,7 +1050,7 @@ fn the_luminance_operations_run_on_one_channel_and_the_chroma_ones_are_refused_b
             }),
             GradeOp::Vignette(vignette_op()),
             GradeOp::Grain(grain_op(1)),
-            GradeOp::ColorGrade(ColorGrade {
+            GradeOp::ColourGrade(ColourGrade {
                 shadows: Wheel {
                     hue: 0.0,
                     saturation: 0.0,
@@ -1080,7 +1080,7 @@ fn the_luminance_operations_run_on_one_channel_and_the_chroma_ones_are_refused_b
         smoothing: None,
     }))));
     assert!(f.ends_with(".ops[0]") && f.contains("nodes["), "{f}");
-    let f = field(convert(grey_request(GradeOp::ColorGrade(ColorGrade {
+    let f = field(convert(grey_request(GradeOp::ColourGrade(ColourGrade {
         highlights: tint(30.0),
         ..quiet()
     }))));

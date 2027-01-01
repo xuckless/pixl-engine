@@ -221,7 +221,7 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: on(),
+        colour: on(),
         raw: None,
         upscaler: None,
         grade: None,
@@ -246,8 +246,8 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
     }
 }
 
-fn on() -> ColorPolicy {
-    ColorPolicy::Master {
+fn on() -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: true,
         peak: MasterPeak::Measured,
         ceiling: Some(Ceiling::Peak),
@@ -258,8 +258,8 @@ fn on() -> ColorPolicy {
     }
 }
 
-fn off() -> ColorPolicy {
-    ColorPolicy::Master {
+fn off() -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Measured,
         ceiling: None,
@@ -490,7 +490,7 @@ fn renders(base: &ConvertRequest, alpha: bool) -> Vec<(&'static str, ConvertRequ
                     depth: Some(Depth::Sixteen),
                     ..base.pixel
                 },
-                color: ColorPolicy::Master {
+                colour: ColourPolicy::Master {
                     headroom: true,
                     peak: MasterPeak::Nits(1000.0),
                     ceiling: Some(Ceiling::Peak),
@@ -520,14 +520,14 @@ fn renders(base: &ConvertRequest, alpha: bool) -> Vec<(&'static str, ConvertRequ
             "a heal, SDR",
             ConvertRequest {
                 encode: png(),
-                color: off(),
+                colour: off(),
                 pixel: PixelSpec {
                     depth: Some(Depth::Eight),
                     ..base.pixel
                 },
                 retouch: Some(Retouch {
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -555,7 +555,7 @@ fn renders(base: &ConvertRequest, alpha: bool) -> Vec<(&'static str, ConvertRequ
             "an SDR JPEG",
             ConvertRequest {
                 encode: jpeg(),
-                color: off(),
+                colour: off(),
                 pixel: depth(Depth::Eight),
                 ..base.clone()
             },
@@ -836,7 +836,7 @@ fn a_dcp_tone_curve_renders_the_same_from_its_cache() {
     }
     let base = ConvertRequest {
         raw: mode,
-        color: off(),
+        colour: off(),
         pixel: depth(Depth::Sixteen),
         ..request(InputFormat::Raw, image("raw_test.CR2"), png())
     };
@@ -857,7 +857,7 @@ fn an_exif_orientation_survives_the_cache() {
             xmp: false,
             iptc: false,
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..request(InputFormat::Jpeg, image("jpeg_test.jpeg"), jpeg())
     });
     // An APP1 of one tag, Orientation (0x0112, SHORT) = 6, after SOI.
@@ -867,7 +867,7 @@ fn an_exif_orientation_survives_the_cache() {
     tagged.extend_from_slice(&plain[2..]);
     let base = request(InputFormat::Jpeg, Source::Bytes(tagged), jpeg());
     let base = ConvertRequest {
-        color: off(),
+        colour: off(),
         pixel: depth(Depth::Eight),
         ..base
     };
@@ -923,7 +923,7 @@ fn the_jpeg_xl_decoder_gives_the_same_samples_at_any_thread_count() {
             effort: 3,
             threads: 2,
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..request(InputFormat::Heif, image("pq_test.heic"), png())
     });
     let read = |threads| {
@@ -931,7 +931,7 @@ fn the_jpeg_xl_decoder_gives_the_same_samples_at_any_thread_count() {
             encode: Encode::Pixels {
                 sample: PixelSample::U16,
             },
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             threads,
             ..request(InputFormat::Jxl, Source::Bytes(jxl.clone()), png())
         })
@@ -1010,10 +1010,10 @@ fn a_cache_is_made_of_the_fields_before_the_seam_only() {
     ));
     refused(
         ConvertRequest {
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             ..base.clone()
         },
-        "color",
+        "colour",
     );
     let (cache, _) = made(&request(InputFormat::Heif, image("pq_test.heic"), png()));
     refused(
@@ -1076,10 +1076,10 @@ fn probe_reads_a_caches_record() {
     // A cache read as a JPEG XL is its floats: linear PixlRGB, by PIXL's
     // own profile (no CICP code names it).
     let info = probe(Source::Bytes(cache.clone())).unwrap();
-    assert!(info.has_icc && !info.has_cicp, "{}", info.color);
+    assert!(info.has_icc && !info.has_cicp, "{}", info.colour);
     let plain = request(InputFormat::Jxl, Source::Bytes(cache), floats());
     let plain = ConvertRequest {
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         pixel: depth(Depth::F32),
         ..plain
     };
@@ -1098,7 +1098,7 @@ fn a_jpeg_xl_without_a_record_is_not_a_cache() {
             effort: 1,
             threads: 2,
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..request(InputFormat::Heif, image("pq_test.heic"), png())
     });
     refused(

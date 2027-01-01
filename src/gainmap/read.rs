@@ -252,8 +252,8 @@ mod tests {
                 f,
                 map.clone(),
                 16.0,
-                &crate::color::ColorSpaceRef::Rec2100Pq,
-                crate::color::ColorSpaceRef::Srgb,
+                &crate::color::ColourSpaceRef::Rec2100Pq,
+                crate::color::ColourSpaceRef::Srgb,
                 8,
             )
             .unwrap()

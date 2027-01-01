@@ -6,14 +6,14 @@
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::graph::lower::eps::graph_from_eps;
 use pixl_engine::graph::nodes::pipeline::SourceColour;
-use pixl_engine::{graph::Uid, ColorSpaceRef};
+use pixl_engine::{graph::Uid, ColourSpaceRef};
 use pixl_engine_fuzz::LIMITS;
 
 fuzz_target!(|data: &[u8]| {
     let _ = graph_from_eps(
         data,
         &SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         Some(&LIMITS),
         Uid(0),

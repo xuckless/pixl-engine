@@ -2,7 +2,7 @@
 //!
 //! PIXL treats colour as data, not decoration. A buffer is only meaningful
 //! alongside the space its samples live in, so every decoder resolves one and
-//! every encoder writes one. The caller states what it wants via [`ColorPolicy`];
+//! every encoder writes one. The caller states what it wants via [`ColourPolicy`];
 //! nothing here guesses.
 //!
 //! Two independent ways of naming a colour space show up in real files:
@@ -159,7 +159,7 @@ impl Cicp {
 /// caller is never limited to the built-in list.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ColorSpaceRef {
+pub enum ColourSpaceRef {
     /// sRGB (IEC 61966-2-1): BT.709 primaries, sRGB transfer, D65.
     Srgb,
     /// sRGB primaries with a linear transfer. The right target when the output
@@ -187,7 +187,7 @@ pub enum ColorSpaceRef {
     /// Rec.2100 with the PQ transfer (SMPTE ST 2084): BT.2020 primaries,
     /// absolute luminance up to 10 000 cd/m². No ICC profile describes it, so
     /// it is never a `ConvertTo` target: an SDR source reaches it through
-    /// `ColorPolicy::Expand`, an HDR source through `Preserve`, `Assign` or
+    /// `ColourPolicy::Expand`, an HDR source through `Preserve`, `Assign` or
     /// `ToneMap`, and a grade stage in it works on PQ-encoded values.
     Rec2100Pq,
     /// Rec.2100 with the HLG transfer (ARIB STD-B67): BT.2020 primaries,
@@ -224,26 +224,26 @@ pub enum ColorSpaceRef {
     PixlLog,
 }
 
-impl ColorSpaceRef {
+impl ColourSpaceRef {
     /// The space's name as reports and errors print it.
     pub fn name(&self) -> &'static str {
         match self {
-            ColorSpaceRef::Srgb => "sRGB",
-            ColorSpaceRef::LinearSrgb => "linear sRGB",
-            ColorSpaceRef::DisplayP3 => "Display P3",
-            ColorSpaceRef::AdobeRgb => "Adobe RGB (1998)",
-            ColorSpaceRef::Rec2020 => "Rec.2020",
-            ColorSpaceRef::Rec709 => "Rec.709",
-            ColorSpaceRef::PixlRgb => "PixlRGB",
-            ColorSpaceRef::LinearPixlRgb => pixlrgb::LINEAR_NAME,
-            ColorSpaceRef::Rec2100Pq => "Rec.2100 PQ",
-            ColorSpaceRef::Rec2100Hlg => "Rec.2100 HLG",
-            ColorSpaceRef::GenericGray22 => "grey gamma 2.2",
-            ColorSpaceRef::Icc(_) => "caller-supplied ICC profile",
-            ColorSpaceRef::LinearDisplayP3 => "linear Display P3",
-            ColorSpaceRef::AcesCct => "ACEScct",
-            ColorSpaceRef::DavinciIntermediate => "DaVinci Intermediate",
-            ColorSpaceRef::PixlLog => "PixlLog",
+            ColourSpaceRef::Srgb => "sRGB",
+            ColourSpaceRef::LinearSrgb => "linear sRGB",
+            ColourSpaceRef::DisplayP3 => "Display P3",
+            ColourSpaceRef::AdobeRgb => "Adobe RGB (1998)",
+            ColourSpaceRef::Rec2020 => "Rec.2020",
+            ColourSpaceRef::Rec709 => "Rec.709",
+            ColourSpaceRef::PixlRgb => "PixlRGB",
+            ColourSpaceRef::LinearPixlRgb => pixlrgb::LINEAR_NAME,
+            ColourSpaceRef::Rec2100Pq => "Rec.2100 PQ",
+            ColourSpaceRef::Rec2100Hlg => "Rec.2100 HLG",
+            ColourSpaceRef::GenericGray22 => "grey gamma 2.2",
+            ColourSpaceRef::Icc(_) => "caller-supplied ICC profile",
+            ColourSpaceRef::LinearDisplayP3 => "linear Display P3",
+            ColourSpaceRef::AcesCct => "ACEScct",
+            ColourSpaceRef::DavinciIntermediate => "DaVinci Intermediate",
+            ColourSpaceRef::PixlLog => "PixlLog",
         }
     }
 
@@ -251,25 +251,25 @@ impl ColorSpaceRef {
     /// tag formats that signal colour numerically rather than with a profile.
     pub fn cicp(&self) -> Option<Cicp> {
         let (primaries, transfer) = match self {
-            ColorSpaceRef::Srgb => (1, 13),
-            ColorSpaceRef::LinearSrgb => (1, 8),
-            ColorSpaceRef::DisplayP3 => (12, 13),
-            ColorSpaceRef::LinearDisplayP3 => (12, 8),
-            ColorSpaceRef::Rec2020 => (9, 1),
-            ColorSpaceRef::Rec709 => (1, 1),
-            ColorSpaceRef::Rec2100Pq => (9, 16),
-            ColorSpaceRef::Rec2100Hlg => (9, 18),
+            ColourSpaceRef::Srgb => (1, 13),
+            ColourSpaceRef::LinearSrgb => (1, 8),
+            ColourSpaceRef::DisplayP3 => (12, 13),
+            ColourSpaceRef::LinearDisplayP3 => (12, 8),
+            ColourSpaceRef::Rec2020 => (9, 1),
+            ColourSpaceRef::Rec709 => (1, 1),
+            ColourSpaceRef::Rec2100Pq => (9, 16),
+            ColourSpaceRef::Rec2100Hlg => (9, 18),
             // Adobe RGB's 563/256 gamma has no H.273 code point, PixlRGB's
             // primaries have none, and grey has no primaries. Saying so beats
             // inventing an approximation.
-            ColorSpaceRef::AdobeRgb
-            | ColorSpaceRef::PixlRgb
-            | ColorSpaceRef::LinearPixlRgb
-            | ColorSpaceRef::GenericGray22
-            | ColorSpaceRef::Icc(_)
-            | ColorSpaceRef::AcesCct
-            | ColorSpaceRef::DavinciIntermediate
-            | ColorSpaceRef::PixlLog => return None,
+            ColourSpaceRef::AdobeRgb
+            | ColourSpaceRef::PixlRgb
+            | ColourSpaceRef::LinearPixlRgb
+            | ColourSpaceRef::GenericGray22
+            | ColourSpaceRef::Icc(_)
+            | ColourSpaceRef::AcesCct
+            | ColourSpaceRef::DavinciIntermediate
+            | ColourSpaceRef::PixlLog => return None,
         };
         Some(Cicp {
             primaries,
@@ -281,13 +281,13 @@ impl ColorSpaceRef {
 
     /// Whether this space describes single-channel data.
     pub fn is_grey(&self) -> bool {
-        matches!(self, ColorSpaceRef::GenericGray22)
+        matches!(self, ColourSpaceRef::GenericGray22)
     }
 
     /// Whether this space carries a PQ or HLG transfer — the spaces no ICC
     /// profile can describe and no `ConvertTo` can reach.
     pub fn is_hdr(&self) -> bool {
-        matches!(self, ColorSpaceRef::Rec2100Pq | ColorSpaceRef::Rec2100Hlg)
+        matches!(self, ColourSpaceRef::Rec2100Pq | ColourSpaceRef::Rec2100Hlg)
     }
 
     /// Whether this is a log grading space (`AcesCct`,
@@ -308,14 +308,14 @@ impl ColorSpaceRef {
     /// The H.273 transfer code of an HDR space (16 for PQ, 18 for HLG).
     pub(crate) fn hdr_transfer(&self) -> Option<u8> {
         match self {
-            ColorSpaceRef::Rec2100Pq => Some(16),
-            ColorSpaceRef::Rec2100Hlg => Some(18),
+            ColourSpaceRef::Rec2100Pq => Some(16),
+            ColourSpaceRef::Rec2100Hlg => Some(18),
             _ => None,
         }
     }
 }
 
-/// ICC rendering intent. Only meaningful for [`ColorPolicy::ConvertTo`].
+/// ICC rendering intent. Only meaningful for [`ColourPolicy::ConvertTo`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RenderingIntent {
@@ -389,7 +389,7 @@ pub enum ExpandOperator {
     /// reference SDR display. The honest default for graphics and photographs.
     Linear {
         /// The luminance SDR white lands at, in cd/m²; positive and finite,
-        /// else refused by `color.operator.sdr_white_nits`.
+        /// else refused by `colour.operator.sdr_white_nits`.
         sdr_white_nits: f32,
     },
     /// Report ITU-R BT.2446-1 § 4.2, conversion Method A, exactly as its
@@ -449,7 +449,7 @@ pub enum HdrLimit {
 
 impl HdrLimit {
     /// The limit's numbers against the peak it limits to; `prefix` is the
-    /// field the limit sits in (`hdr.limit`, `color.limit`).
+    /// field the limit sits in (`hdr.limit`, `colour.limit`).
     pub(crate) fn check(&self, prefix: &str, peak_nits: f32) -> Result<(), PixlError> {
         let HdrLimit::Rolloff {
             knee_nits,
@@ -490,7 +490,7 @@ impl HdrLimit {
 
 /// How PQ/HLG pixels enter and leave the linear working space when they are
 /// worked on *as HDR*: a grade, a linear resample, a rotation or a headroom
-/// inspection on a PQ/HLG source under `ColorPolicy::Preserve` or an `Assign`
+/// inspection on a PQ/HLG source under `ColourPolicy::Preserve` or an `Assign`
 /// to an HDR space. Required exactly then, refused otherwise — the numbers
 /// are the caller's, not defaults.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -580,7 +580,7 @@ pub enum GamutMap {
     Compress,
 }
 
-/// What `ColorPolicy::ConvertTo` does with colours its target cannot hold.
+/// What `ColourPolicy::ConvertTo` does with colours its target cannot hold.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -599,7 +599,7 @@ pub enum ConvertGamut {
     /// and a target with RGB primaries (not grey, `Icc` or a log space).
     Compress {
         /// Measured on the whole picture (a region is refused by
-        /// `color.gamut`), or stated as the `color/gamut` node's report
+        /// `colour.gamut`), or stated as the `color/gamut` node's report
         /// gave it.
         reach: master::MasterReach,
     },
@@ -610,7 +610,7 @@ pub enum ConvertGamut {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub enum ColorPolicy {
+pub enum ColourPolicy {
     /// Carry the source's colour description through untouched and never alter a
     /// pixel. The cheapest path and the one that cannot introduce error.
     Preserve,
@@ -619,12 +619,12 @@ pub enum ColorPolicy {
     /// that carry no description at all.
     Assign {
         /// The space the pixels are declared to be in.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
     },
     /// Transform the pixels into `to` and describe the output as `to`.
     ConvertTo {
         /// The space the pixels are converted into.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
         /// How the profile connection treats colours and white.
         intent: RenderingIntent,
         /// Map source black to destination black. Prevents crushed shadows when
@@ -639,7 +639,7 @@ pub enum ColorPolicy {
     /// source is refused — there is nothing to tone map.
     ToneMap {
         /// The SDR space the output is written in.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
         /// The curve that rolls highlights off.
         operator: ToneMapOperator,
         /// What the operator's curve is applied to.
@@ -668,7 +668,7 @@ pub enum ColorPolicy {
     /// there is nothing to expand.
     Expand {
         /// The HDR space written: `Rec2100Pq` or `Rec2100Hlg`.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
         /// How SDR values are placed on the HDR scale.
         operator: ExpandOperator,
         /// For HLG, the nominal display peak the inverse OOTF is evaluated for
@@ -726,7 +726,7 @@ pub enum ColorPolicy {
 /// "this file says it is sRGB" from "nothing said, so sRGB was assumed".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ColorSource {
+pub enum ColourSource {
     /// An ICC profile was embedded in the file.
     IccProfile,
     /// CICP code points (HEIF `nclx` / PNG `cICP`) described the colour.
@@ -745,18 +745,18 @@ pub struct Resolved {
     pub cicp: Option<Cicp>,
     /// A built-in space, when the colour is one PIXL can name. Lets the encoder
     /// tag numerically even if there is no profile blob.
-    pub space: Option<ColorSpaceRef>,
-    pub source: ColorSource,
+    pub space: Option<ColourSpaceRef>,
+    pub source: ColourSource,
 }
 
 impl Resolved {
     /// A known space, stated rather than guessed.
-    pub fn known(space: ColorSpaceRef) -> Self {
+    pub fn known(space: ColourSpaceRef) -> Self {
         Resolved {
             icc: None,
             cicp: space.cicp(),
             space: Some(space),
-            source: ColorSource::Cicp,
+            source: ColourSource::Cicp,
         }
     }
 
@@ -795,13 +795,13 @@ impl Resolved {
 /// The precedence is not arbitrary. An ICC profile is the most specific thing a
 /// file can say, and when a file carries both they are expected to agree — but if
 /// they disagree, the profile is what colour-managed software will honour.
-pub fn resolve(icc: Option<&[u8]>, cicp: Option<Cicp>, fallback: ColorSpaceRef) -> Resolved {
+pub fn resolve(icc: Option<&[u8]>, cicp: Option<Cicp>, fallback: ColourSpaceRef) -> Resolved {
     if let Some(icc) = icc.filter(|b| !b.is_empty()) {
         return Resolved {
             icc: Some(icc.to_vec()),
             cicp,
             space: None,
-            source: ColorSource::IccProfile,
+            source: ColourSource::IccProfile,
         };
     }
     if let Some(cicp) = cicp {
@@ -809,14 +809,14 @@ pub fn resolve(icc: Option<&[u8]>, cicp: Option<Cicp>, fallback: ColorSpaceRef) 
             icc: None,
             cicp: Some(cicp),
             space: None,
-            source: ColorSource::Cicp,
+            source: ColourSource::Cicp,
         };
     }
     Resolved {
         icc: None,
         cicp: fallback.cicp(),
         space: Some(fallback),
-        source: ColorSource::Assumed,
+        source: ColourSource::Assumed,
     }
 }
 
@@ -837,8 +837,12 @@ mod tests {
 
     #[test]
     fn an_embedded_profile_outranks_cicp_and_the_fallback() {
-        let r = resolve(Some(b"fake-profile"), Some(Cicp::SRGB), ColorSpaceRef::Srgb);
-        assert_eq!(r.source, ColorSource::IccProfile);
+        let r = resolve(
+            Some(b"fake-profile"),
+            Some(Cicp::SRGB),
+            ColourSpaceRef::Srgb,
+        );
+        assert_eq!(r.source, ColourSource::IccProfile);
         assert_eq!(r.icc.as_deref(), Some(&b"fake-profile"[..]));
         // The CICP is still carried: it may be the only thing some sinks can write.
         assert_eq!(r.cicp, Some(Cicp::SRGB));
@@ -846,8 +850,8 @@ mod tests {
 
     #[test]
     fn an_empty_profile_is_not_a_profile() {
-        let r = resolve(Some(&[]), None, ColorSpaceRef::DisplayP3);
-        assert_eq!(r.source, ColorSource::Assumed);
-        assert_eq!(r.space, Some(ColorSpaceRef::DisplayP3));
+        let r = resolve(Some(&[]), None, ColourSpaceRef::DisplayP3);
+        assert_eq!(r.source, ColourSource::Assumed);
+        assert_eq!(r.space, Some(ColourSpaceRef::DisplayP3));
     }
 }

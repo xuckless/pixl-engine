@@ -86,7 +86,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -526,8 +526,8 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
         },
         // The test's small JPEG was written with metadata stripped, so it
         // states no colour: say sRGB.
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         framing,
         ..request(&tagged, sink)
@@ -645,7 +645,7 @@ fn look() -> Grade {
 fn srgb_stage(ops: Vec<GradeOp>) -> GradeStage {
     GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },

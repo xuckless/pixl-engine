@@ -13,19 +13,19 @@ use std::time::Instant;
 use crate::cancel::Cancel;
 use crate::color::cms::AnalyticParts;
 use crate::color::grade::{
-    BandAdjust, Blend, BlendMode, Bloom, Cdl, ChannelMixer, ColorGrade, Curve, CurveReach, Curves,
+    BandAdjust, Blend, BlendMode, Bloom, Cdl, ChannelMixer, ColourGrade, Curve, CurveReach, Curves,
     Defringe, Dehaze, Denoise, Density, GainBalance, GaussianBlur, Grade, GradeLayerReport,
     GradeOp, GradeReport, GradeSpace, GradeStage, GradeStageReport, GradientMap, Grain, Halation,
     HighPass, HslBands, HslKey, KeyBand, Levels, LocalContrast, LogWheels, LumaPrimary, LutRef,
-    MotionBlur, ParametricCurve, Posterize, Primary, Rgb, SelectiveColor, Sharpen, Threshold, Tone,
-    ToneBase, Vibrance, Vignette, VignetteStyle, WhiteBalance,
+    MotionBlur, ParametricCurve, Posterize, Primary, Rgb, SelectiveColour, Sharpen, Threshold,
+    Tone, ToneBase, Vibrance, Vignette, VignetteStyle, WhiteBalance,
 };
 use crate::color::lut::{self, Lut, LutKind, OutOfDomain};
 use crate::color::mask::{FeatherEdge, MaskBounds, MaskReport};
 use crate::color::mask_raster;
 use crate::color::mask_run::{self, MaskPlan};
 use crate::color::{
-    ColorSpaceRef, RenderingIntent, cms, denoise, detail, effects, hdr, laplacian, pixlrgb,
+    ColourSpaceRef, RenderingIntent, cms, denoise, detail, effects, hdr, laplacian, pixlrgb,
 };
 use crate::error::PixlError;
 use crate::framing::Window;
@@ -46,7 +46,7 @@ pub struct GradePlan {
     pub layers: Vec<LayerPlan>,
     /// The master's guard ([`pixlrgb::Guard`]), run after every stage and
     /// every layer's composite when set. The graph states it as
-    /// `MasterGuard` nodes under `ColorPolicy::Master`, so only tests set it.
+    /// `MasterGuard` nodes under `ColourPolicy::Master`, so only tests set it.
     pub(crate) guard: Option<pixlrgb::Guard>,
 }
 
@@ -209,7 +209,7 @@ pub struct SpaceMoves {
 
 impl SpaceMoves {
     pub(crate) fn new(
-        space: &ColorSpaceRef,
+        space: &ColourSpaceRef,
         grey: bool,
         intent: RenderingIntent,
         black_point_compensation: bool,
@@ -434,11 +434,11 @@ pub enum PlannedOp {
     Threshold(Threshold),
     Posterize(Posterize),
     GradientMap(GradientMap),
-    SelectiveColor(SelectiveColor),
+    SelectiveColour(SelectiveColour),
     GaussianBlur(GaussianBlur),
     MotionBlur(MotionBlur),
     HighPass(HighPass),
-    ColorGrade(ColorGrade),
+    ColourGrade(ColourGrade),
     LogWheels(LogWheels),
     /// The rows, output channel by output channel.
     ChannelMixer([[f32; 3]; 3]),
@@ -446,7 +446,7 @@ pub enum PlannedOp {
     Defringe(Defringe, f32),
     /// The colour in the stage's space (only the first entry on one
     /// channel), the amount, and how it was stated.
-    AddColor {
+    AddColour {
         colour: [f32; 3],
         amount: f32,
         stated: String,
@@ -506,7 +506,7 @@ impl PlannedOp {
             // it sits, so the same pixel gets the same value.
             PlannedOp::Vignette(_)
             | PlannedOp::Grain(_)
-            | PlannedOp::ColorGrade(_)
+            | PlannedOp::ColourGrade(_)
             | PlannedOp::LogWheels(_)
             | PlannedOp::ChannelMixer(_) => 0,
             PlannedOp::Masked { mask, ops, .. } => in_sequence(
@@ -545,7 +545,7 @@ fn in_sequence(reaches: impl Iterator<Item = usize>) -> usize {
 }
 
 pub(crate) fn denoise_measures(d: &Denoise) -> Option<&'static str> {
-    (d.luminance > 0.0 || d.color > 0.0).then_some("Denoise: the noise it estimates")
+    (d.luminance > 0.0 || d.colour > 0.0).then_some("Denoise: the noise it estimates")
 }
 
 fn dehaze_measures(d: &Dehaze) -> Option<&'static str> {
@@ -1119,8 +1119,8 @@ fn grey_refusal(field: &str, what: &str) -> PixlError {
 /// enters it. One channel: the (neutral) colour's one value, in all three
 /// slots.
 fn colour_for_stage(
-    color: Rgb,
-    space: &ColorSpaceRef,
+    colour: Rgb,
+    space: &ColourSpaceRef,
     stage: &GradeSpace,
     grey: bool,
     hdr: Option<HdrScale>,
@@ -1135,17 +1135,17 @@ fn colour_for_stage(
         )
     };
     let ch: u8 = if grey { 1 } else { 3 };
-    if grey && !(color.r == color.g && color.g == color.b) {
+    if grey && !(colour.r == colour.g && colour.g == colour.b) {
         return Err(PixlError::invalid(
-            &format!("{field}.color"),
+            &format!("{field}.colour"),
             "a single-channel image takes only a neutral colour (r = g = b) — set pixel.channels to 3 for a coloured one",
         ));
     }
     // Into the linear working space.
     let mut v: Vec<f32> = if grey {
-        vec![color.r]
+        vec![colour.r]
     } else {
-        vec![color.r, color.g, color.b]
+        vec![colour.r, colour.g, colour.b]
     };
     if let Some(transfer) = space.hdr_transfer() {
         let scale =
@@ -1153,13 +1153,13 @@ fn colour_for_stage(
         out_of_hdr_signal(&mut v, ch, transfer, scale, 1)?;
     } else if grey && !space.is_grey() && !space.is_log() {
         // A neutral stated in an RGB space: its linear value is any channel's.
-        let mut rgb = [color.r, color.g, color.b];
+        let mut rgb = [colour.r, colour.g, colour.b];
         SpaceMoves::new(space, false, RenderingIntent::RelativeColorimetric, false)?
             .leave
             .apply(&mut rgb, 1)?;
         v = vec![rgb[1]];
     } else if !grey && space.is_grey() {
-        let mut g = [color.r];
+        let mut g = [colour.r];
         SpaceMoves::new(space, true, RenderingIntent::RelativeColorimetric, false)?
             .leave
             .apply(&mut g, 1)?;
@@ -1372,11 +1372,11 @@ fn plan_one(
             let primaries = match space {
                 GradeSpace::LinearWorking
                 | GradeSpace::Encoded {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                     ..
                 } => Some(pixlrgb::PRIMARIES_XY),
                 GradeSpace::Encoded {
-                    space: ColorSpaceRef::LinearSrgb,
+                    space: ColourSpaceRef::LinearSrgb,
                     ..
                 } => hdr::primaries_of_code(1),
                 _ => None,
@@ -1502,8 +1502,8 @@ fn plan_one(
             PlannedOp::Cdl(*c)
         }
         GradeOp::Denoise(d) => {
-            if grey && d.color != 0.0 {
-                return Err(grey_refusal(&format!("{field}.color"), "colour noise"));
+            if grey && d.colour != 0.0 {
+                return Err(grey_refusal(&format!("{field}.colour"), "colour noise"));
             }
             PlannedOp::Denoise(*d)
         }
@@ -1534,7 +1534,7 @@ fn plan_one(
             }
             // Colour priority holds a lightening at white, 1.0; in a
             // pipeline with headroom, white is not where values stop.
-            if v.style == VignetteStyle::ColorPriority
+            if v.style == VignetteStyle::ColourPriority
                 && v.amount > 0.0
                 && hdr.is_some_and(|h| h.has_headroom())
             {
@@ -1561,12 +1561,12 @@ fn plan_one(
             PlannedOp::Grain(v.clone())
         }
         GradeOp::Halation(h) => PlannedOp::Halation {
-            colour: colour_for_stage(h.color, &h.space, space, grey, hdr, field)?,
+            colour: colour_for_stage(h.colour, &h.space, space, grey, hdr, field)?,
             reach: crate::color::glow::halation_reach(h, width.min(height)),
             op: h.clone(),
         },
         GradeOp::Bloom(b) => PlannedOp::Bloom {
-            colour: colour_for_stage(b.color, &b.space, space, grey, hdr, field)?,
+            colour: colour_for_stage(b.colour, &b.space, space, grey, hdr, field)?,
             reach: crate::color::glow::bloom_reach(b, width.min(height)),
             op: b.clone(),
         },
@@ -1596,16 +1596,16 @@ fn plan_one(
             }
             PlannedOp::GradientMap(v.clone())
         }
-        GradeOp::SelectiveColor(v) => {
+        GradeOp::SelectiveColour(v) => {
             if grey {
                 return Err(grey_refusal(field, "selective colour"));
             }
-            PlannedOp::SelectiveColor(v.clone())
+            PlannedOp::SelectiveColour(v.clone())
         }
         GradeOp::GaussianBlur(v) => PlannedOp::GaussianBlur(*v),
         GradeOp::MotionBlur(v) => PlannedOp::MotionBlur(*v),
         GradeOp::HighPass(v) => PlannedOp::HighPass(*v),
-        GradeOp::ColorGrade(v) => {
+        GradeOp::ColourGrade(v) => {
             if grey
                 && [v.shadows, v.midtones, v.highlights, v.global]
                     .iter()
@@ -1613,7 +1613,7 @@ fn plan_one(
             {
                 return Err(grey_refusal(field, "a colour-grading tint"));
             }
-            PlannedOp::ColorGrade(*v)
+            PlannedOp::ColourGrade(*v)
         }
         GradeOp::LogWheels(w) => {
             if grey {
@@ -1640,14 +1640,14 @@ fn plan_one(
             }
             PlannedOp::Defringe(*d, d.edges.sigma_px(width.min(height)))
         }
-        GradeOp::AddColor(a) => PlannedOp::AddColor {
-            colour: colour_for_stage(a.color, &a.space, space, grey, hdr, field)?,
+        GradeOp::AddColour(a) => PlannedOp::AddColour {
+            colour: colour_for_stage(a.colour, &a.space, space, grey, hdr, field)?,
             amount: a.amount,
-            stated: format!("{} in {}", rgb_str(a.color), a.space.name()),
+            stated: format!("{} in {}", rgb_str(a.colour), a.space.name()),
         },
         GradeOp::Fill(f) => PlannedOp::Fill {
-            colour: colour_for_stage(f.color, &f.space, space, grey, hdr, field)?,
-            stated: format!("{} in {}", rgb_str(f.color), f.space.name()),
+            colour: colour_for_stage(f.colour, &f.space, space, grey, hdr, field)?,
+            stated: format!("{} in {}", rgb_str(f.colour), f.space.name()),
         },
     })
 }
@@ -1810,7 +1810,7 @@ pub(crate) fn held_denoise<'h>(
         ));
     }
     let luma = d.luminance > 0.0;
-    let chroma = d.color > 0.0 && ch == 3;
+    let chroma = d.colour > 0.0 && ch == 3;
     if (luma && curves[0].is_none()) || (chroma && (curves[1].is_none() || curves[2].is_none())) {
         return Err(crate::held::refused(
             path,
@@ -2844,10 +2844,10 @@ pub(crate) fn pointwise_line(op: &PlannedOp, ch: usize, luma: [f32; 3]) -> Optio
             rgb_str(g.stops[0].colour),
             rgb_str(g.stops[g.stops.len() - 1].colour)
         ),
-        PlannedOp::SelectiveColor(s) if s.is_identity() => {
+        PlannedOp::SelectiveColour(s) if s.is_identity() => {
             "selective colour: every delta 0, nothing to do".to_string()
         }
-        PlannedOp::SelectiveColor(s) => {
+        PlannedOp::SelectiveColour(s) => {
             let parts: Vec<String> = s
                 .adjustments
                 .iter()
@@ -2869,7 +2869,7 @@ pub(crate) fn pointwise_line(op: &PlannedOp, ch: usize, luma: [f32; 3]) -> Optio
                 parts.join("; ")
             )
         }
-        PlannedOp::AddColor {
+        PlannedOp::AddColour {
             colour,
             amount,
             stated,
@@ -2924,7 +2924,7 @@ pub(crate) fn pointwise_line(op: &PlannedOp, ch: usize, luma: [f32; 3]) -> Optio
         | PlannedOp::GaussianBlur(_)
         | PlannedOp::MotionBlur(_)
         | PlannedOp::HighPass(_)
-        | PlannedOp::ColorGrade(_)
+        | PlannedOp::ColourGrade(_)
         | PlannedOp::LogWheels(_)
         | PlannedOp::Defringe(..)
         | PlannedOp::Masked { .. }
@@ -3625,7 +3625,7 @@ fn run_ops(
                     tones.is_some(),
                 )
             }
-            PlannedOp::ColorGrade(v) => {
+            PlannedOp::ColourGrade(v) => {
                 let tones = (!effects::color_grade_is_identity(v))
                     .then(|| tone_plane(buf, ch, stage, threads))
                     .transpose()?
@@ -3734,8 +3734,8 @@ fn run_ops(
                 pointwise(buf, ch, threads, ctx, |px, c| apply_gradient_map(px, g, c));
                 said(op)
             }
-            PlannedOp::SelectiveColor(s) if s.is_identity() => said(op),
-            PlannedOp::SelectiveColor(s) => {
+            PlannedOp::SelectiveColour(s) if s.is_identity() => said(op),
+            PlannedOp::SelectiveColour(s) => {
                 pointwise(buf, ch, threads, ctx, |px, c| {
                     apply_selective_color(px, s, c);
                 });
@@ -3745,7 +3745,7 @@ fn run_ops(
             PlannedOp::MotionBlur(m) => detail::motion_blur(buf, ch, window, m, threads)?,
             PlannedOp::HighPass(h) => detail::high_pass(buf, ch, window, h, threads)?,
             PlannedOp::Defringe(d, _) => effects::defringe(buf, ch, window, d, ctx.luma, threads)?,
-            PlannedOp::AddColor { colour, amount, .. } => {
+            PlannedOp::AddColour { colour, amount, .. } => {
                 let add = colour.map(|c| amount * c);
                 if *amount != 0.0 && add[..ch].iter().any(|&a| a != 0.0) {
                     // A zero addend is skipped, not added: −0.0 + 0.0 is +0.0.
@@ -4229,7 +4229,7 @@ pub(crate) fn denoise_line(d: &Denoise, levels: usize, curves: &denoise::Curves)
         d.reach,
         denoise::reach_px(levels),
         describe_denoise_half(d.luminance, d.luminance_detail, reports(&[luma])),
-        describe_denoise_half(d.color, d.color_detail, reports(&[a, b])),
+        describe_denoise_half(d.colour, d.colour_detail, reports(&[a, b])),
     )
 }
 
@@ -5036,7 +5036,7 @@ fn apply_gradient_map(px: &mut [f32], g: &GradientMap, ctx: &mut Ctx) {
 }
 
 /// Photoshop's Selective Color family weights from a CMYK quadruple, as
-/// stated on [`SelectiveColor`]: the nine families, index by
+/// stated on [`SelectiveColour`]: the nine families, index by
 /// `ColourFamily::index`, sum to 1. The hue sector table (the ordering
 /// of the cyan, magenta and yellow channels, ascending) is data here;
 /// the achromatic split by `k` is the triangle under it.
@@ -5085,7 +5085,7 @@ fn selective_weights(cmyk: [f32; 4]) -> [f32; 9] {
     w
 }
 
-fn apply_selective_color(px: &mut [f32], op: &SelectiveColor, ctx: &mut Ctx) {
+fn apply_selective_color(px: &mut [f32], op: &SelectiveColour, ctx: &mut Ctx) {
     // A caller who planned without validating on one channel: the pixel
     // cannot be read as CMYK, so it is left (validate refuses it earlier).
     if px.len() != 3 {
@@ -6242,7 +6242,7 @@ mod tests {
         })
     }
 
-    fn encoded(space: ColorSpaceRef) -> GradeSpace {
+    fn encoded(space: ColourSpaceRef) -> GradeSpace {
         GradeSpace::Encoded {
             space,
             intent: crate::color::RenderingIntent::RelativeColorimetric,
@@ -6281,7 +6281,7 @@ mod tests {
             field_of(plan(&linear, false, None, 2, 1, crate::limits::Cap::NONE)),
             "ok"
         );
-        let linear_srgb = in_stage(encoded(ColorSpaceRef::LinearSrgb));
+        let linear_srgb = in_stage(encoded(ColourSpaceRef::LinearSrgb));
         assert_eq!(
             field_of(plan(
                 &linear_srgb,
@@ -6294,7 +6294,7 @@ mod tests {
             "ok"
         );
         // An sRGB stage: only inside an HDR pipeline with headroom.
-        let srgb = in_stage(encoded(ColorSpaceRef::Srgb));
+        let srgb = in_stage(encoded(ColourSpaceRef::Srgb));
         srgb.validate(None).unwrap();
         assert_eq!(
             field_of(plan(&srgb, false, None, 2, 1, crate::limits::Cap::NONE)),
@@ -6324,7 +6324,7 @@ mod tests {
             "a tone map's white is its peak: nothing sits above 1"
         );
         // A PQ stage is a signal in 0..=1.
-        let pq = in_stage(encoded(ColorSpaceRef::Rec2100Pq));
+        let pq = in_stage(encoded(ColourSpaceRef::Rec2100Pq));
         assert_eq!(
             field_of(plan(
                 &pq,
@@ -6416,8 +6416,8 @@ mod tests {
         };
         for linear in [
             GradeSpace::LinearWorking,
-            encoded(ColorSpaceRef::LinearSrgb),
-            encoded(ColorSpaceRef::LinearDisplayP3),
+            encoded(ColourSpaceRef::LinearSrgb),
+            encoded(ColourSpaceRef::LinearDisplayP3),
         ] {
             assert!(matches!(
                 with_blend(BlendMode::Screen, linear.clone()).validate(None),
@@ -6433,17 +6433,17 @@ mod tests {
             peak_nits: 1000.0,
             effects_peak_nits: 1000.0,
         });
-        let srgb = with_blend(BlendMode::Overlay, encoded(ColorSpaceRef::Srgb));
+        let srgb = with_blend(BlendMode::Overlay, encoded(ColourSpaceRef::Srgb));
         srgb.validate(None).unwrap();
         assert!(plan(&srgb, false, None, 2, 1, crate::limits::Cap::NONE).is_ok());
         // Above HDR white (Pass 77): each channel's linear light in the
         // space's primaries, on PQ's scale to the effects' peak.
         assert!(plan(&srgb, false, headroom, 2, 1, crate::limits::Cap::NONE).is_ok());
-        let pq = with_blend(BlendMode::Overlay, encoded(ColorSpaceRef::Rec2100Pq));
+        let pq = with_blend(BlendMode::Overlay, encoded(ColourSpaceRef::Rec2100Pq));
         assert!(plan(&pq, false, headroom, 2, 1, crate::limits::Cap::NONE).is_ok());
         // A profile that names no primaries has nothing to read them in.
-        let p3 = cms::icc_bytes(&cms::profile_for(&ColorSpaceRef::DisplayP3).unwrap()).unwrap();
-        let icc = with_blend(BlendMode::Overlay, encoded(ColorSpaceRef::Icc(p3)));
+        let p3 = cms::icc_bytes(&cms::profile_for(&ColourSpaceRef::DisplayP3).unwrap()).unwrap();
+        let icc = with_blend(BlendMode::Overlay, encoded(ColourSpaceRef::Icc(p3)));
         assert!(plan(&icc, false, None, 2, 1, crate::limits::Cap::NONE).is_ok());
         assert!(matches!(
             plan(&icc, false, headroom, 2, 1, crate::limits::Cap::NONE),
@@ -6477,7 +6477,7 @@ mod tests {
             let plan = plan_blend(
                 &Blend {
                     mode,
-                    space: encoded(ColorSpaceRef::DisplayP3),
+                    space: encoded(ColourSpaceRef::DisplayP3),
                 },
                 "blend",
                 false,
@@ -6542,7 +6542,7 @@ mod tests {
     #[test]
     fn every_identity_operation_leaves_every_sample_bit_identical() {
         use crate::color::grade::{
-            BandAdjust, Blend, ColorGrade, Dehaze, Grain, HslBands, KeyBand, LocalContrast,
+            BandAdjust, Blend, ColourGrade, Dehaze, Grain, HslBands, KeyBand, LocalContrast,
             Sharpen, Vibrance, Vignette, Wheel,
         };
         use crate::color::mask::{
@@ -6675,18 +6675,18 @@ mod tests {
                 smoothing: None,
             },
             GradeOp::ChannelMixer(ChannelMixer::IDENTITY),
-            GradeOp::AddColor(crate::color::grade::AddColor {
-                color: Rgb {
+            GradeOp::AddColour(crate::color::grade::AddColour {
+                colour: Rgb {
                     r: 0.2,
                     g: 0.1,
                     b: 0.05,
                 },
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 amount: 0.0,
             }),
-            GradeOp::AddColor(crate::color::grade::AddColor {
-                color: Rgb::ZERO,
-                space: ColorSpaceRef::LinearSrgb,
+            GradeOp::AddColour(crate::color::grade::AddColour {
+                colour: Rgb::ZERO,
+                space: ColourSpaceRef::LinearSrgb,
                 amount: 3.0,
             }),
             GradeOp::Defringe(Defringe {
@@ -6712,7 +6712,7 @@ mod tests {
                     high: 0.15,
                 },
             }),
-            GradeOp::ColorGrade(ColorGrade {
+            GradeOp::ColourGrade(ColourGrade {
                 shadows: Wheel::IDENTITY,
                 midtones: Wheel::IDENTITY,
                 highlights: Wheel::IDENTITY,
@@ -6940,7 +6940,7 @@ mod tests {
         // Through the op: a value outside 0..=1 is left where it is.
         let op = parametric([0.5, -0.3, 0.4, -0.8], (0.25, 0.5, 0.75));
         let grade = one_layer(vec![GradeStage {
-            space: encoded(ColorSpaceRef::Srgb),
+            space: encoded(ColourSpaceRef::Srgb),
             ops: vec![GradeOp::ParametricCurve(op)],
         }]);
         grade.validate(None).unwrap();
@@ -6951,7 +6951,7 @@ mod tests {
         // Entering sRGB and leaving it moves values by rounding; compare the
         // out-of-range ones to where they came back to with no curve at all.
         let identity = one_layer(vec![GradeStage {
-            space: encoded(ColorSpaceRef::Srgb),
+            space: encoded(ColourSpaceRef::Srgb),
             ops: vec![GradeOp::Primary(primary(|p| p.exposure = 0.0))],
         }]);
         let mut reference = buf.clone();
@@ -6993,7 +6993,7 @@ mod tests {
         ));
         // And the splits must be in order, strictly inside 0..1.
         let bad = one_layer(vec![GradeStage {
-            space: encoded(ColorSpaceRef::Srgb),
+            space: encoded(ColourSpaceRef::Srgb),
             ops: vec![GradeOp::ParametricCurve(parametric(
                 [0.0; 4],
                 (0.5, 0.5, 0.75),
@@ -7085,7 +7085,7 @@ mod tests {
     fn refine_saturation_is_refused_by_name_where_it_means_nothing() {
         let with = |master: bool, refine: f32| {
             one_layer(vec![GradeStage {
-                space: encoded(ColorSpaceRef::Srgb),
+                space: encoded(ColourSpaceRef::Srgb),
                 ops: vec![GradeOp::Curves(Curves {
                     master: master.then(|| Curve {
                         points: vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }],
@@ -7140,7 +7140,7 @@ mod tests {
             paint(GradeSpace::LinearWorking).validate(None),
             Err(PixlError::Unsupported { .. })
         ));
-        let srgb = paint(encoded(ColorSpaceRef::Srgb));
+        let srgb = paint(encoded(ColourSpaceRef::Srgb));
         srgb.validate(None).unwrap();
         assert!(plan(&srgb, false, None, 4, 4, crate::limits::Cap::NONE).is_ok());
         let headroom = HdrScale {
@@ -7193,7 +7193,7 @@ mod tests {
     fn an_encoded_stage_round_trips_its_values_when_its_ops_are_identity() {
         let grade = one_layer(vec![GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -7212,7 +7212,7 @@ mod tests {
     mod reach_fixtures {
         use super::*;
         use crate::color::grade::{
-            AdjustmentSmoothing, BandAdjust, Blend, ColorGrade, Dehaze, Denoise, FringeBand,
+            AdjustmentSmoothing, BandAdjust, Blend, ColourGrade, Dehaze, Denoise, FringeBand,
             GradeLayer, KeyBand, LocalContrast, Sharpen, ToneBase, Vibrance, Wheel,
         };
         use crate::color::mask::{
@@ -7252,8 +7252,8 @@ mod tests {
             GradeOp::Denoise(Denoise {
                 luminance,
                 luminance_detail: 0.5,
-                color: 0.0,
-                color_detail: 0.5,
+                colour: 0.0,
+                colour_detail: 0.5,
                 reach,
             })
         }
@@ -7437,7 +7437,7 @@ mod tests {
                 ),
                 (
                     "smoothed colour grade",
-                    one(vec![GradeOp::ColorGrade(ColorGrade {
+                    one(vec![GradeOp::ColourGrade(ColourGrade {
                         shadows: Wheel::IDENTITY,
                         midtones: Wheel::IDENTITY,
                         highlights: Wheel::IDENTITY,
@@ -7462,12 +7462,12 @@ mod tests {
                         threshold: 0.6,
                         softness: 0.2,
                         radius: 0.01,
-                        color: Rgb {
+                        colour: Rgb {
                             r: 1.0,
                             g: 0.3,
                             b: 0.05,
                         },
-                        space: crate::color::ColorSpaceRef::Srgb,
+                        space: crate::color::ColourSpaceRef::Srgb,
                     })]),
                 ),
                 (
@@ -7477,12 +7477,12 @@ mod tests {
                             amount: 0.3,
                             radius: 0.02,
                             source: crate::color::grade::BloomSource::All,
-                            color: Rgb {
+                            colour: Rgb {
                                 r: 1.0,
                                 g: 0.95,
                                 b: 0.9,
                             },
-                            space: crate::color::ColorSpaceRef::Srgb,
+                            space: crate::color::ColourSpaceRef::Srgb,
                         }),
                         group(
                             vec![GradeOp::Halation(crate::color::grade::Halation {
@@ -7490,12 +7490,12 @@ mod tests {
                                 threshold: 0.5,
                                 softness: 0.0,
                                 radius: 0.005,
-                                color: Rgb {
+                                colour: Rgb {
                                     r: 1.0,
                                     g: 0.5,
                                     b: 0.0,
                                 },
-                                space: crate::color::ColorSpaceRef::Srgb,
+                                space: crate::color::ColourSpaceRef::Srgb,
                             })],
                             0.0,
                         ),
@@ -7975,7 +7975,7 @@ mod tests {
         }
         // x is a saturation: refused by its point outside 0..=1.
         let bad = one_layer(vec![GradeStage {
-            space: encoded(ColorSpaceRef::Srgb),
+            space: encoded(ColourSpaceRef::Srgb),
             ops: vec![GradeOp::Curves(Curves {
                 saturation_vs_saturation: Some(curve_of(&[(0.0, 1.0), (1.2, 1.0)])),
                 ..no_curves()
@@ -8002,7 +8002,7 @@ mod tests {
             refused_at(&grey, Some(1)),
             "grade.layers[0].stages[0].ops[0]"
         );
-        at_1_and_7_threads(encoded(ColorSpaceRef::Srgb), vec![GradeOp::Curves(c)]);
+        at_1_and_7_threads(encoded(ColourSpaceRef::Srgb), vec![GradeOp::Curves(c)]);
     }
 
     fn ranged(a: [f32; 4], splits: (f32, f32, f32), r: f32) -> ParametricCurve {
@@ -8069,7 +8069,7 @@ mod tests {
         // Refused by field outside (0, 0.5].
         for r in [0.0, -0.1, 0.51, f32::NAN, f32::INFINITY] {
             let g = one_layer(vec![GradeStage {
-                space: encoded(ColorSpaceRef::Srgb),
+                space: encoded(ColourSpaceRef::Srgb),
                 ops: vec![GradeOp::ParametricCurve(ranged(
                     [0.5; 4],
                     (0.25, 0.5, 0.75),
@@ -8083,7 +8083,7 @@ mod tests {
             );
         }
         at_1_and_7_threads(
-            encoded(ColorSpaceRef::Srgb),
+            encoded(ColourSpaceRef::Srgb),
             vec![GradeOp::ParametricCurve(ranged(
                 [0.8, -0.3, 0.2, -1.0],
                 (0.25, 0.5, 0.75),
@@ -8170,7 +8170,7 @@ mod tests {
         // Refused by field.
         let with = |l: LumaPrimary| {
             one_layer(vec![GradeStage {
-                space: encoded(ColorSpaceRef::Srgb),
+                space: encoded(ColourSpaceRef::Srgb),
                 ops: vec![GradeOp::LumaPrimary(l)],
             }])
         };
@@ -8188,7 +8188,7 @@ mod tests {
             format!("{at}.lift")
         );
         at_1_and_7_threads(
-            encoded(ColorSpaceRef::Srgb),
+            encoded(ColourSpaceRef::Srgb),
             vec![GradeOp::LumaPrimary(luma_primary(0.03, 1.2, 1.1, 0.6))],
         );
     }
@@ -8234,7 +8234,7 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-6, "{sum}");
         // Through the op, in an encoded stage: the bytes of a gain-only
         // Primary with the same gains.
-        let space = encoded(ColorSpaceRef::Srgb);
+        let space = encoded(ColourSpaceRef::Srgb);
         let gb = gain_balance(4200.0, -0.01, true);
         let gains = gain_balance_gains(&gb, srgb).unwrap();
         let a = at_1_and_7_threads(space.clone(), vec![GradeOp::GainBalance(gb)]);
@@ -8293,7 +8293,7 @@ mod tests {
         );
         // Unlike WhiteBalance, an encoded stage is its place.
         with(
-            encoded(ColorSpaceRef::DisplayP3),
+            encoded(ColourSpaceRef::DisplayP3),
             gain_balance(5000.0, 0.0, false),
         )
         .validate(None)
@@ -8309,7 +8309,7 @@ mod tests {
             Err(PixlError::InvalidRequest { field, .. }) => field,
             other => panic!("{:?}", other.err()),
         };
-        let srgb = encoded(ColorSpaceRef::Srgb);
+        let srgb = encoded(ColourSpaceRef::Srgb);
         assert_eq!(
             plan_field(with(srgb.clone(), gain_balance(1667.0, 0.0, false))),
             format!("{at}.temperature_kelvin")
@@ -8332,8 +8332,8 @@ mod tests {
         );
         // A caller's profile: PIXL does not know its primaries.
         let icc = with(
-            encoded(ColorSpaceRef::Icc(
-                cms::icc_bytes(&cms::profile_for(&ColorSpaceRef::Srgb).unwrap()).unwrap(),
+            encoded(ColourSpaceRef::Icc(
+                cms::icc_bytes(&cms::profile_for(&ColourSpaceRef::Srgb).unwrap()).unwrap(),
             )),
             gain_balance(5000.0, 0.0, false),
         );
@@ -8373,7 +8373,7 @@ mod tests {
                     blend: Blend {
                         mode: BlendMode::Multiply,
                         space: GradeSpace::Encoded {
-                            space: ColorSpaceRef::Srgb,
+                            space: ColourSpaceRef::Srgb,
                             intent: RenderingIntent::RelativeColorimetric,
                             black_point_compensation: false,
                         },
@@ -8529,7 +8529,7 @@ mod tests {
     }
 
     // ── Photoshop's Levels, Threshold, Posterize, GradientMap,
-    //    SelectiveColor, GaussianBlur, MotionBlur and HighPass ─────────────
+    //    SelectiveColour, GaussianBlur, MotionBlur and HighPass ─────────────
 
     use crate::color::grade::{ColourFamily, GradientStop, SelectiveAdjustment};
 
@@ -8780,10 +8780,10 @@ mod tests {
                 yellow,
                 black,
             };
-        let rows: [(&str, SelectiveColor, [f32; 3], [f32; 3]); 5] = [
+        let rows: [(&str, SelectiveColour, [f32; 3], [f32; 3]); 5] = [
             (
                 "Reds cyan +100% absolute takes the red out (c 0 → 1: black)",
-                SelectiveColor {
+                SelectiveColour {
                     adjustments: vec![adj(F::Reds, 1.0, 0.0, 0.0, 0.0)],
                     relative: false,
                 },
@@ -8792,7 +8792,7 @@ mod tests {
             ),
             (
                 "Reds magenta −50% absolute halves the green",
-                SelectiveColor {
+                SelectiveColour {
                     adjustments: vec![adj(F::Reds, 0.0, -0.5, 0.0, 0.0)],
                     relative: false,
                 },
@@ -8801,7 +8801,7 @@ mod tests {
             ),
             (
                 "relative cyan on a zero cyan channel does nothing",
-                SelectiveColor {
+                SelectiveColour {
                     adjustments: vec![adj(F::Reds, 1.0, 0.0, 0.0, 0.0)],
                     relative: true,
                 },
@@ -8810,7 +8810,7 @@ mod tests {
             ),
             (
                 "relative magenta −50% on dark red: m 1 → 0.5",
-                SelectiveColor {
+                SelectiveColour {
                     adjustments: vec![adj(F::Reds, 0.0, -0.5, 0.0, 0.0)],
                     relative: true,
                 },
@@ -8819,7 +8819,7 @@ mod tests {
             ),
             (
                 "Neutrals black −50% absolute on mid grey: k 0.5 → 0 (white)",
-                SelectiveColor {
+                SelectiveColour {
                     adjustments: vec![adj(F::Neutrals, 0.0, 0.0, 0.0, -0.5)],
                     relative: false,
                 },
@@ -8927,7 +8927,7 @@ mod tests {
             ),
             (
                 "selective colour: no adjustments",
-                GradeOp::SelectiveColor(SelectiveColor {
+                GradeOp::SelectiveColour(SelectiveColour {
                     adjustments: vec![],
                     relative: false,
                 }),
@@ -8935,7 +8935,7 @@ mod tests {
             ),
             (
                 "selective colour: delta over 1",
-                GradeOp::SelectiveColor(SelectiveColor {
+                GradeOp::SelectiveColour(SelectiveColour {
                     adjustments: vec![adj(1.5)],
                     relative: false,
                 }),
@@ -8983,7 +8983,7 @@ mod tests {
         ];
         for (what, op, suffix) in rows {
             let grade = one_layer(vec![GradeStage {
-                space: encoded(ColorSpaceRef::Srgb),
+                space: encoded(ColourSpaceRef::Srgb),
                 ops: vec![op],
             }]);
             match grade.validate(None) {
@@ -9017,7 +9017,7 @@ mod tests {
             ),
             (
                 "selective colour",
-                GradeOp::SelectiveColor(SelectiveColor {
+                GradeOp::SelectiveColour(SelectiveColour {
                     adjustments: vec![adj(0.5)],
                     relative: false,
                 }),
@@ -9030,11 +9030,11 @@ mod tests {
                     "display-referred operation in linear light",
                 ),
                 (
-                    encoded(ColorSpaceRef::LinearDisplayP3),
+                    encoded(ColourSpaceRef::LinearDisplayP3),
                     "display-referred operation in linear light",
                 ),
                 (
-                    encoded(ColorSpaceRef::AcesCct),
+                    encoded(ColourSpaceRef::AcesCct),
                     "display-referred operation in a log space",
                 ),
             ] {
@@ -9051,7 +9051,7 @@ mod tests {
             }
             // And in the display-referred stage it belongs to, it validates.
             one_layer(vec![GradeStage {
-                space: encoded(ColorSpaceRef::Srgb),
+                space: encoded(ColourSpaceRef::Srgb),
                 ops: vec![op],
             }])
             .validate(None)
@@ -9090,7 +9090,7 @@ mod tests {
             ),
             (
                 "selective colour with every delta 0",
-                GradeOp::SelectiveColor(SelectiveColor {
+                GradeOp::SelectiveColour(SelectiveColour {
                     adjustments: vec![SelectiveAdjustment {
                         colour: ColourFamily::Reds,
                         cyan: 0.0,
@@ -9162,7 +9162,7 @@ mod tests {
         }
         let report = ps_run(
             GradeOp::Posterize(Posterize { levels: 2 }),
-            encoded(ColorSpaceRef::Srgb),
+            encoded(ColourSpaceRef::Srgb),
             &mut buf,
             4,
             1,
@@ -9359,7 +9359,7 @@ mod log_space_tests {
     use crate::color::grade::{Blend, CurvePoint, GradeLayer, GradeStage, Vignette};
     use crate::color::log::{LogCurve, LogMove};
 
-    fn log_space(space: ColorSpaceRef) -> GradeSpace {
+    fn log_space(space: ColourSpaceRef) -> GradeSpace {
         GradeSpace::Encoded {
             space,
             intent: RenderingIntent::RelativeColorimetric,
@@ -9397,10 +9397,10 @@ mod log_space_tests {
         }
     }
 
-    const LOGS: [ColorSpaceRef; 3] = [
-        ColorSpaceRef::AcesCct,
-        ColorSpaceRef::DavinciIntermediate,
-        ColorSpaceRef::PixlLog,
+    const LOGS: [ColourSpaceRef; 3] = [
+        ColourSpaceRef::AcesCct,
+        ColourSpaceRef::DavinciIntermediate,
+        ColourSpaceRef::PixlLog,
     ];
 
     /// Linear working values from deep shadow to a highlight 6× white, with
@@ -9524,8 +9524,8 @@ mod log_space_tests {
         });
         // And in linear Display P3, which is linear light as linear sRGB is.
         for space in [
-            log_space(ColorSpaceRef::AcesCct),
-            log_space(ColorSpaceRef::LinearDisplayP3),
+            log_space(ColourSpaceRef::AcesCct),
+            log_space(ColourSpaceRef::LinearDisplayP3),
         ] {
             let grade = layer(space, vec![curve.clone()]);
             grade.validate(None).unwrap();
@@ -9539,7 +9539,7 @@ mod log_space_tests {
     fn a_lut_domain_narrower_than_the_floor_is_refused_at_plan_time() {
         for amount in [0.0, 1.0] {
             let grade = layer(
-                log_space(ColorSpaceRef::Srgb),
+                log_space(ColourSpaceRef::Srgb),
                 vec![GradeOp::Lut {
                     lut: LutRef::Cube(
                         "LUT_1D_SIZE 2\nDOMAIN_MAX 1e-7 1e-7 1e-7\n0 0 0\n1 1 1\n".into(),
@@ -9570,9 +9570,9 @@ mod log_space_tests {
         let w = GradeOp::LogWheels(wheels(Rgb::ZERO));
         for space in [
             GradeSpace::LinearWorking,
-            log_space(ColorSpaceRef::LinearSrgb),
-            log_space(ColorSpaceRef::LinearPixlRgb),
-            log_space(ColorSpaceRef::LinearDisplayP3),
+            log_space(ColourSpaceRef::LinearSrgb),
+            log_space(ColourSpaceRef::LinearPixlRgb),
+            log_space(ColourSpaceRef::LinearDisplayP3),
         ] {
             assert_eq!(
                 refusal(&layer(space, vec![w.clone()])),
@@ -9581,9 +9581,9 @@ mod log_space_tests {
         }
         // Accepted in a log space, a display-referred one and a signal.
         for space in [
-            ColorSpaceRef::AcesCct,
-            ColorSpaceRef::Srgb,
-            ColorSpaceRef::Rec2100Pq,
+            ColourSpaceRef::AcesCct,
+            ColourSpaceRef::Srgb,
+            ColourSpaceRef::Rec2100Pq,
         ] {
             layer(log_space(space), vec![w.clone()])
                 .validate(None)
@@ -9593,7 +9593,7 @@ mod log_space_tests {
             let mut v = wheels(Rgb::ZERO);
             f(&mut v);
             refusal(&layer(
-                log_space(ColorSpaceRef::AcesCct),
+                log_space(ColourSpaceRef::AcesCct),
                 vec![GradeOp::LogWheels(v)],
             ))
             .1
@@ -9605,7 +9605,7 @@ mod log_space_tests {
         assert_eq!(field(&|v| v.offset.g = f32::INFINITY), at("offset.g"));
         // A single-channel image takes neutral wheels only.
         let grey = layer(
-            log_space(ColorSpaceRef::GenericGray22),
+            log_space(ColourSpaceRef::GenericGray22),
             vec![GradeOp::LogWheels(wheels(Rgb::ZERO))],
         );
         match plan(&grey, true, None, 2, 1, Cap::NONE).map(|_| ()) {
@@ -9618,7 +9618,7 @@ mod log_space_tests {
 
     #[test]
     fn a_log_stage_refuses_what_needs_linear_light_or_white_at_one() {
-        let s = log_space(ColorSpaceRef::DavinciIntermediate);
+        let s = log_space(ColourSpaceRef::DavinciIntermediate);
         assert_eq!(
             refusal(&layer(
                 s.clone(),
@@ -9675,6 +9675,6 @@ mod log_space_tests {
                 "{space:?} {w:?}"
             );
         }
-        assert!(!ColorSpaceRef::Srgb.is_log());
+        assert!(!ColourSpaceRef::Srgb.is_log());
     }
 }

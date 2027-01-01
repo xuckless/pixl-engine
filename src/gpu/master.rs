@@ -281,7 +281,7 @@ pub(crate) fn tone_map(t: &ToneMap, cx: &GpuCx) -> Result<GpuKernel, PixlError> 
             .f("tgt_max", curve.tgt_max)
             .v3(
                 "luma",
-                hdr::luma_weights(&crate::color::ColorSpaceRef::Rec2020)
+                hdr::luma_weights(&crate::color::ColourSpaceRef::Rec2020)
                     .unwrap_or(hdr::REC2020_LUMA),
             );
         let line = format!(
@@ -769,7 +769,7 @@ pub(crate) fn inspect_plane(i: &InspectPlane, cx: &GpuCx) -> Result<GpuKernel, P
         .f("stops", stops)
         .v3(
             "luma",
-            hdr::luma_weights(&crate::color::ColorSpaceRef::Rec2020).unwrap_or(hdr::REC2020_LUMA),
+            hdr::luma_weights(&crate::color::ColourSpaceRef::Rec2020).unwrap_or(hdr::REC2020_LUMA),
         );
     Ok(GpuWork::one(
         Layout::Plane {

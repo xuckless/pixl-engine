@@ -25,7 +25,7 @@ fn request(
     source: &str,
     input: InputFormat,
     raw: Option<RawMode>,
-    color: ColorPolicy,
+    colour: ColourPolicy,
     encode: Encode,
 ) -> ConvertRequest {
     ConvertRequest {
@@ -47,7 +47,7 @@ fn request(
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color,
+        colour,
         raw,
         upscaler: None,
         grade: Some(grade()),
@@ -135,8 +135,8 @@ fn grade() -> Grade {
                     GradeOp::Denoise(Denoise {
                         luminance: 0.6,
                         luminance_detail: 0.5,
-                        color: 0.6,
-                        color_detail: 0.5,
+                        colour: 0.6,
+                        colour_detail: 0.5,
                         reach: 0.03,
                     }),
                     GradeOp::Sharpen(Sharpen {
@@ -186,7 +186,7 @@ fn s1_what_the_checks_cost() {
                     sofa,
                     InputFormat::Raw,
                     Some(DEVELOP),
-                    ColorPolicy::Preserve,
+                    ColourPolicy::Preserve,
                     jpeg(),
                 )
             }),
@@ -208,7 +208,7 @@ fn s1_what_the_checks_cost() {
                         mosaic_denoise: None,
                         demosaic: pixl_engine::SceneDemosaic::Classic,
                     }),
-                    ColorPolicy::Master {
+                    ColourPolicy::Master {
                         headroom: false,
                         peak: MasterPeak::Measured,
                         ceiling: None,
@@ -230,7 +230,7 @@ fn s1_what_the_checks_cost() {
                     "tests/images/jpeg_test.jpeg",
                     InputFormat::Jpeg,
                     None,
-                    ColorPolicy::Preserve,
+                    ColourPolicy::Preserve,
                     jpeg(),
                 )
             }),

@@ -66,7 +66,7 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
                 kind: NodeKind::PixelSource(PixelSource {
                     key: "pixels".into(),
                     colour: PixelColour::Space {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     range: SignalRange::Full,
                     alpha: PixelAlpha::None,
@@ -332,7 +332,7 @@ fn p3_stage(ops: Vec<GradeOp>) -> Option<Grade> {
             blend: Blend::NORMAL,
             stages: vec![GradeStage {
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::DisplayP3,
+                    space: ColourSpaceRef::DisplayP3,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -389,8 +389,8 @@ fn render_as(
             sample: PixelSample::F32,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -915,7 +915,7 @@ fn smoothed(op: GradeOp, radius: f32, strength: f32) -> GradeOp {
         GradeOp::PerceptualHsl(h) => GradeOp::PerceptualHsl(HslBands { smoothing: s, ..h }),
         GradeOp::Tone(t) => GradeOp::Tone(Tone { smoothing: s, ..t }),
         GradeOp::Vibrance(v) => GradeOp::Vibrance(Vibrance { smoothing: s, ..v }),
-        GradeOp::ColorGrade(c) => GradeOp::ColorGrade(ColorGrade { smoothing: s, ..c }),
+        GradeOp::ColourGrade(c) => GradeOp::ColourGrade(ColourGrade { smoothing: s, ..c }),
         GradeOp::Qualifier {
             key, correction, ..
         } => GradeOp::Qualifier {
@@ -2221,7 +2221,7 @@ fn timed<R>(f: impl FnOnce() -> R) -> (R, f64) {
 //
 // A stage in Display P3 sees a wider source's most saturated colours with a
 // channel below 0. Before Pass 126 every smoothed op but Qualifier and
-// ColorGrade turned them into blobs the filter's size: `Δc = out − in·Y_out/Y_in`
+// ColourGrade turned them into blobs the filter's size: `Δc = out − in·Y_out/Y_in`
 // carries `in_k / Y_in`, unbounded once the signs are mixed. The fixtures:
 // a fully saturated Rec.2020 gradient (realisable colours; P3 sees
 // negatives), a clean half and a noisy half; and a dark, out-of-P3 tree
@@ -2232,7 +2232,7 @@ const NH: u32 = 256;
 
 /// An F32 TIFF of `w × h` with `f(x, y, k)`, tagged by assigning `to`
 /// (PIXL writes the profile).
-fn float_tiff(w: u32, h: u32, to: ColorSpaceRef, f: impl Fn(u32, u32, usize) -> f32) -> Vec<u8> {
+fn float_tiff(w: u32, h: u32, to: ColourSpaceRef, f: impl Fn(u32, u32, usize) -> f32) -> Vec<u8> {
     let data: Vec<f32> = (0..h)
         .flat_map(|y| (0..w).flat_map(move |x| (0..3).map(move |k| (x, y, k))))
         .map(|(x, y, k)| f(x, y, k))
@@ -2256,7 +2256,7 @@ fn float_tiff(w: u32, h: u32, to: ColorSpaceRef, f: impl Fn(u32, u32, usize) -> 
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Assign { to },
+        colour: ColourPolicy::Assign { to },
         raw: None,
         upscaler: None,
         grade: None,
@@ -2292,7 +2292,7 @@ fn gauss(i: u64) -> f32 {
 /// saturated; the bottom half again with noise σ 8e-4.
 fn wide_gradient() -> Vec<u8> {
     let half = NH / 2;
-    float_tiff(NW, NH, ColorSpaceRef::Rec2020, |x, y, k| {
+    float_tiff(NW, NH, ColourSpaceRef::Rec2020, |x, y, k| {
         let v = (-12.0 + 12.0 * (y % half) as f32 / (half - 1) as f32).exp2();
         let th = std::f32::consts::TAU * x as f32 / NW as f32;
         let c: [f32; 3] = std::array::from_fn(|j| {
@@ -2395,8 +2395,8 @@ fn smoothable_ops() -> Vec<(&'static str, GradeOp)> {
             },
         ),
         (
-            "ColorGrade",
-            GradeOp::ColorGrade(ColorGrade {
+            "ColourGrade",
+            GradeOp::ColourGrade(ColourGrade {
                 shadows: wheel(30.0, 0.3),
                 midtones: wheel(200.0, 0.2),
                 highlights: wheel(0.0, 0.0),
@@ -2509,7 +2509,7 @@ fn a_dark_tree_against_the_sky_keeps_its_colours() {
             }
         }
     }
-    let source = float_tiff(w, h, ColorSpaceRef::Rec2020, |x, y, k| {
+    let source = float_tiff(w, h, ColourSpaceRef::Rec2020, |x, y, k| {
         let i = (y * w + x) as usize;
         let n = gauss(i as u64 * 3 + k as u64);
         if branch[i] {

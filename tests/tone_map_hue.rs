@@ -55,7 +55,7 @@ fn fixture(name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn request(input: InputFormat, source: Source, color: ColorPolicy) -> ConvertRequest {
+fn request(input: InputFormat, source: Source, colour: ColourPolicy) -> ConvertRequest {
     ConvertRequest {
         source,
         sink: Sink::Bytes,
@@ -70,7 +70,7 @@ fn request(input: InputFormat, source: Source, color: ColorPolicy) -> ConvertReq
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,
@@ -250,9 +250,9 @@ fn hue_shift(source: &[f32], output: &[f32], white: f32) -> Hue {
     }
 }
 
-fn tone_map(mode: ToneMapMode, gamut: GamutMap, source_peak: f32, target: f32) -> ColorPolicy {
-    ColorPolicy::ToneMap {
-        to: ColorSpaceRef::DisplayP3,
+fn tone_map(mode: ToneMapMode, gamut: GamutMap, source_peak: f32, target: f32) -> ColourPolicy {
+    ColourPolicy::ToneMap {
+        to: ColourSpaceRef::DisplayP3,
         operator: ToneMapOperator::Bt2390,
         mode,
         source_peak: Peak::Nits(source_peak),
@@ -272,7 +272,7 @@ const MODES: [ToneMapMode; 3] = [
 /// Every mode of BT.2390 under both gamut steps, and the master with its
 /// headroom off: the rows of the measurement, by name.
 fn rows(
-    base: &dyn Fn(ColorPolicy) -> ConvertRequest,
+    base: &dyn Fn(ColourPolicy) -> ConvertRequest,
     source: &[f32],
     source_peak: f32,
     target: f32,
@@ -289,7 +289,7 @@ fn rows(
         }
     }
     if master {
-        let (s, report) = samples(base(ColorPolicy::Master {
+        let (s, report) = samples(base(ColourPolicy::Master {
             headroom: false,
             peak: MasterPeak::Measured,
             ceiling: None,
@@ -327,8 +327,8 @@ fn lifted_pq() -> Vec<u8> {
     let mut r = request(
         InputFormat::Jpeg,
         Source::Path(fixture("jpeg_test.jpeg")),
-        ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
             },
@@ -371,9 +371,9 @@ fn lifted_pq() -> Vec<u8> {
 #[test]
 fn a_summary_mode_keeps_the_hue_that_per_channel_turns() {
     let png = lifted_pq();
-    let base = |color: ColorPolicy| {
-        let mut r = request(InputFormat::Png, Source::Bytes(png.clone()), color);
-        if matches!(r.color, ColorPolicy::Preserve) {
+    let base = |colour: ColourPolicy| {
+        let mut r = request(InputFormat::Png, Source::Bytes(png.clone()), colour);
+        if matches!(r.colour, ColourPolicy::Preserve) {
             r.hdr = Some(HdrWorking {
                 reference_white_nits: WHITE,
                 peak_nits: 10_000.0,
@@ -383,7 +383,7 @@ fn a_summary_mode_keeps_the_hue_that_per_channel_turns() {
         }
         r
     };
-    let (src, _) = samples(base(ColorPolicy::Preserve));
+    let (src, _) = samples(base(ColourPolicy::Preserve));
     let source = pq_nits(&src);
     let peak = source.iter().fold(0f32, |a, &v| a.max(v));
     let rows = rows(&base, &source, peak, WHITE, true);
@@ -416,9 +416,9 @@ fn the_hue_shift_on_the_fixtures_and_the_corpus() {
     // HLG is display-relative: both its readings are for the BT.2100
     // nominal display, 1000 cd/m².
     for (name, hlg) in [("pq_test.heic", false), ("hlg_test.heic", true)] {
-        let base = |color: ColorPolicy| {
-            let mut r = request(InputFormat::Heif, Source::Path(fixture(name)), color);
-            if matches!(r.color, ColorPolicy::Preserve) {
+        let base = |colour: ColourPolicy| {
+            let mut r = request(InputFormat::Heif, Source::Path(fixture(name)), colour);
+            if matches!(r.colour, ColourPolicy::Preserve) {
                 r.hdr = Some(HdrWorking {
                     reference_white_nits: WHITE,
                     peak_nits: 10_000.0,
@@ -429,8 +429,8 @@ fn the_hue_shift_on_the_fixtures_and_the_corpus() {
             r
         };
         let (src, _) = samples(base(if hlg {
-            ColorPolicy::ToneMap {
-                to: ColorSpaceRef::Rec2100Pq,
+            ColourPolicy::ToneMap {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: ToneMapOperator::Clip,
                 mode: ToneMapMode::PerChannel,
                 source_peak: Peak::Nits(1000.0),
@@ -440,7 +440,7 @@ fn the_hue_shift_on_the_fixtures_and_the_corpus() {
                 black_point_compensation: false,
             }
         } else {
-            ColorPolicy::Preserve
+            ColourPolicy::Preserve
         }));
         let source = pq_nits(&src);
         let peak = if hlg {
@@ -462,32 +462,32 @@ fn the_hue_shift_on_the_fixtures_and_the_corpus() {
         let info = probe(Source::Path(path.to_string_lossy().into_owned())).unwrap();
         let Some(map) = info.gain_map else { continue };
         let stops = map.alternate_headroom_stops.unwrap_or(0.0);
-        let half = |color: ColorPolicy| {
+        let half = |colour: ColourPolicy| {
             let mut r = request(
                 InputFormat::Heif,
                 Source::Path(path.to_string_lossy().into_owned()),
-                color,
+                colour,
             );
             r.resize = Resize::Scale { factor: 0.5 };
             r
         };
-        let apply = |color: ColorPolicy| ConvertRequest {
+        let apply = |colour: ColourPolicy| ConvertRequest {
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: stops,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             }),
             hdr: Some(HdrWorking {
                 reference_white_nits: WHITE,
                 peak_nits: 10_000.0,
                 limit: HdrLimit::Clip,
             }),
-            ..half(color)
+            ..half(colour)
         };
-        let (src, _) = samples(apply(ColorPolicy::Preserve));
+        let (src, _) = samples(apply(ColourPolicy::Preserve));
         let source = pq_nits(&src);
         let peak = WHITE * 2f32.powf(stops);
         let mut out = rows(&apply, &source, peak, WHITE, false);
-        let (s, report) = samples(half(ColorPolicy::Master {
+        let (s, report) = samples(half(ColourPolicy::Master {
             headroom: false,
             peak: MasterPeak::Measured,
             ceiling: None,

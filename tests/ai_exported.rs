@@ -104,7 +104,7 @@ fn request(source: Vec<u8>, input: InputFormat) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

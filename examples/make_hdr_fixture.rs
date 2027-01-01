@@ -80,7 +80,7 @@ fn run() -> Result<(), PixlError> {
                     source: FileSource::Path(input.clone()),
                     input: InputFormat::Png,
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,

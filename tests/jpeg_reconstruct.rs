@@ -58,7 +58,7 @@ fn request(source: Source, input: InputFormat, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -405,8 +405,8 @@ fn rebuild(jpeg: &[u8], step: EnhanceStep, threads: u32) -> (ConvertGraphReport,
     };
     // A JPEG made here by TurboJPEG carries no profile.
     if !jpeg.windows(11).any(|w| w == b"ICC_PROFILE") {
-        r.color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        r.colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         };
     }
     r.enhance = Some(vec![step]);
@@ -947,7 +947,7 @@ fn every_refusal_names_its_field() {
     let mut master = rebuilt();
     master.pixel.depth = Some(Depth::Sixteen);
     master.metadata = MetadataPolicy::preserve_all();
-    master.color = ColorPolicy::Master {
+    master.colour = ColourPolicy::Master {
         headroom: true,
         peak: MasterPeak::Measured,
         ceiling: Some(Ceiling::Peak),

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::pipeline::{Decoded, SourceColour, ingest, source_value};
-use crate::color::ColorSpaceRef;
+use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::{
     EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
@@ -66,7 +66,7 @@ pub enum PixelColour {
     /// `Hlg`).
     Space {
         /// The colour space the samples are encoded in.
-        space: ColorSpaceRef,
+        space: ColourSpaceRef,
     },
     /// HLG (Rec.2100), its OOTF evaluated for a display of
     /// `display_peak_nits` (above 0, at most 10 000).
@@ -277,7 +277,7 @@ impl PixelSource {
             // identity, bit for bit; the headroom is stated.
             PixelColour::WorkingLinear { peak_nits } => (
                 SourceColour::Stated {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                 },
                 (*peak_nits > crate::color::master::WHITE_NITS).then_some(*peak_nits),
             ),
@@ -328,7 +328,7 @@ impl PixelColour {
     pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
         match self {
             PixelColour::Space {
-                space: ColorSpaceRef::Rec2100Hlg,
+                space: ColourSpaceRef::Rec2100Hlg,
             } => Err(PixlError::invalid(
                 &format!("{field}.space"),
                 "HLG's OOTF needs a display peak — state PixelColour::Hlg",

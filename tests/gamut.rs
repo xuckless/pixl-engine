@@ -43,7 +43,7 @@ fn fixture(name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn request(input: InputFormat, source: Source, color: ColorPolicy) -> ConvertRequest {
+fn request(input: InputFormat, source: Source, colour: ColourPolicy) -> ConvertRequest {
     ConvertRequest {
         source,
         sink: Sink::Bytes,
@@ -58,7 +58,7 @@ fn request(input: InputFormat, source: Source, color: ColorPolicy) -> ConvertReq
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,
@@ -168,8 +168,8 @@ fn exact_reaches(rounded: f64) -> Vec<f64> {
     out
 }
 
-fn master(reach: MasterReach) -> ColorPolicy {
-    ColorPolicy::Master {
+fn master(reach: MasterReach) -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Measured,
         ceiling: None,
@@ -206,8 +206,8 @@ fn saturated_pq() -> Vec<u8> {
     let mut r = request(
         InputFormat::Jpeg,
         Source::Path(fixture("jpeg_test.jpeg")),
-        ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
             },
@@ -368,11 +368,11 @@ fn past_p3(source: &[f32], out: &[u16]) -> (usize, f64, f64, usize) {
 /// that, `tests/master.rs`.)
 #[test]
 fn a_photo_that_fits_is_left_byte_for_byte() {
-    let base = |color| {
+    let base = |colour| {
         request(
             InputFormat::Jpeg,
             Source::Path(fixture("jpeg_test.jpeg")),
-            color,
+            colour,
         )
     };
     let (m, report) = samples(base(master(MasterReach::Measured)));
@@ -416,7 +416,7 @@ fn a_photo_that_fits_is_left_byte_for_byte() {
 #[test]
 fn colours_past_p3_keep_their_hue_and_their_gradations() {
     let png = saturated_pq();
-    let base = |color| request(InputFormat::Png, Source::Bytes(png.clone()), color);
+    let base = |colour| request(InputFormat::Png, Source::Bytes(png.clone()), colour);
     let (src, _) = samples(ConvertRequest {
         hdr: Some(HdrWorking {
             reference_white_nits: WHITE,
@@ -424,7 +424,7 @@ fn colours_past_p3_keep_their_hue_and_their_gradations() {
             limit: HdrLimit::Clip,
         }),
         grade: saturate(1.0),
-        ..base(ColorPolicy::Preserve)
+        ..base(ColourPolicy::Preserve)
     });
     let source = pq_nits(&src);
     let (clip, _) = samples(base(master(MasterReach::Stated(1.0))));
@@ -477,7 +477,7 @@ fn colours_past_p3_keep_their_hue_and_their_gradations() {
 #[test]
 fn bright_colours_inside_the_gamut_keep_their_bits() {
     let png = saturated_pq();
-    let base = |color| request(InputFormat::Png, Source::Bytes(png.clone()), color);
+    let base = |colour| request(InputFormat::Png, Source::Bytes(png.clone()), colour);
     let (clip, _) = samples(base(master(MasterReach::Stated(1.0))));
     let (soft, report) = samples(base(master(MasterReach::Measured)));
     let (reach, moved) = gamut_stats(&report).expect("gamut report");
@@ -516,9 +516,9 @@ fn bright_colours_inside_the_gamut_keep_their_bits() {
 #[test]
 fn the_compression_is_the_same_at_any_thread_count_and_in_a_region() {
     let png = saturated_pq();
-    let base = |color, threads| ConvertRequest {
+    let base = |colour, threads| ConvertRequest {
         threads,
-        ..request(InputFormat::Png, Source::Bytes(png.clone()), color)
+        ..request(InputFormat::Png, Source::Bytes(png.clone()), colour)
     };
     let (one, report) = samples(base(master(MasterReach::Measured), 1));
     let (seven, _) = samples(base(master(MasterReach::Measured), 7));
@@ -530,7 +530,7 @@ fn the_compression_is_the_same_at_any_thread_count_and_in_a_region() {
     // measured render.
     let mut best: Option<(u16, f64)> = None;
     for candidate in exact_reaches(rounded) {
-        let stated = ColorPolicy::Master {
+        let stated = ColourPolicy::Master {
             headroom: false,
             peak: MasterPeak::Measured,
             ceiling: None,
@@ -559,7 +559,7 @@ fn the_compression_is_the_same_at_any_thread_count_and_in_a_region() {
         "a stated reach moved the render by {worst} code(s)"
     );
     let peak = display_peak(&report);
-    let stated = ColorPolicy::Master {
+    let stated = ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Nits(peak),
         ceiling: None,

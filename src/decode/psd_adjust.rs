@@ -11,7 +11,7 @@
 use super::psd::Reader;
 use crate::color::grade::{
     Cdl, ChannelMixer, ColourFamily, Curve, CurvePoint, Curves, GradeOp, GradientMap, GradientStop,
-    Levels, Posterize, Rgb, SelectiveAdjustment, SelectiveColor, Threshold,
+    Levels, Posterize, Rgb, SelectiveAdjustment, SelectiveColour, Threshold,
 };
 use crate::error::PixlError;
 
@@ -350,7 +350,7 @@ fn selective(r: &mut Reader<'_>) -> Result<Ops, PixlError> {
             black: ink()?,
         });
     }
-    Ok(Ok(vec![GradeOp::SelectiveColor(SelectiveColor {
+    Ok(Ok(vec![GradeOp::SelectiveColour(SelectiveColour {
         adjustments,
         relative,
     })]))

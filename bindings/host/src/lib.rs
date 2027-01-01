@@ -176,7 +176,7 @@ mod tests {
             "pixel": { "depth": "Eight", "channels": null },
             "encode": { "Png": png },
             "metadata": { "exif": false, "icc": true, "xmp": false, "iptc": false },
-            "color": "Preserve", "dither": "None", "threads": 1,
+            "colour": "Preserve", "dither": "None", "threads": 1,
             "upscaler": {
                 "model": onnx, "model_space": "Srgb", "input": tensor, "output": tensor,
                 "scale": 2, "tiling": { "Dynamic": { "tile": 64, "overlap": 8, "multiple": 8 } },

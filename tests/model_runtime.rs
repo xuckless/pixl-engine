@@ -467,10 +467,10 @@ fn request(source: Vec<u8>, input: InputFormat, call: &Call) -> ConvertRequest {
             ..MetadataPolicy::strip_all()
         },
         // The PNG states no colour; the sensor file's is its own.
-        color: match input {
-            InputFormat::Raw => ColorPolicy::Preserve,
-            _ => ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+        colour: match input {
+            InputFormat::Raw => ColourPolicy::Preserve,
+            _ => ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
         },
         raw: None,
@@ -629,7 +629,7 @@ fn removed(call: &Call) -> Result<Vec<f64>, PixlError> {
     converted(ConvertRequest {
         retouch: Some(Retouch {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -702,7 +702,7 @@ fn analysed_on<T: Send + Sync + 'static>(
         source: FileSource::Key("picture".into()),
         input: InputFormat::Png,
         colour: SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         gain_map: None,
         scale: DecodeScale::Full,

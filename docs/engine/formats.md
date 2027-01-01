@@ -25,7 +25,7 @@ DNG (`Encode::LinearDng`) from any rendered frame in linear light.
 | Sink | Encoder | Accepts |
 |---|---|---|
 | `JxlLossy` / `JxlLossless` | in-house wrapper over libjxl (`src/jxl_sys.rs`) | 1–4 channels, 8 or 16-bit; `JxlLossless` 32-bit float too (IEEE single, read back bit for bit). `JxlLossless` writes grey 8-bit and RGBA 16-bit as `pixel` states them, read back through `Pixels` bit for bit, alpha straight (`lossless_jxl_holds_grey_8_and_rgba_16_and_pixels_reads_them_back_exactly`, Playroom's E47) |
-| `MasterCache` | the JXL writer, lossless float, with a `pixl` box | `color: Master`, the fields before the seam only ([The master cache](master.md#the-master-cache-srcmaster_cachers)) |
+| `MasterCache` | the JXL writer, lossless float, with a `pixl` box | `colour: Master`, the fields before the seam only ([The master cache](master.md#the-master-cache-srcmaster_cachers)) |
 | `JxlJpegRepack` | libjxl JPEG reconstruction | JPEG source only, no resize, no pixel work |
 | `JpegFromJxl` | libjxl JPEG reconstruction | JXL source that carries reconstruction data |
 | `Jpeg` | libjpeg-turbo | 8-bit, 1 or 3 channels |

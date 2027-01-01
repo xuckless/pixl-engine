@@ -1,6 +1,6 @@
 //! The placed and tonal effects: a vignette fitted to a caller-named
 //! rectangle, seeded film grain, and three-way colour grading — the code for
-//! the statements on [`Vignette`], [`Grain`] and [`ColorGrade`].
+//! the statements on [`Vignette`], [`Grain`] and [`ColourGrade`].
 //!
 //! Each operation's maths is stated here, on the function that runs it; the
 //! request types in [`super::grade`] point at this file. Every operation is
@@ -31,7 +31,7 @@
 //! The weights get it as a plane (`tones`), one value a pixel.
 
 use crate::color::grade::{
-    ColorGrade, Defringe, Grain, GrainResponse, LogWheels, Rgb, Vignette, VignetteStyle, Wheel,
+    ColourGrade, Defringe, Grain, GrainResponse, LogWheels, Rgb, Vignette, VignetteStyle, Wheel,
 };
 use crate::color::grade_run::Spline;
 use crate::error::PixlError;
@@ -94,7 +94,7 @@ const GRADE_LIFT: f32 = 0.2;
 ///   × (1 − highlights × smoothstep(0.5, 1, l))  only when amount < 0
 /// v_c = v_c × 2^e                               every channel alike
 ///
-/// ColorPriority:
+/// ColourPriority:
 /// e = amount × 2 × f                            stops, no protection
 /// m = 2^e                                       amount < 0
 ///   = min(2^e, max(1, 1 / max_c v_c))           amount > 0 (2^e when max_c v_c ≤ 0)
@@ -166,7 +166,7 @@ pub fn vignette(
             });
             0
         }
-        VignetteStyle::ColorPriority => {
+        VignetteStyle::ColourPriority => {
             let lighten = v.amount > 0.0;
             crate::par::map_runs(buf, ch, threads, |first, run| {
                 let mut held = 0u64;
@@ -236,7 +236,7 @@ pub(crate) fn vignette_line(v: &Vignette, shape: &VignetteShape, held: u64) -> S
             format!("{:+.2} stops, ×{:.3} at full strength", stops, stops.exp2()),
             format!(", highlights {highlights:.2}"),
         ),
-        VignetteStyle::ColorPriority => (
+        VignetteStyle::ColourPriority => (
             format!(
                 "colour priority, {:+.2} stops, ×{:.3} at full strength",
                 stops,
@@ -713,7 +713,7 @@ pub fn color_grade(
     buf: &mut [f32],
     ch: usize,
     window: &Window,
-    c: &ColorGrade,
+    c: &ColourGrade,
     luma: [f32; 3],
     tones: Option<&[f32]>,
     threads: usize,
@@ -755,7 +755,7 @@ pub fn color_grade(
 /// Each wheel of a colour grade as the offset it adds (shadows,
 /// midtones, highlights, global): its tint (on three channels) plus its
 /// lift.
-pub(crate) fn color_grade_wheels(c: &ColorGrade, ch: usize, luma: [f32; 3]) -> [[f32; 3]; 4] {
+pub(crate) fn color_grade_wheels(c: &ColourGrade, ch: usize, luma: [f32; 3]) -> [[f32; 3]; 4] {
     let wheel = |w: &Wheel| -> [f32; 3] {
         let lift = w.luminance * GRADE_LIFT;
         let tint = if ch == 3 && w.saturation != 0.0 {
@@ -771,12 +771,12 @@ pub(crate) fn color_grade_wheels(c: &ColorGrade, ch: usize, luma: [f32; 3]) -> [
 }
 
 /// The half-width of a colour grade's crossovers.
-pub(crate) fn color_grade_delta(c: &ColorGrade) -> f32 {
+pub(crate) fn color_grade_delta(c: &ColourGrade) -> f32 {
     GRADE_OVERLAP_MIN + GRADE_OVERLAP_RANGE * c.blending
 }
 
 /// A colour grade's report line (it reads nothing from the pixels).
-pub(crate) fn color_grade_line(c: &ColorGrade) -> String {
+pub(crate) fn color_grade_line(c: &ColourGrade) -> String {
     let idle = |w: &Wheel| w.saturation == 0.0 && w.luminance == 0.0;
     let exponent = (-c.balance).exp2();
     let delta = color_grade_delta(c);
@@ -896,7 +896,7 @@ pub(crate) fn log_wheels_line(w: &LogWheels) -> String {
 }
 
 /// Whether every wheel of a colour grade is at its identity.
-pub(crate) fn color_grade_is_identity(c: &ColorGrade) -> bool {
+pub(crate) fn color_grade_is_identity(c: &ColourGrade) -> bool {
     let idle = |w: &Wheel| w.saturation == 0.0 && w.luminance == 0.0;
     idle(&c.shadows) && idle(&c.midtones) && idle(&c.highlights) && idle(&c.global)
 }
@@ -1141,7 +1141,7 @@ mod tests {
             saturation: 0.0,
             luminance: 0.5,
         };
-        let c = ColorGrade {
+        let c = ColourGrade {
             shadows: idle,
             midtones: idle,
             highlights: live,
@@ -1180,7 +1180,7 @@ mod tests {
                 &mut a,
                 3,
                 &window,
-                &with(VignetteStyle::ColorPriority, -0.6),
+                &with(VignetteStyle::ColourPriority, -0.6),
                 REC2020,
                 None,
                 threads,
@@ -1204,7 +1204,7 @@ mod tests {
             &mut lit,
             3,
             &window,
-            &with(VignetteStyle::ColorPriority, 0.9),
+            &with(VignetteStyle::ColourPriority, 0.9),
             REC2020,
             None,
             2,
@@ -1245,7 +1245,7 @@ mod tests {
             &mut same,
             3,
             &window,
-            &with(VignetteStyle::ColorPriority, 0.0),
+            &with(VignetteStyle::ColourPriority, 0.0),
             REC2020,
             None,
             2,
@@ -1302,8 +1302,8 @@ mod tests {
         }
     }
 
-    fn grade_op() -> ColorGrade {
-        ColorGrade {
+    fn grade_op() -> ColourGrade {
+        ColourGrade {
             shadows: Wheel {
                 hue: 220.0,
                 saturation: 0.5,

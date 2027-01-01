@@ -13,7 +13,7 @@
 //! The executor lives in [`super::grade_run`].
 
 use crate::color::mask::{Mask, MaskReport};
-use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 
 /// A look, as an ordered list of layers. See the module documentation.
@@ -117,23 +117,23 @@ impl Blend {
 /// Dissolve    b where the pixel's hash is below its weight, else a
 /// Darken      min(a, b)          Lighten     max(a, b)
 /// Multiply    a · b              Screen      1 − (1 − a)(1 − b)
-/// ColorBurn   burn(a, b)         ColorDodge  dodge(a, b)
+/// ColourBurn   burn(a, b)         ColourDodge  dodge(a, b)
 /// LinearBurn  max(a + b − 1, 0)  Add         a + b        (Linear Dodge)
 /// Overlay     a ≤ 0.5 ? 2ab : 1 − 2(1 − a)(1 − b)
 /// SoftLight   W3C Compositing and Blending 1, § 11.4
 /// HardLight   Overlay(b, a)
-/// VividLight  b ≤ 0.5 ? ColorBurn(a, 2b) : ColorDodge(a, 2b − 1)
+/// VividLight  b ≤ 0.5 ? ColourBurn(a, 2b) : ColourDodge(a, 2b − 1)
 /// LinearLight clamp(a + 2b − 1, 0, 1)
 /// PinLight    b ≤ 0.5 ? min(a, 2b) : max(a, 2b − 1)
 /// HardMix     VividLight(a, b) ≥ 0.5 ? 1 : 0
 /// Difference  |a − b|            Exclusion   a + b − 2ab
 /// Subtract    max(a − b, 0)      Divide      b ≤ 0 ? (a ≤ 0 ? 0 : 1) : min(a / b, 1)
-/// Hue / Saturation / Color / Luminosity   whole-colour, see apply_rgb
-/// DarkerColor / LighterColor             the darker / lighter whole colour
+/// Hue / Saturation / Colour / Luminosity  whole-colour, see apply_rgb
+/// DarkerColour / LighterColour             the darker / lighter whole colour
 /// ```
 ///
 /// The any-range modes (Normal, Dissolve, Darken, Multiply, LinearBurn,
-/// DarkerColor, Lighten, Add, LighterColor, Difference, Subtract, Divide —
+/// DarkerColour, Lighten, Add, LighterColour, Difference, Subtract, Divide —
 /// [`BlendMode::needs_display_range`] decides, and says why for each) may
 /// be used in any space. The display-range modes are defined on values in
 /// `0..=1`:
@@ -170,7 +170,7 @@ impl Blend {
 /// when [`dissolve_fraction`] of the pixel's index is below the pixel's weight
 /// (opacity × mask × alpha) and the backdrop otherwise — deterministic, and
 /// the same at any thread count. The six whole-colour modes
-/// ([`BlendMode::Hue`]…[`BlendMode::LighterColor`]) have no per-channel form;
+/// ([`BlendMode::Hue`]…[`BlendMode::LighterColour`]) have no per-channel form;
 /// [`BlendMode::apply`] returns the source for them and the caller runs
 /// [`BlendMode::apply_rgb`] instead (refused on a one-channel image).
 ///
@@ -188,22 +188,22 @@ pub enum BlendMode {
     /// The product: darkens at and below white.
     Multiply,
     /// Darkens by dividing the inverse; values in `0..=1`.
-    ColorBurn,
+    ColourBurn,
     /// `a + b − 1`, held at 0 from below.
     LinearBurn,
     /// Whichever whole colour is darker.
-    DarkerColor,
+    DarkerColour,
     /// The greater of the two, per channel.
     Lighten,
     /// The inverse of the product of the inverses; values in `0..=1`.
     Screen,
     /// Brightens by dividing by the inverse; values in `0..=1`.
-    ColorDodge,
+    ColourDodge,
     /// Linear Dodge (Add): `a + b`, unbounded above 1 like [`BlendMode::Multiply`]'s
     /// partner modes — defined at any range, never clamped by the formula.
     Add,
     /// Whichever whole colour is lighter.
-    LighterColor,
+    LighterColour,
     /// Multiply or screen, chosen by the input; values in `0..=1`.
     Overlay,
     /// The W3C soft light; values in `0..=1`.
@@ -231,7 +231,7 @@ pub enum BlendMode {
     /// The result's saturation on the input's hue and luminance.
     Saturation,
     /// The result's hue and saturation on the input's luminance.
-    Color,
+    Colour,
     /// The result's luminance on the input's hue and saturation.
     Luminosity,
 }
@@ -256,14 +256,14 @@ pub const BLEND_MODES: [BlendMode; 27] = [
     BlendMode::Dissolve,
     BlendMode::Darken,
     BlendMode::Multiply,
-    BlendMode::ColorBurn,
+    BlendMode::ColourBurn,
     BlendMode::LinearBurn,
-    BlendMode::DarkerColor,
+    BlendMode::DarkerColour,
     BlendMode::Lighten,
     BlendMode::Screen,
-    BlendMode::ColorDodge,
+    BlendMode::ColourDodge,
     BlendMode::Add,
-    BlendMode::LighterColor,
+    BlendMode::LighterColour,
     BlendMode::Overlay,
     BlendMode::SoftLight,
     BlendMode::HardLight,
@@ -277,12 +277,12 @@ pub const BLEND_MODES: [BlendMode; 27] = [
     BlendMode::Divide,
     BlendMode::Hue,
     BlendMode::Saturation,
-    BlendMode::Color,
+    BlendMode::Colour,
     BlendMode::Luminosity,
 ];
 
 impl BlendMode {
-    /// The mode's name in words ("color burn"), as error and report
+    /// The mode's name in words ("colour burn"), as error and report
     /// lines state it.
     pub fn name(self) -> &'static str {
         match self {
@@ -290,14 +290,14 @@ impl BlendMode {
             BlendMode::Dissolve => "dissolve",
             BlendMode::Darken => "darken",
             BlendMode::Multiply => "multiply",
-            BlendMode::ColorBurn => "color burn",
+            BlendMode::ColourBurn => "colour burn",
             BlendMode::LinearBurn => "linear burn",
-            BlendMode::DarkerColor => "darker color",
+            BlendMode::DarkerColour => "darker colour",
             BlendMode::Lighten => "lighten",
             BlendMode::Screen => "screen",
-            BlendMode::ColorDodge => "color dodge",
+            BlendMode::ColourDodge => "colour dodge",
             BlendMode::Add => "add",
-            BlendMode::LighterColor => "lighter color",
+            BlendMode::LighterColour => "lighter colour",
             BlendMode::Overlay => "overlay",
             BlendMode::SoftLight => "soft light",
             BlendMode::HardLight => "hard light",
@@ -311,7 +311,7 @@ impl BlendMode {
             BlendMode::Divide => "divide",
             BlendMode::Hue => "hue",
             BlendMode::Saturation => "saturation",
-            BlendMode::Color => "color",
+            BlendMode::Colour => "colour",
             BlendMode::Luminosity => "luminosity",
         }
     }
@@ -329,8 +329,8 @@ impl BlendMode {
                 | BlendMode::Overlay
                 | BlendMode::HardLight
                 | BlendMode::SoftLight
-                | BlendMode::ColorBurn
-                | BlendMode::ColorDodge
+                | BlendMode::ColourBurn
+                | BlendMode::ColourDodge
                 | BlendMode::VividLight
                 | BlendMode::LinearLight
                 | BlendMode::PinLight
@@ -338,7 +338,7 @@ impl BlendMode {
                 | BlendMode::Exclusion
                 | BlendMode::Hue
                 | BlendMode::Saturation
-                | BlendMode::Color
+                | BlendMode::Colour
                 | BlendMode::Luminosity
         )
     }
@@ -350,10 +350,10 @@ impl BlendMode {
             self,
             BlendMode::Hue
                 | BlendMode::Saturation
-                | BlendMode::Color
+                | BlendMode::Colour
                 | BlendMode::Luminosity
-                | BlendMode::DarkerColor
-                | BlendMode::LighterColor
+                | BlendMode::DarkerColour
+                | BlendMode::LighterColour
         )
     }
 
@@ -364,14 +364,14 @@ impl BlendMode {
             BlendMode::Dissolve => b"diss",
             BlendMode::Darken => b"dark",
             BlendMode::Multiply => b"mul ",
-            BlendMode::ColorBurn => b"idiv",
+            BlendMode::ColourBurn => b"idiv",
             BlendMode::LinearBurn => b"lbrn",
-            BlendMode::DarkerColor => b"dkCl",
+            BlendMode::DarkerColour => b"dkCl",
             BlendMode::Lighten => b"lite",
             BlendMode::Screen => b"scrn",
-            BlendMode::ColorDodge => b"div ",
+            BlendMode::ColourDodge => b"div ",
             BlendMode::Add => b"lddg",
-            BlendMode::LighterColor => b"lgCl",
+            BlendMode::LighterColour => b"lgCl",
             BlendMode::Overlay => b"over",
             BlendMode::SoftLight => b"sLit",
             BlendMode::HardLight => b"hLit",
@@ -385,7 +385,7 @@ impl BlendMode {
             BlendMode::Divide => b"fdiv",
             BlendMode::Hue => b"hue ",
             BlendMode::Saturation => b"sat ",
-            BlendMode::Color => b"colr",
+            BlendMode::Colour => b"colr",
             BlendMode::Luminosity => b"lum ",
         }
     }
@@ -412,9 +412,9 @@ impl BlendMode {
             BlendMode::Overlay => hard_light(b, a),
             BlendMode::HardLight => hard_light(a, b),
             BlendMode::SoftLight => soft_light(a, b),
-            BlendMode::ColorBurn => color_burn(a, b),
+            BlendMode::ColourBurn => color_burn(a, b),
             BlendMode::LinearBurn => (a + b - 1.0).max(0.0),
-            BlendMode::ColorDodge => color_dodge(a, b),
+            BlendMode::ColourDodge => color_dodge(a, b),
             BlendMode::VividLight if b <= 0.0 => 0.0,
             BlendMode::VividLight if b >= 1.0 => 1.0,
             BlendMode::VividLight if b <= 0.5 => color_burn(a, 2.0 * b),
@@ -440,10 +440,10 @@ impl BlendMode {
             }
             BlendMode::Hue
             | BlendMode::Saturation
-            | BlendMode::Color
+            | BlendMode::Colour
             | BlendMode::Luminosity
-            | BlendMode::DarkerColor
-            | BlendMode::LighterColor => b,
+            | BlendMode::DarkerColour
+            | BlendMode::LighterColour => b,
         }
     }
 
@@ -456,16 +456,16 @@ impl BlendMode {
         match self {
             BlendMode::Hue => set_lum(set_sat(b, sat(a)), lum(a)),
             BlendMode::Saturation => set_lum(set_sat(a, sat(b)), lum(a)),
-            BlendMode::Color => set_lum(b, lum(a)),
+            BlendMode::Colour => set_lum(b, lum(a)),
             BlendMode::Luminosity => set_lum(a, lum(b)),
-            BlendMode::DarkerColor => {
+            BlendMode::DarkerColour => {
                 if lum(b) < lum(a) {
                     b
                 } else {
                     a
                 }
             }
-            BlendMode::LighterColor => {
+            BlendMode::LighterColour => {
                 if lum(b) > lum(a) {
                     b
                 } else {
@@ -657,7 +657,7 @@ pub enum GradeSpace {
     /// modes).
     Encoded {
         /// The colour space the stage's values are encoded in.
-        space: ColorSpaceRef,
+        space: ColourSpaceRef,
         /// How the stage is entered and left; no effect on a log space.
         intent: RenderingIntent,
         /// Black point compensation on entry and exit; no effect on a log space.
@@ -701,7 +701,7 @@ impl GradeSpace {
             || matches!(
                 self,
                 GradeSpace::Encoded {
-                    space: ColorSpaceRef::LinearDisplayP3,
+                    space: ColourSpaceRef::LinearDisplayP3,
                     ..
                 }
             )
@@ -730,7 +730,7 @@ impl GradeSpace {
             GradeSpace::LinearWorking => true,
             GradeSpace::Encoded { space, .. } => matches!(
                 space,
-                ColorSpaceRef::LinearSrgb | ColorSpaceRef::LinearPixlRgb
+                ColourSpaceRef::LinearSrgb | ColourSpaceRef::LinearPixlRgb
             ),
         }
     }
@@ -911,9 +911,9 @@ pub enum GradeOp {
     /// colour gradient ([`GradientMap`]).
     GradientMap(GradientMap),
     /// Photoshop's Selective Color: per-family cyan/magenta/yellow/black
-    /// adjustments in CMYK ([`SelectiveColor`]; PIXL's stated weights are on
+    /// adjustments in CMYK ([`SelectiveColour`]; PIXL's stated weights are on
     /// the type).
-    SelectiveColor(SelectiveColor),
+    SelectiveColour(SelectiveColour),
     /// A separable Gaussian blur in pixels ([`GaussianBlur`]; the maths in
     /// `src/color/detail.rs`).
     GaussianBlur(GaussianBlur),
@@ -925,7 +925,7 @@ pub enum GradeOp {
     HighPass(HighPass),
     /// Three-way colour grading: shadow, midtone and highlight wheels plus a
     /// global one.
-    ColorGrade(ColorGrade),
+    ColourGrade(ColourGrade),
     /// Log wheels (E74): shadow, midtone, highlight and offset RGB
     /// offsets, the ranges split by a caller-stated low and high, in a
     /// partition of unity so equal wheels are an offset. Defined on encoded
@@ -939,7 +939,7 @@ pub enum GradeOp {
     Defringe(Defringe),
     /// Add light of a named colour: `v + amount × c`. Where it lands is a
     /// mask's job (a layer's, or a `Masked` group's).
-    AddColor(AddColor),
+    AddColour(AddColour),
     /// Every sample set to a named colour — for a layer's blend to
     /// composite (a Multiply filter, a Screen wash, a Soft-light tint), or a
     /// `Masked` group to paint through its mask.
@@ -975,7 +975,7 @@ pub enum GradeOp {
 /// v_c = v_c + amount × c_c        every channel
 /// ```
 ///
-/// `c` is `color` as stated in `space`, moved once at plan time into the
+/// `c` is `colour` as stated in `space`, moved once at plan time into the
 /// stage's space (out of `space` into the linear working space, relative
 /// colorimetric without black point compensation, then into the stage's
 /// space exactly as the stage enters it) — "orange" is different numbers in
@@ -1013,21 +1013,21 @@ pub enum GradeOp {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct AddColor {
+pub struct AddColour {
     /// The light's colour, as stated in `space`; each component finite, at least 0.
-    pub color: Rgb,
-    /// The colour space `color` is stated in.
-    pub space: crate::color::ColorSpaceRef,
-    /// Linear multiplier on `color`, finite and at least 0; 0 adds nothing.
+    pub colour: Rgb,
+    /// The colour space `colour` is stated in.
+    pub space: crate::color::ColourSpaceRef,
+    /// Linear multiplier on `colour`, finite and at least 0; 0 adds nothing.
     pub amount: f32,
 }
 
-/// Every sample of the stage set to `color`, stated in `space` and moved into
-/// the stage's space as [`AddColor`]'s colour is. On its own it paints; under
+/// Every sample of the stage set to `colour`, stated in `space` and moved into
+/// the stage's space as [`AddColour`]'s colour is. On its own it paints; under
 /// a layer's [`Blend`] it is the other input of the blend — `Multiply` a
 /// coloured filter, `Screen` a wash of light, `Overlay`/`SoftLight` a tint,
-/// `Add` the same as [`AddColor`] at amount 1 — and in a `Masked` group it
-/// paints through the mask at its coverage. Refused as `AddColor`'s colour
+/// `Add` the same as [`AddColour`] at amount 1 — and in a `Masked` group it
+/// paints through the mask at its coverage. Refused as `AddColour`'s colour
 /// is (negative or non-finite, not neutral on one channel, an HDR space
 /// outside an HDR pipeline).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1035,9 +1035,9 @@ pub struct AddColor {
 #[serde(deny_unknown_fields)]
 pub struct Fill {
     /// The colour written, as stated in `space`; each component finite, at least 0.
-    pub color: Rgb,
-    /// The colour space `color` is stated in.
-    pub space: crate::color::ColorSpaceRef,
+    pub colour: Rgb,
+    /// The colour space `colour` is stated in.
+    pub space: crate::color::ColourSpaceRef,
 }
 
 /// Longitudinal chromatic aberration taken out: the purple and green
@@ -2028,15 +2028,15 @@ impl Cdl {
 /// threshold: `0` removes every coefficient up to 3σ̂ (smoothest), `1` keeps
 /// everything above 0.5σ̂ (most texture kept, most noise kept). Then the
 /// strength blends: `L ← L + luminance × (L' − L)` and
-/// `c_i ← c_i + color × (c_i' − c_i)`, and the pixel is `v_i = L + c_i`.
+/// `c_i ← c_i + colour × (c_i' − c_i)`, and the pixel is `v_i = L + c_i`.
 /// Luminance noise reduction therefore never changes a pixel's chroma
 /// differences, and colour noise reduction never changes its luminance.
 ///
-/// `luminance` and `color` at `0.0` are the identity and skip that half
+/// `luminance` and `colour` at `0.0` are the identity and skip that half
 /// entirely; both at `0.0` is a contradiction and is refused. Every value is
 /// `0.0..=1.0`. The transform is linear, so nothing is clamped and values
 /// outside `0..=1` (a linear stage) pass through it untouched. On a
-/// single-channel image there is no chroma, so `color` must be `0.0`.
+/// single-channel image there is no chroma, so `colour` must be `0.0`.
 ///
 /// Where to run it: sensor noise is closest to additive and Gaussian in linear
 /// light, so a RAW or a linear source is best denoised in `LinearWorking`
@@ -2060,9 +2060,9 @@ pub struct Denoise {
     /// Threshold on the luminance plane, `0.0..=1.0`; higher keeps more.
     pub luminance_detail: f32,
     /// Strength on the chroma planes, `0.0..=1.0`; `0.0` is the identity.
-    pub color: f32,
+    pub colour: f32,
     /// Threshold on the chroma planes, `0.0..=1.0`; higher keeps more.
-    pub color_detail: f32,
+    pub colour_detail: f32,
     /// How large a structure counts as noise: the coarsest band's reach as
     /// a fraction of the frame's shorter side, `0.0 < reach ≤ 0.25`. It sets
     /// the level count `K` above, so a preview and an export of the same
@@ -2082,10 +2082,10 @@ impl Denoise {
             0.0,
             1.0,
         )?;
-        within(&format!("{field}.color"), self.color, 0.0, 1.0)?;
+        within(&format!("{field}.colour"), self.colour, 0.0, 1.0)?;
         within(
-            &format!("{field}.color_detail"),
-            self.color_detail,
+            &format!("{field}.colour_detail"),
+            self.colour_detail,
             0.0,
             1.0,
         )?;
@@ -2100,15 +2100,15 @@ impl Denoise {
                 ),
             ));
         }
-        if self.luminance == 0.0 && self.color == 0.0 {
+        if self.luminance == 0.0 && self.colour == 0.0 {
             return Err(PixlError::invalid(
                 field,
-                "luminance and color are both 0.0, which does nothing — remove it",
+                "luminance and colour are both 0.0, which does nothing — remove it",
             ));
         }
-        if grey && self.color != 0.0 {
+        if grey && self.colour != 0.0 {
             return Err(PixlError::invalid(
-                &format!("{field}.color"),
+                &format!("{field}.colour"),
                 "a single-channel image has no colour noise — set it to 0.0, or set pixel.channels to 3",
             ));
         }
@@ -2403,7 +2403,7 @@ impl ColourFamily {
         }
     }
 
-    /// This family's row in the weights table of [`SelectiveColor`]: its
+    /// This family's row in the weights table of [`SelectiveColour`]: its
     /// index there (Reds 0 … Blacks 8).
     pub(crate) fn index(self) -> usize {
         match self {
@@ -2491,7 +2491,7 @@ impl SelectiveAdjustment {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct SelectiveColor {
+pub struct SelectiveColour {
     /// At least one; several for one family add.
     pub adjustments: Vec<SelectiveAdjustment>,
     /// `false` is Photoshop's Absolute: the delta is added to the channel.
@@ -2500,7 +2500,7 @@ pub struct SelectiveColor {
     pub relative: bool,
 }
 
-impl SelectiveColor {
+impl SelectiveColour {
     /// Every adjustment at 0.
     pub(crate) fn is_identity(&self) -> bool {
         self.adjustments
@@ -2624,7 +2624,7 @@ pub struct Dehaze {
 /// smoothed where the picture is flat and kept across its edges, so that
 /// noise and a JPEG's blocks in a uniform subject (a sea, a sky, clouds)
 /// no longer drive the op pixel by pixel. On Dehaze, HslBands,
-/// PerceptualHsl, Tone, Qualifier, ColorGrade, LogWheels and Vibrance.
+/// PerceptualHsl, Tone, Qualifier, ColourGrade, LogWheels and Vibrance.
 ///
 /// The op runs as it always does (`in → out`, in its stage's values), and
 /// its change is taken as a field of the input, with `Y` the stage's luma
@@ -2650,7 +2650,7 @@ pub struct Dehaze {
 /// ×1.0).
 ///
 /// **Which parts, per op (fixed, stated in the report line):** `ℓ` and
-/// `Δc` on Tone, Qualifier, ColorGrade and Vibrance, whose luminance gain
+/// `Δc` on Tone, Qualifier, ColourGrade and Vibrance, whose luminance gain
 /// follows each pixel's own noisy colour or tone (a cloud's blocks).
 ///
 /// **HslBands and PerceptualHsl decide on smoothed chroma** instead: the op
@@ -2689,12 +2689,12 @@ pub struct AdjustmentSmoothing {
 }
 
 /// [`AdjustmentSmoothing`]'s ε for the luminance gain at `strength` 1, in
-/// stops² of its guide (Tone, Qualifier, ColorGrade, Vibrance; Pass 94a
+/// stops² of its guide (Tone, Qualifier, ColourGrade, Vibrance; Pass 94a
 /// run 1c).
 pub const SMOOTHING_LUMA_EPSILON: f32 = 0.002;
 
 /// [`AdjustmentSmoothing`]'s ε for the chroma remainder at `strength` 1,
-/// in stops² of the guide (Tone, Qualifier, ColorGrade, Vibrance and
+/// in stops² of the guide (Tone, Qualifier, ColourGrade, Vibrance and
 /// Dehaze; run 1c, and R3 on Dehaze v2: the smallest that takes its
 /// blotches to 18% and its cloud blocks to 11% with the horizon kept).
 /// One slider sets every ε.
@@ -2749,7 +2749,7 @@ pub enum VignetteStyle {
     /// A darkening is `Exposure { highlights: 0.0 }`'s, to the bit. White
     /// is 1.0, so a lightening is refused (by `style`) in a pipeline with
     /// headroom, where values carry highlights above it.
-    ColorPriority,
+    ColourPriority,
     /// A mix toward black (negative `amount`) or white (positive):
     /// `v + |amount| × f × (t − v)`, `t` 0 or 1 — the Paint Overlay style,
     /// which flattens the corners rather than scaling them. Defined on
@@ -2912,7 +2912,7 @@ impl ChromaGrain {
 /// k   = smoothstep(threshold, threshold + softness, l)   a step when softness = 0
 /// e   = k × max(L, 0)                    the excitation: the light the highlight sends back
 /// g   = B³(e)                            three exact box means of radius r (`glow.rs`)
-/// v_c = v_c + amount × c_c × g           c: `color` moved into the stage's space
+/// v_c = v_c + amount × c_c × g           c: `colour` moved into the stage's space
 /// ```
 ///
 /// `r = max(1, round(√(σ² + ¼) − ½))` pixels with `σ = radius × the frame's
@@ -2932,8 +2932,8 @@ impl ChromaGrain {
 /// the same numbers in light, and what a host's "look stage" after the grade
 /// gives. Nothing is clamped either way.
 ///
-/// `color` is stated in `space` and moved once at plan time into the stage's
-/// space exactly as [`AddColor`]'s is (refused as it is: negative or
+/// `colour` is stated in `space` and moved once at plan time into the stage's
+/// space exactly as [`AddColour`]'s is (refused as it is: negative or
 /// non-finite, not neutral on one channel, an HDR space outside an HDR
 /// pipeline). `amount` `0.0` is the identity and leaves every sample
 /// bit-identical.
@@ -2952,9 +2952,9 @@ pub struct Halation {
     /// Gaussian's standard deviation.
     pub radius: f32,
     /// The glow's colour (red to orange for film), each component ≥ 0.
-    pub color: Rgb,
-    /// The space `color` is stated in.
-    pub space: crate::color::ColorSpaceRef,
+    pub colour: Rgb,
+    /// The space `colour` is stated in.
+    pub space: crate::color::ColourSpaceRef,
 }
 
 /// Where a [`Bloom`]'s light comes from.
@@ -2987,10 +2987,10 @@ pub enum BloomSource {
 /// Highlights: v_c = v_c + amount × c_c × b_c                   an add: the glow of the highlights' own colour
 /// ```
 ///
-/// `l`, `r`, the reach `3r`, `color` and the linear or encoded stage are
+/// `l`, `r`, the reach `3r`, `colour` and the linear or encoded stage are
 /// [`Halation`]'s: in a linear stage the blur spreads light, in an encoded
 /// stage it spreads encoded values (an editor's blurred-copy look). A
-/// `color` other than white is the warmth: a warm diffusion filter is
+/// `colour` other than white is the warmth: a warm diffusion filter is
 /// `(1.0, 0.92, 0.8)`, say. Nothing is clamped. `amount` `0.0` is the
 /// identity and leaves every sample bit-identical.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3006,9 +3006,9 @@ pub struct Bloom {
     pub source: BloomSource,
     /// The tint the blurred light comes back in, each component ≥ 0;
     /// white for none.
-    pub color: Rgb,
-    /// The space `color` is stated in.
-    pub space: crate::color::ColorSpaceRef,
+    pub colour: Rgb,
+    /// The space `colour` is stated in.
+    pub space: crate::color::ColourSpaceRef,
 }
 
 /// E44: subtractive colour density. Slide and dye-transfer film darken a
@@ -3158,7 +3158,7 @@ impl Wheel {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct ColorGrade {
+pub struct ColourGrade {
     /// Tint and luminance weighted toward the darks.
     pub shadows: Wheel,
     /// Tint and luminance weighted toward the middle.
@@ -3266,7 +3266,7 @@ impl LogWheels {
 /// slider turns its column toward a neighbour, its saturation slider scales
 /// the column away from the neutral axis; keep each column's luminance, the
 /// stage's luma weights dotted with it, where it was if the slider should
-/// not brighten). The panel's shadow tint is a [`ColorGrade`] shadows
+/// not brighten). The panel's shadow tint is a [`ColourGrade`] shadows
 /// wheel. It is linear, so it means the same above 1.0 as below it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3331,7 +3331,7 @@ pub struct GradeReport {
     /// that found nothing can be told from one that worked. Inside a masked
     /// layer or group, a fraction of its `MaskReport::ran_over`.
     pub qualifier_coverage: Vec<f32>,
-    /// Under `ColorPolicy::Master`, on colour: the pixels the guard pulled
+    /// Under `ColourPolicy::Master`, on colour: the pixels the guard pulled
     /// back onto the visible range's edge after a step pushed them out,
     /// counted once per step that did (Pass 78; the maths is on
     /// `color::pixlrgb::Guard`). `None` where no guard runs. A step inside
@@ -3697,7 +3697,7 @@ impl GradeOp {
             | GradeOp::PerceptualHsl(HslBands { smoothing, .. })
             | GradeOp::Tone(Tone { smoothing, .. })
             | GradeOp::Qualifier { smoothing, .. }
-            | GradeOp::ColorGrade(ColorGrade { smoothing, .. })
+            | GradeOp::ColourGrade(ColourGrade { smoothing, .. })
             | GradeOp::LogWheels(LogWheels { smoothing, .. })
             | GradeOp::Vibrance(Vibrance { smoothing, .. }) => *smoothing,
             _ => None,
@@ -3993,7 +3993,7 @@ impl GradeOp {
                 within(&format!("{field}.threshold"), h.threshold, 0.0, 1.0)?;
                 within(&format!("{field}.softness"), h.softness, 0.0, 1.0)?;
                 within(&format!("{field}.radius"), h.radius, 0.001, 0.1)?;
-                check_light(&format!("{field}.color"), h.color, grey)?;
+                check_light(&format!("{field}.colour"), h.colour, grey)?;
             }
             GradeOp::Bloom(b) => {
                 within(&format!("{field}.amount"), b.amount, 0.0, 1.0)?;
@@ -4016,7 +4016,7 @@ impl GradeOp {
                         1.0,
                     )?;
                 }
-                check_light(&format!("{field}.color"), b.color, grey)?;
+                check_light(&format!("{field}.colour"), b.colour, grey)?;
             }
             GradeOp::Density(d) => {
                 within(&format!("{field}.amount"), d.amount, -1.0, 1.0)?;
@@ -4116,7 +4116,7 @@ impl GradeOp {
                     ));
                 }
             }
-            GradeOp::SelectiveColor(s) => {
+            GradeOp::SelectiveColour(s) => {
                 if s.adjustments.is_empty() {
                     return Err(PixlError::invalid(
                         &format!("{field}.adjustments"),
@@ -4159,7 +4159,7 @@ impl GradeOp {
             GradeOp::HighPass(h) => {
                 within(&format!("{field}.sigma"), h.sigma, 0.5, 3.0)?;
             }
-            GradeOp::ColorGrade(c) => {
+            GradeOp::ColourGrade(c) => {
                 for (name, w) in [
                     ("shadows", c.shadows),
                     ("midtones", c.midtones),
@@ -4184,8 +4184,8 @@ impl GradeOp {
                 within(&format!("{field}.blending"), c.blending, 0.0, 1.0)?;
                 within(&format!("{field}.balance"), c.balance, -1.0, 1.0)?;
             }
-            GradeOp::AddColor(a) => {
-                check_light(&format!("{field}.color"), a.color, grey)?;
+            GradeOp::AddColour(a) => {
+                check_light(&format!("{field}.colour"), a.colour, grey)?;
                 if !(a.amount.is_finite() && a.amount >= 0.0) {
                     return Err(PixlError::invalid(
                         &format!("{field}.amount"),
@@ -4193,7 +4193,7 @@ impl GradeOp {
                     ));
                 }
             }
-            GradeOp::Fill(f) => check_light(&format!("{field}.color"), f.color, grey)?,
+            GradeOp::Fill(f) => check_light(&format!("{field}.colour"), f.colour, grey)?,
             GradeOp::Defringe(d) => {
                 for (name, band) in [("purple", d.purple), ("green", d.green)] {
                     band.hue.validate(&format!("{field}.{name}.hue"), true)?;
@@ -4404,7 +4404,7 @@ fn validate_op(
         GradeOp::Threshold(_) => Some("threshold"),
         GradeOp::Posterize(_) => Some("posterize"),
         GradeOp::GradientMap(_) => Some("a gradient map"),
-        GradeOp::SelectiveColor(_) => Some("selective colour"),
+        GradeOp::SelectiveColour(_) => Some("selective colour"),
         GradeOp::Vignette(Vignette {
             style: VignetteStyle::PaintOverlay,
             ..
@@ -4607,12 +4607,12 @@ mod tests {
             "grade.layers[0].stages[0].ops[0].power.b"
         );
 
-        let denoise = |luminance, color| {
+        let denoise = |luminance, colour| {
             one(GradeOp::Denoise(Denoise {
                 luminance,
                 luminance_detail: 0.5,
-                color,
-                color_detail: 0.5,
+                colour,
+                colour_detail: 0.5,
                 reach: 0.25,
             }))
         };
@@ -4676,16 +4676,16 @@ mod tests {
         let nr = Denoise {
             luminance: 0.5,
             luminance_detail: 0.5,
-            color: 0.5,
-            color_detail: 0.5,
+            colour: 0.5,
+            colour_detail: 0.5,
             reach: 0.25,
         };
         assert_eq!(
             field_of(&one(GradeOp::Denoise(nr)), Some(1)),
-            "grade.layers[0].stages[0].ops[0].color"
+            "grade.layers[0].stages[0].ops[0].colour"
         );
         assert!(
-            one(GradeOp::Denoise(Denoise { color: 0.0, ..nr }))
+            one(GradeOp::Denoise(Denoise { colour: 0.0, ..nr }))
                 .validate(Some(1))
                 .is_ok()
         );
@@ -4703,7 +4703,7 @@ mod tests {
     fn white_balance_needs_a_linear_stage() {
         let grade = layered(vec![GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -4768,8 +4768,8 @@ mod tests {
             threshold: 0.7,
             softness: 0.1,
             radius: 0.01,
-            color: red(),
-            space: ColorSpaceRef::Srgb,
+            colour: red(),
+            space: ColourSpaceRef::Srgb,
         }
     }
 
@@ -4781,8 +4781,8 @@ mod tests {
                 threshold: 0.6,
                 softness: 0.2,
             },
-            color: red(),
-            space: ColorSpaceRef::Srgb,
+            colour: red(),
+            space: ColourSpaceRef::Srgb,
         }
     }
 
@@ -4830,10 +4830,10 @@ mod tests {
             ),
             (
                 GradeOp::Halation(Halation {
-                    color: Rgb { r: -1.0, ..red() },
+                    colour: Rgb { r: -1.0, ..red() },
                     ..halation()
                 }),
-                "color.r",
+                "colour.r",
             ),
             (
                 GradeOp::Bloom(Bloom {
@@ -4911,7 +4911,7 @@ mod tests {
         );
         assert_eq!(
             f(GradeOp::Halation(halation()), Some(1)),
-            format!("{at}.color")
+            format!("{at}.colour")
         );
         let neutral = Rgb {
             r: 1.0,
@@ -4924,11 +4924,11 @@ mod tests {
                 ..grain()
             }),
             GradeOp::Halation(Halation {
-                color: neutral,
+                colour: neutral,
                 ..halation()
             }),
             GradeOp::Bloom(Bloom {
-                color: neutral,
+                colour: neutral,
                 ..bloom()
             }),
         ] {
@@ -4938,7 +4938,7 @@ mod tests {
         for space in [
             GradeSpace::LinearWorking,
             GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -4970,12 +4970,12 @@ mod blend_mode_tests {
     #[test]
     fn separable_modes_match_their_definitions() {
         let cases: &[(BlendMode, f32, f32, f32)] = &[
-            (BlendMode::ColorBurn, 0.8, 0.5, 0.6), // 1 − (1−a)/b
-            (BlendMode::ColorBurn, 0.8, 0.0, 0.0),
-            (BlendMode::ColorBurn, 1.0, 0.3, 1.0),
-            (BlendMode::ColorDodge, 0.2, 0.5, 0.4), // a / (1−b)
-            (BlendMode::ColorDodge, 0.2, 1.0, 1.0),
-            (BlendMode::ColorDodge, 0.0, 0.5, 0.0),
+            (BlendMode::ColourBurn, 0.8, 0.5, 0.6), // 1 − (1−a)/b
+            (BlendMode::ColourBurn, 0.8, 0.0, 0.0),
+            (BlendMode::ColourBurn, 1.0, 0.3, 1.0),
+            (BlendMode::ColourDodge, 0.2, 0.5, 0.4), // a / (1−b)
+            (BlendMode::ColourDodge, 0.2, 1.0, 1.0),
+            (BlendMode::ColourDodge, 0.0, 0.5, 0.0),
             (BlendMode::LinearBurn, 0.3, 0.4, 0.0),
             (BlendMode::LinearBurn, 0.8, 0.5, 0.3),
             (BlendMode::Add, 0.8, 0.5, 1.3),
@@ -5024,7 +5024,7 @@ mod blend_mode_tests {
         let sat = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
         let close = |x: f32, y: f32| (x - y).abs() < 1e-6;
         // Color: source hue/saturation at the backdrop's luminosity.
-        let r = BlendMode::Color.apply_rgb(a, b);
+        let r = BlendMode::Colour.apply_rgb(a, b);
         assert!(close(lum(r), lum(a)), "Color lum {} != {}", lum(r), lum(a));
         assert!(close(r[0], 0.922) && close(r[1], 0.122), "Color = {r:?}");
         // Luminosity: backdrop colour at the source's luminosity.
@@ -5048,8 +5048,8 @@ mod blend_mode_tests {
             "Hue = {r:?}"
         );
         // Darker/Lighter Color pick a whole pixel by luminosity.
-        assert_eq!(BlendMode::DarkerColor.apply_rgb(a, b), b); // 0.34 < 0.362
-        assert_eq!(BlendMode::LighterColor.apply_rgb(a, b), a);
+        assert_eq!(BlendMode::DarkerColour.apply_rgb(a, b), b); // 0.34 < 0.362
+        assert_eq!(BlendMode::LighterColour.apply_rgb(a, b), a);
         // Lab-like grey backdrop: Hue of a grey is the grey (no saturation).
         let r = BlendMode::Hue.apply_rgb([0.5, 0.5, 0.5], b);
         assert!(r.iter().all(|v| close(*v, 0.5)), "Hue on grey = {r:?}");
@@ -5064,10 +5064,10 @@ mod blend_mode_tests {
                     mode,
                     BlendMode::Hue
                         | BlendMode::Saturation
-                        | BlendMode::Color
+                        | BlendMode::Colour
                         | BlendMode::Luminosity
-                        | BlendMode::DarkerColor
-                        | BlendMode::LighterColor
+                        | BlendMode::DarkerColour
+                        | BlendMode::LighterColour
                 ),
                 "{mode:?}"
             );
@@ -5081,10 +5081,10 @@ mod blend_mode_tests {
                     | BlendMode::Darken
                     | BlendMode::Multiply
                     | BlendMode::LinearBurn
-                    | BlendMode::DarkerColor
+                    | BlendMode::DarkerColour
                     | BlendMode::Lighten
                     | BlendMode::Add
-                    | BlendMode::LighterColor
+                    | BlendMode::LighterColour
                     | BlendMode::Difference
                     | BlendMode::Subtract
                     | BlendMode::Divide

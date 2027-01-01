@@ -71,7 +71,7 @@ fn lift() -> Option<Grade> {
 /// The master: the CR2 developed scene-linear, a quarter of its size in
 /// linear light, lifted a stop, SDR white at 203 cd/m², into `to` with a
 /// roll-off to a 1000 cd/m² peak.
-fn master(to: ColorSpaceRef, encode: Encode, pixel: PixelSpec) -> ConvertRequest {
+fn master(to: ColourSpaceRef, encode: Encode, pixel: PixelSpec) -> ConvertRequest {
     ConvertRequest {
         source: Source::Path(fixture(RAW)),
         sink: Sink::Bytes,
@@ -81,7 +81,7 @@ fn master(to: ColorSpaceRef, encode: Encode, pixel: PixelSpec) -> ConvertRequest
         pixel,
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Expand {
+        colour: ColourPolicy::Expand {
             to,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
@@ -181,7 +181,7 @@ fn read_back(input: InputFormat, file: Vec<u8>) -> Vec<u16> {
         source: Source::Bytes(file),
         input,
         resize: Resize::None,
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         pixel: depth(Depth::Sixteen),
         hdr: Some(HdrWorking {
@@ -202,7 +202,7 @@ fn read_back(input: InputFormat, file: Vec<u8>) -> Vec<u16> {
                 }],
             }],
         }),
-        ..master(ColorSpaceRef::Rec2100Pq, pixels16(), depth(Depth::Sixteen))
+        ..master(ColourSpaceRef::Rec2100Pq, pixels16(), depth(Depth::Sixteen))
     })
     .unwrap();
     u16s(&report)
@@ -272,7 +272,7 @@ fn hlg_eotf(px: [f32; 3]) -> [f32; 3] {
 
 /// The light level of an RGB buffer, from its encoded samples: the brightest
 /// channel in cd/m² and how many stops above SDR white it reaches.
-fn light_of(samples: &[u16], to: &ColorSpaceRef) -> Light {
+fn light_of(samples: &[u16], to: &ColourSpaceRef) -> Light {
     let max_cll_nits = samples
         .as_chunks::<3>()
         .0
@@ -280,7 +280,7 @@ fn light_of(samples: &[u16], to: &ColorSpaceRef) -> Light {
         .flat_map(|p| {
             let e = [0, 1, 2].map(|k| f32::from(p[k]) / 65535.0);
             match to {
-                ColorSpaceRef::Rec2100Hlg => hlg_eotf(e),
+                ColourSpaceRef::Rec2100Hlg => hlg_eotf(e),
                 _ => e.map(pq_eotf),
             }
         })
@@ -294,8 +294,8 @@ fn light_of(samples: &[u16], to: &ColorSpaceRef) -> Light {
 #[test]
 fn a_raw_in_headroom_reaches_every_pq_and_hlg_container() {
     for (to, transfer) in [
-        (ColorSpaceRef::Rec2100Pq, 16u8),
-        (ColorSpaceRef::Rec2100Hlg, 18),
+        (ColourSpaceRef::Rec2100Pq, 16u8),
+        (ColourSpaceRef::Rec2100Hlg, 18),
     ] {
         let truth_report = convert(master(to.clone(), pixels16(), depth(Depth::Sixteen))).unwrap();
         let truth = u16s(&truth_report);
@@ -355,7 +355,7 @@ fn a_raw_in_headroom_reaches_every_pq_and_hlg_container() {
                 continue;
             };
             let info = probe(Source::Bytes(file.clone())).unwrap();
-            assert!(info.transfer.is_hdr(), "{to:?} {name}: {}", info.color);
+            assert!(info.transfer.is_hdr(), "{to:?} {name}: {}", info.colour);
             assert_eq!(
                 info.transfer == SignalTransfer::Pq,
                 transfer == 16,
@@ -389,7 +389,7 @@ fn a_raw_in_headroom_reaches_every_pq_and_hlg_container() {
 
 fn rendition() -> Option<SdrRendition> {
     Some(SdrRendition {
-        to: ColorSpaceRef::Srgb,
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Bt2390,
         mode: ToneMapMode::PerChannel,
         source_peak_nits: PEAK,
@@ -420,7 +420,7 @@ fn map_spec(scale: u8, channels: u8, quality: u8) -> GainMapEncode {
 fn with_map(encode: Encode) -> ConvertRequest {
     ConvertRequest {
         sdr: rendition(),
-        ..master(ColorSpaceRef::Rec2100Pq, encode, depth(Depth::Eight))
+        ..master(ColourSpaceRef::Rec2100Pq, encode, depth(Depth::Eight))
     }
 }
 
@@ -438,7 +438,7 @@ fn applied(input: InputFormat, file: Vec<u8>) -> Vec<u16> {
         source: Source::Bytes(file),
         input,
         resize: Resize::None,
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         grade: None,
         hdr: Some(HdrWorking {
@@ -448,9 +448,9 @@ fn applied(input: InputFormat, file: Vec<u8>) -> Vec<u16> {
         }),
         gain_map: Some(GainMapMode::Apply {
             headroom_stops: 16.0,
-            signal: ColorSpaceRef::Rec2100Pq,
+            signal: ColourSpaceRef::Rec2100Pq,
         }),
-        ..master(ColorSpaceRef::Rec2100Pq, pixels16(), depth(Depth::Sixteen))
+        ..master(ColourSpaceRef::Rec2100Pq, pixels16(), depth(Depth::Sixteen))
     })
     .unwrap();
     u16s(&report)
@@ -481,7 +481,7 @@ fn luminance_off(a: &[u16], b: &[u16]) -> (f64, f64) {
 fn a_raw_in_headroom_reads_back_from_its_gain_map_files() {
     let truth = u16s(
         &convert(master(
-            ColorSpaceRef::Rec2100Pq,
+            ColourSpaceRef::Rec2100Pq,
             pixels16(),
             depth(Depth::Sixteen),
         ))
@@ -575,7 +575,7 @@ fn decode_f32_tiff(bytes: Vec<u8>) -> (u32, u32, Vec<f32>) {
                 source: FileSource::Key("src".into()),
                 input: InputFormat::Tiff,
                 colour: SourceColour::Stated {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
@@ -619,10 +619,10 @@ fn a_raw_in_headroom_stays_float_in_a_float_tiff_and_raw_samples() {
     // PIXL's ICC profile: no CICP code names it), nothing rounded, light
     // above white kept as values above 1.
     let float = |encode: Encode| ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
-        ..master(ColorSpaceRef::Rec2100Pq, encode, depth(Depth::F32))
+        ..master(ColourSpaceRef::Rec2100Pq, encode, depth(Depth::F32))
     };
     let samples = convert(float(Encode::Pixels {
         sample: PixelSample::F32,

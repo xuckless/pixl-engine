@@ -131,17 +131,17 @@ fn solid(name: &str, w: u32, h: u32, px: &[u8]) -> String {
 
 fn request(source: &str) -> ConvertRequest {
     // Untagged synthetic files use the old formats' sRGB fallback.
-    let mut color = ColorPolicy::Preserve;
+    let mut colour = ColourPolicy::Preserve;
     if let Ok(info) = probe(Source::Path(source.to_string()))
         && !info.has_icc
         && !info.has_cicp
         && info.transfer == SignalTransfer::Sdr
     {
-        color = ColorPolicy::Assign {
+        colour = ColourPolicy::Assign {
             to: if info.channels <= 2 {
-                ColorSpaceRef::GenericGray22
+                ColourSpaceRef::GenericGray22
             } else {
-                ColorSpaceRef::Srgb
+                ColourSpaceRef::Srgb
             },
         };
     }
@@ -154,7 +154,7 @@ fn request(source: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,
@@ -549,7 +549,7 @@ fn an_overlay_is_byte_identical_whatever_the_thread_count() {
                         blend: Blend {
                             mode: BlendMode::Screen,
                             space: GradeSpace::Encoded {
-                                space: ColorSpaceRef::Srgb,
+                                space: ColourSpaceRef::Srgb,
                                 intent: RenderingIntent::RelativeColorimetric,
                                 black_point_compensation: false,
                             },
@@ -663,8 +663,8 @@ fn every_overlay_refusal_is_by_name() {
     // A PQ picture.
     let pq_logo = scratch("overlay_pq_logo.png");
     let retagged = convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Rec2100Pq,
         },
         pixel: PixelSpec {
             depth: Some(Depth::Sixteen),

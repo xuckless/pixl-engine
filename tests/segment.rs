@@ -221,7 +221,7 @@ fn source_chain(
                 SourceColour::Embedded
             } else {
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 }
             };
             let gain_map = gain_map.map(|m| match m {
@@ -1190,8 +1190,8 @@ fn a_plane_is_a_mask_raster_as_it_stands() {
             metadata: MetadataPolicy::strip_all(),
             // `png_of` writes untagged PNGs; state their codes as sRGB, as
             // `segment`'s source chain does for the same bytes.
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             raw: None,
             upscaler: None,
@@ -1320,8 +1320,8 @@ fn a_portrait_raws_planes_describe_the_frame_convert_writes() {
             // A Develop with `srgb_gamma` states its frame as sRGB (the pattern
             // in tests/dng.rs and tests/raw_sensors.rs); Preserve would ask
             // the source for a description it does not carry.
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             raw: Some(develop.clone()),
             upscaler: None,
@@ -1434,8 +1434,8 @@ fn the_planes_describe_the_lens_corrected_frame() {
             metadata: MetadataPolicy::strip_all(),
             // `png_of` writes untagged PNGs; state their codes as sRGB, as
             // `segment`'s source chain does for the same bytes.
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             raw: None,
             upscaler: None,
@@ -1700,7 +1700,7 @@ fn every_refusal_names_its_field() {
     let mut r = base();
     r.gain_map = Some(GainMapMode::Apply {
         headroom_stops: 2.0,
-        signal: ColorSpaceRef::Rec2100Pq,
+        signal: ColourSpaceRef::Rec2100Pq,
     });
     assert_eq!(refusal(r), "gain_map");
     // Required exactly when the file has one.
@@ -1873,8 +1873,8 @@ fn ball_on_the_road() -> (Vec<u8>, Vec<bool>, u32, u32) {
                 filter: PngFilter::NoFilter,
             },
             metadata: MetadataPolicy::strip_all(),
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: true,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -2143,8 +2143,8 @@ fn a_preview_plane_is_the_frames_plane_at_the_preview_size() {
             metadata: MetadataPolicy::strip_all(),
             // `png_of` writes untagged PNGs; state their codes as sRGB, as
             // `segment`'s source chain does for the same bytes.
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             raw: None,
             upscaler: None,

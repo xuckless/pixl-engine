@@ -3,7 +3,7 @@
 //! channels. The image's headroom becomes `peak_nits`; nothing is held to it
 //! here, so a grade and a resize after it work on the whole range, and a
 //! `PeakLimit` after them holds the final pixels. Per pixel. With it,
-//! `ColorPolicy::Expand`.
+//! `ColourPolicy::Expand`.
 
 use serde::{Deserialize, Serialize};
 

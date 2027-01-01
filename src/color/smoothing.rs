@@ -115,7 +115,7 @@ pub struct Plan {
 pub enum Parts {
     /// `ℓ` and `Δc`: the ops whose luminance gain is made from each pixel's
     /// own (noisy, block-quantised) colour or tone — Tone, Qualifier,
-    /// ColorGrade, LogWheels, Vibrance.
+    /// ColourGrade, LogWheels, Vibrance.
     LuminanceAndChroma,
     /// The op decides on the input with its opponent chroma smoothed, and
     /// its field against that copy is applied to the input as it is:

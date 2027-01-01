@@ -755,7 +755,7 @@ grade_op!(
     ]
 );
 grade_op!(
-    /// AddColor: each non-zero addend added.
+    /// AddColour: each non-zero addend added.
     ADD_COLOR,
     "add_color",
     [field("add", FieldKind::Vec3)]
@@ -974,7 +974,7 @@ const WY: Field = field("wy", FieldKind::U32);
 const WIDTH: Field = field("width", FieldKind::U32);
 
 grade_entry!(
-    /// effects.rs's `vignette`: `style` 0 Exposure, 1 ColorPriority (the
+    /// effects.rs's `vignette`: `style` 0 Exposure, 1 ColourPriority (the
     /// pixels held at white counted into `bad[counter]`), 2 PaintOverlay;
     /// the shape is `VignetteShape`'s.
     VIGNETTE,

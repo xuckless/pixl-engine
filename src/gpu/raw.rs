@@ -25,7 +25,7 @@ use super::spec::{
     RAW_FINISH, RAW_MARKESTEIJN, RAW_MEDIAN, RAW_OPPOSED, RAW_PPG, RAW_SCALE,
 };
 use crate::color::mask::MaskBounds;
-use crate::color::{ColorSpaceRef, hdr, pixlrgb};
+use crate::color::{ColourSpaceRef, hdr, pixlrgb};
 use crate::demosaic::{self, Bayer, ahd::LabFrom};
 use crate::error::PixlError;
 use crate::framing::Orientation;
@@ -615,7 +615,7 @@ pub(crate) fn raw_develop(r: &RawDevelop, cx: &GpuCx) -> Result<GpuKernel, PixlE
     match &r.colour {
         SourceColour::Embedded
         | SourceColour::Stated {
-            space: ColorSpaceRef::LinearPixlRgb,
+            space: ColourSpaceRef::LinearPixlRgb,
         } => {}
         SourceColour::Stated { .. } | SourceColour::Hlg { .. } => {
             return Ok(GpuKernel::none(
@@ -666,7 +666,7 @@ pub(crate) fn raw_develop(r: &RawDevelop, cx: &GpuCx) -> Result<GpuKernel, PixlE
     );
     let planes = match (
         scene.camera_planes(),
-        hdr::primaries_of_space(&ColorSpaceRef::LinearPixlRgb),
+        hdr::primaries_of_space(&ColourSpaceRef::LinearPixlRgb),
     ) {
         (Some(c), Some(p)) => ImagePlanes::Camera(crate::metadata::CameraPlanes {
             to_frame: c

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use lcms2::Profile;
 
-use crate::color::{ColorSpaceRef, cms};
+use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
 use crate::pdf::function::{Budget, Function};
 use crate::pdf::{Dict, Object, PdfFile};
@@ -297,7 +297,7 @@ pub(super) struct Converter<'a> {
     pub threads: usize,
 }
 
-fn lin(space: &ColorSpaceRef, ch: u8, src: &[f32], threads: usize) -> Result<Vec<f32>, Fail> {
+fn lin(space: &ColourSpaceRef, ch: u8, src: &[f32], threads: usize) -> Result<Vec<f32>, Fail> {
     let from = cms::profile_for(space).map_err(Fail::Refuse)?;
     let to = cms::linear_working(false).map_err(Fail::Refuse)?;
     cms::move_f32(src, ch, &from, 3, &to, threads).map_err(Fail::Refuse)
@@ -338,13 +338,13 @@ impl Converter<'_> {
         match cs {
             Cs::Gray => {
                 let rgb: Vec<f32> = c.iter().flat_map(|g| [*g, *g, *g]).collect();
-                lin(&ColorSpaceRef::Srgb, 3, &rgb, t)
+                lin(&ColourSpaceRef::Srgb, 3, &rgb, t)
             }
-            Cs::Rgb => lin(&ColorSpaceRef::Srgb, 3, &c, t),
+            Cs::Rgb => lin(&ColourSpaceRef::Srgb, 3, &c, t),
             Cs::Icc {
                 n: n @ (1 | 3),
                 profile,
-            } => lin(&ColorSpaceRef::Icc(profile.to_vec()), *n as u8, &c, t),
+            } => lin(&ColourSpaceRef::Icc(profile.to_vec()), *n as u8, &c, t),
             Cs::Icc { profile, .. } => cmyk_to_linear(profile, &c, t),
             Cs::Cmyk => match self.cmyk {
                 DeviceCmyk::Refuse => Err(Fail::Refuse(PixlError::invalid(

@@ -93,14 +93,14 @@ pub fn quantise(src: &[f32], depth: Depth, dither: Dither, threads: usize) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::{ColorSpaceRef, RenderingIntent, cms};
+    use crate::color::{ColourSpaceRef, RenderingIntent, cms};
 
     #[test]
     fn no_dither_rounds_exactly_as_the_colour_engine_does() {
         // The guard that the dithered egress is a refactor and not a change:
         // over a full ramp, PIXL's own rounding of an sRGB-encoded float must
         // land on the same code value lcms2 produces from the same linear input.
-        let srgb = cms::profile_for(&ColorSpaceRef::Srgb).unwrap();
+        let srgb = cms::profile_for(&ColourSpaceRef::Srgb).unwrap();
         let lin: Vec<f32> = (0..=4095u32)
             .flat_map(|i| {
                 let v = i as f32 / 4095.0;

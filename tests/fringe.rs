@@ -51,7 +51,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -209,7 +209,7 @@ fn samples(img: &Image) -> Vec<f64> {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -566,7 +566,7 @@ fn lateral_ca_with(
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let decode = Uid(1);
@@ -852,7 +852,7 @@ fn raw_lateral_ca(
                 kind: NodeKind::RawEmbeddedPreview(RawEmbeddedPreview {
                     source,
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     scale: DecodeScale::Full,
                 }),
@@ -1321,8 +1321,8 @@ fn lateral_ca_measured(file: &str, resolution: RawResolution) {
             depth: Some(Depth::Sixteen),
             channels: None,
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,

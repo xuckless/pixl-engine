@@ -52,8 +52,8 @@ fn request(name: &str, input: InputFormat, sample: PixelSample) -> ConvertReques
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::LinearPixlRgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,

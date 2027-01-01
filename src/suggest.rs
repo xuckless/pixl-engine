@@ -284,7 +284,7 @@ fn missing(field: &str) -> PixlError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColorSource;
+    use crate::color::ColourSource;
     use crate::request::{Chroma, Depth, Subsampling, TiffCompression};
     use crate::source_info::*;
 
@@ -303,8 +303,8 @@ mod tests {
             has_xmp: false,
             has_cicp: false,
             has_iptc: false,
-            color: String::new(),
-            color_source: ColorSource::Assumed,
+            colour: String::new(),
+            colour_source: ColourSource::Assumed,
             transfer: crate::color::SignalTransfer::Sdr,
             peak_nits: None,
             orientation: None,

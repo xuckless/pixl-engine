@@ -176,7 +176,7 @@ fn source_chain(
                 SourceColour::Embedded
             } else {
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 }
             };
             let gain_map = gain_map.map(|m| match m {

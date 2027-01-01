@@ -230,7 +230,7 @@ pub(crate) enum Kernel {
     Posterize,
     GradientMap,
     Cdl,
-    AddColor,
+    AddColour,
     Fill,
     Vibrance,
     LumaPrimary,
@@ -249,9 +249,9 @@ pub(crate) enum Kernel {
     ProfileTone,
     Vignette,
     Grain,
-    ColorGrade,
+    ColourGrade,
     LogWheels,
-    SelectiveColor,
+    SelectiveColour,
     Lut,
     /// The final guard (`Guard::clip`) on the guard's words.
     GuardClip,
@@ -332,7 +332,7 @@ impl Kernel {
         Kernel::Posterize,
         Kernel::GradientMap,
         Kernel::Cdl,
-        Kernel::AddColor,
+        Kernel::AddColour,
         Kernel::Fill,
         Kernel::Vibrance,
         Kernel::LumaPrimary,
@@ -376,9 +376,9 @@ impl Kernel {
         Kernel::LlExpandY,
         Kernel::Vignette,
         Kernel::Grain,
-        Kernel::ColorGrade,
+        Kernel::ColourGrade,
         Kernel::LogWheels,
-        Kernel::SelectiveColor,
+        Kernel::SelectiveColour,
         Kernel::Lut,
         Kernel::PlaneBlur,
         Kernel::EdgeRamp,
@@ -421,7 +421,7 @@ impl Kernel {
             | Kernel::Posterize
             | Kernel::GradientMap
             | Kernel::Cdl
-            | Kernel::AddColor
+            | Kernel::AddColour
             | Kernel::Fill
             | Kernel::Vibrance
             | Kernel::LumaPrimary
@@ -438,9 +438,9 @@ impl Kernel {
             | Kernel::ProfileTone
             | Kernel::Vignette
             | Kernel::Grain
-            | Kernel::ColorGrade
+            | Kernel::ColourGrade
             | Kernel::LogWheels
-            | Kernel::SelectiveColor
+            | Kernel::SelectiveColour
             | Kernel::Lut
             | Kernel::GuardClip
             | Kernel::GuardMark
@@ -507,7 +507,7 @@ impl Kernel {
             Kernel::Posterize => spec::POSTERIZE.name,
             Kernel::GradientMap => spec::GRADIENT_MAP.name,
             Kernel::Cdl => spec::CDL.name,
-            Kernel::AddColor => spec::ADD_COLOR.name,
+            Kernel::AddColour => spec::ADD_COLOR.name,
             Kernel::Fill => spec::FILL.name,
             Kernel::Vibrance => spec::VIBRANCE.name,
             Kernel::LumaPrimary => spec::LUMA_PRIMARY.name,
@@ -525,9 +525,9 @@ impl Kernel {
             Kernel::ProfileTone => spec::PROFILE_TONE.name,
             Kernel::Vignette => spec::VIGNETTE.name,
             Kernel::Grain => spec::GRAIN.name,
-            Kernel::ColorGrade => spec::COLOR_GRADE.name,
+            Kernel::ColourGrade => spec::COLOR_GRADE.name,
             Kernel::LogWheels => spec::LOG_WHEELS.name,
-            Kernel::SelectiveColor => spec::SELECTIVE_COLOR.name,
+            Kernel::SelectiveColour => spec::SELECTIVE_COLOR.name,
             Kernel::Lut => spec::LUT.name,
             Kernel::GuardClip => "guard_clip",
             Kernel::GuardMark => "guard_mark",
@@ -1294,7 +1294,7 @@ mod tests {
         HslBands, LocalLaplacianBase, Primary, Rgb, Tone, ToneBase,
     };
     use crate::color::grade_run;
-    use crate::color::{ColorSpaceRef, RenderingIntent};
+    use crate::color::{ColourSpaceRef, RenderingIntent};
 
     fn grade(enabled: bool, opacity: f32, stages: Vec<GradeStage>) -> Grade {
         Grade {
@@ -1312,7 +1312,7 @@ mod tests {
     fn p3(ops: Vec<GradeOp>) -> GradeStage {
         GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::DisplayP3,
+                space: ColourSpaceRef::DisplayP3,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -1423,7 +1423,7 @@ mod tests {
     fn what_a_program_does_not_run_is_refused_by_its_field() {
         let profile = GradeStage {
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Icc(
+                space: ColourSpaceRef::Icc(
                     include_bytes!("../../docs/pixlrgb/PixlRGB.icc").to_vec(),
                 ),
                 intent: RenderingIntent::RelativeColorimetric,
@@ -1499,7 +1499,7 @@ mod tests {
     fn the_photoshop_ops_plan_as_their_kernels() {
         use crate::color::grade::{
             ColourFamily, GradientMap, GradientStop, Levels, MotionBlur, Posterize,
-            SelectiveAdjustment, SelectiveColor, Threshold,
+            SelectiveAdjustment, SelectiveColour, Threshold,
         };
         let adj = |cyan: f32| SelectiveAdjustment {
             colour: ColourFamily::Reds,
@@ -1557,7 +1557,7 @@ mod tests {
                 1.0,
                 vec![p3(vec![
                     exposure(),
-                    GradeOp::SelectiveColor(SelectiveColor {
+                    GradeOp::SelectiveColour(SelectiveColour {
                         adjustments: vec![adj(0.5)],
                         relative: false,
                     }),
@@ -1566,7 +1566,7 @@ mod tests {
             [
                 Kernel::SpaceMove,
                 Kernel::Primary,
-                Kernel::SelectiveColor,
+                Kernel::SelectiveColour,
                 Kernel::SpaceMove,
             ],
             "selective colour"
@@ -1581,7 +1581,7 @@ mod tests {
                 distance: 0.0,
                 angle_degrees: 20.0,
             }),
-            GradeOp::SelectiveColor(SelectiveColor {
+            GradeOp::SelectiveColour(SelectiveColour {
                 adjustments: vec![adj(0.0)],
                 relative: false,
             }),

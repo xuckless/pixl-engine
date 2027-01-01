@@ -62,8 +62,8 @@ fn developed(file: &str) -> (Vec<u8>, u32, u32) {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         raw: Some(DEVELOP),
         upscaler: None,
@@ -243,7 +243,7 @@ fn analysis(
                     input: InputFormat::Png,
                     // The written PNG is untagged; `analyze` assumed sRGB.
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,

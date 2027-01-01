@@ -50,8 +50,8 @@ fn request(name: &str, grade: Grade) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::LinearPixlRgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -110,12 +110,12 @@ fn dehaze(amount: f32, radius: f32) -> GradeOp {
     })
 }
 
-fn denoise(luminance: f32, color: f32, reach: f32) -> GradeOp {
+fn denoise(luminance: f32, colour: f32, reach: f32) -> GradeOp {
     GradeOp::Denoise(Denoise {
         luminance,
         luminance_detail: 0.5,
-        color,
-        color_detail: 0.5,
+        colour,
+        colour_detail: 0.5,
         reach,
     })
 }

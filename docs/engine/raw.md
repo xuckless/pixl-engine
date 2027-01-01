@@ -697,9 +697,9 @@ reproduces without the file):
   retouching, before the grade; `look_pixels` counts it, the look's guard
   holds it), DNG's RGB tone on the colour clamped to `0..=1` with only the
   change added, so light above white keeps what the curve leaves. Needs
-  `ColorPolicy::Master` with `headroom: false` (`raw.colour.tone_curve`
+  `ColourPolicy::Master` with `headroom: false` (`raw.colour.tone_curve`
   otherwise: DNG's curve ends at white) and `look: Colorimetric`
-  (`color.look`). A curve that is the identity on `0..=1` is not run.
+  (`colour.look`). A curve that is the identity on `0..=1` is not run.
   The `MasterLook` node's detail names it.
 - **A hand-built graph is held to the same**: `RawDevelop` refuses what a
   request's checks would (`mode.colour`; DCP tables under `Clamped`), and a

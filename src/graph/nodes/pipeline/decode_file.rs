@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Decoded, FileSource, SourceColour, ingest, source_value};
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColorSpaceRef, cms};
+use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
 use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::limits::Cap;
@@ -130,14 +130,14 @@ impl Op for DecodeFile {
             SourceGainMap::Base => crate::gainmap::GainMapMode::Base,
             SourceGainMap::Apply { headroom_stops } => crate::gainmap::GainMapMode::Apply {
                 headroom_stops,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             },
         });
         let found = crate::gain_map_of(self.input, &data, mode.as_ref())?;
         // The map is applied on the base's light as the caller states it.
         if let SourceColour::Stated { space } = &self.colour {
             (img.meta.icc, img.meta.cicp) = match space {
-                ColorSpaceRef::Icc(b) => (Some(b.clone()), None),
+                ColourSpaceRef::Icc(b) => (Some(b.clone()), None),
                 s if s.cicp().is_some() => (None, s.cicp()),
                 s => (Some(cms::icc_bytes(&cms::profile_for(s)?)?), None),
             };

@@ -659,14 +659,14 @@ pub fn harness_convert(mut r: ConvertRequest) -> Result<ConvertReport, PixlError
     }
     // Untagged synthetic files use the old formats' sRGB fallback.
     if r.input != InputFormat::Raw
-        && r.color == ColorPolicy::Preserve
+        && r.colour == ColourPolicy::Preserve
         && let Ok(info) = pixl_engine::probe(r.source.clone())
         && !info.has_icc
         && !info.has_cicp
         && info.transfer == SignalTransfer::Sdr
     {
-        r.color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        r.colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         };
     }
     let synthesised = r.enhance.as_ref().is_some_and(|s| {
@@ -1037,10 +1037,10 @@ pub fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> 
     }
     let info = pixl_engine::probe(Source::Bytes(bytes.to_vec())).unwrap();
     let colour = if info.has_icc || info.has_cicp {
-        ColorPolicy::Preserve
+        ColourPolicy::Preserve
     } else {
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         }
     };
     let sample = match info.depth {
@@ -1063,7 +1063,7 @@ pub fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> 
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: colour,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,

@@ -68,7 +68,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -282,7 +282,7 @@ fn encode_png(img: &Image) -> Vec<u8> {
 fn srgb_stage(ops: Vec<GradeOp>) -> GradeStage {
     GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -816,7 +816,7 @@ fn multiply_in_srgb_darkens_by_the_stated_formula() {
                 blend: Blend {
                     mode: BlendMode::Multiply,
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -895,7 +895,7 @@ fn linear_srgb_is_linear_light_and_refuses_a_display_range_blend_too() {
                 blend: Blend {
                     mode: BlendMode::SoftLight,
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::LinearSrgb,
+                        space: ColourSpaceRef::LinearSrgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -922,7 +922,7 @@ fn a_display_range_blend_in_sdr_clamps_and_counts() {
             blend: Blend {
                 mode: BlendMode::Screen,
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
@@ -1191,8 +1191,8 @@ fn a_group_with_a_spatial_operation_crops_by_its_reach_and_changes_nothing() {
                 ops: vec![GradeOp::Denoise(Denoise {
                     luminance: 0.5,
                     luminance_detail: 0.5,
-                    color: 0.5,
-                    color_detail: 0.5,
+                    colour: 0.5,
+                    colour_detail: 0.5,
                     reach: 0.045, // 60 px of 1344: five levels
                 })],
             }])])],
@@ -2040,7 +2040,7 @@ fn a_layered_preset_with_a_mask_round_trips_through_json_exactly() {
                 blend: Blend {
                     mode: BlendMode::Multiply,
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -2144,7 +2144,7 @@ fn a_preset_with_gradients_and_a_depth_range_round_trips_through_json_exactly() 
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }

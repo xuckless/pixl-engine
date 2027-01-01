@@ -12,7 +12,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::{
-    convert, ColorPolicy, ConvertRequest, Encode, Grade, InputFormat, MasterFloat, MasterPeak,
+    convert, ColourPolicy, ConvertRequest, Encode, Grade, InputFormat, MasterFloat, MasterPeak,
     MasterReach, MetadataPolicy, PixelSample, PixlError, RawLook,
 };
 use pixl_engine_fuzz::{request, LIMITS, THREADS};
@@ -55,9 +55,9 @@ fuzz_target!(|data: &[u8]| {
     let Some(frame) = frame(w, h, seed) else {
         return;
     };
-    let color = match head[2] % 2 {
-        0 => ColorPolicy::Preserve,
-        _ => ColorPolicy::Master {
+    let colour = match head[2] % 2 {
+        0 => ColourPolicy::Preserve,
+        _ => ColourPolicy::Master {
             headroom: head[3] & 1 == 1,
             peak: MasterPeak::Measured,
             ceiling: None,
@@ -69,7 +69,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let result = convert(ConvertRequest {
         grade: Some(grade),
-        color,
+        colour,
         encode: Encode::Pixels {
             sample: PixelSample::F32,
         },

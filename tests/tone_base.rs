@@ -88,7 +88,7 @@ fn display_p3_icc() -> &'static [u8] {
                     kind: NodeKind::PixelSource(PixelSource {
                         key: "px".into(),
                         colour: PixelColour::Space {
-                            space: ColorSpaceRef::Srgb,
+                            space: ColourSpaceRef::Srgb,
                         },
                         range: SignalRange::Full,
                         alpha: PixelAlpha::None,
@@ -297,7 +297,7 @@ const LL_SHALLOW: ToneBase = ToneBase::LocalLaplacian(LocalLaplacianBase {
 
 fn encoded_p3() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::DisplayP3,
+        space: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }

@@ -72,7 +72,7 @@ bytes.
 Colour is resolved, carried, and — only when asked — transformed.
 
 - **Resolution order:** embedded ICC profile → CICP code points → the format's
-  documented default. `SourceInfo::color_source` says which one answered.
+  documented default. `SourceInfo::colour_source` says which one answered.
 - **CICP** (ITU-T H.273 code points) is modelled alongside the ICC profile,
   because on a phone HEIC it is frequently the *only* colour description present.
   AVIF (the `libheif` feature) carries it as a real `nclx` box; JPEG XL as its colour encoding.

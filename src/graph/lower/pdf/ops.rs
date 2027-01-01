@@ -13,7 +13,7 @@ use super::{Mat, PdfImportRequest, PdfOverprint, object_number};
 use crate::cancel::Cancel;
 use crate::color::grade::{Blend, BlendMode, GradeSpace};
 use crate::color::mask::MaskMode;
-use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::document::{
     FillRule, GradientStopPaint, Knot, LineCap, LineJoin, PathOp, StrokeAlign, Subpath,
     VectorPaint, VectorPath, VectorStroke, flatten, stroke_runs,
@@ -303,22 +303,22 @@ fn blend_of(name: &str) -> Option<Blend> {
         "Overlay" => BlendMode::Overlay,
         "Darken" => BlendMode::Darken,
         "Lighten" => BlendMode::Lighten,
-        "ColorDodge" => BlendMode::ColorDodge,
-        "ColorBurn" => BlendMode::ColorBurn,
+        "ColorDodge" => BlendMode::ColourDodge,
+        "ColorBurn" => BlendMode::ColourBurn,
         "HardLight" => BlendMode::HardLight,
         "SoftLight" => BlendMode::SoftLight,
         "Difference" => BlendMode::Difference,
         "Exclusion" => BlendMode::Exclusion,
         "Hue" => BlendMode::Hue,
         "Saturation" => BlendMode::Saturation,
-        "Color" => BlendMode::Color,
+        "Color" => BlendMode::Colour,
         "Luminosity" => BlendMode::Luminosity,
         _ => return None,
     };
     Some(Blend {
         mode,
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },

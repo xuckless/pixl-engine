@@ -79,7 +79,7 @@ use pixl_engine::pixl_audio::{
     TempoChange, TempoMap, Unit,
 };
 use pixl_engine::{
-    Between, Clip, ClipSource, ColorSpaceRef, Comp, CompLibrary, Dab, Document, FontData,
+    Between, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Document, FontData,
     FontFormat, FrameRate, FrameSource, GpuAdapter, GpuBackend, GpuSession, GpuSpec, Image, Param,
     PixlError, Rational, Speed, Threads, Time, Timeline, Transition, TransitionKind, VideoTrack,
 };
@@ -1226,7 +1226,7 @@ fn decoded(sample: FrameSample) -> Decoded {
             layout,
             planes,
             colour: PixelColour::Space {
-                space: ColorSpaceRef::Rec709,
+                space: ColourSpaceRef::Rec709,
             },
         },
         frames,
@@ -2177,13 +2177,13 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
     ("bloom", STILL, |_, _| {
         grade(
             json!([{"Bloom": {"amount": 0.4, "radius": 0.02, "source": "All",
-            "color": {"r": 1.0, "g": 1.0, "b": 1.0}, "space": "Srgb"}}]),
+            "colour": {"r": 1.0, "g": 1.0, "b": 1.0}, "space": "Srgb"}}]),
         )
     }),
     ("halation", STILL, |_, _| {
         grade(
             json!([{"Halation": {"amount": 0.4, "threshold": 0.6, "softness": 0.2,
-            "radius": 0.01, "color": {"r": 1.0, "g": 0.3, "b": 0.1}, "space": "Srgb"}}]),
+            "radius": 0.01, "colour": {"r": 1.0, "g": 0.3, "b": 0.1}, "space": "Srgb"}}]),
         )
     }),
     ("grain", STILL, |_, _| {
@@ -2194,8 +2194,8 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
     }),
     ("denoise", STILL, |_, _| {
         grade(
-            json!([{"Denoise": {"luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
-            "color_detail": 0.5, "reach": 0.01}}]),
+            json!([{"Denoise": {"luminance": 0.5, "luminance_detail": 0.5, "colour": 0.5,
+            "colour_detail": 0.5, "reach": 0.01}}]),
         )
     }),
     ("glow node", STILL, |_, _| {

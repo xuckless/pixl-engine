@@ -45,7 +45,7 @@ use crate::color::master::SdrCompanion;
 use crate::color::master::{self, Ceiling, MasterFloat, MasterPeak, MasterReach};
 use crate::color::overlay::Overlay;
 use crate::color::{
-    ColorPolicy, ColorSpaceRef, ConvertGamut, GamutMap, HdrLimit, Peak, RenderingIntent,
+    ColourPolicy, ColourSpaceRef, ConvertGamut, GamutMap, HdrLimit, Peak, RenderingIntent,
 };
 use crate::error::PixlError;
 use crate::graph::nodes::comp::luma_to_plane::LumaToPlane;
@@ -154,24 +154,24 @@ fn not_lowered(field: &str, why: &str) -> PixlError {
 }
 
 /// The SDR file space `space` names, or the refusal of one that is not.
-pub fn sdr_space(space: &ColorSpaceRef, field: &str) -> Result<SdrSpace, PixlError> {
+pub fn sdr_space(space: &ColourSpaceRef, field: &str) -> Result<SdrSpace, PixlError> {
     match space {
-        ColorSpaceRef::Srgb => Ok(SdrSpace::Srgb),
-        ColorSpaceRef::LinearSrgb => Ok(SdrSpace::LinearSrgb),
-        ColorSpaceRef::DisplayP3 => Ok(SdrSpace::DisplayP3),
-        ColorSpaceRef::AdobeRgb => Ok(SdrSpace::AdobeRgb),
-        ColorSpaceRef::Rec2020 => Ok(SdrSpace::Rec2020),
-        ColorSpaceRef::Rec709 => Ok(SdrSpace::Rec709),
-        ColorSpaceRef::PixlRgb => Ok(SdrSpace::PixlRgb),
-        ColorSpaceRef::GenericGray22 => Ok(SdrSpace::GenericGray22),
-        ColorSpaceRef::Icc(bytes) => Ok(SdrSpace::Icc(bytes.clone())),
-        ColorSpaceRef::LinearPixlRgb
-        | ColorSpaceRef::LinearDisplayP3
-        | ColorSpaceRef::Rec2100Pq
-        | ColorSpaceRef::Rec2100Hlg
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => Err(PixlError::invalid(
+        ColourSpaceRef::Srgb => Ok(SdrSpace::Srgb),
+        ColourSpaceRef::LinearSrgb => Ok(SdrSpace::LinearSrgb),
+        ColourSpaceRef::DisplayP3 => Ok(SdrSpace::DisplayP3),
+        ColourSpaceRef::AdobeRgb => Ok(SdrSpace::AdobeRgb),
+        ColourSpaceRef::Rec2020 => Ok(SdrSpace::Rec2020),
+        ColourSpaceRef::Rec709 => Ok(SdrSpace::Rec709),
+        ColourSpaceRef::PixlRgb => Ok(SdrSpace::PixlRgb),
+        ColourSpaceRef::GenericGray22 => Ok(SdrSpace::GenericGray22),
+        ColourSpaceRef::Icc(bytes) => Ok(SdrSpace::Icc(bytes.clone())),
+        ColourSpaceRef::LinearPixlRgb
+        | ColourSpaceRef::LinearDisplayP3
+        | ColourSpaceRef::Rec2100Pq
+        | ColourSpaceRef::Rec2100Hlg
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => Err(PixlError::invalid(
             field,
             format!("{} is not an SDR file space", space.name()),
         )),
@@ -250,7 +250,7 @@ fn hdr_stay(
         return Err(PixlError::invalid(
             "hdr",
             format!(
-                "the source uses {name}; a grade, a linear resample, a rotation, a lens correction, a retouch, output sharpening or a headroom inspection on it needs the working space's white and peak in cd/m² and what happens above the peak — set hdr to HdrWorking {{ reference_white_nits, peak_nits, limit }} (203 and 1000 are the BT.2408 numbers), or use ColorPolicy::ToneMap to bring it down to SDR first"
+                "the source uses {name}; a grade, a linear resample, a rotation, a lens correction, a retouch, output sharpening or a headroom inspection on it needs the working space's white and peak in cd/m² and what happens above the peak — set hdr to HdrWorking {{ reference_white_nits, peak_nits, limit }} (203 and 1000 are the BT.2408 numbers), or use ColourPolicy::ToneMap to bring it down to SDR first"
             ),
         ));
     }
@@ -273,7 +273,7 @@ fn reject_hdr_sink(request: &ConvertRequest, what: &str) -> Result<(), PixlError
     Err(PixlError::unsupported(
         "hdr → sdr",
         format!(
-            "{what} produces PQ/HLG pixels, and {} has no way to say so — use ColorPolicy::ToneMap, which names the operator and both peaks, or request an HDR-capable sink (JXL, AVIF, PNG)",
+            "{what} produces PQ/HLG pixels, and {} has no way to say so — use ColourPolicy::ToneMap, which names the operator and both peaks, or request an HDR-capable sink (JXL, AVIF, PNG)",
             request.encode.caps().name
         ),
     ))
@@ -282,7 +282,7 @@ fn reject_hdr_sink(request: &ConvertRequest, what: &str) -> Result<(), PixlError
 /// The output signal `space` names: SDR through its profile, PQ or HLG at
 /// the request's `hdr` numbers (or `expand`'s), or a linear space.
 fn signal_of(
-    space: &ColorSpaceRef,
+    space: &ColourSpaceRef,
     intent: RenderingIntent,
     black_point_compensation: bool,
     gamut: GamutMap,
@@ -298,26 +298,26 @@ fn signal_of(
         })
     };
     match space {
-        ColorSpaceRef::Rec2100Pq => hdr_signal(HdrTransfer::Pq),
-        ColorSpaceRef::Rec2100Hlg => hdr_signal(HdrTransfer::Hlg),
-        ColorSpaceRef::LinearPixlRgb => Ok(OutputSignal::Linear {
+        ColourSpaceRef::Rec2100Pq => hdr_signal(HdrTransfer::Pq),
+        ColourSpaceRef::Rec2100Hlg => hdr_signal(HdrTransfer::Hlg),
+        ColourSpaceRef::LinearPixlRgb => Ok(OutputSignal::Linear {
             space: LinearSpace::PixlRgb,
         }),
-        ColorSpaceRef::LinearDisplayP3 => Ok(OutputSignal::Linear {
+        ColourSpaceRef::LinearDisplayP3 => Ok(OutputSignal::Linear {
             space: LinearSpace::DisplayP3,
         }),
-        ColorSpaceRef::Srgb
-        | ColorSpaceRef::LinearSrgb
-        | ColorSpaceRef::DisplayP3
-        | ColorSpaceRef::AdobeRgb
-        | ColorSpaceRef::Rec2020
-        | ColorSpaceRef::Rec709
-        | ColorSpaceRef::PixlRgb
-        | ColorSpaceRef::GenericGray22
-        | ColorSpaceRef::Icc(_)
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => Ok(OutputSignal::Sdr(SdrSignal {
+        ColourSpaceRef::Srgb
+        | ColourSpaceRef::LinearSrgb
+        | ColourSpaceRef::DisplayP3
+        | ColourSpaceRef::AdobeRgb
+        | ColourSpaceRef::Rec2020
+        | ColourSpaceRef::Rec709
+        | ColourSpaceRef::PixlRgb
+        | ColourSpaceRef::GenericGray22
+        | ColourSpaceRef::Icc(_)
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => Ok(OutputSignal::Sdr(SdrSignal {
             space: sdr_space(space, field)?,
             intent,
             black_point_compensation,
@@ -425,7 +425,7 @@ fn overlay(
     }
     if img.meta.icc.is_none() && img.meta.cicp.is_none() {
         img.meta.icc = Some(crate::color::cms::icc_bytes(
-            &crate::color::cms::profile_for(&ColorSpaceRef::Srgb)?,
+            &crate::color::cms::profile_for(&ColourSpaceRef::Srgb)?,
         )?);
     }
     let px = |f: f32, side: u32| (f64::from(f) * f64::from(side)).round() as u32;
@@ -732,10 +732,10 @@ pub fn graph_from_convert_request(
     // a second.
     if info.transfer.is_hdr()
         && matches!(
-            request.color,
-            ColorPolicy::ToneMap { .. }
-                | ColorPolicy::Expand { .. }
-                | ColorPolicy::ConvertTo { .. }
+            request.colour,
+            ColourPolicy::ToneMap { .. }
+                | ColourPolicy::Expand { .. }
+                | ColourPolicy::ConvertTo { .. }
         )
         && request
             .enhance
@@ -868,8 +868,8 @@ pub fn graph_from_convert_request(
     let work = hdr_float_work(request);
 
     // What the source's pixels are, and what the output is.
-    let (colour, policy_out) = match &request.color {
-        ColorPolicy::Preserve => {
+    let (colour, policy_out) = match &request.colour {
+        ColourPolicy::Preserve => {
             // An applied gain map is HDR light (1.0 = the base's white):
             // the output signal is the applied rendition's HDR transfer at
             // `hdr`'s numbers, never the base file's SDR space.
@@ -878,14 +878,16 @@ pub fn graph_from_convert_request(
                 _ => None,
             };
             let signal = match applied {
-                Some(signal @ (ColorSpaceRef::Rec2100Pq | ColorSpaceRef::Rec2100Hlg)) => signal_of(
-                    signal,
-                    RenderingIntent::RelativeColorimetric,
-                    false,
-                    GamutMap::Clip,
-                    hdr,
-                    "gain_map.signal",
-                )?,
+                Some(signal @ (ColourSpaceRef::Rec2100Pq | ColourSpaceRef::Rec2100Hlg)) => {
+                    signal_of(
+                        signal,
+                        RenderingIntent::RelativeColorimetric,
+                        false,
+                        GamutMap::Clip,
+                        hdr,
+                        "gain_map.signal",
+                    )?
+                }
                 Some(signal) => {
                     return Err(PixlError::invalid(
                         "gain_map.signal",
@@ -916,7 +918,7 @@ pub fn graph_from_convert_request(
                                 "hdr",
                                 format!(
                                     "HdrWorking only applies to a PQ or HLG source, and this one is {} — set hdr to None",
-                                    info.color
+                                    info.colour
                                 ),
                             ));
                         }
@@ -948,23 +950,23 @@ pub fn graph_from_convert_request(
                 .map_or_else(|| info.peak_nits.unwrap_or(1000.0), |h| h.peak_nits);
             (embedded(info, hlg_peak), PolicyOut::Signal(signal))
         }
-        ColorPolicy::Assign { to } => {
+        ColourPolicy::Assign { to } => {
             // An HDR assignment stays HDR through the same numbers (and the
             // same sink refusal) as a preserved HDR source; a retag with no
             // float work is a copy and needs no `hdr` block.
             let stay = match to {
-                ColorSpaceRef::Rec2100Pq => {
+                ColourSpaceRef::Rec2100Pq => {
                     reject_hdr_sink(request, "assigning an HDR space")?;
                     Some(hdr_stay(request, info, HdrTransfer::Pq, work)?)
                 }
-                ColorSpaceRef::Rec2100Hlg => {
+                ColourSpaceRef::Rec2100Hlg => {
                     reject_hdr_sink(request, "assigning an HDR space")?;
                     Some(hdr_stay(request, info, HdrTransfer::Hlg, work)?)
                 }
                 _ => None,
             };
             let colour = match to {
-                ColorSpaceRef::Rec2100Hlg => SourceColour::Hlg {
+                ColourSpaceRef::Rec2100Hlg => SourceColour::Hlg {
                     display_peak_nits: stay.map_or(1000.0, |(peak, _)| peak),
                 },
                 other => SourceColour::Stated {
@@ -980,14 +982,17 @@ pub fn graph_from_convert_request(
                     GamutMap::Clip,
                     || {
                         stay.ok_or_else(|| {
-                            PixlError::invariant("color.to", "an HDR assignment states its numbers")
+                            PixlError::invariant(
+                                "colour.to",
+                                "an HDR assignment states its numbers",
+                            )
                         })
                     },
-                    "color.to",
+                    "colour.to",
                 )?),
             )
         }
-        ColorPolicy::ConvertTo {
+        ColourPolicy::ConvertTo {
             to,
             intent,
             black_point_compensation,
@@ -1004,7 +1009,7 @@ pub fn graph_from_convert_request(
                 return Err(PixlError::unsupported(
                     "hdr → sdr",
                     format!(
-                        "the source uses {name}; a standard-dynamic-range output needs ColorPolicy::ToneMap, which names the operator and both peaks. Otherwise request an HDR-capable sink (JXL, AVIF, PNG), or assign an SDR colour space with ColorPolicy::Assign if the pixels are not really HDR."
+                        "the source uses {name}; a standard-dynamic-range output needs ColourPolicy::ToneMap, which names the operator and both peaks. Otherwise request an HDR-capable sink (JXL, AVIF, PNG), or assign an SDR colour space with ColourPolicy::Assign if the pixels are not really HDR."
                     ),
                 ));
             }
@@ -1015,9 +1020,9 @@ pub fn graph_from_convert_request(
             if let ConvertGamut::Compress { reach } = gamut {
                 if colour_channels != 3 || crate::color::hdr::primaries_of_space(to).is_none() {
                     return Err(PixlError::invalid(
-                        "color.gamut",
+                        "colour.gamut",
                         format!(
-                            "{} {} has no primaries to compress towards — set color.gamut to ConvertGamut::Clip",
+                            "{} {} has no primaries to compress towards — set colour.gamut to ConvertGamut::Clip",
                             if colour_channels == 3 {
                                 "the target"
                             } else {
@@ -1032,7 +1037,7 @@ pub fn graph_from_convert_request(
                     && !request.replaces_picture()
                 {
                     return Err(PixlError::invalid(
-                        "color.gamut",
+                        "colour.gamut",
                         "a region shows part of the picture, so it cannot measure the picture's gamut reach — state it (MasterReach::Stated, the figure the full render's color/gamut node reported)",
                     ));
                 }
@@ -1045,11 +1050,11 @@ pub fn graph_from_convert_request(
                     *black_point_compensation,
                     GamutMap::Clip,
                     hdr,
-                    "color.to",
+                    "colour.to",
                 )?),
             )
         }
-        ColorPolicy::ToneMap {
+        ColourPolicy::ToneMap {
             to,
             operator,
             mode,
@@ -1063,7 +1068,7 @@ pub fn graph_from_convert_request(
                 Peak::Nits(n) => *n,
                 Peak::FromFile => info.peak_nits.ok_or_else(|| {
                     PixlError::invalid(
-                        "color.source_peak",
+                        "colour.source_peak",
                         "the file states no peak — state it in cd/m²",
                     )
                 })?,
@@ -1073,10 +1078,10 @@ pub fn graph_from_convert_request(
             // bring down.
             if info.transfer == SignalTransfer::Sdr && !request.applies_gain_map() {
                 return Err(PixlError::invalid(
-                    "color",
+                    "colour",
                     format!(
                         "ToneMap needs a PQ or HLG source; this one is {} — use ConvertTo for an SDR source",
-                        info.color
+                        info.colour
                     ),
                 ));
             }
@@ -1087,7 +1092,7 @@ pub fn graph_from_convert_request(
             // takes it down. Refused by the target that names the clash.
             if request.applies_gain_map() && to.is_hdr() {
                 return Err(PixlError::invalid(
-                    "color.to",
+                    "colour.to",
                     format!(
                         "ToneMap into {} beside an applied gain map remasters the rendition gain_map already made — use Preserve to write it at gain_map.signal, or ToneMap into an SDR space",
                         to.name()
@@ -1101,7 +1106,7 @@ pub fn graph_from_convert_request(
                 return Err(PixlError::unsupported(
                     "gamut compression into this target",
                     format!(
-                        "{} has no RGB primaries to compress towards — set color.gamut to GamutMap::Clip",
+                        "{} has no RGB primaries to compress towards — set colour.gamut to GamutMap::Clip",
                         to.name()
                     ),
                 ));
@@ -1111,18 +1116,18 @@ pub fn graph_from_convert_request(
             // clip (the scaling from the target's white to the graph's 203
             // is the lowering's, at the node below).
             let signal = match to {
-                ColorSpaceRef::Rec2100Pq => OutputSignal::Hdr {
+                ColourSpaceRef::Rec2100Pq => OutputSignal::Hdr {
                     transfer: HdrTransfer::Pq,
                     peak_nits: *target_peak_nits,
                     limit: HdrLimit::Clip,
                 },
-                ColorSpaceRef::Rec2100Hlg => OutputSignal::Hdr {
+                ColourSpaceRef::Rec2100Hlg => OutputSignal::Hdr {
                     transfer: HdrTransfer::Hlg,
                     peak_nits: *target_peak_nits,
                     limit: HdrLimit::Clip,
                 },
                 _ => OutputSignal::Sdr(SdrSignal {
-                    space: sdr_space(to, "color.to")?,
+                    space: sdr_space(to, "colour.to")?,
                     intent: *intent,
                     black_point_compensation: *black_point_compensation,
                     gamut: *gamut,
@@ -1141,7 +1146,7 @@ pub fn graph_from_convert_request(
                 ),
             )
         }
-        ColorPolicy::Expand {
+        ColourPolicy::Expand {
             to,
             operator,
             peak_nits,
@@ -1165,11 +1170,11 @@ pub fn graph_from_convert_request(
                     false,
                     GamutMap::Clip,
                     || Ok((*peak_nits, HdrLimit::Clip)),
-                    "color.to",
+                    "colour.to",
                 )?,
             ),
         ),
-        ColorPolicy::Master {
+        ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
@@ -1198,7 +1203,7 @@ pub fn graph_from_convert_request(
                     ),
                 ];
                 if let Some((_, why)) = refused.iter().find(|(set, _)| *set) {
-                    return Err(not_lowered("color.companion", why));
+                    return Err(not_lowered("colour.companion", why));
                 }
             }
             let float_sink = depth == Depth::F32;
@@ -1237,7 +1242,7 @@ pub fn graph_from_convert_request(
                 && !request.replaces_picture();
             if request.region.is_some() && *reach == MasterReach::Measured && gamut_runs {
                 return Err(PixlError::invalid(
-                    "color.reach",
+                    "colour.reach",
                     "a region shows part of the picture, so it cannot measure the picture's gamut reach — state it (MasterReach::Stated, the preview's figure)",
                 ));
             }
@@ -1340,10 +1345,10 @@ pub fn graph_from_convert_request(
         }
     };
     let hdr_master = hdr_picture
-        || (applied_gain_map && matches!(request.color, ColorPolicy::Preserve))
+        || (applied_gain_map && matches!(request.colour, ColourPolicy::Preserve))
         || matches!(
-            request.color,
-            ColorPolicy::Expand { .. } | ColorPolicy::Master { .. }
+            request.colour,
+            ColourPolicy::Expand { .. } | ColourPolicy::Master { .. }
         );
     if depth == Depth::Eight
         && hdr_picture
@@ -1359,7 +1364,7 @@ pub fn graph_from_convert_request(
     if request.sdr.is_some() && !hdr_master {
         return Err(PixlError::invalid(
             "sdr",
-            "sdr renders an HDR master, and this conversion has none: the source is not PQ/HLG kept HDR, expanded or remastered — use ColorPolicy::Expand to make one from an SDR source, or hdr with Preserve on a PQ/HLG one",
+            "sdr renders an HDR master, and this conversion has none: the source is not PQ/HLG kept HDR, expanded or remastered — use ColourPolicy::Expand to make one from an SDR source, or hdr with Preserve on a PQ/HLG one",
         ));
     }
     if matches!(request.inspect, Some(Inspect::Headroom { .. })) && !hdr_master {
@@ -1382,8 +1387,8 @@ pub fn graph_from_convert_request(
     // The master reads a gain-map file itself, applied at its own
     // alternate headroom (`validate_master` refuses `gain_map` beside
     // it): a map stating none is refused, never guessed at.
-    let master_gain_map = match (&request.color, &info.gain_map) {
-        (ColorPolicy::Master { .. }, Some(gm)) => Some(SourceGainMap::Apply {
+    let master_gain_map = match (&request.colour, &info.gain_map) {
+        (ColourPolicy::Master { .. }, Some(gm)) => Some(SourceGainMap::Apply {
             headroom_stops: gm.alternate_headroom_stops.ok_or_else(|| {
                 PixlError::unsupported(
                     "master of a gain-map file",
@@ -1404,7 +1409,7 @@ pub fn graph_from_convert_request(
             // held to the file's gain map here as `gain_map_of` holds a
             // decode to it (`Apply` beside `enhance` is already refused).
             match (&info.gain_map, &request.gain_map) {
-                (Some(_), _) if matches!(request.color, ColorPolicy::Master { .. }) => {
+                (Some(_), _) if matches!(request.colour, ColourPolicy::Master { .. }) => {
                     return Err(PixlError::invalid(
                         "enhance[0]",
                         "this file carries a gain map, which the master applies, and JpegReconstruct rebuilds the base alone — drop the step",
@@ -1618,8 +1623,8 @@ pub fn graph_from_convert_request(
             // and black-point setting into a linear destination too).
             let (intent, black_point_compensation) = match &policy_out {
                 PolicyOut::Signal(OutputSignal::Sdr(s)) => (s.intent, s.black_point_compensation),
-                _ => match &request.color {
-                    ColorPolicy::ConvertTo {
+                _ => match &request.colour {
+                    ColourPolicy::ConvertTo {
                         intent,
                         black_point_compensation,
                         ..
@@ -2096,15 +2101,15 @@ pub fn graph_from_convert_request(
 
     // ConvertTo's compression: the master's, toward the target's primaries
     // (checked at the policy). An inspection plane is not the picture.
-    if let ColorPolicy::ConvertTo {
+    if let ColourPolicy::ConvertTo {
         to,
         gamut: ConvertGamut::Compress { reach },
         ..
-    } = &request.color
+    } = &request.colour
         && !request.replaces_picture()
     {
         let primaries = crate::color::hdr::primaries_of_space(to).ok_or_else(|| {
-            PixlError::invariant("color.gamut", "the policy checked the target's primaries")
+            PixlError::invariant("colour.gamut", "the policy checked the target's primaries")
         })?;
         cur = step(
             &mut b,
@@ -2178,7 +2183,7 @@ pub fn graph_from_convert_request(
             // The SDR companion: the held master at its own size, then to
             // white and into Display P3, 8 bits.
             if let Some(c) = companion {
-                let frame = extent_so_far(&mut b, cur, &files, &stills, "color.companion")?;
+                let frame = extent_so_far(&mut b, cur, &files, &stills, "colour.companion")?;
                 let long = frame.width.max(frame.height);
                 let side = |n: u32| {
                     let s = f64::from(c.longest_side) / f64::from(long);
@@ -2267,7 +2272,7 @@ pub fn graph_from_convert_request(
         }
         (None, PolicyOut::Signal(_) | PolicyOut::ToneMap(..) | PolicyOut::Expand(..)) => {
             return Err(PixlError::invariant(
-                "color",
+                "colour",
                 "every policy but Master states its signal",
             ));
         }

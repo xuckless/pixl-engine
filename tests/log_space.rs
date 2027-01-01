@@ -92,7 +92,7 @@ fn request_bytes(source: Vec<u8>, grade: Option<Grade>) -> ConvertRequest {
             sample: PixelSample::F32,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade,
@@ -121,7 +121,7 @@ fn request(grade: Option<Grade>) -> ConvertRequest {
     request_bytes(source_png(), grade)
 }
 
-fn log_stage(space: ColorSpaceRef, ops: Vec<GradeOp>) -> Option<Grade> {
+fn log_stage(space: ColourSpaceRef, ops: Vec<GradeOp>) -> Option<Grade> {
     Some(Grade {
         layers: vec![GradeLayer {
             name: "log".into(),
@@ -171,10 +171,10 @@ fn floats(report: &ConvertGraphReport) -> Vec<f32> {
         .collect()
 }
 
-const LOGS: [ColorSpaceRef; 3] = [
-    ColorSpaceRef::AcesCct,
-    ColorSpaceRef::DavinciIntermediate,
-    ColorSpaceRef::PixlLog,
+const LOGS: [ColourSpaceRef; 3] = [
+    ColourSpaceRef::AcesCct,
+    ColourSpaceRef::DavinciIntermediate,
+    ColourSpaceRef::PixlLog,
 ];
 
 #[test]
@@ -226,7 +226,7 @@ fn a_log_stage_is_the_same_at_any_thread_count() {
 
 #[test]
 fn a_region_of_a_log_stage_is_the_full_render_cut() {
-    let grade = log_stage(ColorSpaceRef::AcesCct, vec![GradeOp::LogWheels(wheels())]);
+    let grade = log_stage(ColourSpaceRef::AcesCct, vec![GradeOp::LogWheels(wheels())]);
     let whole = floats(&convert(request(grade.clone())).unwrap());
     let (x, y, w, h) = (17u32, 9u32, 40u32, 30u32);
     let part = floats(
@@ -273,7 +273,7 @@ fn equal_wheels_are_an_offset_through_convert() {
     let run = |w: LogWheels| {
         floats(
             &convert(request(log_stage(
-                ColorSpaceRef::DavinciIntermediate,
+                ColourSpaceRef::DavinciIntermediate,
                 vec![GradeOp::LogWheels(w)],
             )))
             .unwrap(),
@@ -298,14 +298,14 @@ fn log_wheels_at_zero_change_nothing_but_the_round_trip() {
     };
     let a = floats(
         &convert(request(log_stage(
-            ColorSpaceRef::AcesCct,
+            ColourSpaceRef::AcesCct,
             vec![GradeOp::LogWheels(zero)],
         )))
         .unwrap(),
     );
     let b = floats(
         &convert(request(log_stage(
-            ColorSpaceRef::AcesCct,
+            ColourSpaceRef::AcesCct,
             vec![GradeOp::Primary(Primary::IDENTITY)],
         )))
         .unwrap(),
@@ -328,15 +328,15 @@ fn a_log_space_is_refused_where_a_file_s_space_is_named() {
         other => panic!("expected InvalidRequest, got {:?}", other.map(|_| ())),
     };
     for space in LOGS {
-        for color in [
-            ColorPolicy::Assign { to: space.clone() },
-            ColorPolicy::ConvertTo {
+        for colour in [
+            ColourPolicy::Assign { to: space.clone() },
+            ColourPolicy::ConvertTo {
                 to: space.clone(),
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,
             },
-            ColorPolicy::ToneMap {
+            ColourPolicy::ToneMap {
                 to: space.clone(),
                 operator: ToneMapOperator::Reinhard,
                 mode: ToneMapMode::PerChannel,
@@ -346,7 +346,7 @@ fn a_log_space_is_refused_where_a_file_s_space_is_named() {
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
-            ColorPolicy::Expand {
+            ColourPolicy::Expand {
                 to: space.clone(),
                 operator: ExpandOperator::Linear {
                     sdr_white_nits: 203.0,
@@ -357,10 +357,10 @@ fn a_log_space_is_refused_where_a_file_s_space_is_named() {
         ] {
             assert_eq!(
                 field(convert(ConvertRequest {
-                    color,
+                    colour,
                     ..request(None)
                 })),
-                "color.to",
+                "colour.to",
                 "{space:?}"
             );
         }
@@ -389,7 +389,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|v| v.to_bits()).collect()
 }
 
-fn encoded(space: ColorSpaceRef) -> GradeSpace {
+fn encoded(space: ColourSpaceRef) -> GradeSpace {
     GradeSpace::Encoded {
         space,
         intent: RenderingIntent::RelativeColorimetric,
@@ -416,8 +416,8 @@ fn one_layer(stage: GradeSpace, mask: Option<Mask>, blend: Blend, ops: Vec<Grade
 fn grey_request(grade: Option<Grade>) -> ConvertRequest {
     let mut r = request_bytes(source_grey_png(), grade);
     r.pixel.channels = Some(1);
-    r.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::Srgb,
+    r.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::Srgb,
     };
     r
 }
@@ -562,7 +562,7 @@ fn a_blend_runs_in_a_log_space_where_its_mode_is_defined() {
     })];
     let blend = |mode| Blend {
         mode,
-        space: encoded(ColorSpaceRef::PixlLog),
+        space: encoded(ColourSpaceRef::PixlLog),
     };
     let mut half = one_layer(
         GradeSpace::LinearWorking,
@@ -594,17 +594,17 @@ fn a_fill_states_its_colour_in_a_log_space() {
     // DaVinci Intermediate, ln(1 + 64·0.18)/ln(513) in PixlLog.
     let pixl = ((1.0f64 + 64.0 * 0.18).ln() / 513f64.ln()) as f32;
     let greys = [
-        (ColorSpaceRef::AcesCct, 0.413_588_4f32),
-        (ColorSpaceRef::DavinciIntermediate, 0.336_043),
-        (ColorSpaceRef::PixlLog, pixl),
+        (ColourSpaceRef::AcesCct, 0.413_588_4f32),
+        (ColourSpaceRef::DavinciIntermediate, 0.336_043),
+        (ColourSpaceRef::PixlLog, pixl),
     ];
-    let fill = |space: ColorSpaceRef, v: f32, grey: bool| {
+    let fill = |space: ColourSpaceRef, v: f32, grey: bool| {
         let grade = Some(one_layer(
             GradeSpace::LinearWorking,
             None,
             Blend::NORMAL,
             vec![GradeOp::Fill(Fill {
-                color: rgb(v, v, v),
+                colour: rgb(v, v, v),
                 space,
             })],
         ));
@@ -618,7 +618,7 @@ fn a_fill_states_its_colour_in_a_log_space() {
         )
     };
     for grey in [false, true] {
-        let want = fill(ColorSpaceRef::LinearPixlRgb, 0.18, grey);
+        let want = fill(ColourSpaceRef::LinearPixlRgb, 0.18, grey);
         for (space, v) in greys.clone() {
             let got = fill(space.clone(), v, grey);
             for (x, y) in got.iter().zip(&want) {
@@ -639,9 +639,11 @@ fn the_eyedropper_reads_a_pixel_stated_in_a_log_space() {
         GradeSpace::LinearWorking,
     )
     .unwrap();
-    let got =
-        white_balance_from_pixel(rgb(enc[0], enc[1], enc[2]), encoded(ColorSpaceRef::PixlLog))
-            .unwrap();
+    let got = white_balance_from_pixel(
+        rgb(enc[0], enc[1], enc[2]),
+        encoded(ColourSpaceRef::PixlLog),
+    )
+    .unwrap();
     assert!(
         (got.temperature_kelvin - want.temperature_kelvin).abs() < 2.0
             && (got.tint - want.tint).abs() < 1e-4,
@@ -649,7 +651,7 @@ fn the_eyedropper_reads_a_pixel_stated_in_a_log_space() {
     );
     // And a neutral stated in ACEScct asks for (about) no change at all.
     let g = 0.413_588_4;
-    let neutral = white_balance_from_pixel(rgb(g, g, g), encoded(ColorSpaceRef::AcesCct)).unwrap();
+    let neutral = white_balance_from_pixel(rgb(g, g, g), encoded(ColourSpaceRef::AcesCct)).unwrap();
     let none = white_balance_from_pixel(rgb(0.18, 0.18, 0.18), GradeSpace::LinearWorking).unwrap();
     assert!(
         (neutral.temperature_kelvin - none.temperature_kelvin).abs() < 5.0
@@ -665,7 +667,7 @@ fn log_wheels_smoothing_in_a_log_stage() {
             &convert(ConvertRequest {
                 threads,
                 ..request(log_stage(
-                    ColorSpaceRef::AcesCct,
+                    ColourSpaceRef::AcesCct,
                     vec![GradeOp::LogWheels(LogWheels {
                         smoothing,
                         ..wheels()

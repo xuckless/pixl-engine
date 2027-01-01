@@ -50,7 +50,7 @@ fn gauss(i: u64) -> f32 {
 }
 
 /// An F32 TIFF of `w × h` with `f(x, y, k)`, tagged by assigning `to`.
-fn float_tiff(w: u32, h: u32, to: ColorSpaceRef, f: impl Fn(u32, u32, usize) -> f32) -> Vec<u8> {
+fn float_tiff(w: u32, h: u32, to: ColourSpaceRef, f: impl Fn(u32, u32, usize) -> f32) -> Vec<u8> {
     let data: Vec<f32> = (0..h)
         .flat_map(|y| (0..w).flat_map(move |x| (0..3).map(move |k| (x, y, k))))
         .map(|(x, y, k)| f(x, y, k))
@@ -61,7 +61,7 @@ fn float_tiff(w: u32, h: u32, to: ColorSpaceRef, f: impl Fn(u32, u32, usize) -> 
         .write_image::<tiff::encoder::colortype::RGB32Float>(w, h, &data)
         .unwrap();
     let report = convert(ConvertRequest {
-        color: ColorPolicy::Assign { to },
+        colour: ColourPolicy::Assign { to },
         encode: Encode::Tiff {
             compression: TiffCompression::None,
         },
@@ -77,7 +77,7 @@ fn float_tiff(w: u32, h: u32, to: ColorSpaceRef, f: impl Fn(u32, u32, usize) -> 
 /// cast, nothing below 0 — the picture where Tone's Shadows and Blacks take
 /// a band of dark pixels to 0 from a positive input.
 fn dark_ramp(w: u32, h: u32) -> Vec<u8> {
-    float_tiff(w, h, ColorSpaceRef::DisplayP3, |x, y, k| {
+    float_tiff(w, h, ColourSpaceRef::DisplayP3, |x, y, k| {
         let base = 0.005 * 100f32.powf(x as f32 / (w - 1) as f32);
         let u = 2.0 * hash(u64::from((y * w + x) * 3) + k as u64) - 1.0;
         (base * (1.0 + 0.5 * u) * [1.05, 1.0, 0.9][k]).max(0.0)
@@ -89,7 +89,7 @@ fn dark_ramp(w: u32, h: u32) -> Vec<u8> {
 /// outside Display P3 (negatives in a P3 stage), and a sky far above 1 with
 /// a specular spot at 6.
 fn e53_frame(w: u32, h: u32) -> Vec<u8> {
-    float_tiff(w, h, ColorSpaceRef::LinearPixlRgb, |x, y, k| {
+    float_tiff(w, h, ColourSpaceRef::LinearPixlRgb, |x, y, k| {
         let i = u64::from((y * w + x) * 3) + k as u64;
         let n = gauss(i);
         let band = x * 4 / w;
@@ -141,8 +141,8 @@ fn request(
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -173,8 +173,8 @@ fn request(
 
 /// Playroom's Full HDR: F32 out, a master into a 200 / 1600 nit display,
 /// extended linear Display P3 (1.0 = SDR white).
-fn master() -> ColorPolicy {
-    ColorPolicy::Master {
+fn master() -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: true,
         peak: MasterPeak::Measured,
         ceiling: Some(Ceiling::Display {
@@ -222,14 +222,14 @@ fn render(
         r.encode = Encode::Pixels {
             sample: PixelSample::F32,
         };
-        r.color = master();
+        r.colour = master();
     }
     samples(&convert(r).unwrap(), hdr)
 }
 
 fn p3() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::DisplayP3,
+        space: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -673,7 +673,7 @@ fn proxy(raw: &Path, scene: bool) -> Vec<u8> {
         encode: Encode::Tiff {
             compression: TiffCompression::None,
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..request(
             Source::Path(raw.display().to_string()),
             InputFormat::Raw,

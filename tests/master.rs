@@ -97,8 +97,8 @@ fn grey_fixture() -> String {
     .clone()
 }
 
-fn off() -> ColorPolicy {
-    ColorPolicy::Master {
+fn off() -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Measured,
         ceiling: None,
@@ -109,8 +109,8 @@ fn off() -> ColorPolicy {
     }
 }
 
-fn on(ceiling: Ceiling) -> ColorPolicy {
-    ColorPolicy::Master {
+fn on(ceiling: Ceiling) -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: true,
         peak: MasterPeak::Measured,
         ceiling: Some(ceiling),
@@ -124,14 +124,14 @@ fn on(ceiling: Ceiling) -> ColorPolicy {
 /// `p` with its gamut reach stated as 1, "the picture fits" (Pass 80): no
 /// gamut compression runs, so an output can be held to a formula that has
 /// none in it. `tests/gamut.rs` holds the compression itself.
-fn fits(p: ColorPolicy) -> ColorPolicy {
+fn fits(p: ColourPolicy) -> ColourPolicy {
     match p {
-        ColorPolicy::Master {
+        ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
             ..
-        } => ColorPolicy::Master {
+        } => ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
@@ -154,7 +154,7 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: off(),
+        colour: off(),
         raw: None,
         upscaler: None,
         grade: None,
@@ -511,8 +511,8 @@ fn refused(r: ConvertRequest, field: &str) {
 fn an_unedited_photo_is_its_conversion_to_display_p3() {
     let (master, report) = samples16(convex(photo(pixels16())));
     let (p3, _) = samples16(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -545,7 +545,7 @@ fn identity_grade() -> Option<Grade> {
 fn a_display_p3_source_into_eight_bits_is_copied_exactly() {
     let made = |encode: Encode, pixel: PixelSpec| {
         written(ConvertRequest {
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             pixel,
             ..photo(encode)
         })
@@ -561,8 +561,8 @@ fn a_display_p3_source_into_eight_bits_is_copied_exactly() {
         method: 0,
     };
     let srgb = written(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -691,7 +691,7 @@ fn a_stated_peak_above_white_keeps_the_float_pass() {
             pixels16_or_8(Depth::Eight),
         )
     };
-    let stated = |n: f32| ColorPolicy::Master {
+    let stated = |n: f32| ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Nits(n),
         ceiling: None,
@@ -701,7 +701,7 @@ fn a_stated_peak_above_white_keeps_the_float_pass() {
         companion: None,
     };
     let (_, above) = written(ConvertRequest {
-        color: stated(400.0),
+        colour: stated(400.0),
         ..base()
     });
     assert!(
@@ -710,7 +710,7 @@ fn a_stated_peak_above_white_keeps_the_float_pass() {
         node_detail(&above, "DisplayToneMap")
     );
     let (at_white, r) = written(ConvertRequest {
-        color: stated(WHITE),
+        colour: stated(WHITE),
         ..base()
     });
     assert!(has_kind(&r, "DisplayToneMap"));
@@ -730,13 +730,13 @@ fn a_stated_peak_above_white_keeps_the_float_pass() {
 fn a_lifted_photo_rolls_into_white_with_headroom_off() {
     let (master, report) = samples16(ConvertRequest {
         grade: lift(1.0),
-        color: fits(off()),
+        colour: fits(off()),
         ..convex(photo(pixels16()))
     });
     let (clipped, _) = samples16(ConvertRequest {
         grade: lift(1.0),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -808,16 +808,16 @@ fn a_region_with_the_previews_peak_is_the_full_render_cut() {
     for policy in [off(), on(Ceiling::Nits(600.0))] {
         let (full, report) = samples16(ConvertRequest {
             grade: lift(1.5),
-            color: policy.clone(),
+            colour: policy.clone(),
             ..pq_fixture(pixels16())
         });
         let peak = master_peak(&report);
         let reach = master_reach(&report);
         assert!(peak > WHITE, "{peak}");
-        let stated = |p: &ColorPolicy| match p {
-            ColorPolicy::Master {
+        let stated = |p: &ColourPolicy| match p {
+            ColourPolicy::Master {
                 headroom, ceiling, ..
-            } => ColorPolicy::Master {
+            } => ColourPolicy::Master {
                 headroom: *headroom,
                 peak: MasterPeak::Nits(peak),
                 ceiling: *ceiling,
@@ -830,7 +830,7 @@ fn a_region_with_the_previews_peak_is_the_full_render_cut() {
         };
         let (again, r) = samples16(ConvertRequest {
             grade: lift(1.5),
-            color: stated(&policy),
+            colour: stated(&policy),
             ..pq_fixture(pixels16())
         });
         assert!(again == full);
@@ -842,7 +842,7 @@ fn a_region_with_the_previews_peak_is_the_full_render_cut() {
         let (x, y, w, h) = (300u32, 100u32, 400u32, 200u32);
         let (region, _) = samples16(ConvertRequest {
             grade: lift(1.5),
-            color: stated(&policy),
+            colour: stated(&policy),
             region: Some(Region {
                 x,
                 y,
@@ -870,13 +870,13 @@ fn a_region_with_the_previews_peak_is_the_full_render_cut() {
 fn with_headroom_a_lifted_photo_keeps_it_in_pq() {
     let (master, report) = samples16(ConvertRequest {
         grade: lift(1.0),
-        color: fits(on(Ceiling::Peak)),
+        colour: fits(on(Ceiling::Peak)),
         ..convex(photo(pixels16()))
     });
     let (expanded, _) = samples16(ConvertRequest {
         grade: lift(1.0),
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
             },
@@ -920,7 +920,7 @@ fn with_headroom_a_lifted_photo_keeps_it_in_pq() {
 fn a_ceiling_below_the_peak_rolls_off_to_it() {
     let (samples, report) = samples16(ConvertRequest {
         grade: lift(2.0),
-        color: on(Ceiling::Nits(400.0)),
+        colour: on(Ceiling::Nits(400.0)),
         ..photo(pixels16())
     });
     assert!(master_peak(&report) > 400.0, "{}", master_peak(&report));
@@ -940,7 +940,7 @@ fn a_ceiling_below_the_peak_rolls_off_to_it() {
 fn with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb() {
     let lifted = |encode: Encode, d: Depth| ConvertRequest {
         grade: lift(1.0),
-        color: fits(on(Ceiling::Peak)),
+        colour: fits(on(Ceiling::Peak)),
         pixel: depth(d),
         ..photo(encode)
     };
@@ -988,7 +988,7 @@ fn with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb() {
 
     // Float in, the same bits out, still described by the profile.
     let (again, _again_report) = written(ConvertRequest {
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         pixel: depth(Depth::F32),
         ..request(InputFormat::Tiff, Source::Bytes(tiff), f32_samples)
     });
@@ -1039,7 +1039,7 @@ fn with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb() {
 fn a_gain_map_carries_the_headroom_to_the_master() {
     let lifted = |encode: Encode, d: Depth| ConvertRequest {
         grade: lift(1.0),
-        color: fits(on(Ceiling::Peak)),
+        colour: fits(on(Ceiling::Peak)),
         pixel: depth(d),
         ..photo(encode)
     };
@@ -1075,7 +1075,7 @@ fn a_gain_map_carries_the_headroom_to_the_master() {
             (master_ceiling(&report).unwrap_or_else(|| master_peak(&report)) / WHITE).log2();
         assert!((headroom - stops).abs() < 1e-3, "{headroom} {stops}");
         let (back, _back_report) = samples16(ConvertRequest {
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             hdr: Some(HdrWorking {
                 reference_white_nits: WHITE,
                 peak_nits: 10_000.0,
@@ -1083,7 +1083,7 @@ fn a_gain_map_carries_the_headroom_to_the_master() {
             }),
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: 16.0,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             }),
             ..request(input, Source::Bytes(file), pixels16())
         });
@@ -1163,7 +1163,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
         ] {
             let (file, report) = written(ConvertRequest {
                 grade: grade.clone(),
-                color: on(ceiling),
+                colour: on(ceiling),
                 resize: Resize::Scale { factor: scale },
                 pixel: PixelSpec {
                     depth: Some(d),
@@ -1173,7 +1173,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
             });
             let ceiling_nits = master_ceiling(&report).unwrap();
             let (back, _) = samples16(ConvertRequest {
-                color: ColorPolicy::Preserve,
+                colour: ColourPolicy::Preserve,
                 hdr: Some(HdrWorking {
                     reference_white_nits: WHITE,
                     peak_nits: 10_000.0,
@@ -1181,7 +1181,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
                 }),
                 gain_map: Some(GainMapMode::Apply {
                     headroom_stops: 16.0,
-                    signal: ColorSpaceRef::Rec2100Pq,
+                    signal: ColourSpaceRef::Rec2100Pq,
                 }),
                 ..request(back_in, Source::Bytes(file), pixels16())
             });
@@ -1201,7 +1201,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
 #[test]
 fn nothing_above_white_writes_no_map() {
     let (file, report) = written(ConvertRequest {
-        color: on(Ceiling::Peak),
+        colour: on(Ceiling::Peak),
         pixel: depth(Depth::Sixteen),
         ..photo(avif(false))
     });
@@ -1223,15 +1223,15 @@ fn an_sdr_only_sink_gets_the_base() {
     };
     let (file, report) = written(ConvertRequest {
         grade: lift(1.0),
-        color: on(Ceiling::Peak),
+        colour: on(Ceiling::Peak),
         pixel: depth(Depth::Eight),
         ..photo(webp)
     });
     let info = probe(Source::Bytes(file)).unwrap();
     assert!(
-        info.has_icc && info.color_source == ColorSource::IccProfile,
+        info.has_icc && info.colour_source == ColourSource::IccProfile,
         "{}",
-        info.color
+        info.colour
     );
     assert!(!info.transfer.is_hdr());
     assert!(info.gain_map.is_none());
@@ -1247,7 +1247,7 @@ fn every_source_enters_the_master() {
     // TIFF and WebP sources made from the photograph.
     let made = |encode: Encode, d: Depth| {
         written(ConvertRequest {
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             pixel: depth(d),
             ..photo(encode)
         })
@@ -1348,7 +1348,7 @@ fn every_source_enters_the_master() {
     for (name, input, source, raw, _entered) in sources {
         let at = |encode: Encode, d: Depth| ConvertRequest {
             grade: lift(1.0),
-            color: on(Ceiling::Peak),
+            colour: on(Ceiling::Peak),
             pixel: depth(d),
             raw: raw.clone(),
             resize: Resize::Exact {
@@ -1370,7 +1370,7 @@ fn every_source_enters_the_master() {
             master_peak(&report)
         );
         let info = probe(Source::Bytes(file)).unwrap();
-        assert!(info.transfer.is_hdr(), "{name}: {}", info.color);
+        assert!(info.transfer.is_hdr(), "{name}: {}", info.colour);
         for (encode, d) in [(avif(false), Depth::Sixteen), (jpeg(90), Depth::Eight)] {
             let (file, _) = written(at(encode, d));
             let info = probe(Source::Bytes(file)).unwrap();
@@ -1390,7 +1390,7 @@ fn grey_stays_grey() {
     for (policy, hdr) in [(off(), false), (on(Ceiling::Peak), true)] {
         let (file, report) = written(ConvertRequest {
             grade: lift(1.0),
-            color: policy,
+            colour: policy,
             pixel: depth(Depth::Sixteen),
             ..request(InputFormat::Png, source(), png())
         });
@@ -1399,13 +1399,13 @@ fn grey_stays_grey() {
             (info.channels, info.transfer.is_hdr()),
             (1, hdr),
             "{}",
-            info.color
+            info.colour
         );
         assert!(master_peak(&report) > WHITE);
     }
     let (file, _) = written(ConvertRequest {
         grade: lift(1.0),
-        color: on(Ceiling::Peak),
+        colour: on(Ceiling::Peak),
         pixel: depth(Depth::Eight),
         ..request(InputFormat::Png, source(), jpeg(95))
     });
@@ -1425,7 +1425,7 @@ fn one_thread_is_seven() {
         let at = |threads: u32| {
             written(ConvertRequest {
                 grade: lift(1.5),
-                color: policy.clone(),
+                colour: policy.clone(),
                 pixel: depth(d),
                 threads,
                 ..pq_fixture(encode.clone())
@@ -1445,7 +1445,7 @@ fn one_thread_is_seven() {
 fn a_headroom_plane_works_under_the_master() {
     let (_, report) = written(ConvertRequest {
         grade: lift(1.5),
-        color: on(Ceiling::Peak),
+        colour: on(Ceiling::Peak),
         inspect: Some(Inspect::Headroom { stops: 2.0 }),
         metadata: MetadataPolicy::strip_all(),
         pixel: depth(Depth::Eight),
@@ -1482,7 +1482,7 @@ fn the_master_refuses_by_name() {
     refused(
         ConvertRequest {
             sdr: Some(SdrRendition {
-                to: ColorSpaceRef::Srgb,
+                to: ColourSpaceRef::Srgb,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::PerChannel,
                 source_peak_nits: 1000.0,
@@ -1535,7 +1535,7 @@ fn the_master_refuses_by_name() {
     ] {
         refused(
             ConvertRequest {
-                color: ColorPolicy::Master {
+                colour: ColourPolicy::Master {
                     headroom,
                     peak: MasterPeak::Measured,
                     ceiling,
@@ -1546,13 +1546,13 @@ fn the_master_refuses_by_name() {
                 },
                 ..base()
             },
-            "color.ceiling",
+            "colour.ceiling",
         );
     }
     for peak in [0.0, -1.0, 20_000.0, f32::NAN] {
         refused(
             ConvertRequest {
-                color: ColorPolicy::Master {
+                colour: ColourPolicy::Master {
                     headroom: false,
                     peak: MasterPeak::Nits(peak),
                     ceiling: None,
@@ -1563,7 +1563,7 @@ fn the_master_refuses_by_name() {
                 },
                 ..base()
             },
-            "color.peak",
+            "colour.peak",
         );
     }
     refused(
@@ -1577,13 +1577,13 @@ fn the_master_refuses_by_name() {
             }),
             ..base()
         },
-        "color.peak",
+        "colour.peak",
     );
     // Pass 80: a stated reach is 1 to 64, and a region states it.
     for reach in [0.5, 65.0, f32::NAN] {
         refused(
             ConvertRequest {
-                color: ColorPolicy::Master {
+                colour: ColourPolicy::Master {
                     headroom: false,
                     peak: MasterPeak::Measured,
                     ceiling: None,
@@ -1594,7 +1594,7 @@ fn the_master_refuses_by_name() {
                 },
                 ..base()
             },
-            "color.reach",
+            "colour.reach",
         );
     }
     refused(
@@ -1606,7 +1606,7 @@ fn the_master_refuses_by_name() {
                 height: 100,
                 margin: 0,
             }),
-            color: ColorPolicy::Master {
+            colour: ColourPolicy::Master {
                 headroom: false,
                 peak: MasterPeak::Nits(203.0),
                 ceiling: None,
@@ -1617,7 +1617,7 @@ fn the_master_refuses_by_name() {
             },
             ..base()
         },
-        "color.reach",
+        "colour.reach",
     );
     // The graph always resamples in linear light: the old `linear_resample`
     // refusal is gone, and a factor resize runs.
@@ -1637,7 +1637,7 @@ fn the_master_refuses_by_name() {
     );
     refused(
         ConvertRequest {
-            color: on(Ceiling::Peak),
+            colour: on(Ceiling::Peak),
             encode: match avif(false) {
                 Encode::Avif {
                     quality,
@@ -1675,12 +1675,12 @@ fn the_master_refuses_by_name() {
             },
             ..base()
         },
-        "color",
+        "colour",
     );
     // An 8-bit PQ output bands; the encode's own depth is the caller's.
     refused(
         ConvertRequest {
-            color: on(Ceiling::Peak),
+            colour: on(Ceiling::Peak),
             pixel: depth(Depth::Eight),
             ..base()
         },
@@ -1695,7 +1695,7 @@ fn lift_then(stops: f32, op: GradeOp) -> Option<Grade> {
     let mut grade = lift(stops).unwrap();
     grade.layers[0].stages.push(GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -1722,7 +1722,7 @@ fn grain_carries_on_above_white_in_the_master() {
         samples16(ConvertRequest {
             grade,
             region,
-            color: ColorPolicy::Master {
+            colour: ColourPolicy::Master {
                 headroom: true,
                 peak: MasterPeak::Nits(2000.0),
                 ceiling: Some(Ceiling::Nits(2000.0)),
@@ -1809,7 +1809,7 @@ fn a_master_grade_is_guarded_after_every_stage_and_composite() {
     grade.layers.push(half);
     let (_, report) = samples16(ConvertRequest {
         grade: Some(grade.clone()),
-        color: on(Ceiling::Nits(10_000.0)),
+        colour: on(Ceiling::Nits(10_000.0)),
         ..photo(pixels16())
     });
     let guards: Vec<&str> = report
@@ -1827,7 +1827,7 @@ fn a_master_grade_is_guarded_after_every_stage_and_composite() {
     );
     let (_, plain) = samples16(ConvertRequest {
         grade: Some(grade),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..photo(pixels16())
     });
     assert!(!has_kind(&plain, "MasterGuard"));
@@ -1843,13 +1843,13 @@ fn the_guard_pulls_back_only_what_a_saturation_boost_pushed_out() {
     use colorfit::{harness, lab, matrix};
     let (guarded, report) = samples16(ConvertRequest {
         grade: saturate(2.0),
-        color: on(Ceiling::Nits(10_000.0)),
+        colour: on(Ceiling::Nits(10_000.0)),
         ..photo(pixels16())
     });
     let (plain, _) = samples16(ConvertRequest {
         grade: saturate(2.0),
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
             },
@@ -1904,13 +1904,13 @@ fn the_guard_pulls_back_only_what_a_saturation_boost_pushed_out() {
     // pixel-for-pixel equality with the unguarded expansion can hold there.
     let (quiet, _) = samples16(ConvertRequest {
         grade: saturate(0.5),
-        color: on(Ceiling::Nits(10_000.0)),
+        colour: on(Ceiling::Nits(10_000.0)),
         ..convex(photo(pixels16()))
     });
     let (quiet_plain, _) = samples16(ConvertRequest {
         grade: saturate(0.5),
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: WHITE,
             },
@@ -1922,15 +1922,15 @@ fn the_guard_pulls_back_only_what_a_saturation_boost_pushed_out() {
     assert!(quiet == quiet_plain);
 }
 
-fn with_look(p: ColorPolicy) -> ColorPolicy {
+fn with_look(p: ColourPolicy) -> ColourPolicy {
     match p {
-        ColorPolicy::Master {
+        ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
             reach,
             ..
-        } => ColorPolicy::Master {
+        } => ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
@@ -1950,13 +1950,13 @@ fn with_look(p: ColorPolicy) -> ColorPolicy {
 #[test]
 fn a_look_is_never_skipped_by_the_copy() {
     let small = written(ConvertRequest {
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         ..photo(jpeg(95))
     })
     .0;
-    let eight = |color: ColorPolicy| {
+    let eight = |colour: ColourPolicy| {
         written(ConvertRequest {
-            color,
+            colour,
             pixel: depth(Depth::Eight),
             ..request(
                 InputFormat::Jpeg,
@@ -1990,8 +1990,8 @@ fn the_looks_tone_curve_is_for_a_scene_raw_not_its_profile() {
         mosaic_denoise: None,
         demosaic: pixl_engine::SceneDemosaic::Classic,
     });
-    let raw = |encode: Encode, d: Depth, color: ColorPolicy| ConvertRequest {
-        color,
+    let raw = |encode: Encode, d: Depth, colour: ColourPolicy| ConvertRequest {
+        colour,
         pixel: depth(d),
         raw: scene.clone(),
         resize: Resize::Exact {
@@ -2009,20 +2009,20 @@ fn the_looks_tone_curve_is_for_a_scene_raw_not_its_profile() {
             compression: TiffCompression::None,
         },
         Depth::F32,
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
     ))
     .0;
     let (plain_raw, _) = written(raw(png(), Depth::Sixteen, fits(off())));
     let (from_raw, from_raw_report) = written(raw(png(), Depth::Sixteen, with_look(fits(off()))));
     let (plain_tiff, _) = written(ConvertRequest {
-        color: fits(off()),
+        colour: fits(off()),
         pixel: depth(Depth::Sixteen),
         ..request(InputFormat::Tiff, Source::Bytes(tiff.clone()), png())
     });
     let (from_tiff, from_tiff_report) = written(ConvertRequest {
-        color: with_look(fits(off())),
+        colour: with_look(fits(off())),
         pixel: depth(Depth::Sixteen),
         ..request(InputFormat::Tiff, Source::Bytes(tiff), png())
     });
@@ -2051,14 +2051,14 @@ fn a_region_states_its_reach_only_where_the_gamut_step_runs() {
         height: 150,
         margin: 0,
     });
-    let stated_peak = |p: ColorPolicy| match p {
-        ColorPolicy::Master {
+    let stated_peak = |p: ColourPolicy| match p {
+        ColourPolicy::Master {
             headroom,
             ceiling,
             reach,
             look,
             ..
-        } => ColorPolicy::Master {
+        } => ColourPolicy::Master {
             headroom,
             peak: MasterPeak::Nits(400.0),
             ceiling,
@@ -2070,7 +2070,7 @@ fn a_region_states_its_reach_only_where_the_gamut_step_runs() {
         other => other,
     };
     written(ConvertRequest {
-        color: stated_peak(on(Ceiling::Peak)),
+        colour: stated_peak(on(Ceiling::Peak)),
         pixel: depth(Depth::F32),
         region,
         ..photo(Encode::Pixels {
@@ -2079,12 +2079,12 @@ fn a_region_states_its_reach_only_where_the_gamut_step_runs() {
     });
     refused(
         ConvertRequest {
-            color: stated_peak(on(Ceiling::Peak)),
+            colour: stated_peak(on(Ceiling::Peak)),
             pixel: depth(Depth::Sixteen),
             region,
             ..photo(png())
         },
-        "color.reach",
+        "colour.reach",
     );
 }
 
@@ -2093,7 +2093,7 @@ fn a_region_states_its_reach_only_where_the_gamut_step_runs() {
 #[test]
 fn the_looks_line_on_a_grey_frame_says_nothing_ran() {
     let (looked, report) = written(ConvertRequest {
-        color: with_look(fits(off())),
+        colour: with_look(fits(off())),
         pixel: PixelSpec {
             depth: Some(Depth::Sixteen),
             channels: None,
@@ -2103,7 +2103,7 @@ fn the_looks_line_on_a_grey_frame_says_nothing_ran() {
     let detail = node_detail(&report, "MasterLook").expect("a MasterLook node");
     assert!(detail.contains("0 pixels changed"), "{detail}");
     let (plain, _) = written(ConvertRequest {
-        color: fits(off()),
+        colour: fits(off()),
         pixel: PixelSpec {
             depth: Some(Depth::Sixteen),
             channels: None,
@@ -2143,19 +2143,19 @@ fn saturate_stages(n: usize) -> Option<Grade> {
 #[test]
 #[ignore]
 fn the_guards_cost_measured() {
-    let p3 = ColorPolicy::ConvertTo {
-        to: ColorSpaceRef::DisplayP3,
+    let p3 = ColourPolicy::ConvertTo {
+        to: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
         gamut: pixl_engine::ConvertGamut::Clip,
     };
-    let median = |color: ColorPolicy, n: usize| {
+    let median = |colour: ColourPolicy, n: usize| {
         let mut ms = Vec::new();
         let mut pulled: Option<u64> = None;
         for _ in 0..5 {
             let (_, report) = samples16(ConvertRequest {
                 grade: saturate_stages(n),
-                color: color.clone(),
+                colour: colour.clone(),
                 threads: 8,
                 ..photo(pixels16())
             });
@@ -2240,14 +2240,14 @@ fn the_looks_delta_e_against_colorimetric_measured() {
     ];
     for (name, r) in sources {
         let look = |look: RawLook| {
-            let color = match off() {
-                ColorPolicy::Master {
+            let colour = match off() {
+                ColourPolicy::Master {
                     headroom,
                     peak,
                     ceiling,
                     reach,
                     ..
-                } => ColorPolicy::Master {
+                } => ColourPolicy::Master {
                     headroom,
                     peak,
                     ceiling,
@@ -2258,7 +2258,11 @@ fn the_looks_delta_e_against_colorimetric_measured() {
                 },
                 other => other,
             };
-            samples16(ConvertRequest { color, ..r.clone() }).0
+            samples16(ConvertRequest {
+                colour,
+                ..r.clone()
+            })
+            .0
         };
         let plain = look(RawLook::Colorimetric);
         for version in [1, 2] {
@@ -2288,8 +2292,8 @@ fn shown(
     ceiling: Option<Ceiling>,
     float: MasterFloat,
     companion: Option<SdrCompanion>,
-) -> ColorPolicy {
-    ColorPolicy::Master {
+) -> ColourPolicy {
+    ColourPolicy::Master {
         headroom: ceiling.is_some(),
         peak: MasterPeak::Measured,
         ceiling,
@@ -2347,7 +2351,7 @@ fn a_display_ceiling_is_its_nits_byte_for_byte() {
         let at = |ceiling: Ceiling| {
             written(ConvertRequest {
                 grade: lift(1.5),
-                color: on(ceiling),
+                colour: on(ceiling),
                 pixel: depth(d),
                 ..pq_fixture(encode.clone())
             })
@@ -2392,7 +2396,7 @@ fn under_a_display_the_maps_capacity_is_at_most_its_headroom() {
     ] {
         let (file, report) = written(ConvertRequest {
             grade: lift(2.0),
-            color: on(ceiling),
+            colour: on(ceiling),
             pixel: depth(Depth::Eight),
             ..pq_fixture(jpeg(90))
         });
@@ -2428,7 +2432,7 @@ fn extended_linear_p3_is_the_master_in_display_p3() {
     let at = |ceiling: Option<Ceiling>, float: MasterFloat, sample: PixelSample| {
         written(convex(ConvertRequest {
             grade: lift(1.0),
-            color: shown(ceiling, float, None),
+            colour: shown(ceiling, float, None),
             pixel: depth(Depth::F32),
             ..photo(Encode::Pixels { sample })
         }))
@@ -2514,7 +2518,7 @@ fn the_sdr_companion_is_the_renders_sdr_picture() {
     });
     let (_, report) = written(convex(ConvertRequest {
         grade: lift(1.5),
-        color: shown(display, MasterFloat::LinearPixlRgb, companion(256)),
+        colour: shown(display, MasterFloat::LinearPixlRgb, companion(256)),
         pixel: depth(Depth::Sixteen),
         ..photo(png())
     }));
@@ -2532,7 +2536,7 @@ fn the_sdr_companion_is_the_renders_sdr_picture() {
     };
     let (out, report) = written(convex(ConvertRequest {
         grade: lift(1.5),
-        color: shown(None, MasterFloat::LinearPixlRgb, companion(4000)),
+        colour: shown(None, MasterFloat::LinearPixlRgb, companion(4000)),
         pixel: depth(Depth::Eight),
         ..photo(pixels8.clone())
     }));
@@ -2543,7 +2547,7 @@ fn the_sdr_companion_is_the_renders_sdr_picture() {
     // Alpha follows the output's.
     let (_, report) = written(ConvertRequest {
         grade: lift(1.0),
-        color: shown(display, MasterFloat::LinearPixlRgb, companion(300)),
+        colour: shown(display, MasterFloat::LinearPixlRgb, companion(300)),
         pixel: depth(Depth::Sixteen),
         resize: Resize::Scale { factor: 0.25 },
         resampler: Resampler::Bilinear,
@@ -2560,7 +2564,7 @@ fn the_sdr_companion_is_the_renders_sdr_picture() {
     let at = |threads: u32| {
         convert(ConvertRequest {
             grade: lift(1.5),
-            color: shown(
+            colour: shown(
                 display,
                 MasterFloat::ExtendedLinearDisplayP3,
                 companion(300),
@@ -2587,8 +2591,8 @@ fn the_sdr_companion_is_the_renders_sdr_picture() {
 
 #[test]
 fn the_display_target_refuses_by_name() {
-    let with = |color: ColorPolicy| ConvertRequest {
-        color,
+    let with = |colour: ColourPolicy| ConvertRequest {
+        colour,
         ..pq_fixture(png())
     };
     let display = |white_nits: f32, peak_nits: f32| {
@@ -2601,14 +2605,14 @@ fn the_display_target_refuses_by_name() {
             None,
         )
     };
-    refused(with(display(0.0, 400.0)), "color.ceiling.white_nits");
-    refused(with(display(f32::NAN, 400.0)), "color.ceiling.white_nits");
-    refused(with(display(203.0, 203.0)), "color.ceiling.peak_nits");
+    refused(with(display(0.0, 400.0)), "colour.ceiling.white_nits");
+    refused(with(display(f32::NAN, 400.0)), "colour.ceiling.white_nits");
+    refused(with(display(203.0, 203.0)), "colour.ceiling.peak_nits");
     refused(
         with(display(203.0, f32::INFINITY)),
-        "color.ceiling.peak_nits",
+        "colour.ceiling.peak_nits",
     );
-    refused(with(display(10.0, 1000.0)), "color.ceiling");
+    refused(with(display(10.0, 1000.0)), "colour.ceiling");
     let companion = |longest_side: u32, resampler: Resampler| {
         shown(
             None,
@@ -2621,28 +2625,28 @@ fn the_display_target_refuses_by_name() {
     };
     refused(
         with(companion(0, Resampler::Bilinear)),
-        "color.companion.longest_side",
+        "colour.companion.longest_side",
     );
     refused(
         with(companion(256, Resampler::Ai)),
-        "color.companion.resampler",
+        "colour.companion.resampler",
     );
     refused(
         ConvertRequest {
             inspect: Some(Inspect::Headroom { stops: 2.0 }),
             ..with(companion(256, Resampler::Bilinear))
         },
-        "color.companion",
+        "colour.companion",
     );
     let measured = match companion(256, Resampler::Bilinear) {
-        ColorPolicy::Master {
+        ColourPolicy::Master {
             headroom,
             ceiling,
             look,
             float,
             companion,
             ..
-        } => ColorPolicy::Master {
+        } => ColourPolicy::Master {
             headroom,
             peak: MasterPeak::Nits(400.0),
             ceiling,
@@ -2664,14 +2668,14 @@ fn the_display_target_refuses_by_name() {
             }),
             ..with(measured)
         },
-        "color.reach",
+        "colour.reach",
     );
     refused(
         ConvertRequest {
-            color: companion(256, Resampler::Bilinear),
+            colour: companion(256, Resampler::Bilinear),
             ..request(InputFormat::Png, Source::Path(grey_fixture()), png())
         },
-        "color.companion",
+        "colour.companion",
     );
 }
 
@@ -2690,7 +2694,7 @@ fn every_sink_that_can_states_the_masters_cicp() {
     let at = |encode: Encode, d: Depth| {
         written(ConvertRequest {
             grade: lift(1.0),
-            color: on(display),
+            colour: on(display),
             pixel: depth(d),
             ..pq_fixture(encode)
         })
@@ -2708,7 +2712,7 @@ fn every_sink_that_can_states_the_masters_cicp() {
         assert!(
             info.transfer.is_hdr() && info.has_cicp,
             "{encode:?}: {}",
-            info.color
+            info.colour
         );
     }
     // `Encode::Pixels` carries no container, and the graph's Pixels sink has
@@ -2719,7 +2723,7 @@ fn every_sink_that_can_states_the_masters_cicp() {
     assert!(
         info.has_cicp && info.has_icc && info.gain_map.is_some(),
         "{}",
-        info.color
+        info.colour
     );
     // An integer TIFF holds no transfer but its profile's: it gets the SDR
     // base, described by Display P3's profile, never an unnamed PQ signal.
@@ -2733,7 +2737,7 @@ fn every_sink_that_can_states_the_masters_cicp() {
     assert!(
         info.has_icc && !info.has_cicp && !info.transfer.is_hdr(),
         "{}",
-        info.color
+        info.colour
     );
 }
 
@@ -2756,7 +2760,7 @@ fn pq_jxl_encode_time_per_effort_measured() {
         for _ in 0..3 {
             let (file, report) = written(ConvertRequest {
                 grade: lift(1.0),
-                color: on(display),
+                colour: on(display),
                 pixel: depth(Depth::Sixteen),
                 resize: Resize::Exact {
                     width: 2560,

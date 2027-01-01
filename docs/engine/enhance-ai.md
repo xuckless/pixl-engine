@@ -160,7 +160,7 @@ A JPEG rebuilt from its **quantised DCT coefficients**, no pixel decode and no
 model. It stands in for the decoder, so it must be `enhance[0]`, once, with
 `input: Jpeg`. It rebuilds the base alone: a gain-map file takes
 `gain_map: Base` (refused by `gain_map` without it, or with it on a file that
-has none) and is refused under `ColorPolicy::Master`, which applies the map
+has none) and is refused under `ColourPolicy::Master`, which applies the map
 (`enhance[0]`). A render from a master cache states the chain and runs none of
 it: the rebuilt frame is in the cache.
 - **Read.** A marker walk over the whole stream (SOF, every DQT in order, the

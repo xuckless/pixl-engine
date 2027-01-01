@@ -36,14 +36,14 @@ fn made_from_png(source: &str, name: &str, encode: Encode, channels: Option<u8>)
     let out = scratch(name);
     let src = fixture(source);
     // An untagged synthetic file uses the old formats' sRGB fallback.
-    let mut color = ColorPolicy::Preserve;
+    let mut colour = ColourPolicy::Preserve;
     if let Ok(info) = probe(Source::Path(src.clone()))
         && !info.has_icc
         && !info.has_cicp
         && info.transfer == SignalTransfer::Sdr
     {
-        color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         };
     }
     convert(ConvertRequest {
@@ -58,7 +58,7 @@ fn made_from_png(source: &str, name: &str, encode: Encode, channels: Option<u8>)
         },
         encode,
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,

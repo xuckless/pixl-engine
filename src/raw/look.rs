@@ -488,7 +488,7 @@ pub enum RawLook {
     /// version, so a recipe reproduces. Version 1 is "natural plus"; version
     /// 2 is version 1 with a tone curve that keeps white.
     Pixl {
-        /// The look's version, 1 or 2; any other is refused by `color.look`.
+        /// The look's version, 1 or 2; any other is refused by `colour.look`.
         version: u32,
     },
 }
@@ -721,7 +721,7 @@ impl Look {
         })
     }
 
-    /// The look at `version`, or a refusal naming `color.look`.
+    /// The look at `version`, or a refusal naming `colour.look`.
     pub fn version(version: u32) -> Result<&'static Look, PixlError> {
         static V1: OnceLock<Result<Look, String>> = OnceLock::new();
         static V2: OnceLock<Result<Look, String>> = OnceLock::new();
@@ -730,7 +730,7 @@ impl Look {
             2 => (&V2, include_bytes!("../../data/look/pixl-v2.json")),
             v => {
                 return Err(PixlError::invalid(
-                    "color.look",
+                    "colour.look",
                     format!("PIXL's look has versions {LOOK_VERSIONS:?}, not {v}"),
                 ));
             }

@@ -38,7 +38,7 @@ fn proxy(raw: &str, threads: u32) -> Result<Vec<u8>, PixlError> {
             compression: TiffCompression::None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(RawMode::Develop {
             scaling: true,
             demosaic: true,
@@ -104,7 +104,7 @@ fn look() -> Grade {
                 },
                 GradeStage {
                     space: GradeSpace::Encoded {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                         intent: RenderingIntent::RelativeColorimetric,
                         black_point_compensation: false,
                     },
@@ -159,8 +159,8 @@ fn preview(tiff: &[u8], threads: u32) -> Result<Preview, PixlError> {
             gain_map: None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,

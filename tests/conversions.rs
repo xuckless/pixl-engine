@@ -460,7 +460,7 @@ fn request(input: InputFormat, source: &str, sink: &str, encode: Encode) -> Conv
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -955,8 +955,8 @@ fn the_same_conversion_writes_the_same_bytes() {
     let run = || {
         let report = convert(ConvertRequest {
             sink: Sink::Bytes,
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::DisplayP3,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::DisplayP3,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -1367,14 +1367,14 @@ fn converting_display_p3_to_srgb_moves_the_pixels_and_retags_the_file() {
     let kept_meta = meta_of(InputFormat::Jpeg, &std::fs::read(&preserved).unwrap());
     assert_eq!(kept_meta.icc, source_meta.icc, "the profile rides along");
     assert_eq!(
-        probe(Source::Path(src.clone())).unwrap().color_source,
-        ColorSource::IccProfile
+        probe(Source::Path(src.clone())).unwrap().colour_source,
+        ColourSource::IccProfile
     );
 
     // ConvertTo: the pixels move into sRGB and the file says sRGB.
     let report = convert(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: true,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1386,7 +1386,7 @@ fn converting_display_p3_to_srgb_moves_the_pixels_and_retags_the_file() {
     assert!(written_len(&report) > 0, "a conversion was requested");
     let converted_info = probe(Source::Path(converted.clone())).unwrap();
     assert!(converted_info.has_icc, "the output must carry sRGB");
-    assert_eq!(converted_info.color_source, ColorSource::IccProfile);
+    assert_eq!(converted_info.colour_source, ColourSource::IccProfile);
 
     let after = decode_jpeg(&std::fs::read(&converted).unwrap()).unwrap();
     assert_eq!(after.data.len(), before.data.len());
@@ -1455,8 +1455,8 @@ fn an_untagged_source_is_reported_as_assumed_not_as_fact() {
     let info = probe(Source::Path(stripped.clone())).unwrap();
     assert!(!info.has_icc);
     assert_eq!(
-        info.color_source,
-        ColorSource::Assumed,
+        info.colour_source,
+        ColourSource::Assumed,
         "nothing in the file said what colour it is"
     );
 
@@ -1468,8 +1468,8 @@ fn an_untagged_source_is_reported_as_assumed_not_as_fact() {
     );
     // The caller states what the pixels are instead of leaving it to a guess.
     let report = convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(InputFormat::Png, &stripped, &out, png_encode())
     })
@@ -1495,8 +1495,8 @@ fn depth_and_alpha_changes_keep_the_codes() {
         writer.finish().unwrap();
         convert(ConvertRequest {
             pixel,
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             ..request(InputFormat::Png, &src, &out, png_encode())
         })
@@ -1556,8 +1556,8 @@ fn a_downscale_averages_light_not_codes() {
             height: 1,
         },
         resampler: Resampler::Bilinear,
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(InputFormat::Png, &src, &out, png_encode())
     })
@@ -1585,8 +1585,8 @@ fn raw_develops_into_real_colour_pixels() {
             colour: CameraColour::Container,
             dng_opcodes: DngOpcodes::APPLY,
         }),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(InputFormat::Raw, &src, &out, png_encode())
     })
@@ -1668,11 +1668,11 @@ fn a_crafted_nclx_primaries_past_u8_is_no_description_not_a_truncation() {
     // The nclx payload is primaries/transfer/matrix/full_range, in that
     // order, immediately after the fourcc.
     bytes[at + 4..at + 6].copy_from_slice(&265u16.to_be_bytes());
-    let png = |source: Vec<u8>, color: ColorPolicy| {
+    let png = |source: Vec<u8>, colour: ColourPolicy| {
         let mut r = request(InputFormat::Heif, "", "", png_encode());
         r.source = Source::Bytes(source);
         r.sink = Sink::Bytes;
-        r.color = color;
+        r.colour = colour;
         report_bytes(convert(r).unwrap())
     };
     let cicp_payload = |png: &[u8]| {
@@ -1684,7 +1684,7 @@ fn a_crafted_nclx_primaries_past_u8_is_no_description_not_a_truncation() {
     };
     let control = cicp_payload(&png(
         std::fs::read(fixture(PQ)).unwrap(),
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
     ));
     assert_eq!(
         control,
@@ -1699,8 +1699,8 @@ fn a_crafted_nclx_primaries_past_u8_is_no_description_not_a_truncation() {
     assert!(!info.has_cicp, "the unstateable description is dropped");
     let patched = cicp_payload(&png(
         bytes,
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
     ));
     assert_eq!(
@@ -1710,9 +1710,9 @@ fn a_crafted_nclx_primaries_past_u8_is_no_description_not_a_truncation() {
     );
 }
 
-fn tone_map(operator: ToneMapOperator, source_peak: Peak, gamut: GamutMap) -> ColorPolicy {
-    ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Srgb,
+fn tone_map(operator: ToneMapOperator, source_peak: Peak, gamut: GamutMap) -> ColourPolicy {
+    ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Srgb,
         operator,
         mode: ToneMapMode::PerChannel,
         source_peak,
@@ -1735,8 +1735,8 @@ fn sdr_reference() -> pixl_engine::Image {
             depth: Some(Depth::Eight),
             channels: Some(3),
         },
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(InputFormat::Png, &fixture(PNG_SDR), &out, png_encode())
     })
@@ -1757,7 +1757,7 @@ fn sdr_reference_linear() -> Vec<f32> {
                     source: FileSource::Path(fixture(PNG_SDR)),
                     input: InputFormat::Png,
                     colour: SourceColour::Stated {
-                        space: ColorSpaceRef::Srgb,
+                        space: ColourSpaceRef::Srgb,
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,
@@ -1904,37 +1904,37 @@ fn the_ai_resampler_refuses_hdr_pixels_by_name() {
         then: None,
         alpha: AlphaUpscale::Resample(Resampler::Lanczos3),
     };
-    let ai = |input: InputFormat, source: &str, color: ColorPolicy, _linear: bool| {
+    let ai = |input: InputFormat, source: &str, colour: ColourPolicy, _linear: bool| {
         convert(ConvertRequest {
             resize: Resize::Scale { factor: 2.0 },
             resampler: Resampler::Ai,
             upscaler: Some(upscaler.clone()),
-            color,
+            colour,
             ..request(input, source, &scratch("never.png"), png_encode())
         })
         .unwrap_err()
     };
     let (pq, hlg, sdr) = (fixture(PQ), fixture(HLG), fixture(PNG_SDR));
-    let assigned_pq = ColorPolicy::Assign {
-        to: ColorSpaceRef::Rec2100Pq,
+    let assigned_pq = ColourPolicy::Assign {
+        to: ColourSpaceRef::Rec2100Pq,
     };
     let cases = [
         // PQ and HLG sources as they are, into an HDR-capable sink.
-        (InputFormat::Heif, &pq, ColorPolicy::Preserve, false),
-        (InputFormat::Heif, &hlg, ColorPolicy::Preserve, false),
-        (InputFormat::Heif, &pq, ColorPolicy::Preserve, true),
+        (InputFormat::Heif, &pq, ColourPolicy::Preserve, false),
+        (InputFormat::Heif, &hlg, ColourPolicy::Preserve, false),
+        (InputFormat::Heif, &pq, ColourPolicy::Preserve, true),
         // An SDR file the caller says is PQ: the model would read the
         // statement as sRGB and have its output tagged PQ.
         (InputFormat::Png, &sdr, assigned_pq, false),
     ];
-    for (input, source, color, linear) in cases {
-        let err = ai(input, source, color.clone(), linear);
+    for (input, source, colour, linear) in cases {
+        let err = ai(input, source, colour.clone(), linear);
         if cfg!(feature = "enhance") {
             // The graph-era request no longer has a Resampler::Ai path: an
             // upscale is an Enhance Upscale step, refused by `upscaler`.
             assert!(
                 matches!(err, PixlError::InvalidRequest { ref field, .. } if field == "upscaler"),
-                "{source} {color:?} linear {linear}: got {err:?}"
+                "{source} {colour:?} linear {linear}: got {err:?}"
             );
         } else {
             assert!(
@@ -1956,7 +1956,7 @@ fn tone_mapping_at_the_mastering_white_reproduces_the_sdr_original() {
     for (name, label, source_peak) in [(PQ_AVIF, "pq", HDR_WHITE), (HLG_AVIF, "hlg", 1000.0)] {
         let out = scratch(&format!("tonemapped_{label}.png"));
         let report = convert(ConvertRequest {
-            color: tone_map(
+            colour: tone_map(
                 ToneMapOperator::Clip,
                 Peak::Nits(source_peak),
                 GamutMap::Clip,
@@ -2002,7 +2002,7 @@ fn every_operator_renders_a_bright_master_differently_and_never_brighter_than_cl
     ] {
         let out = scratch(&format!("op_{op:?}.png"));
         let report = convert(ConvertRequest {
-            color: tone_map(op, Peak::Nits(1000.0), GamutMap::Compress),
+            colour: tone_map(op, Peak::Nits(1000.0), GamutMap::Compress),
             pixel: PixelSpec {
                 depth: Some(Depth::Eight),
                 channels: None,
@@ -2042,7 +2042,7 @@ fn gamut_compression_leaves_all_but_the_most_saturated_colours_alone() {
     for gamut in [GamutMap::Clip, GamutMap::Compress] {
         let out = scratch(&format!("gamut_{gamut:?}.png"));
         convert(ConvertRequest {
-            color: tone_map(ToneMapOperator::Clip, Peak::Nits(HDR_WHITE), gamut),
+            colour: tone_map(ToneMapOperator::Clip, Peak::Nits(HDR_WHITE), gamut),
             pixel: PixelSpec {
                 depth: Some(Depth::Eight),
                 channels: None,
@@ -2104,7 +2104,7 @@ fn gamut_compression_leaves_all_but_the_most_saturated_colours_alone() {
 fn tone_map_refuses_what_it_cannot_know_or_does_not_apply_to() {
     // No clli/mdcv in the fixture, so the file cannot supply the peak.
     let err = convert(ConvertRequest {
-        color: tone_map(ToneMapOperator::Bt2390, Peak::FromFile, GamutMap::Clip),
+        colour: tone_map(ToneMapOperator::Bt2390, Peak::FromFile, GamutMap::Clip),
         pixel: PixelSpec {
             depth: Some(Depth::Eight),
             channels: None,
@@ -2118,13 +2118,13 @@ fn tone_map_refuses_what_it_cannot_know_or_does_not_apply_to() {
     })
     .unwrap_err();
     assert!(
-        matches!(err, PixlError::InvalidRequest { ref field, .. } if field == "color.source_peak"),
+        matches!(err, PixlError::InvalidRequest { ref field, .. } if field == "colour.source_peak"),
         "got {err:?}"
     );
 
     // An SDR source has nothing to tone map.
     let err = convert(ConvertRequest {
-        color: tone_map(ToneMapOperator::Hable, Peak::Nits(1000.0), GamutMap::Clip),
+        colour: tone_map(ToneMapOperator::Hable, Peak::Nits(1000.0), GamutMap::Clip),
         ..request(
             InputFormat::Jpeg,
             &fixture(JPEG),
@@ -2134,14 +2134,14 @@ fn tone_map_refuses_what_it_cannot_know_or_does_not_apply_to() {
     })
     .unwrap_err();
     assert!(
-        matches!(err, PixlError::InvalidRequest { ref field, .. } if field == "color"),
+        matches!(err, PixlError::InvalidRequest { ref field, .. } if field == "colour"),
         "got {err:?}"
     );
 
     // Compression needs primaries to compress towards.
     let err = convert(ConvertRequest {
-        color: ColorPolicy::ToneMap {
-            to: ColorSpaceRef::Icc(std::fs::read(fixture(JPEG)).map(|_| Vec::new()).unwrap()),
+        colour: ColourPolicy::ToneMap {
+            to: ColourSpaceRef::Icc(std::fs::read(fixture(JPEG)).map(|_| Vec::new()).unwrap()),
             operator: ToneMapOperator::Clip,
             mode: ToneMapMode::PerChannel,
             source_peak: Peak::Nits(HDR_WHITE),
@@ -2179,7 +2179,7 @@ fn an_hdr_source_stays_hdr_through_the_sinks_that_can_carry_it() {
     assert!(
         info.transfer.is_hdr(),
         "the JXL must still be PQ: {}",
-        info.color
+        info.colour
     );
     assert!(
         meta_of(InputFormat::Jxl, &std::fs::read(&jxl).unwrap())
@@ -2902,8 +2902,8 @@ fn heif_writes_clli_from_the_measured_light_level() {
             depth: Some(Depth::Sixteen),
             channels: Some(3),
         },
-        color: ColorPolicy::Expand {
-            to: ColorSpaceRef::Rec2100Pq,
+        colour: ColourPolicy::Expand {
+            to: ColourSpaceRef::Rec2100Pq,
             operator: ExpandOperator::Linear {
                 sdr_white_nits: 203.0,
             },
@@ -2983,8 +2983,8 @@ fn a_developed_raw_keeps_its_colour_through_the_avif_sink() {
         depth: Some(Depth::Eight),
         channels: None,
     };
-    let srgb = ColorPolicy::Assign {
-        to: ColorSpaceRef::Srgb,
+    let srgb = ColourPolicy::Assign {
+        to: ColourSpaceRef::Srgb,
     };
 
     // The same develop, twice: into a container that stores RGB and into the
@@ -2993,7 +2993,7 @@ fn a_developed_raw_keeps_its_colour_through_the_avif_sink() {
     convert(ConvertRequest {
         raw: Some(develop.clone()),
         pixel: rgb8,
-        color: srgb.clone(),
+        colour: srgb.clone(),
         ..request(InputFormat::Raw, &src, &reference, png_encode())
     })
     .unwrap();
@@ -3002,7 +3002,7 @@ fn a_developed_raw_keeps_its_colour_through_the_avif_sink() {
     convert(ConvertRequest {
         raw: Some(develop),
         pixel: rgb8,
-        color: srgb,
+        colour: srgb,
         ..request(
             InputFormat::Raw,
             &src,
@@ -3080,8 +3080,8 @@ fn a_developed_raw_reaches_every_pixel_sink() {
                 depth,
                 channels: None,
             },
-            color: ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
             ..request(InputFormat::Raw, &src, &out, encode)
         })
@@ -3125,14 +3125,14 @@ fn develop_toggles_are_independent_and_camera_rgb_is_never_converted() {
     };
     // Camera RGB is no colour space: without calibrate the caller states
     // what to call it.
-    let assign = ColorPolicy::Assign {
-        to: ColorSpaceRef::LinearSrgb,
+    let assign = ColourPolicy::Assign {
+        to: ColourSpaceRef::LinearSrgb,
     };
     let run = |wb: bool, cal: bool, name: &str| -> (ConvertGraphReport, [f64; 3]) {
         let out = scratch(name);
         let report = convert(ConvertRequest {
             raw: Some(develop(wb, cal)),
-            color: assign.clone(),
+            colour: assign.clone(),
             ..request(InputFormat::Raw, &fixture(RAW), &out, png_encode())
         })
         .unwrap();
@@ -3175,10 +3175,10 @@ fn develop_toggles_are_independent_and_camera_rgb_is_never_converted() {
 
     // Any other policy would convert camera RGB from a guess, or (Preserve)
     // write the format's assumed sRGB over it.
-    for color in [
-        ColorPolicy::Preserve,
-        ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+    for colour in [
+        ColourPolicy::Preserve,
+        ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -3186,7 +3186,7 @@ fn develop_toggles_are_independent_and_camera_rgb_is_never_converted() {
     ] {
         let err = convert(ConvertRequest {
             raw: Some(develop(true, false)),
-            color,
+            colour,
             ..request(
                 InputFormat::Raw,
                 &fixture(RAW),
@@ -3223,7 +3223,7 @@ fn convert_to_compresses_as_the_master_does() {
         ],
     ];
     const LUMA: [f64; 3] = [0.212_639, 0.715_169, 0.072_192];
-    let run = |to: ColorSpaceRef, gamut: ConvertGamut, region: Option<Region>| {
+    let run = |to: ColourSpaceRef, gamut: ConvertGamut, region: Option<Region>| {
         convert(ConvertRequest {
             sink: Sink::Bytes,
             resize: Resize::Scale { factor: 0.125 },
@@ -3234,7 +3234,7 @@ fn convert_to_compresses_as_the_master_does() {
                 depth: Some(Depth::F32),
                 channels: None,
             },
-            color: ColorPolicy::ConvertTo {
+            colour: ColourPolicy::ConvertTo {
                 to,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
@@ -3266,7 +3266,7 @@ fn convert_to_compresses_as_the_master_does() {
             .unwrap_or_else(|| panic!("no color/gamut node reported"))
     };
     let measured = |gamut: ConvertGamut| {
-        let r = run(ColorSpaceRef::LinearSrgb, gamut, None).unwrap();
+        let r = run(ColourSpaceRef::LinearSrgb, gamut, None).unwrap();
         (gamut_line(&r), floats(r))
     };
     let (line, compressed) = measured(ConvertGamut::Compress {
@@ -3291,7 +3291,7 @@ fn convert_to_compresses_as_the_master_does() {
         "the stated reach renders as the measured one"
     );
 
-    let working = floats(run(ColorSpaceRef::LinearPixlRgb, ConvertGamut::Clip, None).unwrap());
+    let working = floats(run(ColourSpaceRef::LinearPixlRgb, ConvertGamut::Clip, None).unwrap());
     assert_eq!(working.len(), compressed.len());
     let (mut kept, mut counted) = (0, 0);
     for (w, c) in working
@@ -3328,7 +3328,7 @@ fn convert_to_compresses_as_the_master_does() {
     // the resampler's ringing left outside the visible range (a channel
     // below 0 in PixlRGB, which holds every colour) onto its edge.
     let fits = run(
-        ColorSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
         ConvertGamut::Compress {
             reach: MasterReach::Measured,
         },
@@ -3361,7 +3361,7 @@ fn convert_to_compresses_as_the_master_does() {
         "{negative} below 0, {changed} changed, {line}"
     );
 
-    let refused = |to: ColorSpaceRef, gamut, region| match run(to, gamut, region).unwrap_err() {
+    let refused = |to: ColourSpaceRef, gamut, region| match run(to, gamut, region).unwrap_err() {
         PixlError::InvalidRequest { field, .. } => field,
         other => panic!("expected InvalidRequest, got {other:?}"),
     };
@@ -3369,8 +3369,8 @@ fn convert_to_compresses_as_the_master_does() {
         reach: MasterReach::Measured,
     };
     assert_eq!(
-        refused(ColorSpaceRef::GenericGray22, compress, None),
-        "color.gamut"
+        refused(ColourSpaceRef::GenericGray22, compress, None),
+        "colour.gamut"
     );
     let corner = Region {
         x: 0,
@@ -3380,8 +3380,8 @@ fn convert_to_compresses_as_the_master_does() {
         margin: 0,
     };
     assert_eq!(
-        refused(ColorSpaceRef::Srgb, compress, Some(corner)),
-        "color.gamut"
+        refused(ColourSpaceRef::Srgb, compress, Some(corner)),
+        "colour.gamut"
     );
 }
 

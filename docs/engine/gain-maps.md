@@ -51,8 +51,8 @@ describes (required; `reference_white_nits` is what that white stands for).
 limit → the operator, as a PQ export of it would go (`ToneMapPlan::linear_source`),
 and `sdr` renders it bit for bit as `ToneMap` does. Refused by name: `hdr`
 missing, a negative headroom, an SDR `signal`, `Assign` (`gain_map`), `Expand`
-(`color`), `ToneMap` into an HDR space (`color.to` — choose the rendition with the
-headroom), `Peak::FromFile` (`color.source_peak`), `enhance`, `ImageAnalysis`
+(`colour`), `ToneMap` into an HDR space (`colour.to` — choose the rendition with the
+headroom), `Peak::FromFile` (`colour.source_peak`), `enhance`, `ImageAnalysis`
 on an HDR image (`inputs`: the image reaches nits and the analysis reads
 display-referred pixels), an HDR base, a three-channel map over a grey base, an
 alternate-space three-channel map. `Base` reads the base and nothing carries

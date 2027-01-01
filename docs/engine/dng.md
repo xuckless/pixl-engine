@@ -260,7 +260,7 @@ file) or the reader's (a DNG):
 every edit baked in, as LinearRaw for another raw editor. Three channels,
 `Depth::Sixteen` or `F32`; the conversion's own output description must be
 linear light in CICP primaries 1, 9 or 12 (transfer 8) or PIXL's linear PixlRGB
-profile (`LinearPixlRgb`), refused by `color` otherwise — at `validate` for a
+profile (`LinearPixlRgb`), refused by `colour` otherwise — at `validate` for a
 named target, at the encode for `Preserve`. ColorMatrix1 = XYZ → those primaries
 (D65), CalibrationIlluminant1 21, AsShotNeutral 1, 1, 1, no profile or curve; a
 float frame with `m = max > 1` stored ÷ `2^⌈log₂ m⌉` (exact) with that as

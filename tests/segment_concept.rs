@@ -178,7 +178,7 @@ fn source_chain(
                 SourceColour::Embedded
             } else {
                 SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 }
             };
             let gain_map = gain_map.map(|m| match m {
@@ -533,11 +533,11 @@ fn decode_png(png_bytes: &[u8]) -> Image {
 
 fn decode_to_image(input: InputFormat, bytes: &[u8]) -> Image {
     let info = probe(Source::Bytes(bytes.to_vec())).unwrap();
-    let color = if info.has_icc || info.has_cicp {
-        ColorPolicy::Preserve
+    let colour = if info.has_icc || info.has_cicp {
+        ColourPolicy::Preserve
     } else {
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         }
     };
     let report = convert(ConvertRequest {
@@ -552,7 +552,7 @@ fn decode_to_image(input: InputFormat, bytes: &[u8]) -> Image {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,

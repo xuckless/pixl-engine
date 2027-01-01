@@ -9,7 +9,7 @@
 //! and the gamut strategy arrive from the request; the maths here is only ever
 //! as good as those inputs, which is why the engine refuses to invent them.
 
-use crate::color::{ColorSpaceRef, GamutMap, ToneMapMode, ToneMapOperator, pixlrgb};
+use crate::color::{ColourSpaceRef, GamutMap, ToneMapMode, ToneMapOperator, pixlrgb};
 use crate::error::PixlError;
 
 // ── PQ (SMPTE ST 2084) ─────────────────────────────────────────────────────
@@ -259,28 +259,28 @@ pub(crate) fn primaries_of_code(code: u8) -> Option<[[f64; 2]; 3]> {
 }
 
 /// Chromaticities of a named target space, where it has RGB primaries.
-pub(crate) fn primaries_of_space(space: &ColorSpaceRef) -> Option<[[f64; 2]; 3]> {
+pub(crate) fn primaries_of_space(space: &ColourSpaceRef) -> Option<[[f64; 2]; 3]> {
     match space {
-        ColorSpaceRef::Srgb | ColorSpaceRef::LinearSrgb | ColorSpaceRef::Rec709 => {
+        ColourSpaceRef::Srgb | ColourSpaceRef::LinearSrgb | ColourSpaceRef::Rec709 => {
             primaries_of_code(1)
         }
-        ColorSpaceRef::DisplayP3 | ColorSpaceRef::LinearDisplayP3 => primaries_of_code(12),
-        ColorSpaceRef::Rec2020 | ColorSpaceRef::Rec2100Pq | ColorSpaceRef::Rec2100Hlg => {
+        ColourSpaceRef::DisplayP3 | ColourSpaceRef::LinearDisplayP3 => primaries_of_code(12),
+        ColourSpaceRef::Rec2020 | ColourSpaceRef::Rec2100Pq | ColourSpaceRef::Rec2100Hlg => {
             primaries_of_code(9)
         }
-        ColorSpaceRef::AdobeRgb => Some([[0.640, 0.330], [0.210, 0.710], [0.150, 0.060]]),
-        ColorSpaceRef::PixlRgb | ColorSpaceRef::LinearPixlRgb => {
+        ColourSpaceRef::AdobeRgb => Some([[0.640, 0.330], [0.210, 0.710], [0.150, 0.060]]),
+        ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => {
             Some(crate::color::pixlrgb::PRIMARIES_XY)
         }
         // A log space's primaries are stated with its own white (ACEScct's
         // is not D65), and nothing that reads chromaticities here (gamut
         // compression, a tone map's target, a blend's tone scale) takes a
         // grading-only space; its luminance is `luma_weights`'.
-        ColorSpaceRef::GenericGray22
-        | ColorSpaceRef::Icc(_)
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => None,
+        ColourSpaceRef::GenericGray22
+        | ColourSpaceRef::Icc(_)
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => None,
     }
 }
 
@@ -384,7 +384,7 @@ pub(crate) fn to_working(buf: &mut [f32], code: u8) -> Result<(), PixlError> {
 
 /// Move linear working-space RGB into the primaries of `space`, in place.
 /// The values may leave `0..=1` — that is what gamut compression is for.
-pub(crate) fn working_to(buf: &mut [f32], space: &ColorSpaceRef) -> Result<(), PixlError> {
+pub(crate) fn working_to(buf: &mut [f32], space: &ColourSpaceRef) -> Result<(), PixlError> {
     let Some(target) = primaries_of_space(space) else {
         return Err(PixlError::color(
             "gamut map",
@@ -396,7 +396,7 @@ pub(crate) fn working_to(buf: &mut [f32], space: &ColorSpaceRef) -> Result<(), P
 }
 
 /// The luminance weights (the Y row of RGB → XYZ) for `space`'s primaries.
-pub fn luma_weights(space: &ColorSpaceRef) -> Option<[f32; 3]> {
+pub fn luma_weights(space: &ColourSpaceRef) -> Option<[f32; 3]> {
     if let Some(curve) = crate::color::log::LogCurve::of(space) {
         return Some(curve.luma());
     }
@@ -540,7 +540,7 @@ pub fn tone_map(
             }
         }
         ToneMapMode::Luminance => {
-            let w = luma_weights(&ColorSpaceRef::Rec2020).unwrap_or(REC2020_LUMA);
+            let w = luma_weights(&ColourSpaceRef::Rec2020).unwrap_or(REC2020_LUMA);
             for px in buf.as_chunks_mut::<3>().0 {
                 let y = w[0] * px[0] + w[1] * px[1] + w[2] * px[2];
                 curve.scale(px, y);
@@ -744,7 +744,7 @@ impl Limit {
 /// (`luma_weights(Rec2020)`, or the one channel of a grey buffer). 0 at and
 /// below white, 1 at `stops` stops above it and beyond.
 pub(crate) fn headroom_plane(nits: &[f32], channels: u8, white_nits: f32, stops: f32) -> Vec<f32> {
-    let weights = luma_weights(&ColorSpaceRef::Rec2020).unwrap_or(REC2020_LUMA);
+    let weights = luma_weights(&ColourSpaceRef::Rec2020).unwrap_or(REC2020_LUMA);
     let ch = channels.max(1) as usize;
     nits.chunks_exact(ch)
         .map(|px| {
@@ -849,7 +849,7 @@ pub fn compress_gamut(buf: &mut [f32], luma: [f32; 3], gamut: GamutMap) {
 #[cfg(test)]
 /// Move linear Rec.2020 RGB into the primaries of `space`, in place. The values
 /// may leave `0..=1` — that is what gamut compression is for.
-pub fn rec2020_to(buf: &mut [f32], space: &ColorSpaceRef) -> Result<(), PixlError> {
+pub fn rec2020_to(buf: &mut [f32], space: &ColourSpaceRef) -> Result<(), PixlError> {
     let Some(target) = primaries_of_space(space) else {
         return Err(PixlError::color(
             "gamut map",
@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn max_rgb_and_luminance_keep_the_colour_and_roll_off_its_summary() {
-        let w = luma_weights(&ColorSpaceRef::Rec2020).unwrap();
+        let w = luma_weights(&ColourSpaceRef::Rec2020).unwrap();
         let y = |p: &[f32]| w[0] * p[0] + w[1] * p[1] + w[2] * p[2];
         // A flame orange from shadow to well past the peak, a neutral and black.
         let px: Vec<f32> = [5.0f32, 80.0, 203.0, 600.0, 2000.0, 9000.0]
@@ -1155,7 +1155,7 @@ mod tests {
             "BT.709 red is inside Rec.2020: {red:?}"
         );
         let mut back = red.clone();
-        rec2020_to(&mut back, &ColorSpaceRef::Srgb).unwrap();
+        rec2020_to(&mut back, &ColourSpaceRef::Srgb).unwrap();
         assert!(
             (back[0] - 1.0).abs() < 1e-3 && back[1].abs() < 1e-3,
             "round trip: {back:?}"
@@ -1225,7 +1225,7 @@ mod tests {
 
     #[test]
     fn gamut_compression_keeps_luminance_and_brings_colours_inside() {
-        let luma = luma_weights(&ColorSpaceRef::Srgb).unwrap();
+        let luma = luma_weights(&ColourSpaceRef::Srgb).unwrap();
         let mut px = vec![1.3f32, 0.2, -0.1];
         let y_before = luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2];
         compress_gamut(&mut px, luma, GamutMap::Compress);

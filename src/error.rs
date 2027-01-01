@@ -88,7 +88,7 @@ pub enum PixlError {
     /// pixels could not be placed in a known space. Never downgraded to a
     /// pass-through, because that would emit mislabelled colour.
     #[error("colour error ({operation}): {detail}")]
-    Color {
+    Colour {
         /// The colour step that failed.
         operation: String,
         /// Why it failed.
@@ -233,7 +233,7 @@ impl PixlError {
     }
 
     pub(crate) fn color(operation: &str, detail: impl std::fmt::Display) -> Self {
-        PixlError::Color {
+        PixlError::Colour {
             operation: operation.to_string(),
             detail: detail.to_string(),
         }

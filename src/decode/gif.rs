@@ -636,7 +636,7 @@ pub fn probe_gif(data: &[u8]) -> Result<(u32, u32, u8, Meta), PixlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColorSpaceRef;
+    use crate::color::ColourSpaceRef;
     use crate::graph::Uid;
     use crate::graph::lower::layered_files::graph_from_gif;
     use crate::graph::nodes::pipeline::SourceColour;
@@ -788,7 +788,7 @@ mod tests {
             ],
         );
         let colour = SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         };
         let tenth = Time::new(1, 10).unwrap();
         let made = graph_from_gif(&file, &colour, tenth, None, Uid(1)).unwrap();

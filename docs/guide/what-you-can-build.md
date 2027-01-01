@@ -96,10 +96,10 @@ The operations will look familiar to anyone who has used a photo editor:
 | `Dehaze` | dehaze — and, negative, add haze; the transmission is refined by a fast guided filter (+187 MB at 24 MP, where the full one took +575 MB) |
 | `Vignette` | post-crop vignetting, fitted to your crop: a gain with highlight priority, or a paint overlay |
 | `Grain` | film grain: amount, size, roughness, and a seed so it reproduces |
-| `ColorGrade` | the colour-grading wheels: shadows, midtones, highlights, global, blending, balance |
-| `ChannelMixer` | the channel mixer, and a calibration panel's primaries (its shadow tint is a `ColorGrade` shadows wheel) |
+| `ColourGrade` | the colour-grading wheels: shadows, midtones, highlights, global, blending, balance |
+| `ChannelMixer` | the channel mixer, and a calibration panel's primaries (its shadow tint is a `ColourGrade` shadows wheel) |
 | `Defringe` | the Lens panel's defringe: purple and green amounts and hue ranges, on edges only |
-| `AddColor` | add light of a colour you name — a gel, a glow, a coloured wash, or the complement that neutralises a cast — placed by a mask |
+| `AddColour` | add light of a colour you name — a gel, a glow, a coloured wash, or the complement that neutralises a cast — placed by a mask |
 | `Fill` | a flat colour for a layer's blend: a Multiply filter, a Screen wash, a Soft-light tint, or paint through a mask |
 
 Point Color is a `Qualifier`: the colour you sampled is the key's centres, its range
@@ -133,7 +133,7 @@ GradeLayer { name: "base".into(), enabled: true, opacity: 1.0,
         GradeOp::Primary(Primary { exposure: 0.18, ..Primary::IDENTITY }),
     ]},
     // the look
-    GradeStage { space: GradeSpace::Encoded { space: ColorSpaceRef::Srgb, .. }, ops: vec![
+    GradeStage { space: GradeSpace::Encoded { space: ColourSpaceRef::Srgb, .. }, ops: vec![
         GradeOp::Tone(Tone { highlights: -0.5, shadows: 0.4, whites: 0.1, blacks: -0.1 }),
         GradeOp::Vibrance(Vibrance { amount: 0.4, skin_protection: 0.8 }),
         GradeOp::Lut { lut: LutRef::Path("film.cube".into()), amount: 0.8,
@@ -166,7 +166,7 @@ Grade { layers: vec![
             MaskComponent { shape: MaskShape::Polygon(steeple), mode: MaskMode::Subtract, .. },
         ], invert: false, space: None }),
         blend: Blend { mode: BlendMode::Multiply,
-                       space: GradeSpace::Encoded { space: ColorSpaceRef::Srgb, .. } },
+                       space: GradeSpace::Encoded { space: ColourSpaceRef::Srgb, .. } },
         stages: vec![ .. ],
     },
 ]}
@@ -497,7 +497,7 @@ rounded to whole pixels, so a clone copies the source's samples exactly.
 
 ```rust
 retouch: Some(Retouch {
-    space: GradeSpace::Encoded { space: ColorSpaceRef::Srgb, intent: RenderingIntent::RelativeColorimetric,
+    space: GradeSpace::Encoded { space: ColourSpaceRef::Srgb, intent: RenderingIntent::RelativeColorimetric,
                                  black_point_compensation: false },
     steps: vec![
         RetouchStep::Heal(Spot {
@@ -696,7 +696,7 @@ chroma `Unclipped`'s do. The float frame goes anywhere a pixel goes. TIFF writes
 and reads it as 32-bit float (`pixel.depth: F32`), and every other sink needs a
 `pixel.depth` it can take. `ConvertReport::raw` names the decoder, the white, the
 matrix weights (the Pentax DNG: A 0.896 + D65 0.104 at 3028 K), the multipliers
-and what the highlight step changed. Graded above 1.0 and placed into PQ with `ColorPolicy::Expand`,
+and what the highlight step changed. Graded above 1.0 and placed into PQ with `ColourPolicy::Expand`,
 a RAW becomes an HDR photograph: the CR2 lifted a stop reaches 368 cd/m² with
 SDR white at 203, rounded once, with nothing clipped on the way — and goes out
 through every HDR container PIXL writes (PQ or HLG in PNG, JXL and AVIF;
@@ -753,9 +753,9 @@ unless you explicitly ask for tone mapping:
 
 ```
 error: unsupported: hdr → sdr — the source uses PQ (SMPTE ST 2084); a
-standard-dynamic-range output needs ColorPolicy::ToneMap, which names the
+standard-dynamic-range output needs ColourPolicy::ToneMap, which names the
 operator and both peaks. Otherwise request an HDR-capable sink (JXL, AVIF,
-PNG), or assign an SDR colour space with ColorPolicy::Assign if the
+PNG), or assign an SDR colour space with ColourPolicy::Assign if the
 pixels are not really HDR.
 ```
 
@@ -801,7 +801,7 @@ HDR untouched. The other three directions are just as explicit:
   outputs, instead of the picture, a grey plane that is black at and below
   white and full scale two stops above it — measured on exactly the pixels
   the export would encode.
-- **Put an SDR photo into an HDR container.** `ColorPolicy::Expand { to:
+- **Put an SDR photo into an HDR container.** `ColourPolicy::Expand { to:
   Rec2100Pq, operator: Linear { sdr_white_nits: 203.0 }, peak_nits: 1000.0,
   limit: HdrLimit::Clip }` places SDR white at 203 cd/m² and invents nothing
   above it — the honest way
@@ -843,7 +843,7 @@ HDR untouched. The other three directions are just as explicit:
   a full-size three-channel map comes within a mean of 0.9 ten-bit PQ codes
   of the master.
 
-- **Or take the one built-in path.** `ColorPolicy::Master { headroom, peak,
+- **Or take the one built-in path.** `ColourPolicy::Master { headroom, peak,
   ceiling }` is where PIXL's own numbers live (`src/color/master.rs`), and the
   report states each one it used. Every source enters linear light with 1.0
   at 203 cd/m²: an SDR file at its white, PQ through its EOTF, HLG at a

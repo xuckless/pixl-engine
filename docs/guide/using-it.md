@@ -29,8 +29,8 @@ let report = convert(ConvertRequest {
         gain_map: None,
     },
     metadata: MetadataPolicy::preserve_all(),
-    color: ColorPolicy::ConvertTo {
-        to: ColorSpaceRef::Srgb,
+    colour: ColourPolicy::ConvertTo {
+        to: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: true,
         gamut: ConvertGamut::Clip,

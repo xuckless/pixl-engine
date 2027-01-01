@@ -524,7 +524,7 @@ mod tests {
         };
         let meta = Meta {
             exif: Some(exif_with_orientation(5)),
-            icc: Some(crate::color::apply::icc_for(&crate::color::ColorSpaceRef::Srgb).unwrap()),
+            icc: Some(crate::color::apply::icc_for(&crate::color::ColourSpaceRef::Srgb).unwrap()),
             ..Meta::default()
         };
         let file = encode_file_oriented(&stored, &params, &meta, None, 5, Cancel::NONE).unwrap();
@@ -581,7 +581,7 @@ mod tests {
                 pixel: PixelSpec::keep(),
                 encode,
                 metadata: MetadataPolicy::preserve_all(),
-                color: crate::color::ColorPolicy::Preserve,
+                colour: crate::color::ColourPolicy::Preserve,
                 raw: None,
                 upscaler: None,
                 grade: None,

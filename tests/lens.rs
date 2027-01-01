@@ -74,7 +74,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -400,9 +400,9 @@ fn distorted_scene(model: &DistortionModel, w: u32, h: u32) -> (Image, (f64, f64
     (img, norm)
 }
 
-fn linear_srgb() -> ColorPolicy {
-    ColorPolicy::Assign {
-        to: ColorSpaceRef::LinearSrgb,
+fn linear_srgb() -> ColourPolicy {
+    ColourPolicy::Assign {
+        to: ColourSpaceRef::LinearSrgb,
     }
 }
 
@@ -437,7 +437,7 @@ fn a_distorted_scene_comes_back_straight_for_every_model() {
         let out = scratch(&format!("lens_scene_{n}_out.png"));
         let lens_model = distortion(model.clone(), centred(RadiusUnit::HalfShorterSide));
         let report = convert(ConvertRequest {
-            color: linear_srgb(),
+            colour: linear_srgb(),
             lens: Some(lens_model.clone()),
             ..request(&src, &out)
         })
@@ -581,7 +581,7 @@ fn divide_flattens_a_stated_falloff_and_multiply_applies_the_stated_gain() {
     let out = scratch("lens_vig_flat.png");
     let lens_model = lens(VignettingApply::Divide);
     let r = convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(lens_model.clone()),
         ..request(&lit, &out)
     })
@@ -604,7 +604,7 @@ fn divide_flattens_a_stated_falloff_and_multiply_applies_the_stated_gain() {
     );
     let out = scratch("lens_vig_gain.png");
     convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(lens(VignettingApply::Multiply)),
         ..request(&flat, &out)
     })
@@ -649,7 +649,7 @@ fn lateral_ca_brings_red_and_blue_back_onto_green() {
     let src = write_png("lens_ca.png", &picture);
     let out = scratch("lens_ca_out.png");
     convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(LensCorrection {
             distortion: None,
             lateral_ca: Some(LateralCa {
@@ -975,8 +975,8 @@ fn under_a_tone_map_the_gain_lands_on_light_before_the_operator() {
         resampler: None,
         flat_field: None,
     };
-    let tone_map = ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Srgb,
+    let tone_map = ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Reinhard,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(1000.0),
@@ -997,7 +997,7 @@ fn under_a_tone_map_the_gain_lands_on_light_before_the_operator() {
     let one = scratch("lens_tm_one.png");
     convert(ConvertRequest {
         sink: Sink::Path(one.clone()),
-        color: tone_map.clone(),
+        colour: tone_map.clone(),
         lens: Some(vignetting.clone()),
         ..base.clone()
     })
@@ -1020,7 +1020,7 @@ fn under_a_tone_map_the_gain_lands_on_light_before_the_operator() {
         source: Source::Path(master),
         sink: Sink::Path(two.clone()),
         input: InputFormat::Png,
-        color: tone_map,
+        colour: tone_map,
         ..base
     })
     .unwrap();
@@ -1113,7 +1113,7 @@ fn a_lens_is_refused_by_name_where_it_cannot_run() {
         &image16(64, 48, 3, |_, _| [0.5, 0.5, 0.5, 1.0]),
     );
     match convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(barrel(Outside::Transparent)),
         pixel: PixelSpec {
             depth: None,
@@ -1293,7 +1293,7 @@ fn a_fisheye_scene_comes_back_rectilinear_for_every_projection() {
             d.scale = *scale;
         }
         let report = convert(ConvertRequest {
-            color: linear_srgb(),
+            colour: linear_srgb(),
             lens: Some(lens.clone()),
             ..request(&src, &out)
         })
@@ -1422,7 +1422,7 @@ fn a_flat_field_divides_out_a_falloff_and_applies_a_gain_grid() {
     let out = scratch("lens_flat_out.png");
     let lens_model = flat_lens(&grey, VignettingApply::Divide, 1.0);
     let r = convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(lens_model.clone()),
         ..request(&lit, &out)
     })
@@ -1479,7 +1479,7 @@ fn a_flat_field_divides_out_a_falloff_and_applies_a_gain_grid() {
     );
     let out = scratch("lens_flat_gained.png");
     convert(ConvertRequest {
-        color: linear_srgb(),
+        colour: linear_srgb(),
         lens: Some(flat_lens(&gains, VignettingApply::Multiply, 4.0)),
         ..request(&flat, &out)
     })
@@ -1503,8 +1503,8 @@ fn a_flat_field_divides_out_a_falloff_and_applies_a_gain_grid() {
     let out = scratch("lens_flat_rgb_out.png");
     convert(ConvertRequest {
         // The per-channel gains act on the working space's own planes.
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
         lens: Some(flat_lens(&rgb, VignettingApply::Divide, 1.0)),
         ..request(&lit, &out)

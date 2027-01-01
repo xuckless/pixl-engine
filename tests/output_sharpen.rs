@@ -279,7 +279,7 @@ fn request(source: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -306,7 +306,7 @@ fn request(source: &str) -> ConvertRequest {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -692,7 +692,7 @@ fn output_sharpening_is_refused_by_name_where_it_cannot_run() {
         "output_sharpen.sharpen.radius"
     );
     let grey = GradeSpace::Encoded {
-        space: ColorSpaceRef::GenericGray22,
+        space: ColourSpaceRef::GenericGray22,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };
@@ -712,7 +712,7 @@ fn output_sharpening_is_refused_by_name_where_it_cannot_run() {
     );
     // A PQ stage needs an HDR pipeline, as a grade stage does.
     let pq_space = GradeSpace::Encoded {
-        space: ColorSpaceRef::Rec2100Pq,
+        space: ColourSpaceRef::Rec2100Pq,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };

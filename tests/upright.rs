@@ -125,7 +125,7 @@ fn suggest(
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let decode = Uid(1);
@@ -475,7 +475,7 @@ fn the_suggestion_straightens_the_picture_it_came_from() {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

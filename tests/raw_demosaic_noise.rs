@@ -98,7 +98,7 @@ fn request(raw: &[u8], dm: DemosaicModel, threads: u32, region: Option<Region>) 
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(RawMode::Scene {
             white_balance: RawWhiteBalance::AsShot,
             highlights: Highlights::Unclipped,
@@ -1730,8 +1730,8 @@ fn a_region_with_a_denoise_or_a_chain_develops_the_whole_frame() {
             *denoise = Some(Denoise {
                 luminance: 1.0,
                 luminance_detail: 0.0,
-                color: 0.8,
-                color_detail: 0.3,
+                colour: 0.8,
+                colour_detail: 0.3,
                 reach: 0.05,
             });
         }

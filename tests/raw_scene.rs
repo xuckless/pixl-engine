@@ -44,7 +44,7 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -140,26 +140,26 @@ fn linear_pixlrgb_icc() -> Vec<u8> {
 }
 
 fn convert(mut request: ConvertRequest) -> Result<ConvertReport, PixlError> {
-    if request.color == ColorPolicy::Preserve {
+    if request.colour == ColourPolicy::Preserve {
         let target = match &request.raw {
-            Some(RawMode::Scene { .. }) => Some(ColorSpaceRef::Icc(linear_pixlrgb_icc())),
+            Some(RawMode::Scene { .. }) => Some(ColourSpaceRef::Icc(linear_pixlrgb_icc())),
             Some(RawMode::Develop {
                 calibrate: true,
                 srgb_gamma,
                 ..
             }) => Some(if *srgb_gamma {
-                ColorSpaceRef::Srgb
+                ColourSpaceRef::Srgb
             } else {
-                ColorSpaceRef::LinearSrgb
+                ColourSpaceRef::LinearSrgb
             }),
-            Some(RawMode::EmbeddedPreview) => Some(ColorSpaceRef::Srgb),
+            Some(RawMode::EmbeddedPreview) => Some(ColourSpaceRef::Srgb),
             None if request.input == InputFormat::Tiff => {
-                Some(ColorSpaceRef::Icc(linear_pixlrgb_icc()))
+                Some(ColourSpaceRef::Icc(linear_pixlrgb_icc()))
             }
             _ => None,
         };
         if let Some(to) = target {
-            request.color = ColorPolicy::Assign { to };
+            request.colour = ColourPolicy::Assign { to };
         }
     }
     let report = pixl_engine::convert(request).map_err(normalize)?;
@@ -200,7 +200,7 @@ fn decode_file(input: InputFormat, bytes: Vec<u8>) -> (u32, u32, u8, Vec<f32>) {
                 source: FileSource::Key("src".into()),
                 input,
                 colour: SourceColour::Stated {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
@@ -515,8 +515,8 @@ fn scene_agrees_with_develop_where_nothing_clips() {
             ..MetadataPolicy::strip_all()
         },
         encode: pixels16(),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -663,8 +663,8 @@ fn a_clipped_highlight_stays_above_one_except_under_clip() {
 fn an_out_of_srgb_colour_keeps_a_negative_srgb_component() {
     let report = convert(ConvertRequest {
         raw: Some(scene(Highlights::Clip)),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::LinearSrgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::LinearSrgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -856,8 +856,8 @@ fn raw_noise_reduction_lowers_the_skys_noise_and_keeps_the_mean() {
             denoise: Some(Denoise {
                 luminance: 1.0,
                 luminance_detail: 0.0,
-                color: 0.8,
-                color_detail: 0.3,
+                colour: 0.8,
+                colour_detail: 0.3,
                 reach: 0.015, // 61 px of ~4056: five levels
             }),
             resolution: RawResolution::Full,
@@ -1130,8 +1130,8 @@ fn scene_refusals_by_name() {
                 denoise: Some(Denoise {
                     luminance: 0.0,
                     luminance_detail: 0.5,
-                    color: 0.0,
-                    color_detail: 0.5,
+                    colour: 0.0,
+                    colour_detail: 0.5,
                     reach: 0.25,
                 }),
                 resolution: RawResolution::Full,

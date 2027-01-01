@@ -73,7 +73,7 @@ fn request(sink: &str, grade: Grade, inspect: Inspect) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: Some(grade),
@@ -187,7 +187,7 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let sample = match info.depth {
@@ -389,7 +389,7 @@ fn shape_mask(p: Polygon) -> Mask {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -1040,8 +1040,8 @@ fn an_inspection_is_refused_by_name_where_it_cannot_be_honoured() {
     // Any colour policy (0.21.0, E39): the plane is evaluated in the
     // pipeline the request states, and gets no colour description.
     convert(ConvertRequest {
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1091,17 +1091,17 @@ fn an_inspection_is_refused_by_name_where_it_cannot_be_honoured() {
 
 /// A shape's coverage does not depend on colour, so under a `ConvertTo` it
 /// is the plane `Preserve` gives, byte for byte; and the request that used
-/// to be refused by `color` now renders.
+/// to be refused by `colour` now renders.
 #[test]
 fn a_mask_plane_is_the_same_under_any_colour_policy() {
     let grade = Grade {
         layers: vec![layer(Some(shape_mask(quarter_rect())), vec![exposure(1.0)])],
     };
-    for (name, color) in [
+    for (name, colour) in [
         (
             "inspect_e39_convert.png",
-            ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::DisplayP3,
+            ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::DisplayP3,
                 intent: RenderingIntent::Perceptual,
                 black_point_compensation: true,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -1109,15 +1109,15 @@ fn a_mask_plane_is_the_same_under_any_colour_policy() {
         ),
         (
             "inspect_e39_assign.png",
-            ColorPolicy::Assign {
-                to: ColorSpaceRef::AdobeRgb,
+            ColourPolicy::Assign {
+                to: ColourSpaceRef::AdobeRgb,
             },
         ),
     ] {
         let (img, report) = plane(
             name,
             ConvertRequest {
-                color,
+                colour,
                 ..request(
                     &scratch(name),
                     grade.clone(),
@@ -1826,7 +1826,7 @@ fn beside_under_the_master_is_the_pictures_size_and_cut() {
                 depth: Some(Depth::Sixteen),
                 channels: Some(3),
             },
-            color: ColorPolicy::Master {
+            colour: ColourPolicy::Master {
                 headroom: false,
                 // Stated, as a region needs (a region cannot measure the
                 // whole picture's peak or reach); the whole render too, so
@@ -1931,7 +1931,7 @@ fn beside_with_an_sdr_look_is_cut_to_the_asked_region() {
                 limit: HdrLimit::Clip,
             }),
             sdr: Some(SdrRendition {
-                to: ColorSpaceRef::Srgb,
+                to: ColourSpaceRef::Srgb,
                 operator: ToneMapOperator::Bt2390,
                 mode: ToneMapMode::PerChannel,
                 source_peak_nits: 1000.0,
@@ -2091,7 +2091,7 @@ fn p3_green_and_grey() -> String {
     .clone()
 }
 
-fn gamut_request(source: &str, sink: &str, to: ColorSpaceRef, scale: f32) -> ConvertRequest {
+fn gamut_request(source: &str, sink: &str, to: ColourSpaceRef, scale: f32) -> ConvertRequest {
     ConvertRequest {
         source: Source::Path(source.to_string()),
         grade: None,
@@ -2118,7 +2118,7 @@ fn the_gamut_warning_is_the_distance_to_what_the_profile_can_make() {
     let name = "inspect_gamut_srgb.png";
     let (img, report) = plane(
         name,
-        gamut_request(&source, &scratch(name), ColorSpaceRef::Srgb, 1.0),
+        gamut_request(&source, &scratch(name), ColourSpaceRef::Srgb, 1.0),
     );
     assert_eq!((img.width, img.height, img.channels), (64, 32, 1));
     assert!(has_kind(&report, "InspectPlane"));
@@ -2136,7 +2136,7 @@ fn the_gamut_warning_is_the_distance_to_what_the_profile_can_make() {
     let name = "inspect_gamut_p3.png";
     let (img, _) = plane(
         name,
-        gamut_request(&source, &scratch(name), ColorSpaceRef::DisplayP3, 1.0),
+        gamut_request(&source, &scratch(name), ColourSpaceRef::DisplayP3, 1.0),
     );
     assert!(img.data.iter().all(|&v| v == 0), "P3 holds its own colours");
 
@@ -2146,7 +2146,7 @@ fn the_gamut_warning_is_the_distance_to_what_the_profile_can_make() {
         name,
         ConvertRequest {
             threads: 1,
-            ..gamut_request(&source, &scratch(name), ColorSpaceRef::Srgb, 1.0)
+            ..gamut_request(&source, &scratch(name), ColourSpaceRef::Srgb, 1.0)
         },
     );
     assert_eq!(threads_plane.data, srgb_data, "1 thread against 4");
@@ -2161,7 +2161,7 @@ fn the_gamut_warning_is_the_distance_to_what_the_profile_can_make() {
                 height: 8,
                 margin: 0,
             }),
-            ..gamut_request(&source, &scratch(name), ColorSpaceRef::Srgb, 1.0)
+            ..gamut_request(&source, &scratch(name), ColourSpaceRef::Srgb, 1.0)
         },
     );
     assert_eq!((part.width, part.height), (16, 8));
@@ -2177,40 +2177,40 @@ fn the_gamut_warning_is_the_distance_to_what_the_profile_can_make() {
 fn the_gamut_warning_is_refused_by_name() {
     let source = p3_green_and_grey();
     let out = scratch("inspect_gamut_refused.png");
-    let base = || gamut_request(&source, &out, ColorSpaceRef::Srgb, 4.0);
+    let base = || gamut_request(&source, &out, ColourSpaceRef::Srgb, 4.0);
     let with = |inspect: Inspect| ConvertRequest {
         inspect: Some(inspect),
         ..base()
     };
-    let warning = |to: ColorSpaceRef, scale: f32| Inspect::GamutWarning {
+    let warning = |to: ColourSpaceRef, scale: f32| Inspect::GamutWarning {
         to,
         intent: RenderingIntent::Perceptual,
         black_point_compensation: true,
         scale,
     };
     assert_eq!(
-        field_of(convert(with(warning(ColorSpaceRef::Srgb, 0.0)))),
+        field_of(convert(with(warning(ColourSpaceRef::Srgb, 0.0)))),
         "inspect.scale"
     );
     assert_eq!(
-        field_of(convert(with(warning(ColorSpaceRef::Srgb, f32::NAN)))),
+        field_of(convert(with(warning(ColourSpaceRef::Srgb, f32::NAN)))),
         "inspect.scale"
     );
     assert_eq!(
-        field_of(convert(with(warning(ColorSpaceRef::Rec2100Pq, 4.0)))),
+        field_of(convert(with(warning(ColourSpaceRef::Rec2100Pq, 4.0)))),
         "inspect.to"
     );
     assert_eq!(
         field_of(convert(with(warning(
-            ColorSpaceRef::Icc(vec![1, 2, 3]),
+            ColourSpaceRef::Icc(vec![1, 2, 3]),
             4.0
         )))),
         "inspect.to"
     );
     assert_eq!(
         field_of(convert(ConvertRequest {
-            color: ColorPolicy::Expand {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Expand {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: ExpandOperator::Linear {
                     sdr_white_nits: 203.0
                 },
@@ -2237,7 +2237,7 @@ fn the_gamut_warning_is_refused_by_name() {
 /// as the 8-bit codes it wrote.
 fn gamut_plane(
     name: &str,
-    to: ColorSpaceRef,
+    to: ColourSpaceRef,
     intent: RenderingIntent,
     black_point_compensation: bool,
 ) -> Image {
@@ -2294,8 +2294,8 @@ fn profile_bytes(grey: bool) -> Vec<u8> {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -2343,11 +2343,16 @@ fn halves(img: &Image) -> ((u8, u8), (u8, u8)) {
 #[test]
 fn the_gamut_warning_reads_an_rgb_and_a_grey_icc_profile() {
     let rel = RenderingIntent::RelativeColorimetric;
-    let builtin = gamut_plane("inspect_gamut_builtin.png", ColorSpaceRef::Srgb, rel, false);
+    let builtin = gamut_plane(
+        "inspect_gamut_builtin.png",
+        ColourSpaceRef::Srgb,
+        rel,
+        false,
+    );
     let srgb_icc = profile_bytes(false);
     let icc = gamut_plane(
         "inspect_gamut_icc_srgb.png",
-        ColorSpaceRef::Icc(srgb_icc),
+        ColourSpaceRef::Icc(srgb_icc),
         rel,
         false,
     );
@@ -2362,7 +2367,7 @@ fn the_gamut_warning_reads_an_rgb_and_a_grey_icc_profile() {
     let grey_icc = profile_bytes(true);
     let mono = gamut_plane(
         "inspect_gamut_icc_grey.png",
-        ColorSpaceRef::Icc(grey_icc),
+        ColourSpaceRef::Icc(grey_icc),
         rel,
         false,
     );
@@ -2391,7 +2396,7 @@ fn the_gamut_warning_under_each_intent_and_bpc() {
     ] {
         for bpc in [false, true] {
             let name = format!("inspect_gamut_{intent:?}_{bpc}.png");
-            let img = gamut_plane(&name, ColorSpaceRef::Srgb, intent, bpc);
+            let img = gamut_plane(&name, ColourSpaceRef::Srgb, intent, bpc);
             let (green, grey) = halves(&img);
             assert_eq!(green.0, 255, "{intent:?}, bpc {bpc}: the green");
             let colorimetric = matches!(
@@ -2410,7 +2415,7 @@ fn the_gamut_warning_under_each_intent_and_bpc() {
             ..gamut_request(
                 &p3_green_and_grey(),
                 &scratch("inspect_gamut_unread.png"),
-                ColorSpaceRef::Icc(vec![1, 2, 3]),
+                ColourSpaceRef::Icc(vec![1, 2, 3]),
                 1.0,
             )
         })),

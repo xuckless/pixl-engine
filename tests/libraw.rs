@@ -50,27 +50,27 @@ fn linear_pixlrgb_icc() -> Vec<u8> {
 }
 
 fn request(source: Source, raw: RawMode, encode: Encode) -> ConvertRequest {
-    let (depth, color) = match &raw {
+    let (depth, colour) = match &raw {
         RawMode::Scene { .. } => (
             Some(Depth::F32),
-            ColorPolicy::Assign {
-                to: ColorSpaceRef::Icc(linear_pixlrgb_icc()),
+            ColourPolicy::Assign {
+                to: ColourSpaceRef::Icc(linear_pixlrgb_icc()),
             },
         ),
         RawMode::Develop { srgb_gamma, .. } => (
             None,
-            ColorPolicy::Assign {
+            ColourPolicy::Assign {
                 to: if *srgb_gamma {
-                    ColorSpaceRef::Srgb
+                    ColourSpaceRef::Srgb
                 } else {
-                    ColorSpaceRef::LinearSrgb
+                    ColourSpaceRef::LinearSrgb
                 },
             },
         ),
         RawMode::EmbeddedPreview => (
             Some(Depth::Eight),
-            ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+            ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             },
         ),
     };
@@ -86,7 +86,7 @@ fn request(source: Source, raw: RawMode, encode: Encode) -> ConvertRequest {
         },
         encode,
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: Some(raw),
         upscaler: None,
         grade: None,

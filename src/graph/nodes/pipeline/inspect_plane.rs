@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{cut_to, image_in};
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColorSpaceRef, RenderingIntent, cms, hdr, pixlrgb};
+use crate::color::{ColourSpaceRef, RenderingIntent, cms, hdr, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
@@ -32,7 +32,7 @@ pub enum InspectKind {
     /// image with headroom is refused: proof an SDR image.
     GamutWarning {
         /// The output space proofed against.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
         /// The intent of the proof.
         intent: RenderingIntent,
         /// Map black to black in the proof.

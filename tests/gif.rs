@@ -61,8 +61,8 @@ fn request(input: InputFormat, source: Vec<u8>) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         raw: None,
         upscaler: None,

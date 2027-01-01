@@ -127,7 +127,7 @@ fn through(from: FrameLayout, bytes: Vec<u8>, to: FrameLayout, space: &Space) ->
 }
 
 struct Space {
-    colour: ColorSpaceRef,
+    colour: ColourSpaceRef,
     signal: OutputSignal,
     matrix: YuvMatrix,
     /// zscale's primaries, transfer and matrix.
@@ -137,7 +137,7 @@ struct Space {
 fn spaces() -> [Space; 2] {
     [
         Space {
-            colour: ColorSpaceRef::Rec709,
+            colour: ColourSpaceRef::Rec709,
             signal: OutputSignal::Sdr(SdrSignal {
                 space: SdrSpace::Rec709,
                 intent: RenderingIntent::RelativeColorimetric,
@@ -148,7 +148,7 @@ fn spaces() -> [Space; 2] {
             names: ["709", "709", "709"],
         },
         Space {
-            colour: ColorSpaceRef::Rec2100Pq,
+            colour: ColourSpaceRef::Rec2100Pq,
             signal: OutputSignal::Hdr {
                 transfer: HdrTransfer::Pq,
                 peak_nits: 10_000.0,

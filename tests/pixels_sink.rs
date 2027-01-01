@@ -228,7 +228,7 @@ fn make_png(w: u32, h: u32, channels: u8, depth: Depth, native: &[u8], icc: &[u8
 }
 
 /// PIXL's ICC profile for a stated space, extracted from a 1×1 graph-authored PNG.
-fn pixl_icc(space: ColorSpaceRef, channels: u8) -> Vec<u8> {
+fn pixl_icc(space: ColourSpaceRef, channels: u8) -> Vec<u8> {
     let px_uid = Uid(1);
     let enc_uid = Uid(2);
     let samples = match channels {
@@ -440,7 +440,7 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -612,7 +612,7 @@ fn lossless_jxl_holds_floats_bit_for_bit() {
 /// are refused; sRGB ones are written.
 #[test]
 fn a_stripped_jpeg_xl_is_refused_unless_the_samples_are_srgb() {
-    let stripped = |space: ColorSpaceRef| {
+    let stripped = |space: ColourSpaceRef| {
         let native: Vec<u8> = (0..4 * 4 * 3).map(|i| i as u8 * 5).collect();
         let srgb = make_png(
             4,
@@ -620,10 +620,10 @@ fn a_stripped_jpeg_xl_is_refused_unless_the_samples_are_srgb() {
             3,
             Depth::Eight,
             &native,
-            &pixl_icc(ColorSpaceRef::Srgb, 3),
+            &pixl_icc(ColourSpaceRef::Srgb, 3),
         );
         let tagged = convert(ConvertRequest {
-            color: ColorPolicy::Assign { to: space },
+            colour: ColourPolicy::Assign { to: space },
             ..request(
                 InputFormat::Png,
                 Source::Bytes(srgb),
@@ -649,8 +649,8 @@ fn a_stripped_jpeg_xl_is_refused_unless_the_samples_are_srgb() {
             )
         })
     };
-    stripped(ColorSpaceRef::Srgb).unwrap();
-    let e = stripped(ColorSpaceRef::DisplayP3).unwrap_err();
+    stripped(ColourSpaceRef::Srgb).unwrap();
+    let e = stripped(ColourSpaceRef::DisplayP3).unwrap_err();
     assert!(
         matches!(&e, PixlError::InvalidRequest { field, .. } if field.ends_with("metadata.icc")),
         "{e:?}"
@@ -791,8 +791,8 @@ fn lossless_jxl_holds_grey_8_and_rgba_16_and_pixels_reads_them_back_exactly() {
             ]
         })
         .collect();
-    let grey_icc = pixl_icc(ColorSpaceRef::GenericGray22, 1);
-    let srgb_icc = pixl_icc(ColorSpaceRef::Srgb, 3);
+    let grey_icc = pixl_icc(ColourSpaceRef::GenericGray22, 1);
+    let srgb_icc = pixl_icc(ColourSpaceRef::Srgb, 3);
     let cases = [
         (1u8, Depth::Eight, PixelSample::U8, grey.clone(), grey_icc),
         (

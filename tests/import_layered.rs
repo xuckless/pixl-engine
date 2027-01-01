@@ -12,7 +12,7 @@ use pixl_engine::graph::lower::layered_files::{
 use pixl_engine::graph::nodes::pipeline::SourceColour;
 use pixl_engine::graph::{ImageValue, Resources, Uid};
 use pixl_engine::{
-    ColorPolicy, ColorSpaceRef, ConvertRequest, Depth, Dither, Encode, InputFormat, Limits,
+    ColourPolicy, ColourSpaceRef, ConvertRequest, Depth, Dither, Encode, InputFormat, Limits,
     MetadataPolicy, PixelSpec, PixlError, PngCompression, PngFilter, Resampler, Resize, Sink,
     Source, Time, convert, probe,
 };
@@ -235,12 +235,18 @@ fn psd(layers: &[Layer]) -> Vec<u8> {
 
 fn srgb() -> SourceColour {
     SourceColour::Stated {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
     }
 }
 
 fn layered(file: &[u8], limits: Option<Limits>) -> Result<LayeredGraph, PixlError> {
-    graph_from_psd(file, &srgb(), &ColorSpaceRef::Srgb, limits.as_ref(), Uid(1))
+    graph_from_psd(
+        file,
+        &srgb(),
+        &ColourSpaceRef::Srgb,
+        limits.as_ref(),
+        Uid(1),
+    )
 }
 
 /// The `"image"` output of a layered file's graph.
@@ -270,8 +276,8 @@ fn flat(
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         raw: None,
         upscaler: None,
@@ -818,7 +824,7 @@ fn a_grey_psd_keeps_its_profile() {
     let read = graph_from_psd(
         &file,
         &SourceColour::Embedded,
-        &ColorSpaceRef::Srgb,
+        &ColourSpaceRef::Srgb,
         None,
         Uid(1),
     )

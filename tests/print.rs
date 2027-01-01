@@ -161,7 +161,7 @@ fn decode(uid: u128, key: &str) -> Node {
         source: FileSource::Key(key.to_string()),
         input: InputFormat::Png,
         colour: SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         gain_map: None,
         scale: DecodeScale::Full,

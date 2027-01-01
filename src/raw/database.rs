@@ -78,7 +78,7 @@ pub(crate) struct Entry {
 }
 
 fn broken(version: u32, detail: impl std::fmt::Display) -> PixlError {
-    PixlError::Color {
+    PixlError::Colour {
         operation: format!("camera database v{version}"),
         detail: detail.to_string(),
     }

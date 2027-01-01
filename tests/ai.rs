@@ -131,7 +131,7 @@ fn request(source: Source, input: InputFormat) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -182,8 +182,8 @@ fn fixture_at(name: &str, w: u32, h: u32) -> Vec<u8> {
 /// outside the model's space.
 fn srgb_at(w: u32, h: u32) -> Vec<u8> {
     let mut retag = request(Source::Bytes(fixture_at(PNG_PHOTO, w, h)), InputFormat::Png);
-    retag.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::Srgb,
+    retag.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::Srgb,
     };
     convert(retag).unwrap().output.unwrap()
 }
@@ -606,8 +606,8 @@ fn srgb_clips_what_it_cannot_say_and_counts_it() {
     };
     let untagged = encode_pixels(&raw, &png_encode(), &Default::default()).unwrap();
     let mut r = request(Source::Bytes(untagged), InputFormat::Png);
-    r.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::DisplayP3,
+    r.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::DisplayP3,
     };
     let p3 = convert(r).unwrap().output.unwrap();
     let reference = kernel_up(&p3, 2.0, Resampler::Nearest);
@@ -1731,15 +1731,15 @@ fn kernel_denoised(png: &[u8]) -> Image {
             blend: Blend::NORMAL,
             stages: vec![GradeStage {
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },
                 ops: vec![GradeOp::Denoise(Denoise {
                     luminance: 1.0,
                     luminance_detail: 0.5,
-                    color: 1.0,
-                    color_detail: 0.5,
+                    colour: 1.0,
+                    colour_detail: 0.5,
                     reach: 0.15, // 58 px of 384: five levels
                 })],
             }],

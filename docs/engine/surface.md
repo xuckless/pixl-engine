@@ -89,8 +89,8 @@ convert(ConvertRequest {
     pixel:     PixelSpec { depth: Some(Depth::Eight), channels: None },
     encode:    Encode::Jpeg { quality: 92, subsampling: Subsampling::Yuv420, optimize: true, gain_map: None },
     metadata:  MetadataPolicy::preserve_all(),        // exif, icc (+cicp), xmp, iptc
-    color:     ColorPolicy::ConvertTo {
-                   to: ColorSpaceRef::Srgb,
+    colour:     ColourPolicy::ConvertTo {
+                   to: ColourSpaceRef::Srgb,
                    intent: RenderingIntent::RelativeColorimetric,
                    black_point_compensation: true,
                    gamut: ConvertGamut::Clip,          // or Compress { .. }

@@ -67,7 +67,7 @@ use super::profile::{self, Profile};
 use super::sensor::{self, Area, Layout, Levels, Sensor};
 use crate::ai::session::Sessions;
 use crate::cancel::Cancel;
-use crate::color::{ColorPolicy, hdr, pixlrgb};
+use crate::color::{ColourPolicy, hdr, pixlrgb};
 use crate::decode::decode_capped;
 use crate::demosaic::{self, Cfa};
 use crate::error::PixlError;
@@ -476,7 +476,7 @@ fn request(path: &str) -> ConvertRequest {
             compression: TiffCompression::None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(scene()),
         upscaler: None,
         grade: None,

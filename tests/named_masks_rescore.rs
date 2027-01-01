@@ -70,7 +70,7 @@ fn segment_path(
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let image = Uid(1);

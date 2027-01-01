@@ -56,7 +56,7 @@ fn request(path: &str, input: InputFormat, raw: Option<RawMode>) -> ConvertReque
             sample: PixelSample::U8,
         },
         metadata: PIXELS_METADATA,
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw,
         upscaler: None,
         grade: None,
@@ -83,8 +83,8 @@ fn request(path: &str, input: InputFormat, raw: Option<RawMode>) -> ConvertReque
 
 fn preview(path: &str) -> ConvertRequest {
     let mut r = request(path, InputFormat::Raw, Some(RawMode::EmbeddedPreview));
-    r.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::Srgb,
+    r.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::Srgb,
     };
     r
 }
@@ -429,7 +429,7 @@ fn a_gain_map_applied_is_refused_by_decode_reduce() {
             decode_reduce: Some(DecodeReduce::Half),
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: 2.0,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             }),
             ..request(&images("ultrahdr_test.jpg"), InputFormat::Jpeg, None)
         }),
@@ -472,8 +472,8 @@ fn a_lossless_jpeg_is_refused_by_decode_reduce() {
     let lossless = |reduce| ConvertRequest {
         source: Source::Bytes(bytes.clone()),
         decode_reduce: reduce,
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request("", InputFormat::Jpeg, None)
     };

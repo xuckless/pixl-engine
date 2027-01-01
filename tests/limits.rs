@@ -131,7 +131,7 @@ fn request(bytes: Vec<u8>, input: InputFormat) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -974,8 +974,8 @@ fn no_limits_and_generous_limits_write_the_same_bytes() {
             width: 32,
             height: 24,
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1070,8 +1070,8 @@ fn a_raw_is_refused_from_its_stated_size_in_every_mode() {
     convert(ConvertRequest {
         raw: Some(RawMode::EmbeddedPreview),
         limits: cap(6288 * 4056, 6288),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         ..request(raw, InputFormat::Raw)
     })

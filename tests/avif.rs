@@ -141,12 +141,12 @@ fn request(input: InputFormat, source: Source, encode: Encode) -> ConvertRequest
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: if untagged_sdr {
-            ColorPolicy::Assign {
-                to: ColorSpaceRef::Srgb,
+        colour: if untagged_sdr {
+            ColourPolicy::Assign {
+                to: ColourSpaceRef::Srgb,
             }
         } else {
-            ColorPolicy::Preserve
+            ColourPolicy::Preserve
         },
         raw: None,
         upscaler: None,
@@ -584,8 +584,20 @@ fn a_grid_carries_what_the_single_image_carries() {
     );
     assert!(b.has_exif && b.has_icc && b.has_xmp && b.has_iptc);
     assert_eq!(
-        (a.has_exif, a.has_icc, a.has_xmp, a.has_iptc, a.color_source),
-        (b.has_exif, b.has_icc, b.has_xmp, b.has_iptc, b.color_source)
+        (
+            a.has_exif,
+            a.has_icc,
+            a.has_xmp,
+            a.has_iptc,
+            a.colour_source
+        ),
+        (
+            b.has_exif,
+            b.has_icc,
+            b.has_xmp,
+            b.has_iptc,
+            b.colour_source
+        )
     );
     let icc = read(tiled);
     assert!(
@@ -619,9 +631,9 @@ fn a_grid_carries_what_the_single_image_carries() {
     assert_eq!((tiled.width, tiled.height), (1200, 523));
     assert_eq!(tiled.bits, 10);
     assert!(tiled.has_cicp && tiled.transfer.is_hdr());
-    assert_eq!(tiled.color, source.color);
-    assert_eq!(tiled.color, single.color);
-    assert_eq!(tiled.color_source, single.color_source);
+    assert_eq!(tiled.colour, source.colour);
+    assert_eq!(tiled.colour, single.colour);
+    assert_eq!(tiled.colour_source, single.colour_source);
     assert_eq!(tiled.peak_nits, single.peak_nits);
     assert_eq!(
         tiled.heif.unwrap().grid,
@@ -922,8 +934,8 @@ fn a_102_megapixel_frame_goes_out_as_a_grid_and_comes_back() {
             channels: None,
         };
         r.metadata = COLOUR_ONLY;
-        r.color = ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        r.colour = ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         };
         r.threads = 8;
         convert(r)

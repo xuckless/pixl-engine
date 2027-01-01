@@ -1,13 +1,13 @@
 //! The log grading spaces (E73): a scene-referred log encoding with stated
 //! primaries, entered from the working space and left for it analytically,
 //! for a grade stage, a mask's keying space, a blend and a colour stated by
-//! `AddColor`/`Fill`.
+//! `AddColour`/`Fill`.
 //!
 //! | space | primaries, white | curve |
 //! |---|---|---|
-//! | [`ColorSpaceRef::AcesCct`] | ACES AP1, the ACES white (x 0.32168, y 0.33767) | ACEScct (S-2016-001) |
-//! | [`ColorSpaceRef::DavinciIntermediate`] | DaVinci Wide Gamut, D65 | DaVinci Intermediate |
-//! | [`ColorSpaceRef::PixlLog`] | PixlRGB, D65 (the working space's own) | the models' log, gain 64, peak 8 |
+//! | [`ColourSpaceRef::AcesCct`] | ACES AP1, the ACES white (x 0.32168, y 0.33767) | ACEScct (S-2016-001) |
+//! | [`ColourSpaceRef::DavinciIntermediate`] | DaVinci Wide Gamut, D65 | DaVinci Intermediate |
+//! | [`ColourSpaceRef::PixlLog`] | PixlRGB, D65 (the working space's own) | the models' log, gain 64, peak 8 |
 //!
 //! **The way in**, per pixel: the working space's linear values to the
 //! space's linear primaries by one 3×3 matrix (none for `PixlLog`), then the
@@ -58,7 +58,7 @@
 
 use crate::color::cms::AnalyticParts;
 use crate::color::hdr::{self, Mat3};
-use crate::color::{ColorSpaceRef, pixlrgb};
+use crate::color::{ColourSpaceRef, pixlrgb};
 use crate::par;
 
 /// ACES AP1's chromaticities (red, green, blue), S-2014-004.
@@ -103,11 +103,11 @@ pub(crate) enum LogCurve {
 
 impl LogCurve {
     /// The curve of a log space; `None` for every other space.
-    pub(crate) fn of(space: &ColorSpaceRef) -> Option<LogCurve> {
+    pub(crate) fn of(space: &ColourSpaceRef) -> Option<LogCurve> {
         match space {
-            ColorSpaceRef::AcesCct => Some(LogCurve::AcesCct),
-            ColorSpaceRef::DavinciIntermediate => Some(LogCurve::DavinciIntermediate),
-            ColorSpaceRef::PixlLog => Some(LogCurve::PixlLog),
+            ColourSpaceRef::AcesCct => Some(LogCurve::AcesCct),
+            ColourSpaceRef::DavinciIntermediate => Some(LogCurve::DavinciIntermediate),
+            ColourSpaceRef::PixlLog => Some(LogCurve::PixlLog),
             _ => None,
         }
     }

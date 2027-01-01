@@ -1,5 +1,5 @@
 //! The grade ops whose report lines are their own on the GPU (wave 3,
-//! group 2): Vignette, Grain, ColorGrade and LogWheels (`effects.wgsl`)
+//! group 2): Vignette, Grain, ColourGrade and LogWheels (`effects.wgsl`)
 //! and Lut (`lut.wgsl`) as grade-family steps, their lines from the CPU's
 //! own line functions. What a line counts (a colour-priority lightening's
 //! held pixels, a LUT's samples beyond its domain) is counted into a
@@ -13,7 +13,7 @@ use crate::color::effects::{
     color_grade_is_identity, color_grade_line, color_grade_wheels, grain_line, log_wheels_line,
     log_wheels_offsets, vignette_line,
 };
-use crate::color::grade::{ColorGrade, Grain, GrainResponse, LogWheels, Vignette, VignetteStyle};
+use crate::color::grade::{ColourGrade, Grain, GrainResponse, LogWheels, Vignette, VignetteStyle};
 use crate::color::grade_run::{Spline, StagePlan, lut_line, with_tones};
 use crate::color::lut::{self, Lut, LutKind, OutOfDomain};
 use crate::color::pixlrgb;
@@ -96,7 +96,7 @@ pub(crate) fn vignette(v: &Vignette, st: &Stage, counter: u64) -> Result<Effect,
         VignetteStyle::Exposure { highlights } => {
             (0, if v.amount < 0.0 { highlights } else { 0.0 })
         }
-        VignetteStyle::ColorPriority => (1, 0.0),
+        VignetteStyle::ColourPriority => (1, 0.0),
         VignetteStyle::PaintOverlay => (2, 0.0),
     };
     let tones = Tones::of(st.plan, protect > 0.0)?;
@@ -126,7 +126,7 @@ pub(crate) fn vignette(v: &Vignette, st: &Stage, counter: u64) -> Result<Effect,
         words,
     };
     match (v.style, v.amount > 0.0) {
-        (VignetteStyle::ColorPriority, true) => {
+        (VignetteStyle::ColourPriority, true) => {
             let (v, window) = (*v, *st.window);
             Ok(Effect::Counted {
                 step,
@@ -135,7 +135,7 @@ pub(crate) fn vignette(v: &Vignette, st: &Stage, counter: u64) -> Result<Effect,
                 }),
             })
         }
-        (VignetteStyle::ColorPriority, false)
+        (VignetteStyle::ColourPriority, false)
         | (VignetteStyle::Exposure { .. }, _)
         | (VignetteStyle::PaintOverlay, _) => Ok(Effect::Step(
             step,
@@ -189,7 +189,7 @@ pub(crate) fn grain(g: &Grain, st: &Stage) -> Result<Effect, PixlError> {
     ))
 }
 
-pub(crate) fn color_grade(c: &ColorGrade, st: &Stage) -> Result<Effect, PixlError> {
+pub(crate) fn color_grade(c: &ColourGrade, st: &Stage) -> Result<Effect, PixlError> {
     if color_grade_is_identity(c) {
         return Ok(Effect::Idle(
             "colour grade: every wheel at identity, nothing to do".to_string(),
@@ -212,7 +212,7 @@ pub(crate) fn color_grade(c: &ColorGrade, st: &Stage) -> Result<Effect, PixlErro
     )?;
     Ok(Effect::Step(
         Step {
-            kernel: Kernel::ColorGrade,
+            kernel: Kernel::ColourGrade,
             words,
         },
         with_tones(color_grade_line(c), st.plan, tones.read),

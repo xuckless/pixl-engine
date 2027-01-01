@@ -27,7 +27,7 @@ use pixl_engine::graph::{
     RenderSpan, Resources, Uid, Value, render,
 };
 use pixl_engine::{
-    ColorSpaceRef, Dither, GamutMap, PixlError, Rational, RenderingIntent, Threads, Time,
+    ColourSpaceRef, Dither, GamutMap, PixlError, Rational, RenderingIntent, Threads, Time,
 };
 
 const WIDTH: u32 = 8;
@@ -71,7 +71,7 @@ impl FrameProvider for Y4m {
                 },
                 planes: vec![plane(0, w), plane(luma, w / 2), plane(luma + chroma, w / 2)],
                 colour: PixelColour::Space {
-                    space: ColorSpaceRef::Rec709,
+                    space: ColourSpaceRef::Rec709,
                 },
             },
             // The whole stream, shared: the plane offsets find the frame.

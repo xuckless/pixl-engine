@@ -208,7 +208,7 @@ fn scopes_of_file(
             source: FileSource::Path(path.to_string()),
             input: InputFormat::Png,
             colour: SourceColour::Stated {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
             },
             gain_map: None,
             scale: DecodeScale::Full,
@@ -532,7 +532,7 @@ fn validate_scopes(m: Measure) -> Result<(), PixlError> {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -740,7 +740,7 @@ fn scopes_through_lens(
                 source: FileSource::Key("src".into()),
                 input: InputFormat::Png,
                 colour: SourceColour::Stated {
-                    space: ColorSpaceRef::Srgb,
+                    space: ColourSpaceRef::Srgb,
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,

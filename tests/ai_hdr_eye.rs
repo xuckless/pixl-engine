@@ -80,7 +80,7 @@ fn request(path: &str, format: InputFormat, spec: &serde_json::Value) -> Convert
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -104,7 +104,7 @@ fn request(path: &str, format: InputFormat, spec: &serde_json::Value) -> Convert
         sdr: None,
         gain_map: Some(GainMapMode::Apply {
             headroom_stops: num("stops"),
-            signal: ColorSpaceRef::Rec2100Pq,
+            signal: ColourSpaceRef::Rec2100Pq,
         }),
         cancel: None,
         sessions: Vec::new(),

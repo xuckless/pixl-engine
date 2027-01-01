@@ -58,7 +58,7 @@ impl Op for MasterLook {
         match &self.look {
             MasterLookKind::Pixl { version } => Look::version(*version)
                 .map(|_| ())
-                .map_err(|e| super::renamed(e, "color.look", "look")),
+                .map_err(|e| super::renamed(e, "colour.look", "look")),
             MasterLookKind::ProfileTone { points } => {
                 let ordered = points.array_windows().all(|[a, b]| a[0] < b[0]);
                 let inside = points

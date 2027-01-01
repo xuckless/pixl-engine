@@ -67,7 +67,7 @@ fn request(input: InputFormat, source: &str, sink: &str, encode: Encode) -> Conv
         pixel: PixelSpec::keep(),
         encode,
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -261,7 +261,7 @@ fn to_cube_text(lut: &Lut) -> String {
 fn srgb_stage(ops: Vec<GradeOp>) -> GradeStage {
     GradeStage {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -428,8 +428,8 @@ fn a_three_dimensional_lut_on_grey_pixels_is_refused_by_name() {
             depth: None,
             channels: Some(1),
         },
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         grade: one(linear_stage(vec![GradeOp::Lut {
             lut: LutRef::Cube(to_cube_text(&identity_3d(2))),
@@ -489,8 +489,8 @@ fn an_untagged_grey_image_is_graded_through_the_srgb_curve() {
     let src = write_grey_ramp_png("grey_ramp.png");
     let out = scratch("graded_grey_ramp.png");
     let report = convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         grade: one(linear_stage(vec![GradeOp::Primary(primary(|p| {
             p.exposure = 1.0
@@ -628,14 +628,14 @@ fn a_grade_and_a_colour_conversion_compose_in_the_documented_order() {
     let step1 = scratch("compose_step1.png");
     let step2 = scratch("compose_step2.png");
     let exposure = primary(|p| p.exposure = -0.7);
-    let to_p3 = ColorPolicy::ConvertTo {
-        to: ColorSpaceRef::DisplayP3,
+    let to_p3 = ColourPolicy::ConvertTo {
+        to: ColourSpaceRef::DisplayP3,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: true,
         gamut: pixl_engine::ConvertGamut::Clip,
     };
     let report = convert(ConvertRequest {
-        color: to_p3.clone(),
+        colour: to_p3.clone(),
         grade: one(linear_stage(vec![GradeOp::Primary(exposure)])),
         ..request(InputFormat::Png, &src, &one_pass, png_encode())
     })
@@ -643,10 +643,10 @@ fn a_grade_and_a_colour_conversion_compose_in_the_documented_order() {
     assert!(has_kind(&report, "GradeOps"));
     assert!(has_kind(&report, "EncodeFile"));
     let info = probe(Source::Path(one_pass.clone())).unwrap();
-    assert!(info.has_icc || info.has_cicp, "{}", info.color);
+    assert!(info.has_icc || info.has_cicp, "{}", info.colour);
 
     convert(ConvertRequest {
-        color: to_p3,
+        colour: to_p3,
         ..request(InputFormat::Png, &src, &step1, png_encode())
     })
     .unwrap();
@@ -681,7 +681,7 @@ fn a_graded_preserve_still_reports_the_source_space_but_says_the_pixels_moved() 
     })
     .unwrap();
     let source_info = probe(Source::Path(src.clone())).unwrap();
-    assert_eq!(source_info.color_source, ColorSource::IccProfile);
+    assert_eq!(source_info.colour_source, ColourSource::IccProfile);
     let info = probe(Source::Path(out.clone())).unwrap();
     assert!(info.has_icc, "the source's own profile is carried");
     assert!(has_kind(&report, "GradeOps"));
@@ -776,9 +776,9 @@ fn a_qualifier_keyed_to_sky_blue_leaves_skin_alone() {
 
 // ── HDR ───────────────────────────────────────────────────────────────────────
 
-fn tone_map() -> ColorPolicy {
-    ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Srgb,
+fn tone_map() -> ColourPolicy {
+    ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Clip,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(HDR_WHITE),
@@ -799,13 +799,13 @@ fn a_grade_after_tone_mapping_is_the_one_hdr_combination_that_is_allowed() {
         channels: None,
     };
     convert(ConvertRequest {
-        color: tone_map(),
+        colour: tone_map(),
         pixel: eight,
         ..request(InputFormat::Heif, &src, &plain, png_encode())
     })
     .unwrap();
     let report = convert(ConvertRequest {
-        color: tone_map(),
+        colour: tone_map(),
         pixel: eight,
         grade: one(linear_stage(vec![GradeOp::Primary(primary(|p| {
             p.exposure = -1.0
@@ -1006,8 +1006,8 @@ fn the_loss_report_says_what_each_path_actually_cost() {
     // Resize then a colour transform: the graph has both nodes, one sink.
     let r = convert(ConvertRequest {
         resize: small,
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: true,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1425,8 +1425,8 @@ fn a_full_consumer_look_runs_every_operation_and_reports_each_line() {
             depth: Some(Depth::Eight),
             channels: Some(3),
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::Srgb,
             intent: RenderingIntent::Perceptual,
             black_point_compensation: true,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -1622,8 +1622,8 @@ fn noise_reduction_removes_most_of_the_noise_it_measures_and_reports_the_level()
     let op = Denoise {
         luminance: 1.0,
         luminance_detail: 0.5,
-        color: 1.0,
-        color_detail: 0.5,
+        colour: 1.0,
+        colour_detail: 0.5,
         reach: 0.05, // 50 px of 1000: five levels
     };
     let (_, clean_report) = denoise_png(&clean_path, "nr_clean_out.png", op);
@@ -1651,8 +1651,8 @@ fn noise_reduction_removes_most_of_the_noise_it_measures_and_reports_the_level()
         Denoise {
             luminance: 1.0,
             luminance_detail: 0.5,
-            color: 0.0,
-            color_detail: 0.5,
+            colour: 0.0,
+            colour_detail: 0.5,
             reach: 0.05,
         },
     );
@@ -1687,8 +1687,8 @@ fn noise_reduction_with_both_halves_off_is_refused_before_any_pixel_is_read() {
         grade: one(srgb_stage(vec![GradeOp::Denoise(Denoise {
             luminance: 0.0,
             luminance_detail: 0.5,
-            color: 0.0,
-            color_detail: 0.5,
+            colour: 0.0,
+            colour_detail: 0.5,
             reach: 0.25,
         })])),
         ..request(
@@ -1778,8 +1778,8 @@ fn every_operation() -> Grade {
                 GradeOp::Denoise(Denoise {
                     luminance: 0.5,
                     luminance_detail: 0.4,
-                    color: 0.7,
-                    color_detail: 0.5,
+                    colour: 0.7,
+                    colour_detail: 0.5,
                     reach: 0.045, // 60 px of 1344: five levels
                 }),
             ]),
@@ -1883,7 +1883,7 @@ fn every_operation() -> Grade {
                         edge: None,
                         invert: false,
                         space: Some(GradeSpace::Encoded {
-                            space: ColorSpaceRef::Srgb,
+                            space: ColourSpaceRef::Srgb,
                             intent: RenderingIntent::RelativeColorimetric,
                             black_point_compensation: false,
                         }),
@@ -1903,8 +1903,8 @@ fn every_operation() -> Grade {
                     ops: vec![GradeOp::Denoise(Denoise {
                         luminance: 1.0,
                         luminance_detail: 0.2,
-                        color: 0.0,
-                        color_detail: 0.5,
+                        colour: 0.0,
+                        colour_detail: 0.5,
                         reach: 0.045,
                     })],
                 },
@@ -1924,7 +1924,7 @@ fn every_operation() -> Grade {
         blend: Blend {
             mode: BlendMode::Multiply,
             space: GradeSpace::Encoded {
-                space: ColorSpaceRef::Srgb,
+                space: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
             },
@@ -1958,14 +1958,14 @@ fn every_operation() -> Grade {
 #[test]
 fn a_grade_is_byte_identical_whatever_the_thread_count() {
     let source = fixture(PNG_RGB);
-    let run = |threads: u32, depth: Depth, dither: Dither, color: ColorPolicy| {
+    let run = |threads: u32, depth: Depth, dither: Dither, colour: ColourPolicy| {
         let report = convert(ConvertRequest {
             sink: Sink::Bytes,
             pixel: PixelSpec {
                 depth: Some(depth),
                 channels: None,
             },
-            color,
+            colour,
             grade: Some(every_operation()),
             dither,
             threads,
@@ -1989,12 +1989,12 @@ fn a_grade_is_byte_identical_whatever_the_thread_count() {
         let pixels = decode_png_bytes(&written_bytes(&report)).data;
         (pixels, facts)
     };
-    for (depth, dither, color) in [
+    for (depth, dither, colour) in [
         (
             Depth::Eight,
             Dither::None,
-            ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::DisplayP3,
+            ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::DisplayP3,
                 intent: RenderingIntent::Perceptual,
                 black_point_compensation: true,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -2003,11 +2003,11 @@ fn a_grade_is_byte_identical_whatever_the_thread_count() {
         (
             Depth::Sixteen,
             Dither::TriangularNoise { seed: 11 },
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
         ),
     ] {
-        let (one, one_report) = run(1, depth, dither, color.clone());
-        let (seven, seven_report) = run(7, depth, dither, color.clone());
+        let (one, one_report) = run(1, depth, dither, colour.clone());
+        let (seven, seven_report) = run(7, depth, dither, colour.clone());
         assert!(
             one == seven,
             "{depth:?} output differs between 1 and 7 threads"

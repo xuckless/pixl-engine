@@ -7,7 +7,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 In the graph a grade lowers to `GradeOps` nodes (one per stage, layers through `LayerMix` with blend, opacity and mask: colour only, alpha passes through); `grade_run`'s `GradeReport` and `MaskReport` remain internal executor reports, and the `GradeOps` node currently does not copy them into `NodeReport.detail`. `ConvertRequest::grade` is a caller-supplied look: an ordered list of
 **layers**, each with a mask, an opacity and a blend, and each an ordered list
 of **stages** that are themselves ordered lists of **operations** run in a
-colour space the caller names. It is orthogonal to `ColorPolicy` — the policy
+colour space the caller names. It is orthogonal to `ColourPolicy` — the policy
 decides the output's *description*, the grade moves the *pixels* — so
 `Preserve` + grade keeps the source's tag and changes the samples under it,
 `ConvertTo` + grade runs source → linear → grade → target, and `Assign` + grade
@@ -23,7 +23,7 @@ Grade { layers: vec![
         GradeOp::WhiteBalance(WhiteBalance { temperature_kelvin: 5600.0, tint: 0.002 }),
         GradeOp::Primary(Primary { exposure: 0.3, ..Primary::IDENTITY }),
     ]},
-    GradeStage { space: GradeSpace::Encoded { space: ColorSpaceRef::Srgb,   // the look
+    GradeStage { space: GradeSpace::Encoded { space: ColourSpaceRef::Srgb,   // the look
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false }, ops: vec![
         GradeOp::Tone(Tone { highlights: -0.4, shadows: 0.3, whites: 0.0, blacks: -0.1 }),
@@ -36,7 +36,7 @@ Grade { layers: vec![
         GradeOp::Cdl(Cdl { slope, offset, power, saturation }),
         GradeOp::Lut { lut: LutRef::Path("film.cube".into()), amount: 0.8,
                        out_of_domain: OutOfDomain::Clamp },
-        GradeOp::Denoise(Denoise { luminance: 0.6, luminance_detail: 0.5, color: 0.8, color_detail: 0.5, reach: 0.03 }),
+        GradeOp::Denoise(Denoise { luminance: 0.6, luminance_detail: 0.5, colour: 0.8, colour_detail: 0.5, reach: 0.03 }),
         GradeOp::Masked { mask: Mask { .. }, opacity: 1.0,               // a local adjustment
                           ops: vec![GradeOp::Primary(..)] },
     ]},
@@ -49,7 +49,7 @@ Grade { layers: vec![
                    MaskComponent { shape: MaskShape::Polygon(steeple), mode: MaskMode::Subtract, .. },
                ], invert: false, space: None }),
                blend: Blend { mode: BlendMode::Multiply,
-                              space: GradeSpace::Encoded { space: ColorSpaceRef::Srgb, .. } },
+                              space: GradeSpace::Encoded { space: ColourSpaceRef::Srgb, .. } },
                stages: vec![ .. ] },
 ]}
 ```
@@ -105,7 +105,7 @@ leave it is stated, not clamped quietly:
 
 **Spaces.** `LinearWorking` is PIXL's scene-linear PixlRGB (no transform; the
 place for exposure and white balance; values may exceed 1.0). `Encoded {
-space, intent, black_point_compensation }` is any `ColorSpaceRef`, entered and
+space, intent, black_point_compensation }` is any `ColourSpaceRef`, entered and
 left with float moves built once at plan time (`cms::SpaceMove`): analytic for
 the seven built-in RGB spaces (`Srgb`, `LinearSrgb`, `DisplayP3`, `AdobeRgb`,
 `Rec2020`, `PixlRgb`, `LinearPixlRgb` — Little CMS's float matrix-shaper
@@ -143,7 +143,7 @@ for it by the published formulas in `src/color/log.rs` (no profile;
 
 Per pixel: one matrix in `f64`, the curve in `f64`, one rounding to `f32`
 (and the reverse out). A neutral stays neutral. A log space holds either
-channel count (`ColorSpaceRef::holds_channels`): on a single-channel image
+channel count (`ColourSpaceRef::holds_channels`): on a single-channel image
 (`pixel.channels: 1`) the one linear value goes through the curve alone, so
 a grey picture takes a log stage, a log blend space and a log mask key; its
 luma is the one channel. The stage's luma weights
@@ -156,12 +156,12 @@ modes (`Screen`, `Overlay`, `HardLight`, `SoftLight`; `Unsupported` with
 the operation "display-referred operation in a log space" or "blend mode
 in a log space", the detail "a log encoding, whose white is not 1.0"). `Primary.contrast_pivot` is then a
 log pivot (0.4135884 is ACEScct's grey). A mask may key in a log space, a
-blend may run in one (the modes defined at any range), and `AddColor`/`Fill`
+blend may run in one (the modes defined at any range), and `AddColour`/`Fill`
 may state their colour in one. The eyedropper
 (`white_balance_from_pixel`) takes a pixel stated in a log space and
 returns the working-space `WhiteBalance` that neutralises it (the pixel is
 taken back to linear light by the way out; the op itself then runs in a
-linear stage). No file is written in a log space: `color.to`
+linear stage). No file is written in a log space: `colour.to`
 and `sdr.to` refuse one by field. A GPU placement runs a log stage on the
 device, held to the GPU parity bars (`TOLERANCES`, `src/gpu/spec.rs`). A log
 stage of identity ops is a round trip
@@ -191,7 +191,7 @@ channel; refused by the stage's `space` in linear light (`LinearWorking`,
 wheels in linear light"); accepted in every other `Encoded` stage, meant for
 a log one. Every field at zero is the identity, bit-identical. Pointwise and
 position-free (reach 0): a region is the full render cut at any thread
-count. `smoothing` as `ColorGrade`'s (luminance and chroma), taken over the
+count. `smoothing` as `ColourGrade`'s (luminance and chroma), taken over the
 stage's encoded values: in a log stage its "gain in stops" is `log2` of
 the ratio of encoded lumas and its guide `log2(max(Y, 2^−12))` of the
 encoded luma, so the constants act on log code values, not on light
@@ -309,7 +309,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   distance fitted to a caller-placed rotated rectangle. Three styles
   (`VignetteStyle`): `Exposure { highlights }` is Highlight Priority, the
   gain with `highlights` reducing a darkening on bright pixels;
-  `ColorPriority` is the gain unprotected, a darkening
+  `ColourPriority` is the gain unprotected, a darkening
   `Exposure { highlights: 0 }`'s bits, a lightening held per pixel at
   `m = min(2^e, max(1, 1/max_c v_c))` so every channel scales alike and none
   is pushed through white (a colour already at or past white is not
@@ -322,7 +322,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   SplitMix64 of `(seed, lattice point)`, a second octave 2.5× coarser by
   `roughness`, `amount × 0.1 × n × w(l)` on luminance, `w` the stated
   `response` (E43; `Midtones` = `4l(1 − l)`), plus an optional
-  colour grain (below). `ColorGrade`:
+  colour grain (below). `ColourGrade`:
   `l^(2^−balance)` split at 1/3 and 2/3 with crossovers `0.05 + 0.28 ×
   blending`; each wheel adds `0.2 × saturation` × its hue's zero-luminance tint
   plus `0.2 × luminance`, so tints never move luminance. `ChannelMixer`: a 3 ×
@@ -335,7 +335,7 @@ reach, the partition, the step, threads), `grade_run::log_space_tests`,
   slider curve's reach; at the default splits `Range(0.0625)` is
   `HalfGap` for shadows and highlights, `Range(0.125)` for darks and
   lights). Lightroom's Point Color
-  is a `Qualifier`, its Calibration a `ChannelMixer` plus a `ColorGrade`
+  is a `Qualifier`, its Calibration a `ChannelMixer` plus a `ColourGrade`
   shadows wheel — no new op.
 - Every identity value leaves a sample bit-identical (item 15). Anything the
   maths cannot take (a negative before an HSV round trip or a CDL power, a LUT
@@ -383,7 +383,7 @@ fixed point), `r = max(1, round(√(σ² + ¼) − ½))` for `σ = radius × the
 frame's shorter side` — the `r` whose `√(r(r + 1))` is nearest `σ`.
 - Halation: `e = smoothstep(threshold, threshold + softness, l) × max(L, 0)`
   (one plane), `v_c += amount × c_c × B³(e)`, `c` the caller's colour moved
-  into the stage's space as `AddColor`'s is.
+  into the stage's space as `AddColour`'s is.
 - Bloom: `s_c = k × v_c`, `k = 1` for `BloomSource::All` and the same knee for
   `Highlights { threshold, softness }`; `All` mixes `v_c = (1 − amount) v_c +
   amount × c_c × B³(s_c)` (a flat field under a white `c` keeps its level),
@@ -449,7 +449,7 @@ Eight ops from Photoshop's Image > Adjustments and Filter menus, the maths
 on each type (`grade.rs`), the spatial three in `src/color/detail.rs`. All
 eight are CPU-only: the GPU executor refuses each non-identity one by its
 op field (`grade.layers[L].stages[S].ops[O]`), as it refuses the looks
-above; an identity among them (`Levels` at 0/1/1, `SelectiveColor` with
+above; an identity among them (`Levels` at 0/1/1, `SelectiveColour` with
 every delta 0, `MotionBlur` at distance 0) dispatches nothing
 (`gpu::tests::the_photoshop_ops_are_refused_on_the_gpu_by_the_ops_field`).
 
@@ -474,7 +474,7 @@ every delta 0, `MotionBlur` at distance 0) dispatches nothing
   At least two `GradientStop { position, colour }`s, first at 0, last at
   1, positions strictly increasing — refused by `stops[i].position`, never
   guessed. Display-only; on one channel the stops must be neutral.
-- `SelectiveColor { adjustments, relative }`: PIXL states its own weights
+- `SelectiveColour { adjustments, relative }`: PIXL states its own weights
   (Photoshop's are unpublished and the engine makes no silent choice), on
   the type and in `grade_run::selective_weights`. The pixel is clamped to
   `0..=1` (counted) and read as CMYK (`k = 1 − max`, the other three
@@ -548,7 +548,7 @@ number out of range or non-finite; a key with no bands; `WhiteBalance` outside
 linear light; on a single-channel image everything that needs hue or
 saturation (a 3D LUT, chroma in `Primary`/`Cdl`, hue/saturation key bands,
 `WhiteBalance`, `Vibrance`, `HslBands`, `PerceptualHsl`, per-channel or hue
-curves, `Dehaze`, a `ColorGrade` wheel with non-zero saturation,
+curves, `Dehaze`, a `ColourGrade` wheel with non-zero saturation,
 `ChannelMixer`, `Density`, a colour grain, a halation or bloom colour that is
 not neutral) — a 1D shaper, the master curve, tone, sharpening, local
 contrast, vignette, grain and the per-channel parts of a primary with equal
@@ -578,7 +578,7 @@ item 19, item 82). The detail and effects constants are set for
 display-referred values: run them in an `Encoded` stage. Above 1.0 (on each
 type): `Tone` adds a constant offset past white; `Sharpen`'s absolute knee
 sharpens highlights relatively less; `LocalContrast`'s and `Grain`'s weights,
-`ColorGrade`'s ranges and `Vignette`'s protection read luminance clamped to
+`ColourGrade`'s ranges and `Vignette`'s protection read luminance clamped to
 `0..=1` in an SDR pipeline and on PQ's scale in a headroom pipeline (below);
 `Dehaze`'s `A` can be a specular highlight; `ChannelMixer` is linear; a `Lut`
 does what its `out_of_domain` names.
@@ -627,7 +627,7 @@ anything but its report line, counted by a per-thread allocator).
 
 `smoothing: Option<AdjustmentSmoothing { radius, strength }>` sits on
 Dehaze, HslBands and PerceptualHsl (one `HslBands` type), Tone, Qualifier,
-ColorGrade, LogWheels and Vibrance. `None`, or `strength` 0, is the
+ColourGrade, LogWheels and Vibrance. `None`, or `strength` 0, is the
 op's own bytes.
 
 **Why.** Two reports were measured.
@@ -660,7 +660,7 @@ its stage. Its change becomes a field of the input:
 
 | ops | what is smoothed | ε at strength 1 |
 |---|---|---|
-| Tone, Qualifier, ColorGrade, LogWheels, Vibrance | `ℓ` and `Δc`, by the fast guided filter guided by `log2(max(Y_in, 2^−12))` | `SMOOTHING_LUMA_EPSILON` 0.002 for `ℓ`, `SMOOTHING_CHROMA_EPSILON` 0.032 for `Δc`, stops² of the guide |
+| Tone, Qualifier, ColourGrade, LogWheels, Vibrance | `ℓ` and `Δc`, by the fast guided filter guided by `log2(max(Y_in, 2^−12))` | `SMOOTHING_LUMA_EPSILON` 0.002 for `ℓ`, `SMOOTHING_CHROMA_EPSILON` 0.032 for `Δc`, stops² of the guide |
 | Dehaze | `Δc` only, the same guide; then **held** in each sample's input range by Dehaze's toe and shoulder (`detail::dehaze_hold`) | 0.032 |
 | HslBands, PerceptualHsl | **the decision**: the op runs on a copy whose opponent chroma (`v_k − Y`, luma kept) is smoothed by the fast guided filter guided by itself, and its field against that copy goes onto the input unsmoothed | `SMOOTHING_DECISION_EPSILON` 1e-3, the stage's units² |
 
@@ -709,7 +709,7 @@ at most `1/w_k` only while no channel is negative; with mixed signs `Y_in`
 cancels to 0 or below, the floor made `ℓ` about 16 stops and `Δc` about 1e4,
 and the filter spread both a reach wide as blobs of colour (a photo of a tree: 157 359 loud pixels of 994 708; every one of the 2 722 sources had a negative
 channel). So, where the **input** has a channel below 0, and nowhere else:
-- Tone, Qualifier, ColorGrade, LogWheels, Vibrance and Dehaze take **ℓ = 0**: the op's
+- Tone, Qualifier, ColourGrade, LogWheels, Vibrance and Dehaze take **ℓ = 0**: the op's
   whole change is remainder, `Δc = out − in`, bounded by the op; the guide
   reads `log2(max(Σ w_k·|v_k|, 2^−12))`;
 - HslBands and PerceptualHsl (the decision's field against its copy) take
@@ -748,7 +748,7 @@ each the frame's (exact under a region and at any thread count):
   moved by more than **4 stops** (`NEAR_STOPS`) either way, the pixel takes
   `ℓ = 0` and its whole change as remainder, `Δc = out − in` (against the
   copy in `transfer`), bounded by the op. Unsmoothed it is the op's output
-  as before. Tone, Qualifier, ColorGrade, Vibrance (`ℓ` filtered) and
+  as before. Tone, Qualifier, ColourGrade, Vibrance (`ℓ` filtered) and
   HslBands, PerceptualHsl (the decision's transfer, where a huge ratio at a
   near-black pixel multiplied the input's own chroma noise into the cyan
   specks E53 found in dark hair) take it. Dehaze is out of scope by
@@ -1386,9 +1386,9 @@ it is byte-identical to `None` on the same float path (the sRGB round
 trip from PixlRGB is not the identity in `f32`). `tests/output_sharpen.rs`:
 after a 4× downscale it raises fine detail > 1.3×.
 
-### Additive colour (`GradeOp::AddColor`, `GradeOp::Fill`)
+### Additive colour (`GradeOp::AddColour`, `GradeOp::Fill`)
 
-`AddColor { color: Rgb, space: ColorSpaceRef, amount }` (maths on the type):
+`AddColour { colour: Rgb, space: ColourSpaceRef, amount }` (maths on the type):
 `v_c + amount × c_c`, `c` moved at plan time out of `space` into linear working
 (relative, no BPC; PQ/HLG through its transfer at the pipeline's white) and into
 the stage's space as the stage enters it (`grade_run::colour_for_stage`). The
@@ -1396,11 +1396,11 @@ stage decides what adding means: light in `LinearWorking` (unbounded; headroom
 in an HDR pipeline), a lift of code values in an `Encoded` stage. A mask places
 it (`v + w a c`), so outside a mask is bit-identical; a zero addend is skipped
 (−0.0); amount 0 or black is the identity. The line states the luminance added
-(`amount × Y(c)`). `Fill { color, space }` sets every sample to the colour —
+(`amount × Y(c)`). `Fill { colour, space }` sets every sample to the colour —
 the other input of a layer's blend (Multiply filter, Screen wash, SoftLight
 tint), or paint through a `Masked` group. Refused: a negative or non-finite
-component or amount (`….color.r`, `….amount`), a coloured colour on one channel
-(`….color`: at validate when `pixel.channels` says grey, at plan otherwise), an
+component or amount (`….colour.r`, `….amount`), a coloured colour on one channel
+(`….colour`: at validate when `pixel.channels` says grey, at plan otherwise), an
 HDR `space` or stage outside an HDR pipeline (`Unsupported "colour in an hdr
 space"`). A skin complement `(0, R − G, R − B)` neutralises exactly in the
 stage's own space (`Encoded`) or in `LinearSrgb` (`LinearWorking`), not when

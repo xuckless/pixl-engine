@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use super::colour::{self, Converter, Cs, Fail};
-use crate::color::{ColorSpaceRef, cms};
+use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
 use crate::graph::lower::layered_files::no_meta;
 use crate::image::Image;
@@ -25,7 +25,7 @@ pub(super) enum Picture {
     Stencil(Image),
 }
 
-fn tag(image: &mut Image, space: &ColorSpaceRef) -> Result<(), PixlError> {
+fn tag(image: &mut Image, space: &ColourSpaceRef) -> Result<(), PixlError> {
     image.meta.icc = Some(cms::icc_bytes(&cms::profile_for(space)?)?);
     Ok(())
 }
@@ -53,9 +53,9 @@ fn unpack(data: &[u8], w: usize, h: usize, n: usize, bpc: usize) -> Vec<u16> {
 }
 
 /// DeviceGray and CalGray are read on the sRGB curve, as a paint of them is.
-fn gray_space() -> Result<ColorSpaceRef, PixlError> {
-    let profile = cms::grey_profile_for(&ColorSpaceRef::Srgb)?;
-    Ok(ColorSpaceRef::Icc(cms::icc_bytes(&profile)?))
+fn gray_space() -> Result<ColourSpaceRef, PixlError> {
+    let profile = cms::grey_profile_for(&ColourSpaceRef::Srgb)?;
+    Ok(ColourSpaceRef::Icc(cms::icc_bytes(&profile)?))
 }
 
 fn pack(
@@ -64,7 +64,7 @@ fn pack(
     w: u32,
     h: u32,
     depth: Depth,
-    space: &ColorSpaceRef,
+    space: &ColourSpaceRef,
 ) -> Result<Image, PixlError> {
     let want = w as usize * h as usize * usize::from(channels);
     if samples.len() != want {
@@ -408,7 +408,7 @@ fn picture(
             .iter()
             .map(|v| if (*v == 0) != invert { 65535 } else { 0 })
             .collect();
-        let mut image = pack(&cov, 1, w, h, Depth::Eight, &ColorSpaceRef::LinearSrgb)?;
+        let mut image = pack(&cov, 1, w, h, Depth::Eight, &ColourSpaceRef::LinearSrgb)?;
         image.meta.icc = Some(cms::icc_bytes(&cms::linear_working(true)?)?);
         return Ok(Ok(Picture::Stencil(image)));
     }
@@ -447,10 +447,10 @@ fn picture(
     };
     let as_is = match &*cs {
         Cs::Gray => Some(gray_space()?),
-        Cs::Rgb => Some(ColorSpaceRef::Srgb),
+        Cs::Rgb => Some(ColourSpaceRef::Srgb),
         Cs::Icc {
             n: 1 | 3, profile, ..
-        } => Some(ColorSpaceRef::Icc(profile.to_vec())),
+        } => Some(ColourSpaceRef::Icc(profile.to_vec())),
         Cs::Icc { .. }
         | Cs::Cmyk
         | Cs::Indexed { .. }
@@ -480,7 +480,7 @@ fn picture(
             let space = if k == 1 {
                 gray_space()?
             } else {
-                ColorSpaceRef::Srgb
+                ColourSpaceRef::Srgb
             };
             pack(&out, k as u8, w, h, Depth::Eight, &space)?
         }
@@ -504,14 +504,21 @@ fn picture(
                 .iter()
                 .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
                 .collect();
-            let mut image = pack(&s16, 3, w, h, Depth::Sixteen, &ColorSpaceRef::LinearPixlRgb)?;
+            let mut image = pack(
+                &s16,
+                3,
+                w,
+                h,
+                Depth::Sixteen,
+                &ColourSpaceRef::LinearPixlRgb,
+            )?;
             image.meta.icc = Some(cms::icc_bytes(&cms::linear_working(false)?)?);
             image
         }
     };
     Ok(Ok(Picture::Colour(match alpha {
         Some(a) => {
-            let mask = pack(&a, 1, w, h, Depth::Sixteen, &ColorSpaceRef::GenericGray22)?;
+            let mask = pack(&a, 1, w, h, Depth::Sixteen, &ColourSpaceRef::GenericGray22)?;
             with_alpha(&image, &mask, (w, h))
         }
         None => image,

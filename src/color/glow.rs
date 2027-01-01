@@ -293,7 +293,7 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColorSpaceRef;
+    use crate::color::ColourSpaceRef;
     use crate::color::grade::Rgb;
     use crate::color::mask::MaskBounds;
 
@@ -310,12 +310,12 @@ mod tests {
             threshold: 0.7,
             softness: 0.1,
             radius: 0.02,
-            color: Rgb {
+            colour: Rgb {
                 r: RED[0],
                 g: RED[1],
                 b: RED[2],
             },
-            space: ColorSpaceRef::LinearSrgb,
+            space: ColourSpaceRef::LinearSrgb,
         }
     }
 
@@ -324,12 +324,12 @@ mod tests {
             amount,
             radius: 0.03,
             source,
-            color: Rgb {
+            colour: Rgb {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
             },
-            space: ColorSpaceRef::LinearSrgb,
+            space: ColourSpaceRef::LinearSrgb,
         }
     }
 

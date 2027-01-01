@@ -95,7 +95,7 @@ use crate::color::mask_run;
 use crate::color::mask_stroke::{
     self, Brush, Grain, Placed, Segment, Stamp, StrokePlan, Texture, Turns,
 };
-use crate::color::{ColorSpaceRef, cms};
+use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::Rect as GraphRect;
@@ -1752,7 +1752,7 @@ pub(crate) fn image_content(
     let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, ctx.cap)?;
     let format = source.format_name();
     let resolved =
-        crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColorSpaceRef::Srgb);
+        crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColourSpaceRef::Srgb);
     if resolved.is_hdr() {
         return Err(PixlError::unsupported(
             "hdr image layer",
@@ -1767,7 +1767,7 @@ pub(crate) fn image_content(
         resize::colour_channels(img.channels),
         &source_field,
         &format!(
-            "an image layer takes no colour override — re-tag the {format} with convert's color: ColorPolicy::Assign {{ to }} and send that"
+            "an image layer takes no colour override — re-tag the {format} with convert's colour: ColourPolicy::Assign {{ to }} and send that"
         ),
     )?;
     let own = resize::colour_channels(img.channels);

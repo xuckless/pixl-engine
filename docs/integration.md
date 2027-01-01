@@ -90,7 +90,7 @@ let report = convert(ConvertRequest {
     pixel: PixelSpec::keep(),
     encode: Encode::JxlLossless { effort: 7, threads: 4 },
     metadata: MetadataPolicy::preserve_all(),
-    color: ColorPolicy::Preserve,
+    colour: ColourPolicy::Preserve,
     raw: None,
     decode_reduce: None,
     upscaler: None,

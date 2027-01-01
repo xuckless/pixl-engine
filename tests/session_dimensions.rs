@@ -159,8 +159,8 @@ fn request(
         metadata: MetadataPolicy::strip_all(),
         // The PNGs this helper writes are untagged sRGB codes (strip_all):
         // state them as sRGB rather than preserving a description they lack.
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         raw: None,
         upscaler: None,

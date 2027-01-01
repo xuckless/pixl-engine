@@ -197,7 +197,7 @@ impl Metadata {
 /// means for a three-channel map (ISO 21496-1 `use_base_colour_space`).
 pub(crate) fn base_to_working(
     profile: &lcms2::Profile,
-    known: Option<&crate::color::ColorSpaceRef>,
+    known: Option<&crate::color::ColourSpaceRef>,
 ) -> Result<crate::color::hdr::Mat3, PixlError> {
     let mut unit = [1f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     crate::color::cms::SpaceMove::out_of_space(
@@ -253,7 +253,7 @@ pub enum GainMapMode {
         /// least 0.
         headroom_stops: f32,
         /// The HDR signal the result is described as.
-        signal: crate::color::ColorSpaceRef,
+        signal: crate::color::ColourSpaceRef,
     },
 }
 

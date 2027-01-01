@@ -165,7 +165,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -247,7 +247,7 @@ fn measure_source(
         SourceColour::Embedded
     } else {
         SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         }
     };
     let decode = Uid(1);
@@ -350,7 +350,7 @@ fn numbers(mut s: ImageStats) -> ImageStats {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -403,8 +403,8 @@ fn measure_over_the_written_png_agrees_with_the_working_buffer() {
     let m = working(AnalysisDomain::Linear);
     let report = convert(ConvertRequest {
         grade: Some(look()),
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: true,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -516,7 +516,7 @@ fn an_sdr_rendition_is_measured_as_the_sdr_it_writes_and_its_master_at_working()
         limit: HdrLimit::Clip,
     });
     let sdr = Some(SdrRendition {
-        to: ColorSpaceRef::Srgb,
+        to: ColourSpaceRef::Srgb,
         operator: ToneMapOperator::Bt2390,
         mode: ToneMapMode::PerChannel,
         source_peak_nits: 1000.0,
@@ -612,8 +612,8 @@ fn the_working_buffer_agrees_with_the_output_up_to_the_rounding() {
         m.at = at;
         let sink = scratch("measure_expand.png");
         let req = ConvertRequest {
-            color: ColorPolicy::Expand {
-                to: ColorSpaceRef::Rec2100Pq,
+            colour: ColourPolicy::Expand {
+                to: ColourSpaceRef::Rec2100Pq,
                 operator: ExpandOperator::Linear {
                     sdr_white_nits: 203.0,
                 },

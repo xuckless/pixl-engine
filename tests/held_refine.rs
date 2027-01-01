@@ -49,8 +49,8 @@ fn request(name: &str, grade: Grade) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::LinearPixlRgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -81,7 +81,7 @@ fn request(name: &str, grade: Grade) -> ConvertRequest {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -731,14 +731,14 @@ fn the_sdr_looks_refine_holds_and_its_region_is_the_full_render_cut() {
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         hdr: Some(HdrWorking {
             reference_white_nits: 203.0,
             peak_nits: 1000.0,
             limit: HdrLimit::Clip,
         }),
         sdr: Some(SdrRendition {
-            to: ColorSpaceRef::Srgb,
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Bt2390,
             mode: ToneMapMode::PerChannel,
             source_peak_nits: 1000.0,

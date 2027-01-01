@@ -26,7 +26,7 @@ use std::sync::Arc;
 use super::LowerBuilder;
 use crate::color::grade::{Blend, GradeLayer, GradeSpace, GradeStage};
 use crate::color::mask::{RasterMask, RasterRef};
-use crate::color::{ColorSpaceRef, RenderingIntent, cms};
+use crate::color::{ColourSpaceRef, RenderingIntent, cms};
 use crate::decode::gif::decode_gif_frames;
 use crate::decode::psd::{
     PsdAdjust, PsdAdjustment, PsdEntry, PsdGroupKind, PsdItem, PsdMask, decode_psd_capped,
@@ -179,7 +179,7 @@ fn padded(picture: Uid, frame: Uid, b: &mut LowerBuilder) -> Uid {
 struct PsdCx<'a> {
     canvas: [u32; 2],
     colour: &'a SourceColour,
-    blend_space: &'a ColorSpaceRef,
+    blend_space: &'a ColourSpaceRef,
 }
 
 impl PsdCx<'_> {
@@ -535,7 +535,7 @@ fn psd_items(
 pub fn graph_from_psd(
     data: &[u8],
     colour: &SourceColour,
-    blend_space: &ColorSpaceRef,
+    blend_space: &ColourSpaceRef,
     limits: Option<&Limits>,
     namespace: Uid,
 ) -> Result<LayeredGraph, PixlError> {

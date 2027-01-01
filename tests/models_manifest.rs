@@ -166,7 +166,7 @@ fn convert_request(
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler,
         grade: None,

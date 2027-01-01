@@ -166,7 +166,7 @@ fn request(source: Source, input: InputFormat, threads: u32) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

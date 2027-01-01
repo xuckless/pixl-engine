@@ -279,7 +279,7 @@ fn enc(space: GradeSpace) -> GradeSpace {
 
 fn srgb_stage() -> GradeSpace {
     enc(GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     })
@@ -330,7 +330,7 @@ fn render_encoded(src: &[f32], w: u32, h: u32, ops: Vec<GradeOp>, threads: u32) 
         w,
         h,
         PixelColour::Space {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         srgb_stage(),
         ops,
@@ -373,7 +373,7 @@ fn render_region_linear(
         w,
         h,
         PixelColour::Space {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         srgb_stage(),
         ops,
@@ -424,7 +424,7 @@ fn every_new_operation_at_its_identity_leaves_the_pixels() {
             response: GrainResponse::Midtones,
             chroma: ChromaGrain::NONE,
         }),
-        GradeOp::ColorGrade(ColorGrade {
+        GradeOp::ColourGrade(ColourGrade {
             shadows: Wheel {
                 hue: 200.0,
                 ..Wheel::IDENTITY
@@ -676,7 +676,7 @@ fn masking_keeps_sharpening_off_the_flat_sky_and_on_the_branches() {
         )
     };
     let (open, masked) = (run(0.0), run(0.8));
-    // The same stage without sharpening, so the color round trip is held
+    // The same stage without sharpening, so the colour round trip is held
     // constant between the three renders.
     let plain = render_encoded(&src, w, h, vec![GradeOp::Primary(Primary::IDENTITY)], 4);
     // Pixels where the unmasked run changed the least are flat; count how

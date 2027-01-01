@@ -111,7 +111,7 @@ fn request(png: Vec<u8>) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -222,7 +222,7 @@ fn synthetic(fixed: bool, hole: f32, keep: f32) -> InpainterRef {
 fn remove(model: InpainterRef, cx: f32, cy: f32, radius: f32, context: f32) -> Retouch {
     Retouch {
         space: GradeSpace::Encoded {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
         },
@@ -586,7 +586,7 @@ fn migan_removes_a_pasted_object() {
     // rim survives.
     let (cx, cy, radius) = (disc.0 as f32 / 768.0, disc.1 as f32 / 512.0, 42.0 / 512.0);
     let space = GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     };

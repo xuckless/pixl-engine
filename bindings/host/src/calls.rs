@@ -42,7 +42,7 @@ use pixl_engine::pcm::PcmFormat;
 use pixl_engine::pixl_audio::flac::FlacEncode;
 use pixl_engine::pixl_audio::{AudioError, Config, Runtime, TempoMap};
 use pixl_engine::{
-    BenchmarkRequest, CancelToken, CanvasAlign, Cicp, ColorSpaceRef, Comp, CompLibrary,
+    BenchmarkRequest, CancelToken, CanvasAlign, Cicp, ColourSpaceRef, Comp, CompLibrary,
     ConceptSegmentRequest, ConvertRequest, Dab, Depth, Dither, Document, FontData, FontFormat,
     Framing, GpuFrame, GpuFrameSpec, GpuSession, GpuSpec, GpuTexture, GradeSpace, GraphBinding,
     GuideLine, Image, LayoutNode, LayoutRun, LayoutScene, LensCorrection, Limits,
@@ -725,7 +725,7 @@ asks! {
     ManifestAsk { timeline: Timeline, from: Time, to: Time, bytes_per_frame: u64 }
     PsdAsk {
         colour: SourceColour,
-        blend_space: ColorSpaceRef,
+        blend_space: ColourSpaceRef,
         namespace: Uid,
         limits: Option<Limits>,
     }

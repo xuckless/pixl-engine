@@ -6,8 +6,8 @@ use crate::cancel::CancelToken;
 use crate::color::grade::{Grade, GradeOp, OutputSharpen};
 use crate::color::master::{Ceiling, MasterPeak, MasterReach};
 use crate::color::{
-    ColorPolicy, ColorSource, ColorSpaceRef, ExpandOperator, GamutMap, HdrWorking, RenderingIntent,
-    ToneMapMode, ToneMapOperator,
+    ColourPolicy, ColourSource, ColourSpaceRef, ExpandOperator, GamutMap, HdrWorking,
+    RenderingIntent, ToneMapMode, ToneMapOperator,
 };
 use crate::error::PixlError;
 use crate::framing::{Framing, Region};
@@ -500,7 +500,7 @@ pub enum RawMode {
         /// white), taking the frame into sRGB primaries, and the highlight
         /// rule that greys a pixel past clip. Off, the frame stays in the
         /// camera's own primaries, which are no colour space: any policy but
-        /// `ColorPolicy::Assign` (the caller stating what to call it) is
+        /// `ColourPolicy::Assign` (the caller stating what to call it) is
         /// refused by `raw.calibrate`. Independent of `white_balance`: the
         /// matrix is the one for white-balanced samples either way.
         /// Refused by `raw.calibrate` for a camera with no matrix.
@@ -1488,8 +1488,8 @@ pub enum Encode {
     /// channels, `Depth::Sixteen` or `Depth::F32`, and a linear output
     /// description with known primaries (linear sRGB, linear Rec.2020 or
     /// linear Display P3 — CICP transfer 8 with primaries 1, 9 or 12 — or
-    /// PIXL's linear PixlRGB profile: `ColorSpaceRef::LinearPixlRgb`, a
-    /// Scene frame's, the master's floats), refused by `color`
+    /// PIXL's linear PixlRGB profile: `ColourSpaceRef::LinearPixlRgb`, a
+    /// Scene frame's, the master's floats), refused by `colour`
     /// otherwise. ColorMatrix1 is XYZ → those primaries
     /// at D65 (CalibrationIlluminant1 21), AsShotNeutral 1, 1, 1, and no
     /// profile or tone curve: the renderer's own look applies. A float
@@ -1520,7 +1520,7 @@ pub enum Encode {
     /// [`InputFormat::MasterCache`], the output is the render from the
     /// original, byte for byte.
     ///
-    /// Needs `ColorPolicy::Master` and `MetadataPolicy::preserve_all()`:
+    /// Needs `ColourPolicy::Master` and `MetadataPolicy::preserve_all()`:
     /// the cache keeps every block, and the render's policy chooses.
     /// Everything past the optics is the render's, and refused here by
     /// name: the grade, retouch, framing past its orientation, a region, a
@@ -1872,8 +1872,8 @@ pub struct ConvertRequest {
     pub encode: Encode,
     /// Which metadata blocks reach the output.
     pub metadata: MetadataPolicy,
-    /// What to do about colour. See [`ColorPolicy`].
-    pub color: ColorPolicy,
+    /// What to do about colour. See [`ColourPolicy`].
+    pub colour: ColourPolicy,
     /// How a RAW source becomes pixels. Required exactly when `input` is `Raw`
     /// and the target is not DNG; must be absent otherwise.
     pub raw: Option<RawMode>,
@@ -1897,7 +1897,7 @@ pub struct ConvertRequest {
     pub upscaler: Option<UpscalerRef>,
     /// A caller-supplied look, run inside the colour stage's float excursion
     /// after the source is linearised and before it is resampled. Orthogonal to
-    /// `color`: the policy decides the output's *description*, the grade moves
+    /// `colour`: the policy decides the output's *description*, the grade moves
     /// the *pixels*. `Preserve` + grade keeps the source's tag and changes the
     /// samples under it, which is what "apply a look, keep the profile" means.
     /// Refused on the bitstream copies and with `Resampler::Ai`. On a PQ/HLG
@@ -2023,7 +2023,7 @@ pub struct ConvertRequest {
 /// ```
 ///
 /// So one grade renders one picture twice — the HDR export and this — and the
-/// rendition equals a `ColorPolicy::ToneMap` of the export with the same
+/// rendition equals a `ColourPolicy::ToneMap` of the export with the same
 /// numbers. `light_level` and `limit` in the report describe the master, which
 /// is measured before it is taken down; the output carries no light level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2031,7 +2031,7 @@ pub struct ConvertRequest {
 #[serde(deny_unknown_fields)]
 pub struct SdrRendition {
     /// The SDR space to render into (not `Rec2100Pq`/`Rec2100Hlg`).
-    pub to: ColorSpaceRef,
+    pub to: ColourSpaceRef,
     /// How highlights roll off, as `ToneMap`'s operator.
     pub operator: ToneMapOperator,
     /// What the operator's curve is applied to, as `ToneMap`'s mode.
@@ -2173,7 +2173,7 @@ pub enum Inspect {
     /// draws the warning where the plane passes its own.
     GamutWarning {
         /// The output device's profile to proof against.
-        to: ColorSpaceRef,
+        to: ColourSpaceRef,
         /// The rendering intent into `to`.
         intent: RenderingIntent,
         /// Map black to black on the way into `to`.
@@ -2347,12 +2347,12 @@ pub struct JpegReconstructReport {
 /// What a transcode's output colour description is.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ColorReport {
+pub struct ColourReport {
     /// Human-readable description of the space the output pixels are in.
     pub space: String,
     /// How the *source's* colour was determined. `Assumed` means nothing in the
     /// file said, so downstream colour is advisory.
-    pub source: ColorSource,
+    pub source: ColourSource,
     /// Whether an ICC profile was written.
     pub icc_written: bool,
     /// Whether CICP code points were written.
@@ -2440,7 +2440,7 @@ pub struct TranscodeReport {
     /// What metadata actually landed in the output — never assume, read this.
     pub metadata_written: MetadataPolicy,
     /// What the output's colour description is.
-    pub color: ColorReport,
+    pub colour: ColourReport,
     /// Where precision went: a transcode rounds nothing.
     pub loss: LossReport,
     /// Present for `Encode::Dng`: what the written DNG holds.
@@ -2584,7 +2584,7 @@ pub struct RawDenoiseReport {
     /// `luminance` was 0.
     pub luminance: Option<PlaneNoise>,
     /// The same for the two chroma differences (each binned by its own
-    /// channel); empty when `color` was 0.
+    /// channel); empty when `colour` was 0.
     pub chroma: Vec<PlaneNoise>,
 }
 
@@ -2683,9 +2683,9 @@ pub struct SourceInfo {
     /// The file carries IPTC-IIM.
     pub has_iptc: bool,
     /// Human-readable colour space description.
-    pub color: String,
+    pub colour: String,
     /// How that description was arrived at.
-    pub color_source: ColorSource,
+    pub colour_source: ColourSource,
     /// The transfer: SDR, PQ or HLG (by the file's CICP).
     pub transfer: crate::color::SignalTransfer,
     /// The peak luminance the file declares for its content, in cd/m² (HEIF
@@ -3003,10 +3003,10 @@ impl ConvertRequest {
         if !making && !from_cache {
             return Ok(());
         }
-        if !matches!(self.color, ColorPolicy::Master { .. }) {
+        if !matches!(self.colour, ColourPolicy::Master { .. }) {
             return Err(PixlError::invalid(
-                "color",
-                "a master cache holds the master, which ColorPolicy::Master makes and renders — set it",
+                "colour",
+                "a master cache holds the master, which ColourPolicy::Master makes and renders — set it",
             ));
         }
         if making && from_cache {
@@ -3092,31 +3092,31 @@ impl ConvertRequest {
         if dcp.tone_curve.is_none() {
             return Ok(());
         }
-        match &self.color {
-            ColorPolicy::Master { headroom: true, .. } => Err(PixlError::invalid(
+        match &self.colour {
+            ColourPolicy::Master { headroom: true, .. } => Err(PixlError::invalid(
                 "raw.colour.tone_curve",
                 "a DCP's tone curve ends at white, and this master holds light above it (headroom: true) — leave the tone curve out, or set headroom to false",
             )),
-            ColorPolicy::Master { look, .. }
+            ColourPolicy::Master { look, .. }
                 if *look != crate::raw::look::RawLook::Colorimetric =>
             {
                 Err(PixlError::invalid(
-                    "color.look",
+                    "colour.look",
                     "the DCP brings its own tone curve, and PIXL's look has another — use RawLook::Colorimetric with it, or leave the DCP's tone curve out",
                 ))
             }
-            ColorPolicy::Master { .. } => Ok(()),
+            ColourPolicy::Master { .. } => Ok(()),
             _ => Err(PixlError::invalid(
                 "raw.colour.tone_curve",
-                "a DCP's tone curve renders the master, where the look runs — use ColorPolicy::Master, or leave the tone curve out",
+                "a DCP's tone curve renders the master, where the look runs — use ColourPolicy::Master, or leave the tone curve out",
             )),
         }
     }
 
-    /// `ColorPolicy::Master`: its own numbers, and every explicit HDR field
+    /// `ColourPolicy::Master`: its own numbers, and every explicit HDR field
     /// and path it replaces or cannot take, each refused by name.
     fn validate_master(&self) -> Result<(), PixlError> {
-        let ColorPolicy::Master {
+        let ColourPolicy::Master {
             headroom,
             peak,
             ceiling,
@@ -3124,7 +3124,7 @@ impl ConvertRequest {
             look,
             float: _,
             companion,
-        } = &self.color
+        } = &self.colour
         else {
             return Ok(());
         };
@@ -3134,26 +3134,26 @@ impl ConvertRequest {
             && !(*n > 0.0 && *n <= top)
         {
             return Err(PixlError::invalid(
-                "color.peak",
+                "colour.peak",
                 format!("must be a luminance in cd/m² above 0 and at most {top}, got {n}"),
             ));
         }
         match (headroom, ceiling) {
             (true, None) => {
                 return Err(PixlError::invalid(
-                    "color.ceiling",
+                    "colour.ceiling",
                     "with headroom on the master is held to a ceiling — set it to Ceiling::Peak (the picture's own), Ceiling::Nits or Ceiling::Display",
                 ));
             }
             (false, Some(_)) => {
                 return Err(PixlError::invalid(
-                    "color.ceiling",
+                    "colour.ceiling",
                     "with headroom off nothing is written above white, so there is no ceiling — set it to None",
                 ));
             }
             (true, Some(Ceiling::Nits(n))) if !(*n >= white && *n <= top) => {
                 return Err(PixlError::invalid(
-                    "color.ceiling",
+                    "colour.ceiling",
                     format!(
                         "must be a luminance in cd/m² from the master's white ({white}) to {top}, got {n}"
                     ),
@@ -3168,7 +3168,7 @@ impl ConvertRequest {
             ) => {
                 if !(white_nits.is_finite() && *white_nits > 0.0) {
                     return Err(PixlError::invalid(
-                        "color.ceiling.white_nits",
+                        "colour.ceiling.white_nits",
                         format!(
                             "must be the display's SDR white in cd/m², above 0, got {white_nits}"
                         ),
@@ -3176,7 +3176,7 @@ impl ConvertRequest {
                 }
                 if !(peak_nits.is_finite() && peak_nits > white_nits) {
                     return Err(PixlError::invalid(
-                        "color.ceiling.peak_nits",
+                        "colour.ceiling.peak_nits",
                         format!(
                             "must be the display's peak in cd/m², above its white ({white_nits}): a display with no headroom shows SDR, so turn headroom off — got {peak_nits}"
                         ),
@@ -3195,7 +3195,7 @@ impl ConvertRequest {
                     Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
                 ) {
                     return Err(PixlError::invalid(
-                        "color.ceiling",
+                        "colour.ceiling",
                         format!(
                             "a display's ceiling is the master's white ({white}) times its headroom ({peak_nits} / {white_nits}), {c} cd/m², past {top}"
                         ),
@@ -3211,45 +3211,45 @@ impl ConvertRequest {
             && !(*r >= 1.0 && *r <= 64.0)
         {
             return Err(PixlError::invalid(
-                "color.reach",
+                "colour.reach",
                 format!("must be a reach from 1 (the picture fits) to 64, got {r}"),
             ));
         }
         if let Some(c) = companion {
             if c.longest_side == 0 {
                 return Err(PixlError::invalid(
-                    "color.companion.longest_side",
+                    "colour.companion.longest_side",
                     "must be the companion's longest side in pixels, at least 1, got 0",
                 ));
             }
             if c.resampler == Resampler::Ai {
                 return Err(PixlError::invalid(
-                    "color.companion.resampler",
+                    "colour.companion.resampler",
                     "the companion is resampled from the master's floats with a kernel — name one (not Ai)",
                 ));
             }
             if self.replaces_picture() {
                 return Err(PixlError::invalid(
-                    "color.companion",
+                    "colour.companion",
                     "an inspection plane is not the picture, so there is no SDR rendition of it — set the companion to None",
                 ));
             }
             if matches!(self.encode, Encode::MasterCache { .. }) {
                 return Err(PixlError::invalid(
-                    "color.companion",
+                    "colour.companion",
                     "a master cache holds the frame before the render, and the companion is the render's — ask for it with the render from the cache",
                 ));
             }
             if self.region.is_some() && *reach == MasterReach::Measured {
                 return Err(PixlError::invalid(
-                    "color.reach",
+                    "colour.reach",
                     "a region shows part of the picture, so it cannot measure the picture's gamut reach, which the SDR companion's gamut step needs — state it (MasterReach::Stated, the preview's figure from MasterReport::gamut)",
                 ));
             }
         }
         if self.region.is_some() && *peak == MasterPeak::Measured {
             return Err(PixlError::invalid(
-                "color.peak",
+                "colour.peak",
                 "a region shows part of the picture, so it cannot measure the picture's peak — state it (MasterPeak::Nits, the preview's measured figure), so the region renders as the whole does",
             ));
         }
@@ -3289,7 +3289,7 @@ impl ConvertRequest {
         }
         if matches!(self.encode, Encode::Dng { .. } | Encode::LinearDng { .. }) {
             return Err(PixlError::invalid(
-                "color",
+                "colour",
                 "a DNG holds a mosaic or a linear frame, not the master's output — use an explicit policy",
             ));
         }
@@ -3446,13 +3446,13 @@ impl ConvertRequest {
                 "an applied gain map is linear light with 1.0 = the base's white — set hdr to say what that white is in cd/m² (reference_white_nits), and the peak and limit its HDR output is held to",
             ));
         }
-        match &self.color {
-            ColorPolicy::Assign { .. } => Err(PixlError::invalid(
+        match &self.colour {
+            ColourPolicy::Assign { .. } => Err(PixlError::invalid(
                 "gain_map",
                 "Assign re-tags the file's own pixels, and the applied rendition is PIXL's — read it with GainMapMode::Base to re-tag, or use Preserve",
             )),
-            ColorPolicy::Expand { .. } => Err(PixlError::invalid(
-                "color",
+            ColourPolicy::Expand { .. } => Err(PixlError::invalid(
+                "colour",
                 "Expand places an SDR source into HDR, and the applied rendition already is HDR — use Preserve (with hdr) to write it, or GainMapMode::Base to expand the base",
             )),
             _ if self.enhance.is_some() => Err(PixlError::invalid(
@@ -3494,17 +3494,17 @@ impl ConvertRequest {
                 ));
             }
         }
-        match &self.color {
-            ColorPolicy::Preserve | ColorPolicy::Expand { .. } => {}
-            ColorPolicy::Assign { to } if to.is_hdr() => {}
+        match &self.colour {
+            ColourPolicy::Preserve | ColourPolicy::Expand { .. } => {}
+            ColourPolicy::Assign { to } if to.is_hdr() => {}
             other => {
                 return Err(PixlError::invalid(
                     "sdr",
                     format!(
                         "sdr renders an HDR master, which Preserve or an HDR Assign (with hdr) or Expand states; {} — set sdr to None",
                         match other {
-                            ColorPolicy::ToneMap { .. } => "ToneMap already renders for a display",
-                            ColorPolicy::ConvertTo { .. } => "ConvertTo produces SDR pixels",
+                            ColourPolicy::ToneMap { .. } => "ToneMap already renders for a display",
+                            ColourPolicy::ConvertTo { .. } => "ConvertTo produces SDR pixels",
                             _ => "an SDR Assign states SDR pixels",
                         }
                     ),
@@ -3732,12 +3732,12 @@ impl ConvertRequest {
                     // or CMYK, before a byte of the source is read.
                     crate::color::cms::proof_target(to)?;
                     let hdr = self.hdr.is_some()
-                        || match &self.color {
-                            ColorPolicy::Expand { .. } | ColorPolicy::Master { .. } => true,
-                            ColorPolicy::ToneMap { to, .. } | ColorPolicy::Assign { to } => {
+                        || match &self.colour {
+                            ColourPolicy::Expand { .. } | ColourPolicy::Master { .. } => true,
+                            ColourPolicy::ToneMap { to, .. } | ColourPolicy::Assign { to } => {
                                 to.is_hdr()
                             }
-                            ColorPolicy::Preserve | ColorPolicy::ConvertTo { .. } => false,
+                            ColourPolicy::Preserve | ColourPolicy::ConvertTo { .. } => false,
                         };
                     if hdr {
                         return Err(PixlError::invalid(
@@ -3753,18 +3753,18 @@ impl ConvertRequest {
                             format!("must be a positive number of stops, got {stops}"),
                         ));
                     }
-                    let sdr = match &self.color {
-                        ColorPolicy::ConvertTo { .. } => true,
-                        ColorPolicy::ToneMap { to, .. } | ColorPolicy::Assign { to } => {
+                    let sdr = match &self.colour {
+                        ColourPolicy::ConvertTo { .. } => true,
+                        ColourPolicy::ToneMap { to, .. } | ColourPolicy::Assign { to } => {
                             !to.is_hdr()
                         }
-                        ColorPolicy::Preserve
-                        | ColorPolicy::Expand { .. }
-                        | ColorPolicy::Master { .. } => false,
+                        ColourPolicy::Preserve
+                        | ColourPolicy::Expand { .. }
+                        | ColourPolicy::Master { .. } => false,
                     };
                     if sdr {
                         return Err(PixlError::invalid(
-                            "color",
+                            "colour",
                             "Inspect::Headroom measures PQ/HLG pixels, and this policy produces SDR ones — use Preserve or an HDR Assign of a PQ/HLG source with hdr, Expand, or a ToneMap into Rec2100Pq/Rec2100Hlg",
                         ));
                     }
@@ -3934,7 +3934,7 @@ impl ConvertRequest {
     /// stated colour take one. No file is written in it and no source is
     /// described by it, so a colour policy's `to` and `sdr.to` refuse it.
     fn validate_log_spaces(&self) -> Result<(), PixlError> {
-        let refuse = |field: &str, to: &ColorSpaceRef| {
+        let refuse = |field: &str, to: &ColourSpaceRef| {
             Err(PixlError::invalid(
                 field,
                 format!(
@@ -3943,14 +3943,14 @@ impl ConvertRequest {
                 ),
             ))
         };
-        match &self.color {
-            ColorPolicy::Assign { to }
-            | ColorPolicy::ConvertTo { to, .. }
-            | ColorPolicy::ToneMap { to, .. }
-            | ColorPolicy::Expand { to, .. }
+        match &self.colour {
+            ColourPolicy::Assign { to }
+            | ColourPolicy::ConvertTo { to, .. }
+            | ColourPolicy::ToneMap { to, .. }
+            | ColourPolicy::Expand { to, .. }
                 if to.is_log() =>
             {
-                return refuse("color.to", to);
+                return refuse("colour.to", to);
             }
             _ => {}
         }
@@ -3998,21 +3998,21 @@ impl ConvertRequest {
             // the policy match below still refuses `hdr` beside a policy
             // that states its own luminances, here.
             h.check()?;
-            match &self.color {
-                ColorPolicy::Preserve => {}
-                ColorPolicy::Assign { to } if to.is_hdr() => {}
+            match &self.colour {
+                ColourPolicy::Preserve => {}
+                ColourPolicy::Assign { to } if to.is_hdr() => {}
                 // An applied gain map is linear light relative to the base's
                 // white, and a tone map needs that white in nits.
-                ColorPolicy::ToneMap { .. } if self.applies_gain_map() => {}
+                ColourPolicy::ToneMap { .. } if self.applies_gain_map() => {}
                 other => {
                     return Err(PixlError::invalid(
                         "hdr",
                         format!(
-                            "HdrWorking applies under ColorPolicy::Preserve or an Assign to Rec2100Pq/Rec2100Hlg; {} states its own luminances — set hdr to None",
+                            "HdrWorking applies under ColourPolicy::Preserve or an Assign to Rec2100Pq/Rec2100Hlg; {} states its own luminances — set hdr to None",
                             match other {
-                                ColorPolicy::ToneMap { .. } => "ToneMap",
-                                ColorPolicy::Expand { .. } => "Expand",
-                                ColorPolicy::ConvertTo { .. } => "ConvertTo",
+                                ColourPolicy::ToneMap { .. } => "ToneMap",
+                                ColourPolicy::Expand { .. } => "Expand",
+                                ColourPolicy::ConvertTo { .. } => "ConvertTo",
                                 _ => "an SDR Assign",
                             }
                         ),
@@ -4020,19 +4020,19 @@ impl ConvertRequest {
                 }
             }
         }
-        match &self.color {
-            ColorPolicy::ConvertTo { to, .. } if to.is_hdr() => Err(PixlError::unsupported(
+        match &self.colour {
+            ColourPolicy::ConvertTo { to, .. } if to.is_hdr() => Err(PixlError::unsupported(
                 "convert into an HDR space",
                 format!(
-                    "{} has no ICC profile to convert into — use ColorPolicy::Expand for an SDR source, or Preserve / Assign / ToneMap for a PQ/HLG one",
+                    "{} has no ICC profile to convert into — use ColourPolicy::Expand for an SDR source, or Preserve / Assign / ToneMap for a PQ/HLG one",
                     to.name()
                 ),
             )),
-            ColorPolicy::Assign { to } if to.is_hdr() => hdr_sink("assigning an HDR space"),
-            ColorPolicy::ToneMap { to, .. } if to.is_hdr() => {
+            ColourPolicy::Assign { to } if to.is_hdr() => hdr_sink("assigning an HDR space"),
+            ColourPolicy::ToneMap { to, .. } if to.is_hdr() => {
                 hdr_sink("tone mapping into an HDR space")
             }
-            ColorPolicy::Expand {
+            ColourPolicy::Expand {
                 to,
                 operator,
                 peak_nits,
@@ -4040,7 +4040,7 @@ impl ConvertRequest {
             } => {
                 if !to.is_hdr() {
                     return Err(PixlError::invalid(
-                        "color.to",
+                        "colour.to",
                         format!(
                             "Expand places an SDR source into an HDR space, and {} is not one — set it to Rec2100Pq or Rec2100Hlg, or use ConvertTo",
                             to.name()
@@ -4049,7 +4049,7 @@ impl ConvertRequest {
                 }
                 if !(*peak_nits > 0.0 && *peak_nits <= crate::color::hdr::PQ_PEAK_NITS) {
                     return Err(PixlError::invalid(
-                        "color.peak_nits",
+                        "colour.peak_nits",
                         format!(
                             "must be a positive luminance in cd/m² up to {}, got {peak_nits}",
                             crate::color::hdr::PQ_PEAK_NITS
@@ -4060,11 +4060,11 @@ impl ConvertRequest {
                     && !(*sdr_white_nits > 0.0 && sdr_white_nits.is_finite())
                 {
                     return Err(PixlError::invalid(
-                        "color.operator.sdr_white_nits",
+                        "colour.operator.sdr_white_nits",
                         format!("must be a positive luminance in cd/m², got {sdr_white_nits}"),
                     ));
                 }
-                limit.check("color.limit", *peak_nits)?;
+                limit.check("colour.limit", *peak_nits)?;
                 hdr_sink("Expand")
             }
             _ => Ok(()),
@@ -4395,24 +4395,24 @@ impl ConvertRequest {
                 // The output's description must be linear light in primaries
                 // a ColorMatrix can state; a policy that names its target
                 // is checked here, Preserve when the frame is described.
-                let target = match &self.color {
-                    ColorPolicy::ConvertTo { to, .. } | ColorPolicy::Assign { to } => Some(to),
-                    ColorPolicy::ToneMap { to, .. } | ColorPolicy::Expand { to, .. } => Some(to),
-                    ColorPolicy::Preserve | ColorPolicy::Master { .. } => None,
+                let target = match &self.colour {
+                    ColourPolicy::ConvertTo { to, .. } | ColourPolicy::Assign { to } => Some(to),
+                    ColourPolicy::ToneMap { to, .. } | ColourPolicy::Expand { to, .. } => Some(to),
+                    ColourPolicy::Preserve | ColourPolicy::Master { .. } => None,
                 };
                 if let Some(to) = target {
-                    let linear_pixlrgb = matches!(to, ColorSpaceRef::LinearPixlRgb);
+                    let linear_pixlrgb = matches!(to, ColourSpaceRef::LinearPixlRgb);
                     if (!linear_pixlrgb
                         && crate::dng::write::linear_primaries(to.cicp(), None).is_none())
                         || matches!(
-                            self.color,
-                            ColorPolicy::ToneMap { .. } | ColorPolicy::Expand { .. }
+                            self.colour,
+                            ColourPolicy::ToneMap { .. } | ColourPolicy::Expand { .. }
                         )
                     {
                         return Err(PixlError::invalid(
-                            "color",
+                            "colour",
                             format!(
-                                "a linear DNG holds linear light in primaries its ColorMatrix1 states, and {} is not that — convert to ColorSpaceRef::LinearSrgb or LinearPixlRgb, or keep a linear PixlRGB frame (RawMode::Scene) with ColorPolicy::Preserve",
+                                "a linear DNG holds linear light in primaries its ColorMatrix1 states, and {} is not that — convert to ColourSpaceRef::LinearSrgb or LinearPixlRgb, or keep a linear PixlRGB frame (RawMode::Scene) with ColourPolicy::Preserve",
                                 to.name()
                             ),
                         ));
@@ -4509,17 +4509,17 @@ impl ConvertRequest {
             ));
         }
         if self.pixel.depth == Some(Depth::Eight) {
-            let pixlrgb_target = match &self.color {
-                ColorPolicy::ConvertTo { to, .. }
-                | ColorPolicy::Assign { to }
-                | ColorPolicy::ToneMap { to, .. }
-                | ColorPolicy::Expand { to, .. } => match to {
-                    ColorSpaceRef::PixlRgb | ColorSpaceRef::LinearPixlRgb => true,
-                    ColorSpaceRef::Icc(bytes) => crate::color::cms::is_pixlrgb(bytes),
+            let pixlrgb_target = match &self.colour {
+                ColourPolicy::ConvertTo { to, .. }
+                | ColourPolicy::Assign { to }
+                | ColourPolicy::ToneMap { to, .. }
+                | ColourPolicy::Expand { to, .. } => match to {
+                    ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => true,
+                    ColourSpaceRef::Icc(bytes) => crate::color::cms::is_pixlrgb(bytes),
                     _ => false,
                 },
-                ColorPolicy::Preserve => matches!(self.raw, Some(RawMode::Scene { .. })),
-                ColorPolicy::Master { .. } => false,
+                ColourPolicy::Preserve => matches!(self.raw, Some(RawMode::Scene { .. })),
+                ColourPolicy::Master { .. } => false,
             };
             if pixlrgb_target {
                 return Err(PixlError::invalid(
@@ -4575,11 +4575,11 @@ impl ConvertRequest {
                     ),
                 ));
             }
-            if self.color != ColorPolicy::Preserve {
+            if self.colour != ColourPolicy::Preserve {
                 return Err(PixlError::unsupported(
                     "colour conversion on a bitstream copy",
                     format!(
-                        "{} reproduces its source exactly and cannot transform colour — set color to ColorPolicy::Preserve",
+                        "{} reproduces its source exactly and cannot transform colour — set colour to ColourPolicy::Preserve",
                         caps.name
                     ),
                 ));
@@ -4745,10 +4745,10 @@ impl ConvertRequest {
             // space: a policy that converts it would have to guess what it
             // converts from, and Preserve would write the format's assumed
             // sRGB over it. Only the caller can say what to call it.
-            if !matches!(self.color, ColorPolicy::Assign { .. }) {
+            if !matches!(self.colour, ColourPolicy::Assign { .. }) {
                 return Err(PixlError::invalid(
                     "raw.calibrate",
-                    "without calibrate the developed frame is the camera's own RGB, which is no colour space — set calibrate to true, or use ColorPolicy::Assign to state what the output is to be called",
+                    "without calibrate the developed frame is the camera's own RGB, which is no colour space — set calibrate to true, or use ColourPolicy::Assign to state what the output is to be called",
                 ));
             }
         }
@@ -4866,7 +4866,7 @@ impl RawMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColorPolicy;
+    use crate::color::ColourPolicy;
 
     fn base(input: InputFormat, encode: Encode) -> ConvertRequest {
         ConvertRequest {
@@ -4878,7 +4878,7 @@ mod tests {
             pixel: PixelSpec::keep(),
             encode,
             metadata: MetadataPolicy::preserve_all(),
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             raw: None,
             upscaler: None,
             grade: None,
@@ -5023,8 +5023,8 @@ mod tests {
         assert!(req.validate().is_err());
 
         req.resize = Resize::None;
-        req.color = ColorPolicy::Assign {
-            to: crate::color::ColorSpaceRef::Srgb,
+        req.colour = ColourPolicy::Assign {
+            to: crate::color::ColourSpaceRef::Srgb,
         };
         assert!(req.validate().is_err());
     }

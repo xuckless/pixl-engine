@@ -560,8 +560,8 @@ whole sensor (LibRaw's unpack has no window).
 | `Enhance` | image → Image | steps (`Model`, `Upscale`; `Srgb` or `PixlRgb` model space) | Whole | no | `enhance::run_models`, `Resampler::Ai` |
 | `LensCorrection` | image → Image | lens, channels | the warp's source rectangle | yes | `ConvertRequest::lens` |
 | `Retouch` | image → Image | retouch (space, steps: clone, heal, patch, move, fill, remove, red eye, pet eye, catchlights), channels | what the live steps read (`RetouchGeometry::needs`) | yes | `ConvertRequest::retouch` |
-| `ToneMap`, `Expand` | image → Image | operator, mode, peaks / operator, peak_nits | per pixel | yes | `ColorPolicy::ToneMap`, `Expand` |
-| `PeakLimit` | image → Image | peak_nits, limit; on the final pixels, after a resize | per pixel | yes | `ColorPolicy::Expand`'s limit |
+| `ToneMap`, `Expand` | image → Image | operator, mode, peaks / operator, peak_nits | per pixel | yes | `ColourPolicy::ToneMap`, `Expand` |
+| `PeakLimit` | image → Image | peak_nits, limit; on the final pixels, after a resize | per pixel | yes | `ColourPolicy::Expand`'s limit |
 | `MasterLook` | image → Image | look (`Pixl { version }`, `ProfileTone { points }`) | per pixel | yes | the master's look and DCP tone curve |
 | `MasterGuard` | before, image → Image | — | per pixel | yes | the master's guard after each grade stage and layer composite ([colour.md](colour.md)) |
 | `HeadroomCeiling`, `DisplayToneMap`, `GamutCompression` | image → Image | peak, ceiling / peak / target, reach | per pixel; Whole when measured | as reach | the master's egress steps; `GamutCompression` with a `Stated { primaries }` target is `ConvertTo`'s `Compress` (the final guard first, its count on the line) |
@@ -600,7 +600,7 @@ masked groups lower to `LayerMix`. A ToneMap remaster into PQ/HLG above
 `Transform3` → `Place` → `Composite` in output pixels, after output
 sharpening. The master's **companion** is a second output `companion`
 (Resample to its longest side, never enlarged → `DisplayToneMap` →
-`GamutCompression` P3 → 8-bit P3 `EncodeFile`; refused by `color.companion`
+`GamutCompression` P3 → 8-bit P3 `EncodeFile`; refused by `colour.companion`
 for grey, with `inspect`, for `MasterCache` or with a region). A layer's
 mask, a group's mask and a qualifier's key are `GradeProbe` planes; a plane
 **beside** is `PlaneImage` → the render's framing and resize → output
@@ -989,7 +989,7 @@ ordinary edge once inlined.
 **Not written yet** (each `None` with its reason):
 - *Colour:* `GradeReport.clamped_samples` is
   `ClampedSamples::NotCounted` on the GPU: the kernels that clamp
-  (SelectiveColor, a clamping LUT, Levels, Posterize, CDL, the refine of
+  (SelectiveColour, a clamping LUT, Levels, Posterize, CDL, the refine of
   Primary and curves, a clamping blend) do not count yet. No render gives a
   caller this number, on either processor: a graph node keeps a grade's lines,
   not its report.

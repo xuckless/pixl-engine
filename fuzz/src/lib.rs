@@ -8,7 +8,7 @@
 use pixl_engine::graph::lower::layered_files::LayeredGraph;
 use pixl_engine::graph::{render, Placement, RenderRequest, RenderSpan, Resources};
 use pixl_engine::{
-    convert, probe, ColorPolicy, ColorSpaceRef, ConvertRequest, Depth, Dither, Encode, GainMapMode,
+    convert, probe, ColourPolicy, ColourSpaceRef, ConvertRequest, Depth, Dither, Encode, GainMapMode,
     HdrLimit, HdrWorking, InputFormat, Limits, MetadataPolicy, PixelSpec, PngCompression,
     PngFilter, Rational, Resampler, Resize, Sink, Source, Threads, Time,
 };
@@ -40,7 +40,7 @@ pub fn request(data: &[u8], input: InputFormat) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -161,7 +161,7 @@ pub fn probe_and_convert(data: &[u8], input: InputFormat) {
         let _ = convert(ConvertRequest {
             gain_map: Some(GainMapMode::Apply {
                 headroom_stops: 2.0,
-                signal: ColorSpaceRef::Rec2100Pq,
+                signal: ColourSpaceRef::Rec2100Pq,
             }),
             hdr: Some(hdr()),
             pixel: PixelSpec {
@@ -172,8 +172,8 @@ pub fn probe_and_convert(data: &[u8], input: InputFormat) {
         });
     } else if !info.transfer.is_hdr() {
         let _ = convert(ConvertRequest {
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: pixl_engine::RenderingIntent::RelativeColorimetric,
                 black_point_compensation: true,
                 gamut: pixl_engine::ConvertGamut::Clip,

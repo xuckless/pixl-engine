@@ -3,7 +3,7 @@
 //! which moves only what it holds down, colours toward white in Rec.2020;
 //! the image's headroom becomes the ceiling. Non-finite and negative
 //! samples are guarded first (the master's final guard). Replaces the
-//! ceiling step of `ColorPolicy::Master`'s egress.
+//! ceiling step of `ColourPolicy::Master`'s egress.
 
 use serde::{Deserialize, Serialize};
 

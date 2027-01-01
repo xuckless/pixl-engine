@@ -431,7 +431,7 @@ fn develop_with(
             compression: TiffCompression::None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(mode),
         upscaler: None,
         grade: None,
@@ -664,11 +664,11 @@ fn a_mosaic_denoise_is_refused_by_its_field_before_a_byte_is_read() {
 // ── R1: PMRID against Scene's wavelet denoise on RawNIND's ladders ──────────
 
 /// A request for `path` developed by `mode` into 16-bit samples
-/// (`Encode::Pixels`), under `color`.
+/// (`Encode::Pixels`), under `colour`.
 fn pixels16(
     path: &str,
     mode: RawMode,
-    color: ColorPolicy,
+    colour: ColourPolicy,
 ) -> (Vec<f64>, usize, usize, usize, ConvertGraphReport) {
     let report = convert(ConvertRequest {
         source: Source::Path(path.to_string()),
@@ -684,7 +684,7 @@ fn pixels16(
             sample: PixelSample::U16,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color,
+        colour,
         raw: Some(mode),
         upscaler: None,
         grade: None,
@@ -720,8 +720,8 @@ fn pixels16(
     (v, w, h, c, report)
 }
 
-const SRGB: ColorPolicy = ColorPolicy::ConvertTo {
-    to: ColorSpaceRef::Srgb,
+const SRGB: ColourPolicy = ColourPolicy::ConvertTo {
+    to: ColourSpaceRef::Srgb,
     intent: RenderingIntent::RelativeColorimetric,
     black_point_compensation: false,
     gamut: pixl_engine::ConvertGamut::Clip,
@@ -974,8 +974,8 @@ fn pmrid_against_the_wavelet_on_rawnind() {
     let wavelet = Denoise {
         luminance: 0.6,
         luminance_detail: 0.5,
-        color: 0.6,
-        color_detail: 0.5,
+        colour: 0.6,
+        colour_detail: 0.5,
         reach: 0.03,
     };
     let pmrid = MosaicDenoise {
@@ -1021,8 +1021,8 @@ fn pmrid_against_the_wavelet_on_rawnind() {
         let (gt_mosaic, mw, mh, _, _) = pixels16(
             &gt,
             mosaic_mode(),
-            ColorPolicy::Assign {
-                to: ColorSpaceRef::GenericGray22,
+            ColourPolicy::Assign {
+                to: ColourSpaceRef::GenericGray22,
             },
         );
         let mut frames: Vec<(u32, String)> = std::fs::read_dir(scene)
@@ -1101,8 +1101,8 @@ fn pmrid_against_the_wavelet_on_rawnind() {
             let (noisy_mosaic, nw, nh, _, _) = pixels16(
                 &path,
                 mosaic_mode(),
-                ColorPolicy::Assign {
-                    to: ColorSpaceRef::GenericGray22,
+                ColourPolicy::Assign {
+                    to: ColourSpaceRef::GenericGray22,
                 },
             );
             assert_eq!((nw, nh), (mw, mh));

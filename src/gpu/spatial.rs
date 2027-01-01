@@ -130,8 +130,8 @@ fn denoised(
     };
     let [of_luma, of_chroma @ ..] = curves;
     let (derived, planes) = denoise::chroma_planes(luma);
-    if d.color > 0.0 {
-        let amount = d.color.min(1.0);
+    if d.colour > 0.0 {
+        let amount = d.colour.min(1.0);
         for (i, curve) in planes.iter().zip(of_chroma) {
             let Some(curve) = curve else { continue };
             let i = *i as u32;
@@ -140,7 +140,7 @@ fn denoised(
                 words: vec![n, key, i],
             });
             steps.push(sum_of(key, l, a, [1.0, -1.0]));
-            shrink(&mut steps, curve, d.color_detail);
+            shrink(&mut steps, curve, d.colour_detail);
             steps.push(mix(sum, i, 1.0 - amount, amount));
             steps.push(mix(l, i, 1.0, amount));
         }

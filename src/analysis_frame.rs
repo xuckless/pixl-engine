@@ -9,7 +9,7 @@
 //! image ([`LinearFrame::of_image`], already all of that). Each analysis
 //! starts from it; none reads a file of its own any more.
 
-use crate::color::{ColorSpaceRef, RenderingIntent, cms};
+use crate::color::{ColourSpaceRef, RenderingIntent, cms};
 use crate::error::PixlError;
 use crate::metadata::ImagePlanes;
 
@@ -73,8 +73,8 @@ impl LinearFrame {
     /// through the sRGB curve), not clamped.
     pub(crate) fn srgb(&self, threads: usize) -> Result<Vec<f32>, PixlError> {
         let to = match self.channels {
-            1 => cms::grey_profile_for(&ColorSpaceRef::Srgb)?,
-            _ => cms::profile_for(&ColorSpaceRef::Srgb)?,
+            1 => cms::grey_profile_for(&ColourSpaceRef::Srgb)?,
+            _ => cms::profile_for(&ColourSpaceRef::Srgb)?,
         };
         cms::linear_f32_to_space(
             &self.samples,

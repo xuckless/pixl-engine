@@ -1,12 +1,12 @@
 //! Little CMS on any ICC profile, both ways: as the profile a small TIFF
 //! carries (into sRGB, RGB and grey), and as the destination of a conversion
-//! (`ColorSpaceRef::Icc`).
+//! (`ColourSpaceRef::Icc`).
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::{
-    convert, ColorPolicy, ColorSpaceRef, ConvertRequest, InputFormat, RenderingIntent,
+    convert, ColourPolicy, ColourSpaceRef, ConvertRequest, InputFormat, RenderingIntent,
 };
 use pixl_engine_fuzz::{request, tiff_rgb8};
 
@@ -24,8 +24,8 @@ fuzz_target!(|data: &[u8]| {
     let rgb: Vec<u8> = (0..4 * 3 * 3).map(|i| (i * 29 % 256) as u8).collect();
     if let Some(file) = tiff_rgb8(4, 3, &rgb, Some(data)) {
         let _ = convert(ConvertRequest {
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent,
                 black_point_compensation: bpc,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -37,8 +37,8 @@ fuzz_target!(|data: &[u8]| {
     let untagged: Vec<u8> = (0..4 * 3 * 3).map(|i| (i * 19 % 256) as u8).collect();
     if let Some(file) = tiff_rgb8(4, 3, &untagged, None) {
         let _ = convert(ConvertRequest {
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Icc(data.to_vec()),
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Icc(data.to_vec()),
                 intent,
                 black_point_compensation: bpc,
                 gamut: pixl_engine::ConvertGamut::Clip,

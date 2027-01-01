@@ -135,7 +135,7 @@ impl Op for DeepLayer {
 mod tests {
     use super::*;
     use crate::color::grade::GradeSpace;
-    use crate::color::{ColorSpaceRef, RenderingIntent};
+    use crate::color::{ColourSpaceRef, RenderingIntent};
 
     /// The headroom a blend in PQ needs is stated on `DeepFlatten`, not here.
     #[test]
@@ -144,7 +144,7 @@ mod tests {
             blend: Blend {
                 mode: BlendMode::Multiply,
                 space: GradeSpace::Encoded {
-                    space: ColorSpaceRef::Rec2100Pq,
+                    space: ColourSpaceRef::Rec2100Pq,
                     intent: RenderingIntent::RelativeColorimetric,
                     black_point_compensation: false,
                 },

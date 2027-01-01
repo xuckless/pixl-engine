@@ -6,7 +6,7 @@
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::graph::lower::layered_files::graph_from_gif;
 use pixl_engine::graph::nodes::pipeline::SourceColour;
-use pixl_engine::{ColorSpaceRef, Time, graph::Uid};
+use pixl_engine::{ColourSpaceRef, Time, graph::Uid};
 use pixl_engine_fuzz::LIMITS;
 
 fuzz_target!(|data: &[u8]| {
@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = graph_from_gif(
         data,
         &SourceColour::Stated {
-            space: ColorSpaceRef::Srgb,
+            space: ColourSpaceRef::Srgb,
         },
         zero_delay,
         Some(&LIMITS),

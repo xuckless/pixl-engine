@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::apply::FloatFrame;
 use crate::color::hdr::primaries_of_space;
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColorSource, ColorSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
+use crate::color::{ColourSource, ColourSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
     ColourState, EvalCx, ImagePlanes, ImageValue, Inputs, Pixels, PlanCx, Rect, Referred,
@@ -132,7 +132,7 @@ pub enum SourceColour {
     /// is refused, and so is `Rec2100Hlg` (state `Hlg`).
     Stated {
         /// The space the pixels are taken to be in.
-        space: ColorSpaceRef,
+        space: ColourSpaceRef,
     },
     /// The pixels are HLG (Rec.2100), whatever the file says, and its OOTF
     /// is evaluated for a display of `display_peak_nits` (1000 per BT.2100;
@@ -163,19 +163,19 @@ impl SourceColour {
                 Ok(crate::color::resolve(
                     meta.icc.as_deref(),
                     meta.cicp,
-                    ColorSpaceRef::Srgb,
+                    ColourSpaceRef::Srgb,
                 ))
             }
             SourceColour::Stated {
-                space: ColorSpaceRef::Icc(icc),
+                space: ColourSpaceRef::Icc(icc),
             } => Ok(Resolved {
                 icc: Some(icc.clone()),
                 cicp: None,
                 space: None,
-                source: ColorSource::IccProfile,
+                source: ColourSource::IccProfile,
             }),
             SourceColour::Stated {
-                space: ColorSpaceRef::Rec2100Hlg,
+                space: ColourSpaceRef::Rec2100Hlg,
             } => Err(PixlError::invalid(
                 field,
                 "HLG's OOTF needs a display peak — state SourceColour::Hlg",
@@ -190,7 +190,7 @@ impl SourceColour {
                         "above 0 and at most 10 000 cd/m²",
                     ));
                 }
-                Ok(Resolved::known(ColorSpaceRef::Rec2100Hlg))
+                Ok(Resolved::known(ColourSpaceRef::Rec2100Hlg))
             }
         }
     }
@@ -287,8 +287,8 @@ pub(crate) fn ingest(
     // space, or an embedded PixlRGB profile byte for byte (a Scene frame's),
     // as in `color::apply`'s egress. A CICP description names primaries too.
     let known = match resolved.icc.as_deref() {
-        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColorSpaceRef::LinearPixlRgb),
-        Some(icc) if cms::is_pixlrgb(icc) => Some(ColorSpaceRef::PixlRgb),
+        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColourSpaceRef::LinearPixlRgb),
+        Some(icc) if cms::is_pixlrgb(icc) => Some(ColourSpaceRef::PixlRgb),
         Some(_) => None,
         None => resolved.space.clone(),
     };

@@ -17,7 +17,7 @@
 use super::read::Found;
 use super::{GainMapRead, MapImage};
 use crate::color::apply::FloatFrame;
-use crate::color::{Cicp, ColorSpaceRef, cms, hdr};
+use crate::color::{Cicp, ColourSpaceRef, cms, hdr};
 use crate::error::PixlError;
 use crate::image::Image;
 use crate::metadata::Meta;
@@ -36,8 +36,8 @@ pub(crate) fn apply(
     found: &Found,
     map: MapImage,
     headroom_stops: f32,
-    signal: &ColorSpaceRef,
-    fallback: ColorSpaceRef,
+    signal: &ColourSpaceRef,
+    fallback: ColourSpaceRef,
     threads: usize,
 ) -> Result<(FloatFrame, GainMapRead), PixlError> {
     let m = found.metadata.as_ref().ok_or_else(|| {
@@ -231,8 +231,8 @@ mod tests {
             &found,
             map,
             2.0,
-            &ColorSpaceRef::Rec2100Pq,
-            ColorSpaceRef::Srgb,
+            &ColourSpaceRef::Rec2100Pq,
+            ColourSpaceRef::Srgb,
             1,
         )
         .unwrap();

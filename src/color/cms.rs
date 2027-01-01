@@ -47,7 +47,7 @@ use lcms2::{
     TagSignature, ToneCurve, Transform,
 };
 
-use crate::color::{Cicp, ColorSpaceRef, RenderingIntent, Resolved, pixlrgb};
+use crate::color::{Cicp, ColourSpaceRef, RenderingIntent, Resolved, pixlrgb};
 use crate::error::PixlError;
 use crate::par;
 use crate::request::Depth;
@@ -105,35 +105,35 @@ fn rgb_profile(
 }
 
 /// Build a profile for a space the caller named.
-pub fn profile_for(space: &ColorSpaceRef) -> Result<Profile, PixlError> {
+pub fn profile_for(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
     match space {
-        ColorSpaceRef::Srgb => Ok(Profile::new_srgb()),
-        ColorSpaceRef::LinearSrgb => rgb_profile(
+        ColourSpaceRef::Srgb => Ok(Profile::new_srgb()),
+        ColourSpaceRef::LinearSrgb => rgb_profile(
             triple((0.640, 0.330), (0.300, 0.600), (0.150, 0.060)),
             &gamma_curve(1.0),
             "linear sRGB",
         ),
-        ColorSpaceRef::DisplayP3 => rgb_profile(
+        ColourSpaceRef::DisplayP3 => rgb_profile(
             triple((0.680, 0.320), (0.265, 0.690), (0.150, 0.060)),
             &srgb_curve()?,
             "Display P3",
         ),
-        ColorSpaceRef::LinearDisplayP3 => rgb_profile(
+        ColourSpaceRef::LinearDisplayP3 => rgb_profile(
             triple((0.680, 0.320), (0.265, 0.690), (0.150, 0.060)),
             &gamma_curve(1.0),
             "linear Display P3",
         ),
-        ColorSpaceRef::AdobeRgb => rgb_profile(
+        ColourSpaceRef::AdobeRgb => rgb_profile(
             triple((0.640, 0.330), (0.210, 0.710), (0.150, 0.060)),
             &gamma_curve(ADOBE_GAMMA),
             "Adobe RGB",
         ),
-        ColorSpaceRef::Rec2020 => rgb_profile(
+        ColourSpaceRef::Rec2020 => rgb_profile(
             triple((0.708, 0.292), (0.170, 0.797), (0.131, 0.046)),
             &gamma_curve(VIDEO_GAMMA),
             "Rec.2020",
         ),
-        ColorSpaceRef::Rec709 => rgb_profile(
+        ColourSpaceRef::Rec709 => rgb_profile(
             triple((0.640, 0.330), (0.300, 0.600), (0.150, 0.060)),
             &gamma_curve(VIDEO_GAMMA),
             "Rec.709",
@@ -143,23 +143,23 @@ pub fn profile_for(space: &ColorSpaceRef) -> Result<Profile, PixlError> {
         // colorants' rounding alone moves a dark channel by up to 30 16-bit
         // codes. The linear form is the working space as built (no curve
         // amplifies the rounding there, at most 6.7e-6).
-        ColorSpaceRef::PixlRgb => Profile::new_icc(&pixlrgb_icc(false)?)
+        ColourSpaceRef::PixlRgb => Profile::new_icc(&pixlrgb_icc(false)?)
             .map_err(|e| PixlError::color("build PixlRGB profile", format!("{e:?}"))),
-        ColorSpaceRef::LinearPixlRgb => pixlrgb_profile(true),
+        ColourSpaceRef::LinearPixlRgb => pixlrgb_profile(true),
         // PQ and HLG have no ICC form. Refusing here is what keeps every
         // ConvertTo out of them; the HDR paths never ask for a profile.
-        ColorSpaceRef::Rec2100Pq | ColorSpaceRef::Rec2100Hlg => Err(PixlError::color(
+        ColourSpaceRef::Rec2100Pq | ColourSpaceRef::Rec2100Hlg => Err(PixlError::color(
             "build profile",
             format!(
-                "{} has no ICC equivalent — reach it with ColorPolicy::Expand (SDR source) or Preserve / Assign / ToneMap (HDR source), not ConvertTo",
+                "{} has no ICC equivalent — reach it with ColourPolicy::Expand (SDR source) or Preserve / Assign / ToneMap (HDR source), not ConvertTo",
                 space.name()
             ),
         )),
-        ColorSpaceRef::GenericGray22 => Profile::new_gray(&D65, &gamma_curve(GREY_GAMMA))
+        ColourSpaceRef::GenericGray22 => Profile::new_gray(&D65, &gamma_curve(GREY_GAMMA))
             .map_err(|e| PixlError::color("build grey profile", format!("{e:?}"))),
         // The log spaces (E73) are grading spaces: entered and left
         // analytically ([`SpaceMove::into_named`]), never a file's.
-        ColorSpaceRef::AcesCct | ColorSpaceRef::DavinciIntermediate | ColorSpaceRef::PixlLog => {
+        ColourSpaceRef::AcesCct | ColourSpaceRef::DavinciIntermediate | ColourSpaceRef::PixlLog => {
             Err(PixlError::color(
                 "build profile",
                 format!(
@@ -168,7 +168,7 @@ pub fn profile_for(space: &ColorSpaceRef) -> Result<Profile, PixlError> {
                 ),
             ))
         }
-        ColorSpaceRef::Icc(bytes) => Profile::new_icc(bytes).map_err(|e| {
+        ColourSpaceRef::Icc(bytes) => Profile::new_icc(bytes).map_err(|e| {
             PixlError::color(
                 "parse ICC profile",
                 format!(
@@ -288,22 +288,22 @@ pub fn source_profile(resolved: &Resolved, grey: bool) -> Result<Profile, PixlEr
 /// refuses the pair outright — and the grey profile with the same curve is
 /// what `Preserve` already writes for grey through `profile_from_cicp`, so
 /// ingest and egress agree.
-pub(crate) fn grey_profile_for(space: &ColorSpaceRef) -> Result<Profile, PixlError> {
+pub(crate) fn grey_profile_for(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
     let curve = match space {
-        ColorSpaceRef::Srgb | ColorSpaceRef::DisplayP3 => srgb_curve()?,
-        ColorSpaceRef::LinearSrgb | ColorSpaceRef::LinearDisplayP3 => gamma_curve(1.0),
-        ColorSpaceRef::AdobeRgb => gamma_curve(ADOBE_GAMMA),
-        ColorSpaceRef::Rec2020 | ColorSpaceRef::Rec709 => gamma_curve(VIDEO_GAMMA),
-        ColorSpaceRef::PixlRgb => gamma_curve(pixlrgb::INTEGER_GAMMA),
-        ColorSpaceRef::LinearPixlRgb => gamma_curve(1.0),
+        ColourSpaceRef::Srgb | ColourSpaceRef::DisplayP3 => srgb_curve()?,
+        ColourSpaceRef::LinearSrgb | ColourSpaceRef::LinearDisplayP3 => gamma_curve(1.0),
+        ColourSpaceRef::AdobeRgb => gamma_curve(ADOBE_GAMMA),
+        ColourSpaceRef::Rec2020 | ColourSpaceRef::Rec709 => gamma_curve(VIDEO_GAMMA),
+        ColourSpaceRef::PixlRgb => gamma_curve(pixlrgb::INTEGER_GAMMA),
+        ColourSpaceRef::LinearPixlRgb => gamma_curve(1.0),
         // No ICC form either way; `profile_for` says so by name.
-        ColorSpaceRef::Rec2100Pq
-        | ColorSpaceRef::Rec2100Hlg
-        | ColorSpaceRef::GenericGray22
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => return profile_for(space),
-        ColorSpaceRef::Icc(_) => {
+        ColourSpaceRef::Rec2100Pq
+        | ColourSpaceRef::Rec2100Hlg
+        | ColourSpaceRef::GenericGray22
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => return profile_for(space),
+        ColourSpaceRef::Icc(_) => {
             let profile = profile_for(space)?;
             if profile.color_space() == lcms2::ColorSpaceSignature::GrayData {
                 return Ok(profile);
@@ -465,7 +465,7 @@ pub(crate) fn check_embedded(
 }
 
 /// The remedy for a call that takes no colour override (Pass 112): re-tag.
-pub(crate) const RETAG: &str = "this call takes no colour override, and PIXL won't guess which is true — re-tag the file with convert's color: ColorPolicy::Assign { to } (stating what the pixels are) and send that";
+pub(crate) const RETAG: &str = "this call takes no colour override, and PIXL won't guess which is true — re-tag the file with convert's colour: ColourPolicy::Assign { to } (stating what the pixels are) and send that";
 
 pub(crate) fn is_linear_pixlrgb(icc: &[u8]) -> bool {
     pixlrgb_icc(true).is_ok_and(|ours| ours == icc) || is_pixlrgb_form(icc, true)
@@ -557,7 +557,7 @@ fn is_srgb_form(icc: &[u8]) -> bool {
     if profile.color_space() == lcms2::ColorSpaceSignature::GrayData {
         return follows(TagSignature::GrayTRCTag);
     }
-    let (Ok(srgb), Ok(a)) = (profile_for(&ColorSpaceRef::Srgb), colorants(&profile)) else {
+    let (Ok(srgb), Ok(a)) = (profile_for(&ColourSpaceRef::Srgb), colorants(&profile)) else {
         return false;
     };
     let Ok(b) = colorants(&srgb) else {
@@ -578,24 +578,24 @@ fn is_srgb_form(icc: &[u8]) -> bool {
 
 /// A linear-transfer profile with the primaries of a named space — the space
 /// gamut compression works in before the final move into the space itself.
-pub fn linear_profile_of(space: &ColorSpaceRef) -> Result<Profile, PixlError> {
+pub fn linear_profile_of(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
     let primaries = match space {
-        ColorSpaceRef::Srgb | ColorSpaceRef::LinearSrgb | ColorSpaceRef::Rec709 => {
+        ColourSpaceRef::Srgb | ColourSpaceRef::LinearSrgb | ColourSpaceRef::Rec709 => {
             triple((0.640, 0.330), (0.300, 0.600), (0.150, 0.060))
         }
-        ColorSpaceRef::DisplayP3 | ColorSpaceRef::LinearDisplayP3 => {
+        ColourSpaceRef::DisplayP3 | ColourSpaceRef::LinearDisplayP3 => {
             triple((0.680, 0.320), (0.265, 0.690), (0.150, 0.060))
         }
-        ColorSpaceRef::AdobeRgb => triple((0.640, 0.330), (0.210, 0.710), (0.150, 0.060)),
-        ColorSpaceRef::Rec2020 | ColorSpaceRef::Rec2100Pq | ColorSpaceRef::Rec2100Hlg => {
+        ColourSpaceRef::AdobeRgb => triple((0.640, 0.330), (0.210, 0.710), (0.150, 0.060)),
+        ColourSpaceRef::Rec2020 | ColourSpaceRef::Rec2100Pq | ColourSpaceRef::Rec2100Hlg => {
             triple((0.708, 0.292), (0.170, 0.797), (0.131, 0.046))
         }
-        ColorSpaceRef::PixlRgb | ColorSpaceRef::LinearPixlRgb => return pixlrgb_profile(true),
-        ColorSpaceRef::GenericGray22
-        | ColorSpaceRef::Icc(_)
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => {
+        ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => return pixlrgb_profile(true),
+        ColourSpaceRef::GenericGray22
+        | ColourSpaceRef::Icc(_)
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => {
             return Err(PixlError::color(
                 "build linear profile",
                 format!(
@@ -827,7 +827,7 @@ pub fn to_linear_f32(
     channels: u8,
     depth: Depth,
     from: &Profile,
-    known: Option<&ColorSpaceRef>,
+    known: Option<&ColourSpaceRef>,
     threads: usize,
 ) -> Result<Vec<f32>, PixlError> {
     let in_format = int_format(channels, depth)?;
@@ -895,7 +895,7 @@ pub fn to_srgb_f32(
             depth,
             from,
             &srgb,
-            Some(&ColorSpaceRef::Srgb),
+            Some(&ColourSpaceRef::Srgb),
             threads,
             lcms,
         )? {
@@ -1085,7 +1085,7 @@ fn float_move(
 /// Called by the request's validation too, so a bad profile is refused
 /// before a byte of the source is read.
 pub(crate) fn proof_target(
-    to: &ColorSpaceRef,
+    to: &ColourSpaceRef,
 ) -> Result<(Profile, PixelFormat, usize, f32), PixlError> {
     use lcms2::ColorSpaceSignature as S;
     let target = profile_for(to).map_err(|e| PixlError::invalid("inspect.to", e))?;
@@ -1109,7 +1109,7 @@ pub(crate) fn proof_target(
 pub(crate) fn gamut_distance(
     lin: &[f32],
     channels: u8,
-    to: &ColorSpaceRef,
+    to: &ColourSpaceRef,
     intent: RenderingIntent,
     black_point_compensation: bool,
     threads: usize,
@@ -1263,7 +1263,7 @@ pub fn from_linear_f32(
     channels: u8,
     depth: Depth,
     to: &Profile,
-    known: Option<&ColorSpaceRef>,
+    known: Option<&ColourSpaceRef>,
     intent: RenderingIntent,
     black_point_compensation: bool,
     threads: usize,
@@ -1386,7 +1386,7 @@ impl SpaceMove {
     /// `profile` was built from with [`profile_for`], when it is one; `None`
     /// (or an `Icc` space) is a profile known only as a profile.
     pub fn into_space(
-        known: Option<&ColorSpaceRef>,
+        known: Option<&ColourSpaceRef>,
         profile: &Profile,
         channels: u8,
         intent: RenderingIntent,
@@ -1421,7 +1421,7 @@ impl SpaceMove {
     /// The space `profile` describes → working space: the inverse of
     /// [`SpaceMove::into_space`].
     pub fn out_of_space(
-        known: Option<&ColorSpaceRef>,
+        known: Option<&ColourSpaceRef>,
         profile: &Profile,
         channels: u8,
         intent: RenderingIntent,
@@ -1457,7 +1457,7 @@ impl SpaceMove {
     /// a log grading space (E73) analytically, any other through
     /// [`profile_for`] and [`SpaceMove::into_space`].
     pub fn into_named(
-        space: &ColorSpaceRef,
+        space: &ColourSpaceRef,
         channels: u8,
         intent: RenderingIntent,
         black_point_compensation: bool,
@@ -1484,7 +1484,7 @@ impl SpaceMove {
 
     /// The inverse of [`SpaceMove::into_named`].
     pub fn out_of_named(
-        space: &ColorSpaceRef,
+        space: &ColourSpaceRef,
         channels: u8,
         intent: RenderingIntent,
         black_point_compensation: bool,
@@ -1550,7 +1550,7 @@ enum Transfer {
 /// evaluates to exactly what [`Curve`] does at a spread of probe points. A
 /// profile that is not what `known` says keeps lcms2 rather than being
 /// computed wrongly.
-fn builtin(known: Option<&ColorSpaceRef>, profile: &Profile, channels: u8) -> Option<Transfer> {
+fn builtin(known: Option<&ColourSpaceRef>, profile: &Profile, channels: u8) -> Option<Transfer> {
     let tags: &[TagSignature] = match channels {
         3 if profile.color_space() == lcms2::ColorSpaceSignature::RgbData => &[
             TagSignature::RedTRCTag,
@@ -1580,23 +1580,23 @@ fn builtin(known: Option<&ColorSpaceRef>, profile: &Profile, channels: u8) -> Op
 }
 
 impl Transfer {
-    fn of(space: &ColorSpaceRef) -> Option<Transfer> {
+    fn of(space: &ColourSpaceRef) -> Option<Transfer> {
         match space {
-            ColorSpaceRef::Srgb | ColorSpaceRef::DisplayP3 => Some(Transfer::Srgb),
-            ColorSpaceRef::LinearSrgb | ColorSpaceRef::LinearDisplayP3 => {
+            ColourSpaceRef::Srgb | ColourSpaceRef::DisplayP3 => Some(Transfer::Srgb),
+            ColourSpaceRef::LinearSrgb | ColourSpaceRef::LinearDisplayP3 => {
                 Some(Transfer::Gamma(1.0))
             }
-            ColorSpaceRef::AdobeRgb => Some(Transfer::Gamma(ADOBE_GAMMA)),
-            ColorSpaceRef::Rec2020 | ColorSpaceRef::Rec709 => Some(Transfer::Gamma(VIDEO_GAMMA)),
-            ColorSpaceRef::PixlRgb => Some(Transfer::Gamma(pixlrgb::INTEGER_GAMMA)),
-            ColorSpaceRef::LinearPixlRgb => Some(Transfer::Gamma(1.0)),
-            ColorSpaceRef::GenericGray22 => Some(Transfer::Gamma(GREY_GAMMA)),
-            ColorSpaceRef::Rec2100Pq
-            | ColorSpaceRef::Rec2100Hlg
-            | ColorSpaceRef::Icc(_)
-            | ColorSpaceRef::AcesCct
-            | ColorSpaceRef::DavinciIntermediate
-            | ColorSpaceRef::PixlLog => None,
+            ColourSpaceRef::AdobeRgb => Some(Transfer::Gamma(ADOBE_GAMMA)),
+            ColourSpaceRef::Rec2020 | ColourSpaceRef::Rec709 => Some(Transfer::Gamma(VIDEO_GAMMA)),
+            ColourSpaceRef::PixlRgb => Some(Transfer::Gamma(pixlrgb::INTEGER_GAMMA)),
+            ColourSpaceRef::LinearPixlRgb => Some(Transfer::Gamma(1.0)),
+            ColourSpaceRef::GenericGray22 => Some(Transfer::Gamma(GREY_GAMMA)),
+            ColourSpaceRef::Rec2100Pq
+            | ColourSpaceRef::Rec2100Hlg
+            | ColourSpaceRef::Icc(_)
+            | ColourSpaceRef::AcesCct
+            | ColourSpaceRef::DavinciIntermediate
+            | ColourSpaceRef::PixlLog => None,
         }
     }
 
@@ -2057,7 +2057,7 @@ fn joined_matrix(from: &Profile, to: &Profile) -> Result<Option<Mat3>, PixlError
 /// Working space → `known`, analytically, when `known` is a built-in space
 /// and `profile` its profile.
 fn analytic_into(
-    known: Option<&ColorSpaceRef>,
+    known: Option<&ColourSpaceRef>,
     profile: &Profile,
     channels: u8,
     working: &Profile,
@@ -2078,7 +2078,7 @@ fn analytic_into(
 
 /// `known` → working space, analytically.
 fn analytic_out_of(
-    known: Option<&ColorSpaceRef>,
+    known: Option<&ColourSpaceRef>,
     profile: &Profile,
     channels: u8,
     working: &Profile,
@@ -2317,7 +2317,7 @@ pub(crate) fn direct_int_to_f32(
     in_depth: Depth,
     from: &Profile,
     to: &Profile,
-    to_known: Option<&ColorSpaceRef>,
+    to_known: Option<&ColourSpaceRef>,
     threads: usize,
     reference: impl Fn(&[u8]) -> Result<Vec<f32>, PixlError>,
 ) -> Result<Option<Vec<f32>>, PixlError> {
@@ -2366,7 +2366,7 @@ pub(crate) fn direct_int_move(
     in_depth: Depth,
     from: &Profile,
     to: &Profile,
-    to_known: Option<&ColorSpaceRef>,
+    to_known: Option<&ColourSpaceRef>,
     intent: RenderingIntent,
     black_point_compensation: bool,
     out_depth: Depth,
@@ -3127,7 +3127,7 @@ mod tests {
             icc: Some(icc),
             cicp: None,
             space: None,
-            source: crate::color::ColorSource::IccProfile,
+            source: crate::color::ColourSource::IccProfile,
         };
         let p = source_profile(&resolved, false).unwrap();
         let src = vec![-0.2f32, 1.5, 0.5, 3.0, -0.05, 0.25, 7.5, 0.0, 1e-6];
@@ -3266,27 +3266,33 @@ mod tests {
         );
         #[allow(clippy::type_complexity)]
         let spaces: [(
-            ColorSpaceRef,
+            ColourSpaceRef,
             [[f64; 3]; 3],
             f64,
             &dyn Fn(f64) -> f64,
             &dyn Fn(f64) -> f64,
         ); 8] = [
-            (ColorSpaceRef::Srgb, SRGB, 1e-12, &srgb_enc, &srgb_dec),
-            (ColorSpaceRef::LinearSrgb, SRGB, 1e-12, &linear.0, &linear.1),
-            (ColorSpaceRef::DisplayP3, P3, 1e-12, &srgb_enc, &srgb_dec),
+            (ColourSpaceRef::Srgb, SRGB, 1e-12, &srgb_enc, &srgb_dec),
             (
-                ColorSpaceRef::LinearDisplayP3,
+                ColourSpaceRef::LinearSrgb,
+                SRGB,
+                1e-12,
+                &linear.0,
+                &linear.1,
+            ),
+            (ColourSpaceRef::DisplayP3, P3, 1e-12, &srgb_enc, &srgb_dec),
+            (
+                ColourSpaceRef::LinearDisplayP3,
                 P3,
                 1e-12,
                 &linear.0,
                 &linear.1,
             ),
-            (ColorSpaceRef::Rec709, SRGB, 1e-12, &video.0, &video.1),
-            (ColorSpaceRef::AdobeRgb, ADOBE, 1e-12, &adobe.0, &adobe.1),
-            (ColorSpaceRef::Rec2020, REC2020, 1e-12, &video.0, &video.1),
+            (ColourSpaceRef::Rec709, SRGB, 1e-12, &video.0, &video.1),
+            (ColourSpaceRef::AdobeRgb, ADOBE, 1e-12, &adobe.0, &adobe.1),
+            (ColourSpaceRef::Rec2020, REC2020, 1e-12, &video.0, &video.1),
             // The published file's s15.16 colorants (Spec.lean: within 6.73e-6).
-            (ColorSpaceRef::PixlRgb, IDENTITY, 3e-5, &pixl.0, &pixl.1),
+            (ColourSpaceRef::PixlRgb, IDENTITY, 3e-5, &pixl.0, &pixl.1),
         ];
         let working = linear_working(false).unwrap();
         // Target RGB in [0, 1]³: the corners, then a fixed scatter.
@@ -3375,10 +3381,10 @@ mod tests {
         // Out of gamut: PixlRGB's own green, which no target holds.
         let green = [0.0f32, 1.0, 0.0];
         for (space, negative_kept) in [
-            (ColorSpaceRef::Srgb, true),
-            (ColorSpaceRef::DisplayP3, true),
-            (ColorSpaceRef::AdobeRgb, false),
-            (ColorSpaceRef::Rec2020, false),
+            (ColourSpaceRef::Srgb, true),
+            (ColourSpaceRef::DisplayP3, true),
+            (ColourSpaceRef::AdobeRgb, false),
+            (ColourSpaceRef::Rec2020, false),
         ] {
             let profile = profile_for(&space).unwrap();
             let f = from_linear_f32(
@@ -3401,15 +3407,15 @@ mod tests {
     #[test]
     fn every_built_in_space_builds_and_serialises() {
         for space in [
-            ColorSpaceRef::Srgb,
-            ColorSpaceRef::LinearSrgb,
-            ColorSpaceRef::DisplayP3,
-            ColorSpaceRef::AdobeRgb,
-            ColorSpaceRef::Rec2020,
-            ColorSpaceRef::PixlRgb,
-            ColorSpaceRef::LinearPixlRgb,
-            ColorSpaceRef::GenericGray22,
-            ColorSpaceRef::LinearDisplayP3,
+            ColourSpaceRef::Srgb,
+            ColourSpaceRef::LinearSrgb,
+            ColourSpaceRef::DisplayP3,
+            ColourSpaceRef::AdobeRgb,
+            ColourSpaceRef::Rec2020,
+            ColourSpaceRef::PixlRgb,
+            ColourSpaceRef::LinearPixlRgb,
+            ColourSpaceRef::GenericGray22,
+            ColourSpaceRef::LinearDisplayP3,
         ] {
             let name = space.name();
             let profile = profile_for(&space).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -3432,7 +3438,7 @@ mod tests {
 
     #[test]
     fn a_profile_id_is_recomputed_over_the_reproducible_header() {
-        let mut profile = profile_for(&ColorSpaceRef::DisplayP3).unwrap();
+        let mut profile = profile_for(&ColourSpaceRef::DisplayP3).unwrap();
         profile.set_default_profile_id();
         // Little CMS's own ID over its own bytes is the rule `profile_id`
         // follows, so the two agree before anything is patched…
@@ -3448,7 +3454,7 @@ mod tests {
 
     #[test]
     fn linear_round_trip_preserves_mid_grey() {
-        let srgb = profile_for(&ColorSpaceRef::Srgb).unwrap();
+        let srgb = profile_for(&ColourSpaceRef::Srgb).unwrap();
         let linear = to_linear_f32(&[128, 128, 128], 3, Depth::Eight, &srgb, None, 1).unwrap();
         // sRGB 128 is roughly 21.6% of the way up in linear light, nowhere near 50%.
         assert!(
@@ -3608,15 +3614,15 @@ mod tests {
 
     // ── threads and the analytic moves ───────────────────────────────────────
 
-    const BUILT_IN_RGB: [ColorSpaceRef; 8] = [
-        ColorSpaceRef::Srgb,
-        ColorSpaceRef::LinearSrgb,
-        ColorSpaceRef::DisplayP3,
-        ColorSpaceRef::AdobeRgb,
-        ColorSpaceRef::Rec2020,
-        ColorSpaceRef::PixlRgb,
-        ColorSpaceRef::LinearPixlRgb,
-        ColorSpaceRef::LinearDisplayP3,
+    const BUILT_IN_RGB: [ColourSpaceRef; 8] = [
+        ColourSpaceRef::Srgb,
+        ColourSpaceRef::LinearSrgb,
+        ColourSpaceRef::DisplayP3,
+        ColourSpaceRef::AdobeRgb,
+        ColourSpaceRef::Rec2020,
+        ColourSpaceRef::PixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearDisplayP3,
     ];
 
     const INTENTS: [RenderingIntent; 4] = [
@@ -3685,10 +3691,10 @@ mod tests {
     /// Every grey profile the engine builds from a space: `GenericGray22`,
     /// and each built-in RGB space's curve on one channel (what an untagged
     /// grey file, or an RGB source reduced to grey, is described by).
-    fn grey_profiles() -> Vec<(ColorSpaceRef, Profile)> {
+    fn grey_profiles() -> Vec<(ColourSpaceRef, Profile)> {
         let mut out = vec![(
-            ColorSpaceRef::GenericGray22,
-            profile_for(&ColorSpaceRef::GenericGray22).unwrap(),
+            ColourSpaceRef::GenericGray22,
+            profile_for(&ColourSpaceRef::GenericGray22).unwrap(),
         )];
         for space in BUILT_IN_RGB {
             let profile = grey_profile_for(&space).unwrap();
@@ -3867,7 +3873,7 @@ mod tests {
             z ^= z << 17;
             specials.push(((z >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 1.0);
         }
-        for space in BUILT_IN_RGB.iter().chain([&ColorSpaceRef::GenericGray22]) {
+        for space in BUILT_IN_RGB.iter().chain([&ColourSpaceRef::GenericGray22]) {
             let Some(transfer) = Transfer::of(space) else {
                 panic!("{} is built in", space.name());
             };
@@ -3957,9 +3963,9 @@ mod tests {
         let profiles = [
             (
                 "Display P3",
-                profile_for(&ColorSpaceRef::DisplayP3).unwrap(),
+                profile_for(&ColourSpaceRef::DisplayP3).unwrap(),
             ),
-            ("Adobe RGB", profile_for(&ColorSpaceRef::AdobeRgb).unwrap()),
+            ("Adobe RGB", profile_for(&ColourSpaceRef::AdobeRgb).unwrap()),
             ("Apple-like P3", embedded([&apple, &apple, &apple])),
             ("tabulated", embedded([&table, &table, &table])),
         ];
@@ -3975,7 +3981,7 @@ mod tests {
                     depth,
                     from,
                     &srgb,
-                    Some(&ColorSpaceRef::Srgb),
+                    Some(&ColourSpaceRef::Srgb),
                     4,
                     |b: &[u8]| to_srgb_f32_lcms(b, 3, depth, from, &srgb, 4),
                 )
@@ -4286,7 +4292,7 @@ mod tests {
                         depth,
                         &p3,
                         &srgb,
-                        Some(&ColorSpaceRef::Srgb),
+                        Some(&ColourSpaceRef::Srgb),
                         threads,
                         |b: &[u8]| to_srgb_f32_lcms(b, 3, depth, &p3, &srgb, threads),
                     )
@@ -4385,13 +4391,13 @@ mod tests {
     #[test]
     fn the_model_ingest_keeps_little_cms_where_it_must() {
         let srgb = Profile::new_srgb();
-        let p3 = profile_for(&ColorSpaceRef::DisplayP3).unwrap();
+        let p3 = profile_for(&ColourSpaceRef::DisplayP3).unwrap();
         let small = codes(1000, Depth::Eight, 7);
         assert_eq!(
             bits(&to_srgb_f32(&small, 3, Depth::Eight, &p3, 3).unwrap()),
             bits(&to_srgb_f32_lcms(&small, 3, Depth::Eight, &p3, &srgb, 3).unwrap())
         );
-        let grey = profile_for(&ColorSpaceRef::GenericGray22).unwrap();
+        let grey = profile_for(&ColourSpaceRef::GenericGray22).unwrap();
         let g: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
         assert_eq!(
             bits(&to_srgb_f32(&g, 1, Depth::Eight, &grey, 3).unwrap()),
@@ -4408,7 +4414,7 @@ mod tests {
     fn what_leaves_zero_to_one_is_what_little_cms_gives() {
         // Not a clip to 0..=1: the parametric curves are unbounded above, the
         // pure gammas zero a negative, the sRGB toe carries one through.
-        let enc = |space: ColorSpaceRef, v: f32| {
+        let enc = |space: ColourSpaceRef, v: f32| {
             let profile = profile_for(&space).unwrap();
             let mv = SpaceMove::into_space(
                 Some(&space),
@@ -4422,17 +4428,17 @@ mod tests {
             mv.apply(&mut px, 1).unwrap();
             px[0]
         };
-        assert!(enc(ColorSpaceRef::Srgb, 2.0) > 1.2);
-        assert!(enc(ColorSpaceRef::Rec2020, 2.0) > 1.2);
-        assert!(enc(ColorSpaceRef::Srgb, -0.01) < -0.1);
-        assert_eq!(enc(ColorSpaceRef::AdobeRgb, -0.01), 0.0);
-        assert_eq!(enc(ColorSpaceRef::Rec2020, -0.01), 0.0);
-        assert!(enc(ColorSpaceRef::LinearSrgb, -0.01) < 0.0);
+        assert!(enc(ColourSpaceRef::Srgb, 2.0) > 1.2);
+        assert!(enc(ColourSpaceRef::Rec2020, 2.0) > 1.2);
+        assert!(enc(ColourSpaceRef::Srgb, -0.01) < -0.1);
+        assert_eq!(enc(ColourSpaceRef::AdobeRgb, -0.01), 0.0);
+        assert_eq!(enc(ColourSpaceRef::Rec2020, -0.01), 0.0);
+        assert!(enc(ColourSpaceRef::LinearSrgb, -0.01) < 0.0);
     }
 
     #[test]
     fn a_threaded_move_gives_one_threads_bytes() {
-        let srgb = profile_for(&ColorSpaceRef::Srgb).unwrap();
+        let srgb = profile_for(&ColourSpaceRef::Srgb).unwrap();
         // Runs of repeated pixels exercise exactly what the cache memoises.
         let mut z = 0x9E37_79B9_7F4A_7C15u64;
         let mut src16 = Vec::new();
@@ -4448,7 +4454,7 @@ mod tests {
             }
         }
         // Through lcms2 and analytically.
-        for known in [None, Some(&ColorSpaceRef::Srgb)] {
+        for known in [None, Some(&ColourSpaceRef::Srgb)] {
             let lin1 = to_linear_f32(&src16, 3, Depth::Sixteen, &srgb, known, 1).unwrap();
             let lin7 = to_linear_f32(&src16, 3, Depth::Sixteen, &srgb, known, 7).unwrap();
             assert!(lin1 == lin7);
@@ -4533,11 +4539,11 @@ mod tests {
             icc: Some(grey),
             cicp: None,
             space: None,
-            source: crate::color::ColorSource::IccProfile,
+            source: crate::color::ColourSource::IccProfile,
         };
         let e = source_profile(&resolved, false).unwrap_err();
         assert!(
-            matches!(&e, PixlError::Color { operation, detail }
+            matches!(&e, PixlError::Colour { operation, detail }
                 if operation == "embedded ICC profile" && detail.contains("Gray data")),
             "{e:?}"
         );
@@ -4545,7 +4551,7 @@ mod tests {
 
     #[test]
     fn a_round_trip_into_a_grade_space_and_back_is_near_lossless() {
-        let space = ColorSpaceRef::DisplayP3;
+        let space = ColourSpaceRef::DisplayP3;
         let p3 = profile_for(&space).unwrap();
         let lin: Vec<f32> = (0..=255u32)
             .flat_map(|i| {
@@ -4572,16 +4578,16 @@ mod tests {
     /// space: an ICC one, an unnamed one and a mislabelled one keep Little CMS.
     #[test]
     fn an_icc_profile_and_a_mislabelled_profile_keep_little_cms() {
-        let icc = icc_bytes(&profile_for(&ColorSpaceRef::DisplayP3).unwrap()).unwrap();
-        let icc = ColorSpaceRef::Icc(icc);
+        let icc = icc_bytes(&profile_for(&ColourSpaceRef::DisplayP3).unwrap()).unwrap();
+        let icc = ColourSpaceRef::Icc(icc);
         let p3 = profile_for(&icc).unwrap();
-        let adobe = profile_for(&ColorSpaceRef::AdobeRgb).unwrap();
+        let adobe = profile_for(&ColourSpaceRef::AdobeRgb).unwrap();
         for (name, known, profile) in [
             ("an ICC profile", Some(&icc), &p3),
             ("no name", None, &p3),
             (
                 "Adobe RGB said to be sRGB",
-                Some(&ColorSpaceRef::Srgb),
+                Some(&ColourSpaceRef::Srgb),
                 &adobe,
             ),
         ] {
@@ -4589,9 +4595,9 @@ mod tests {
                 .unwrap();
             assert!(!mv.is_analytic(), "{name}");
         }
-        let grey = profile_for(&ColorSpaceRef::GenericGray22).unwrap();
+        let grey = profile_for(&ColourSpaceRef::GenericGray22).unwrap();
         let mv = SpaceMove::out_of_space(
-            Some(&ColorSpaceRef::Srgb),
+            Some(&ColourSpaceRef::Srgb),
             &grey,
             1,
             RenderingIntent::RelativeColorimetric,

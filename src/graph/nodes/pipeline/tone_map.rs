@@ -2,7 +2,7 @@
 //! moved into Rec.2020, in cd/m² (1.0 = 203), through `operator` and
 //! `mode` from `source_peak_nits` to `target_peak_nits`, which becomes
 //! SDR white; back in PixlRGB with no headroom. Per pixel. Replaces
-//! `ColorPolicy::ToneMap`'s operator (`apply::tone_map_tail`).
+//! `ColourPolicy::ToneMap`'s operator (`apply::tone_map_tail`).
 
 use serde::{Deserialize, Serialize};
 

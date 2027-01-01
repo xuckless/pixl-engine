@@ -83,14 +83,14 @@ fn working_profile(grey: bool) -> lcms2::Profile {
 }
 
 /// The profile `cms::profile_for` builds for a built-in space.
-fn dest_profile(space: &ColorSpaceRef) -> lcms2::Profile {
+fn dest_profile(space: &ColourSpaceRef) -> lcms2::Profile {
     let one = |p: lcms2::CIExyYTRIPLE, curve: lcms2::ToneCurve| rgb(&p, [&curve, &curve, &curve]);
     match space {
-        ColorSpaceRef::Srgb => lcms2::Profile::new_srgb(),
-        ColorSpaceRef::LinearSrgb => one(srgb_primaries(), gamma(1.0)),
-        ColorSpaceRef::DisplayP3 => one(p3(), srgb_curve()),
-        ColorSpaceRef::LinearDisplayP3 => one(p3(), gamma(1.0)),
-        ColorSpaceRef::AdobeRgb => one(
+        ColourSpaceRef::Srgb => lcms2::Profile::new_srgb(),
+        ColourSpaceRef::LinearSrgb => one(srgb_primaries(), gamma(1.0)),
+        ColourSpaceRef::DisplayP3 => one(p3(), srgb_curve()),
+        ColourSpaceRef::LinearDisplayP3 => one(p3(), gamma(1.0)),
+        ColourSpaceRef::AdobeRgb => one(
             lcms2::CIExyYTRIPLE {
                 Red: xy(0.640, 0.330),
                 Green: xy(0.210, 0.710),
@@ -98,8 +98,8 @@ fn dest_profile(space: &ColorSpaceRef) -> lcms2::Profile {
             },
             gamma(563.0 / 256.0),
         ),
-        ColorSpaceRef::Rec709 => one(srgb_primaries(), gamma(2.4)),
-        ColorSpaceRef::Rec2020 => one(
+        ColourSpaceRef::Rec709 => one(srgb_primaries(), gamma(2.4)),
+        ColourSpaceRef::Rec2020 => one(
             lcms2::CIExyYTRIPLE {
                 Red: xy(0.708, 0.292),
                 Green: xy(0.170, 0.797),
@@ -111,21 +111,21 @@ fn dest_profile(space: &ColorSpaceRef) -> lcms2::Profile {
         // (`docs/pixlrgb/PixlRGB.icc`, byte-identical to what PIXL
         // writes), so the destination's colorants are the ICC's s15.16
         // values, not a fresh profile's in-memory doubles.
-        ColorSpaceRef::PixlRgb => lcms2::Profile::new_icc(
+        ColourSpaceRef::PixlRgb => lcms2::Profile::new_icc(
             &std::fs::read(
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/pixlrgb/PixlRGB.icc"),
             )
             .unwrap(),
         )
         .unwrap(),
-        ColorSpaceRef::LinearPixlRgb => one(pixlrgb_primaries(), gamma(1.0)),
-        ColorSpaceRef::GenericGray22 => lcms2::Profile::new_gray(&d65(), &gamma(2.2)).unwrap(),
-        ColorSpaceRef::Rec2100Pq
-        | ColorSpaceRef::Rec2100Hlg
-        | ColorSpaceRef::Icc(_)
-        | ColorSpaceRef::AcesCct
-        | ColorSpaceRef::DavinciIntermediate
-        | ColorSpaceRef::PixlLog => panic!("no built-in destination profile for {space:?}"),
+        ColourSpaceRef::LinearPixlRgb => one(pixlrgb_primaries(), gamma(1.0)),
+        ColourSpaceRef::GenericGray22 => lcms2::Profile::new_gray(&d65(), &gamma(2.2)).unwrap(),
+        ColourSpaceRef::Rec2100Pq
+        | ColourSpaceRef::Rec2100Hlg
+        | ColourSpaceRef::Icc(_)
+        | ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog => panic!("no built-in destination profile for {space:?}"),
     }
 }
 
@@ -139,7 +139,7 @@ struct Written {
 }
 
 fn written() -> Vec<Written> {
-    let pixl = |space: ColorSpaceRef| dest_profile(&space).icc().unwrap();
+    let pixl = |space: ColourSpaceRef| dest_profile(&space).icc().unwrap();
     let srgb = srgb_curve();
     let sampled = lcms2::ToneCurve::new_tabulated(
         &(0..1024)
@@ -184,31 +184,31 @@ fn written() -> Vec<Written> {
     vec![
         Written {
             name: "PIXL's sRGB",
-            icc: pixl(ColorSpaceRef::Srgb),
+            icc: pixl(ColourSpaceRef::Srgb),
             channels: 3,
             analytic: true,
         },
         Written {
             name: "PIXL's Display P3",
-            icc: pixl(ColorSpaceRef::DisplayP3),
+            icc: pixl(ColourSpaceRef::DisplayP3),
             channels: 3,
             analytic: true,
         },
         Written {
             name: "PIXL's Adobe RGB",
-            icc: pixl(ColorSpaceRef::AdobeRgb),
+            icc: pixl(ColourSpaceRef::AdobeRgb),
             channels: 3,
             analytic: true,
         },
         Written {
             name: "PIXL's Rec.2020",
-            icc: pixl(ColorSpaceRef::Rec2020),
+            icc: pixl(ColourSpaceRef::Rec2020),
             channels: 3,
             analytic: true,
         },
         Written {
             name: "PIXL's linear sRGB",
-            icc: pixl(ColorSpaceRef::LinearSrgb),
+            icc: pixl(ColourSpaceRef::LinearSrgb),
             channels: 3,
             analytic: true,
         },
@@ -581,7 +581,7 @@ fn the_a2b0_near_miss_is_read_through_its_pipeline() {
 
 #[test]
 fn the_ingest_is_the_same_at_any_thread_count() {
-    let icc = dest_profile(&ColorSpaceRef::DisplayP3).icc().unwrap();
+    let icc = dest_profile(&ColourSpaceRef::DisplayP3).icc().unwrap();
     for depth in [Depth::Eight, Depth::Sixteen] {
         let src = samples(3, depth);
         let width = 500;
@@ -672,7 +672,7 @@ fn own_samples(path: &Path, sample: PixelSample) -> Option<(Vec<u8>, u32, u32, u
         FileSource::Path(path_str.clone()),
         info.input,
         SourceColour::Stated {
-            space: ColorSpaceRef::LinearPixlRgb,
+            space: ColourSpaceRef::LinearPixlRgb,
         },
         gain_map,
         8,
@@ -787,14 +787,14 @@ fn little_cms_floats(files: Vec<PathBuf>) {
 const MAX_RELATIVE: f64 = 1e-6;
 const MAX_DE2000: f64 = 0.01;
 
-const DESTINATIONS: [ColorSpaceRef; 7] = [
-    ColorSpaceRef::Srgb,
-    ColorSpaceRef::DisplayP3,
-    ColorSpaceRef::AdobeRgb,
-    ColorSpaceRef::Rec2020,
-    ColorSpaceRef::LinearSrgb,
-    ColorSpaceRef::LinearDisplayP3,
-    ColorSpaceRef::PixlRgb,
+const DESTINATIONS: [ColourSpaceRef; 7] = [
+    ColourSpaceRef::Srgb,
+    ColourSpaceRef::DisplayP3,
+    ColourSpaceRef::AdobeRgb,
+    ColourSpaceRef::Rec2020,
+    ColourSpaceRef::LinearSrgb,
+    ColourSpaceRef::LinearDisplayP3,
+    ColourSpaceRef::PixlRgb,
 ];
 
 const INTENTS: [RenderingIntent; 4] = [
@@ -889,7 +889,7 @@ fn base_request(source: Source, input: InputFormat) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -931,12 +931,12 @@ fn graph_written(report: ConvertGraphReport) -> Vec<u8> {
 
 fn graph_to_f32(
     png: &[u8],
-    to: &ColorSpaceRef,
+    to: &ColourSpaceRef,
     intent: RenderingIntent,
     bpc: bool,
 ) -> Result<Vec<f32>, PixlError> {
     let mut req = base_request(Source::Bytes(png.to_vec()), InputFormat::Png);
-    req.color = ColorPolicy::ConvertTo {
+    req.colour = ColourPolicy::ConvertTo {
         to: to.clone(),
         intent,
         black_point_compensation: bpc,
@@ -977,7 +977,7 @@ fn the_no_grade_f32_move_is_inside_the_bar() {
             sources.push((p.name.to_string(), p.icc.clone(), depth, src));
         }
     }
-    let srgb = dest_profile(&ColorSpaceRef::Srgb).icc().unwrap();
+    let srgb = dest_profile(&ColourSpaceRef::Srgb).icc().unwrap();
     sources.push((
         "untagged (sRGB)".into(),
         srgb,
@@ -1050,9 +1050,9 @@ fn a_no_grade_f32_convert_is_little_cms_floats() {
         if info.depth != Depth::Sixteen {
             continue;
         }
-        let to = ColorSpaceRef::DisplayP3;
+        let to = ColourSpaceRef::DisplayP3;
         let mut req = base_request(Source::Path(path_str.clone()), info.input);
-        req.color = ColorPolicy::ConvertTo {
+        req.colour = ColourPolicy::ConvertTo {
             to: to.clone(),
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,

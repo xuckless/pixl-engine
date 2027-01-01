@@ -58,8 +58,8 @@ mod tag {
 /// - `tone_curve`: DNG's RGB tone on the master, after retouching and
 ///   before the grade (where `master.look` runs), on each colour's channels
 ///   clamped to `0..=1` with only the change added. It needs
-///   `ColorPolicy::Master` with `headroom: false` and `look: Colorimetric`
-///   (refused by `raw.colour.tone_curve`, and by `color.look` beside PIXL's
+///   `ColourPolicy::Master` with `headroom: false` and `look: Colorimetric`
+///   (refused by `raw.colour.tone_curve`, and by `colour.look` beside PIXL's
 ///   look, which has a curve of its own): DNG's curve ends at white, and an
 ///   HDR master holds light above it.
 /// - `baseline_exposure_offset`: not applied; read back for the host, which

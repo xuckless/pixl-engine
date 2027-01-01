@@ -161,7 +161,7 @@ fn scene(colour: CameraColour) -> RawMode {
     }
 }
 
-fn request(raw: Vec<u8>, mode: RawMode, color: ColorPolicy, threads: u32) -> ConvertRequest {
+fn request(raw: Vec<u8>, mode: RawMode, colour: ColourPolicy, threads: u32) -> ConvertRequest {
     let depth = match mode {
         RawMode::Scene { .. } => Some(Depth::F32),
         _ => None,
@@ -184,7 +184,7 @@ fn request(raw: Vec<u8>, mode: RawMode, color: ColorPolicy, threads: u32) -> Con
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color,
+        colour,
         raw: Some(mode),
         upscaler: None,
         grade: None,
@@ -268,7 +268,7 @@ fn decode_file(input: InputFormat, bytes: Vec<u8>) -> (u32, u32, Vec<f32>) {
                 source: FileSource::Key("src".into()),
                 input,
                 colour: SourceColour::Stated {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
@@ -350,8 +350,8 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
     f
 }
 
-fn master(headroom: bool, look: RawLook) -> ColorPolicy {
-    ColorPolicy::Master {
+fn master(headroom: bool, look: RawLook) -> ColourPolicy {
+    ColourPolicy::Master {
         headroom,
         peak: MasterPeak::Measured,
         ceiling: headroom.then_some(Ceiling::Nits(1000.0)),
@@ -363,14 +363,14 @@ fn master(headroom: bool, look: RawLook) -> ColorPolicy {
 }
 
 /// The output's bytes and the report.
-fn develop(mode: RawMode, color: ColorPolicy, threads: u32) -> (Vec<u8>, ConvertReport) {
-    let color = match color {
-        ColorPolicy::Preserve => ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+fn develop(mode: RawMode, colour: ColourPolicy, threads: u32) -> (Vec<u8>, ConvertReport) {
+    let colour = match colour {
+        ColourPolicy::Preserve => ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
         other => other,
     };
-    let report = convert(request(dng(96, 64), mode, color, threads)).unwrap();
+    let report = convert(request(dng(96, 64), mode, colour, threads)).unwrap();
     (report.output.clone().unwrap(), report)
 }
 
@@ -378,12 +378,12 @@ fn develop(mode: RawMode, color: ColorPolicy, threads: u32) -> (Vec<u8>, Convert
 fn a_dcp_with_only_matrices_develops_as_the_same_matrices_stated() {
     let (stated, _) = develop(
         scene(CameraColour::Stated(camera())),
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
         3,
     );
     let (dcp, report) = develop(
         scene(CameraColour::Dcp(Box::new(profile()))),
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
         3,
     );
     assert_eq!(floats(&stated), floats(&dcp));
@@ -396,7 +396,7 @@ fn a_dcp_with_only_matrices_develops_as_the_same_matrices_stated() {
 fn an_identity_table_is_not_run() {
     let (plain, _) = develop(
         scene(CameraColour::Dcp(Box::new(profile()))),
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
         2,
     );
     let mut p = profile();
@@ -405,7 +405,7 @@ fn an_identity_table_is_not_run() {
     p.look_table_encoding = TableEncoding::Srgb;
     let (identity, report) = develop(
         scene(CameraColour::Dcp(Box::new(p))),
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
         2,
     );
     assert_eq!(floats(&plain), floats(&identity));
@@ -750,7 +750,7 @@ fn a_tone_curve_renders_an_sdr_master() {
 
     // A region is that render cut (with the master's peak and reach stated
     // explicitly so the plan is the same for both areas).
-    let stated = ColorPolicy::Master {
+    let stated = ColourPolicy::Master {
         headroom: false,
         peak: MasterPeak::Nits(203.0),
         ceiling: None,
@@ -798,7 +798,7 @@ fn a_dcp_is_refused_by_field_where_it_cannot_run() {
         field(convert(request(
             dng(16, 16),
             scene(dcp(&curve)),
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
             1
         ))),
         "raw.colour.tone_curve"
@@ -821,7 +821,7 @@ fn a_dcp_is_refused_by_field_where_it_cannot_run() {
             master(false, RawLook::Pixl { version: 2 }),
             1
         ))),
-        "color.look"
+        "colour.look"
     );
     // Tables under Develop.
     let mut tables = profile();
@@ -841,7 +841,7 @@ fn a_dcp_is_refused_by_field_where_it_cannot_run() {
         field(convert(request(
             dng(16, 16),
             develop,
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
             1
         ))),
         "raw.colour"
@@ -854,7 +854,7 @@ fn a_dcp_is_refused_by_field_where_it_cannot_run() {
         field(convert(request(
             dng(16, 16),
             scene(dcp(&bad)),
-            ColorPolicy::Preserve,
+            ColourPolicy::Preserve,
             1
         ))),
         "raw.colour.hue_sat_maps[0]"

@@ -4,7 +4,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 
 ### The master (`src/color/master.rs`)
 
-`ColorPolicy::Master { headroom: bool, peak: MasterPeak, ceiling:
+`ColourPolicy::Master { headroom: bool, peak: MasterPeak, ceiling:
 Option<Ceiling>, reach: MasterReach, look: RawLook }` is the one built-in path
 Its numbers are the engine's own,
 every one in `master.rs`; the master's node lines (`HeadroomCeiling`,
@@ -31,12 +31,12 @@ step used.
   out (all transparent → white, noted); a peak in the first bin above white
   counts as white (`above_white`). `MasterPeak::Nits(n)` states it instead (a
   preview's figure, so a region renders as the whole does); a region with
-  `Measured` is refused by `color.peak`.
+  `Measured` is refused by `colour.peak`.
 - **The ceiling** (headroom on): `Ceiling::Peak` (the peak, at least white) or
   `Nits` (203–10 000). The master is held to it in Rec.2020's primaries
   (`master::hold`): a peak above it rolls off from the peak
   (`HdrLimit::Rolloff`, BT.2390's largest knee), otherwise a clip at it. It is
-  what `color.limit` reports.
+  what `colour.limit` reports.
 - **The display tone map v2** (`master::hold`; v0 was BT.2390 per
   channel, v1 the roll-off on luminance alone, which cost chroma near white).
   The roll-off runs on `n = Y + 0.5 × (max(o, Y) − Y)` in the output's
@@ -88,11 +88,11 @@ step used.
     (`with_headroom_a_float_sink_gets_the_master_in_linear_pixlrgb`). A float reader needs ICC support.
   - **On, an SDR-only sink** (WebP, integer TIFF): the base, noted.
 - **Refused beside it** (`request::validate_master`): `hdr`, `sdr`, `gain_map`
-  (the policy reads a map itself), `encode.gain_map`, the DNG sinks (`color`),
+  (the policy reads a map itself), `encode.gain_map`, the DNG sinks (`colour`),
   `Resampler::Ai`, `metadata.icc` false (but for `inspect`), a region with
-  `Measured` (`color.peak`), a ceiling with headroom off or none with it on
-  (`color.ceiling`), a region with a measured reach where the gamut step runs
-  (`color.reach`), an unknown look version (`color.look`), an AVIF grid with
+  `Measured` (`colour.peak`), a ceiling with headroom off or none with it on
+  (`colour.ceiling`), a region with a measured reach where the gamut step runs
+  (`colour.reach`), an unknown look version (`colour.look`), an AVIF grid with
   headroom on (`encode.tiling`). Resampling is always in linear light in the
   graph. `inspect` works: the mask planes, and `Headroom` with white 203, after
   the ceiling.
@@ -135,7 +135,7 @@ step used.
     knee keeps its bits. If the moved point bulges out of the cube (near a
     corner), the line's first exit is taken.
   - **A region** states the reach (`MasterReach::Stated(1..=64)`, as
-    `MasterPeak::Nits` states the peak), refused by `color.reach` only
+    `MasterPeak::Nits` states the peak), refused by `colour.reach` only
     where the step runs. The CLI prints the reach with `{}` so it reads
     back as the same `f32`. A copied master reports reach 1, not measured.
   - **Reported:** the `GamutCompression` node's `NodeReport.detail` gives the
@@ -180,8 +180,8 @@ step used.
 
   - **`Ceiling::Display { white_nits, peak_nits }`** resolves in
     `ceiling_nits` to `WHITE_NITS · (P/W)`, exactly `Nits` of it, byte for
-    byte. It is refused by `color.ceiling.white_nits`,
-    `color.ceiling.peak_nits` (P > W) and `color.ceiling` (≤ 10 000).
+    byte. It is refused by `colour.ceiling.white_nits`,
+    `colour.ceiling.peak_nits` (P > W) and `colour.ceiling` (≤ 10 000).
     `ceiling_nits` resolves W, P and `H = P/W` to the ceiling, which the
     `HeadroomCeiling` node's detail states. The master's white and the
     effects' scale never move: only the ceiling does.
@@ -222,8 +222,8 @@ step used.
         own loss line (1 quantisation).
     - At the output's size with headroom off it is the output byte for byte.
     - RGBA when the output has alpha; 1 thread = 7.
-    - Refused: grey, `inspect`, making a cache (`color.companion`), size 0,
-      `Ai`, a region with a measured reach (`color.reach`).
+    - Refused: grey, `inspect`, making a cache (`colour.companion`), size 0,
+      `Ai`, a region with a measured reach (`colour.reach`).
     - `MasterPlan::may_copy` is false with a companion.
   - **Checked**: PNG (`cICP`, `cLLI`), JXL, AVIF (base nclx 12/13, the
     tmap's alternate 9/16) and `Pixels` (the report) state CICP. TIFF has
@@ -253,9 +253,9 @@ step used.
   tone). Refused by `HueSatMap::check`: 0 hue or value divisions, fewer
   than 2 saturation divisions, the wrong entry count, a non-finite entry.
   A `.dcp` can be read into them.
-- **Named, never defaulted:** `ColorPolicy::Master { look: RawLook::
+- **Named, never defaulted:** `ColourPolicy::Master { look: RawLook::
   Colorimetric | Pixl { version } }` (an unknown version refused by
-  `color.look`), Playroom choosing per photo (RAW on,
+  `colour.look`), Playroom choosing per photo (RAW on,
   other sources off). It runs on the linear master, unclamped, after
   retouching and before the grade, so it reaches HDR and SDR outputs alike:
   the table on any source, the tone curve only on a RAW developed in
@@ -299,13 +299,13 @@ same each time, and costs most on a RAW or a 48 MP HEIC. The cache holds the
 master at that point, and **a render from it is the render from the original,
 byte for byte.**
 - **Making it:** `convert` with `encode: Encode::MasterCache { effort, threads
-  }` and `color: Master` runs to **the seam** and writes a lossless float JPEG
+  }` and `colour: Master` runs to **the seam** and writes a lossless float JPEG
   XL (IEEE single; linear PixlRGB by PIXL's profile alone, no CICP,
   `intensity_target` 203, so a plain JXL reader sees the master's floats,
   alpha included) with a `pixl` box. Refused by name: every field past the
   seam (`grade`, `retouch`, `region`, `resize`, `upscaler`, `overlays`,
   `output_sharpen`, `inspect`, `measure`, `sdr`, `dither`,
-  `framing.rotate_degrees`/`crop`/`transform`/`outside`), `color` other than
+  `framing.rotate_degrees`/`crop`/`transform`/`outside`), `colour` other than
   `Master`, `metadata` other than `preserve_all()` (the box keeps every block;
   the render's policy chooses), a cache as the source. A `pixel.depth` other
   than F32 is the sink's `Unsupported`.

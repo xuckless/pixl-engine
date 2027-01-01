@@ -7,7 +7,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
 This is the part that earns its complexity. Colour is resolved, carried and — when
 asked — transformed. It is never assumed silently.
 
-**Resolution order**, reported in `SourceInfo::color_source`:
+**Resolution order**, reported in `SourceInfo::colour_source`:
 embedded ICC profile → CICP code points → the format's documented default (sRGB,
 reported as `Assumed` so a caller can tell "the file says sRGB" from "nothing
 said"). Grey pixels whose resolved space is an RGB one (an untagged grey file,
@@ -20,13 +20,13 @@ profile with that space's curve (`cms::source_profile`), which is also what
 PIXL's linear PixlRGB profile describes a grey frame too. Anything else (an
 RGB JPEG with a grey profile, a grey PNG with an RGB one, a CMYK or Lab
 profile, a device link, an abstract or named-colour profile) is refused
-right after the decode, before Little CMS is asked: by `color` in `convert`
+right after the decode, before Little CMS is asked: by `colour` in `convert`
 unless it is `Assign` (the override, which never reads the profile), by
 `encode` on the JPEG repacks, by `source` on every call with no colour
 override, by `overlays[i].source.*` for an overlay. `source_profile` keeps a
 backstop (`Color { "embedded ICC profile" }`).
 
-**`ColorPolicy`:**
+**`ColourPolicy`:**
 
 | Policy | Pixels | Output tag |
 |---|---|---|
@@ -131,7 +131,7 @@ that is the test.
 An HDR source into an HDR-capable sink under `Preserve` stays HDR: AVIF via
 a real `nclx` box, JXL via its colour encoding, PNG via a `cICP` chunk.
 
-**Two HDR spaces can be named**, `ColorSpaceRef::Rec2100Pq` and `Rec2100Hlg`.
+**Two HDR spaces can be named**, `ColourSpaceRef::Rec2100Pq` and `Rec2100Hlg`.
 No ICC profile describes them, so `cms::profile_for` refuses them and they are
 never a `ConvertTo` target; every path into or out of them is the transfer
 function in `hdr.rs`:
@@ -179,7 +179,7 @@ bits — no step loses precision it had.
 / stops, 0, 1)` measured where the HDR egress would encode (after the grade,
 framing, resize and limit: the `hdr_to_nits` half of `egress_hdr`), `Y` the
 Rec.2020 luminance in nits. Every HDR path takes it (`ToneMap → Rec2100*`: white
-is the peak, the plane 0); an SDR pipeline is refused (`inspect`, or `color` for
+is the peak, the plane 0); an SDR pipeline is refused (`inspect`, or `colour` for
 an SDR policy). It is float work (a PQ source needs `hdr`), goes into any
 one-channel sink, and reports the light level and limit of the pixels it
 describes. `LightLevel::headroom_stops = log2(MaxCLL / working white)`, `None`
@@ -266,7 +266,7 @@ THIRD-PARTY-NOTICES). Every colour of every standard space is positive in the wo
   `docs/pixlrgb/`'s files, held to the engine's bytes
   (`cms::tests::the_published_profiles_are_what_pixl_writes`;
   `PIXL_WRITE_PROFILES=1` writes them again).
-- **Named spaces**: `ColorSpaceRef::PixlRgb` (the 2.2 curve) and
+- **Named spaces**: `ColourSpaceRef::PixlRgb` (the 2.2 curve) and
   `LinearPixlRgb`, built-ins with the published bytes and analytic moves
   (`the_analytic_path_is_what_little_cms_computes`). **The integer form
   computes with its file's numbers**: `profile_for(PixlRgb)` is `PixlRGB.icc`
@@ -362,10 +362,10 @@ against Little CMS (`cms::tests::every_export_is_its_standard`;
   a knee set by the picture's reach is eased in along ICtCp's constant-hue line
   at its own luminance, so a picture that fits moves nothing. The node reports
   `reach R, N pixels moved, G guarded`. A region needs that reach stated
-  (`MasterReach::Stated`): a measured one is refused by `color.gamut`. As on
+  (`MasterReach::Stated`): a measured one is refused by `colour.gamut`. As on
   the master's SDR way out, what lies above white (a channel past 1 at a
   luminance below it) is left to the output's clip. `Compress` into a grey
-  output, `Icc` or a log space is refused by `color.gamut`
+  output, `Icc` or a log space is refused by `colour.gamut`
   (`conversions::convert_to_compresses_as_the_master_does`; GPU parity in
   `tests/gpu.rs`). `ToneMap`'s `GamutMap::Compress` is a different,
   older step: a straight-line desaturation per pixel in the target's primaries.
@@ -377,7 +377,7 @@ against Little CMS (`cms::tests::every_export_is_its_standard`;
 
 ### Linear Display P3
 
-`ColorSpaceRef::LinearDisplayP3`: Display P3's primaries, D65, a linear
+`ColourSpaceRef::LinearDisplayP3`: Display P3's primaries, D65, a linear
 transfer, CICP 12/8.
 - It is built in (`cms::profile_for`) and on the analytic path, held by
   `the_analytic_path_is_what_little_cms_computes` with every other built-in
@@ -389,7 +389,7 @@ transfer, CICP 12/8.
 
 ### The log grading spaces (`src/color/log.rs`)
 
-`ColorSpaceRef::AcesCct`, `DavinciIntermediate` and `PixlLog`: a
+`ColourSpaceRef::AcesCct`, `DavinciIntermediate` and `PixlLog`: a
 scene-referred log encoding with stated primaries, for grading only (the
 maths is in [grading.md](grading.md#log-spaces-and-log-wheels)).
 - **No ICC form.** `profile_for`, `grey_profile_for` and
@@ -406,7 +406,7 @@ maths is in [grading.md](grading.md#log-spaces-and-log-wheels)).
   matrix, so a log stage runs on the device, held to the GPU parity bars
   (`TOLERANCES`, `src/gpu/spec.rs`; `tests/gpu.rs` runs `AcesCct`,
   `DavinciIntermediate` and `PixlLog` stages).
-- **Refused as a file's space**, by field: `color.to` under `Assign`,
+- **Refused as a file's space**, by field: `colour.to` under `Assign`,
   `ConvertTo`, `ToneMap` and `Expand`, and `sdr.to`
   (`ConvertRequest::validate_log_spaces`).
 - **ACEScct** adapts D65 to the ACES white with Bradford (Bradford is what Little CMS and every

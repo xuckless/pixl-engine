@@ -334,7 +334,7 @@ fn a_second_load_finds_the_first_compile() {
                 filter: PngFilter::NoFilter,
             },
             metadata: MetadataPolicy::preserve_all(),
-            color: ColorPolicy::Preserve,
+            colour: ColourPolicy::Preserve,
             raw: None,
             upscaler: None,
             grade: None,

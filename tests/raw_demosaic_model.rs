@@ -145,7 +145,7 @@ fn request(path: &str, raw: RawMode, threads: u32) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: Some(raw),
         upscaler: None,
         grade: None,
@@ -477,8 +477,8 @@ fn the_highlight_handling_adds_no_speckle_to_the_models_own_render() {
     );
     let srgb = |highlights: Highlights, demosaic: SceneDemosaic| {
         develop(ConvertRequest {
-            color: ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::LinearSrgb,
+            colour: ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::LinearSrgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,

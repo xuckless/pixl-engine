@@ -67,8 +67,8 @@ fn scene(highlights: Highlights, denoise: bool, resolution: RawResolution) -> Ra
         denoise: denoise.then_some(Denoise {
             luminance: 0.6,
             luminance_detail: 0.5,
-            color: 0.8,
-            color_detail: 0.5,
+            colour: 0.8,
+            colour_detail: 0.5,
             reach: 0.007, // 61 px of 8736: five levels
         }),
         resolution,
@@ -168,7 +168,7 @@ fn clipped_dng(raw: Vec<u8>) -> Vec<u8> {
             index: 0,
         },
         metadata: MetadataPolicy::dng(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,

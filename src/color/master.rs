@@ -14,7 +14,7 @@
 //! `Expand`, `sdr`, `GainMapEncode`) stay as the lower layer, and the master
 //! refuses them beside it.
 
-use crate::color::{ColorSpaceRef, HdrLimit, hdr, pixlrgb};
+use crate::color::{ColourSpaceRef, HdrLimit, hdr, pixlrgb};
 
 // ── The built-in numbers ────────────────────────────────────────────────────
 
@@ -105,8 +105,8 @@ pub(crate) fn luma_weights() -> [f32; 3] {
 /// The space of every SDR output and of a gain map's base: Display P3, with
 /// its ICC profile. The gamut compression brings the master's colours
 /// toward it first ([`compress_gamut`]); the egress clips what remains.
-pub(crate) fn sdr_space() -> ColorSpaceRef {
-    ColorSpaceRef::DisplayP3
+pub(crate) fn sdr_space() -> ColourSpaceRef {
+    ColourSpaceRef::DisplayP3
 }
 
 // ── What the master writes ─────────────────────────────────────────────────
@@ -1028,7 +1028,7 @@ pub(crate) fn into_display_p3(buf: &mut [f32], ch: usize, top: f32, threads: usi
 pub enum MasterPeak {
     /// Measured on this render, where the egress encodes: after the grade,
     /// framing, the resize and the overlays. A region shows only part of
-    /// the picture, so a region with `Measured` is refused by `color.peak`.
+    /// the picture, so a region with `Measured` is refused by `colour.peak`.
     Measured,
     /// Stated, in cd/m² (above 0, at most 10 000): a preview's measured
     /// figure, so a region or a zoom renders as the preview did.
@@ -1114,10 +1114,10 @@ pub enum MasterFloat {
 /// per-pixel steps, it is not the gain map's base resampled sample for
 /// sample: it is that rendition made at its own size.
 ///
-/// Refused by `color.companion` for grey, beside `inspect` and when making
-/// a master cache; by `color.companion.longest_side` at 0; by
-/// `color.companion.resampler` for `Resampler::Ai`; and with a region and
-/// `MasterReach::Measured` by `color.reach` (a region cannot measure the
+/// Refused by `colour.companion` for grey, beside `inspect` and when making
+/// a master cache; by `colour.companion.longest_side` at 0; by
+/// `colour.companion.resampler` for `Resampler::Ai`; and with a region and
+/// `MasterReach::Measured` by `colour.reach` (a region cannot measure the
 /// picture's reach).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1139,7 +1139,7 @@ pub struct SdrCompanion {
 pub enum MasterReach {
     /// Measured on this render, where the egress encodes, after the display
     /// tone map or the ceiling. A region shows only part of the picture, so
-    /// a region with `Measured` is refused by `color.reach` wherever the
+    /// a region with `Measured` is refused by `colour.reach` wherever the
     /// gamut step runs (three colour channels into SDR, a base and its map,
     /// or PQ; not the float output, grey or an inspection plane).
     Measured,
@@ -1395,7 +1395,7 @@ mod tests {
         assert_eq!(luma_weights(), pixlrgb::luma());
         // Luminance is the same light in any primaries: Rec.2020's Y of a
         // colour moved there is the master's Y of it.
-        let w2020 = hdr::luma_weights(&ColorSpaceRef::Rec2020).unwrap();
+        let w2020 = hdr::luma_weights(&ColourSpaceRef::Rec2020).unwrap();
         let px = [0.9f32, 0.2, 0.1];
         let mut moved = px.to_vec();
         into_rec2020(&mut moved, 3, 1);

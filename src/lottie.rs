@@ -113,7 +113,7 @@ use crate::color::cms::SpaceMove;
 use crate::color::grade::BlendMode;
 use crate::color::mask::RasterRef;
 use crate::color::mask_run;
-use crate::color::{ColorSpaceRef, RenderingIntent};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::comp::{Comp, CompKind, CompLayer, CompLibrary, MAX_COMP_DEPTH, MatteMode, ParamTarget};
 use crate::document::{
     DocumentLayer, DocumentLayerKind, FillRule as DocFillRule, LineCap, LineJoin, PathOp,
@@ -252,7 +252,7 @@ pub fn export_lottie(request: LottieExportRequest) -> Result<LottieExportReport,
     cancel.check("lottie")?;
 
     let move_ = SpaceMove::into_named(
-        &ColorSpaceRef::Srgb,
+        &ColourSpaceRef::Srgb,
         3,
         RenderingIntent::RelativeColorimetric,
         false,
@@ -1817,15 +1817,15 @@ fn blend_to_lottie(mode: BlendMode) -> Option<i64> {
         BlendMode::Overlay => 3,
         BlendMode::Darken => 4,
         BlendMode::Lighten => 5,
-        BlendMode::ColorDodge => 6,
-        BlendMode::ColorBurn => 7,
+        BlendMode::ColourDodge => 6,
+        BlendMode::ColourBurn => 7,
         BlendMode::HardLight => 8,
         BlendMode::SoftLight => 9,
         BlendMode::Difference => 10,
         BlendMode::Exclusion => 11,
         BlendMode::Hue => 12,
         BlendMode::Saturation => 13,
-        BlendMode::Color => 14,
+        BlendMode::Colour => 14,
         BlendMode::Luminosity => 15,
         _ => return None,
     })

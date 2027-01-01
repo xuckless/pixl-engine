@@ -17,15 +17,17 @@ use pixl_engine::*;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-fn png_bytes(w: u32, h: u32, color: png::ColorType, data: &[u8], cicp: [u8; 4]) -> Vec<u8> {
+fn png_bytes(w: u32, h: u32, colour: png::ColorType, data: &[u8], cicp: [u8; 4]) -> Vec<u8> {
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, w, h);
-        enc.set_color(color);
-        enc.set_depth(match data.len() as u32 / (w * h * color.samples() as u32) {
-            2 => png::BitDepth::Sixteen,
-            _ => png::BitDepth::Eight,
-        });
+        enc.set_color(colour);
+        enc.set_depth(
+            match data.len() as u32 / (w * h * colour.samples() as u32) {
+                2 => png::BitDepth::Sixteen,
+                _ => png::BitDepth::Eight,
+            },
+        );
         enc.write_header().unwrap().write_image_data(data).unwrap();
     }
     let tail = out.split_off(8 + 25);
@@ -57,7 +59,7 @@ fn request(source: Vec<u8>) -> ConvertRequest {
             filter: PngFilter::NoFilter,
         },
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -264,7 +266,7 @@ fn a_disabled_sdr_layer_is_not_applied() {
             limit: HdrLimit::Clip,
         });
         r.sdr = Some(SdrRendition {
-            to: ColorSpaceRef::Srgb,
+            to: ColourSpaceRef::Srgb,
             operator: ToneMapOperator::Clip,
             mode: ToneMapMode::PerChannel,
             source_peak_nits: 1000.0,
@@ -298,8 +300,8 @@ fn a_remaster_states_its_headroom() {
     );
     let mut r = request(source);
     r.pixel.depth = Some(Depth::Sixteen);
-    r.color = ColorPolicy::ToneMap {
-        to: ColorSpaceRef::Rec2100Pq,
+    r.colour = ColourPolicy::ToneMap {
+        to: ColourSpaceRef::Rec2100Pq,
         operator: ToneMapOperator::Clip,
         mode: ToneMapMode::PerChannel,
         source_peak: Peak::Nits(4000.0),
@@ -333,8 +335,8 @@ fn a_plane_inspection_reads_pixel_channels_as_the_planes() {
     r.pixel.channels = Some(1);
     r.pixel.depth = Some(Depth::Sixteen);
     r.inspect = Some(Inspect::Headroom { stops: 1.0 });
-    r.color = ColorPolicy::Expand {
-        to: ColorSpaceRef::Rec2100Pq,
+    r.colour = ColourPolicy::Expand {
+        to: ColourSpaceRef::Rec2100Pq,
         operator: ExpandOperator::Linear {
             sdr_white_nits: 203.0,
         },

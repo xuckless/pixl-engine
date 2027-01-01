@@ -112,9 +112,9 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
     let alpha = matches!(img.channels, 2 | 4);
     let (colour, signal) = if img.depth == Depth::Eight {
         let (space, sdr_space) = if img.channels == 1 {
-            (ColorSpaceRef::GenericGray22, SdrSpace::GenericGray22)
+            (ColourSpaceRef::GenericGray22, SdrSpace::GenericGray22)
         } else {
-            (ColorSpaceRef::Srgb, SdrSpace::Srgb)
+            (ColourSpaceRef::Srgb, SdrSpace::Srgb)
         };
         (
             PixelColour::Space { space },
@@ -262,8 +262,8 @@ fn decode_raw(bytes: &[u8], input: InputFormat, depth: Depth, channels: u8) -> I
     };
     let mut req = request(bytes.to_vec());
     req.input = input;
-    req.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::LinearPixlRgb,
+    req.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::LinearPixlRgb,
     };
     req.pixel = PixelSpec {
         depth: Some(read),
@@ -411,7 +411,7 @@ fn request(source: Vec<u8>) -> ConvertRequest {
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::preserve_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -1056,8 +1056,8 @@ fn tiff_of(orientation: u16) -> Vec<u8> {
 }
 
 /// The orientation fixtures state no colour, so the caller does.
-const UNTAGGED: ColorPolicy = ColorPolicy::Assign {
-    to: ColorSpaceRef::Srgb,
+const UNTAGGED: ColourPolicy = ColourPolicy::Assign {
+    to: ColourSpaceRef::Srgb,
 };
 
 /// `source` rewritten by PIXL's own encoder, tag kept and pixels unturned.
@@ -1065,7 +1065,7 @@ fn rewritten(source: Vec<u8>, input: InputFormat, encode: Encode) -> Vec<u8> {
     let mut req = request(source);
     req.input = input;
     req.encode = encode;
-    req.color = UNTAGGED;
+    req.colour = UNTAGGED;
     rendered("orientation fixture", req)
 }
 
@@ -1133,7 +1133,7 @@ fn every_format_and_orientation_renders_upright() {
                 let mut req = request(source.clone());
                 req.input = input;
                 req.framing = framing;
-                req.color = UNTAGGED;
+                req.colour = UNTAGGED;
                 let out = rendered(&case, req);
                 let tag = probe(Source::Bytes(out.clone())).unwrap().exif_orientation;
                 assert_eq!(tag, Some(1), "{case}");

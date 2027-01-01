@@ -81,7 +81,7 @@ fn request(source: Source, input: InputFormat, encode: Encode) -> ConvertRequest
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -135,7 +135,7 @@ fn one_stage(space: GradeSpace, ops: Vec<GradeOp>) -> Grade {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -270,8 +270,8 @@ fn ops_at(top: bool) -> Vec<(&'static str, GradeOp)> {
             GradeOp::Denoise(Denoise {
                 luminance: e(0.0, 1.0),
                 luminance_detail: e(0.0, 1.0),
-                color: e(0.0, 1.0),
-                color_detail: e(0.0, 1.0),
+                colour: e(0.0, 1.0),
+                colour_detail: e(0.0, 1.0),
                 reach: e(0.001, 0.25),
             }),
         ),
@@ -326,8 +326,8 @@ fn ops_at(top: bool) -> Vec<(&'static str, GradeOp)> {
             }),
         ),
         (
-            "ColorGrade",
-            GradeOp::ColorGrade(ColorGrade {
+            "ColourGrade",
+            GradeOp::ColourGrade(ColourGrade {
                 shadows: wheel,
                 midtones: wheel,
                 highlights: wheel,
@@ -349,10 +349,10 @@ fn ops_at(top: bool) -> Vec<(&'static str, GradeOp)> {
             }),
         ),
         (
-            "AddColor",
-            GradeOp::AddColor(AddColor {
-                color: rgb(e(0.0, 1.0)),
-                space: ColorSpaceRef::Srgb,
+            "AddColour",
+            GradeOp::AddColour(AddColour {
+                colour: rgb(e(0.0, 1.0)),
+                space: ColourSpaceRef::Srgb,
                 amount: e(0.0, 16.0),
             }),
         ),
@@ -364,8 +364,8 @@ fn ops_at(top: bool) -> Vec<(&'static str, GradeOp)> {
                 threshold: e(1.0, 0.0),
                 softness: e(1.0, 0.0),
                 radius: e(0.001, 0.1),
-                color: rgb(e(0.0, 1.0)),
-                space: ColorSpaceRef::Srgb,
+                colour: rgb(e(0.0, 1.0)),
+                space: ColourSpaceRef::Srgb,
             }),
         ),
         (
@@ -381,8 +381,8 @@ fn ops_at(top: bool) -> Vec<(&'static str, GradeOp)> {
                         softness: 0.0,
                     }
                 },
-                color: rgb(e(0.0, 1.0)),
-                space: ColorSpaceRef::Srgb,
+                colour: rgb(e(0.0, 1.0)),
+                space: ColourSpaceRef::Srgb,
             }),
         ),
         (
@@ -442,7 +442,7 @@ fn every_op_at_its_range_ends_is_finite_or_refused() {
                 // The master: the same frame into PixlRGB with headroom.
                 let r = convert(ConvertRequest {
                     grade: Some(one_stage(space.clone(), vec![op.clone()])),
-                    color: ColorPolicy::Master {
+                    colour: ColourPolicy::Master {
                         headroom: false,
                         peak: MasterPeak::Measured,
                         ceiling: None,

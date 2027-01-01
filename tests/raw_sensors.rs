@@ -43,25 +43,25 @@ fn request(source: Source, raw: RawMode, threads: u32) -> ConvertRequest {
         RawMode::Scene { .. } => Some(Depth::F32),
         _ => None,
     };
-    let color = match &raw {
-        RawMode::Scene { .. } => ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+    let colour = match &raw {
+        RawMode::Scene { .. } => ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
         RawMode::Develop {
             calibrate: true,
             srgb_gamma,
             ..
-        } => ColorPolicy::Assign {
+        } => ColourPolicy::Assign {
             to: if *srgb_gamma {
-                ColorSpaceRef::Srgb
+                ColourSpaceRef::Srgb
             } else {
-                ColorSpaceRef::LinearSrgb
+                ColourSpaceRef::LinearSrgb
             },
         },
-        RawMode::EmbeddedPreview => ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        RawMode::EmbeddedPreview => ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
-        _ => ColorPolicy::Preserve,
+        _ => ColourPolicy::Preserve,
     };
     ConvertRequest {
         source,
@@ -77,7 +77,7 @@ fn request(source: Source, raw: RawMode, threads: u32) -> ConvertRequest {
             compression: TiffCompression::None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: Some(raw),
         upscaler: None,
         grade: None,
@@ -175,7 +175,7 @@ fn resources(files: HashMap<String, Arc<Vec<u8>>>) -> Resources {
 fn decode_file(
     input: InputFormat,
     bytes: Vec<u8>,
-    space: ColorSpaceRef,
+    space: ColourSpaceRef,
 ) -> (u32, u32, u8, Vec<f32>) {
     let mut files = HashMap::new();
     files.insert("src".to_string(), Arc::new(bytes));
@@ -275,7 +275,7 @@ fn develop(raw: Vec<u8>, threads: u32) -> (ConvertReport, u32, u32, Vec<f32>) {
     let (w, h, channels, samples) = decode_file(
         InputFormat::Tiff,
         report.output.as_ref().unwrap().clone(),
-        ColorSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
     );
     assert_eq!(channels, 3);
     (report, w, h, samples)
@@ -598,14 +598,14 @@ fn the_black_level_is_subtracted_per_position_and_noise_below_it_is_kept() {
         }
     };
     let mut req = request(Source::Bytes(dng(&s, scene)), scene_mode(), 4);
-    req.color = ColorPolicy::Assign {
-        to: ColorSpaceRef::Icc(linear_pixlrgb_icc()),
+    req.colour = ColourPolicy::Assign {
+        to: ColourSpaceRef::Icc(linear_pixlrgb_icc()),
     };
     let report = convert(req).unwrap();
     let (_, _, channels, samples) = decode_file(
         InputFormat::Tiff,
         report.output.as_ref().unwrap().clone(),
-        ColorSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
     );
     assert_eq!(channels, 3);
     let region = |rows: std::ops::Range<usize>| {
@@ -793,7 +793,7 @@ fn a_half_size_develop_is_each_cells_colour_means() {
         let (iw, ih, ich, got) = decode_file(
             InputFormat::Tiff,
             report.output.as_ref().unwrap().clone(),
-            ColorSpaceRef::LinearPixlRgb,
+            ColourSpaceRef::LinearPixlRgb,
         );
         assert_eq!(ich, 3);
         let (k, ox, oy) = cell_grid(side, &cfa);
@@ -890,7 +890,7 @@ fn floats(report: &ConvertReport) -> (u32, u32, Vec<f32>) {
     let (w, h, _ch, data) = decode_file(
         InputFormat::Tiff,
         report.output.as_ref().unwrap().clone(),
-        ColorSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
     );
     (w, h, data)
 }
@@ -1075,7 +1075,7 @@ fn a_fuji_x_trans_raf_develops_and_matches_the_cameras_own_rendering() {
     let (pw, ph, preview_channels, preview_linear) = decode_file(
         InputFormat::Png,
         preview.output.as_ref().unwrap().clone(),
-        ColorSpaceRef::Srgb,
+        ColourSpaceRef::Srgb,
     );
     let (gw, gh) = (96usize, 64usize);
     let boxes = |w: usize, h: usize, luma: &dyn Fn(usize, usize) -> f64| -> Vec<f64> {
@@ -1268,9 +1268,9 @@ fn general_dng(
 
 /// Develop into 16-bit linear samples (no curve): width, height, channels,
 /// samples in 0..1.
-fn develop_linear(raw: Vec<u8>, color: ColorPolicy) -> (u32, u32, usize, Vec<f64>) {
+fn develop_linear(raw: Vec<u8>, colour: ColourPolicy) -> (u32, u32, usize, Vec<f64>) {
     let report = convert(ConvertRequest {
-        color,
+        colour,
         ..request(
             Source::Bytes(raw),
             RawMode::Develop {
@@ -1291,7 +1291,7 @@ fn develop_linear(raw: Vec<u8>, color: ColorPolicy) -> (u32, u32, usize, Vec<f64
     let (w, h, channels, samples) = decode_file(
         InputFormat::Tiff,
         report.output.as_ref().unwrap().clone(),
-        ColorSpaceRef::LinearPixlRgb,
+        ColourSpaceRef::LinearPixlRgb,
     );
     let v = samples.iter().map(|&x| f64::from(x)).collect();
     (w, h, channels as usize, v)
@@ -1344,8 +1344,8 @@ fn a_four_colour_sensor_develops_through_its_four_by_three_matrix() {
     );
     let (ow, oh, channels, v) = develop_linear(
         raw,
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearSrgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearSrgb,
         },
     );
     assert_eq!((ow, oh, channels), (w as u32, h as u32, 3));
@@ -1378,8 +1378,8 @@ fn a_four_colour_sensor_develops_through_its_four_by_three_matrix() {
         |_, _, _| 0.2,
     );
     let refused = convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearSrgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearSrgb,
         },
         ..request(
             Source::Bytes(raw),
@@ -1447,8 +1447,8 @@ fn a_monochrome_sensor_develops_to_one_grey_channel() {
     let raw = general_dng((w, h, 1), None, &[], &[], &[], ramp);
     let (ow, oh, channels, v) = develop_linear(
         raw.clone(),
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearSrgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearSrgb,
         },
     );
     assert_eq!((ow, oh, channels), (w as u32, h as u32, 1));
@@ -1476,8 +1476,8 @@ fn a_linear_rgb_dng_develops_without_a_demosaic() {
     });
     let (ow, oh, channels, v) = develop_linear(
         raw,
-        ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearSrgb,
+        ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearSrgb,
         },
     );
     assert_eq!((ow, oh, channels), (w as u32, h as u32, 3));

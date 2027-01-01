@@ -72,7 +72,7 @@ fn every_moved_field_has_a_hint() {
 /// `Threshold`, `Posterize`, `GaussianBlur`, `HighPass`, `Fill`, `Qualifier`),
 /// those only a display-referred stage takes, whose own space conversion
 /// moves samples (`ParametricCurve`, `Levels`, `LogWheels`,
-/// `SelectiveColor`), and `Lut` and `Masked`, which need an asset.
+/// `SelectiveColour`), and `Lut` and `Masked`, which need an asset.
 #[test]
 fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
     use std::collections::HashMap;
@@ -195,7 +195,7 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
             "Halation",
             json!({
                 "amount": 0.5, "threshold": 0.5, "softness": 0.5, "radius": 0.01,
-                "color": rgb(1.0), "space": "Srgb",
+                "colour": rgb(1.0), "space": "Srgb",
             }),
         ),
         (
@@ -203,7 +203,7 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
             "Bloom",
             json!({
                 "amount": 0.5, "radius": 0.01, "source": "All",
-                "color": rgb(1.0), "space": "Srgb",
+                "colour": rgb(1.0), "space": "Srgb",
             }),
         ),
         (
@@ -218,8 +218,8 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
             }),
         ),
         (
-            "ColorGrade",
-            "ColorGrade",
+            "ColourGrade",
+            "ColourGrade",
             json!({
                 "shadows": wheel(), "midtones": wheel(), "highlights": wheel(),
                 "global": wheel(), "blending": 0.5, "balance": 0.5, "smoothing": null,
@@ -244,9 +244,9 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
             }),
         ),
         (
-            "AddColor",
-            "AddColor",
-            json!({ "color": rgb(1.0), "space": "Srgb", "amount": 0.5 }),
+            "AddColour",
+            "AddColour",
+            json!({ "colour": rgb(1.0), "space": "Srgb", "amount": 0.5 }),
         ),
     ];
 
@@ -315,8 +315,8 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
     }
     // Denoise has no identity to run: with both amounts at theirs it is refused.
     let denoise = json!({
-        "luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
-        "color_detail": 0.5, "reach": 0.02,
+        "luminance": 0.5, "luminance_detail": 0.5, "colour": 0.5,
+        "colour_detail": 0.5, "reach": 0.02,
     });
     match made(vec![json!({ "Denoise": at_identity("Denoise", denoise) })]) {
         Err(PixlError::InvalidRequest { field, .. }) => {

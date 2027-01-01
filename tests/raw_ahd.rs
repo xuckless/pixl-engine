@@ -41,8 +41,8 @@ fn request(source: Source, raw: RawMode, threads: u32, region: Option<Region>) -
             compression: TiffCompression::None,
         },
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::LinearPixlRgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::LinearPixlRgb,
         },
         raw: Some(raw),
         upscaler: None,
@@ -143,7 +143,7 @@ fn decode_f32_tiff(bytes: Vec<u8>) -> (u32, u32, Vec<f32>) {
                 source: FileSource::Key("src".into()),
                 input: InputFormat::Tiff,
                 colour: SourceColour::Stated {
-                    space: ColorSpaceRef::LinearPixlRgb,
+                    space: ColourSpaceRef::LinearPixlRgb,
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,

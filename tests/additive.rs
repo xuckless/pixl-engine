@@ -1,4 +1,4 @@
-//! Additive colour: `GradeOp::AddColor` puts light of a named colour into the
+//! Additive colour: `GradeOp::AddColour` puts light of a named colour into the
 //! picture, and `GradeOp::Fill` hands a layer's blend (or a masked group) a
 //! constant colour.
 //!
@@ -72,7 +72,7 @@ fn request(source: &str, sink: &str) -> ConvertRequest {
         },
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -242,7 +242,7 @@ fn encoded(v: f64) -> f64 {
 
 fn srgb() -> GradeSpace {
     GradeSpace::Encoded {
-        space: ColorSpaceRef::Srgb,
+        space: ColourSpaceRef::Srgb,
         intent: RenderingIntent::RelativeColorimetric,
         black_point_compensation: false,
     }
@@ -252,9 +252,9 @@ fn rgb(r: f32, g: f32, b: f32) -> Rgb {
     Rgb { r, g, b }
 }
 
-fn add(color: Rgb, space: ColorSpaceRef, amount: f32) -> GradeOp {
-    GradeOp::AddColor(AddColor {
-        color,
+fn add(colour: Rgb, space: ColourSpaceRef, amount: f32) -> GradeOp {
+    GradeOp::AddColour(AddColour {
+        colour,
         space,
         amount,
     })
@@ -305,7 +305,7 @@ fn rectangle_mask(x0: f32, y0: f32, x1: f32, y1: f32, feather: f32) -> Mask {
     }
 }
 
-// ── AddColor ─────────────────────────────────────────────────────────────────
+// ── AddColour ─────────────────────────────────────────────────────────────────
 
 #[test]
 fn on_black_in_linear_light_the_output_is_the_colour_times_the_amount() {
@@ -316,7 +316,7 @@ fn on_black_in_linear_light_the_output_is_the_colour_times_the_amount() {
             GradeSpace::LinearWorking,
             None,
             Blend::NORMAL,
-            vec![add(rgb(1.0, 0.5, 0.25), ColorSpaceRef::LinearSrgb, 0.3)],
+            vec![add(rgb(1.0, 0.5, 0.25), ColourSpaceRef::LinearSrgb, 0.3)],
         )),
         ..request(&black, &out)
     })
@@ -348,7 +348,7 @@ fn under_a_mask_it_adds_inside_scales_across_the_feather_and_leaves_outside_alon
                 GradeSpace::LinearWorking,
                 Some(mask.clone()),
                 Blend::NORMAL,
-                vec![add(colour, ColorSpaceRef::LinearSrgb, amount)],
+                vec![add(colour, ColourSpaceRef::LinearSrgb, amount)],
             )),
             ..request(&src, &out)
         })
@@ -366,7 +366,7 @@ fn under_a_mask_it_adds_inside_scales_across_the_feather_and_leaves_outside_alon
             GradeSpace::LinearWorking,
             Some(mask.clone()),
             Blend::NORMAL,
-            vec![add(colour, ColorSpaceRef::LinearSrgb, 1.0)],
+            vec![add(colour, ColourSpaceRef::LinearSrgb, 1.0)],
         )),
         inspect: Some(Inspect::LayerMask { layer: 0 }),
         ..request(&src, &plane_out)
@@ -439,8 +439,8 @@ fn the_same_colour_stated_in_srgb_and_in_display_p3_lands_on_the_same_pixels() {
             depth: Some(Depth::F32),
             channels: None,
         },
-        color: ColorPolicy::ConvertTo {
-            to: ColorSpaceRef::DisplayP3,
+        colour: ColourPolicy::ConvertTo {
+            to: ColourSpaceRef::DisplayP3,
             intent: RenderingIntent::RelativeColorimetric,
             black_point_compensation: false,
             gamut: pixl_engine::ConvertGamut::Clip,
@@ -464,24 +464,28 @@ fn the_same_colour_stated_in_srgb_and_in_display_p3_lands_on_the_same_pixels() {
         "additive_grey.png",
         &image16(64, 48, 3, |x, _| [0.2 + 0.5 * x / 64.0; 3]),
     );
-    let run = |color: Rgb, space: ColorSpaceRef, name: &str| {
+    let run = |colour: Rgb, space: ColourSpaceRef, name: &str| {
         let out = scratch(name);
         convert(ConvertRequest {
             grade: Some(layer(
                 GradeSpace::LinearWorking,
                 None,
                 Blend::NORMAL,
-                vec![add(color, space, 0.5)],
+                vec![add(colour, space, 0.5)],
             )),
             ..request(&grey, &out)
         })
         .unwrap();
         samples(&decoded(&out))
     };
-    let a = run(rgb(0.8, 0.4, 0.2), ColorSpaceRef::Srgb, "additive_srgb.png");
+    let a = run(
+        rgb(0.8, 0.4, 0.2),
+        ColourSpaceRef::Srgb,
+        "additive_srgb.png",
+    );
     let b = run(
         rgb(p3[0] as f32, p3[1] as f32, p3[2] as f32),
-        ColorSpaceRef::DisplayP3,
+        ColourSpaceRef::DisplayP3,
         "additive_p3.png",
     );
     let worst = a
@@ -497,14 +501,14 @@ fn a_grey_source_takes_a_neutral_colour_and_refuses_a_coloured_one() {
     let grey = write_png("additive_grey1.png", &image16(32, 32, 1, |_, _| [0.3; 3]));
     let out = scratch("additive_grey1_out.png");
     convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         grade: Some(layer(
             GradeSpace::LinearWorking,
             None,
             Blend::NORMAL,
-            vec![add(rgb(0.1, 0.1, 0.1), ColorSpaceRef::LinearSrgb, 1.0)],
+            vec![add(rgb(0.1, 0.1, 0.1), ColourSpaceRef::LinearSrgb, 1.0)],
         )),
         ..request(&grey, &out)
     })
@@ -512,20 +516,20 @@ fn a_grey_source_takes_a_neutral_colour_and_refuses_a_coloured_one() {
     let v = samples(&decoded(&out))[0];
     assert!((linear(v) - (linear(0.3) + 0.1)).abs() < 1e-4, "{v}");
     match convert(ConvertRequest {
-        color: ColorPolicy::Assign {
-            to: ColorSpaceRef::Srgb,
+        colour: ColourPolicy::Assign {
+            to: ColourSpaceRef::Srgb,
         },
         grade: Some(layer(
             GradeSpace::LinearWorking,
             None,
             Blend::NORMAL,
-            vec![add(rgb(0.1, 0.0, 0.0), ColorSpaceRef::LinearSrgb, 1.0)],
+            vec![add(rgb(0.1, 0.0, 0.0), ColourSpaceRef::LinearSrgb, 1.0)],
         )),
         ..request(&grey, &out)
     }) {
         Err(PixlError::InvalidRequest { field, .. }) => {
             assert!(
-                field.starts_with("nodes[") && field.ends_with("].ops[0].color"),
+                field.starts_with("nodes[") && field.ends_with("].ops[0].colour"),
                 "{field}"
             )
         }
@@ -542,12 +546,12 @@ fn light_is_never_negative_and_threads_change_nothing() {
             srgb(),
             None,
             Blend::NORMAL,
-            vec![add(rgb(0.1, -0.1, 0.0), ColorSpaceRef::Srgb, 1.0)],
+            vec![add(rgb(0.1, -0.1, 0.0), ColourSpaceRef::Srgb, 1.0)],
         )),
         ..request(&src, &out)
     }) {
         Err(PixlError::InvalidRequest { field, .. }) => {
-            assert_eq!(field, "grade.layers[0].stages[0].ops[0].color.g")
+            assert_eq!(field, "grade.layers[0].stages[0].ops[0].colour.g")
         }
         other => panic!("{other:?}"),
     }
@@ -556,7 +560,7 @@ fn light_is_never_negative_and_threads_change_nothing() {
             srgb(),
             None,
             Blend::NORMAL,
-            vec![add(rgb(0.1, 0.1, 0.0), ColorSpaceRef::Srgb, -1.0)],
+            vec![add(rgb(0.1, 0.1, 0.0), ColourSpaceRef::Srgb, -1.0)],
         )),
         ..request(&src, &out)
     }) {
@@ -571,7 +575,7 @@ fn light_is_never_negative_and_threads_change_nothing() {
             srgb(),
             None,
             Blend::NORMAL,
-            vec![add(rgb(0.5, 0.5, 0.5), ColorSpaceRef::Rec2100Pq, 1.0)],
+            vec![add(rgb(0.5, 0.5, 0.5), ColourSpaceRef::Rec2100Pq, 1.0)],
         )),
         ..request(&src, &out)
     }) {
@@ -587,7 +591,7 @@ fn light_is_never_negative_and_threads_change_nothing() {
                 GradeSpace::LinearWorking,
                 Some(rectangle_mask(0.2, 0.2, 0.7, 0.8, 0.05)),
                 Blend::NORMAL,
-                vec![add(rgb(0.1, 0.2, 0.3), ColorSpaceRef::Srgb, 0.7)],
+                vec![add(rgb(0.1, 0.2, 0.3), ColourSpaceRef::Srgb, 0.7)],
             )),
             threads,
             limits: None,
@@ -647,7 +651,7 @@ fn red_key(space: GradeSpace) -> Mask {
 fn neutralise(
     stage: GradeSpace,
     complement: Rgb,
-    space: ColorSpaceRef,
+    space: ColourSpaceRef,
     name: &str,
 ) -> (Image, Image) {
     let src = skin_and_slate(name);
@@ -674,7 +678,7 @@ fn neutralise(
 fn a_complement_in_the_stages_own_space_makes_the_skin_neutral() {
     // Encoded sRGB stage, complement worked out on sRGB code values.
     let c = rgb(0.0, (SKIN[0] - SKIN[1]) as f32, (SKIN[0] - SKIN[2]) as f32);
-    let (before, after) = neutralise(srgb(), c, ColorSpaceRef::Srgb, "additive_encoded");
+    let (before, after) = neutralise(srgb(), c, ColourSpaceRef::Srgb, "additive_encoded");
     let v = samples(&after);
     let skin = &v[(10 * 96 + 10) * 3..][..3];
     assert!(
@@ -697,7 +701,7 @@ fn in_linear_light_the_complement_is_stated_in_linear_srgb_and_adds_its_luminanc
     let (before, after) = neutralise(
         GradeSpace::LinearWorking,
         c,
-        ColorSpaceRef::LinearSrgb,
+        ColourSpaceRef::LinearSrgb,
         "additive_linear",
     );
     let (a, b) = (samples(&before), samples(&after));
@@ -723,7 +727,7 @@ fn a_complement_taken_on_code_values_does_not_neutralise_in_linear_light() {
     let (_, after) = neutralise(
         GradeSpace::LinearWorking,
         c,
-        ColorSpaceRef::LinearSrgb,
+        ColourSpaceRef::LinearSrgb,
         "additive_pitfall",
     );
     let v = samples(&after);
@@ -752,7 +756,7 @@ fn a_fill_under_multiply_is_a_filter() {
             srgb(),
             None,
             Blend::NORMAL,
-            vec![add(Rgb::ZERO, ColorSpaceRef::Srgb, 1.0)],
+            vec![add(Rgb::ZERO, ColourSpaceRef::Srgb, 1.0)],
         )),
         ..request(&src, &plain)
     })
@@ -771,8 +775,8 @@ fn a_fill_under_multiply_is_a_filter() {
                 space: srgb(),
             },
             vec![GradeOp::Fill(Fill {
-                color: filter,
-                space: ColorSpaceRef::Srgb,
+                colour: filter,
+                space: ColourSpaceRef::Srgb,
             })],
         )),
         ..request(&src, &filtered)
@@ -814,11 +818,11 @@ fn a_fill_in_a_masked_group_paints_through_the_mask() {
         })
         .unwrap()
     };
-    paint(vec![add(Rgb::ZERO, ColorSpaceRef::Srgb, 1.0)], &plain);
+    paint(vec![add(Rgb::ZERO, ColourSpaceRef::Srgb, 1.0)], &plain);
     paint(
         vec![GradeOp::Fill(Fill {
-            color: rgb(0.2, 0.7, 0.4),
-            space: ColorSpaceRef::Srgb,
+            colour: rgb(0.2, 0.7, 0.4),
+            space: ColourSpaceRef::Srgb,
         })],
         &painted,
     );

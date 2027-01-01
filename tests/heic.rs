@@ -347,7 +347,7 @@ fn request(source: Source, encode: Encode) -> ConvertRequest {
             icc: true,
             ..MetadataPolicy::strip_all()
         },
-        color: ColorPolicy::Preserve,
+        colour: ColourPolicy::Preserve,
         raw: None,
         upscaler: None,
         grade: None,
@@ -407,7 +407,7 @@ fn rendition(source: Source, stops: f32) -> (Vec<u8>, ConvertGraphReport) {
         }),
         gain_map: Some(GainMapMode::Apply {
             headroom_stops: stops,
-            signal: ColorSpaceRef::Rec2100Pq,
+            signal: ColourSpaceRef::Rec2100Pq,
         }),
         ..request(
             source,

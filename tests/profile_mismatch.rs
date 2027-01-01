@@ -68,7 +68,7 @@ fn png_encode() -> Encode {
     }
 }
 
-fn request(source: &str, input: InputFormat, color: ColorPolicy) -> ConvertRequest {
+fn request(source: &str, input: InputFormat, colour: ColourPolicy) -> ConvertRequest {
     ConvertRequest {
         source: Source::Path(source.to_string()),
         sink: Sink::Bytes,
@@ -78,7 +78,7 @@ fn request(source: &str, input: InputFormat, color: ColorPolicy) -> ConvertReque
         pixel: PixelSpec::keep(),
         encode: png_encode(),
         metadata: MetadataPolicy::strip_all(),
-        color,
+        colour,
         raw: None,
         upscaler: None,
         grade: None,
@@ -225,9 +225,9 @@ fn analysis_kind(kind: ImageAnalysisKind) -> NodeKind {
 fn convert_refuses_a_profile_that_does_not_describe_the_pixels_by_color() {
     for (src, input, what) in mismatched() {
         for policy in [
-            ColorPolicy::Preserve,
-            ColorPolicy::ConvertTo {
-                to: ColorSpaceRef::Srgb,
+            ColourPolicy::Preserve,
+            ColourPolicy::ConvertTo {
+                to: ColourSpaceRef::Srgb,
                 intent: RenderingIntent::RelativeColorimetric,
                 black_point_compensation: false,
                 gamut: pixl_engine::ConvertGamut::Clip,
@@ -251,22 +251,22 @@ fn assign_states_what_the_pixels_are_and_its_output_reads_back() {
         (
             fixture(RGB_GREY_ICC),
             InputFormat::Jpeg,
-            ColorSpaceRef::Srgb,
+            ColourSpaceRef::Srgb,
         ),
         (
             fixture(GREY_RGB_ICC),
             InputFormat::Png,
-            ColorSpaceRef::GenericGray22,
+            ColourSpaceRef::GenericGray22,
         ),
     ] {
-        let mut req = request(&src, input, ColorPolicy::Assign { to });
+        let mut req = request(&src, input, ColourPolicy::Assign { to });
         req.metadata = MetadataPolicy {
             icc: true,
             ..MetadataPolicy::strip_all()
         };
         let report = convert(req).unwrap();
         let (_, _, channels) = output_dims(&report);
-        let mut again = request(&src, InputFormat::Png, ColorPolicy::Preserve);
+        let mut again = request(&src, InputFormat::Png, ColourPolicy::Preserve);
         again.source = Source::Bytes(written(report));
         let back = convert(again).unwrap();
         let (w, h, back_channels) = output_dims(&back);
@@ -282,7 +282,7 @@ fn the_jpeg_repack_refuses_a_profile_it_would_carry_unchanged() {
     let mut req = request(
         &fixture(RGB_GREY_ICC),
         InputFormat::Jpeg,
-        ColorPolicy::Preserve,
+        ColourPolicy::Preserve,
     );
     req.encode = Encode::JxlJpegRepack {
         effort: 3,
@@ -366,7 +366,7 @@ fn the_suggestions_refuse_by_source() {
 /// An overlay's own profile must describe its own pixels; the base is valid.
 #[test]
 fn an_overlay_is_refused_by_its_own_source() {
-    let mut req = request(&fixture(BASE), InputFormat::Png, ColorPolicy::Preserve);
+    let mut req = request(&fixture(BASE), InputFormat::Png, ColourPolicy::Preserve);
     req.overlays = Some(vec![Overlay {
         source: RasterRef::Png(fixture(GREY_RGB_ICC)),
         rect: OverlayRect {

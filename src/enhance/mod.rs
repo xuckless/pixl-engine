@@ -118,7 +118,7 @@ mod models {
     use crate::color::apply::{FloatFrame, Pixels, Plan, clamp_unit, samples_to_f32};
     use crate::color::cms;
     use crate::color::mask::MaskBounds;
-    use crate::color::{ColorSpaceRef, RenderingIntent};
+    use crate::color::{ColourSpaceRef, RenderingIntent};
     use crate::error::PixlError;
     use crate::request::{AlphaUpscale, EnhanceStep, EnhanceStepReport, ModelStepReport};
     use crate::resize;
@@ -261,7 +261,7 @@ mod models {
             // Three channels both ways, whatever the source has.
             (Held::Srgb, Held::Linear) => {
                 let mut rgb = std::mem::take(&mut frame.rgb);
-                let known = ColorSpaceRef::Srgb;
+                let known = ColourSpaceRef::Srgb;
                 let profile = cms::profile_for(&known)?;
                 cms::SpaceMove::out_of_space(Some(&known), &profile, 3, intent, true)?
                     .apply(&mut rgb, threads)?;
@@ -269,7 +269,7 @@ mod models {
             }
             (Held::Linear, Held::Srgb) => {
                 let mut rgb = std::mem::take(&mut frame.rgb);
-                let known = ColorSpaceRef::Srgb;
+                let known = ColourSpaceRef::Srgb;
                 let profile = cms::profile_for(&known)?;
                 cms::SpaceMove::into_space(Some(&known), &profile, 3, intent, true)?
                     .apply(&mut rgb, threads)?;

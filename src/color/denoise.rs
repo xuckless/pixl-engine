@@ -116,7 +116,7 @@ pub struct Outcome {
     /// The luminance plane's noise (its shape and its bins); `None` when
     /// `luminance` was `0.0` and the plane was not touched.
     pub luma: Option<PlaneNoise>,
-    /// The two chroma planes', `None` when `color` was `0.0` or the image has
+    /// The two chroma planes', `None` when `colour` was `0.0` or the image has
     /// one channel.
     pub chroma: Option<[PlaneNoise; 2]>,
     /// The curves the run used, measured or held.
@@ -640,8 +640,8 @@ fn measure_bands(
     let chroma = chroma_planes(luma);
     let wanted = [
         d.luminance > 0.0,
-        ch == 3 && d.color > 0.0,
-        ch == 3 && d.color > 0.0,
+        ch == 3 && d.colour > 0.0,
+        ch == 3 && d.colour > 0.0,
     ];
     let mut tallies: [Tally; 3] = std::array::from_fn(|_| Tally::new(g.levels));
     for y0 in (0..h).step_by(band) {
@@ -992,7 +992,7 @@ fn denoise_pixels(
 
     let mut plane = vec![0.0f32; n];
 
-    let chroma = if d.color > 0.0 {
+    let chroma = if d.colour > 0.0 {
         // The channel with the largest luminance weight is derived from the
         // other two through Σ w_i c_i = 0; the other two are the chroma planes.
         let (derived, planes) = chroma_planes(luma);
@@ -1019,7 +1019,7 @@ fn denoise_pixels(
                 &mut plane,
                 &key,
                 rows,
-                d.color_detail,
+                d.colour_detail,
                 curves[k + 1].as_ref(),
                 &mut ws,
                 threads,
@@ -1028,14 +1028,14 @@ fn denoise_pixels(
             )?;
             *noise = curve.report();
             used[k + 1] = Some(curve);
-            // v_i = L + (c_i + color × (c_i' − c_i)); channel i is still the
+            // v_i = L + (c_i + colour × (c_i' − c_i)); channel i is still the
             // original here, so c_i is read back from it.
             let denoised = &plane;
             par::for_each_run(buf, 3, threads, |first, run| {
                 let lc = l[first..].iter().zip(denoised[first..].iter());
                 for (px, (&l, &c2)) in run.as_chunks_mut::<3>().0.iter_mut().zip(lc) {
                     let c = px[i] - l;
-                    px[i] = l + mix(c, c2, d.color);
+                    px[i] = l + mix(c, c2, d.colour);
                 }
             });
         }
@@ -1560,15 +1560,15 @@ mod tests {
                 Denoise {
                     luminance: 0.7,
                     luminance_detail: 0.4,
-                    color: 0.9,
-                    color_detail: 0.6,
+                    colour: 0.9,
+                    colour_detail: 0.6,
                     reach: 0.25,
                 },
                 Denoise {
                     luminance: 0.0,
                     luminance_detail: 0.5,
-                    color: 1.0,
-                    color_detail: 0.5,
+                    colour: 1.0,
+                    colour_detail: 0.5,
                     reach: 0.25,
                 },
             ] {
@@ -2011,8 +2011,8 @@ mod tests {
         let d = Denoise {
             luminance: 0.8,
             luminance_detail: 0.5,
-            color: 0.8,
-            color_detail: 0.5,
+            colour: 0.8,
+            colour_detail: 0.5,
             reach: 0.06,
         };
         let mut half = half_of(&full);
@@ -2048,11 +2048,11 @@ mod tests {
             .map(|i| 0.4 + 0.1 * (i % 3) as f32 + 0.03 * rng.gaussian())
             .collect();
         let l_of = |px: &[f32]| luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2];
-        let only = |luminance, color| Denoise {
+        let only = |luminance, colour| Denoise {
             luminance,
             luminance_detail: 0.5,
-            color,
-            color_detail: 0.5,
+            colour,
+            colour_detail: 0.5,
             reach: 0.25,
         };
 
@@ -2093,8 +2093,8 @@ mod tests {
             let d = Denoise {
                 luminance: 1.0,
                 luminance_detail: 0.5,
-                color: 0.0,
-                color_detail: 0.0,
+                colour: 0.0,
+                colour_detail: 0.0,
                 reach,
             };
             let out = apply(&mut buf, 1, (w, h), &d, [1.0, 0.0, 0.0], 2, Cancel::NONE).unwrap();
@@ -2113,8 +2113,8 @@ mod tests {
         let d = Denoise {
             luminance: 0.8,
             luminance_detail: 0.4,
-            color: 0.6,
-            color_detail: 0.5,
+            colour: 0.6,
+            colour_detail: 0.5,
             reach: 0.25,
         };
         let luma = [0.2126, 0.7152, 0.0722];
