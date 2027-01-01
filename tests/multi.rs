@@ -150,6 +150,21 @@ fn a_picture_aligns_with_itself_at_zero_with_score_one() {
     }
 }
 
+/// The moving picture is the reference moved 3 right and 2 up:
+/// `moving(p) = reference(p − (3, −2))`. The report's convention is
+/// `reference(p) ≈ moving(p − s)`, so `s` is the move undone, `(−3, 2)`. The
+/// larger pair is found coarsely first and refined.
+#[test]
+fn a_moved_picture_is_found_where_it_went() {
+    for (w, h) in [(200, 160), (640, 480)] {
+        let reference = drawn(w, h, 3, |x, y| texture(x + 100, y + 100));
+        let moving = drawn(w, h, 3, |x, y| texture(x + 100 - 3, y + 100 + 2));
+        let report = aligned([8, 8], &reference, &moving, 2).unwrap();
+        assert_eq!(report.shift_px, [-3, 2], "{w}x{h}");
+        assert!(report.score > 0.999, "{w}x{h}: score {}", report.score);
+    }
+}
+
 fn merge(evs: &[f32], frames: &[Arc<CallerPixels>], threads: u32) -> Result<Value, PixlError> {
     let kind = NodeKind::MergeHdr(MergeHdr {
         frames: evs

@@ -6,7 +6,7 @@
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::{
-    DecodeScale, FileSource, SourceColour, expand as expand_node, peak_limit,
+    DecodeScale, FileSource, SourceColour, display_tone_map, expand as expand_node, peak_limit,
 };
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
@@ -2972,4 +2972,92 @@ fn a_mask_plane_under_a_tone_map_is_the_one_the_picture_applied() {
         hdr_plane.data != plane.data,
         "the two pipelines key different values"
     );
+}
+
+/// BT.2390's roll-off from a 1000 cd/m² peak to SDR white (203, which is 1.0),
+/// in PQ code values normalised by the peak's: with `M` white's code, nothing
+/// below `KS = 1.5·M − 0.5` moves; above it a Hermite spline from `(KS, KS)`
+/// with slope 1 runs to `(1, M)` with slope 0. A neutral is its one value
+/// through that curve.
+#[test]
+fn the_display_tone_map_is_bt2390_from_the_stated_peak() {
+    let peak_code = pq_inverse_eotf(1000.0);
+    let white = pq_inverse_eotf(HDR_WHITE) / peak_code;
+    let ks = 1.5 * white - 0.5;
+    let knee = pq_eotf(ks * peak_code) / HDR_WHITE;
+    let t = (pq_inverse_eotf(2.0 * HDR_WHITE) / peak_code - ks) / (1.0 - ks);
+    let (t2, t3) = (t * t, t * t * t);
+    let shoulder = (2.0 * t3 - 3.0 * t2 + 1.0) * ks
+        + (t3 - 2.0 * t2 + t) * (1.0 - ks)
+        + (3.0 * t2 - 2.0 * t3) * white;
+    // In, out: below the knee, the knee, on the shoulder, the peak.
+    let cases = [
+        (0.25, 0.25),
+        (knee, knee),
+        (2.0, pq_eotf(shoulder * peak_code) / HDR_WHITE),
+        (1000.0 / HDR_WHITE, 1.0),
+    ];
+    let node = |uid: u128, kind, from: &[u128]| Node {
+        uid: Uid(uid),
+        name: String::new(),
+        kind,
+        curves: Vec::new(),
+        inputs: from
+            .iter()
+            .map(|&f| Input {
+                port: "image".into(),
+                from: Uid(f),
+            })
+            .collect(),
+    };
+    let source = NodeKind::PixelSource(PixelSource {
+        key: "px".into(),
+        colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+        range: SignalRange::Full,
+        alpha: PixelAlpha::None,
+    });
+    let map = NodeKind::DisplayToneMap(display_tone_map::DisplayToneMap {
+        peak: MasterPeak::Nits(1000.0),
+    });
+    let mut resources = empty_resources();
+    resources.pixels.insert(
+        "px".into(),
+        Arc::new(CallerPixels {
+            width: 4,
+            height: 1,
+            channels: 3,
+            samples: PixelSamples::F32(cases.iter().flat_map(|&(v, _)| [v; 3]).collect()),
+        }),
+    );
+    let report = render(RenderRequest {
+        graph: Graph {
+            nodes: vec![node(1, source, &[]), node(2, map, &[1])],
+            outputs: vec![Output {
+                name: "image".into(),
+                from: Uid(2),
+            }],
+        },
+        outputs: vec!["image".into()],
+        at: Time::ZERO,
+        span: RenderSpan::Instant,
+        roi: None,
+        scale: Rational { num: 1, den: 1 },
+        placement: Placement::Cpu,
+        threads: pixl_engine::Threads::Scoped(1),
+        limits: None,
+        cancel: None,
+        cache: None,
+        resources,
+    })
+    .unwrap();
+    let Value::Image(image) = &report.outputs[0].1 else {
+        panic!("no picture");
+    };
+    let rgb = image.rgb.cpu().unwrap();
+    for (got, (v, want)) in rgb.as_chunks::<3>().0.iter().zip(cases) {
+        assert!(
+            got.iter().all(|g| (g - want).abs() < 2e-3 * want),
+            "{v}: {got:?} for {want}"
+        );
+    }
 }

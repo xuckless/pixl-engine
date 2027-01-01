@@ -1,9 +1,13 @@
 //! A comp lowered to the graph and rendered on a small canvas: expected
 //! pixels from the formulas `comp` states.
 
+#[path = "common/graph.rs"]
+mod graph;
+
 use pixl_engine::graph::lower::comp::{CompOptions, graph_from_comp_with};
+use pixl_engine::graph::nodes::comp::matrix4::Matrix4;
 use pixl_engine::graph::{
-    ImageValue, Placement, RenderRequest, RenderSpan, Resources, Uid, Value, render,
+    ImageValue, NodeKind, Placement, RenderRequest, RenderSpan, Resources, Uid, Value, render,
 };
 use pixl_engine::{
     AnimLayer, Blend, Camera, Comp, CompKind, CompLayer, CompLibrary, DocumentLayer,
@@ -380,5 +384,43 @@ fn a_comp_is_refused_by_the_field_to_change() {
             }
             other => panic!("{field}: {:?}", other.map(|_| "rendered")),
         }
+    }
+}
+
+/// `matrix` sends `(x, y, z)` to `(5 − 3y, 2x + 7, z)` and its parent sends
+/// that to `(x + y/2 + 10, y − 1, z + 2)`: `(1, 2, 3)` is at `(−1, 9, 3)`, then
+/// at `(13.5, 8, 5)`.
+#[test]
+fn a_matrix_places_a_point_under_its_parent() {
+    let stated = |columns: [[f64; 4]; 4]| {
+        NodeKind::Matrix4(Matrix4 {
+            matrix: std::array::from_fn(|i| columns[i / 4][i % 4]),
+        })
+    };
+    let child = stated([
+        [0.0, 2.0, 0.0, 0.0],
+        [-3.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [5.0, 7.0, 0.0, 1.0],
+    ]);
+    let parent = stated([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.5, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [10.0, -1.0, 2.0, 1.0],
+    ]);
+    let alone: (&[(&str, u128)], _) = (&[], [-1.0, 9.0, 3.0]);
+    let under: (&[(&str, u128)], _) = (&[("parent", 1)], [13.5, 8.0, 5.0]);
+    for (edges, want) in [alone, under] {
+        let nodes = vec![
+            graph::node(1, parent.clone(), &[]),
+            graph::node(2, child.clone(), edges),
+        ];
+        let Value::Transform(m) = graph::value(nodes, 2).unwrap() else {
+            panic!("no transform");
+        };
+        let got: [f64; 3] =
+            std::array::from_fn(|r| m[r] + 2.0 * m[4 + r] + 3.0 * m[8 + r] + m[12 + r]);
+        assert_eq!(got, want, "{edges:?}");
     }
 }

@@ -3,6 +3,9 @@
 #[path = "common/font.rs"]
 mod font;
 
+#[path = "common/graph.rs"]
+mod graph;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +23,10 @@ use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::nodes::time::sequence::{EdgeTransition, Sequence, SequenceClip};
 use pixl_engine::graph::nodes::time::sequence_edits::{roll_edit, split_clip, trim_clip};
 use pixl_engine::graph::nodes::time::temporal_denoise::TemporalDenoise;
+use pixl_engine::graph::nodes::time::frame_source_read::FrameSourceRead;
+use pixl_engine::graph::nodes::time::time_remap::TimeRemap;
 use pixl_engine::graph::nodes::transform3::Transform3;
+use pixl_engine::graph::query::GraphView;
 use pixl_engine::graph::{
     ColourState, Edit, Frame, FrameProvider, Graph, ImageValue, Input, Node, NodeKind, Op, Output,
     Placement, Rect, Referred, RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits,
@@ -641,7 +647,7 @@ fn coded(rgba: [u8; 4]) -> Image {
 }
 
 /// Records the source times asked and answers the time's whole second as
-/// the red code.
+/// the grey code.
 struct Recording {
     length: Time,
     seen: Mutex<Vec<Time>>,
@@ -659,7 +665,8 @@ impl Recording {
     }
     fn picture(&self, at: Time) -> Image {
         self.seen.lock().unwrap().push(at);
-        coded([at.to_f64().round() as u8, 0, 0, 255])
+        let code = at.to_f64().round() as u8;
+        coded([code, code, code, 255])
     }
 }
 
@@ -876,6 +883,80 @@ fn transition_in_ramps_opacity_and_dip_paints_its_colour_under() {
                 w.is_none_or(|w: f32| (g - w).abs() < 0.02),
                 "{kind:?} {got:?}"
             );
+        }
+    }
+}
+
+/// Frame `k` of the source is the sRGB grey code `k`, whose linear value is
+/// `k / 255 / 12.92` (IEC 61966-2-1, the straight segment, `k ≤ 10`); a
+/// neutral stays neutral in PixlRGB. What is shown is the frame at the read
+/// time: `offset` plus the area under the speed (a ramp from 0 to 2 over 2 s
+/// has 2 s under it, then 2 a second), held in `clamp`; or the remap's
+/// `seconds`, here a line from 8 at 0 s to 0 at 4 s.
+#[test]
+fn a_source_read_through_a_time_map_shows_that_frames_colour() {
+    let retime = |offset: i64, speed: Speed, clamp: Option<[Time; 2]>| {
+        Some(NodeKind::Retime(Retime {
+            offset: seconds(offset, 1),
+            speed,
+            clamp,
+        }))
+    };
+    let constant = |v: i64| Speed::Constant(rat(v, 1));
+    let ramp = Speed::Ramp(
+        [(0, 0), (2, 2)]
+            .map(|(at, speed)| SpeedKey {
+                at: seconds(at, 1),
+                speed: rat(speed, 1),
+            })
+            .to_vec(),
+    );
+    let held = Some([seconds(2, 1), seconds(6, 1)]);
+    let remap = |seconds: f64| Some(NodeKind::TimeRemap(TimeRemap { seconds }));
+    let line = [(0, 8.0), (4, 0.0)].map(|(at, value)| Key {
+        at: seconds(at, 1),
+        value,
+        interp: Interp::Linear,
+    });
+    let keyed = vec![ParamCurve {
+        path: "/seconds".into(),
+        curve: Curve::Keys(line.to_vec()),
+    }];
+    let cases = [
+        ("the read itself", None, Vec::new(), 3, 3),
+        ("speed 2", retime(1, constant(2), None), Vec::new(), 2, 5),
+        ("freeze", retime(4, constant(0), None), Vec::new(), 3, 4),
+        ("backwards", retime(9, constant(-3), None), Vec::new(), 2, 3),
+        ("held high", retime(0, constant(1), held), Vec::new(), 9, 6),
+        ("held low", retime(0, constant(1), held), Vec::new(), 1, 2),
+        ("ramp", retime(1, ramp.clone(), None), Vec::new(), 2, 3),
+        ("past the ramp", retime(1, ramp, None), Vec::new(), 4, 7),
+        ("remapped", remap(6.0), Vec::new(), 1, 6),
+        ("remap curve", remap(0.0), keyed.clone(), 1, 6),
+        ("remap curve, later", remap(0.0), keyed, 3, 2),
+    ];
+    for (name, map, curves, at, frame) in cases {
+        let provider = Recording::new(20);
+        let read = NodeKind::FrameSourceRead(FrameSourceRead { key: "f".into() });
+        let mut nodes = vec![node(1, read, &[], Vec::new())];
+        nodes.extend(map.map(|kind| node(2, kind, &[("source", 1)], curves)));
+        let last = nodes[nodes.len() - 1].uid;
+        let mut res = graph::resources();
+        res.frame_sources.insert("f".into(), provider.clone());
+        let graph = Graph {
+            nodes,
+            outputs: Vec::new(),
+        };
+        let shown = GraphView::new(&graph, &res)
+            .value(last, seconds(at, 1))
+            .unwrap();
+        let Value::Image(image) = shown else {
+            panic!("{name}: no picture");
+        };
+        assert_eq!(provider.times(), [seconds(frame, 1)], "{name}");
+        let want = frame as f32 / 255.0 / 12.92;
+        for c in &px(&image, 4, 4)[..3] {
+            assert!((c - want).abs() < 2e-6, "{name}: {c} against {want}");
         }
     }
 }
