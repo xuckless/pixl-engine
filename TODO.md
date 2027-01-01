@@ -199,28 +199,31 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 
 | Session | Budget | On the GPU, median (99 in 100), 2027-01-01 |
 |---|---|---|
-| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.3 ms (3.1), clarity 6.9 (8.6) |
-| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Missed**: 72 ms (81); at half size 17.5 (22.6) |
-| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 1.0 ms (2.0); it was out of memory |
-| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met** of 10, 10.9 ms (13.8); **missed** of 50, 18.9 (23.7) |
-| Masks, clone | 8.3 ms (120 a second) | **Met**: 1.8 ms (3.3), 2.7 (6.1) |
-| Heal | 8.3 ms (120 a second) | **Missed**: 17.6 ms (35.2) |
+| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.0 ms (2.6), clarity 8.0 (9.1) |
+| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 12.3 ms (14.3); **missed** at full, 39 (43): 24 million pixels at full precision through 89 passes, which fast path P1 is for |
+| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.6 ms (1.9) |
+| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 4.8 ms (7.2) and 8.1 (10.6) |
+| Masks, clone | 8.3 ms (120 a second) | **Met**: 1.5 ms (2.9), 2.4 (4.8) |
+| Heal | 8.3 ms (120 a second) | On the edge: 8.3 ms, **missed** at worst (16.7) |
 | One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 9.6 ms (11.4); P010 11.6 (13.4) |
-| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 26.7 ms (28.8) |
-| The same at 1080p | 16.7 ms (60 a second) | **Met**: 12.1 ms (14.0) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Missed** by a little: 29.7 ms (35.1); it was 426 |
-| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Missed**: 74 ms (93); it was 577 |
-| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met** to 500, 9.9 ms (12.0); **missed** at 1,000, 18.3 (20.7); it was 620 |
-| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met** at 200, 5.3 ms (7.8); **missed** at 1,000, 22 (36) |
-| The same, panned and zoomed | 16.7 ms (60 a second) | **Missed**: 14.8 ms (18.2) and 63 (80) |
-| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Missed**: 19 to 32 ms; it was 86 to 152 |
-| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | On the edge: 14.7 ms (16.7), 14.8 (16.5); **missed** for one added, 33 (66) |
-| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 15.8 ms (21.2); with lit meshes **missed** by a little, 22 (34.3); sorted by depth 104 (118) |
+| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 23.2 ms (26.1) |
+| The same at 1080p | 16.7 ms (60 a second) | **Met**: 9.3 ms (10.3) |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**, just: 28.1 ms (33.2) |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 22.5 ms (24.8) |
+| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.9 ms (3.6), 8.8 (10.5), 13.4 (16.3) |
+| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met** at 200, 4.7 ms (6.3); **missed** by a little at 1,000, 14.1 (18.5) |
+| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 6.1 ms (7.7); **missed** at 1,000, 19.1 (23.0) |
+| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 5 to 8 ms (7 to 10), with shadows 7 to 9 (9 to 11) |
+| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 9.8 ms (11.4), 11.1 (12.5); **missed** for one added, 17.9 (24) |
+| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 5.1 ms (7.2), sorted by depth 11.5 (13.2); with lit meshes 12.2 (17.3) |
 | The same at 4K | 33.3 ms (30 a second) | **Missed**: 72 ms (83), 85 (98), by depth 455 |
 | A PDF and an SVG page, first shown | 200 ms | **Met**: 171 ms (180), 152 (159); they were over 10 s |
-| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Missed**: 61 ms (69), 180 (196) |
-| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 9.8 ms (12.5) |
+| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Missed** by a little: 20.9 ms (24.8), 17.6 (21.4) |
+| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 3.7 ms (6.6) |
 | 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.16 ms, 0.31 at worst, of 1.33 |
+
+The card was not free: the desktop and a terminal took 35 to 45 % of it while these were
+taken, so they read high. Two builds are compared turn about, never run after run.
 
 A picture passes when the rate holds over the whole run **and** 99 frames in 100 come
 inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
