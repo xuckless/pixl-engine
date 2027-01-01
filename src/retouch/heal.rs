@@ -14,9 +14,10 @@
 //!
 //! # The solve
 //!
-//! In `f64`, every channel at once, by conjugate gradients with one
-//! multigrid V-cycle as the preconditioner. The channels share the cells and
-//! nothing else: each has its own α and β.
+//! Every channel at once, by conjugate gradients with one multigrid V-cycle
+//! as the preconditioner. The channels share the cells and nothing else: each
+//! has its own α and β. The iteration (`m`, `r`, `p`, `q`, α, β and the stop
+//! test) is in `f64`; the cycle, whole, is in `f32`.
 //!
 //! - **The start** is the ring's values carried across each row and each
 //!   column of the spot: along a row, the pixels between two ring pixels get
@@ -24,14 +25,21 @@
 //!   column, and a pixel takes the mean of the estimates it has (none: the
 //!   mean of the whole ring). A `d` that is linear in position is harmonic,
 //!   and this start is then already the answer.
-//! - **A step.** `z` is one V-cycle on the residual `r`. The direction is
-//!   `z` made A-orthogonal to the one before, `p = z − (z·q / p·q)·p` with
-//!   `q = A·p`; then `m += α·p` and `r −= α·q`, with `α = p·r / p·q`. This is
-//!   the flexible (Polak–Ribière) form of the method, with `q` standing for
-//!   the change in `r`: the cycle is not symmetric (it restricts by a sum of
-//!   four and brings back bilinearly, which are not transposes), and this
-//!   form does not ask it to be. A channel whose `p·q` is 0 has nothing left
-//!   to move, and takes 0 for α and β.
+//! - **A step.** `z` is one V-cycle on the residual `r`, each channel of it
+//!   divided by its largest magnitude first and `z` multiplied back, so `f32`
+//!   works near 1 however small `r` has become. The direction is `z` made
+//!   A-orthogonal to the one before, `p = z − (z·q / p·q)·p` with `q = A·p`;
+//!   then `m += α·p` and `r −= α·q`, with `α = p·r / p·q`. This is the
+//!   flexible (Polak–Ribière) form of the method, with `q` standing for the
+//!   change in `r`: the cycle is not symmetric (it restricts by a sum of four
+//!   and brings back bilinearly, which are not transposes) nor exact, and
+//!   this form asks neither. A channel whose `p·q` is 0 has nothing left to
+//!   move, and takes 0 for α and β.
+//! - **Why `f32` still reaches [`TOLERANCE`].** The preconditioner only
+//!   chooses the direction `p`. `q = A·p`, α and the updates of `m` and `r`
+//!   are `f64`, so `r` stays the residual of `m` to `f64`'s rounding whatever
+//!   `p` is; the cycle's rounding (about 1e-7 of `z`, far under the error one
+//!   cycle leaves) can cost a step, never accuracy.
 //! - **Levels.** Each coarser level is the one below in 2 × 2 cells; a cell
 //!   is solved for when all four of its cells are. Every level has the same
 //!   operator, `a·e − Σ e_neighbour = f`, with `a = 4` less one for each side
@@ -46,17 +54,33 @@
 //!   level inside the spot. Levels stop at 16 cells or fewer, or when a level
 //!   is no smaller than the one below.
 //! - **A V-cycle**, from zero: two red-black Gauss–Seidel sweeps (red cells,
-//!   `x + y` even, from their black neighbours, then black from red); the
-//!   residual, summed over each coarse cell's four, of which the black two
-//!   are 0 after that order and are not computed; the cycle one level down;
-//!   the correction brought back bilinearly (9/16, 3/16, 3/16, 1/16 of the
-//!   four nearest coarse cells, reflected at the frame's edge, 0 past the
-//!   ring); two sweeps in the mirrored order, black then red. The coarsest
-//!   level is swept until nothing changes.
+//!   `x + y` even, from their black neighbours, then black from red; the
+//!   first half-sweep is `f / a`, its neighbours all being 0); the residual,
+//!   summed over each coarse cell's four, of which the black two are 0 after
+//!   that order and are not computed; the cycle one level down; the
+//!   correction brought back bilinearly (9/16, 3/16, 3/16, 1/16 of the four
+//!   nearest coarse cells, reflected at the frame's edge, 0 past the ring) to
+//!   the red cells only, the black being recomputed from them at once; two
+//!   sweeps in the mirrored order, black then red. The coarsest level takes
+//!   [`COARSE_SWEEPS`] sweeps.
 //! - **It stops** after the first step that leaves the largest residual —
 //!   `|r| / a`, the change one more sweep would make — below [`TOLERANCE`],
 //!   or after [`MAX_CYCLES`]; the report says which, with the cycles run and
 //!   that residual. The shapes the tests hold take MEASURE cycles.
+//!
+//! # Layout
+//!
+//! Each colour of a level is an array of its cells in scan order, the
+//! channels of a cell together. Inside a spot nearly every row is unbroken:
+//! the four neighbours of cells `at + k` then lie at `n + k` of the other
+//! colour, so each row's cells are kept as spans, and a run is walked as
+//! flat slices (every channel does the same arithmetic, so the interleaving
+//! costs no vector width). Cells at an edge go by the neighbour table.
+//!
+//! All of this follows from the spot's mask alone ([`Shape`]). With a
+//! [`RenderCache`] it is kept under the mask, its box and the frame's edges,
+//! so a spot moved without changing those only solves. No value of any solve
+//! is kept: a picture does not depend on what was drawn before it.
 //!
 //! **Threads change nothing.** A half-sweep reads only the other colour,
 //! which it does not write; every other pass writes each cell from values
@@ -71,8 +95,14 @@
 //! last cell, so no pass branches on it. Adding or taking that zero changes
 //! no bit: no sum it enters starts at −0.
 
+use std::ops::Add;
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
 use crate::cancel::Cancel;
 use crate::error::PixlError;
+use crate::graph::{NodeKey, RenderCache};
 use crate::par::{self, Team};
 
 /// A step that leaves every cell's residual below this ends the solve. In
@@ -96,6 +126,9 @@ pub(crate) const FIXED: u8 = 2;
 const SMOOTH: usize = 2;
 /// A level this small is the coarsest.
 const COARSEST: usize = 16;
+/// Sweeps that stand for its solve: red-black Gauss–Seidel on a 4 × 4 block
+/// shrinks the error by 0.65 a sweep, and the cycle is only a preconditioner.
+const COARSE_SWEEPS: usize = 32;
 /// The fewest cells a worker's share of a pass holds: below it, waking the
 /// worker costs more than the work. Also the cells in a block of a dot
 /// product, which no thread count moves.
@@ -117,156 +150,174 @@ pub(crate) struct Solved {
 /// The sides of the box that are the frame's edge: left, right, top, bottom.
 pub(crate) type FrameEdges = [bool; 4];
 
-/// One level: its cells split by colour, each colour's arrays in its own
-/// order. `CH` values a cell.
-struct Level<const CH: usize> {
-    grid: (usize, usize),
+/// Cells `at..at + len` of one colour, and how their neighbours are found.
+struct Span {
+    at: usize,
+    len: usize,
+    /// `Some(n)`: all four neighbours of each are solved for (so `a = 4`), and
+    /// those of cell `at + k` are at `n + k` of the other colour. `None`: by
+    /// the table, cell by cell.
+    run: Option<[usize; 4]>,
+}
+
+/// One level's shape: its cells split by colour, each colour's arrays in its
+/// own order.
+struct Grid {
+    size: (usize, usize),
     /// Each grid cell's colour-tagged index, `NONE` where it is not solved.
     map: Vec<u32>,
     /// Cells per colour, as `(x, y)` on this level's grid.
     cells: [Vec<(u32, u32)>; 2],
-    /// The four neighbours of each cell, in the other colour; one that is
-    /// not solved for is that colour's zero, past its last cell.
+    /// The four neighbours of each cell, in the other colour: left, right,
+    /// up, down; one that is not solved for is that colour's zero, past its
+    /// last cell.
     nbr: [Vec<[u32; 4]>; 2],
     /// `a` for each cell.
-    diag: [Vec<f64>; 2],
-    /// One zero past the last cell.
-    e: [Vec<[f64; CH]>; 2],
-    f: [Vec<[f64; CH]>; 2],
-    /// The residual of colour 0 after the first sweeps.
-    r: Vec<[f64; CH]>,
-    /// For each cell of the level above (coarser): its two children of
-    /// colour 0 here. Empty on the finest level.
+    diag: [Vec<f32>; 2],
+    /// Every cell, in order.
+    spans: [Vec<Span>; 2],
+    /// For each cell of this level: its two children of colour 0 in the
+    /// finer level. Empty on the finest.
     children: [Vec<[u32; 2]>; 2],
-    /// For each cell: the four cells of the coarser level it is interpolated
-    /// from, colour-tagged, weights 9, 3, 3, 1, colour 0's zero where there
-    /// is none; empty on the coarsest level.
-    parents: [Vec<[u32; 4]>; 2],
+    /// For each cell of colour 0: the four cells of the coarser level it is
+    /// interpolated from, colour-tagged, weights 9, 3, 3, 1, colour 0's zero
+    /// where there is none; empty on the coarsest level.
+    parents: Vec<[u32; 4]>,
 }
 
-impl<const CH: usize> Level<CH> {
+impl Grid {
     fn len(&self) -> usize {
         self.cells[0].len() + self.cells[1].len()
     }
-}
 
-/// Solve for `m` on the `UNKNOWN` cells of a `bw × bh` box, given `ch`
-/// values per `FIXED` cell (in scan order) in `ring`. `edges` says which
-/// sides of the box are the frame's edge. The caller guarantees that every
-/// neighbour of an unknown inside the box is an unknown or fixed, that one
-/// outside the box is outside the frame, and that there is a fixed cell.
-pub(crate) fn solve(
-    kind: &[u8],
-    (bw, bh): (usize, usize),
-    edges: FrameEdges,
-    ch: usize,
-    ring: &[f64],
-    threads: usize,
-    cancel: Cancel,
-) -> Result<Solved, PixlError> {
-    debug_assert_eq!(kind.len(), bw * bh);
-    if bw * bh >= (1usize << 31) {
-        return Err(PixlError::grade(
-            "retouch",
-            "a heal this large is past what the solver indexes",
-        ));
-    }
-    let grid = (bw, bh);
-    match ch {
-        1 => multigrid::<1>(kind, grid, edges, ring, threads, cancel),
-        3 => multigrid::<3>(kind, grid, edges, ring, threads, cancel),
-        _ => Err(PixlError::invariant(
-            "retouch",
-            "a heal of neither 1 nor 3 channels",
-        )),
-    }
-}
-
-/// [`solve`], `CH` values a cell.
-fn multigrid<const CH: usize>(
-    kind: &[u8],
-    (bw, bh): (usize, usize),
-    edges: FrameEdges,
-    ring: &[f64],
-    threads: usize,
-    cancel: Cancel,
-) -> Result<Solved, PixlError> {
-    // The finest level, with the ring folded into `f`.
-    let mut fixed_index = vec![NONE; bw * bh];
-    let mut fixed = 0u32;
-    for (k, &c) in kind.iter().enumerate() {
-        if c == FIXED {
-            fixed_index[k] = fixed;
-            fixed += 1;
+    /// A level over a `w × h` grid whose solved cells are `solved`.
+    fn new(
+        solved: impl Fn(usize, usize) -> bool,
+        (w, h): (usize, usize),
+        edges: FrameEdges,
+    ) -> Grid {
+        let mut map = vec![NONE; w * h];
+        let mut cells: [Vec<(u32, u32)>; 2] = [Vec::new(), Vec::new()];
+        for y in 0..h {
+            for x in 0..w {
+                if solved(x, y) {
+                    let c = (x + y) % 2;
+                    map[y * w + x] = tag(c, cells[c].len());
+                    cells[c].push((x as u32, y as u32));
+                }
+            }
         }
-    }
-    debug_assert_eq!(ring.len(), fixed as usize * CH);
-    let unknown = |x: usize, y: usize| kind[y * bw + x] == UNKNOWN;
-    let mut top = level_from::<CH>(unknown, (bw, bh), edges);
-    for c in 0..2 {
-        for (i, &(x, y)) in top.cells[c].iter().enumerate() {
-            let (x, y) = (x as usize, y as usize);
-            let mut near = |q: usize| {
-                let j = fixed_index[q];
-                if j != NONE {
-                    for (v, d) in top.f[c][i].iter_mut().zip(&ring[j as usize * CH..]) {
-                        *v += d;
+        let mut nbr = [0, 1].map(|c: usize| Vec::with_capacity(cells[c].len()));
+        let mut diag = [0, 1].map(|c: usize| Vec::with_capacity(cells[c].len()));
+        let mut spans: [Vec<Span>; 2] = [Vec::new(), Vec::new()];
+        for c in 0..2 {
+            let others = cells[1 - c].len() as u32;
+            for (i, &(x, y)) in cells[c].iter().enumerate() {
+                let (x, y) = (x as usize, y as usize);
+                let mut refs = [others; 4];
+                let mut a = 4f32;
+                // Off the grid on a frame side is no neighbour at all
+                // (Neumann), anywhere else a zero.
+                let sides = [
+                    (x > 0, edges[0], x.wrapping_sub(1), y),
+                    (x + 1 < w, edges[1], x + 1, y),
+                    (y > 0, edges[2], x, y.wrapping_sub(1)),
+                    (y + 1 < h, edges[3], x, y + 1),
+                ];
+                for (n, &(inside, frame_edge, qx, qy)) in sides.iter().enumerate() {
+                    if inside {
+                        let t = map[qy * w + qx];
+                        if t != NONE {
+                            refs[n] = t & !COLOUR_BIT;
+                        }
+                    } else if frame_edge {
+                        a -= 1.0;
                     }
                 }
-            };
-            let k = y * bw + x;
-            if x > 0 {
-                near(k - 1);
+                nbr[c].push(refs);
+                diag[c].push(a);
+                let run = refs
+                    .iter()
+                    .all(|&j| j < others)
+                    .then(|| refs.map(|j| j as usize));
+                match spans[c].last_mut() {
+                    Some(s) if run == s.run.map(|n| n.map(|j| j + s.len)) => s.len += 1,
+                    _ => spans[c].push(Span {
+                        at: i,
+                        len: 1,
+                        run,
+                    }),
+                }
             }
-            if x + 1 < bw {
-                near(k + 1);
-            }
-            if y > 0 {
-                near(k - bw);
-            }
-            if y + 1 < bh {
-                near(k + bw);
-            }
+        }
+        Grid {
+            size: (w, h),
+            map,
+            cells,
+            nbr,
+            diag,
+            spans,
+            children: [Vec::new(), Vec::new()],
+            parents: Vec::new(),
         }
     }
-    start(&mut top, kind, &fixed_index, ring);
-    drop(fixed_index);
+}
 
-    // Coarser levels until one is small enough to sweep out.
-    let mut levels = vec![top];
-    while levels.last().map_or(0, Level::len) > COARSEST {
-        let Some(fine) = levels.last_mut() else {
-            break;
-        };
-        let (w, h) = fine.grid;
-        let (cw, rows) = (w.div_ceil(2), h.div_ceil(2));
-        let all_four = |x: usize, y: usize| {
-            let (fx, fy) = (2 * x, 2 * y);
-            fx + 1 < w
-                && fy + 1 < h
-                && [0, 1, w, w + 1]
+/// What a solve needs of a spot's mask, and nothing of the picture.
+struct Shape {
+    /// Each box pixel's place in the ring, `NONE` off it.
+    fixed_index: Vec<u32>,
+    /// The ring's pixels.
+    fixed: usize,
+    /// The levels, the finest first.
+    grids: Vec<Grid>,
+}
+
+impl Shape {
+    fn new(kind: &[u8], (bw, bh): (usize, usize), edges: FrameEdges) -> Shape {
+        let mut fixed_index = vec![NONE; bw * bh];
+        let mut fixed = 0;
+        for (k, &c) in kind.iter().enumerate() {
+            if c == FIXED {
+                fixed_index[k] = fixed as u32;
+                fixed += 1;
+            }
+        }
+        let unknown = |x: usize, y: usize| kind[y * bw + x] == UNKNOWN;
+        // Coarser levels until one is small enough to sweep out.
+        let mut grids = vec![Grid::new(unknown, (bw, bh), edges)];
+        while let Some(fine) = grids.last_mut()
+            && fine.len() > COARSEST
+        {
+            let (w, h) = fine.size;
+            let (cw, rows) = (w.div_ceil(2), h.div_ceil(2));
+            let all_four = |x: usize, y: usize| {
+                let (fx, fy) = (2 * x, 2 * y);
+                fx + 1 < w
+                    && fy + 1 < h
+                    && [0, 1, w, w + 1]
+                        .iter()
+                        .all(|d| fine.map[fy * w + fx + d] != NONE)
+            };
+            let mut coarse = Grid::new(all_four, (cw, rows), edges);
+            if coarse.len() >= fine.len() {
+                break;
+            }
+            // Children: of each coarse cell's four below, the two of colour 0,
+            // whose tag is their index.
+            for c in 0..2 {
+                coarse.children[c] = coarse.cells[c]
                     .iter()
-                    .all(|d| fine.map[fy * w + fx + d] != NONE)
-        };
-        let mut coarse = level_from::<CH>(all_four, (cw, rows), edges);
-        if coarse.len() >= fine.len() {
-            break;
-        }
-        // Children: of each coarse cell's four below, the two of colour 0,
-        // whose tag is their index.
-        for c in 0..2 {
-            coarse.children[c] = coarse.cells[c]
-                .iter()
-                .map(|&(x, y)| {
-                    let k = 2 * y as usize * w + 2 * x as usize;
-                    [fine.map[k], fine.map[k + w + 1]]
-                })
-                .collect();
-        }
-        // Parents: the four coarse cells each fine cell is interpolated from.
-        let orphan = tag(0, coarse.cells[0].len());
-        for c in 0..2 {
-            fine.parents[c] = fine.cells[c]
+                    .map(|&(x, y)| {
+                        let k = 2 * y as usize * w + 2 * x as usize;
+                        [fine.map[k], fine.map[k + w + 1]]
+                    })
+                    .collect();
+            }
+            // Parents: the four coarse cells each fine cell is interpolated
+            // from.
+            let orphan = tag(0, coarse.cells[0].len());
+            fine.parents = fine.cells[0]
                 .iter()
                 .map(|&(x, y)| {
                     let (x, y) = (x as i64, y as i64);
@@ -297,65 +348,217 @@ fn multigrid<const CH: usize>(
                     ]
                 })
                 .collect();
+            grids.push(coarse);
         }
-        levels.push(coarse);
+        Shape {
+            fixed_index,
+            fixed,
+            grids,
+        }
     }
 
-    // A share of the larger colour of the finest level.
-    let widest = levels[0].cells.iter().map(Vec::len).max().unwrap_or(0);
-    let members = par::runs_min(widest, threads, MIN_PER_RUN);
-    // The answer, from the start; the direction, with a zero past each
-    // colour's last cell as `e` has; and `A` times the direction.
-    let top = &levels[0];
-    let mut m = [0, 1].map(|c: usize| top.e[c][..top.cells[c].len()].to_vec());
-    let mut p = [0, 1].map(|c: usize| vec![[0f64; CH]; top.e[c].len()]);
-    let mut q = [0, 1].map(|c: usize| vec![[0f64; CH]; top.cells[c].len()]);
-    let (cycles, residual) = par::with_team(members, |team| {
-        // The finest `f` is the residual from here on: the start's first.
-        let top = &mut levels[0];
-        let mut residual = 0f64;
-        for c in 0..2 {
-            let (e, other) = (&top.e[c], &top.e[1 - c]);
-            let blocks = top.f[c]
-                .chunks_mut(MIN_PER_RUN)
-                .zip(e.chunks(MIN_PER_RUN))
-                .zip(top.nbr[c].chunks(MIN_PER_RUN))
-                .zip(top.diag[c].chunks(MIN_PER_RUN));
-            residual = blockwise(team, blocks, 0.0, |(((r, e), nbr), diag)| {
-                let mut worst = 0f64;
-                let rows = e.iter().zip(nbr.iter()).zip(diag.iter());
-                for (r, ((e, four), &a)) in r.iter_mut().zip(rows) {
-                    for (r, applied) in r.iter_mut().zip(applied(e, other, four, a)) {
-                        *r -= applied;
-                        worst = worst.max(r.abs() / a);
+    /// What it holds, for the cache's budget.
+    fn bytes(&self) -> usize {
+        let of = |g: &Grid| {
+            let cells = g.len();
+            std::mem::size_of_val(g.map.as_slice())
+                + cells * (size_of::<(u32, u32)>() + size_of::<[u32; 4]>() + size_of::<f32>())
+                + g.spans.iter().map(Vec::len).sum::<usize>() * size_of::<Span>()
+                + g.children.iter().map(Vec::len).sum::<usize>() * size_of::<[u32; 2]>()
+                + std::mem::size_of_val(g.parents.as_slice())
+        };
+        std::mem::size_of_val(self.fixed_index.as_slice())
+            + self.grids.iter().map(of).sum::<usize>()
+    }
+}
+
+/// One level's values for the cycle, `CH` a cell.
+struct Level<const CH: usize> {
+    /// One zero past the last cell.
+    e: [Vec<[f32; CH]>; 2],
+    f: [Vec<[f32; CH]>; 2],
+    /// The residual of colour 0 after the first sweeps.
+    r: Vec<[f32; CH]>,
+}
+
+/// Solve for `m` on the `UNKNOWN` cells of a `bw × bh` box, given `ch`
+/// values per `FIXED` cell (in scan order) in `ring`. `edges` says which
+/// sides of the box are the frame's edge. The caller guarantees that every
+/// neighbour of an unknown inside the box is an unknown or fixed, that one
+/// outside the box is outside the frame, and that there is a fixed cell.
+/// `cache` holds the shape of the box's mask between calls; the answer is the
+/// same bits with or without it.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn solve(
+    kind: &[u8],
+    (bw, bh): (usize, usize),
+    edges: FrameEdges,
+    ch: usize,
+    ring: &[f64],
+    threads: usize,
+    cancel: Cancel,
+    cache: Option<&RenderCache>,
+) -> Result<Solved, PixlError> {
+    debug_assert_eq!(kind.len(), bw * bh);
+    if bw * bh >= (1usize << 31) {
+        return Err(PixlError::grade(
+            "retouch",
+            "a heal this large is past what the solver indexes",
+        ));
+    }
+    let kept = cache.map(|cache| {
+        let mut h = Sha256::new();
+        h.update(b"Retouch.heal.shape");
+        h.update((bw as u64).to_le_bytes());
+        h.update((bh as u64).to_le_bytes());
+        h.update(edges.map(u8::from));
+        h.update(kind);
+        (cache, NodeKey(h.finalize().into()))
+    });
+    let shape = match kept.and_then(|(cache, key)| cache.state(&key)?.downcast::<Shape>().ok()) {
+        Some(shape) => shape,
+        None => {
+            let shape = Arc::new(Shape::new(kind, (bw, bh), edges));
+            if let Some((cache, key)) = kept {
+                cache.put_state(key, shape.clone(), shape.bytes());
+            }
+            shape
+        }
+    };
+    match ch {
+        1 => multigrid::<1>(&shape, kind, (bw, bh), ring, threads, cancel),
+        3 => multigrid::<3>(&shape, kind, (bw, bh), ring, threads, cancel),
+        _ => Err(PixlError::invariant(
+            "retouch",
+            "a heal of neither 1 nor 3 channels",
+        )),
+    }
+}
+
+/// [`solve`], `CH` values a cell.
+fn multigrid<const CH: usize>(
+    shape: &Shape,
+    kind: &[u8],
+    (bw, bh): (usize, usize),
+    ring: &[f64],
+    threads: usize,
+    cancel: Cancel,
+) -> Result<Solved, PixlError> {
+    debug_assert_eq!(ring.len(), shape.fixed * CH);
+    let Some(top) = shape.grids.first() else {
+        return Err(PixlError::invariant("retouch", "a heal with no level"));
+    };
+    let mut levels: Vec<Level<CH>> = shape
+        .grids
+        .iter()
+        .map(|g| {
+            let zeros = |c: usize, past: usize| vec![[0f32; CH]; g.cells[c].len() + past];
+            Level {
+                e: [zeros(0, 1), zeros(1, 1)],
+                f: [zeros(0, 0), zeros(1, 0)],
+                r: zeros(0, 0),
+            }
+        })
+        .collect();
+    // The residual, first with the ring folded in.
+    let mut r = [0, 1].map(|c: usize| vec![[0f64; CH]; top.cells[c].len()]);
+    for c in 0..2 {
+        for (r, &(x, y)) in r[c].iter_mut().zip(&top.cells[c]) {
+            let (x, y) = (x as usize, y as usize);
+            let mut near = |q: usize| {
+                let j = shape.fixed_index[q];
+                if j != NONE {
+                    for (v, d) in r.iter_mut().zip(&ring[j as usize * CH..]) {
+                        *v += d;
                     }
                 }
-                worst
+            };
+            let k = y * bw + x;
+            if x > 0 {
+                near(k - 1);
+            }
+            if x + 1 < bw {
+                near(k + 1);
+            }
+            if y > 0 {
+                near(k - bw);
+            }
+            if y + 1 < bh {
+                near(k + bw);
+            }
+        }
+    }
+    // The answer, from the start, with a zero past each colour's last cell;
+    // the direction likewise; and `A` times the direction.
+    let mut m = start::<CH>(top, kind, (bw, bh), &shape.fixed_index, ring);
+    let mut p = [0, 1].map(|c: usize| vec![[0f64; CH]; top.cells[c].len() + 1]);
+    let mut q = [0, 1].map(|c: usize| vec![[0f64; CH]; top.cells[c].len()]);
+
+    // A share of the larger colour of the finest level.
+    let widest = top.cells.iter().map(Vec::len).max().unwrap_or(0);
+    let members = par::runs_min(widest, threads, MIN_PER_RUN);
+    let none = (0f64, [0f64; CH]);
+    let (cycles, residual) = par::with_team(members, |team| {
+        // The largest `|r| / a`, and each channel's largest `|r|`.
+        let mut most = none;
+        for c in 0..2 {
+            let (mine, other) = (&m[c], &m[1 - c]);
+            let blocks = r[c].chunks_mut(MIN_PER_RUN).enumerate();
+            most = blockwise(team, blocks, none, |(b, r)| {
+                let first = *b * MIN_PER_RUN;
+                let mine = &mine[first..];
+                stencil(top, c, first, r, mine, mine, other, |r, m, _, s, a| {
+                    *r -= a * m - s;
+                });
+                measure(r, &top.diag[c][first..])
             })
-            .fold(residual, f64::max);
+            .fold(most, larger);
         }
 
         let mut cycles = 0u32;
         // `p·q` of the direction before: none yet.
         let mut pq = [0f64; CH];
-        while residual >= TOLERANCE && cycles < MAX_CYCLES {
+        while most.0 >= TOLERANCE && cycles < MAX_CYCLES {
             cancel.check("retouch")?;
-            v_cycle(&mut levels, team);
-            let top = &mut levels[0];
+            // The cycle's right-hand side: `r` over its largest.
+            let largest = most.1;
+            // (One so small that its inverse overflows is 0.)
+            let down = largest.map(|s| if s >= f64::MIN_POSITIVE { 1.0 / s } else { 0.0 });
+            if let Some(finest) = levels.first_mut() {
+                for (f, r) in finest.f.iter_mut().zip(&r) {
+                    team.max_over(f, MIN_PER_RUN, |first, run| {
+                        for (f, r) in run.iter_mut().zip(&r[first..]) {
+                            *f = std::array::from_fn(|k| (r[k] * down[k]) as f32);
+                        }
+                        0.0
+                    });
+                }
+            }
+            v_cycle(&shape.grids, &mut levels, team);
+            let Some(finest) = levels.first() else {
+                break;
+            };
             let mut zq = [0f64; CH];
             for c in 0..2 {
-                let blocks = top.e[c].chunks(MIN_PER_RUN).zip(q[c].chunks(MIN_PER_RUN));
+                let blocks = finest.e[c]
+                    .chunks(MIN_PER_RUN)
+                    .zip(q[c].chunks(MIN_PER_RUN));
                 zq = blockwise(team, blocks, [0.0; CH], |(z, q)| dot(z, q)).fold(zq, add);
             }
-            let beta: [f64; CH] =
-                std::array::from_fn(|k| if pq[k] > 0.0 { -zq[k] / pq[k] } else { 0.0 });
+            let beta: [f64; CH] = std::array::from_fn(|k| {
+                if pq[k] > 0.0 {
+                    -zq[k] * largest[k] / pq[k]
+                } else {
+                    0.0
+                }
+            });
             for c in 0..2 {
-                let z = &top.e[c];
+                let z = &finest.e[c];
                 let cells = top.cells[c].len();
                 team.max_over(&mut p[c][..cells], MIN_PER_RUN, |first, run| {
                     for (p, z) in run.iter_mut().zip(&z[first..]) {
-                        for ((p, z), beta) in p.iter_mut().zip(z).zip(beta) {
-                            *p = z + beta * *p;
+                        for (k, p) in p.iter_mut().enumerate() {
+                            *p = f64::from(z[k]) * largest[k] + beta[k] * *p;
                         }
                     }
                     0.0
@@ -364,59 +567,44 @@ fn multigrid<const CH: usize>(
             pq = [0.0; CH];
             let mut pr = [0f64; CH];
             for c in 0..2 {
-                let other = &p[1 - c];
-                let blocks = q[c]
-                    .chunks_mut(MIN_PER_RUN)
-                    .zip(p[c].chunks(MIN_PER_RUN))
-                    .zip(top.nbr[c].chunks(MIN_PER_RUN))
-                    .zip(top.diag[c].chunks(MIN_PER_RUN))
-                    .zip(top.f[c].chunks(MIN_PER_RUN));
-                let sums = blockwise(
-                    team,
-                    blocks,
-                    ([0.0; CH], [0.0; CH]),
-                    |((((q, p), nbr), diag), r)| {
-                        let rows = p.iter().zip(nbr.iter()).zip(diag.iter());
-                        for (q, ((p, four), &a)) in q.iter_mut().zip(rows) {
-                            *q = applied(p, other, four, a);
-                        }
-                        (dot(p, q), dot(p, r))
-                    },
-                );
+                let (mine, other, r) = (&p[c], &p[1 - c], &r[c]);
+                let blocks = q[c].chunks_mut(MIN_PER_RUN).enumerate();
+                let sums = blockwise(team, blocks, ([0.0; CH], [0.0; CH]), |(b, q)| {
+                    let first = *b * MIN_PER_RUN;
+                    let p = &mine[first..];
+                    stencil(top, c, first, q, p, p, other, |q, p, _, s, a| *q = a * p - s);
+                    (dot(p, q), dot(p, &r[first..]))
+                });
                 (pq, pr) = sums.fold((pq, pr), |(pq, pr), (a, b)| (add(pq, a), add(pr, b)));
             }
             let alpha: [f64; CH] =
                 std::array::from_fn(|k| if pq[k] > 0.0 { pr[k] / pq[k] } else { 0.0 });
-            residual = 0.0;
+            most = none;
             for c in 0..2 {
                 let blocks = m[c]
                     .chunks_mut(MIN_PER_RUN)
-                    .zip(top.f[c].chunks_mut(MIN_PER_RUN))
+                    .zip(r[c].chunks_mut(MIN_PER_RUN))
                     .zip(p[c].chunks(MIN_PER_RUN))
                     .zip(q[c].chunks(MIN_PER_RUN))
                     .zip(top.diag[c].chunks(MIN_PER_RUN));
-                residual = blockwise(team, blocks, 0.0, |((((m, r), p), q), diag)| {
-                    let mut worst = 0f64;
+                most = blockwise(team, blocks, none, |((((m, r), p), q), diag)| {
                     let moved = m.iter_mut().zip(r.iter_mut()).zip(p.iter().zip(q.iter()));
-                    for (((m, r), (p, q)), &a) in moved.zip(diag.iter()) {
-                        let values = m.iter_mut().zip(r.iter_mut());
-                        for ((m, r), ((p, q), alpha)) in values.zip(p.iter().zip(q).zip(alpha)) {
-                            *m += alpha * p;
-                            *r -= alpha * q;
-                            worst = worst.max(r.abs() / a);
+                    for ((m, r), (p, q)) in moved {
+                        for k in 0..CH {
+                            m[k] += alpha[k] * p[k];
+                            r[k] -= alpha[k] * q[k];
                         }
                     }
-                    worst
+                    measure(r, diag)
                 })
-                .fold(residual, f64::max);
+                .fold(most, larger);
             }
             cycles += 1;
         }
-        Ok::<_, PixlError>((cycles, residual))
+        Ok::<_, PixlError>((cycles, most.0))
     })?;
 
     // Back into scan order.
-    let top = &levels[0];
     let mut out = Vec::with_capacity(top.len() * CH);
     for &t in top.map.iter().filter(|&&t| t != NONE) {
         let (c, i) = untag(t);
@@ -450,11 +638,11 @@ fn blockwise<B: Send, T: Copy + Send>(
 }
 
 /// `u · v` of each channel over the cells both hold.
-fn dot<const CH: usize>(u: &[[f64; CH]], v: &[[f64; CH]]) -> [f64; CH] {
+fn dot<T: Copy + Into<f64>, const CH: usize>(u: &[[T; CH]], v: &[[f64; CH]]) -> [f64; CH] {
     let mut sum = [0f64; CH];
     for (u, v) in u.iter().zip(v) {
-        for ((s, u), v) in sum.iter_mut().zip(u).zip(v) {
-            *s += u * v;
+        for ((s, &u), v) in sum.iter_mut().zip(u).zip(v) {
+            *s += u.into() * v;
         }
     }
     sum
@@ -464,21 +652,74 @@ fn add<const CH: usize>(a: [f64; CH], b: [f64; CH]) -> [f64; CH] {
     std::array::from_fn(|k| a[k] + b[k])
 }
 
-/// `a·v − Σ v_neighbour` at one cell, its neighbours in `other`.
-#[inline]
-fn applied<const CH: usize>(
-    v: &[f64; CH],
-    other: &[[f64; CH]],
-    four: &[u32; 4],
-    a: f64,
-) -> [f64; CH] {
-    let mut out = v.map(|v| a * v);
-    for &q in four {
-        for (s, v) in out.iter_mut().zip(&other[q as usize]) {
-            *s -= v;
+/// The largest `|r| / a` of these cells, and each channel's largest `|r|`.
+fn measure<const CH: usize>(r: &[[f64; CH]], diag: &[f32]) -> (f64, [f64; CH]) {
+    let mut worst = 0f64;
+    let mut largest = [0f64; CH];
+    for (r, &a) in r.iter().zip(diag) {
+        let a = f64::from(a);
+        for (l, r) in largest.iter_mut().zip(r) {
+            *l = l.max(r.abs());
+            worst = worst.max(r.abs() / a);
         }
     }
-    out
+    (worst, largest)
+}
+
+fn larger<const CH: usize>(a: (f64, [f64; CH]), b: (f64, [f64; CH])) -> (f64, [f64; CH]) {
+    (a.0.max(b.0), std::array::from_fn(|k| a.1[k].max(b.1[k])))
+}
+
+/// `each(out, x, y, Σ neighbour, a)` on every value of `out`, the cells from
+/// `first` of colour `c`. `x` and `y` start at the same cell; `other` is the
+/// other colour whole, with its zero.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+fn stencil<T: Copy + From<f32> + Add<Output = T>, const CH: usize>(
+    grid: &Grid,
+    c: usize,
+    first: usize,
+    out: &mut [[T; CH]],
+    x: &[[T; CH]],
+    y: &[[T; CH]],
+    other: &[[T; CH]],
+    each: impl Fn(&mut T, T, T, T, T),
+) {
+    let end = first + out.len();
+    let spans = &grid.spans[c];
+    let from = spans.partition_point(|s| s.at + s.len <= first);
+    for s in spans[from..].iter().take_while(|s| s.at < end) {
+        let (lo, hi) = (s.at.max(first), (s.at + s.len).min(end));
+        let (at, len) = (lo - first, hi - lo);
+        match s.run {
+            Some(near) => {
+                let [left, right, up, down] =
+                    near.map(|n| other[n + (lo - s.at)..][..len].as_flattened());
+                let mine = out[at..][..len]
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(x[at..][..len].as_flattened())
+                    .zip(y[at..][..len].as_flattened());
+                let four = left.iter().zip(right).zip(up).zip(down);
+                for (((out, &x), &y), (((&l, &r), &u), &d)) in mine.zip(four) {
+                    each(out, x, y, l + r + u + d, T::from(4.0));
+                }
+            }
+            None => {
+                let cells = out[at..][..len]
+                    .iter_mut()
+                    .zip(&x[at..][..len])
+                    .zip(&y[at..][..len]);
+                let near = grid.nbr[c][lo..hi].iter().zip(&grid.diag[c][lo..hi]);
+                for (((out, x), y), (four, &a)) in cells.zip(near) {
+                    let [l, r, u, d] = four.map(|j| &other[j as usize]);
+                    for k in 0..CH {
+                        each(&mut out[k], x[k], y[k], l[k] + r[k] + u[k] + d[k], T::from(a));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[inline]
@@ -491,97 +732,51 @@ fn untag(t: u32) -> (usize, usize) {
     (usize::from(t & COLOUR_BIT != 0), (t & !COLOUR_BIT) as usize)
 }
 
-/// A level over a `w × h` grid whose solved cells are `solved`: its cells by
-/// colour, their neighbours and diagonal, zeroed values.
-fn level_from<const CH: usize>(
-    solved: impl Fn(usize, usize) -> bool,
-    (w, h): (usize, usize),
-    edges: FrameEdges,
-) -> Level<CH> {
-    let mut map = vec![NONE; w * h];
-    let mut cells: [Vec<(u32, u32)>; 2] = [Vec::new(), Vec::new()];
-    for y in 0..h {
-        for x in 0..w {
-            if solved(x, y) {
-                let c = (x + y) % 2;
-                map[y * w + x] = tag(c, cells[c].len());
-                cells[c].push((x as u32, y as u32));
-            }
-        }
-    }
-    let mut nbr = [0, 1].map(|c: usize| Vec::with_capacity(cells[c].len()));
-    let mut diag = [0, 1].map(|c: usize| Vec::with_capacity(cells[c].len()));
-    for c in 0..2 {
-        for &(x, y) in &cells[c] {
-            let (x, y) = (x as usize, y as usize);
-            let mut refs = [cells[1 - c].len() as u32; 4];
-            let mut a = 4.0;
-            // left, right, up, down; off the grid on a frame side is no
-            // neighbour at all (Neumann), anywhere else a zero.
-            let sides = [
-                (x > 0, edges[0], x.wrapping_sub(1), y),
-                (x + 1 < w, edges[1], x + 1, y),
-                (y > 0, edges[2], x, y.wrapping_sub(1)),
-                (y + 1 < h, edges[3], x, y + 1),
-            ];
-            for (n, &(inside, frame_edge, qx, qy)) in sides.iter().enumerate() {
-                if inside {
-                    let t = map[qy * w + qx];
-                    if t != NONE {
-                        refs[n] = t & !COLOUR_BIT;
-                    }
-                } else if frame_edge {
-                    a -= 1.0;
-                }
-            }
-            nbr[c].push(refs);
-            diag[c].push(a);
-        }
-    }
-    let zeros = |c: usize, past: usize| vec![[0f64; CH]; cells[c].len() + past];
-    Level {
-        grid: (w, h),
-        e: [zeros(0, 1), zeros(1, 1)],
-        f: [zeros(0, 0), zeros(1, 0)],
-        r: zeros(0, 0),
-        map,
-        nbr,
-        diag,
-        children: [Vec::new(), Vec::new()],
-        parents: [Vec::new(), Vec::new()],
-        cells,
-    }
-}
-
 /// One V-cycle from `levels[0]` down: `e` from zero towards the solution of
 /// its `f`.
-fn v_cycle<const CH: usize>(levels: &mut [Level<CH>], team: &mut Team) {
-    let Some((here, below)) = levels.split_first_mut() else {
+fn v_cycle<const CH: usize>(grids: &[Grid], levels: &mut [Level<CH>], team: &mut Team) {
+    let (Some((grid, grids)), Some((here, below))) =
+        (grids.split_first(), levels.split_first_mut())
+    else {
         return;
     };
-    for e in &mut here.e {
-        e.fill([0.0; CH]);
-    }
-    if below.is_empty() {
-        // The coarsest: swept until a sweep changes nothing that matters.
-        for _ in 0..1000 {
-            if sweep(here, [0, 1], team) < 1e-15 {
-                break;
-            }
+    // From zero, colour 0's neighbours are all 0: `f / a`. Every other value
+    // of `e` is written before it is read.
+    let (f, diag) = (&here.f[0], &grid.diag[0]);
+    team.max_over(&mut here.e[0][..f.len()], MIN_PER_RUN, |first, run| {
+        for ((e, f), &a) in run.iter_mut().zip(&f[first..]).zip(&diag[first..]) {
+            *e = f.map(|f| f / a);
         }
+        0.0
+    });
+    sweep(grid, here, 1, team);
+    let sweeps = if below.is_empty() {
+        COARSE_SWEEPS
+    } else {
+        SMOOTH
+    };
+    for _ in 1..sweeps {
+        sweep(grid, here, 0, team);
+        sweep(grid, here, 1, team);
+    }
+    let (Some(coarse_grid), Some(coarse)) = (grids.first(), below.first_mut()) else {
         return;
-    }
-    for _ in 0..SMOOTH {
-        sweep(here, [0, 1], team);
-    }
-    residuals(here, team);
-    let coarse = &mut below[0];
-    // The coarse right-hand side: each cell's residuals summed, colour 1's
-    // being 0 after a sweep that ends on it.
+    };
+    // `r = f − (a·e − Σ e_neighbour)` for colour 0; colour 1's is 0 after a
+    // sweep that ends on it.
+    let [e, other] = &here.e;
+    let f = &here.f[0];
+    team.max_over(&mut here.r, MIN_PER_RUN, |first, run| {
+        let (f, e) = (&f[first..], &e[first..]);
+        stencil(grid, 0, first, run, f, e, other, |r, f, e, s, a| {
+            *r = f - (a * e - s);
+        });
+        0.0
+    });
+    // The coarse right-hand side: each cell's residuals summed.
     let fine_r = &here.r[..];
-    for c in 0..2 {
-        let children = &coarse.children[c];
-        team.max_over(&mut coarse.f[c], MIN_PER_RUN, |first, run| {
+    for (f, children) in coarse.f.iter_mut().zip(&coarse_grid.children) {
+        team.max_over(f, MIN_PER_RUN, |first, run| {
             for (v, two) in run.iter_mut().zip(&children[first..]) {
                 let [a, b] = two.map(|j| &fine_r[j as usize]);
                 *v = std::array::from_fn(|k| a[k] + b[k]);
@@ -589,85 +784,63 @@ fn v_cycle<const CH: usize>(levels: &mut [Level<CH>], team: &mut Team) {
             0.0
         });
     }
-    v_cycle(below, team);
-    // The correction, bilinearly.
-    let ce = [&below[0].e[0][..], &below[0].e[1][..]];
-    for c in 0..2 {
-        let parents = &here.parents[c];
-        team.max_over(
-            &mut here.e[c][..parents.len()],
-            MIN_PER_RUN,
-            |first, run| {
-                for (v, four) in run.iter_mut().zip(&parents[first..]) {
-                    let [near, across, down, far] = four.map(|t| {
-                        let (cc, j) = untag(t);
-                        &ce[cc][j]
-                    });
-                    for (k, s) in v.iter_mut().enumerate() {
-                        *s += (9.0 * near[k] + 3.0 * across[k] + 3.0 * down[k] + far[k]) / 16.0;
-                    }
-                }
-                0.0
-            },
-        );
-    }
-    for _ in 0..SMOOTH {
-        sweep(here, [1, 0], team);
-    }
-}
-
-/// One red-black Gauss–Seidel sweep, the colours in `order`; the largest
-/// change it made.
-fn sweep<const CH: usize>(level: &mut Level<CH>, order: [usize; 2], team: &mut Team) -> f64 {
-    let mut worst = 0f64;
-    for c in order {
-        let [e0, e1] = &mut level.e;
-        let (mine, other) = if c == 0 { (e0, &*e1) } else { (e1, &*e0) };
-        let (nbr, diag, f) = (&level.nbr[c], &level.diag[c], &level.f[c]);
-        let changed = team.max_over(&mut mine[..f.len()], MIN_PER_RUN, |first, run| {
-            let mut worst = 0f64;
-            let rows = nbr[first..].iter().zip(&diag[first..]).zip(&f[first..]);
-            for (v, ((four, &a), &f)) in run.iter_mut().zip(rows) {
-                let mut sum = f;
-                for &q in four {
-                    for (s, e) in sum.iter_mut().zip(&other[q as usize]) {
-                        *s += e;
-                    }
-                }
-                for (s, sum) in v.iter_mut().zip(sum) {
-                    let next = sum / a;
-                    worst = worst.max((next - *s).abs());
-                    *s = next;
+    v_cycle(grids, below, team);
+    // The correction, bilinearly, to colour 0: the sweeps that follow make
+    // colour 1 from it.
+    let Some(coarse) = below.first() else {
+        return;
+    };
+    let ce = [&coarse.e[0][..], &coarse.e[1][..]];
+    let parents = &grid.parents;
+    team.max_over(
+        &mut here.e[0][..parents.len()],
+        MIN_PER_RUN,
+        |first, run| {
+            for (v, four) in run.iter_mut().zip(&parents[first..]) {
+                let [near, across, down, far] = four.map(|t| {
+                    let (cc, j) = untag(t);
+                    &ce[cc][j]
+                });
+                for (k, s) in v.iter_mut().enumerate() {
+                    *s += (9.0 * near[k] + 3.0 * across[k] + 3.0 * down[k] + far[k]) / 16.0;
                 }
             }
-            worst
-        });
-        worst = worst.max(changed);
+            0.0
+        },
+    );
+    for _ in 0..SMOOTH {
+        sweep(grid, here, 1, team);
+        sweep(grid, here, 0, team);
     }
-    worst
 }
 
-/// `r = f − (a·e − Σ e_neighbour)` for every cell of colour 0.
-fn residuals<const CH: usize>(level: &mut Level<CH>, team: &mut Team) {
-    let [e, other] = &level.e;
-    let (nbr, diag, f) = (&level.nbr[0], &level.diag[0], &level.f[0]);
-    team.max_over(&mut level.r, MIN_PER_RUN, |first, run| {
-        let rows = nbr[first..].iter().zip(&diag[first..]).zip(&f[first..]);
-        for ((v, e), ((four, &a), f)) in run.iter_mut().zip(&e[first..]).zip(rows) {
-            let applied = applied(e, other, four, a);
-            *v = std::array::from_fn(|k| f[k] - applied[k]);
-        }
+/// One Gauss–Seidel half-sweep: colour `c` from the other.
+fn sweep<const CH: usize>(grid: &Grid, level: &mut Level<CH>, c: usize, team: &mut Team) {
+    let [e0, e1] = &mut level.e;
+    let (mine, other) = if c == 0 { (e0, &*e1) } else { (e1, &*e0) };
+    let f = &level.f[c];
+    team.max_over(&mut mine[..f.len()], MIN_PER_RUN, |first, run| {
+        let f = &f[first..];
+        stencil(grid, c, first, run, f, f, other, |e, f, _, s, a| {
+            *e = (f + s) / a;
+        });
         0.0
     });
 }
 
 /// The start on the finest level (see the module): row and column
-/// interpolation of the ring into `e`.
-fn start<const CH: usize>(top: &mut Level<CH>, kind: &[u8], fixed_index: &[u32], ring: &[f64]) {
-    let (bw, bh) = top.grid;
+/// interpolation of the ring, with a zero past each colour's last cell.
+fn start<const CH: usize>(
+    top: &Grid,
+    kind: &[u8],
+    (bw, bh): (usize, usize),
+    fixed_index: &[u32],
+    ring: &[f64],
+) -> [Vec<[f64; CH]>; 2] {
     // The estimates are summed in `e`, and counted here.
+    let mut e = [0, 1].map(|c: usize| vec![[0f64; CH]; top.cells[c].len() + 1]);
     let mut count = [0, 1].map(|c: usize| vec![0u8; top.cells[c].len()]);
-    let (e, map) = (&mut top.e, &top.map);
+    let map = &top.map;
     let mut line = |len: usize, at: &dyn Fn(usize) -> usize| {
         let mut i = 0;
         while i < len {
@@ -723,7 +896,7 @@ fn start<const CH: usize>(top: &mut Level<CH>, kind: &[u8], fixed_index: &[u32],
     for m in mean.iter_mut() {
         *m /= fixed.max(1) as f64;
     }
-    for (e, count) in top.e.iter_mut().zip(&count) {
+    for (e, count) in e.iter_mut().zip(&count) {
         for (e, &n) in e.iter_mut().zip(count) {
             *e = if n > 0 {
                 e.map(|sum| sum / f64::from(n))
@@ -732,6 +905,7 @@ fn start<const CH: usize>(top: &mut Level<CH>, kind: &[u8], fixed_index: &[u32],
             };
         }
     }
+    e
 }
 
 #[cfg(test)]
@@ -780,7 +954,7 @@ mod tests {
     #[test]
     fn a_linear_ring_is_its_own_answer_from_the_start() {
         let (kind, ring) = disc(40, 15.0, |x, y| 0.3 + 0.01 * x - 0.004 * y);
-        let s = solve(&kind, (40, 40), NO_EDGES, 1, &ring, 1, Cancel::NONE).unwrap();
+        let s = solve(&kind, (40, 40), NO_EDGES, 1, &ring, 1, Cancel::NONE, None).unwrap();
         assert!(s.converged);
         assert_eq!(s.cycles, 0, "the start is already harmonic");
         let mut i = 0;
@@ -800,8 +974,8 @@ mod tests {
         // x² − y² is harmonic, and the five-point Laplacian holds it exactly.
         let f = |x: f64, y: f64| ((x - 30.0).powi(2) - (y - 30.0).powi(2)) / 900.0;
         let (kind, ring) = disc(400, 190.0, f);
-        let one = solve(&kind, (400, 400), NO_EDGES, 1, &ring, 1, Cancel::NONE).unwrap();
-        let many = solve(&kind, (400, 400), NO_EDGES, 1, &ring, 7, Cancel::NONE).unwrap();
+        let one = solve(&kind, (400, 400), NO_EDGES, 1, &ring, 1, Cancel::NONE, None).unwrap();
+        let many = solve(&kind, (400, 400), NO_EDGES, 1, &ring, 7, Cancel::NONE, None).unwrap();
         assert!(one.converged, "{} cycles, {}", one.cycles, one.residual);
         assert!(one.cycles <= 20, "{} cycles", one.cycles);
         assert_eq!(one.cycles, many.cycles);
@@ -924,7 +1098,7 @@ mod tests {
         ];
         for (name, size, edges, inside) in cases {
             let (kind, ring) = shape(size, inside, noise);
-            let s = solve(&kind, size, edges, 1, &ring, 4, Cancel::NONE).unwrap();
+            let s = solve(&kind, size, edges, 1, &ring, 4, Cancel::NONE, None).unwrap();
             eprintln!("{name}: {} cycles, residual {:e}", s.cycles, s.residual);
             assert!(
                 s.converged,
@@ -953,6 +1127,7 @@ mod tests {
             &ring,
             3,
             Cancel::NONE,
+            None,
         )
         .unwrap();
         assert!(s.converged);
@@ -1088,7 +1263,7 @@ mod tests {
             let (kind, grey) = shape(size, inside, noise);
             let ring = three(&grey);
             let want = relaxed(&kind, size, 3, &ring);
-            let one = solve(&kind, size, edges, 3, &ring, 1, Cancel::NONE).unwrap();
+            let one = solve(&kind, size, edges, 3, &ring, 1, Cancel::NONE, None).unwrap();
             assert!(one.converged, "{name}: {} cycles", one.cycles);
             assert_eq!(one.m.len(), want.len(), "{name}");
             // The error is at most about `TOLERANCE · 4 / λ`, λ the smallest
@@ -1117,7 +1292,17 @@ mod tests {
         );
         let ring = three(&grey);
         let run = |threads| {
-            let s = solve(&kind, (400, 400), NO_EDGES, 3, &ring, threads, Cancel::NONE).unwrap();
+            let s = solve(
+                &kind,
+                (400, 400),
+                NO_EDGES,
+                3,
+                &ring,
+                threads,
+                Cancel::NONE,
+                None,
+            )
+            .unwrap();
             let bits: Vec<u64> = s.m.iter().map(|v| v.to_bits()).collect();
             (s.cycles, s.converged, s.residual.to_bits(), bits)
         };
@@ -1126,6 +1311,32 @@ mod tests {
         for threads in [3, 8] {
             assert!(run(threads) == one, "{threads} threads");
         }
+    }
+
+    #[test]
+    fn a_kept_shape_gives_the_bits_of_a_fresh_one() {
+        // The same mask with another ring (a spot that moved), then another
+        // mask in the same box: each as if nothing had been kept.
+        let round = |r: f64| move |x: f64, y: f64| (x - 40.0).hypot(y - 40.0) < r;
+        let moved = |x: f64, y: f64| noise(x + 500.0, y);
+        let cache = RenderCache::new(1 << 24);
+        let run = |kind: &[u8], ring: &[f64], cache: Option<&RenderCache>| {
+            let s = solve(kind, (80, 80), NO_EDGES, 3, ring, 2, Cancel::NONE, cache).unwrap();
+            let bits: Vec<u64> = s.m.iter().map(|v| v.to_bits()).collect();
+            (s.cycles, s.residual.to_bits(), bits)
+        };
+        let (kind, grey) = shape((80, 80), round(30.0), noise);
+        run(&kind, &three(&grey), Some(&cache));
+        let held = cache.used();
+        assert!(held > 0, "the shape is kept");
+        let (kind, grey) = shape((80, 80), round(30.0), moved);
+        let ring = three(&grey);
+        assert_eq!(run(&kind, &ring, Some(&cache)), run(&kind, &ring, None));
+        assert_eq!(cache.used(), held, "and found again");
+        let (kind, grey) = shape((80, 80), round(29.0), moved);
+        let ring = three(&grey);
+        assert_eq!(run(&kind, &ring, Some(&cache)), run(&kind, &ring, None));
+        assert!(cache.used() > held, "another mask, another shape");
     }
 
     #[test]
@@ -1141,7 +1352,7 @@ mod tests {
         let cancel = Cancel::of(Some(&token));
         // The team is at work (the first residual) before the first check;
         // the call returning at all is the workers let go.
-        let got = solve(&kind, (300, 300), NO_EDGES, 1, &ring, 8, cancel);
+        let got = solve(&kind, (300, 300), NO_EDGES, 1, &ring, 8, cancel, None);
         assert!(matches!(got.err(), Some(PixlError::Cancelled { .. })));
     }
 }

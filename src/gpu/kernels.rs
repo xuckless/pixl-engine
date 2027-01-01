@@ -221,6 +221,8 @@ pub struct GpuCx<'a> {
     /// a node that keeps values of its own (a retouch, a scene's tables, a
     /// source's samples).
     pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
+    /// The caller's cache itself, for a host step that outlives this.
+    pub(crate) cache: Option<&'a Arc<RenderCache>>,
 }
 
 impl GpuCx<'_> {

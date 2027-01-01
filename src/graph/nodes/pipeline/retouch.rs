@@ -246,6 +246,7 @@ impl Op for Retouch {
             cx.threads.workers(),
             cx.cancel,
             crate::ai::session::Sessions::of(&cx.plan.resources.model_sessions),
+            cx.cache,
         )?;
         cx.detail = Some(
             report
