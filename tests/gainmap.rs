@@ -1311,6 +1311,10 @@ fn a_two_level_pictures_map_is_its_log_ratios() {
     }
     let (codes, _) = written(ConvertRequest {
         source: Source::Bytes(map),
+        // A map states no colour: its codes are kept as they are.
+        color: ColorPolicy::Assign {
+            to: ColorSpaceRef::Srgb,
+        },
         ..request(InputFormat::Jpeg, JPEG, pixels(PixelSample::U8))
     });
     assert_eq!(codes.len(), (w * h) as usize);
