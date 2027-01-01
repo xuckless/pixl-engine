@@ -32,6 +32,7 @@ use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{ColourState, Frame, ImagePlanes, PlanCx, PlaneRole, Rect, Referred};
+use crate::limits::Cap;
 use crate::metadata::Meta;
 
 /// Whether a node runs on the GPU, and how.
@@ -1510,6 +1511,7 @@ pub(crate) fn frame_source_read(
     };
     frame.colour.validate("frame.colour")?;
     frame.validate("frame", Some(bytes.len() as u64))?;
+    Cap::new(cx.plan.limits, cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
     if let PixelColour::Space {
         space: ColourSpaceRef::Icc(_),
     } = frame.colour
