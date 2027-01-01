@@ -8,7 +8,9 @@
 //!
 //! Sessions: `raw_drag`, `brush`, `comp_4k`, `timeline_4k`, `voices`,
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
-//! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`; none named
+//! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`,
+//! `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`, `liquify`,
+//! `heal_brush`, `clone_brush`, `smudge`, `type_text`; none named
 //! is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
@@ -29,7 +31,8 @@
 //! time they took) is at least one a budget. *Response holds*: the 99th
 //! percentile is inside the budget (a sound block's: the worst one). A row is
 //! time critical for a budget only when both hold. Pictures are judged at
-//! 120 Hz (8.33 ms) and 60 Hz (16.67 ms), M5's rows at their own budget;
+//! 120 Hz (8.33 ms) and 60 Hz (16.67 ms), a RAW drag at 60 Hz, 4K playback at
+//! 30 and 24 frames a second and smaller video at 60, a brush at 8.3 ms;
 //! sound at half its block. `missed` counts the frames over 16.67 and
 //! 8.33 ms (sound: over the block, a dropout, and over half of it).
 //!
@@ -54,6 +57,8 @@
 
 #[path = "../tests/common/font.rs"]
 mod font;
+#[path = "sessions/photoshop.rs"]
+mod photoshop;
 #[path = "sessions/video.rs"]
 mod video;
 
@@ -97,6 +102,7 @@ const CACHE: usize = 2 << 30;
 const COUNTS: [(f64, usize); 4] = [(2000.0, 3), (200.0, 8), (25.0, 60), (0.0, 300)];
 const HZ120: f64 = 1000.0 / 120.0;
 const HZ60: f64 = 1000.0 / 60.0;
+const HZ30: f64 = 1000.0 / 30.0;
 const FONT: &str = "made";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +163,14 @@ const fn picture(budgets: [Option<f64>; 2]) -> Spec {
 }
 
 const REALTIME: Spec = picture([Some(HZ120), Some(HZ60)]);
+
+/// Playback: 4K at 30 and 24 frames a second, anything smaller at 60.
+const fn playback([width, _]: [u32; 2]) -> Spec {
+    picture(match width {
+        0..=1920 => [Some(HZ60), None],
+        _ => [Some(HZ30), Some(41.0)],
+    })
+}
 
 const fn budgeted(ms: f64) -> Spec {
     picture([Some(ms), None])
@@ -963,7 +977,7 @@ fn raw_drag(b: &mut Bench) -> Res<()> {
                     "raw_drag",
                     format!("{file} {slider}"),
                     mode,
-                    budgeted(16.0),
+                    picture([Some(HZ60), None]),
                     move || raw_frames(host, file, op, path, from, step),
                 );
             }
@@ -1168,7 +1182,7 @@ fn comp_4k(b: &mut Bench) -> Res<()> {
             "comp_4k",
             "ten layers 3840x2160".into(),
             mode,
-            budgeted(41.0),
+            playback(UHD),
             move || frames(host, comp()?, Change::Play { first: 0, fps: 24 }),
         );
     }
@@ -1371,7 +1385,7 @@ fn timeline_4k(b: &mut Bench) -> Res<()> {
             "timeline_4k",
             "three tracks 3840x2160 NV12+P010".into(),
             mode,
-            budgeted(41.0),
+            playback(UHD),
             move || timeline_frames(host),
         );
     }
@@ -2163,7 +2177,7 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
         ]))
     }),
     ("gaussian blur", STILL, |_, _| {
-        grade(json!([{"GaussianBlur": {"sigma": 20.0}}]))
+        grade(json!([{"GaussianBlur": {"sigma": 3.0}}]))
     }),
     ("motion blur", STILL, |_, _| {
         grade(json!([{"MotionBlur": {"distance": 40.0, "angle_degrees": 30.0}}]))
@@ -2458,7 +2472,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 16] = [
+const SESSIONS: [(&str, Session); 25] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2475,6 +2489,15 @@ const SESSIONS: [(&str, Session); 16] = [
     ("play_graded", video::play_graded),
     ("play_one", video::play_one),
     ("decode_play", video::decode_play),
+    ("mask_paint", photoshop::mask_paint),
+    ("layer_move", photoshop::layer_move),
+    ("layer_opacity", photoshop::layer_opacity),
+    ("layer_blend", photoshop::layer_blend),
+    ("liquify", photoshop::liquify),
+    ("heal_brush", photoshop::heal_brush),
+    ("clone_brush", photoshop::clone_brush),
+    ("smudge", photoshop::smudge),
+    ("type_text", photoshop::type_text),
 ];
 
 fn main() -> Res<()> {

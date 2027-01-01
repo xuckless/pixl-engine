@@ -199,11 +199,16 @@ Numbers in place of hopes. None of these has ever been measured.
 
 | Session | Budget |
 |---|---|
-| A 45 MP RAW, a slider dragged | 16 ms a frame at screen size |
+| A 45 MP RAW, a slider dragged | 16.7 ms (60 a second) at screen size |
 | A 50-layer document, a brush | 8.3 ms (120 Hz) |
-| A ten-layer 4K comp, played | 41 ms (24 fps) |
-| A three-track 4K timeline with a transition | 41 ms, the host's decode apart |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart |
+| The same at 1080p, under a grade | 16.7 ms (60 a second) |
 | 32 voices with effects, live | under half of a 128-frame block |
+
+A picture passes when the rate holds over the whole run **and** 99 frames in 100 come
+inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
+late one is a click.
 
 1. Each session is a script. It reports time a frame, peak memory and every node
    that ran on the CPU.

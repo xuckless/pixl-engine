@@ -103,13 +103,21 @@ pub fn scrub(b: &mut Bench) -> Res<()> {
 
 // ── Playing while a grade's slider moves ─────────────────────────────────────
 
+/// [`decoded`]'s frames at `size`: a smaller one is the corner of the 4K one,
+/// at its strides.
+fn cornered(sample: FrameSample, size: [u32; 2]) -> Decoded {
+    let mut source = decoded(sample);
+    [source.layout.width, source.layout.height] = size;
+    source
+}
+
 /// Three tracks, the top one half clear, under the exposure slider of
 /// [`sliders`].
-fn graded_frames(mut host: Host) -> Res<Ready> {
-    let eight = Arc::new(decoded(FrameSample::U8));
-    let ten = Arc::new(decoded(FrameSample::High { bits: 10 }));
+fn graded_frames(mut host: Host, size: [u32; 2]) -> Res<Ready> {
+    let eight = Arc::new(cornered(FrameSample::U8, size));
+    let ten = Arc::new(cornered(FrameSample::High { bits: 10 }, size));
     let tracks = vec![(eight, 1.0), (ten.clone(), 1.0), (ten, 0.6)];
-    let mut graph = lowered(&mut host, UHD, tracks)?;
+    let mut graph = lowered(&mut host, size, tracks)?;
     let [(_, op, path, from, by), _] = sliders();
     let grade = Uid(FIRST.into());
     let mut inputs = Vec::new();
@@ -140,15 +148,17 @@ fn graded_frames(mut host: Host) -> Res<Ready> {
 }
 
 pub fn play_graded(b: &mut Bench) -> Res<()> {
-    for &mode in b.modes {
-        let host = b.host(mode, 0, resources()?);
-        b.row(
-            "play_graded",
-            "three tracks 3840x2160 NV12+P010".into(),
-            mode,
-            budgeted(41.0),
-            move || graded_frames(host),
-        );
+    for size in [UHD, HD] {
+        for &mode in b.modes {
+            let host = b.host(mode, 0, resources()?);
+            b.row(
+                "play_graded",
+                format!("three tracks {}x{} NV12+P010", size[0], size[1]),
+                mode,
+                playback(size),
+                move || graded_frames(host, size),
+            );
+        }
     }
     Ok(())
 }
@@ -166,11 +176,9 @@ pub fn play_one(b: &mut Bench) -> Res<()> {
     for (name, size, sample) in ONE {
         for &mode in b.modes {
             let mut host = b.host(mode, 0, resources()?);
-            b.row("play_one", name.into(), mode, budgeted(41.0), move || {
-                let mut source = decoded(sample);
-                // A smaller frame is the corner of the 4K one, at its strides.
-                [source.layout.width, source.layout.height] = size;
-                let graph = lowered(&mut host, size, vec![(Arc::new(source), 1.0)])?;
+            b.row("play_one", name.into(), mode, playback(size), move || {
+                let source = Arc::new(cornered(sample, size));
+                let graph = lowered(&mut host, size, vec![(source, 1.0)])?;
                 Ok(playing(host, graph))
             });
         }
@@ -276,7 +284,7 @@ pub fn decode_play(b: &mut Bench) -> Res<()> {
         for &mode in b.modes {
             let mut host = b.host(mode, 0, resources()?);
             let name = format!("{}x{} a JPEG decoded a frame", size[0], size[1]);
-            b.row("decode_play", name, mode, budgeted(41.0), move || {
+            b.row("decode_play", name, mode, playback(size), move || {
                 let graph = lowered(&mut host, size, vec![(Arc::new(jpegs(size)?), 1.0)])?;
                 Ok(playing(host, graph))
             });
