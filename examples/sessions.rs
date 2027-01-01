@@ -91,7 +91,7 @@ type Res<T> = Result<T, PixlError>;
 /// The cache an app keeps between frames, on whichever device.
 const CACHE: usize = 2 << 30;
 /// `(a warm-up frame slower than, ms; the frames its row counts)`.
-const COUNTS: [(f64, usize); 3] = [(2000.0, 3), (200.0, 8), (0.0, 30)];
+const COUNTS: [(f64, usize); 4] = [(2000.0, 3), (200.0, 8), (25.0, 60), (0.0, 300)];
 const HZ120: f64 = 1000.0 / 120.0;
 const HZ60: f64 = 1000.0 / 60.0;
 const FONT: &str = "made";
@@ -290,7 +290,7 @@ fn measure(spec: Spec, mode: Mode, open_ms: f64, ready: Ready) -> Res<Timing> {
         Count::BySpeed => COUNTS
             .iter()
             .find(|(over, _)| last > *over)
-            .map_or(30, |(_, n)| *n),
+            .map_or(300, |(_, n)| *n),
     };
     let mut times = Vec::with_capacity(frames);
     let mut outside = Vec::new();
@@ -597,10 +597,16 @@ fn set(uid: Uid, path: &str, value: Json) -> Edit {
     }
 }
 
-/// A slider: leaf `path` of node `uid` is `from + step × frame`.
+/// A place in `0..1` for frame `i`, never the same twice: a value seen before
+/// would come from the cache.
+fn place(i: usize) -> f64 {
+    (i as f64 * 0.618_033_988_749_895).fract()
+}
+
+/// A slider: leaf `path` of node `uid` moves over `from..from + 40 steps`.
 fn slider(uid: Uid, path: &'static str, from: f64, step: f64) -> Change {
     Change::Edits(Arc::new(move |i: usize| {
-        vec![set(uid, path, json!(from + step * i as f64))]
+        vec![set(uid, path, json!(from + 40.0 * step * place(i)))]
     }))
 }
 
@@ -1742,9 +1748,8 @@ fn spot(k: u32, count: u32) -> [f32; 3] {
 fn viewport(i: usize) -> (Rational, Rect) {
     // Odd over 64: a reduced fraction.
     let num = 33 + 2 * (i % 16) as i64;
-    let drift = (i % 7) as i64 * 3;
-    let [x, y] = [(BOARD[0], 2560), (BOARD[1], 1440)]
-        .map(|(board, screen)| (i64::from(board) * num / 64 - screen) / 2 + drift);
+    let [x, y] = [(BOARD[0], 2560, 19), (BOARD[1], 1440, 17)]
+        .map(|(board, screen, drift)| (i64::from(board) * num / 64 - screen) / 2 + i as i64 % drift);
     (Rational { num, den: 64 }, Rect::new(x, y, 2560, 1440))
 }
 
@@ -1754,7 +1759,7 @@ type Gesture = fn(Uid, [f32; 3]) -> Change;
 const GESTURES: [(&str, Gesture); 2] = [
     ("drag a point", |uid, [x, y, r]| {
         Change::Edits(Arc::new(move |i: usize| {
-            let to = json!([x + r + (i % 40) as f32 * 4.0, y]);
+            let to = json!([x + r + 160.0 * place(i) as f32, y]);
             vec![set(uid, "/path/subpaths/0/knots/0/anchor", to)]
         }))
     }),
