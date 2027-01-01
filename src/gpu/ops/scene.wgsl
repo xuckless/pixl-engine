@@ -39,8 +39,6 @@ const SCENE_TRIANGLE: u32 = 18u;
 // first and last across, first and last down) and, from bit 16, which edges it
 // owns; its edges' values at the tile's corner; their slopes, x then y.
 const SCENE_ENTRY: u32 = 11u;
-// `SamplePattern`'s most samples a pixel: 8 × 8.
-const SCENE_SAMPLES: u32 = 64u;
 const SCENE_PI: f32 = 3.14159265358979;
 
 fn scene_m(i: u32) -> f32 {
@@ -767,97 +765,100 @@ fn body(i: u32, x: i32, y: i32) {
     let blended = scene_entries() + SCENE_ENTRY * src1[list + 1u];
     let last = scene_entries() + SCENE_ENTRY * src1[list + 2u];
 
-    // Each sample's nearest solid fragment: whether it has one (a bit each),
-    // its entry and depth.
-    var found = vec2<u32>(0u, 0u);
-    var nearest: array<u32, SCENE_SAMPLES>;
-    var depth: array<f32, SCENE_SAMPLES>;
-    var v: vec3<f32>;
-    for (var e = first; e < blended; e += SCENE_ENTRY) {
-        if (!scene_boxed(e, inner)) {
-            continue;
-        }
-        let g = scene_edges(e);
-        for (var s = 0u; s < scene_taps(); s++) {
-            if (!scene_covers(g, corner + scene_tap(s), &v)) {
-                continue;
-            }
-            let h = scene_hit(e, v);
-            let bit = 1u << (s & 31u);
-            if ((found[s >> 5u] & bit) != 0u && h.depth >= depth[s]) {
-                continue;
-            }
-            if (src0[h.mat + 4u] == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
-                continue;
-            }
-            depth[s] = h.depth;
-            nearest[s] = e;
-            found[s >> 5u] |= bit;
-        }
-    }
-    // A depth is of one sample.
-    if (scene_mode() == 1u || scene_mode() == 3u) {
-        let seen = select(scene_empty(), depth[0], (found.x & 1u) == 1u);
-        if (scene_mode() == 3u) {
-            tmp[scene_first() + i] = seen;
-        } else {
-            dst[i] = seen;
-        }
-        return;
-    }
     let n = on.w * on.h;
     // The samples are added in order to what the views before left.
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     if (scene_mode() == 0u) {
         sum = vec4<f32>(dst[3u * i], dst[3u * i + 1u], dst[3u * i + 2u], dst[3u * n + i]);
     }
-    for (var s = 0u; s < scene_taps(); s++) {
-        let d = corner + scene_tap(s);
-        let solid = (found[s >> 5u] & (1u << (s & 31u))) != 0u;
-        var c: vec4<f32>;
-        if (solid) {
-            // Covered, or it would not have been kept: this only makes `v`.
-            _ = scene_covers(scene_edges(nearest[s]), d, &v);
-            c = vec4<f32>(scene_fragment(scene_hit(nearest[s], v)).xyz, 1.0);
-        } else {
-            c = scene_behind(vec2<f32>(px) + scene_tap(s));
-        }
-        // Lists are in scene order, so of equal depths the first entry not yet
-        // laid is next.
-        var laid_depth = 0.0;
-        var laid = 0u;
-        loop {
-            var some = false;
-            var next: Hit;
-            var next_entry = 0u;
-            for (var e = blended; e < last; e += SCENE_ENTRY) {
-                if (!scene_boxed(e, inner) || !scene_covers(scene_edges(e), d, &v)) {
+    // Four samples at a time, so what is kept of each stays in registers.
+    for (var four = 0u; four < scene_taps(); four += 4u) {
+        let taps = min(scene_taps() - four, 4u);
+        // Each sample's nearest solid fragment: whether it has one, its entry
+        // and depth.
+        var found = vec4<bool>(false, false, false, false);
+        var nearest: vec4<u32>;
+        var depth: vec4<f32>;
+        var v: vec3<f32>;
+        for (var e = first; e < blended; e += SCENE_ENTRY) {
+            if (!scene_boxed(e, inner)) {
+                continue;
+            }
+            let g = scene_edges(e);
+            for (var s = 0u; s < taps; s++) {
+                if (!scene_covers(g, corner + scene_tap(four + s), &v)) {
                     continue;
                 }
                 let h = scene_hit(e, v);
-                if (solid && h.depth >= depth[s]) {
+                if (found[s] && h.depth >= depth[s]) {
                     continue;
                 }
-                let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e > laid);
-                if (waits && (!some || h.depth > next.depth)) {
-                    next = h;
-                    next_entry = e;
-                    some = true;
+                if (src0[h.mat + 4u] == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
+                    continue;
                 }
+                depth[s] = h.depth;
+                nearest[s] = e;
+                found[s] = true;
             }
-            if (!some) {
-                break;
-            }
-            let f = scene_fragment(next);
-            c = vec4<f32>(f.xyz * f.w, f.w) + c * (1.0 - f.w);
-            laid_depth = next.depth;
-            laid = next_entry;
         }
-        let share = c * scene_weight();
-        if (scene_mode() == 2u && s == 0u) {
-            sum = share;
-        } else {
-            sum += share;
+        // A depth is of one sample.
+        if (scene_mode() == 1u || scene_mode() == 3u) {
+            let seen = select(scene_empty(), depth.x, found.x);
+            if (scene_mode() == 3u) {
+                tmp[scene_first() + i] = seen;
+            } else {
+                dst[i] = seen;
+            }
+            return;
+        }
+        for (var s = 0u; s < taps; s++) {
+            let d = corner + scene_tap(four + s);
+            let solid = found[s];
+            var c: vec4<f32>;
+            if (solid) {
+                // Covered, or it would not have been kept: this only makes `v`.
+                _ = scene_covers(scene_edges(nearest[s]), d, &v);
+                c = vec4<f32>(scene_fragment(scene_hit(nearest[s], v)).xyz, 1.0);
+            } else {
+                c = scene_behind(vec2<f32>(px) + scene_tap(four + s));
+            }
+            // Lists are in scene order, so of equal depths the first entry not yet
+            // laid is next.
+            var laid_depth = 0.0;
+            var laid = 0u;
+            loop {
+                var some = false;
+                var next: Hit;
+                var next_entry = 0u;
+                for (var e = blended; e < last; e += SCENE_ENTRY) {
+                    if (!scene_boxed(e, inner) || !scene_covers(scene_edges(e), d, &v)) {
+                        continue;
+                    }
+                    let h = scene_hit(e, v);
+                    if (solid && h.depth >= depth[s]) {
+                        continue;
+                    }
+                    let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e > laid);
+                    if (waits && (!some || h.depth > next.depth)) {
+                        next = h;
+                        next_entry = e;
+                        some = true;
+                    }
+                }
+                if (!some) {
+                    break;
+                }
+                let f = scene_fragment(next);
+                c = vec4<f32>(f.xyz * f.w, f.w) + c * (1.0 - f.w);
+                laid_depth = next.depth;
+                laid = next_entry;
+            }
+            let share = c * scene_weight();
+            if (scene_mode() == 2u && four + s == 0u) {
+                sum = share;
+            } else {
+                sum += share;
+            }
         }
     }
     put_rgb(i, sum.xyz);
