@@ -73,7 +73,12 @@ impl Uid {
 
 impl fmt::Display for Uid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:032x}", self.0)
+        // Written by hand: a render names every node it reports on.
+        let digits: [u8; 32] = std::array::from_fn(|k| {
+            let d = (self.0 >> (124 - 4 * k)) as u8 & 15;
+            d + if d < 10 { b'0' } else { b'a' - 10 }
+        });
+        f.write_str(std::str::from_utf8(&digits).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -422,6 +427,10 @@ pub struct PlanIn<'a> {
     /// Transform), and for every input once evaluation runs.
     pub value: Option<&'a Value>,
 }
+
+/// What a node has one of for each edge: most have three or fewer, which lie
+/// in place.
+pub(crate) type Few<T> = smallvec::SmallVec<[T; 3]>;
 
 /// The planning context of one node instance.
 pub struct PlanCx<'a> {

@@ -25,7 +25,7 @@ use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
+    Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
     Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
@@ -305,7 +305,11 @@ pub(crate) struct Run<'r> {
 }
 
 fn node_field(uid: Uid) -> String {
-    format!("nodes[{uid}]")
+    use std::fmt::Write;
+    let mut field = String::with_capacity(39);
+    // Writing to a string cannot fail.
+    let _ = write!(field, "nodes[{uid}]");
+    field
 }
 
 /// Check the graph's structure: unique uids, edges to existing nodes on
@@ -1955,8 +1959,8 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
-                    let mut ins: Vec<(usize, &Done)> = Vec::with_capacity(i.srcs.len());
-                    let mut spent = Vec::with_capacity(i.srcs.len());
+                    let mut ins: Few<(usize, &Done)> = Few::with_capacity(i.srcs.len());
+                    let mut spent: Few<bool> = Few::with_capacity(i.srcs.len());
                     for (s, m) in i.srcs.iter().zip(of.iter()) {
                         let (d, last) = match (&s.param, *m) {
                             (Some(d), _) => (d, false),
@@ -1980,7 +1984,7 @@ impl<'r> Run<'r> {
                     // for a CPU node, cut on the device below for a GPU one (a
                     // grade measures, and a resize walks, all it is handed).
                     // (One not made has nothing to cut.)
-                    let asked: Vec<Option<Rect>> = of
+                    let asked: Few<Option<Rect>> = of
                         .iter()
                         .map(|m| {
                             let m = (*m)?;
@@ -1989,7 +1993,7 @@ impl<'r> Run<'r> {
                         .collect();
                     // What a CPU node is handed in place of an input's value
                     // on the host.
-                    let mut cuts: Vec<Option<Value>> = Vec::with_capacity(ins.len());
+                    let mut cuts: Few<Option<Value>> = Few::with_capacity(ins.len());
                     for (&to, &(port, d)) in asked.iter().zip(&ins) {
                         cuts.push(match (to, device) {
                             (Some(to), NodeDevice::Cpu) => {
@@ -2039,9 +2043,10 @@ impl<'r> Run<'r> {
                                     ));
                                 }
                                 None => {
-                                    let mut shapes = Vec::new();
-                                    let mut residents = Vec::new();
-                                    let mut last = Vec::new();
+                                    let mut pieces: Few<_> = Few::with_capacity(ins.len());
+                                    let mut shapes = Few::new();
+                                    let mut residents: Few<&Resident> = Few::new();
+                                    let mut last: Few<bool> = Few::new();
                                     // A packer reads its non-raster inputs (a
                                     // geometry, a scalar) as the CPU's eval does.
                                     for (((_, d), to), pi) in
@@ -2053,7 +2058,6 @@ impl<'r> Run<'r> {
                                             pi.value = Some(v);
                                         }
                                     }
-                                    let mut pieces = Vec::with_capacity(ins.len());
                                     for (&to, &(port, d)) in asked.iter().zip(&ins) {
                                         // A composite copies `under` to its
                                         // own rectangle itself: no copy of the
@@ -2415,6 +2419,7 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
+                    drop(ins);
                     for (_, m) in wired(i, of) {
                         uses[m] -= 1;
                         if uses[m] == 0 {

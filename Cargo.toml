@@ -20,6 +20,7 @@ name = "pixl_engine"
 
 [dependencies]
 thiserror = "2"
+smallvec = "1.15"             # a node's few inputs, kept off the heap
 log = "0.4"
 
 # Decoders

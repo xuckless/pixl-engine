@@ -209,7 +209,7 @@ pub struct GpuCx<'a> {
     pub plan: PlanCx<'a>,
     pub field: &'a str,
     pub out: Rect,
-    pub inputs: Vec<(usize, Shape)>,
+    pub inputs: crate::graph::Few<(usize, Shape)>,
     /// The caller's frames (`Resources::gpu_frames`).
     pub frames: &'a std::collections::HashMap<String, Arc<GpuFrame>>,
     /// The session the node runs on.
