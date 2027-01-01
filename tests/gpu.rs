@@ -2626,6 +2626,119 @@ fn a_retouch_starts_from_the_picture_the_device_kept() {
     }
 }
 
+/// A camera that moved draws what it draws with no cache, and does not send
+/// the scene's table of faces (nor, with shadows, its maps' views) again.
+#[test]
+fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}})),
+            &[],
+        )
+    };
+    let mesh = |id, geometry: Json, at: u64| {
+        node(
+            id,
+            of(json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+                "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": 1.0,
+                "base_colour_texture": "Untextured",
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": {"MetallicRoughness": {"metallic": 0.5, "roughness": 0.3,
+                    "emissive": [0.0, 0.0, 0.0]}},
+                "alpha_mode": "Opaque", "faces": "Both"}}})),
+            &[("transform", at)],
+        )
+    };
+    let run = |x: f64, shadows: &Json, reflections: &Json, cache: Option<Arc<RenderCache>>| {
+        let nodes = vec![
+            pose(1, [0.0, 0.0, -5.0], [25.0, 35.0, 0.0]),
+            pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
+            pose(3, [x, 0.2, 0.0], [0.0, 0.0, 0.0]),
+            pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+            mesh(5, json!({"Box": {"size": [1.0, 1.0, 1.0]}}), 1),
+            mesh(6, json!({"Plane": {"width": 6.0, "height": 5.0}}), 2),
+            node(
+                7,
+                of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8],
+                    "kind": {"Directional": {"illuminance_lux": 300.0}}}}})),
+                &[("transform", 4)],
+            ),
+            node(
+                8,
+                of(json!({"SceneMerge": {}})),
+                &[("scenes", 5), ("scenes", 6), ("scenes", 7)],
+            ),
+            node(
+                9,
+                of(json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+                    "far": "Infinite"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 64, "height": 48}}})),
+                &[("transform", 3)],
+            ),
+            node(
+                10,
+                of(json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
+                    "reflections": reflections, "exposure_stops": 0.0,
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                        "unbounded": true}}})),
+                &[("scene", 8), ("camera", 9)],
+            ),
+        ];
+        let mut req = request_at(graph(nodes, 10), on(&s), Time::ZERO);
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let sent: u64 = report
+            .transfers
+            .iter()
+            .filter(|t| t.direction == TransferDirection::Upload)
+            .map(|t| t.bytes)
+            .sum();
+        (bits, sent)
+    };
+    // The box's 12 triangles and the plane's 2, 21 words each.
+    let table = (12 + 2) * 21 * 4;
+    let none = json!("None");
+    let maps = json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}});
+    let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
+    for (name, shadows, reflections) in [
+        ("plain", &none, &none),
+        ("shadows", &maps, &none),
+        ("reflections", &none, &traced),
+    ] {
+        let cache = RenderCache::new(1 << 28);
+        run(0.0, shadows, reflections, Some(Arc::clone(&cache)));
+        for x in [0.4, -0.3] {
+            let (got, sent) = run(x, shadows, reflections, Some(Arc::clone(&cache)));
+            let (want, whole) = run(x, shadows, reflections, None);
+            assert!(got == want, "{name} at {x}");
+            if name == "shadows" {
+                assert!(whole - sent > table, "{name} at {x}: {whole} then {sent}");
+            } else {
+                assert_eq!(whole - sent, table, "{name} at {x}");
+            }
+        }
+    }
+}
+
 // ── Kinds over textured pictures ────────────────────────────────────────────
 
 const PW: u32 = 97;
@@ -4057,9 +4170,31 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ]);
         over_pictures(session, "deep_flatten", nodes)
     };
+    // Only solid surfaces: every tile's blended list is empty.
+    let solid = |name: &str| {
+        let mut nodes = room.clone();
+        nodes.push(node(
+            52,
+            of(json!({"SceneMerge": {}})),
+            &[30, 31, 32, 40, 41, 42, 43].map(|k| ("scenes", k)),
+        ));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, wide.clone(), json!("Off"), 60));
+        nodes.push(node(
+            70,
+            render(json!("RotatedGrid4")),
+            &[("scene", 52), ("camera", 61)],
+        ));
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    // Planes that cross the room: triangles are clipped at both.
+    let cut = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 4.4, "far": {"At": {"distance": 5.4}}}});
     [
         moved,
         flattened,
+        solid("solid_only"),
+        seen("clipped", &cut, json!("Off"), render(json!("RotatedGrid4"))),
+        shone("clipped_shadows", &cut, maps(256, 1)),
         seen("centre", &wide, json!("Off"), render(json!("Centre"))),
         seen(
             "rotated_grid",

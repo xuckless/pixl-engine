@@ -2263,7 +2263,8 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// One coverage sample of `raster::render` a pixel: source 0 the materials and
 /// their texels, source 1 the view's lights, triangles and tile lists
 /// (`raster::DeviceView`), `lists` where the lists start and `entries` their
-/// entries, `rays` the background's ways; `samples` is 0 where nothing is
+/// entries, `rays` the background's ways, source 2 the faces' table (or, copied
+/// into the scratch, held shadow maps); `samples` is 0 where nothing is
 /// traced. `weight` of the sample is added to the output, or its depth
 /// written. `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
