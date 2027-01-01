@@ -253,14 +253,15 @@ fn a_deep_layer_blends_as_composite_does() {
 }
 
 /// A box over a sheet, lit from 45° aside: black where its outline falls, and
-/// elsewhere the sheet as it is without shadows.
+/// elsewhere the sheet as it is without shadows. A box beside the view is not
+/// drawn and throws its outline into it all the same.
 #[test]
 fn a_box_throws_its_outline_along_the_light() {
-    let nodes = |shadows: Json| {
+    let nodes = |box_x: f64, shadows: Json| {
         vec![
             pose(1, [0.0, 0.0, 0.0], [0.0; 3]),
             pose(2, [0.0, 0.0, -10.0], [0.0; 3]),
-            pose(3, [0.0, 0.0, -8.0], [0.0; 3]),
+            pose(3, [box_x, 0.0, -8.0], [0.0; 3]),
             mesh(
                 4,
                 json!({"Primitive": {"Plane": {"width": 4.0, "height": 4.0}}}),
@@ -290,19 +291,25 @@ fn a_box_throws_its_outline_along_the_light() {
             scene_render(10, 8, 9, shadows),
         ]
     };
-    let (open, _) = samples(&picture(&nodes(json!("None")), 10, None));
-    let maps = json!({"Maps": {"size": 512, "bias": 0.0, "softness": 0}});
-    let (cast, _) = samples(&picture(&nodes(maps), 10, None));
     // The light looks along −Z turned 45° about +Y: towards −X.
     let at = |x: f64, y: f64| {
         let px = |v: f64| ((v + 2.0) / 4.0 * f64::from(SIDE)) as usize;
         (px(-y) * SIDE as usize + px(x)) * 3
     };
-    let shadow = at(-1.8, 0.0);
-    assert!(open[shadow] > 0.0);
-    assert_eq!(cast[shadow], 0.0);
-    for clear in [at(1.5, 0.0), at(-1.8, 1.5)] {
-        assert_eq!(cast[clear], open[clear]);
+    // The view is ±2 wide: the second box stands wholly right of it.
+    for (box_x, dark, lit) in [
+        (0.0, [-1.8, 0.0], [[1.5, 0.0], [-1.8, 1.5]]),
+        (2.8, [0.8, 0.0], [[-1.5, 0.0], [0.8, 1.5]]),
+    ] {
+        let (open, _) = samples(&picture(&nodes(box_x, json!("None")), 10, None));
+        let maps = json!({"Maps": {"size": 512, "bias": 0.0, "softness": 0}});
+        let (cast, _) = samples(&picture(&nodes(box_x, maps), 10, None));
+        let shadow = at(dark[0], dark[1]);
+        assert!(open[shadow] > 0.0, "{box_x}");
+        assert_eq!(cast[shadow], 0.0, "{box_x}");
+        for [x, y] in lit {
+            assert_eq!(cast[at(x, y)], open[at(x, y)], "{box_x}: {x},{y}");
+        }
     }
 }
 

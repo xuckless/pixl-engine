@@ -43,6 +43,8 @@
   taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
   back to the host.
 * **A moving camera costs less:** each vertex is projected once.
+* **A mesh outside the view costs next to nothing:** it is not projected, and a
+  triangle off the picture is not uploaded.
 * **A run of moved layers is drawn by one GPU command.**
 * **A picture wholly under an opaque one is not made:** a layer or a track laid plainly
   over all that is asked of it hides what is under it, where the source states its
