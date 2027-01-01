@@ -168,6 +168,18 @@ neither the tree's order nor the thread count changes a sample. The GPU's
 points are all relative to one origin, the camera's eye (a flat view's first
 corner).
 
+**What a view cannot see is not prepared.** A mesh whose box (its positions',
+found once a render, one pass over them) lies wholly past one plane of a view
+(left, right, top or bottom of the asked region's tiles, a pixel out; near;
+far) is not projected, and a triangle whose screen box meets no tile of the
+region gets no record and no list entry. The planes are asked in view space,
+widened far past what rounding moves a point by, so the picture is the one
+drawn with nothing left out. Each light's map culls by its own square.
+Reflections meet every triangle, and the ball the shadow maps are fitted to
+holds every mesh, whatever the camera sees. The 2^24 cap counts the scene's
+triangles, seen or not; the tile lists and what a device binds count only
+those kept.
+
 **What a frame prepares.** The host's work for a view (project, clip, cull,
 bin, write the words) runs on the caller's threads, in runs numbered through
 in scene order and never joined into one list. Each vertex of a draw is

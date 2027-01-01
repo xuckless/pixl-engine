@@ -1689,12 +1689,26 @@ fn game_2d(b: &mut Bench) -> Res<()> {
 
 // ── 7. A 3D game: meshes seen by a moving camera ─────────────────────────────
 
-/// `(meshes, segments, rings, columns)`: about 100,000 triangles in all.
-const MESHES: [(u64, u32, u32, u64); 3] = [(1, 320, 160, 1), (10, 100, 51, 5), (100, 32, 17, 10)];
+/// Where the meshes of a 3D game stand.
+#[derive(Clone, Copy)]
+enum Stand {
+    /// In a wall before the camera, all of them seen.
+    Wall,
+    /// On a ring round the eye, most of them outside the view.
+    Round,
+}
+
+/// `(meshes, segments, rings, columns, stand)`: about 100,000 triangles in all.
+const MESHES: [(u64, u32, u32, u64, Stand); 4] = [
+    (1, 320, 160, 1, Stand::Wall),
+    (10, 100, 51, 5, Stand::Wall),
+    (100, 32, 17, 10, Stand::Wall),
+    (100, 32, 17, 10, Stand::Round),
+];
 
 fn game_3d_frames(
     host: Host,
-    (count, segments, rings, columns): (u64, u32, u32, u64),
+    (count, segments, rings, columns, stand): (u64, u32, u32, u64, Stand),
     shadows: Json,
 ) -> Res<Ready> {
     let down = count.div_ceil(columns);
@@ -1707,7 +1721,14 @@ fn game_3d_frames(
         let moved = FIRST + 2 + 2 * m;
         let sphere = json!({"Sphere": {"radius": 0.4 * apart, "segments": segments,
             "rings": rings}});
-        things.push(still_transform([x, y, -8.0], [0.0; 3], 1.0, [0.0; 3]));
+        let spot = match stand {
+            Stand::Wall => [x, y, -8.0],
+            Stand::Round => {
+                let (sin, cos) = (m as f64 / count as f64 * std::f64::consts::TAU).sin_cos();
+                [8.0 * sin, y, -8.0 * cos]
+            }
+        };
+        things.push(still_transform(spot, [0.0; 3], 1.0, [0.0; 3]));
         things.push(mesh(sphere, moved));
         merged.push(moved + 1);
     }
@@ -1735,7 +1756,12 @@ fn game_3d(b: &mut Bench) -> Res<()> {
                 let shadows = shadows.clone();
                 b.row(
                     "game_3d",
-                    format!("{} meshes, {name}", meshes.0),
+                    match meshes.4 {
+                        Stand::Wall => format!("{} meshes, {name}", meshes.0),
+                        Stand::Round => {
+                            format!("{} meshes around the camera, {name}", meshes.0)
+                        }
+                    },
                     mode,
                     REALTIME,
                     move || game_3d_frames(host, meshes, shadows),
