@@ -111,7 +111,7 @@ impl SamplePattern {
     }
 }
 
-const TILE: u32 = 16;
+pub(crate) const TILE: u32 = 16;
 
 /// The most triangles a scene is drawn from: every mesh node projects its own,
 /// a few hundred bytes each, so shared geometry drawn many times adds up.
