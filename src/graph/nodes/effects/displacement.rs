@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Rgba, at_least, grown};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::time::Rational;
 
@@ -26,6 +26,11 @@ const IMAGE: usize = 0;
 const MAP: usize = 1;
 
 impl Displacement {
+    /// How far, in pixels, a pixel's taps may lie from it.
+    fn taps(&self) -> usize {
+        ((self.scale / 2.0).ceil() as usize).saturating_add(1)
+    }
+
     /// The map pixel (canvas of the map's extent) under the frame pixel `x`
     /// of a frame `frame_len` long and a map `map_len` long starting at
     /// `map_start`; `local` is `x`'s offset from the frame's corner.
@@ -61,7 +66,7 @@ impl Op for Displacement {
             return Reach::Whole;
         };
         if port == IMAGE {
-            let k = ((self.scale / 2.0).ceil() as usize).saturating_add(1);
+            let k = self.taps();
             return Reach::Rect(grown(out, k, k));
         }
         let at = |x: i64, y: i64| {
@@ -73,6 +78,22 @@ impl Op for Displacement {
         let (x0, y0) = at(out.x, out.y);
         let (x1, y1) = at(out.right() - 1, out.bottom() - 1);
         Reach::Rect(Rect::span(x0, y0, x1 + 1, y1 + 1))
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(IMAGE))
+    }
+    fn moved(&self, from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        Some(from.grow(self.taps()))
+    }
+    // The taps clamp to the rectangle given and mix straight colour, so a
+    // clear pixel stays round the marks. The map is read for its colour, clear
+    // or not.
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == IMAGE).then_some(1)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
     }
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.scale == 0.0).then_some(IMAGE)

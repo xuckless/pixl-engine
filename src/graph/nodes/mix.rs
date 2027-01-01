@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::composite::joined_colour;
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
-    Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue, PortSpec,
+    Reach, Rect, Value, ValueType,
 };
 use crate::par;
 
@@ -63,6 +63,19 @@ impl Op for Mix {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // Between two clear pixels there is nothing to mix.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Any(&[UNDER, OVER]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
     }
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {

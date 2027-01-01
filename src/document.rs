@@ -1856,6 +1856,28 @@ pub(crate) fn paint_plan(
     tip: &PaintTip,
     ctx: &RunCtx<'_>,
 ) -> Result<StrokePlan, PixlError> {
+    let (strokes, turns) = paint_dabs(strokes, pen, dynamics, tip, (ctx.width, ctx.height));
+    mask_stroke::plan(
+        &strokes,
+        "strokes",
+        ctx.width,
+        ctx.height,
+        Brush {
+            stamp: read_tip(tip, ctx)?,
+            turns: Turns::PerDab(turns),
+        },
+    )
+}
+
+/// The dabs as they are laid on a `width × height` frame (the pen, then the
+/// dynamics), and the way the tip faces at each, by stroke then dab.
+fn paint_dabs(
+    strokes: &BrushStrokes,
+    pen: &Pen,
+    dynamics: &PaintDynamics,
+    tip: &PaintTip,
+    (width, height): (u32, u32),
+) -> (BrushStrokes, Vec<Vec<[f64; 2]>>) {
     let mut index = 0;
     let (strokes, turns) = strokes
         .strokes
@@ -1871,9 +1893,9 @@ pub(crate) fn paint_plan(
                         k,
                         &pen.at(i, k),
                         tip.angle_degrees(),
-                        (ctx.width, ctx.height),
+                        (width, height),
                     );
-                    let dab = jittered(&dab, first + k as u64, dynamics, ctx.width, ctx.height);
+                    let dab = jittered(&dab, first + k as u64, dynamics, width, height);
                     (dab, turn)
                 })
                 .unzip();
@@ -1887,16 +1909,7 @@ pub(crate) fn paint_plan(
             )
         })
         .unzip();
-    mask_stroke::plan(
-        &BrushStrokes { strokes },
-        "strokes",
-        ctx.width,
-        ctx.height,
-        Brush {
-            stamp: read_tip(tip, ctx)?,
-            turns: Turns::PerDab(turns),
-        },
-    )
+    (BrushStrokes { strokes }, turns)
 }
 
 // ── Paint dynamics, tips, pickup and pattern painting ────────────────────────
@@ -2070,13 +2083,14 @@ pub(crate) fn segment_box(segment: &Segment, stamp: &Stamp, rect: GraphRect) -> 
 }
 
 /// The document-clipped pixel rectangle `strokes` can reach: dab centres
-/// (frame fractions) grown by `extent × radius-as-fraction-of-shorter`.
+/// (frame fractions) grown by `extent × radius + past`, both fractions of the
+/// shorter side.
 /// `None` when no dab reaches the document.
 pub(crate) fn strokes_window(
     strokes: &BrushStrokes,
     width: u32,
     height: u32,
-    extent: f64,
+    [extent, past]: [f64; 2],
 ) -> Option<MaskBounds> {
     let shorter = f64::from(width.min(height));
     let mut lo = [f64::INFINITY; 2];
@@ -2087,7 +2101,7 @@ pub(crate) fn strokes_window(
                 f64::from(d.x) * f64::from(width),
                 f64::from(d.y) * f64::from(height),
             );
-            let r = f64::from(d.radius) * shorter * extent;
+            let r = (f64::from(d.radius) * extent + past) * shorter;
             lo[0] = lo[0].min(cx - r);
             lo[1] = lo[1].min(cy - r);
             hi[0] = hi[0].max(cx + r);
@@ -2140,7 +2154,7 @@ pub(crate) fn round_coverage(
     kind_field: &str,
     ctx: &RunCtx<'_>,
 ) -> Result<Option<(MaskBounds, Vec<f32>)>, PixlError> {
-    let Some(rect) = strokes_window(strokes, ctx.width, ctx.height, 1.0) else {
+    let Some(rect) = strokes_window(strokes, ctx.width, ctx.height, [1.0, 0.0]) else {
         return Ok(None);
     };
     let plan = mask_stroke::plan(strokes, kind_field, ctx.width, ctx.height, Brush::ROUND)?;

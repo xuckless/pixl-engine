@@ -2,11 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{canvas_rect, check_canvas, image_of_content, run_ctx};
+use super::{canvas_rect, check_canvas, image_of_content, run_ctx, strokes_ink};
 use crate::color::mask::{BrushStrokes, RasterRef};
 use crate::document::{pattern_paint_content, validate_strokes};
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
 /// The tile `source` (read and linearised as a `RasterImage` is) repeated at
 /// `scale` times its pixel size, sampled nearest at canvas coordinates
@@ -47,6 +47,9 @@ impl Op for PatternPaint {
     }
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(strokes_ink(&self.strokes, self.canvas, [1.0, 0.0]))
     }
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let rect = cx

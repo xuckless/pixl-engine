@@ -33,10 +33,12 @@
 
 use std::sync::Arc;
 
-use crate::document::{Bounds, Content, NOWHERE, ResolvedPaint, RunCtx, union};
+use crate::color::mask::BrushStrokes;
+use crate::document::{Bounds, Content, NOWHERE, ResolvedPaint, RunCtx, strokes_window, union};
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, Geometry, ImageValue, Pixels, PlaneRole, PlaneValue, Rect, Referred, Value,
+    ColourState, EvalCx, Geometry, ImageValue, Ink, Pixels, PlaneRole, PlaneValue, Rect, Referred,
+    Value,
 };
 use crate::limits::Cap;
 use crate::par;
@@ -152,6 +154,15 @@ pub(crate) fn run_ctx<'a>(cx: &'a EvalCx, canvas: [u32; 2]) -> RunCtx<'a> {
         height: canvas[1],
         rect: cx.rect,
     }
+}
+
+/// The [`Ink`] of brush strokes on a `canvas`: the pixels within `extent`
+/// radii of a dab ([`strokes_window`]).
+pub(crate) fn strokes_ink(strokes: &BrushStrokes, [w, h]: [u32; 2], grow: [f64; 2]) -> Ink {
+    let b = strokes_window(strokes, w, h, grow);
+    Ink::Within(b.map_or(Rect::new(0, 0, 0, 0), |b| {
+        Rect::new(b.x.into(), b.y.into(), b.width, b.height)
+    }))
 }
 
 /// Straight RGBA samples on `rect` as an image (no alpha plane when every

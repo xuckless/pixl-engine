@@ -7,7 +7,7 @@ use crate::document::WarpGrid as Grid;
 use crate::document::{validate_warp, warp_displacement};
 use crate::error::PixlError;
 use crate::graph::nodes::place::warp_image;
-use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::request::Resampler;
 use crate::warp;
 
@@ -59,6 +59,17 @@ impl Op for WarpGrid {
     }
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out.grow(self.bound() + kernel_reach(self.resampler)))
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(0))
+    }
+    // No mark moves farther than the largest offset, and no tap reads past the
+    // kernel.
+    fn moved(&self, from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        Some(from.grow(self.bound() + kernel_reach(self.resampler)))
+    }
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == 0).then_some(0)
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(img), Some(out), Some(content)) = (inputs.image(0), cx.rect, warp_box(&cx.plan))

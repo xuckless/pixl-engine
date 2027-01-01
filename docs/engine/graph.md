@@ -474,26 +474,29 @@ has its rectangle cut to its ink:
   any) both do, so a fill under a stroke stays the size of the two.
 - `Crop`, `AlphaToPlane`, `LumaToPlane`, `EncodedLumaToPlane`, `Channels`,
   `ToneMap`, `Expand`, `PeakLimit`, `HeadroomCeiling`, `DisplayToneMap`,
-  `GamutCompression`: where the picture lies.
+  `GamutCompression`, `EraseStrokes`, `GradeOps`: where the picture lies.
 - `SetAlpha`: where the plane lies (the picture's own alpha is not used).
 - `PlaneOpacity`, `PlaneContrast`, `PlaneCurve` that keeps 0 at 0,
   `MaskFromPlane` not inverted, `PlaneBevel`: where the plane lies.
 - `PlaneCombine`: `Add` where either plane does, `Subtract` where `base` does,
   `Intersect` where both do.
-- `PlaneBlur`: its plane's box grown by `⌈3σ⌉`; `PlaneStrokeBand` by
-  `⌈width⌉`; `PlaneOffset` moved by the offset, a pixel more either side.
+- `PaintStrokes`, `PatternPaint`, `Smudge`: the strokes' box on the canvas.
+- `Mix`, `ShutterIntegrate`: where any picture it mixes lies.
+- `Place`, `Liquify`, `WarpGrid`, `Displacement`, `CornerPin`, `PlaneBlur`,
+  `PlaneStrokeBand`, `PlaneOffset`: where the input's marks are carried to.
 - A clear `Solid` (alpha 0): nowhere. It is not itself cut.
 - Nothing there at all (an empty path, a shape off the canvas or outside the
   region) is one clear pixel: no rectangle is empty.
 
-Outside the ink the picture is alpha (a plane's sample) 0, and a cut pads with
+Outside the ink a picture's alpha (a plane's sample) is 0, and a cut pads with
 0, so no sample that shows differs. A reader takes a short picture when it
-reads what is missing as clear: those above (`PlaneBlur` and `PlaneStrokeBand`
-ask for their reach of clear pixels, as they work over the rectangle given;
-`SetAlpha` takes only a short plane; a measured tone map, ceiling or gamut
-compression takes none), `Composite` and `SceneImagePlane`. Every other
-reader (warps, measured effects, plug-ins) is handed the whole rectangle it
-asked for, and extents do not change. The
+reads what is missing as clear, and may ask for clear pixels round the marks: a
+blur its reach, a scene's plane its widest tap. One that lets the colour under
+a clear pixel through (`Op::shows_hidden`: `Crop`, the colour nodes) takes none
+where a reader past it may show that colour, as `SetAlpha` does, or where it is
+an output. Every other reader (measured effects, plug-ins, `Smudge`'s backdrop,
+`Displacement`'s map) is handed the whole rectangle it asked for, and extents
+do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 
 **On a device a stack's picture has from its first step the size it ends at.** A composite

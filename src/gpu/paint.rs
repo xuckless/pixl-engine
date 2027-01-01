@@ -189,7 +189,7 @@ pub(crate) fn pattern_paint(p: &PatternPaint, cx: &GpuCx) -> Result<GpuKernel, P
         Ok(list) => list,
         Err(why) => return Ok(GpuKernel::none(why)),
     };
-    let window = strokes_window(&p.strokes, w, h, 1.0);
+    let window = strokes_window(&p.strokes, w, h, [1.0, 0.0]);
     let mut uploads = table(list);
     uploads.extend(tile_table(
         (&p.source, "pattern"),
@@ -263,7 +263,7 @@ fn dragged(
         .iter()
         .map(|s| (s.dabs.len() - 1).max(1))
         .sum();
-    let window = strokes_window(strokes, canvas[0], canvas[1], 1.0);
+    let window = strokes_window(strokes, canvas[0], canvas[1], [1.0, 0.0]);
     Ok(GpuKernel::Work(GpuWork {
         uploads: table(list),
         buffers: vec![super::kernels::words(3 * segments, 1)],

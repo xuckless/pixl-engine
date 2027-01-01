@@ -882,8 +882,13 @@ impl<'r> Run<'r> {
                 let boxes = points.map(|q| [q.map(f64::from); 2]);
                 path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
             };
-            let on =
-                |port: usize| -> Option<Rect> { marked[read().find(|(s, _)| s.port == port)?.1] };
+            let on = |port: usize| -> Option<Rect> {
+                let edges = read().filter(|(s, _)| s.port == port);
+                edges
+                    .map(|(_, m)| marked[m])
+                    .reduce(|a, b| Some(a?.union(b?)))
+                    .flatten()
+            };
             let ink = i.op.ink().filter(|_| stated(i.at.0));
             let moved = |from| {
                 i.op.moved(
@@ -1682,13 +1687,16 @@ impl<'r> Run<'r> {
                             }
                         };
                         let on = |port: usize| -> Option<Rect> {
-                            let k = read().find(|(s, _)| s.port == port)?.1;
-                            // A stamp holds its source: it marks where it is
-                            // drawn.
-                            match &stamps[k] {
-                                Some(s) => Some(s.rect),
-                                None => lie[k],
-                            }
+                            let edges = read().filter(|(s, _)| s.port == port);
+                            edges
+                                // A stamp holds its source: it marks where it
+                                // is drawn.
+                                .map(|(_, k)| match &stamps[k] {
+                                    Some(s) => Some(s.rect),
+                                    None => lie[k],
+                                })
+                                .reduce(|a, b| Some(a?.union(b?)))
+                                .flatten()
                         };
                         let moved = |from| {
                             i.op.moved(
@@ -2519,6 +2527,7 @@ fn lies(
             .reduce(|a, b| Some(a?.intersect(b?)))
             .flatten(),
         Ink::Any(ports) => ports.iter().filter_map(|&p| on(p)).reduce(Rect::union),
+        Ink::Within(r) => Some(r),
         Ink::Laid => {
             let over = on(composite::OVER)?;
             let shown = on(composite::MASK).map_or(over, |m| over.intersect(m));
