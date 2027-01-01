@@ -530,10 +530,9 @@ impl Kernel {
             | Kernel::SignedLuma => own(&[], &[1]),
             Kernel::LlLuma => own(&[], &[4]),
             Kernel::KneeChannel => own(&[2], &[1]),
-            Kernel::LlRange
-            | Kernel::MotionBlur
-            | Kernel::SmoothApply
-            | Kernel::SmoothTransfer => Way::Pixel(Touch::Reads),
+            Kernel::LlRange | Kernel::MotionBlur | Kernel::SmoothApply | Kernel::SmoothTransfer => {
+                Way::Pixel(Touch::Reads)
+            }
             Kernel::SmoothField => Way::Pixel(Touch::Writes),
             Kernel::ZeroWords
             | Kernel::LightDark

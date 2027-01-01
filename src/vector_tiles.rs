@@ -1246,7 +1246,7 @@ mod tests {
             &Threads::Scoped(1),
             Cancel::NONE,
             "fill",
-                &mut Scratch::default(),
+            &mut Scratch::default(),
         )
         .expect("lists");
         assert_eq!((tiled.edges.len(), tiled.ops.len()), (sides, 3));
@@ -1424,7 +1424,7 @@ mod tests {
             &one,
             Cancel::NONE,
             "fill",
-                &mut Scratch::default(),
+            &mut Scratch::default(),
         )
         .expect("lists");
         assert_eq!(tiled.tiles.at([0.5, 0.5]).count(), 0);

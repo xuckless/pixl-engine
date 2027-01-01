@@ -772,7 +772,10 @@ pub fn layer_to_nodes(
     refuse_unread(layer, &field)?;
     let back = backdrop_or_blank(backdrop, canvas, path, b);
     let backdrop = Some(back);
-    let keyed = layer.mask.as_ref().is_some_and(crate::color::mask::Mask::keys_pixels);
+    let keyed = layer
+        .mask
+        .as_ref()
+        .is_some_and(crate::color::mask::Mask::keys_pixels);
     let frame = if keyed || matches!(layer.kind, K::Adjustment { .. }) {
         add_image(
             b,

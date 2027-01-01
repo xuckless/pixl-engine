@@ -758,9 +758,9 @@ impl Exec {
         });
         // Work with nothing to do on the picture it lies on, of its very
         // shape, is that picture: no one writes a buffer two values hold.
-        let lent = work.onto.filter(|&k| {
-            work.steps.is_empty() && inputs.get(k).is_some_and(|r| r.shape == output)
-        });
+        let lent = work
+            .onto
+            .filter(|&k| work.steps.is_empty() && inputs.get(k).is_some_and(|r| r.shape == output));
         let held = taken.or(lent);
         let dst = Resident {
             buffer: match held {

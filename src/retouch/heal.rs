@@ -242,11 +242,7 @@ impl Grid {
                     .then(|| refs.map(|j| j as usize));
                 match spans[c].last_mut() {
                     Some(s) if run == s.run.map(|n| n.map(|j| j + s.len)) => s.len += 1,
-                    _ => spans[c].push(Span {
-                        at: i,
-                        len: 1,
-                        run,
-                    }),
+                    _ => spans[c].push(Span { at: i, len: 1, run }),
                 }
             }
         }
@@ -571,8 +567,10 @@ fn multigrid<const CH: usize>(
                 let blocks = q[c].chunks_mut(MIN_PER_RUN).enumerate();
                 let sums = blockwise(team, blocks, ([0.0; CH], [0.0; CH]), |(b, q)| {
                     let first = *b * MIN_PER_RUN;
-                    let p = &mine[first..];
-                    stencil(top, c, first, q, p, p, other, |q, p, _, s, a| *q = a * p - s);
+                    let p = &mine[first..][..q.len()];
+                    stencil(top, c, first, q, p, p, other, |q, p, _, s, a| {
+                        *q = a * p - s
+                    });
                     (dot(p, q), dot(p, &r[first..]))
                 });
                 (pq, pr) = sums.fold((pq, pr), |(pq, pr), (a, b)| (add(pq, a), add(pr, b)));
@@ -714,7 +712,13 @@ fn stencil<T: Copy + From<f32> + Add<Output = T>, const CH: usize>(
                 for (((out, x), y), (four, &a)) in cells.zip(near) {
                     let [l, r, u, d] = four.map(|j| &other[j as usize]);
                     for k in 0..CH {
-                        each(&mut out[k], x[k], y[k], l[k] + r[k] + u[k] + d[k], T::from(a));
+                        each(
+                            &mut out[k],
+                            x[k],
+                            y[k],
+                            l[k] + r[k] + u[k] + d[k],
+                            T::from(a),
+                        );
                     }
                 }
             }

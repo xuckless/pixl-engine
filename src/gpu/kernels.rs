@@ -2839,9 +2839,9 @@ impl<'a> InkJob<'a> {
     /// The knots it walks: what its words take to make, about.
     pub(crate) fn knots(&self) -> usize {
         match &self.made {
-            InkOf::Painted { geometry, .. } => geometry.map_or(0, |path| {
-                path.subpaths.iter().map(|s| s.knots.len()).sum()
-            }),
+            InkOf::Painted { geometry, .. } => {
+                geometry.map_or(0, |path| path.subpaths.iter().map(|s| s.knots.len()).sum())
+            }
             InkOf::Ramp(_) => 0,
         }
     }
@@ -3143,8 +3143,7 @@ impl Ramp {
         plan: &PlanCx,
     ) -> Result<Ramp, PixlError> {
         use crate::graph::nodes::document::ramp_fill::{Cone, RampShape, RampSpread};
-        let per_canvas =
-            crate::graph::nodes::document::Proxy::of(n.canvas, plan.scale).per_canvas;
+        let per_canvas = crate::graph::nodes::document::Proxy::of(n.canvas, plan.scale).per_canvas;
         let narrow = |v: [f64; 2]| v.map(|v| v as f32);
         let rows = n.rows(plan)?.map(|r| r.map(|v| v as f32));
         let (shape, start, axis, lead, focus_radius, growth) = match n.shape {
@@ -3351,7 +3350,12 @@ mod tests {
         let words = |ink: &PathInk| (ink.shape, ink.data.clone(), ink.lists.clone());
         let alone: Vec<_> = jobs
             .iter()
-            .map(|job| words(&job.ink(1, Cancel::NONE, &mut Default::default()).expect("words")))
+            .map(|job| {
+                words(
+                    &job.ink(1, Cancel::NONE, &mut Default::default())
+                        .expect("words"),
+                )
+            })
             .collect();
         for threads in [1, 8] {
             let together: Vec<_> = made(threads)

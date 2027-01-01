@@ -11,8 +11,9 @@ use pixl_engine::graph::{
 };
 use pixl_engine::{
     AnimLayer, Blend, Camera, Comp, CompKind, CompLayer, CompLibrary, DocumentLayer,
-    DocumentLayerKind, Easing, Feather, FeatherEdge, FillRule, Keyframe, Knot, LayerOrdering, LayerTransform,
-    LinearGradient, Mask, MaskComponent, MaskMode, MaskShape, MatteMode, MatteRef, Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, Rational, Shutter, Subpath,
+    DocumentLayerKind, Easing, Feather, FeatherEdge, FillRule, Keyframe, Knot, LayerOrdering,
+    LayerTransform, LinearGradient, Mask, MaskComponent, MaskMode, MaskShape, MatteMode, MatteRef,
+    Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, Rational, Shutter, Subpath,
     Threads, Time, Track, VectorPaint, VectorPath,
 };
 use std::sync::Arc;

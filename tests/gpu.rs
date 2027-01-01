@@ -2871,10 +2871,9 @@ fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
             dehaze,
             primary(0.0, saturation)
         ]);
-        let grade: NodeKind = serde_json::from_value(
-            json!({"GradeOps": {"space": "LinearWorking", "ops": ops}}),
-        )
-        .expect("grade ops");
+        let grade: NodeKind =
+            serde_json::from_value(json!({"GradeOps": {"space": "LinearWorking", "ops": ops}}))
+                .expect("grade ops");
         let nodes = vec![source, node(2, grade, &[("image", 1)])];
         let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
         req.resources.pixels.insert("in".into(), Arc::clone(&given));
@@ -3429,13 +3428,41 @@ fn mixed_request(session: &Arc<GpuSession>) -> RenderRequest {
     let linear = GradeSpace::LinearWorking;
     // (source, placed at (x, turn), mode, space, opacity, masked)
     let layers = [
-        (1, Some((30.0, 20.0)), BlendMode::Normal, linear.clone(), 0.8, true),
+        (
+            1,
+            Some((30.0, 20.0)),
+            BlendMode::Normal,
+            linear.clone(),
+            0.8,
+            true,
+        ),
         (2, None, BlendMode::Multiply, enc_srgb(), 0.7, true),
-        (2, Some((60.0, 200.0)), BlendMode::Screen, linear.clone(), 0.9, false),
+        (
+            2,
+            Some((60.0, 200.0)),
+            BlendMode::Screen,
+            linear.clone(),
+            0.9,
+            false,
+        ),
         (5, None, BlendMode::Normal, linear.clone(), 1.0, false),
         (1, None, BlendMode::Overlay, enc_srgb(), 0.6, false),
-        (1, Some((45.0, 75.0)), BlendMode::Dissolve, linear, 0.5, false),
-        (2, Some((70.0, 310.0)), BlendMode::SoftLight, enc_srgb(), 0.8, true),
+        (
+            1,
+            Some((45.0, 75.0)),
+            BlendMode::Dissolve,
+            linear,
+            0.5,
+            false,
+        ),
+        (
+            2,
+            Some((70.0, 310.0)),
+            BlendMode::SoftLight,
+            enc_srgb(),
+            0.8,
+            true,
+        ),
     ];
     let mut top = 3;
     for (k, (source, placed, mode, space, opacity, masked)) in (0..).zip(layers) {

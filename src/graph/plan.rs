@@ -1515,9 +1515,7 @@ impl<'r> Run<'r> {
             let lays = |r: usize| {
                 let (i, of) = &seen[r];
                 let port = |p: usize| i.srcs.iter().zip(of.iter()).find(|(s, _)| s.port == p);
-                stacks(r)
-                    && port(0).is_some()
-                    && port(1).is_some_and(|(_, m)| *m == Some(n))
+                stacks(r) && port(0).is_some() && port(1).is_some_and(|(_, m)| *m == Some(n))
             };
             let alone = hits[n].is_none() && uses[n] == 1 && !validation_on();
             let read = reader[n].filter(|&r| alone && on_gpu(n) && on_gpu(r) && lays(r));
