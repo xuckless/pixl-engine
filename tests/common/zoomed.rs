@@ -1,6 +1,6 @@
 //! SVG shapes painted through a mask.
 
-use pixl_engine::graph::Graph;
+use pixl_engine::graph::{Graph, Uid};
 use pixl_engine::{Resampler, Source, SvgFonts, SvgImportRequest, UnknownFamily, import_svg};
 
 const DEFS: &str = r##"<defs>
