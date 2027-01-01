@@ -364,6 +364,8 @@ not tried one by one:
   A browser and a document viewer need the area covered, worked out exactly, on both
   devices; it changes every shape's edge a little. Neither hinting nor colour sub-pixel
   (LCD) text is there.
+  In its turn (the owner, 2027-01-01), but before fast path P6, which would otherwise be
+  measured against edges that are about to move. The tile lists stay as they are.
 - **3D edges** are smoothed by 1, 4 or up to 64 samples a pixel, each shaded: good, and dear. No
   cheaper kind is there (P9).
 - *One HDR master for video, comps and 3D:* `convert` lowers the whole master (look,
