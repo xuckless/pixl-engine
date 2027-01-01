@@ -82,7 +82,7 @@ impl<'c> Cuts<'c> {
                 cx.plan.span,
                 None,
                 cx.session.id,
-                false,
+                None,
             )
         };
         let json = |v: serde_json::Result<Vec<u8>>| {

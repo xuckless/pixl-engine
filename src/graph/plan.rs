@@ -885,7 +885,22 @@ impl<'r> Run<'r> {
             let on =
                 |port: usize| -> Option<Rect> { marked[read().find(|(s, _)| s.port == port)?.1] };
             let ink = i.op.ink().filter(|_| stated(i.at.0));
-            let mark = ink.and_then(|ink| lies(ink, path, on));
+            let moved = |from| {
+                i.op.moved(
+                    from,
+                    &plan_cx(
+                        i,
+                        &places[n],
+                        ext,
+                        ext[n],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    ),
+                )
+            };
+            let mark = ink.and_then(|ink| lies(ink, path, on, moved));
             marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
         }
 
@@ -976,18 +991,22 @@ impl<'r> Run<'r> {
         let on_gpu =
             |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
         let cache = req.cache.as_deref();
-        // A picture that only composites read is made only where it can be
-        // anything but clear (`Op::ink`); an output is made as asked.
+        // A picture whose every reader takes one short of what it asks
+        // (`Op::takes_short`) is made only where it can be anything but clear
+        // (`Op::ink`), and as many clear pixels round that as one of them
+        // reads; an output is made as asked.
         let stacks = |k: usize| order[k].kind == "Composite";
         // A clear picture is not trimmed: a composite over it takes it whole.
         let mut trim: Vec<Option<Ink>> = order
             .iter()
             .map(|i| i.op.ink().filter(|ink| *ink != Ink::Nowhere))
             .collect();
+        let mut round = vec![0usize; len];
         for (n, r) in order.iter().enumerate() {
-            if !stacks(n) {
-                for (_, m) in wired(r, &places[n]) {
-                    trim[m] = None;
+            for (s, m) in wired(r, &places[n]) {
+                match r.op.takes_short(s.port) {
+                    Some(clear) => round[m] = round[m].max(clear),
+                    None => trim[m] = None,
                 }
             }
         }
@@ -1073,7 +1092,7 @@ impl<'r> Run<'r> {
                       read: &[(usize, NodeKey)],
                       rect: Option<Rect>,
                       scale: Rational,
-                      inked: bool| {
+                      inked: Option<usize>| {
             NodeKey::of(
                 i.kind,
                 &i.payload,
@@ -1097,7 +1116,7 @@ impl<'r> Run<'r> {
                     Some((_, k)) => *k,
                     None => {
                         reads(n, &|m| stills[m], &mut read);
-                        key_of(i, s, &read, None, scale, false)
+                        key_of(i, s, &read, None, scale, None)
                     }
                 };
                 stills.push(still);
@@ -1152,7 +1171,7 @@ impl<'r> Run<'r> {
             }
             let mut read = Vec::new();
             reads(n, &|m| stills[m], &mut read);
-            let key = key_of(i, s, &read, Some(all), scale, false);
+            let key = key_of(i, s, &read, Some(all), scale, None);
             let beneath = || {
                 c.get(&key).is_some()
                     || asked != all
@@ -1198,14 +1217,16 @@ impl<'r> Run<'r> {
                     {
                         still
                     }
-                    Some(_) | None => key_of(i, s, &read, rect[n], scale, trim[n].is_some()),
+                    Some(_) | None => {
+                        key_of(i, s, &read, rect[n], scale, trim[n].map(|_| round[n]))
+                    }
                 },
             };
             let full = brought[n]
                 .filter(|&all| {
                     s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(all)
                 })
-                .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), false));
+                .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), None));
             hits.push(
                 cache
                     .and_then(|c| c.get(&key))
@@ -1443,9 +1464,13 @@ impl<'r> Run<'r> {
                 {
                     from = over;
                 }
-                // A path's alpha is its coverage; a ramp's is its stops'.
+                // A path's alpha is its coverage; a ramp's is its stops', and
+                // a gradient over the canvas has none.
                 if paints[from] == [from]
-                    && !matches!(self.kind(&seen[from].0), NodeKind::RampFill(_))
+                    && matches!(
+                        self.kind(&seen[from].0),
+                        NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
+                    )
                 {
                     outlines[n] = vec![from];
                 }
@@ -1656,8 +1681,25 @@ impl<'r> Run<'r> {
                                 None => lie[k],
                             }
                         };
-                        let marked = lies(ink, path, on);
-                        rect[m] = Some(marked.map_or(planned, |x| part_or_pixel(x, planned)));
+                        let moved = |from| {
+                            i.op.moved(
+                                from,
+                                &plan_cx(
+                                    i,
+                                    of,
+                                    ext,
+                                    ext[m],
+                                    scale,
+                                    req.span,
+                                    res,
+                                    req.limits.as_ref(),
+                                ),
+                            )
+                        };
+                        let marked = lies(ink, path, on, moved);
+                        rect[m] = Some(
+                            marked.map_or(planned, |x| part_or_pixel(x.grow(round[m]), planned)),
+                        );
                     }
                     lie.push(rect[m]);
                 }
@@ -1732,7 +1774,7 @@ impl<'r> Run<'r> {
             {
                 reads(n, &|m| canvas_keys[m].unwrap_or(keys[m]), &mut read);
                 let full = Rational::raw(1, 1);
-                canvas_keys[n] = Some(key_of(i, &stood[n], &read, None, full, false));
+                canvas_keys[n] = Some(key_of(i, &stood[n], &read, None, full, None));
                 full_keys[n] = canvas_keys[n];
             }
             let (key, varies) = (keys[n], stood[n].varies);
@@ -1992,7 +2034,7 @@ impl<'r> Run<'r> {
                                             kept: cache.zip(first.or_else(|| {
                                                 (i.op.brings() == Brings::Whole).then(|| {
                                                     let full = Rational::raw(1, 1);
-                                                    key_of(i, &stood[n], &[], None, full, false)
+                                                    key_of(i, &stood[n], &[], None, full, None)
                                                 })
                                             })),
                                             cache: req.cache.as_ref(),
@@ -2448,12 +2490,13 @@ fn wired<'a>(
 }
 
 /// Where a node with this `ink` can mark, its raster inputs lying where `on`
-/// says (`None`: not connected), a drawn path where `path` does. `None`:
-/// anywhere.
+/// says (`None`: not connected), a drawn path where `path` does, a moved
+/// picture where `moved` takes it. `None`: anywhere.
 fn lies(
     ink: Ink,
     path: impl FnOnce(([u32; 2], f64, bool)) -> Option<Rect>,
     on: impl Fn(usize) -> Option<Rect>,
+    moved: impl FnOnce(Rect) -> Option<Rect>,
 ) -> Option<Rect> {
     match ink {
         Ink::Path {
@@ -2471,6 +2514,7 @@ fn lies(
             let shown = on(composite::MASK).map_or(over, |m| over.intersect(m));
             Some(on(composite::UNDER).map_or(shown, |u| u.union(shown)))
         }
+        Ink::Moved(port) => moved(on(port)?),
         Ink::Nowhere => Some(Rect::new(0, 0, 0, 0)),
     }
 }

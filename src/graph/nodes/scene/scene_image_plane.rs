@@ -42,6 +42,14 @@ impl Op for SceneImagePlane {
         ]
     }
 
+    /// The plane drawn is the picture's rectangle, whose edge texels its taps
+    /// repeat: they must be clear, as far as the widest reach.
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        let support = crate::warp::support_of(self.resampler).unwrap_or(1);
+        let widest = support * crate::warp::MAX_MINIFICATION as usize;
+        (port == IMAGE).then_some(widest + 1)
+    }
+
     fn pictures(&self, port: usize) -> Pictures {
         match port {
             IMAGE => Pictures::Carried,

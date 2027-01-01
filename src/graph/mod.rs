@@ -226,6 +226,8 @@ pub enum Ink {
     /// A composite: where `under` lies, and where `over` and the mask, if
     /// any, both do.
     Laid,
+    /// Where [`Op::moved`] takes what the picture on this port marks.
+    Moved(usize),
     /// Nowhere: a clear picture.
     Nowhere,
 }
@@ -354,9 +356,25 @@ pub trait Op: Send + Sync {
     /// `Some`: the node's picture is clear (alpha, or a plane's sample, 0)
     /// outside what `Ink` says. A `Composite` asks its `over` and its mask
     /// only where both can be anything else, and so for all they read. When
-    /// only `Composite`s read a node, the plan makes it on that part of its
-    /// rectangle alone. Extents stay as stated.
+    /// every reader of a node [takes a short picture](Op::takes_short), the
+    /// plan makes it on that part of its rectangle alone. Extents stay as
+    /// stated.
     fn ink(&self) -> Option<Ink> {
+        None
+    }
+
+    /// Where the node's picture can mark when the one on [`Ink::Moved`]'s port
+    /// is clear outside `from`. `None`: anywhere.
+    fn moved(&self, _from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        None
+    }
+
+    /// `Some`: the picture on `port` may be given on less than what
+    /// [`Op::reach`] asks, clear outside what is given, and the node draws
+    /// the same. It is given at least this many clear pixels round what it
+    /// marks, where its extent has them. `None`: it is given all that is
+    /// asked.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
         None
     }
 

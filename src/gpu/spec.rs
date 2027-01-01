@@ -2465,6 +2465,16 @@ pub(crate) static SCENE_TEXELS: OpSpec = OpSpec {
     parity: ParityClass::Pointwise,
 };
 
+/// Which blocks of a picture's texels hold any alpha, in a scene's materials.
+/// `SceneRender`.
+pub(crate) static SCENE_CLEAR: OpSpec = OpSpec {
+    name: "scene_clear",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_clear.wgsl"),
+    fields: &[field("at", FieldKind::U32)],
+    parity: ParityClass::Pointwise,
+};
+
 /// A drawn scene as an image: divided by its alpha when premultiplied, times
 /// the exposure, its peak counted. `SceneRender`.
 pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
@@ -2480,7 +2490,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 79] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 80] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2560,6 +2570,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 79] = [
     &SCENE_RECORDS,
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
+    &SCENE_CLEAR,
 ];
 
 /// The words before a chain's records: the pixel count, the records, 1 when

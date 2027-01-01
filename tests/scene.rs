@@ -1726,3 +1726,108 @@ fn an_extrusion_is_refused_by_field() {
         }
     }
 }
+
+/// A small shape on a large page is made round itself alone, whether it is
+/// moved into the page or posed in a scene, and the picture is the one made
+/// from the whole page's: asked for by name, a node is made as asked.
+#[test]
+fn a_moved_shape_is_made_where_it_has_paint() {
+    const PAGE: u32 = 400;
+    // A 40 × 30 rectangle at (200, 150).
+    let corners = [
+        [200.0, 150.0],
+        [240.0, 150.0],
+        [240.0, 180.0],
+        [200.0, 180.0],
+    ];
+    let knots: Vec<Json> = corners
+        .iter()
+        .map(|c| json!({"anchor": c, "in_ctrl": c, "out_ctrl": c}))
+        .collect();
+    let path = json!({"subpaths": [{"knots": knots, "closed": true, "op": "Combine"}],
+        "fill_rule": "NonZero", "inverted": false});
+    let shape = |uid: u64, rgb: [f32; 3]| {
+        let fill = json!({"VectorFill": {"canvas": [PAGE, PAGE], "paint": {"Solid": rgb}}});
+        [
+            node(uid + 1, json!({"PathLiteral": {"path": path}}), &[]),
+            node(uid, fill, &[("geometry", uid + 1)]),
+        ]
+    };
+    let clear = json!({"Solid": {"rect": {"x": 0, "y": 0, "width": PAGE, "height": PAGE},
+        "rgb": [0.0, 0.0, 0.0], "alpha": 0.0, "colour": colour()}});
+    for resampler in ["Nearest", "Bilinear", "CatmullRom", "Lanczos3"] {
+        let plane = json!({"SceneImagePlane": {"resampler": resampler, "opacity": 0.8,
+            "shading": "Unlit"}});
+        let mut nodes = vec![
+            node(20, clear.clone(), &[]),
+            pose(21, [30.0, -12.5, 0.0], [0.0, 0.0, 25.0]),
+            node(
+                22,
+                json!({"Place": {"resampler": resampler}}),
+                &[("image", 10), ("transform", 21)],
+            ),
+            node(
+                23,
+                json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 1.0}}),
+                &[("under", 20), ("over", 22)],
+            ),
+            pose(30, [-180.0, -165.0, 0.0], [0.0, 35.0, 0.0]),
+            pose(31, [-220.0, -155.0, 0.0], [20.0, 0.0, 0.0]),
+            node(32, plane.clone(), &[("image", 10), ("transform", 30)]),
+            node(33, plane, &[("image", 12), ("transform", 31)]),
+            node(
+                34,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 32), ("scenes", 33)],
+            ),
+            pose(35, [0.0; 3], [0.0; 3]),
+            node(
+                36,
+                json!({"Camera": {"projection": {"Orthographic": {"height": 80.0,
+                    "depth": "Unclipped"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 96, "height": 96}}}),
+                &[("transform", 35)],
+            ),
+            scene_render(37, 34, 36, json!("None")),
+        ];
+        nodes.extend(shape(10, [0.9, 0.2, 0.1]));
+        nodes.extend(shape(12, [0.1, 0.3, 0.8]));
+        for (out, drawn) in [(23, vec![10u64]), (37, vec![10, 12])] {
+            let run = |whole: bool| {
+                let mut req = request(&nodes, out, None, None);
+                if whole {
+                    for &uid in &drawn {
+                        let name = format!("whole{uid}");
+                        req.graph.outputs.push(Output {
+                            name: name.clone(),
+                            from: Uid(uid.into()),
+                        });
+                        req.outputs.push(name);
+                    }
+                }
+                let report = render(req).unwrap();
+                let Value::Image(image) = &report.outputs[0].1 else {
+                    panic!("a picture");
+                };
+                let made: Vec<usize> = report
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == "VectorFill" || n.kind == "Place")
+                    .filter_map(|n| Some(n.rect?.pixels()))
+                    .collect();
+                (samples(image), made)
+            };
+            let what = format!("{resampler}, {out}");
+            let ((rgb, alpha), made) = run(false);
+            let (whole, full) = run(true);
+            assert!(alpha.iter().any(|a| *a > 0.5), "{what}: nothing is drawn");
+            // Of 160,000: the shape, and the clear pixels a tap may read.
+            assert!(made.iter().all(|n| *n <= 92 * 82), "{what}: {made:?}");
+            assert!(full.contains(&((PAGE * PAGE) as usize)), "{what}: {full:?}");
+            for (a, b) in rgb.iter().zip(&whole.0).chain(alpha.iter().zip(&whole.1)) {
+                assert!((a - b).abs() <= 2e-6, "{what}: {a} for {b}");
+            }
+        }
+    }
+}

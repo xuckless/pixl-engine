@@ -46,9 +46,8 @@ const SCENE_LIGHT: u32 = 16u;
 // bit 16, which edges it owns.
 const SCENE_ENTRY: u32 = 10u;
 const SCENE_PI: f32 = 3.14159265358979;
-// The blended entries one walk of a sample's list keeps: as many see-through
-// layers as a picture commonly stacks, in 32 words of a thread's own.
-const SCENE_HELD: u32 = 16u;
+// No list entry.
+const SCENE_NONE: u32 = 0xffffffffu;
 
 fn scene_m(i: u32) -> f32 {
     return bitcast<f32>(src0[i]);
@@ -148,9 +147,11 @@ fn scene_nearer(depth: f32, number: u32, found: bool, held: f32, at: u32) -> boo
 // `stride` words: its `ch` channels, and its alpha where it has one, else 1.
 fn scene_texel(first: u32, w: u32, stride: u32, ch: u32, has_alpha: bool, x: i32, y: i32) -> vec4<f32> {
     let o = first + (u32(y) * w + u32(x)) * stride;
-    var v = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    for (var k = 0u; k < ch; k++) {
-        v[k] = scene_m(o + k);
+    // No component by a number: a vector so indexed leaves the registers.
+    var v = vec4<f32>(scene_m(o), 0.0, 0.0, 1.0);
+    if (ch == 3u) {
+        v.y = scene_m(o + 1u);
+        v.z = scene_m(o + 2u);
     }
     if (has_alpha) {
         v.w = scene_m(o + ch);
@@ -167,6 +168,26 @@ fn scene_tent(s: f32, first: i32) -> vec2<f32> {
     return vec2<f32>(a / sum, b / sum);
 }
 
+// Whether every texel read at `at` is clear, told by the marks of their blocks
+// (`scene_clear.wgsl`), which lie after the texels; false where the reading
+// spans more than two blocks an axis, which is not looked into.
+fn scene_clear(m: u32, at: vec2<f32>, scale: vec2<f32>, hi: vec2<i32>) -> bool {
+    let kernel = src0[m + 5u];
+    let reach = vec2<i32>(gather_reach(kernel, scale.x), gather_reach(kernel, scale.y));
+    let middle = vec2<i32>(floor(at - 0.5));
+    let a = vec2<u32>(clamp(middle - reach + 1, vec2<i32>(0, 0), hi)) / 8u;
+    let b = vec2<u32>(clamp(middle + reach, vec2<i32>(0, 0), hi)) / 8u;
+    if (any(b - a > vec2<u32>(1u, 1u))) {
+        return false;
+    }
+    let w = src0[m + 1u];
+    let marks = src0[m] + w * src0[m + 2u] * src0[m + 3u];
+    let across = (w + 7u) / 8u;
+    let top = marks + a.y * across;
+    let low = marks + b.y * across;
+    return (src0[top + a.x] | src0[top + b.x] | src0[low + a.x] | src0[low + b.x]) == 0u;
+}
+
 // `warp::PointSampler` on the texture whose words are at `m`: straight
 // colour, alpha.
 fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
@@ -174,7 +195,7 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
     let w = src0[m + 1u];
     let hi = vec2<i32>(i32(w) - 1, i32(src0[m + 2u]) - 1);
     let stride = src0[m + 3u];
-    let has_alpha = src0[m + 4u] == 1u;
+    let has_alpha = src0[m + 4u] != 0u;
     let ch = select(stride, stride - 1u, has_alpha);
     let kernel = src0[m + 5u];
     var c: vec4<f32>;
@@ -186,6 +207,9 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
             c = vec4<f32>(c.xyz / c.w, c.w);
         }
     } else {
+        if (src0[m + 4u] == 2u && scene_clear(m, at, scale, hi)) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
         var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         if (kernel == 1u && all(scale <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE))) {
             // A texture at about its own size, or larger: two taps an axis.
@@ -200,6 +224,26 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
             let bottom = wx.x * scene_texel(first_word, w, stride, ch, has_alpha, low.x, high.y)
                 + wx.y * scene_texel(first_word, w, stride, ch, has_alpha, high.x, high.y);
             sum = wy.x * top + wy.y * bottom;
+        } else if (kernel == 1u) {
+            // Bilinear made smaller: each weight worked out where it is used
+            // (`gather_tent_group`), which costs less than a table of them.
+            let f = vec2<f32>(gather_widening(scale.x), gather_widening(scale.y));
+            let s = at - 0.5;
+            let taps = gather_tent_taps(s, f);
+            let first = taps.xy;
+            let n = taps.zw;
+            let across = gather_tent_sum(s.x, first.x, n.x, f.x);
+            let down = gather_tent_sum(s.y, first.y, n.y, f.y);
+            for (var j = 0; j < n.y; j++) {
+                let y = clamp(first.y + j, 0, hi.y);
+                var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                for (var i = 0; i < n.x; i++) {
+                    let x = clamp(first.x + i, 0, hi.x);
+                    let wx = gather_weight(1u, (s.x - f32(first.x + i)) / f.x) / across;
+                    line += wx * scene_texel(first_word, w, stride, ch, has_alpha, x, y);
+                }
+                sum += gather_weight(1u, (s.y - f32(first.y + j)) / f.y) / down * line;
+            }
         } else {
             var wx: array<f32, 48>;
             var wy: array<f32, 48>;
@@ -882,9 +926,11 @@ fn body(t: u32, _x: i32, _y: i32) {
             // From the front back, so that nothing behind what hides it is
             // shaded: nearer first, of equal depths the later entry (lists are
             // in scene order, which the CPU lays from the back). A walk of
-            // the blended list keeps the foremost `SCENE_HELD` that cover the
-            // sample, sorted; where there are more, they are laid and the
-            // list is walked again for what lies behind the last.
+            // the blended list keeps the foremost eight that cover the
+            // sample, sorted, in two vectors, so they stay in registers; where
+            // there are more, they are laid and the list is walked again for
+            // what lies behind the last. The nearest solid comes after them.
+            let limit = depth[s];
             var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
             var through = 1.0;
             var laid_depth = 0.0;
@@ -892,9 +938,10 @@ fn body(t: u32, _x: i32, _y: i32) {
             var laid = last;
             var more = true;
             while (more && through > 0.0) {
-                var entries: array<u32, SCENE_HELD>;
-                var depths: array<f32, SCENE_HELD>;
-                var count = 0u;
+                var near_e = vec4<u32>(SCENE_NONE);
+                var far_e = vec4<u32>(SCENE_NONE);
+                var near_d = vec4<f32>(0.0);
+                var far_d = vec4<f32>(0.0);
                 more = false;
                 for (var e = blended; e < last; e++) {
                     if (!scene_boxed(e, inner)) {
@@ -905,62 +952,62 @@ fn body(t: u32, _x: i32, _y: i32) {
                         continue;
                     }
                     let at = scene_hit(scene_record(src1[scene_entries() + SCENE_ENTRY * e]), g, v).depth;
-                    if (solid && at >= depth[s]) {
+                    if (solid && at >= limit) {
                         continue;
                     }
                     if (!(laid == last || at > laid_depth || (at == laid_depth && e < laid))) {
                         continue;
                     }
                     // Its place is before all as far as it, which are earlier
-                    // entries; a full list drops its last.
-                    var k = count;
-                    if (count == SCENE_HELD) {
-                        more = true;
-                        if (!(depths[SCENE_HELD - 1u] >= at)) {
-                            continue;
-                        }
-                        k = SCENE_HELD - 1u;
-                    } else {
-                        count++;
-                    }
-                    while (k > 0u && depths[k - 1u] >= at) {
-                        entries[k] = entries[k - 1u];
-                        depths[k] = depths[k - 1u];
-                        k--;
-                    }
-                    entries[k] = e;
-                    depths[k] = at;
+                    // entries; each of those moves one on, the last of eight
+                    // out.
+                    let a = near_e == vec4<u32>(SCENE_NONE) | near_d >= vec4<f32>(at);
+                    let b = far_e == vec4<u32>(SCENE_NONE) | far_d >= vec4<f32>(at);
+                    more = more || far_e.w != SCENE_NONE;
+                    let after_a = vec4<bool>(false, a.xyz);
+                    let after_b = vec4<bool>(a.w, b.xyz);
+                    let next_e = vec4<u32>(near_e.w, far_e.xyz);
+                    let next_d = vec4<f32>(near_d.w, far_d.xyz);
+                    far_e = select(far_e, select(vec4<u32>(e), next_e, after_b), b);
+                    far_d = select(far_d, select(vec4<f32>(at), next_d, after_b), b);
+                    near_e = select(near_e, select(vec4<u32>(e), vec4<u32>(e, near_e.xyz), after_a), a);
+                    near_d = select(near_d, select(vec4<f32>(at), vec4<f32>(at, near_d.xyz), after_a), a);
                 }
-                for (var k = 0u; k < count && through > 0.0; k++) {
-                    let e = entries[k];
-                    // The hit again, by the code that found it.
-                    let g = scene_edges(e);
-                    _ = scene_covers(g, d, &v);
-                    let f = scene_fragment(scene_hit(scene_record(src1[scene_entries() + SCENE_ENTRY * e]), g, v));
-                    c += through * vec4<f32>(f.xyz * f.w, f.w);
-                    // An opaque picture's alpha is a sum of weights, a few
-                    // roundings off 1.
-                    through = select(through * (1.0 - f.w), 0.0, 1.0 - f.w < OPAQUE_ROUNDING);
-                    laid_depth = depths[k];
-                    laid = e;
-                }
-            }
-            if (through > 0.0) {
-                var back: vec4<f32>;
-                if (solid) {
+                // Each in turn from the front of the eight, then the solid.
+                var under = solid && !more;
+                while (through > 0.0 && (near_e.x != SCENE_NONE || under)) {
+                    let e = near_e.x;
+                    let behind = e == SCENE_NONE;
                     var g: SceneEdges;
                     var r = nearest[s];
-                    if (carded[s]) {
+                    if (behind && carded[s]) {
                         g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
                     } else {
-                        g = scene_edges(r);
-                        r = scene_record(src1[scene_entries() + SCENE_ENTRY * r]);
+                        let entry = select(e, r, behind);
+                        g = scene_edges(entry);
+                        r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
                     }
-                    back = vec4<f32>(scene_fragment(scene_hit(r, g, scene_values(g, d))).xyz, 1.0);
-                } else {
-                    back = scene_behind(vec2<f32>(px) + scene_tap(four + s));
+                    // The hit again, by the code that found it.
+                    let f = scene_fragment(scene_hit(r, g, scene_values(g, d)));
+                    let alpha = select(f.w, 1.0, behind);
+                    c += through * vec4<f32>(f.xyz * alpha, alpha);
+                    // An opaque picture's alpha is a sum of weights, a few
+                    // roundings off 1.
+                    through = select(through * (1.0 - alpha), 0.0, 1.0 - alpha < OPAQUE_ROUNDING);
+                    if (behind) {
+                        under = false;
+                    } else {
+                        laid_depth = near_d.x;
+                        laid = e;
+                    }
+                    near_e = vec4<u32>(near_e.yzw, far_e.x);
+                    near_d = vec4<f32>(near_d.yzw, far_d.x);
+                    far_e = vec4<u32>(far_e.yzw, SCENE_NONE);
+                    far_d = vec4<f32>(far_d.yzw, 0.0);
                 }
-                c += through * back;
+            }
+            if (!solid && through > 0.0) {
+                c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
             }
             let share = c * scene_weight();
             if (scene_mode() == 2u && four + s == 0u) {

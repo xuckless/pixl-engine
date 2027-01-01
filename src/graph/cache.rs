@@ -36,7 +36,7 @@ impl NodeKey {
         span: RenderSpan,
         at: Option<Time>,
         device: u64,
-        inked: bool,
+        inked: Option<usize>,
     ) -> NodeKey {
         let mut h = Sha256::new();
         // One field: its length, then its parts end to end.
@@ -78,8 +78,12 @@ impl NodeKey {
             Some(t) => put(&[&t.num.to_le_bytes(), &t.den.to_le_bytes()]),
             None => put(&[b"any time"]),
         }
-        // Made on its ink alone (`Op::ink`): smaller than `rect`.
-        put(&[&[u8::from(inked)]]);
+        // Made on its ink alone (`Op::ink`), and so many pixels round it:
+        // smaller than `rect`.
+        match inked {
+            Some(round) => put(&[b"ink", &(round as u64).to_le_bytes()]),
+            None => put(&[b"whole"]),
+        }
         NodeKey(h.finalize().into())
     }
 

@@ -86,7 +86,7 @@ impl Retouch {
         let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
             let outside = cache.outside(&json_strings(payload), cx.resources);
             NodeKey::of(
-                kind, payload, &outside, under, None, cx.scale, cx.span, None, device, false,
+                kind, payload, &outside, under, None, cx.scale, cx.span, None, device, None,
             )
         };
         let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| PixlError::invalid("retouch", e));

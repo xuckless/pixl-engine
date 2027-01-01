@@ -13,8 +13,8 @@ use super::kernels::{
     blend_words, over, painted, placed, step, table, words,
 };
 use super::spec::{
-    DEEP_FLATTEN, Pack, SCENE, SCENE_EXPAND, SCENE_POINTS, SCENE_RECORDS, SCENE_RESOLVE,
-    SCENE_TEXELS,
+    DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_POINTS, SCENE_RECORDS,
+    SCENE_RESOLVE, SCENE_TEXELS,
 };
 use crate::error::PixlError;
 use crate::graph::cache::{NodeKey, RenderCache};
@@ -342,8 +342,24 @@ fn laid(
             .u("data", u32::from(copy.data));
         let sources = [Some(Buf::Held(from)), None, None];
         let pixels = copy.image.rect.pixels();
-        work.steps
-            .push(over(pixels, &SCENE_TEXELS, to.clone(), sources, fields)?);
+        work.steps.push(over(
+            pixels,
+            &SCENE_TEXELS,
+            to.clone(),
+            sources.clone(),
+            fields,
+        )?);
+        if copy.blocks > 0 {
+            let texels = pixels as u32 * (u32::from(copy.image.channels) + 1);
+            let fields = SCENE_CLEAR.pack().u("at", copy.at + texels);
+            work.steps.push(over(
+                copy.blocks,
+                &SCENE_CLEAR,
+                to.clone(),
+                sources,
+                fields,
+            )?);
+        }
     }
     Ok(to)
 }
@@ -383,7 +399,7 @@ fn readied(
                 span,
                 None,
                 device,
-                false,
+                None,
             );
             (cache, key)
         })

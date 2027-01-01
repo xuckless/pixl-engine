@@ -1595,6 +1595,9 @@ pub(crate) struct Copied {
     pub at: u32,
     /// Read as numbers: no alpha.
     pub data: bool,
+    /// How many blocks of them are marked after them ([`CLEAR_BLOCK`]): none
+    /// without an alpha.
+    pub blocks: usize,
 }
 
 /// A traced reflection as the device draws it.
@@ -1994,6 +1997,15 @@ fn device_card<T>(
     }
 }
 
+/// A side of the blocks of texels the device marks as clear or not
+/// (`ops/scene_clear.wgsl`).
+const CLEAR_BLOCK: u32 = 8;
+
+fn clear_blocks(rect: Rect) -> usize {
+    let [across, down] = [rect.width, rect.height].map(|v| v.div_ceil(CLEAR_BLOCK) as usize);
+    across * down
+}
+
 /// The materials' buffer of `mats` and the environments `around` them: its
 /// layout first, refused past `most` words before any of it is made, then the
 /// host's texels written on `threads`.
@@ -2017,8 +2029,13 @@ fn device_materials(
     let stride = |(image, data): Picture| {
         usize::from(image.channels) + usize::from(image.alpha.is_some() && !data)
     };
-    let size = |p: Picture| p.0.rect.pixels() * stride(p);
     let on_host = |p: Picture| matches!(p.0.rgb, Pixels::Cpu(_));
+    // After a device picture's texels, a word a block of those with an alpha.
+    let blocks = |p: Picture| match !on_host(p) && stride(p) > usize::from(p.0.channels) {
+        true => clear_blocks(p.0.rect),
+        false => 0,
+    };
+    let size = |p: Picture| p.0.rect.pixels() * stride(p) + blocks(p);
     let records = mats.len() * MATERIAL_WORDS + around.len() * environment::RECORD;
     let (mut host, mut copied) = (0, 0);
     for &p in &pictures {
@@ -2056,6 +2073,7 @@ fn device_materials(
                 image: image.clone(),
                 at: at as u32,
                 data,
+                blocks: blocks(p),
             });
             continue;
         }
@@ -2141,7 +2159,7 @@ fn device_materials(
                             width,
                             height,
                             stride(picture) as u32,
-                            u32::from(alpha),
+                            u32::from(alpha) + u32::from(blocks(picture) > 0),
                             crate::warp::support_of(s.resampler).unwrap_or(0) as u32,
                             mode(s.wrap[0]),
                             mode(s.wrap[1]),

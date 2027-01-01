@@ -53,6 +53,23 @@ fn gather_reach(kernel: u32, factor: f32) -> i32 {
     return i32(ceil(f32(gather_support(kernel)) * gather_widening(factor)));
 }
 
+// The taps of bilinear stretched by `f` that weigh anything at `s`, the first
+// and the count: of `gather_reach`'s, those less than `f` away. A stretch just
+// over 1 leaves two or three of its four.
+fn gather_tent_taps(s: vec2<f32>, f: vec2<f32>) -> vec4<i32> {
+    let first = vec2<i32>(ceil(s - f));
+    return vec4<i32>(first, vec2<i32>(floor(s + f)) - first + 1);
+}
+
+// The sum of their weights on an axis.
+fn gather_tent_sum(s: f32, first: i32, n: i32, f: f32) -> f32 {
+    var sum = 0.0;
+    for (var t = 0; t < n; t++) {
+        sum += gather_weight(1u, (s - f32(first + t)) / f);
+    }
+    return sum;
+}
+
 // One axis's taps (`warp::AxisTaps::fill`): the first index and the count;
 // the weights in `w`. Twice, because WGSL has no generic array length: six
 // weights hold any kernel that is not stretched (`gather_unit_axis`, which

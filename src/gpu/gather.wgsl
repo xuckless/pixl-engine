@@ -100,24 +100,15 @@ fn gather_wide_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
     return gather_finish(acc.xyz, acc.w, c0, c1, out);
 }
 
-// What Bilinear's weights on one axis sum to before they are normalised.
-fn gather_tent_sum(s: f32, first: i32, n: i32, f: f32) -> f32 {
-    var sum = 0.0;
-    for (var t = 0; t < n; t++) {
-        sum += gather_weight(1u, (s - f32(first + t)) / f);
-    }
-    return sum;
-}
-
 // Bilinear's group at any scale: the sums of `gather_wide_group`, each weight
 // worked out where it is used, which costs less than an array to keep it in.
 fn gather_tent_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -> f32 {
     let d = gather_desc();
     let f = vec2<f32>(gather_widening(m.z), gather_widening(m.w));
-    let reach = vec2<i32>(gather_reach(1u, m.z), gather_reach(1u, m.w));
     let s = m.xy - vec2<f32>(0.5, 0.5);
-    let first = vec2<i32>(floor(s)) - reach + 1;
-    let n = 2 * reach;
+    let taps = gather_tent_taps(s, f);
+    let first = taps.xy;
+    let n = taps.zw;
     let across = gather_tent_sum(s.x, first.x, n.x, f.x);
     let down = gather_tent_sum(s.y, first.y, n.y, f.y);
     // Only of a point that is nowhere: a tap of any other lies under a pixel off.

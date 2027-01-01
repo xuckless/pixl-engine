@@ -198,6 +198,10 @@ impl Op for Composite {
         Some(Ink::Laid)
     }
 
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(over), Some(whole)) = (inputs.image(OVER), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no image over"));

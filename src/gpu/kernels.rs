@@ -2066,18 +2066,7 @@ fn sourced(
             let under = [(0, node)];
             let full = Rational::raw(1, 1);
             let (span, device) = (cx.plan.span, cx.session.id);
-            let key = NodeKey::of(
-                kind,
-                &[],
-                &[],
-                &under,
-                None,
-                full,
-                span,
-                None,
-                device,
-                false,
-            );
+            let key = NodeKey::of(kind, &[], &[], &under, None, full, span, None, device, None);
             (cache, key)
         })
     };
