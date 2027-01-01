@@ -308,6 +308,10 @@ the same picture, each only for a row above that is still missed:
   device at each zoom (built); reading it there is left.
 - **Left of Denoise's estimate** (built: a few numbers come back, not the picture): it is not
   kept for a grade with a mask input, and with two Denoises a change to one measures both.
+- **Reflections** (built: a better tree, the nearer box first; the kernel 507 ms to 288 on average): at eight
+  rays a sample and 1080p a frame still takes 0.4 s without a cache, much of it the tree, built on
+  one thread of the processor each time the scene changes. Left: build it on the caller's threads, and
+  move it when a mesh only moves.
 - **Several layers blending in one ICC profile** each build that profile once a frame.
 - **The cold start, as built** (2027-01-01, RTX 5060, the driver's cache empty): opening the GPU takes
   0.2 s, no longer 14, and each kernel is compiled by the first render that needs it. The first
@@ -377,7 +381,7 @@ one that gains under a fifth is not built.
 | P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
 | P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | The hardware's answer as it is | A hair's width at edges |
-| P9 | 3D: smooth edges | Every sample shaded | Shaded once a pixel, or smoothed from the frames before | Shimmer on fine shine; trails on fast motion |
+| P9 | 3D: smooth edges | Every sample shaded | Smoothed from the frames before. **Tried and not built:** a triangle shaded once for four samples (branch `swarm/shade-four`), on the CPU and the GPU alike, gained nothing with 100,000 triangles or 4,000: light is a fifth of the kernel, and with mirrors 32 pixels wait for the slowest of them | Trails on fast motion |
 | P10 | 3D: shadows, reflections | Kept maps, traced rays | Lower-size shadows; reflections from what is on screen | Softer shadows; what is off screen is not mirrored |
 | P11 | 3D: far and tiny meshes | Every triangle | Simpler meshes by size on screen | Small pops |
 | P12 | Depth-sorted comps | Sorted at every sample | Sorted a layer | Layers that cross each other are wrong |
