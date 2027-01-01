@@ -12,6 +12,7 @@ use crate::color::mask::{BrushStrokes, MaskShape};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskStrokes {
+    /// The brush strokes.
     pub strokes: BrushStrokes,
 }
 

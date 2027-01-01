@@ -21,6 +21,7 @@ use crate::color::mask::{DepthRange, MaskShape};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskDepthRange {
+    /// The depth map and the band of it covered.
     pub depth: DepthRange,
 }
 

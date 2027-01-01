@@ -33,10 +33,15 @@ use crate::resize;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SdrSpace {
+    /// sRGB.
     Srgb,
+    /// sRGB's primaries with a linear curve.
     LinearSrgb,
+    /// Display P3.
     DisplayP3,
+    /// Adobe RGB (1998).
     AdobeRgb,
+    /// BT.2020 primaries, gamma 2.4, SDR.
     Rec2020,
     /// HD video's: BT.709 primaries, gamma 2.4.
     Rec709,
@@ -119,9 +124,13 @@ impl SdrSpace {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SdrSignal {
+    /// The space the samples are written in.
     pub space: SdrSpace,
+    /// How the move into the space treats colours and white.
     pub intent: RenderingIntent,
+    /// Map black to black on the move.
     pub black_point_compensation: bool,
+    /// What happens to colours past the space's gamut.
     pub gamut: GamutMap,
 }
 
@@ -129,7 +138,9 @@ pub struct SdrSignal {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum HdrTransfer {
+    /// SMPTE ST 2084.
     Pq,
+    /// ARIB STD-B67.
     Hlg,
 }
 
@@ -175,18 +186,23 @@ impl LinearSpace {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum OutputSignal {
+    /// An SDR file in a stated space.
     Sdr(SdrSignal),
     /// PQ or HLG: 1.0 = 203 cd/m², held to `peak_nits` by `limit` (for
     /// HLG, its OOTF's display peak), MaxCLL and MaxFALL measured on what
     /// is written. 10 bits or more.
     Hdr {
+        /// PQ or HLG.
         transfer: HdrTransfer,
+        /// The peak the light is held to, cd/m².
         peak_nits: f32,
+        /// What happens to light above `peak_nits`.
         limit: HdrLimit,
     },
     /// An integer depth clips to `0..=1` (negatives at 0, above white at
     /// white); `Depth::F32` keeps every sample as it stands.
     Linear {
+        /// The linear space written.
         space: LinearSpace,
     },
 }
@@ -779,6 +795,7 @@ pub struct EncodeFile {
     /// (`transcode`), nor a `gain_map` (`EncodeGainMapFile`). `Pixels`
     /// writes the bare samples, with no metadata.
     pub encode: Encode,
+    /// The colour the samples are written in.
     pub signal: OutputSignal,
     /// The untouched source behind this sink, for the direct move
     /// ([`DirectSource`]); `None` in every hand-built graph.
@@ -786,6 +803,7 @@ pub struct EncodeFile {
     pub direct: Option<DirectSource>,
     /// The output's sample depth; every path rounds straight to it.
     pub depth: Depth,
+    /// Noise added at the one rounding; `None` for `F32`, refused by `dither` otherwise.
     pub dither: Dither,
     /// `true`: write alpha (opaque where the image has none); `false`:
     /// drop it.

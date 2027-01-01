@@ -13,7 +13,9 @@ use crate::color::mask::{MaskShape, WandKey};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskWand {
+    /// The seed and tolerance.
     pub key: WandKey,
+    /// The space colours are compared in.
     pub space: GradeSpace,
 }
 

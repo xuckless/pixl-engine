@@ -35,6 +35,7 @@ pub(crate) fn referred_name(r: Referred) -> &'static str {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MasterCacheSource {
+    /// The cache file.
     pub source: FileSource,
     /// The key the cache must have been made with (the caller's name for
     /// what made it: a node key, a settings digest).

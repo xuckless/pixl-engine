@@ -17,6 +17,7 @@ use crate::framing::Window;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlaneFeather {
+    /// The blur radius and edge behaviour.
     pub feather: Feather,
 }
 

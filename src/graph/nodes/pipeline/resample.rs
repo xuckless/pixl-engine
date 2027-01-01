@@ -26,8 +26,11 @@ use crate::time::Rational;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Resample {
+    /// Output width in pixels, at least 1; 0 is refused by `width`.
     pub width: u32,
+    /// Output height in pixels, at least 1.
     pub height: u32,
+    /// The resampling kernel or model.
     pub resampler: Resampler,
 }
 

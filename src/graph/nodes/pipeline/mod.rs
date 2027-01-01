@@ -96,6 +96,7 @@ pub enum DecodeScale {
     /// A JPEG decoded at 1/2, 1/4 or 1/8 by libjpeg-turbo's scaled IDCT,
     /// each side rounded up.
     Reduced {
+        /// Which of 1/2, 1/4 or 1/8.
         reduce: crate::request::DecodeReduce,
     },
 }
@@ -129,12 +130,18 @@ pub enum SourceColour {
     /// The pixels are in `space`, whatever the file says (a file that lies,
     /// or says nothing). A profile that is not of the pixels' colour model
     /// is refused, and so is `Rec2100Hlg` (state `Hlg`).
-    Stated { space: ColorSpaceRef },
+    Stated {
+        /// The space the pixels are taken to be in.
+        space: ColorSpaceRef,
+    },
     /// The pixels are HLG (Rec.2100), whatever the file says, and its OOTF
     /// is evaluated for a display of `display_peak_nits` (1000 per BT.2100;
     /// above 0, at most 10 000). An HLG file read as `Embedded` is refused:
     /// the OOTF needs this peak.
-    Hlg { display_peak_nits: f32 },
+    Hlg {
+        /// The display's peak in cd/m², above 0 and at most 10 000.
+        display_peak_nits: f32,
+    },
 }
 
 impl SourceColour {

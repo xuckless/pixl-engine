@@ -23,10 +23,17 @@ use crate::raw::look::{Look, ProfileTone};
 pub enum MasterLookKind {
     /// PIXL's look at `version` (the contrast curve runs on a
     /// scene-referred image only).
-    Pixl { version: u32 },
+    Pixl {
+        /// Which version of PIXL's look.
+        version: u32,
+    },
     /// A DCP's `ProfileToneCurve` (`DcpProfile`'s points, `0..=1` pairs,
     /// increasing).
-    ProfileTone { points: Vec<[f32; 2]> },
+    ProfileTone {
+        /// `[input, output]` pairs in `0..=1`, at least two, inputs increasing;
+        /// refused by `look.points`.
+        points: Vec<[f32; 2]>,
+    },
 }
 
 /// The base look a RAW starts from, before the grade: PIXL's own or a DCP profile's curve.
@@ -34,6 +41,7 @@ pub enum MasterLookKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MasterLook {
+    /// Which look is applied.
     pub look: MasterLookKind,
 }
 

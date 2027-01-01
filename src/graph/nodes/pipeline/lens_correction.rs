@@ -31,6 +31,7 @@ const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LensCorrection {
+    /// The corrections to apply.
     pub lens: crate::lens::LensCorrection,
     /// The image's colour channels: 1 or 3.
     pub channels: u8,
