@@ -133,8 +133,9 @@ are hosted by GitHub.
 
 `examples/sessions.rs` times TODO.md M5's five sessions (RAW slider, brush,
 4K comp, 4K timeline, 32 live voices), the time-critical ones (2D and 3D games,
-live vector and photo editing, two decks, a mix) and a catalogue of single
-effects and codecs, judging sustained rate and response time apart:
+live vector and photo editing, two decks, a mix), video (a scrub, playback
+under a grade, one track, a source that decodes a JPEG a frame) and a
+catalogue of single effects and codecs, judging sustained rate and response time apart:
 `cargo run --release --features gpu --example sessions -- [session…]
 [--device cpu|gpu|both] [--json path]`. Its header states what a frame holds
 and what each column is. Run a session alone for its own peak memory.
