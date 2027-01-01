@@ -47,6 +47,8 @@
   taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
   back to the host.
 * **A moving camera costs less:** each vertex is projected once.
+* **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
+  camera no longer makes the host project and bin them.
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
   triangle off the picture is not uploaded.
 * **A run of moved layers is drawn by one GPU command.**

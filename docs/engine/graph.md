@@ -930,7 +930,8 @@ Importers: [import.md](import.md).
 The CPU executor is the oracle: bit-exact, the same at any thread count. A
 GPU render is held to a stated tolerance against it. Backends: Metal
 (Apple's systems) and Vulkan (Linux, Windows, Android). The graph family's
-kernels bind 7 storage buffers a dispatch and the grade family's 8. There
+kernels bind 7 storage buffers a dispatch and the grade family's 8; a scene's
+card pass, the one render pipeline, 2 in its vertex stage. There
 is no web build yet, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
 
 **The WebGPU mirror** (`webgpu-mirror`, `src/gpu/mirror.rs`) is a test
@@ -938,7 +939,7 @@ instrument, not a backend: it holds the kernels to Chrome's WebGPU (Dawn)
 with no wasm build. With `PIXL_WEBGPU_MIRROR` naming
 `tools/webgpu/mirror.mjs` and `PIXL_DAWN` the directory of the `webgpu`
 npm package (0.6.2), each session starts that program and gives it every
-module, buffer, write and dispatch; every readback is Dawn's, so the parity
+module, buffer, write, dispatch and card pass; every readback is Dawn's, so the parity
 suite judges Dawn. The device has no features and WebGPU's default limits
 (`PIXL_WEBGPU_LIMITS=max`: the adapter's), and the session refuses what
 they cannot bind by the field it always does. The native work still runs,
@@ -1197,7 +1198,7 @@ case of theirs has run.
 | GpuFrameRead | `frame_ingest` | Exact |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
-| SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
+| SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into triangle numbers a sample, which the kernel tests at each pixel and its eight neighbours ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
 
 **CPU-only by nature** (no raster output, or the work is a codec, a

@@ -180,6 +180,33 @@ holds every mesh, whatever the camera sees. The 2^24 cap counts the scene's
 triangles, seen or not; the tile lists and what a device binds count only
 those kept.
 
+**The card finds, the kernel decides** (GPU, `SceneRender`). A draw of an
+`Opaque` material whose box lies wholly between the near and far planes is not
+walked by the host at all: the device projects its vertices in double-single
+(`ops/scene_points.wgsl`, the CPU's point to about 2^-45), writes each
+triangle's record (`ops/scene_records.wgsl`) and draws them with its own
+rasteriser (`src/gpu/card.rs`, `ops/scene_card.wgsl`), one pass a coverage
+sample with the view shifted so that the sample lies on the pixel's centre,
+into triangle numbers (reversed depth, so of equal depths the earlier triangle
+stays; a pixel wider on every side than the region, so a region is the full
+picture cut). The kernel takes the numbers at a pixel and its eight neighbours,
+tests each with the tile entries' own edges at the exact sample, keeps the
+nearest (equal depths: the earlier), then walks the lists, which hold every
+other draw: `Mask`, `Blend`, and what meets a plane. It is one rule by what a
+draw is, with no option. **The stated limit:** the card snaps corners to 1/256
+pixel and compares depths in f32, so at a sample within 1/256 pixel of an edge
+it may name the wrong triangle; the right one is then found at a neighbour,
+except where it covers none of the eight neighbouring samples either (a
+triangle smaller or thinner than a pixel), and the CPU's may then differ there,
+as it may where two surfaces' depths are within f32 of each other. The meshes
+(4 words a vertex, 5 a triangle) are kept under the scene's key; a lens point
+takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
+(the region's size and two, rows of a multiple of 64) in the scratch. A region
+more than the device's texture side less two is refused by `scene`.
+`SceneDepth` and the shadow maps keep the host's path: the depth needs one pass
+at the centre and the same candidates; a map needs the same for its own view,
+its meshes being these.
+
 **What a frame prepares.** The host's work for a view (project, clip, cull,
 bin, write the words) runs on the caller's threads, in runs numbered through
 in scene order and never joined into one list. Each vertex of a draw is
@@ -187,7 +214,8 @@ projected once a view, then read by its triangles (a mesh with more vertices
 than its triangles have corners works out those past that number where they
 are read, so the table stays within the triangles' cap). Nothing is allocated
 for a triangle the near and far planes leave whole; the CPU renderer shares
-the projecting and binning. A view's record is 18 words a triangle. Normals
+the projecting and binning. A view's record is 19 words a triangle (the last
+its number in the scene, which settles equal depths). Normals
 and texture points hold no camera: the CPU makes them once a render, for every
 view and the reflections' tree, and the device has them once in a table of 21
 words a triangle, which a whole triangle's record refers to (a clipped one

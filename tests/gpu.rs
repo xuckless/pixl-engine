@@ -2926,13 +2926,16 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
     let table = (12 + 2) * 21 * 4;
     // Two materials of 89 words, made anew only where a traced tree follows them.
     let materials = 2 * 89 * 4;
+    // The card's meshes: the box's 24 vertices and the plane's 4 at 4 words,
+    // 14 triangles at 5.
+    let meshes = ((24 + 4) * 4 + (12 + 2) * 5) * 4;
     let none = json!("None");
     let maps = json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}});
     let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
     for (name, shadows, reflections, kept) in [
-        ("plain", &none, &none, table + materials),
-        ("shadows", &maps, &none, table + materials),
-        ("reflections", &none, &traced, table),
+        ("plain", &none, &none, table + meshes + materials),
+        ("shadows", &maps, &none, table + meshes + materials),
+        ("reflections", &none, &traced, table + meshes),
     ] {
         let cache = RenderCache::new(1 << 28);
         run(0.0, shadows, reflections, Some(Arc::clone(&cache)));
@@ -4956,9 +4959,75 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ));
         over_pictures(session, &format!("scene_{name}"), nodes)
     };
+    // The card's triangles, beside the CPU's: a sphere of triangles under a
+    // pixel each, two boxes through each other, and a box through the near
+    // plane beside a sphere that stands clear of it. (The room itself mixes
+    // opaque, cut out and blended.)
+    let beside = |name: &str, added: &[Node], merged: &[u64], projection: &Value, aa: Value| {
+        let mut nodes = room.clone();
+        nodes.extend_from_slice(added);
+        let edges: Vec<(&str, u64)> = merged.iter().map(|&k| ("scenes", k)).collect();
+        nodes.push(node(59, of(json!({"SceneMerge": {}})), &edges));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, projection.clone(), json!("Off"), 60));
+        nodes.push(node(70, render(aa), &[("scene", 59), ("camera", 61)]));
+        over_pictures(session, &format!("scene_{name}"), nodes)
+    };
+    let solid_mesh = |id, geometry: Value, at| {
+        mesh(
+            id,
+            geometry,
+            plain.clone(),
+            lit(0.2, 0.4),
+            json!("Opaque"),
+            1.0,
+            &[("transform", at)],
+        )
+    };
+    let dense = beside(
+        "dense_sphere",
+        &[solid_mesh(
+            53,
+            json!({"Sphere": {"radius": 1.2, "segments": 200, "rings": 100}}),
+            24,
+        )],
+        &[53, 40, 41, 42, 43],
+        &wide,
+        json!("Centre"),
+    );
+    let cube = json!({"Box": {"size": [1.0, 1.0, 1.0]}});
+    let crossing = beside(
+        "crossing",
+        &[
+            pose(28, [0.3, 0.0, -3.4], [35.0, -20.0, 10.0]),
+            solid_mesh(54, cube.clone(), 24),
+            solid_mesh(55, cube.clone(), 28),
+        ],
+        &[54, 55, 40, 43],
+        &wide,
+        json!("RotatedGrid4"),
+    );
+    let close = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 3.1, "far": {"At": {"distance": 7.0}}}});
+    let near_beside = beside(
+        "near_beside",
+        &[
+            solid_mesh(
+                56,
+                json!({"Sphere": {"radius": 0.4, "segments": 24, "rings": 12}}),
+                21,
+            ),
+            solid_mesh(57, cube, 23),
+        ],
+        &[56, 57, 40, 43],
+        &close,
+        json!({"OrderedGrid": {"per_side": 2}}),
+    );
     // Planes that cross the room: triangles are clipped at both.
     let cut = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 4.4, "far": {"At": {"distance": 5.4}}}});
     [
+        dense,
+        crossing,
+        near_beside,
         moved,
         halves,
         flattened,
@@ -5580,6 +5649,194 @@ fn documents_comps_and_timelines_hold_parity() {
 fn scenes_hold_parity() {
     let Some(session) = open() else { return };
     check_requests(cases_scene(&session));
+}
+
+/// A triangle as its three corners in the world.
+type Corners = [[f32; 3]; 3];
+
+/// Which triangle each pixel's centre shows, the card's choice against the
+/// CPU's: every triangle reads a texel of its own, unlit. Where corners lie at
+/// integer and half pixels, shared edges and coincident planes included, the
+/// two agree at every pixel. Elsewhere one may differ where the card's snapping
+/// leaves the right triangle out of the nine tried (a sample within 1/256 pixel
+/// of its edge), or two depths are within f32 of each other: one pixel in 500.
+#[test]
+fn the_cards_choice_is_the_cpus_triangle() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let (width, height) = (96u32, 64u32);
+    let mut seed = 1u32;
+    // In `-1..1`.
+    let mut noise = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+    };
+    let mut many = |n: usize, shape: &dyn Fn([f32; 9]) -> Corners| -> Vec<Corners> {
+        (0..n)
+            .map(|_| shape(std::array::from_fn(|_| noise())))
+            .collect()
+    };
+    // World units are pixels in the flat view, whose camera looks at the
+    // frame's middle; `z` is each corner's own, so triangles cross.
+    let scattered = many(80, &|r| {
+        std::array::from_fn(|k| [48.0 * r[3 * k], 32.0 * r[3 * k + 1], -5.0 + r[3 * k + 2]])
+    });
+    let tiny = many(200, &|r| {
+        std::array::from_fn(|k| {
+            [
+                40.0 * r[0] + 1.5 * r[3 * k + 1],
+                25.0 * r[1] + 1.5 * r[3 * k + 2],
+                -5.0 + r[2],
+            ]
+        })
+    });
+    let huge = many(12, &|r| {
+        std::array::from_fn(|k| [4000.0 * r[3 * k], 4000.0 * r[3 * k + 1], -5.0 + r[3 * k + 2]])
+    });
+    let slivers = many(60, &|r| {
+        let (a, b) = ([45.0 * r[0], 30.0 * r[1]], [45.0 * r[2], 30.0 * r[3]]);
+        let c = [0, 1].map(|i| (a[i] + b[i]) / 2.0 + 0.3 * r[4 + i]);
+        [a, b, c].map(|[x, y]| [x, y, -5.0 + r[6]])
+    });
+    // Two squares split along a diagonal, corners on integer and half pixels.
+    let square = |x: f32, y: f32, side: f32| -> [Corners; 2] {
+        let at = |u: f32, v: f32| [x + u * side, y + v * side, -5.0];
+        [
+            [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0)],
+            [at(0.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)],
+        ]
+    };
+    let halves: Vec<Corners> = [square(-40.0, -16.0, 32.0), square(0.5, -15.5, 32.0)].concat();
+    let coincident: Vec<Corners> = [square(-16.0, -16.0, 32.0); 2].concat();
+    let turned: Vec<Corners> = scattered
+        .iter()
+        .enumerate()
+        .map(|(k, &[a, b, c])| if k % 2 == 0 { [a, b, c] } else { [a, c, b] })
+        .collect();
+    // In front of the perspective camera, across its view.
+    let deep = many(80, &|r| {
+        std::array::from_fn(|k| [4.0 * r[3 * k], 3.0 * r[3 * k + 1], -5.0 + 2.0 * r[3 * k + 2]])
+    });
+
+    let flat = json!({"Orthographic": {"height": 64.0, "depth": "Unclipped"}});
+    let wide = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 60.0}},
+        "near": 1.0, "far": {"At": {"distance": 20.0}}}});
+    let region = Some(Rect::new(23, 11, 41, 37));
+    let exact = 0;
+    let close = (width * height / 500) as usize;
+    for (name, triangles, faces, projection, roi, allowed) in [
+        ("scattered", &scattered, "Both", &flat, None, close),
+        ("a region", &scattered, "Both", &flat, region, close),
+        ("tiny", &tiny, "Both", &flat, None, close),
+        ("huge", &huge, "Both", &flat, None, close),
+        ("slivers", &slivers, "Both", &flat, None, close),
+        ("shared edges", &halves, "Both", &flat, None, exact),
+        ("coincident", &coincident, "Both", &flat, None, exact),
+        ("front faces", &turned, "Front", &flat, None, close),
+        ("perspective", &deep, "Both", &wide, None, close),
+    ] {
+        let n = triangles.len();
+        // Texel `k` is triangle `k`'s: its number in red and green.
+        let texels: Vec<f32> = (1..=n)
+            .flat_map(|k| [(k % 16) as f32 / 16.0, (k / 16) as f32 / 16.0, 1.0])
+            .collect();
+        let mesh = Arc::new(MeshGeometry {
+            positions: triangles.iter().flatten().copied().collect(),
+            normals: vec![[0.0, 0.0, 1.0]; 3 * n],
+            uvs: (0..n)
+                .flat_map(|k| [[(k as f32 + 0.5) / n as f32, 0.5]; 3])
+                .collect(),
+            second_uvs: Vec::new(),
+            indices: (0..3 * n as u32).collect(),
+            skin: Vec::new(),
+            targets: Vec::new(),
+        });
+        let nodes = vec![
+            node(
+                1,
+                NodeKind::PixelSource(PixelSource {
+                    key: "numbers".into(),
+                    colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                    range: SignalRange::Full,
+                    alpha: PixelAlpha::None,
+                }),
+                &[],
+            ),
+            node(
+                2,
+                of(json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}},
+                    "morph": [], "skin": "AsBound", "material": {
+                        "base_colour": [1.0, 1.0, 1.0], "alpha": 1.0,
+                        "base_colour_texture": {"Port": {"sampler": {"resampler": "Nearest",
+                            "wrap": ["ClampToEdge", "ClampToEdge"], "coordinates": {"set": "First",
+                            "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]}}}},
+                        "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                            "occlusion": "Untextured", "emissive": "Untextured"},
+                        "shading": "Unlit", "alpha_mode": "Opaque", "faces": faces}}})),
+                &[("base_colour_texture", 1)],
+            ),
+            node(
+                3,
+                of(json!({"Camera": {"projection": projection, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": width, "height": height}}})),
+                &[],
+            ),
+            node(
+                4,
+                of(json!({"SceneRender": {"antialiasing": "Centre", "shadows": "None",
+                    "reflections": "None", "exposure_stops": 0.0,
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                        "unbounded": true}}})),
+                &[("scene", 2), ("camera", 3)],
+            ),
+        ];
+        let drawn = |placement: Placement| {
+            let mut req = request_at(graph(nodes.clone(), 4), placement, Time::ZERO);
+            req.roi = roi;
+            req.resources.meshes.insert("mesh".into(), mesh.clone());
+            req.resources.pixels.insert(
+                "numbers".into(),
+                Arc::new(CallerPixels {
+                    width: n as u32,
+                    height: 1,
+                    channels: 3,
+                    samples: PixelSamples::F32(texels.clone()),
+                }),
+            );
+            let report = pixl_engine::graph::render(req).expect(name);
+            let line = report.nodes.iter().find(|n| n.uid == Uid(4));
+            let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+            let Value::Image(img) = &report.outputs[0].1 else {
+                panic!("{name}: an image");
+            };
+            (img.rgb.cpu().expect("read back").to_vec(), line)
+        };
+        let (want, _) = drawn(Placement::Cpu);
+        let Placement::Gpu(gpu) = on(&s) else {
+            panic!("on() is a whole-GPU placement");
+        };
+        let (got, line) = drawn(Placement::PerNode {
+            gpu,
+            cpu_nodes: vec![Uid(1)],
+        });
+        assert!(
+            line.ends_with(&format!("; {n} triangles by the card, 0 listed")),
+            "{name}: {line}"
+        );
+        assert!(want.iter().any(|&v| v != 0.0), "{name}: nothing seen");
+        let differ = want
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(got.as_chunks::<3>().0)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 1e-4))
+            .count();
+        assert_eq!(want.len(), got.len(), "{name}");
+        assert!(differ <= allowed, "{name}: {differ} pixels differ");
+    }
 }
 
 #[test]
