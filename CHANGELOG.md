@@ -43,6 +43,9 @@
   taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
   back to the host.
 * **A run of moved layers is drawn by one GPU command.**
+* **A picture wholly under an opaque one is not made:** a layer or a track laid plainly
+  over all that is asked of it hides what is under it, where the sources say they are
+  opaque.
 * **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
   GPU feather is now the CPU's bit for bit.
 * **GPU layers** hold six weights an axis where nothing is made smaller.

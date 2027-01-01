@@ -224,6 +224,32 @@ pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
     pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32))
 }
 
+/// The colour state [`ingest`] gives SDR samples of `channels` (1 or 3)
+/// entered as `colour` says over `meta`, `float` when they are `f32`: what a
+/// source states of its picture before making it. `None` when ingest would
+/// refuse the description, and for HDR (PQ, HLG, an applied gain map), which
+/// is not stated.
+pub(crate) fn stated_colour(
+    colour: &SourceColour,
+    meta: &crate::metadata::Meta,
+    channels: u8,
+    float: bool,
+) -> Option<ColourState> {
+    if meta.linear_hdr {
+        return None;
+    }
+    let resolved = colour.resolve(meta, "colour").ok()?;
+    if resolved.is_hdr() {
+        return None;
+    }
+    cms::check_embedded(&resolved, channels, "colour", "").ok()?;
+    Some(ColourState {
+        headroom_nits: None,
+        referred: Referred::Display,
+        unbounded: float,
+    })
+}
+
 /// The one way into the graph: decoded samples → linear PixlRGB with
 /// 1.0 = SDR white (203 cd/m²), alpha split into its own plane.
 ///

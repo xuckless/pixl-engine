@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value};
+use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
 use crate::error::PixlError;
 use crate::graph::{
-    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value,
+    ValueType,
 };
 use crate::image::Image;
+use crate::request::Depth;
 
 /// A picture the caller holds, by its key, at the canvas origin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +67,24 @@ impl Op for Still {
             cx,
         )?;
         source_value(value, cx)
+    }
+
+    /// Opaque when it has no alpha; its colour is the one it states.
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        let img = self.image(cx.resources).ok()?;
+        if !matches!(img.channels, 1 | 3) {
+            return None;
+        }
+        Some(Stated {
+            channels: img.channels,
+            colour: stated_colour(
+                &SourceColour::Embedded,
+                &img.meta,
+                img.channels,
+                img.depth == Depth::F32,
+            )?,
+            opaque: cx.extent?,
+        })
     }
 
     fn brings(&self) -> Brings {

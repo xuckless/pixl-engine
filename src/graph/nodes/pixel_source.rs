@@ -21,11 +21,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value};
+use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
 use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::{
-    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated,
+    Value, ValueType,
 };
 use crate::image::Image;
 use crate::request::Depth;
@@ -135,9 +136,9 @@ impl PixelSource {
         })
     }
 
-    /// The samples as an `Image` the ingest reads: at their own depth when
-    /// nothing is undone, else in `f32`.
-    fn image(&self, p: &CallerPixels) -> Result<Image, PixlError> {
+    /// The channel count and whether the range is limited, refused unless the
+    /// samples are what the payload describes.
+    fn shape(&self, p: &CallerPixels) -> Result<(usize, bool), PixlError> {
         let ch = usize::from(p.channels);
         if !(1..=4).contains(&ch) {
             return Err(PixlError::invalid(
@@ -186,6 +187,13 @@ impl PixelSource {
                 ));
             }
         };
+        Ok((ch, limited))
+    }
+
+    /// The samples as an `Image` the ingest reads: at their own depth when
+    /// nothing is undone, else in `f32`.
+    fn image(&self, p: &CallerPixels) -> Result<Image, PixlError> {
+        let (ch, limited) = self.shape(p)?;
         let undo = limited || self.alpha == PixelAlpha::Premultiplied;
         let (depth, data) = match (&p.samples, undo) {
             (PixelSamples::U8(v), false) => (Depth::Eight, v.clone()),
@@ -262,11 +270,16 @@ impl PixelSource {
         let img = self.image(p)?;
         let (colour, headroom) = self.colour.entry();
         let mut value = ingest(Decoded::Image(img), &colour, "colour", cx)?;
-        if let Some(nits) = headroom {
-            value.colour.headroom_nits = Some(nits);
-            value.colour.unbounded = true;
-        }
+        raise(&mut value.colour, headroom);
         source_value(value, cx)
+    }
+}
+
+/// `colour` with the headroom its samples state.
+fn raise(colour: &mut ColourState, headroom: Option<f32>) {
+    if let Some(nits) = headroom {
+        colour.headroom_nits = Some(nits);
+        colour.unbounded = true;
     }
 }
 
@@ -299,6 +312,25 @@ impl Op for PixelSource {
 
     fn brings(&self) -> Brings {
         Brings::Whole
+    }
+
+    /// Opaque with no alpha; its colour is the one it states.
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        if self.alpha != PixelAlpha::None {
+            return None;
+        }
+        let p = self.pixels(cx.resources).ok()?;
+        let (ch, limited) = self.shape(p).ok()?;
+        let channels = u8::try_from(ch).ok()?;
+        let float = limited || matches!(p.samples, PixelSamples::F16(_) | PixelSamples::F32(_));
+        let (source, headroom) = self.colour.entry();
+        let mut colour = stated_colour(&source, &Default::default(), channels, float)?;
+        raise(&mut colour, headroom);
+        Some(Stated {
+            channels,
+            colour,
+            opaque: cx.extent?,
+        })
     }
 }
 

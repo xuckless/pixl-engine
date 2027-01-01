@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
-    ValueType,
+    ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Stated,
+    Value, ValueType,
 };
 
 /// One colour over a stated rectangle.
@@ -52,6 +52,21 @@ impl Op for Solid {
 
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        let opaque = if self.alpha == 1.0 {
+            cx.extent?
+        } else if self.alpha == 0.0 {
+            Rect::new(0, 0, 0, 0)
+        } else {
+            return None;
+        };
+        Some(Stated {
+            channels: 3,
+            colour: self.colour,
+            opaque,
+        })
     }
 
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {

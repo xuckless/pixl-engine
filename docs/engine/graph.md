@@ -410,6 +410,30 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
 - The node's extent is still the whole canvas (a `Geometry` is not plan-time);
   what is made of it may be less (below).
 
+**A picture wholly under an opaque one is not made** (`Op::states`). A node may
+state, before it is made, its channel count, its colour state, and that every
+pixel's alpha is exactly 0 or 1, and 1 on a rectangle: `Solid` (alpha 1 or 0),
+`Still` and `PixelSource` without alpha (SDR), `Crop` and `Retime` of such a
+picture, a `Composite` laid plainly over such pictures, and a `Sequence` whose
+playing clips are all at full strength, unmoved and with no dip. No other node
+states anything (the default), nor does a pinned one. In particular
+`FrameSourceRead` does not: a `FrameProvider` says neither its frames' alpha nor
+their colour before it reads one.
+
+A `Composite` does not read its `under` when it is Normal, at opacity exactly 1
+(a curve's value at the render's time), with no mask, its `over` is stated opaque
+over all that is asked of the composite, its `under` is stated, both have one
+channel count, and the `under`'s colour state adds nothing to the `over`'s (no
+more headroom, not unbounded where it is not, the same referred). Then `s = 1`
+and `ab` is 0 or 1, so `(1 − ab)·Cover + ab·Cover = Cover` and `αout = 1`: the
+picture is the one with `under`, on both devices, under the same key (a `-0.0`
+of `over` on a negative sample may keep its sign). At an `ab` between, the sum
+may round away from `Cover`, so such an `under` is made. The composite's report
+says "covers what is under it"; what only lay under it has no report. Rectangles
+and limits are planned as if nothing were covered. What only making a hidden
+picture would refuse (a placement with no kernel, a sample that is not a number,
+a colour profile that does not parse) is not raised.
+
 **A picture is made where it can be anything but clear** (`Op::ink`). Planning
 takes extents and rectangles from the payloads as before. When a node is about
 to be made, its inputs' values are at hand, and one that only `Composite`s read

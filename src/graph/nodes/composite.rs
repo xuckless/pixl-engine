@@ -27,7 +27,7 @@ use crate::error::PixlError;
 use crate::graph::value::copy_overlap;
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
-    PortSpec, Reach, Rect, Value, ValueType,
+    PortSpec, Reach, Rect, Stated, Value, ValueType,
 };
 use crate::par;
 
@@ -42,7 +42,7 @@ pub struct Composite {
     pub opacity: f32,
 }
 
-const UNDER: usize = 0;
+pub(crate) const UNDER: usize = 0;
 const OVER: usize = 1;
 const MASK: usize = 2;
 
@@ -94,6 +94,52 @@ pub(crate) fn joined_colour(
     })
 }
 
+impl Composite {
+    /// Of one laid plainly (Normal, opacity 1, no mask): what its `under`, if
+    /// it has one, and its `over` state, and the colour state they join in.
+    /// `None` unless both are stated, with one channel count and colours that
+    /// join.
+    fn plain(
+        &self,
+        cx: &PlanCx,
+        inputs: &[Option<Stated>],
+    ) -> Option<(Option<Stated>, Stated, ColourState)> {
+        if self.blend.mode != BlendMode::Normal || self.opacity != 1.0 {
+            return None;
+        }
+        let (mut under, mut over) = (None, None);
+        for (input, stated) in cx.inputs.iter().zip(inputs) {
+            match input.port {
+                UNDER => under = Some((*stated)?),
+                OVER => over = *stated,
+                _ => return None,
+            }
+        }
+        let over = over?;
+        if under.is_some_and(|u| u.channels != over.channels) {
+            return None;
+        }
+        let colour = joined_colour(under.map(|u| u.colour), over.colour).ok()?;
+        Some((under, over, colour))
+    }
+
+    /// Whether `over` hides all of `under` on `asked`, so that the composite
+    /// makes the same picture without reading `under`: laid plainly, `over`
+    /// opaque over all of it, `under`'s alpha 0 or 1 and its colour state
+    /// adding nothing to `over`'s. Then `s = 1` and `ab` is 0 or 1, so
+    /// `(1 − ab)·Cover + ab·Cover` is `Cover` and `αout` is 1, as with no
+    /// `under` (equal as numbers; a `-0.0` of `over` on a negative sample may
+    /// keep its sign only without it). At an `ab` between, the sum may round
+    /// away from `Cover`.
+    pub(crate) fn covers(&self, cx: &PlanCx, inputs: &[Option<Stated>], asked: Rect) -> bool {
+        matches!(
+            self.plain(cx, inputs),
+            Some((Some(_), over, colour))
+                if colour == over.colour && over.opaque.intersect(asked) == asked
+        )
+    }
+}
+
 impl Op for Composite {
     fn ports(&self) -> Vec<PortSpec> {
         vec![
@@ -124,6 +170,21 @@ impl Op for Composite {
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.opacity == 0.0).then_some(UNDER)
+    }
+
+    // `s` and `ab` are each 0 or 1, and so is `αout`; it is 1 where either
+    // picture is opaque.
+    fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
+        let (under, over, colour) = self.plain(cx, inputs)?;
+        let opaque = [under.map(|u| u.opaque), Some(over.opaque)]
+            .into_iter()
+            .flatten()
+            .max_by_key(|r| r.pixels())?;
+        Some(Stated {
+            channels: over.channels,
+            colour,
+            opaque,
+        })
     }
 
     // Where neither picture lies, `s` is 0 and `under` is the zeros a cut

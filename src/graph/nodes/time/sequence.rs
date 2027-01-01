@@ -24,12 +24,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::grade::Blend;
 use crate::error::PixlError;
-use crate::graph::nodes::composite::Composite;
+use crate::graph::nodes::composite::{Composite, joined_colour};
 use crate::graph::nodes::document::Proxy;
 use crate::graph::nodes::place::warp_image;
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach,
-    Rect, Value, ValueType,
+    Rect, Stated, Value, ValueType,
 };
 use crate::request::Resampler;
 use crate::time::{Rational, Time};
@@ -482,6 +482,27 @@ impl Op for Sequence {
             }
         }
         Reach::Rect(from)
+    }
+
+    /// With every playing clip at full strength, unmoved and with no dip, and
+    /// alpha 0 or 1: alpha 0 or 1 too, and opaque where the largest clip is.
+    fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
+        let mut colour = self.colour;
+        let mut opaque = Rect::new(0, 0, 0, 0);
+        for (input, of) in cx.inputs.iter().zip(inputs) {
+            let (c, of) = (self.clips.get(input.port)?, (*of)?);
+            let (fade, dip) = c.at(cx.at);
+            if dip.is_some() || c.opacity * fade != 1.0 || !c.moves(cx.at, self.canvas).is_empty() {
+                return None;
+            }
+            colour = joined_colour(Some(colour), of.colour).ok()?;
+            opaque = [opaque, of.opaque].into_iter().max_by_key(|r| r.pixels())?;
+        }
+        Some(Stated {
+            channels: 3,
+            colour,
+            opaque,
+        })
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

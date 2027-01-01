@@ -240,6 +240,19 @@ pub enum Brings {
     Part,
 }
 
+/// What a node knows of the picture it will make, before it is made
+/// ([`Op::states`]): enough for the plan to see what that picture hides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stated {
+    /// Colour samples a pixel: 1 (grey) or 3.
+    pub channels: u8,
+    /// The picture's colour state.
+    pub colour: ColourState,
+    /// Every pixel's alpha is exactly 0 or 1, and it is 1 on all of this
+    /// (canvas pixels, inside the node's extent; empty: none is known to be).
+    pub opaque: Rect,
+}
+
 /// What a node does with the samples of a picture that reaches it on a port:
 /// the picture itself, or one a scene there holds ([`Op::pictures`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +342,14 @@ pub trait Op: Send + Sync {
     /// the plan makes it on that part of its rectangle alone; its extent
     /// stays as stated.
     fn ink(&self) -> Option<Ink> {
+        None
+    }
+
+    /// `Some`: what the payload and the inputs' own statements (`inputs`, one
+    /// for each of `cx.inputs`) prove of the picture ([`Stated`]); `cx.extent`
+    /// is the node's own. Never a guess, and only of a picture the node makes
+    /// without refusing: a node under an opaque one is not made.
+    fn states(&self, _cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
         None
     }
 

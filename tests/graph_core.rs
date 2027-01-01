@@ -15,8 +15,10 @@ use pixl_engine::graph::nodes::pixel_source::{
 };
 use pixl_engine::graph::nodes::planes::plane_invert::PlaneInvert;
 use pixl_engine::graph::nodes::solid::Solid;
+use pixl_engine::graph::nodes::still::Still;
 use pixl_engine::graph::nodes::subgraph::{MAX_SUBGRAPH_DEPTH, Subgraph};
 use pixl_engine::graph::nodes::subgraph_input::SubgraphInput;
+use pixl_engine::graph::nodes::time::sequence::{EdgeTransition, Sequence, SequenceClip};
 use pixl_engine::graph::query::{
     GraphView, HitRender, RectF, SnapLine, artboard_roi, hit_test_bounds, hit_test_exact,
     snap_candidates, snap_point,
@@ -29,9 +31,12 @@ use pixl_engine::graph::{
     ValueType, apply_edits, render,
 };
 use pixl_engine::{
-    FillRule, Knot, PathOp, PixlError, Rational, Resampler, Subpath, Threads, Time, VectorPath,
+    BlendMode, Cicp, Depth, FillRule, Image, Knot, Meta, PathOp, PixlError, Rational, Resampler,
+    Subpath, Threads, Time, VectorPath,
 };
 
+#[path = "common/covered.rs"]
+mod covered;
 #[path = "common/under.rs"]
 mod under;
 
@@ -798,6 +803,79 @@ fn a_cached_source_is_read_once_and_cut_to_what_is_asked() {
 #[test]
 fn the_layers_under_a_change_are_drawn_once() {
     under::a_change_on_top_leaves_the_layers_under_it(&Placement::Cpu);
+}
+
+#[test]
+fn a_picture_under_an_opaque_one_is_not_made() {
+    covered::a_covered_picture_is_not_made(&Placement::Cpu);
+}
+
+/// A timeline's shape, two tracks of one opaque clip each over a clear canvas:
+/// the lower track is not made, and the picture is the one a cover that states
+/// nothing (pinned) gives.
+#[test]
+fn a_track_under_an_opaque_one_is_not_made() {
+    let canvas = Rect::new(0, 0, 8, 6);
+    let track = |uid, clip| {
+        node(
+            uid,
+            NodeKind::Sequence(Sequence {
+                canvas: [8, 6],
+                colour: DISPLAY,
+                clips: vec![SequenceClip {
+                    start: Time::ZERO,
+                    duration: Time::new(1, 1).expect("a time"),
+                    opacity: 1.0,
+                    transition_in: EdgeTransition::Cut,
+                    transition_out: EdgeTransition::Cut,
+                }],
+            }),
+            &[("clip0", clip)],
+        )
+    };
+    let still = |uid, key: &str| node(uid, NodeKind::Still(Still { key: key.into() }), &[]);
+    let graph = || {
+        let normal = BlendMode::Normal;
+        vec![
+            covered::solid(1, canvas, [0.0; 3], 0.0),
+            still(2, "low"),
+            track(3, 2),
+            covered::over(4, normal, 1.0, &[("under", 1), ("over", 3)]),
+            still(5, "high"),
+            track(6, 5),
+            covered::over(7, normal, 1.0, &[("under", 4), ("over", 6)]),
+        ]
+    };
+    let resources = || {
+        let mut res = Resources::empty();
+        for (key, code) in [("low", 40), ("high", 200)] {
+            let picture = Image {
+                width: 8,
+                height: 6,
+                channels: 3,
+                depth: Depth::Eight,
+                data: vec![code; 8 * 6 * 3],
+                meta: Meta {
+                    cicp: Some(Cicp::SRGB),
+                    ..Meta::default()
+                },
+            };
+            res.stills.insert(key.into(), Arc::new(picture));
+        }
+        res
+    };
+    let run = |out, cache| {
+        covered::drawn(graph(), out, canvas, resources(), &Placement::Cpu, cache)
+    };
+    let (_, bits, nodes) = run(7, None);
+    let mut made: Vec<u128> = nodes.iter().map(|n| n.uid.0).collect();
+    made.sort_unstable();
+    assert_eq!(made, [5, 6, 7]);
+    let cache = RenderCache::new(1 << 20);
+    cache.pin(Uid(6), run(6, None).0);
+    let (_, pinned, nodes) = run(7, Some(cache));
+    assert!(nodes.iter().any(|n| n.uid == Uid(2)));
+    assert_eq!(bits, pinned);
 }
 
 // ── A source over zooms ─────────────────────────────────────────────────────

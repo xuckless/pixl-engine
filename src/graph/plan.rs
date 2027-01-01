@@ -15,13 +15,14 @@ use std::time::Instant;
 use super::cache::{Said, Verdict};
 use super::curve::{self, Curve};
 use super::kind::Written;
+use super::nodes::composite;
 use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
     Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op, Pictures, PlanCx,
-    PlanIn, PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
+    PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
@@ -71,6 +72,7 @@ impl Done {
 
 /// Which payload an instance was built from: the graph's, or the one its
 /// curves resolved at its time.
+#[derive(Clone)]
 enum KindOf {
     Stated,
     Resolved(Box<NodeKind>),
@@ -78,6 +80,7 @@ enum KindOf {
 
 /// One edge of an instance: the op's port, the producing instance (after
 /// wires), and its value when it is a parameter (evaluated at plan).
+#[derive(Clone)]
 struct Src {
     port: usize,
     from: At,
@@ -85,6 +88,7 @@ struct Src {
 }
 
 /// A node resolved at one time.
+#[derive(Clone)]
 struct Inst {
     at: At,
     node: usize,
@@ -1054,12 +1058,54 @@ impl<'r> Run<'r> {
             keys.push(key);
             full_keys.push(full);
         }
+        // A composite whose `over` hides its `under` (`Composite::covers`, by
+        // what each node states of its picture) does not read it: what lies
+        // only under it is not made.
+        let mut stated: Vec<Option<Stated>> = Vec::with_capacity(len);
+        let mut hides = vec![false; len];
+        let mut seen: Vec<Rc<Inst>> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let cx = plan_cx(
+                i,
+                idx,
+                ext,
+                ext[n],
+                scale,
+                req.span,
+                res,
+                req.limits.as_ref(),
+            );
+            let of: Vec<Option<Stated>> = i
+                .srcs
+                .iter()
+                .map(|s| match s.param {
+                    Some(_) => None,
+                    None => stated[idx[&s.from]],
+                })
+                .collect();
+            hides[n] = matches!(
+                (self.kind(i), rect[n]),
+                (NodeKind::Composite(c), Some(asked)) if c.covers(&cx, &of, asked)
+            );
+            // A pinned value is the caller's, whatever the node would state.
+            stated.push(match stood[n].pinned {
+                Some(_) => None,
+                None => i.op.states(&cx, &of),
+            });
+            seen.push(if hides[n] {
+                let mut over = Inst::clone(i);
+                over.srcs.retain(|s| s.port != composite::UNDER);
+                Rc::new(over)
+            } else {
+                i.clone()
+            });
+        }
         let mut uses = vec![0usize; len];
         for w in wanted {
             uses[idx[w]] += 1;
         }
         let mut reader = vec![None; len];
-        for (n, i) in order.iter().enumerate().rev() {
+        for (n, i) in seen.iter().enumerate().rev() {
             if uses[n] > 0 && hits[n].is_none() {
                 for s in i.srcs.iter().filter(|s| s.param.is_none()) {
                     uses[idx[&s.from]] += 1;
@@ -1188,7 +1234,7 @@ impl<'r> Run<'r> {
         // counts can word (`Exec::details`).
         let mut reported: Vec<Option<usize>> = vec![None; len];
         for n in 0..len {
-            let i = order[n].clone();
+            let i = seen[n].clone();
             let (uid, t) = i.at;
             let field = node_field(uid);
             self.cancel.check(&field)?;
@@ -1598,6 +1644,9 @@ impl<'r> Run<'r> {
                             Slot::Host(v)
                         }
                     };
+                    if hides[n] {
+                        detail = Some("covers what is under it".to_string());
+                    }
                     let said = Said {
                         detail: detail.clone(),
                         parity,

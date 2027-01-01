@@ -74,6 +74,8 @@ use pixl_engine::graph::{
 use pixl_engine::parity;
 use pixl_engine::*;
 
+#[path = "common/covered.rs"]
+mod covered;
 #[path = "common/dng.rs"]
 mod dng;
 #[path = "documents/cases.rs"]
@@ -3338,6 +3340,13 @@ fn a_still_layer_is_kept_and_a_moving_one_stamped() {
         let (fresh_rgb, fresh_alpha, _) = drawn(request());
         assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "render {k}");
     }
+}
+
+/// A picture wholly under an opaque one is not made on the device either.
+#[test]
+fn a_picture_under_an_opaque_one_is_not_made() {
+    let Some(s) = open() else { return };
+    covered::a_covered_picture_is_not_made(&on(&s));
 }
 
 /// A change on a top layer draws what is under it once, whole, on the device.
