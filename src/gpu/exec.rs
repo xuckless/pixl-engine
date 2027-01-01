@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads};
+use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
 use super::spec::{CHECK, FRAME_EGRESS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
@@ -88,7 +88,7 @@ mod dev {
             match self.never {}
         }
 
-        pub(crate) fn write(&mut self, _: &GpuBuffer, _: u64, _: &[u32]) -> Result<(), PixlError> {
+        pub(crate) fn write(&mut self, _: &GpuBuffer, _: u64, _: &[u8]) -> Result<(), PixlError> {
             match self.never {}
         }
 
@@ -255,6 +255,16 @@ impl Resident {
     }
 }
 
+/// A buffer of the render's holding `words`, and how many words those are.
+fn send(rec: &mut dev::Recorder, words: &Words) -> Result<(Arc<GpuBuffer>, u64), PixlError> {
+    let [first, second] = words.runs()?;
+    let len = (first.len() + second.len()).div_ceil(4) as u64;
+    let buffer = rec.for_writing(len, "upload")?;
+    rec.write(&buffer, 0, first)?;
+    rec.write(&buffer, first.len() as u64 / 4, second)?;
+    Ok((buffer, len))
+}
+
 /// Kernels run outside a render (a live stroke's state, a picture on its way
 /// into a texture): recorded as a render's are, then submitted together.
 /// Nothing waits.
@@ -301,9 +311,8 @@ impl Direct {
         self.rec.zeroed(words)
     }
 
-    pub(crate) fn upload(&mut self, u: &super::kernels::Upload) -> Result<Resident, PixlError> {
-        let buffer = self.rec.for_writing(u.words.len() as u64, "upload")?;
-        self.rec.write(&buffer, 0, &u.words)?;
+    pub(crate) fn upload(&mut self, u: &Upload) -> Result<Resident, PixlError> {
+        let (buffer, _) = send(&mut self.rec, &u.words)?;
         Ok(Resident {
             buffer,
             shape: u.shape,
@@ -316,12 +325,7 @@ impl Direct {
         if let Some(r) = held.filter(|r| Arc::ptr_eq(&r.buffer.session, &self.session)) {
             return Ok(r);
         }
-        // Colour, then alpha.
-        let mut words: Vec<u32> = image.rgb.cpu()?.iter().map(|v| v.to_bits()).collect();
-        if let Some(alpha) = &image.alpha {
-            words.extend(alpha.cpu()?.iter().map(|v| v.to_bits()));
-        }
-        self.upload(&super::kernels::Upload {
+        self.upload(&Upload {
             shape: Shape {
                 rect: image.rect,
                 layout: Layout::Image {
@@ -331,7 +335,7 @@ impl Direct {
                     basis: Basis::of(image),
                 },
             },
-            words,
+            words: Words::Image(image.clone()),
         })
     }
 
@@ -530,7 +534,7 @@ impl Exec {
         let mut rec = dev::Recorder::new(session)?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
         let flags = rec.for_writing(init.len() as u64, "counters")?;
-        rec.write(&flags, 0, &init)?;
+        rec.write(&flags, 0, bytemuck::cast_slice(&init))?;
         Ok(Exec {
             session: session.clone(),
             rec,
@@ -585,7 +589,7 @@ impl Exec {
     }
 
     fn upload(&mut self, uid: Uid, v: &Value) -> Result<Resident, PixlError> {
-        let (shape, rgb, alpha): (Shape, &[f32], Option<&[f32]>) = match v {
+        let (shape, words) = match v {
             Value::Image(img) => (
                 Shape {
                     rect: img.rect,
@@ -596,19 +600,14 @@ impl Exec {
                         basis: Basis::of(img),
                     },
                 },
-                img.rgb.cpu()?,
-                match &img.alpha {
-                    Some(a) => Some(a.cpu()?),
-                    None => None,
-                },
+                Words::Image(img.clone()),
             ),
             Value::Plane(p) => (
                 Shape {
                     rect: p.rect,
                     layout: Layout::Plane { role: p.role },
                 },
-                &p.data,
-                None,
+                Words::Plane(p.clone()),
             ),
             other => {
                 return Err(PixlError::invariant(
@@ -617,21 +616,11 @@ impl Exec {
                 ));
             }
         };
-        let words = rgb.len() + alpha.map_or(0, <[f32]>::len);
-        let buffer = self.rec.for_writing(words as u64, "upload")?;
-        self.rec
-            .write(&buffer, 0, bytemuck::cast_slice::<f32, u32>(rgb))?;
-        if let Some(a) = alpha {
-            self.rec.write(
-                &buffer,
-                rgb.len() as u64,
-                bytemuck::cast_slice::<f32, u32>(a),
-            )?;
-        }
+        let (buffer, words) = send(&mut self.rec, &words)?;
         self.transfers.push(Transfer {
             uid,
             direction: TransferDirection::Upload,
-            bytes: words as u64 * 4,
+            bytes: words * 4,
         });
         Ok(Resident { buffer, shape })
     }
@@ -744,12 +733,11 @@ impl Exec {
         }
         let mut uploads = Vec::with_capacity(work.uploads.len());
         for u in &work.uploads {
-            let buffer = self.rec.for_writing(u.words.len() as u64, "upload")?;
-            self.rec.write(&buffer, 0, &u.words)?;
+            let (buffer, words) = send(&mut self.rec, &u.words)?;
             self.transfers.push(Transfer {
                 uid,
                 direction: TransferDirection::Upload,
-                bytes: u.words.len() as u64 * 4,
+                bytes: words * 4,
             });
             uploads.push(Resident {
                 buffer,
@@ -865,11 +853,11 @@ impl Exec {
                         .map(|words| words.into_iter().map(f32::from_bits).collect())
                         .collect();
                     let (made, line) = (h.make)(samples, cancel)?;
-                    let words: Vec<u32> = made.into_iter().map(f32::to_bits).collect();
-                    self.rec.write(pick(&h.to)?.0, 0, &words)?;
+                    self.rec
+                        .write(pick(&h.to)?.0, 0, bytemuck::cast_slice(&made))?;
                     for (direction, words) in [
                         (TransferDirection::Readback, from.iter().map(|f| f.2).sum()),
-                        (TransferDirection::Upload, words.len() as u64),
+                        (TransferDirection::Upload, made.len() as u64),
                     ] {
                         self.transfers.push(Transfer {
                             uid,
@@ -881,7 +869,8 @@ impl Exec {
                 }
                 Step::Line(line) => self.details.push((n, line)),
                 Step::Write(to, at, words) => {
-                    self.rec.write(pick(&to)?.0, at, &words)?;
+                    self.rec
+                        .write(pick(&to)?.0, at, bytemuck::cast_slice(&words))?;
                     self.transfers.push(Transfer {
                         uid,
                         direction: TransferDirection::Upload,

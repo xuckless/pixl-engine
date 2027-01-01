@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::exec::{Direct, Resident, Run};
-use super::kernels::{Layout, Shape, Upload, words};
+use super::kernels::{Layout, Shape, Upload, Words, words};
 use super::paint::{PICTURE, canvas_of, erased_layout};
 use super::spec::LIVE;
 use super::{GpuBuffer, GpuSession};
@@ -79,7 +79,7 @@ fn laid(
     let mut list = |list: Vec<u32>| {
         direct.upload(&Upload {
             shape: words(list.len(), 1),
-            words: list,
+            words: Words::Made(list),
         })
     };
     Ok(Laid {
@@ -119,7 +119,7 @@ impl DeviceInk {
                                 rect: m.rect,
                                 layout: Layout::Plane { role: m.role },
                             },
-                            words: m.data.iter().map(|v| v.to_bits()).collect(),
+                            words: Words::Plane(m),
                         })
                     })
                     .transpose()?,

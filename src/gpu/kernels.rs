@@ -33,7 +33,8 @@ use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
-    ColourState, Frame, ImagePlanes, NodeKey, PlanCx, PlaneRole, Rect, Referred, RenderCache,
+    ColourState, Frame, ImagePlanes, ImageValue, NodeKey, PlanCx, PlaneRole, PlaneValue, Rect,
+    Referred, RenderCache,
 };
 use crate::limits::Cap;
 use crate::metadata::Meta;
@@ -264,7 +265,46 @@ impl GpuCx<'_> {
 /// Words a packer hands the device: what they are, and themselves.
 pub struct Upload {
     pub shape: Shape,
-    pub words: Vec<u32>,
+    pub words: Words,
+}
+
+/// An upload's words and their owner: a packer's own, or a caller's as they
+/// stand, written to the device without a copy of the host's. Bytes and
+/// floats go as they lie in memory, little-endian, as every platform PIXL
+/// builds for is.
+pub enum Words {
+    /// Words a packer made.
+    Made(Vec<u32>),
+    /// Floats a packer made, as their bits.
+    Floats(Vec<f32>),
+    /// A caller's bytes, four to a word; a tail short of a word is padded
+    /// with zeros.
+    Bytes(Arc<Vec<u8>>),
+    /// A picture's samples on the host: colour, then alpha.
+    Image(Arc<ImageValue>),
+    /// A plane's samples.
+    Plane(Arc<PlaneValue>),
+}
+
+impl Words {
+    /// The bytes to write, one run after the other (the second empty but for
+    /// a picture with alpha); refused for a picture that is not on the host.
+    pub(crate) fn runs(&self) -> Result<[&[u8]; 2], PixlError> {
+        let none: &[u8] = &[];
+        Ok(match self {
+            Words::Made(w) => [bytemuck::cast_slice(w), none],
+            Words::Floats(f) => [bytemuck::cast_slice(f), none],
+            Words::Bytes(b) => [b.as_slice(), none],
+            Words::Image(img) => [
+                bytemuck::cast_slice(img.rgb.cpu()?),
+                match &img.alpha {
+                    Some(a) => bytemuck::cast_slice(a.cpu()?),
+                    None => none,
+                },
+            ],
+            Words::Plane(p) => [bytemuck::cast_slice(&p.data), none],
+        })
+    }
 }
 
 /// What a node's kernels count (`flags` holds `len` zeroed words for them
@@ -496,7 +536,7 @@ pub(super) fn over(
 pub(super) fn table(list: Vec<u32>) -> Vec<Upload> {
     vec![Upload {
         shape: words(list.len(), 1),
-        words: list,
+        words: Words::Made(list),
     }]
 }
 
@@ -1641,17 +1681,12 @@ pub(crate) fn frame_source_read(
         .u("across", across)
         .u("down", down)
         .moved("move", &parts);
-    // The bytes as they stand, four to a word.
-    let upload: Vec<u32> = bytes
-        .chunks(4)
-        .map(|c| {
-            let mut w = [0u8; 4];
-            w[..c.len()].copy_from_slice(c);
-            u32::from_le_bytes(w)
-        })
-        .collect();
     Ok(GpuKernel::Work(GpuWork {
-        uploads: table(upload),
+        // The provider's bytes as they stand.
+        uploads: vec![Upload {
+            shape: words(bytes.len().div_ceil(4), 1),
+            words: Words::Bytes(bytes),
+        }],
         steps: vec![Step::Kernel(step(
             &FRAME_UNPACK,
             Buf::Output,

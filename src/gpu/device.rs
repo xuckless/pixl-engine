@@ -133,11 +133,21 @@ impl Device {
         }
     }
 
-    /// `bytes` written into `buffer` from byte `at`.
+    /// `bytes` written into `buffer` from byte `at` (a word's), a tail short
+    /// of a word padded with zeros: wgpu copies whole words. The queue takes
+    /// its one copy of them into its staging memory.
     fn put(&self, buffer: &wgpu::Buffer, at: u64, bytes: &[u8]) -> Result<(), PixlError> {
-        self.queue.write_buffer(buffer, at, bytes);
-        self.pipe()
-            .map_or(Ok(()), |mut pipe| pipe.write(buffer, at, bytes))
+        let (whole, tail) = bytes.split_at(bytes.len() - bytes.len() % 4);
+        let mut last = [0u8; 4];
+        last[..tail.len()].copy_from_slice(tail);
+        let padded = (!tail.is_empty()).then_some((at + whole.len() as u64, &last[..]));
+        for (at, part) in std::iter::once((at, whole)).chain(padded) {
+            self.queue.write_buffer(buffer, at, part);
+            if let Some(mut pipe) = self.pipe() {
+                pipe.write(buffer, at, part)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -767,29 +777,32 @@ impl Recorder {
         }
     }
 
-    /// `words` written into `buffer` from word `at`, after everything
-    /// recorded so far. A queue's writes land before the work submitted next,
-    /// so only a buffer that work names makes it go first.
+    /// `bytes` written into `buffer` from word `at` ([`Device::put`]), after
+    /// everything recorded so far. A queue's writes land before the work
+    /// submitted next, so only a buffer that work names makes it go first.
+    /// They go in parts of [`WRITES_MAX_BYTES`], submitted as that fills, so
+    /// the queue's staging stays bounded.
     pub(crate) fn write(
         &mut self,
         buffer: &GpuBuffer,
         at: u64,
-        words: &[u32],
+        bytes: &[u8],
     ) -> Result<(), PixlError> {
         if self.named.contains(&buffer.buffer) || self.open().any(|b| b.buffer == buffer.buffer) {
             self.submit()?;
         }
-        scoped(&buffer.session, || {
-            buffer
-                .session
-                .dev
-                .put(&buffer.buffer, at * 4, bytemuck::cast_slice(words))
-        })?;
-        self.written += words.len() as u64 * 4;
-        match self.written > WRITES_MAX_BYTES {
-            true => self.submit(),
-            false => Ok(()),
+        let mut to = at * 4;
+        for part in bytes.chunks(WRITES_MAX_BYTES as usize) {
+            scoped(&buffer.session, || {
+                buffer.session.dev.put(&buffer.buffer, to, part)
+            })?;
+            to += part.len() as u64;
+            self.written += part.len() as u64;
+            if self.written > WRITES_MAX_BYTES {
+                self.submit()?;
+            }
         }
+        Ok(())
     }
 
     fn queue(
@@ -1200,14 +1213,11 @@ pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::
             usage: STORAGE,
             mapped_at_creation: false,
         });
-        let whole = pixels.len() - pixels.len() % wgpu::COPY_BUFFER_ALIGNMENT as usize;
-        session.dev.put(&buffer, 0, &pixels[..whole])?;
-        if whole < pixels.len() {
-            let mut tail = [0u8; wgpu::COPY_BUFFER_ALIGNMENT as usize];
-            tail[..pixels.len() - whole].copy_from_slice(&pixels[whole..]);
-            session.dev.put(&buffer, whole as u64, &tail)?;
+        // A submit a part, so the queue's staging stays bounded.
+        for (k, part) in pixels.chunks(WRITES_MAX_BYTES as usize).enumerate() {
+            session.dev.put(&buffer, k as u64 * WRITES_MAX_BYTES, part)?;
+            session.dev.queue.submit([]);
         }
-        session.dev.queue.submit([]);
         wait(session)?;
         Ok(buffer)
     })
@@ -1392,13 +1402,9 @@ mod tests {
         assert_eq!(super::room(1000, 1001), 1001);
     }
 
-    /// Needs a device (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
-    // A buffer's hash is its identity.
-    #[allow(clippy::mutable_key_type)]
-    #[test]
-    fn a_renders_buffers_are_used_again() {
-        use std::collections::HashSet;
-
+    /// A device, or `None` where there is none and none is required
+    /// (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
+    fn session() -> Option<std::sync::Arc<crate::gpu::GpuSession>> {
         use crate::gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
         let opened = GpuSession::open(GpuSpec {
             backend: if cfg!(target_vendor = "apple") {
@@ -1408,13 +1414,47 @@ mod tests {
             },
             adapter: GpuAdapter::HighPerformance,
         });
-        let session = match opened {
-            Ok(session) => session,
+        match opened {
+            Ok(session) => Some(session),
             Err(e) if std::env::var_os("PIXL_GPU_REQUIRED").is_none() => {
-                return eprintln!("skipping: {e}");
+                eprintln!("skipping: {e}");
+                None
             }
             Err(e) => panic!("{e}"),
-        };
+        }
+    }
+
+    /// Bytes land as they stand, four to a little-endian word and the tail
+    /// padded with zeros: short of a word, and past what is staged at once.
+    #[test]
+    fn a_write_of_any_length_lands_whole() {
+        let Some(session) = session() else { return };
+        let mut rec = super::Recorder::new(&session).expect("a recorder");
+        let past = super::WRITES_MAX_BYTES as usize + 6;
+        for len in [1, 4, 7, past] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let words = len.div_ceil(4) as u64;
+            let buffer = rec.for_writing(words, "upload").expect("a buffer");
+            rec.write(&buffer, 0, &bytes).expect("written");
+            let want: Vec<u32> = (0..len.div_ceil(4))
+                .map(|w| {
+                    (0..4).fold(0u32, |v, k| {
+                        v | u32::from(*bytes.get(4 * w + k).unwrap_or(&0)) << (8 * k)
+                    })
+                })
+                .collect();
+            let got = rec.read(&[(&buffer, 0, words)]).expect("read");
+            assert!(got == [want], "{len} bytes");
+        }
+    }
+
+    // A buffer's hash is its identity.
+    #[allow(clippy::mutable_key_type)]
+    #[test]
+    fn a_renders_buffers_are_used_again() {
+        use std::collections::HashSet;
+
+        let Some(session) = session() else { return };
         let mut rec = super::Recorder::new(&session).expect("a recorder");
 
         // 300 layers of 300 sizes, two alive at a time: at most two buffers
@@ -1453,7 +1493,8 @@ mod tests {
 
         // A write to a buffer a queued clear names lands after the clear.
         let cleared = rec.zeroed(64).expect("zeroed");
-        rec.write(&cleared, 0, &[7]).expect("written");
+        rec.write(&cleared, 0, &7u32.to_le_bytes())
+            .expect("written");
         assert_eq!(
             rec.read(&[(&cleared, 0, 2)]).expect("read"),
             vec![vec![7, 0]]

@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, blend_words, over,
-    painted, placed, step, table, words,
+    Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words, blend_words,
+    over, painted, placed, step, table, words,
 };
 use super::spec::{DEEP_FLATTEN, Pack, SCENE, SCENE_RESOLVE, SCENE_TEXELS};
 use crate::error::PixlError;
@@ -61,7 +61,7 @@ fn upload(list: Vec<u32>) -> Upload {
     let list = if list.is_empty() { vec![0] } else { list };
     Upload {
         shape: words(list.len(), 1),
-        words: list,
+        words: Words::Made(list),
     }
 }
 
@@ -389,10 +389,6 @@ fn picture(cx: &GpuCx, work: &mut GpuWork, p: &ImagePlane) -> Result<(Buf, Shape
         let shape = held.shape;
         return Ok((Buf::Held(held), shape));
     }
-    let alpha = match &img.alpha {
-        Some(a) => a.cpu()?,
-        None => &[],
-    };
     let shape = Shape {
         rect: img.rect,
         layout: Layout::Image {
@@ -408,13 +404,7 @@ fn picture(cx: &GpuCx, work: &mut GpuWork, p: &ImagePlane) -> Result<(Buf, Shape
     let at = work.uploads.len();
     work.uploads.push(Upload {
         shape,
-        words: img
-            .rgb
-            .cpu()?
-            .iter()
-            .chain(alpha)
-            .map(|v| v.to_bits())
-            .collect(),
+        words: Words::Image(img.clone()),
     });
     Ok((Buf::Upload(at), shape))
 }
