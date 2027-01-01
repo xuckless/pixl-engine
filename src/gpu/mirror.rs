@@ -93,7 +93,10 @@ pub(crate) fn open() -> Result<Option<Pipe>, PixlError> {
         .spawn()
         .map_err(|e| failed(format!("{}: {e}", program.display())))?;
     let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err(PixlError::invariant("gpu", "the mirror's child has no pipes"));
+        return Err(PixlError::invariant(
+            "gpu",
+            "the mirror's child has no pipes",
+        ));
     };
     let mut pipe = Pipe {
         child,
@@ -128,10 +131,15 @@ impl Pipe {
     /// is not copied to join them).
     fn send(&mut self, op: Op, head: &[u8], tail: &[u8]) -> Result<(), PixlError> {
         let len = (head.len() + tail.len()) as u32;
-        [&(op as u32).to_le_bytes()[..], &len.to_le_bytes(), head, tail]
-            .into_iter()
-            .try_for_each(|part| self.to.write_all(part))
-            .map_err(failed)
+        [
+            &(op as u32).to_le_bytes()[..],
+            &len.to_le_bytes(),
+            head,
+            tail,
+        ]
+        .into_iter()
+        .try_for_each(|part| self.to.write_all(part))
+        .map_err(failed)
     }
 
     /// A frame that is answered: sent, flushed and its answer read.
@@ -238,7 +246,10 @@ impl Pipe {
         p.u32(queued.len() as u32);
         for q in queued {
             let Some(&pipeline) = self.pipelines.get(&q.pipeline) else {
-                return Err(PixlError::invariant("gpu", "a pipeline the mirror never saw"));
+                return Err(PixlError::invariant(
+                    "gpu",
+                    "a pipeline the mirror never saw",
+                ));
             };
             p.u32(pipeline);
             p.u32(q.binds.len() as u32);

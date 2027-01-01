@@ -28,9 +28,9 @@ find comes back as fixes.
 |---|---|
 | One graph under photo, video, design, text, 3D and sound | Built |
 | Suite, `gpu` + `enhance` | Linux, 2026-12-30: 2,177 passed, 2 failed, both tests since fixed (a race, and a comparison at unequal sizes). An M2 Pro, its first full run, without `enhance`: 1,998 passed, 4 failed, none a wrong sample |
-| Values, not only "it renders" | All 396 tests lost in the move to the graph are sorted: ported, already covered, or retired with a reason |
+| Values, not only "it renders" | Each node kind's output was made wrong by 3% on purpose (2026-12-31): for 141 of 156 kinds a test failed. The other 15 answer a measurement or a file, which this could not alter, or were altered only in their pose; they have tests of their numbers by name |
 | Proofs | 248 theorems in Lean 4: the working space, the curves, the tone maps, the grade's formulas, Rec.709 and Y′CbCr |
-| GPU against CPU | 2026-12-30: every case passes on an RTX 5060 (Vulkan, driver 620.85.02) and an M2 Pro (Metal, macOS 27.3), whole camera files included, and again with validation on |
+| GPU against CPU | 2026-12-31: every case passes on an RTX 5060, and on the same card through Chrome's WebGPU. 2026-12-30: on an RTX 5060 (Vulkan, driver 620.85.02) and an M2 Pro (Metal, macOS 27.3), whole camera files included, and again with validation on |
 | Your decoder and encoder | From Rust and C. FFmpeg tested, every other one on paper only ([the list](docs/guide/bring-your-own-codec.md#decoders-and-encoders-by-platform)) |
 | Public CI | One Linux check on a pull request, and the C library for every platform by hand (D43) |
 | Known flaws in dependencies | None in what the engine links, 2026-12-30: serde_json updated. rustybuzz and ttf-parser are sound but no longer maintained (M4). Dependabot watches the rest |
@@ -80,16 +80,17 @@ platform (D44).
 
 **0.24.0** is what 0.23.0 left out:
 
-1. **The API pass:** one name per idea; units and refusals on every public item;
-   nothing public that need not be.
-2. **What builds where** (D30): codecs, RAW, ONNX and GPU as Cargo features with a
-   named set per platform (D44). The web's needs Little CMS, which is C, built
-   for wasm.
-3. **The C header is a contract:** versioned, documented, checked for breaks in
-   CI. Other languages are generated from it, not written by hand.
-4. **A worked example for every port:** a decoder, an encoder, an effect in Rust, a model,
+1. **The API pass.** Done 2026-12-31: one name per idea, one spelling, no hidden
+   default or sentinel; every public item says its unit, range and refusals.
+2. **What builds where** (D30). Done: codecs, RAW, ONNX and GPU are Cargo features with
+   a named set per platform (D44), each checked by `ci/sets.sh`. The web's set
+   compiles on Linux; Little CMS built for wasm is the web's own milestone.
+3. **The C header is a contract.** Done: numbered, described in `pixl.abi.json`, and a
+   break fails CI.
+4. **A worked example for every port.** Done: a decoder, an encoder, an effect, a model
    and a generative model whose answer lands as layers.
-5. **A Node wrapper over the C interface.**
+5. **A Node wrapper over the C interface.** Done, not published: the first of the
+   [wrappers](#wrappers).
 
 **Not in it:** new features; bindings beyond Node's; the frozen API (that is 1.0).
 
@@ -100,24 +101,20 @@ fails it, and M2's parity holds on the released commit.
 
 **Goal:** no known gap is left in what a picture, a layout or a scene can show.
 
-**3D**
+**Done 2026-12-31**, each with a test of its values, and what draws with GPU parity
+on the RTX 5060:
 
-1. **The environment as the background**, seen through the camera's lens.
-2. **Reflections of the scene in itself.**
-3. **glTF:** the second set of texture coordinates, `KHR_texture_transform`,
-   `KHR_materials_emissive_strength` and sparse accessors.
-
-**2D**
-
-1. **Previews:** `Crop` at a proxy scale. A warp or push on text spans the letters.
-2. **Layout:** a vector layer hugs its shape, not its canvas.
-3. **Design:** canvas margins for an aspect ratio; editing a vector network's
-   points; shared style look-ups; a second token of one name refused.
-4. **SVG in:** `refX` and `refY`.
-5. **GPU:** the count of clamped samples.
-
-**Done when** each has a test of its values, and what draws has GPU parity on the
-RTX 5060.
+- **3D:** the environment as the background, through the camera's lens; reflections
+  of the scene in itself, one traced bounce; in glTF a second set of texture
+  coordinates, `KHR_texture_transform`, `KHR_materials_emissive_strength` and sparse
+  accessors.
+- **2D:** every picture and length made at a preview's own scale; a warp or push on
+  text spans its letters; a vector layer hugs its shape; margins from an aspect ratio;
+  a vector network's points edited; where a token is used; a second token of one name
+  refused; in SVG `refX`, `refY`, markers, `paint-order` and `non-scaling-stroke`; a
+  dash stays open and a butt end is antialiased.
+- **Dropped:** a count of clamped samples on the GPU. It would read back from every
+  kernel to say what `sanity` already refuses.
 
 ## M4 — Music, vectors and your own effects
 
@@ -229,10 +226,34 @@ So that an app can put a picture on screen without copying it:
 
 *Done when* an example in this repository renders on a device it was handed.
 
+### Wrappers
+
+So that nobody calls a C function by hand: each language has an API of its own over
+the C interface, memory, threads, errors and cancelling taken care of (the owner,
+2026-12-31). Rust needs none. Today's Node, Swift and Kotlin stop half way: a call
+still goes by its name, with JSON.
+
+1. **One generator**, from `pixl.abi.json`, `pixl.calls.json` and
+   `engine.schema.json`: a typed function for every call and a type for every request,
+   node, edit and report. Missing today: which types each call takes and answers.
+   Node moves onto it first, since it has tests.
+2. **Swift** (SwiftUI, UIKit, AppKit) and **Kotlin** (Compose, Android Views), from
+   their starts in `bindings/`.
+3. **Dart** (Flutter), **C#** (WinUI, WPF, Avalonia, MAUI, Unity, Godot) and **Python**.
+4. Each with the one thing a language adds by hand: async, streams, and a view that
+   shows a picture without a copy, so [another app's window](#inside-another-apps-window)
+   comes first.
+
+*Done when* a program in each opens a photo, grades it and shows it with no name
+written as a string.
+
 ### Every platform
 
 1. Parity on a device for each of D44's: **Windows** and **Android** on Vulkan,
-   **iPhone** and **iPad** on Metal. Then the **web**, on WebGPU and wasm.
+   **iPhone** and **iPad** on Metal. Then the **web**, on WebGPU and wasm. Its kernels
+   are ready: the whole parity suite passes on Dawn, Chrome's WebGPU, within the limits
+   every browser guarantees (2026-12-31, RTX 5060; `tools/webgpu`). Left: the Rust and
+   Little CMS built for wasm, and Safari's and Firefox's WebGPU.
 2. **The codec table's "should work" becomes "tested"**, one platform's own
    decoder and encoder at a time: VideoToolbox, Media Foundation, MediaCodec,
    VA-API.

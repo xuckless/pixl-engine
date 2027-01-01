@@ -56,13 +56,15 @@ evaluation paths.
   (TODO.md D46). Apps are built in their own projects.
 - The GPU executor holds parity on Vulkan (RTX 5060) and Metal (M2 Pro). DX12
   is dropped: Windows runs on Vulkan (TODO.md D24), not yet tried there.
-- Much of the port has no test of its values yet (TODO.md M1): "present" is
-  not "proven".
+- Every node kind is held to its numbers by a test. A new one comes with a test
+  that fails when its output is 3% wrong: "present" is not "proven".
+- Its kernels hold parity on Chrome's WebGPU too (`webgpu-mirror`,
+  `tools/webgpu/mirror.mjs`); the engine is not built for wasm yet.
 - One crate (D34). No model is built into it: a client brings its own through
   three ports ([model-ports.md](docs/engine/model-ports.md)).
 - **PIXL supplies Rust and C only** (D42): the source, and one C library for each
-  platform ([shipping.md](docs/engine/shipping.md)). A Node wrapper over C comes
-  later. Nothing has run on an iPhone, iPad or Android device yet.
+  platform ([shipping.md](docs/engine/shipping.md)). Wrappers over C come next
+  (TODO.md "Wrappers"); Node's is built, not published. Nothing has run on an iPhone, iPad or Android device yet.
 - **libheif is an off-by-default feature** (D45): the host decodes HEIC and AVIF.
 
 ## Contracts

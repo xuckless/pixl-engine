@@ -242,40 +242,39 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     };
     let grade_layout = layout_of(&GRADE_READ_ONLY);
     let graph_layout = layout_of(&GRAPH_READ_ONLY);
-    let pipelines =
-        |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
-         source: &str,
-         label: &str,
-         entries: &[&str]|
-         -> Result<Vec<wgpu::ComputePipeline>, PixlError> {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            });
-            let made = entries
-                .iter()
-                .map(|entry| {
-                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label: Some(entry),
-                        layout: Some(&pipeline_layout),
-                        module: &module,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
+    let pipelines = |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
+                     source: &str,
+                     label: &str,
+                     entries: &[&str]|
+     -> Result<Vec<wgpu::ComputePipeline>, PixlError> {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(layout)],
+            immediate_size: 0,
+        });
+        let made = entries
+            .iter()
+            .map(|entry| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
                 })
-                .collect::<Vec<_>>();
-            if let Some(m) = &mirror {
-                let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
-                pipe.module(label, source, read_only, entries, &made)?;
-            }
-            Ok(made)
-        };
+            })
+            .collect::<Vec<_>>();
+        if let Some(m) = &mirror {
+            let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
+            pipe.module(label, source, read_only, entries, &made)?;
+        }
+        Ok(made)
+    };
     let grids: Vec<Kernel> = Kernel::ALL
         .into_iter()
         .filter(|k| k.way() == Way::Grid)
