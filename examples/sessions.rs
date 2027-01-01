@@ -8,7 +8,9 @@
 //!
 //! Sessions: `raw_drag`, `brush`, `comp_4k`, `timeline_4k`, `voices`,
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
-//! `catalogue`; none named is all of them. `--device` is `both` in a `gpu`
+//! `catalogue`, `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`,
+//! `liquify`, `heal_brush`, `clone_brush`, `smudge`, `type_text`; none named
+//! is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
 //!
@@ -53,6 +55,8 @@
 
 #[path = "../tests/common/font.rs"]
 mod font;
+#[path = "sessions/photoshop.rs"]
+mod photoshop;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -2455,7 +2459,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 12] = [
+const SESSIONS: [(&str, Session); 21] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2468,6 +2472,15 @@ const SESSIONS: [(&str, Session); 12] = [
     ("dj", dj),
     ("mix", mix),
     ("catalogue", catalogue),
+    ("mask_paint", photoshop::mask_paint),
+    ("layer_move", photoshop::layer_move),
+    ("layer_opacity", photoshop::layer_opacity),
+    ("layer_blend", photoshop::layer_blend),
+    ("liquify", photoshop::liquify),
+    ("heal_brush", photoshop::heal_brush),
+    ("clone_brush", photoshop::clone_brush),
+    ("smudge", photoshop::smudge),
+    ("type_text", photoshop::type_text),
 ];
 
 fn main() -> Res<()> {
