@@ -580,7 +580,7 @@ fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
         Ok(())
     } else {
         Err(PixlError::invalid(
-            field,
+            &field.to_string(),
             format!("must be finite, got {v}"),
         ))
     }

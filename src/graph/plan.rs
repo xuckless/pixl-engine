@@ -376,7 +376,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
-                    &*from_field,
+                    &from_field,
                     format!(
                         "port {:?} takes {:?}; {} outputs {ty:?}",
                         input.port, specs[p].ty, input.from

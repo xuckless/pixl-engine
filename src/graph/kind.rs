@@ -37,11 +37,13 @@ struct Known {
 }
 
 impl Known {
-    const NOTHING: Known = Known {
-        written: OnceLock::new(),
-        ports: OnceLock::new(),
-        valid: OnceLock::new(),
-    };
+    fn nothing() -> Known {
+        Known {
+            written: OnceLock::new(),
+            ports: OnceLock::new(),
+            valid: OnceLock::new(),
+        }
+    }
 }
 
 /// What a render needs of a kind written as JSON.
@@ -145,7 +147,7 @@ impl From<NodeKind> for Kind {
     fn from(kind: NodeKind) -> Kind {
         Kind(Arc::new(Held {
             kind,
-            known: Known::NOTHING,
+            known: Known::nothing(),
         }))
     }
 }
@@ -161,7 +163,7 @@ impl Deref for Kind {
 impl DerefMut for Kind {
     fn deref_mut(&mut self) -> &mut NodeKind {
         let held = Arc::make_mut(&mut self.0);
-        held.known = Known::NOTHING;
+        held.known = Known::nothing();
         &mut held.kind
     }
 }

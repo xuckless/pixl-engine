@@ -1330,7 +1330,7 @@ pub(crate) fn finite(field: impl Display, v: f32) -> Result<(), PixlError> {
         Ok(())
     } else {
         Err(PixlError::invalid(
-            field,
+            &field.to_string(),
             format!("must be finite, got {v}"),
         ))
     }
@@ -1545,7 +1545,7 @@ pub(crate) fn validate_strokes(
                 ));
             }
         }
-        validate_dabs(&st.dabs, &sf)?;
+        validate_dabs(&st.dabs, sf)?;
     }
     Ok(())
 }
@@ -1625,8 +1625,8 @@ pub(crate) fn validate_pen_states(
     for (j, s) in states.iter().enumerate() {
         let at = |name: &str| format!("{field}[{j}].{name}");
         within(&at("tilt_degrees"), s.tilt_degrees, 0.0..=90.0)?;
-        finite(&at("azimuth_degrees"), s.azimuth_degrees)?;
-        finite(&at("rotation_degrees"), s.rotation_degrees)?;
+        finite(at("azimuth_degrees"), s.azimuth_degrees)?;
+        finite(at("rotation_degrees"), s.rotation_degrees)?;
         within(&at("speed"), s.speed, 0.0..=f32::MAX)?;
     }
     Ok(())

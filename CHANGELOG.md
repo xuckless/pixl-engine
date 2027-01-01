@@ -68,6 +68,9 @@
   paths' words stay on the GPU, and only new ones go up.
 * **Pictures on a zoomed page** that are read on the CPU (an ICC profile's) go to the GPU once
   and are resized there, not resized on the CPU and uploaded at every step.
+* **Large graphs:** a render borrows each node's payload, no longer copying it, asks a node's
+  ports and validity once, and writes a field's name only to refuse it. A value a zoom cannot
+  change (an outline, laid out text, a transform) is found again at every scale.
 * **A picture is made only where it has paint**, through a move, a 3D pose, a mask, a blur, a
   crop, a brush or a grade: a small shape on a large page costs its own size
   (`Op::takes_short`, `Op::moved`).

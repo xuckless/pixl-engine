@@ -3399,7 +3399,7 @@ pub struct GradeStageReport {
 fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if !v.is_finite() {
         return Err(PixlError::invalid(
-            field,
+            &field.to_string(),
             format!("must be a finite number, got {v}"),
         ));
     }
@@ -3420,7 +3420,7 @@ pub(crate) fn within(field: &str, v: f32, lo: f32, hi: f32) -> Result<(), PixlEr
 fn rgb_finite(field: impl std::fmt::Display, v: Rgb) -> Result<(), PixlError> {
     if !v.is_finite() {
         return Err(PixlError::invalid(
-            field,
+            &field.to_string(),
             format!("every component must be finite, got {v:?}"),
         ));
     }
