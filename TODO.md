@@ -230,6 +230,10 @@ late one is a click.
    that ran on the CPU.
 2. What misses is fixed, in the order below, and timed again. None is started before
    a number asks for it (D14, D22).
+3. **No overdraw** (the owner, 2027-01-01): work is done only where there is paint, and
+   never under what hides it. Every node that can says where its picture is clear
+   (`Op::ink`), and a test counts the pixels made for a small shape on a large page,
+   so it does not come back.
 
 #### Fixes the timings ask for
 
