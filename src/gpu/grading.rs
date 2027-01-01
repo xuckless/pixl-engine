@@ -492,6 +492,7 @@ impl<'a> Grading<'a, '_> {
                     from: here(s.from),
                     ..s
                 }),
+                Step::Path(s) => Step::Path(s),
                 Step::Line(line) => Step::Line(line),
                 Step::Write(b, at, words) => Step::Write(here(b), at, words),
                 Step::Keep(b, key) => Step::Keep(here(b), key),

@@ -1,4 +1,4 @@
-// Source-over through a blend, shared by the composite and the stamps:
+// Source-over through a blend, shared by the composite, the stamps and the paths:
 // αout = s + αb(1 − s); C = (s(1 − αb)·Cs + s·αb·B + (1 − s)·αb·Cu) / αout, B
 // the blend of under and over in the blend's space (an analytic move in, the
 // formula, the move out; inputs clamped to 0..=1 for a display-range mode in

@@ -28,10 +28,10 @@ use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, GpuCx, GpuKernel, GpuWork, Layout, Stamp, Step, cut, cut_layout, grades, laid, refusal,
-    resized,
+    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, draws_path, grades, laid,
+    path_ink, refusal, resized,
 };
-use crate::gpu::spec::ParityClass;
+use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
@@ -1208,24 +1208,27 @@ impl<'r> Run<'r> {
             }
             check
         };
-        // A `Place` that only a `Composite` reads, as what it lays on a
-        // picture, is a stamp: not made by itself, but sampled by that
-        // composite as it lays it (`gpu::kernels::laid`). Only one that moved:
-        // one the cache's last render asked for is made, and kept.
-        let mut stamps: Vec<Option<Stamp>> = Vec::with_capacity(len);
+        // A `Place` or a document path that only a `Composite` reads, as what
+        // it lays on a picture, is not made by itself: that composite draws it
+        // as it lays it (`gpu::kernels::laid`). A `Place` only where it moved:
+        // one the cache's last render asked for is made, and kept. A path
+        // wherever the cache holds no picture of it.
+        let mut stamps: Vec<Option<Drawn>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let lays = |r: usize| {
-                let port = |p: usize| order[r].srcs.iter().find(|s| s.port == p);
+                let port = |p: usize| seen[r].srcs.iter().find(|s| s.port == p);
                 stacks(r)
                     && port(0).is_some()
                     && port(1).is_some_and(|s| idx[&s.from] == n)
                     && port(2).is_none()
             };
-            let moved = hits[n].is_none() && uses[n] == 1 && !asked_before(n);
-            let read = reader[n]
-                .filter(|&r| moved && !validation_on() && on_gpu(n) && on_gpu(r) && lays(r));
+            let alone = hits[n].is_none() && uses[n] == 1 && !validation_on();
+            let read = reader[n].filter(|&r| alone && on_gpu(n) && on_gpu(r) && lays(r));
+            let moved = !asked_before(n);
             stamps.push(
-                if let (NodeKind::Place(p), Some(_), Some(rect)) = (self.kind(i), read, rect[n]) {
+                if let (NodeKind::Place(p), Some(_), Some(rect), true) =
+                    (self.kind(i), read, rect[n], moved)
+                {
                     let cx = plan_cx(
                         i,
                         idx,
@@ -1237,13 +1240,13 @@ impl<'r> Run<'r> {
                         req.limits.as_ref(),
                     );
                     let map = p.map(&cx).map_err(|e| under(e, &node_field(i.at.0)))?;
-                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Stamp {
+                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Drawn::Stamp {
                         map,
                         resampler: p.resampler,
                         rect,
                     })
                 } else {
-                    None
+                    (read.is_some() && draws_path(self.kind(i))).then_some(Drawn::Path)
                 },
             );
         }
@@ -1405,15 +1408,20 @@ impl<'r> Run<'r> {
                             (Some(_), NodeDevice::Gpu) | (None, _) => None,
                         });
                     }
-                    // The input that is a stamp, by its port: what this node
-                    // draws itself, from the source held in its place.
+                    // The input this node draws itself: its port and its
+                    // place. A stamp's source is held there; a path's words.
                     let drawn = i
                         .srcs
                         .iter()
                         .filter(|s| s.param.is_none())
-                        .find_map(|s| Some((s.port, stamps[idx[&s.from]].as_ref()?)));
+                        .map(|s| (s.port, idx[&s.from]))
+                        .find(|&(_, m)| stamps[m].is_some());
                     if let (Some(ink), Some(planned)) = (trim[n], rect[n]) {
-                        let stamped = drawn.map(|(port, s)| (port, s.rect));
+                        // A path's stands where it would have been made.
+                        let stamped = drawn.and_then(|(port, m)| match &stamps[m] {
+                            Some(Drawn::Stamp { rect, .. }) => Some((port, *rect)),
+                            Some(Drawn::Path | Drawn::Inked(_)) | None => None,
+                        });
                         rect[n] = Some(inked(ink, &ins, stamped, scale, planned));
                     }
                     let mut pcx = plan_cx(
@@ -1503,7 +1511,7 @@ impl<'r> Run<'r> {
                                             last.push(spent);
                                         }
                                     }
-                                    if stamps[n].is_some() {
+                                    if let Some(Drawn::Stamp { .. }) = stamps[n] {
                                         // Not run: its reader is handed its
                                         // source, cut as it would have read it.
                                         let &[source] = residents.as_slice() else {
@@ -1535,44 +1543,53 @@ impl<'r> Run<'r> {
                                             kept: cache.zip(first),
                                         };
                                         let kind = self.kind(&i);
-                                        let packed = match drawn {
-                                            None => kind.gpu(&gcx),
-                                            Some((_, stamp)) => {
-                                                let NodeKind::Composite(c) = kind else {
-                                                    return Err(PixlError::invariant(
-                                                        &field,
-                                                        "a stamp read by no composite",
-                                                    ));
-                                                };
-                                                laid(c, &gcx, Some(stamp))
-                                            }
-                                        };
-                                        let work = match packed.map_err(|e| under(e, &field))? {
-                                            GpuKernel::Work(w) => w,
-                                            GpuKernel::None(why) => {
-                                                return Err(refusal(&field, i.kind, &why.0));
-                                            }
-                                        };
-                                        keep &= !(passes[n] && work.one_pass());
-                                        let made = brought[n].unwrap_or(out);
-                                        let (r, class) = x.run(
-                                            n,
-                                            uid,
-                                            &field,
-                                            made,
-                                            work,
-                                            &residents,
-                                            &last,
-                                            self.cancel,
-                                        )?;
-                                        if let Some(k) = full_keys[n] {
-                                            let said = Said {
-                                                detail: None,
-                                                parity: class,
+                                        if stamps[n].is_some() {
+                                            // A path, not run either: its
+                                            // reader is handed its words.
+                                            let words = path_ink(kind, &gcx);
+                                            stamps[n] = Some(words.map_err(|e| under(e, &field))?);
+                                            detail = Some("drawn with its reader".to_string());
+                                            (x.unmade(out), PATHS.parity)
+                                        } else {
+                                            let packed = match drawn {
+                                                None => kind.gpu(&gcx),
+                                                Some((_, m)) => {
+                                                    let NodeKind::Composite(c) = kind else {
+                                                        return Err(PixlError::invariant(
+                                                            &field,
+                                                            "a stamp read by no composite",
+                                                        ));
+                                                    };
+                                                    laid(c, &gcx, stamps[m].take())
+                                                }
                                             };
-                                            made_full = Some((k, Slot::Device(r.clone()), said));
+                                            let work = match packed.map_err(|e| under(e, &field))? {
+                                                GpuKernel::Work(w) => w,
+                                                GpuKernel::None(why) => {
+                                                    return Err(refusal(&field, i.kind, &why.0));
+                                                }
+                                            };
+                                            keep &= !(passes[n] && work.one_pass());
+                                            let made = brought[n].unwrap_or(out);
+                                            let (r, class) = x.run(
+                                                n,
+                                                uid,
+                                                &field,
+                                                made,
+                                                work,
+                                                &residents,
+                                                &last,
+                                                self.cancel,
+                                            )?;
+                                            if let Some(k) = full_keys[n] {
+                                                let said = Said {
+                                                    detail: None,
+                                                    parity: class,
+                                                };
+                                                made_full = Some((k, Slot::Device(r.clone()), said));
+                                            }
+                                            (r, class)
                                         }
-                                        (r, class)
                                     }
                                 }
                             };

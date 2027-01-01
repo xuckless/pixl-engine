@@ -1058,6 +1058,20 @@ counters come back with whatever is read next, never on their own.
   readback or a submit ends the run. With a cache only a layer that moved is
   stamped: a `Place` whose still key ("The picture under a change.") the render
   before also asked for is made, and kept.
+- *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
+  solid or a ramp (a glyph outline filled is one) that stands to its
+  `Composite` as a stamp does, and of which the cache holds no picture, is not
+  made by itself either, whether or not the render before asked for it (what
+  stands under a change is what is kept): its report says "drawn with its
+  reader". Composites that draw paths onto one picture, one after another,
+  whatever their paths, paints, blends and opacities, are one dispatch of the
+  `paths` kernel, binned and laid as the stamps are. A record is the path's
+  header and blend; the lists and stops of all of them lie end to end in one
+  buffer, and a run ends where its words or that buffer would pass a binding.
+  The coverage and paint (`ops/vector_parts.wgsl`) and the source-over are
+  `vector`'s and `composite`'s own, so the bits are theirs. A pattern, a path
+  under a composite with a mask (a clip, a soft mask) or read twice, and a
+  picture that is no path's are made as before.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;

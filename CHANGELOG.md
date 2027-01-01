@@ -44,6 +44,7 @@
   back to the host.
 * **A moving camera costs less:** each vertex is projected once.
 * **A run of moved layers is drawn by one GPU command.**
+* **Paths laid one over another are drawn by one command.**
 * **A picture wholly under an opaque one is not made:** a layer or a track laid plainly
   over all that is asked of it hides what is under it, where the source states its
   frames: the lower track of a timeline is not decoded.

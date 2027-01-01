@@ -13,9 +13,10 @@ use std::sync::Arc;
 use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
-    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA,
-    PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, STAMPS, Sampler,
-    TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
+    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PATH_SHAPE_WORDS, PLACE,
+    PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID,
+    STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
+    kernel_word,
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
@@ -34,8 +35,8 @@ use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
-    ColourState, Frame, ImagePlanes, ImageValue, NodeKey, PlanCx, PlaneRole, PlaneValue, Rect,
-    RenderCache,
+    ColourState, Frame, ImagePlanes, ImageValue, NodeKey, NodeKind, PlanCx, PlaneRole, PlaneValue,
+    Rect, RenderCache,
 };
 use crate::limits::Cap;
 use crate::metadata::Meta;
@@ -355,13 +356,42 @@ pub struct KernelStep {
     pub fields: Vec<u32>,
 }
 
-/// A `Place` its reader draws as it lays it (`plan.rs`): the placement, and
-/// the rectangle the `Place` would have made.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Stamp {
-    pub map: PlaneMap,
-    pub resampler: crate::request::Resampler,
-    pub rect: Rect,
+/// A node not made by itself: its reader, a composite, draws it as it lays it
+/// (`plan.rs`).
+pub(crate) enum Drawn {
+    /// A `Place`: the placement, and the rectangle it would have made.
+    Stamp {
+        map: PlaneMap,
+        resampler: crate::request::Resampler,
+        rect: Rect,
+    },
+    /// A document path ([`draws_path`]) before its turn in the plan,
+    Path,
+    /// and after it: its words ([`path_ink`]).
+    Inked(PathInk),
+}
+
+/// What a document path's coverage and paint are read from
+/// (`ops/vector_parts.wgsl`).
+pub(crate) struct PathInk {
+    /// The header (`load_ink`).
+    shape: [u32; PATH_SHAPE_WORDS as usize],
+    /// The paint's stops, then a stroke's width profile.
+    data: Vec<u32>,
+    /// `vector_tiles`' upload; none without a path.
+    lists: Vec<u32>,
+}
+
+/// One document path laid on the output by the `paths` kernel; a run of these
+/// on one picture is one dispatch (`device::Recorder::path`).
+pub struct PathStep {
+    /// This one's record (`tpl_paths.wgsl`), but for where its lists and data
+    /// lie in the run's table, which the recorder states.
+    pub record: Vec<u32>,
+    pub lists: Vec<u32>,
+    pub data: Vec<u32>,
+    /// What it may touch, on the canvas: inside the output.
+    pub area: Rect,
 }
 
 /// One picture laid on the output through a plane's map by the `stamps`
@@ -393,6 +423,7 @@ pub struct GradeStep {
 pub enum Step {
     Kernel(KernelStep),
     Stamp(StampStep),
+    Path(PathStep),
     Grade(GradeStep),
     Host(HostStep),
     /// A line of the node's report, known when planned.
@@ -510,6 +541,7 @@ impl GpuWork {
             }
             Step::Kernel(_)
             | Step::Stamp(_)
+            | Step::Path(_)
             | Step::Host(_)
             | Step::Line(_)
             | Step::Write(..)
@@ -773,12 +805,13 @@ pub(crate) fn composite(
     laid(c, cx, None)
 }
 
-/// [`composite`]'s work. With a stamp, port 1 holds the stamp's source, which
-/// the composite samples as it lays it, onto the picture under it.
+/// [`composite`]'s work. Where port 1 is a node not made by itself, the
+/// composite draws it as it lays it, onto the picture under it: a stamp, whose
+/// source port 1 then holds, or a path.
 pub(crate) fn laid(
     c: &crate::graph::nodes::composite::Composite,
     cx: &GpuCx,
-    stamp: Option<&Stamp>,
+    drawn: Option<Drawn>,
 ) -> Result<GpuKernel, PixlError> {
     let (over, over_shape, ch, _, over_colour) = cx.image(1)?;
     let under = cx.image(0).ok();
@@ -799,7 +832,10 @@ pub(crate) fn laid(
     let colour = crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), over_colour)?;
     let mask = coverage_buf(cx)?;
     // Past the picture laid on it, `under` is kept as it is.
-    let over_rect = stamp.map_or(over_shape.rect, |s| s.rect);
+    let over_rect = match &drawn {
+        Some(Drawn::Stamp { rect, .. }) => *rect,
+        Some(Drawn::Path | Drawn::Inked(_)) | None => over_shape.rect,
+    };
     let area = match under {
         Some(_) => cx.out.intersect(over_rect),
         None => cx.out,
@@ -807,7 +843,7 @@ pub(crate) fn laid(
     let Some(frame) = cx.plan.extent else {
         return Err(PixlError::invariant(cx.field, "no frame to composite in"));
     };
-    let lay = match stamp {
+    let lay = match drawn {
         None => {
             let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)?
             {
@@ -834,14 +870,43 @@ pub(crate) fn laid(
                 )?
             })
         }
-        Some(s) => {
+        Some(Drawn::Path) => {
+            return Err(PixlError::invariant(cx.field, "a path with no words"));
+        }
+        Some(Drawn::Inked(ink)) => {
+            let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
+                Ok(w) => w,
+                Err(why) => return Ok(GpuKernel::none(why)),
+            };
+            let mut record = ink.shape.to_vec();
+            // Where its lists and data lie: the recorder's to state.
+            record.extend([0, 0]);
+            let r = over_shape.rect;
+            record.extend([i32_of(r.x)? as u32, i32_of(r.y)? as u32, r.width]);
+            for v in [area.x, area.y, area.right(), area.bottom()] {
+                record.push(i32_of(v)? as u32);
+            }
+            record.push(c.opacity.to_bits());
+            for v in [frame.x, frame.y] {
+                record.push(i32_of(v)? as u32);
+            }
+            record.push(frame.width);
+            record.extend(words);
+            Step::Path(PathStep {
+                record,
+                lists: ink.lists,
+                data: ink.data,
+                area,
+            })
+        }
+        Some(Drawn::Stamp { map, resampler, .. }) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
             let read = Reading {
                 sampler: Sampler::Kernel,
-                kernel: kernel_of(s.resampler, "resampler")?,
+                kernel: kernel_of(resampler, "resampler")?,
                 bounds: bordered(over_shape.rect),
                 alpha_in: true,
             };
@@ -852,7 +917,7 @@ pub(crate) fn laid(
                 .bits("leave", &words[20..])
                 .bits("words", &[])
                 .done()?;
-            let (inv, depth, clip_on, clip) = plane_words(&s.map)?;
+            let (inv, depth, clip_on, clip) = plane_words(&map)?;
             let mut record: Vec<u32> = inv
                 .iter()
                 .flatten()
@@ -2355,15 +2420,15 @@ pub(super) fn flat_words(flats: &[crate::document::Flat]) -> Vec<f32> {
         .collect()
 }
 
-/// A document vector node on the device (`vector.wgsl`): the paint over
-/// the canvas at the render's scale times the cover.
-fn vector(
+/// A document vector node's words: the paint over the canvas at the render's
+/// scale times the cover, and a pattern's tile.
+fn ink_of(
     cx: &GpuCx,
     canvas: [u32; 2],
     paint: &crate::document::VectorPaint,
     paint_field: &str,
     cover: Cover,
-) -> Result<GpuKernel, PixlError> {
+) -> Result<(PathInk, Vec<Upload>), PixlError> {
     use crate::document::{FillRule, StrokeAlign, VectorPaint};
     use crate::vector_tiles::{Fill, Stroke};
     let per_canvas = crate::graph::nodes::document::Proxy::of(canvas, cx.plan.scale).per_canvas;
@@ -2395,7 +2460,6 @@ fn vector(
             (3, [0.0; 2], [0.0; 2], 0.0, [0.0; 3], Vec::new())
         }
     };
-    let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     let geometry = match cx.plan.value(0) {
         Some(crate::graph::Value::Geometry(path)) => Some(path),
         _ => None,
@@ -2457,61 +2521,122 @@ fn vector(
         .copied()
         .chain(profile.iter().flat_map(|&(t, times)| [t, times]))
         .collect();
-    // The lists, on source 2, after a pattern's tile.
-    let (side, groups, segments, table_of_lists) = match lists {
-        Some(l) => {
-            let at = uploads.len();
-            uploads.extend(table(l.words));
-            (l.side, l.groups, l.segments, Some(Buf::Upload(at)))
-        }
-        None => (0, 0, 0, None),
+    let (side, groups, segments, lists) = match lists {
+        Some(l) => (l.side, l.groups, l.segments, l.words),
+        None => (0, 0, 0, Vec::new()),
     };
     let words = |n: usize| {
         u32::try_from(n)
             .map_err(|_| PixlError::invalid(cx.field, "more entries than a GPU word counts"))
     };
-    let fields = VECTOR
-        .pack()
-        .u("mode", mode)
-        .u("paint", kind)
-        .v2("per_canvas", per_canvas.map(|v| v as f32))
-        .v2("a", a)
-        .v2("b", b)
-        .f("radius", radius)
-        .v3("solid", solid)
-        .u("stop_count", words(stops.len() / 4)?)
-        .u(
-            "rule",
-            u32::from(path.is_some_and(|p| p.fill_rule == FillRule::EvenOdd)),
-        )
-        .u("inverted", u32::from(path.is_some_and(|p| p.inverted)))
-        .f("width", width)
-        .f("opacity", opacity)
-        .u("align", align)
-        .u("profile_count", words(profile.len())?)
-        .u("tile", side)
-        .u("groups", groups)
-        .u("segments", segments)
-        .array("data", &data);
+    let [px, py] = per_canvas.map(|v| (v as f32).to_bits());
+    let [ax, ay] = a.map(f32::to_bits);
+    let [bx, by] = b.map(f32::to_bits);
+    let [r, g, blue] = solid.map(f32::to_bits);
+    let shape = [
+        mode,
+        kind,
+        px,
+        py,
+        ax,
+        ay,
+        bx,
+        by,
+        radius.to_bits(),
+        r,
+        g,
+        blue,
+        words(stops.len() / 4)?,
+        u32::from(path.is_some_and(|p| p.fill_rule == FillRule::EvenOdd)),
+        u32::from(path.is_some_and(|p| p.inverted)),
+        width.to_bits(),
+        opacity.to_bits(),
+        align,
+        words(profile.len())?,
+        side,
+        groups,
+        segments,
+    ];
+    let ink = PathInk {
+        shape,
+        data: data.iter().map(|v| v.to_bits()).collect(),
+        lists,
+    };
+    Ok((ink, uploads))
+}
+
+/// A document vector node on the device (`vector.wgsl`).
+fn vector(
+    cx: &GpuCx,
+    canvas: [u32; 2],
+    paint: &crate::document::VectorPaint,
+    paint_field: &str,
+    cover: Cover,
+) -> Result<GpuKernel, PixlError> {
     let source = match cover {
         Cover::Plane => Some(Buf::Input(cx.plane(0)?.0)),
         Cover::Opaque | Cover::Fill | Cover::Stroke(_) => None,
     };
+    let alpha = !matches!(cover, Cover::Opaque);
+    let (ink, mut uploads) = ink_of(cx, canvas, paint, paint_field, cover)?;
+    let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
+    // The lists, on source 2, after a pattern's tile.
+    let lists = (!ink.lists.is_empty()).then(|| {
+        let at = uploads.len();
+        uploads.extend(table(ink.lists));
+        Buf::Upload(at)
+    });
+    let fields = VECTOR
+        .pack()
+        .bits("shape", &ink.shape)
+        .bits("data", &ink.data);
     Ok(GpuKernel::Work(GpuWork {
         uploads,
         steps: vec![Step::Kernel(step(
             &VECTOR,
             Buf::Output,
-            [source, tile, table_of_lists],
+            [source, tile, lists],
             fields,
         )?)],
         ..GpuWork::of(Layout::Image {
             channels: 3,
-            alpha: mode != 0,
+            alpha,
             colour: crate::graph::nodes::document::DOCUMENT_COLOUR,
             basis: Basis::WORKING,
         })
     }))
+}
+
+/// Whether a composite can draw `kind` as it lays it: a fill or a stroke of a
+/// solid or a ramp. A pattern has a tile of its own to read.
+pub(crate) fn draws_path(kind: &NodeKind) -> bool {
+    use crate::document::VectorPaint;
+    let paint = if let NodeKind::VectorFill(n) = kind {
+        &n.paint
+    } else if let NodeKind::VectorStroke(n) = kind {
+        &n.stroke.paint
+    } else {
+        return false;
+    };
+    match paint {
+        VectorPaint::Solid(_)
+        | VectorPaint::LinearGradient { .. }
+        | VectorPaint::RadialGradient { .. } => true,
+        VectorPaint::Pattern { .. } => false,
+    }
+}
+
+/// The words of a path a composite draws ([`draws_path`]), on `cx.out`.
+pub(crate) fn path_ink(kind: &NodeKind, cx: &GpuCx) -> Result<Drawn, PixlError> {
+    let (ink, _) = if let NodeKind::VectorFill(n) = kind {
+        ink_of(cx, n.canvas, &n.paint, "paint", Cover::Fill)?
+    } else if let NodeKind::VectorStroke(n) = kind {
+        let cover = Cover::Stroke(&n.stroke);
+        ink_of(cx, n.canvas, &n.stroke.paint, "stroke.paint", cover)?
+    } else {
+        return Err(PixlError::invariant(cx.field, "no path to draw"));
+    };
+    Ok(Drawn::Inked(ink))
 }
 
 pub(crate) fn vector_fill(

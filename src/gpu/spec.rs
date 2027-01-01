@@ -114,6 +114,10 @@ pub(crate) enum Template {
     /// (`device::Recorder::stamp` bins them). The body is the blend formulas;
     /// the template's fields are the gather's.
     Stamps,
+    /// A run of document paths laid on one picture through each one's blend,
+    /// dispatched as [`Template::Stamps`] is (`device::Recorder::path`). The
+    /// body is the blend formulas and the path's coverage and paint.
+    Paths,
     /// A two-pass resize of a canvas at the origin (`fast_image_resize`'s
     /// convolution, alpha premultiplied): `pass_x` (source → scratch, the
     /// output's columns over the source's rows) then `pass_y` (scratch →
@@ -230,7 +234,13 @@ impl Template {
                 include_str!("sampler.wgsl"),
                 include_str!("gather.wgsl"),
                 include_str!("plane_map.wgsl"),
-                include_str!("tpl_stamps.wgsl")
+                include_str!("tpl_stamps.wgsl"),
+                include_str!("tpl_tiles.wgsl")
+            ),
+            Template::Paths => concat!(
+                include_str!("over.wgsl"),
+                include_str!("tpl_paths.wgsl"),
+                include_str!("tpl_tiles.wgsl")
             ),
             Template::Resize => include_str!("tpl_resize.wgsl"),
             Template::Mosaic => include_str!("tpl_mosaic.wgsl"),
@@ -247,7 +257,8 @@ impl Template {
             | Template::Composite
             | Template::Separable
             | Template::Runs
-            | Template::Reduce => &[],
+            | Template::Reduce
+            | Template::Paths => &[],
             Template::Gather | Template::Stamps => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
             Template::Mosaic => MOSAIC_FIELDS,
@@ -264,6 +275,7 @@ impl Template {
             Template::Runs => "runs",
             Template::Reduce => "reduce",
             Template::Gather | Template::Stamps => "gather",
+            Template::Paths => "paths",
             Template::Resize => "resize",
             Template::Mosaic => "mosaic",
         }
@@ -278,6 +290,7 @@ impl Template {
             | Template::Reduce
             | Template::Gather
             | Template::Stamps
+            | Template::Paths
             | Template::Mosaic => &["main"],
             Template::Separable | Template::Runs | Template::Resize => &["pass_x", "pass_y"],
         }
@@ -441,6 +454,7 @@ impl OpSpec {
             | Template::Reduce
             | Template::Gather
             | Template::Stamps
+            | Template::Paths
             | Template::Resize
             | Template::Mosaic => GRAPH_HEADER,
         }
@@ -460,6 +474,7 @@ impl OpSpec {
             | Template::Reduce
             | Template::Gather
             | Template::Stamps
+            | Template::Paths
             | Template::Resize
             | Template::Mosaic => "",
         };
@@ -1316,6 +1331,9 @@ pub(crate) static POLYGON: OpSpec = OpSpec {
     parity: ParityClass::Spatial,
 };
 
+/// The words of a path's header (`vector_parts.wgsl`'s `load_ink`).
+pub(crate) const PATH_SHAPE_WORDS: u32 = 22;
+
 /// The document's vector nodes (`vector.wgsl`): a paint times a coverage.
 /// `VectorFill`, `VectorStroke`, `PaintFill`, `LinearGradientFill`,
 /// `RadialGradientFill`.
@@ -1324,26 +1342,11 @@ pub(crate) static VECTOR: OpSpec = OpSpec {
     template: Template::Pointwise,
     body: concat!(
         include_str!("ops/flats.wgsl"),
+        include_str!("ops/vector_parts.wgsl"),
         include_str!("ops/vector.wgsl")
     ),
     fields: &[
-        field("mode", FieldKind::U32),
-        field("paint", FieldKind::U32),
-        field("per_canvas", FieldKind::Vec2),
-        field("a", FieldKind::Vec2),
-        field("b", FieldKind::Vec2),
-        field("radius", FieldKind::F32),
-        field("solid", FieldKind::Vec3),
-        field("stop_count", FieldKind::U32),
-        field("rule", FieldKind::U32),
-        field("inverted", FieldKind::U32),
-        field("width", FieldKind::F32),
-        field("opacity", FieldKind::F32),
-        field("align", FieldKind::U32),
-        field("profile_count", FieldKind::U32),
-        field("tile", FieldKind::U32),
-        field("groups", FieldKind::U32),
-        field("segments", FieldKind::U32),
+        field("shape", FieldKind::Array(PATH_SHAPE_WORDS)),
         field("data", FieldKind::Tail),
     ],
     parity: ParityClass::Spatial,
@@ -1506,6 +1509,20 @@ pub(crate) static STAMPS: OpSpec = OpSpec {
         field("words", FieldKind::Tail),
     ],
     parity: ParityClass::Warp,
+};
+
+/// A run of document paths laid on one picture: `Composite`s whose `over` is a
+/// `VectorFill` or a `VectorStroke` that is not made by itself.
+pub(crate) static PATHS: OpSpec = OpSpec {
+    name: "paths",
+    template: Template::Paths,
+    body: concat!(
+        include_str!("ops/blend.wgsl"),
+        include_str!("ops/flats.wgsl"),
+        include_str!("ops/vector_parts.wgsl")
+    ),
+    fields: &[field("words", FieldKind::Tail)],
+    parity: ParityClass::Spatial,
 };
 
 /// `Liquify`'s dabs as a displacement field (five words a dab: centre,
@@ -2378,7 +2395,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 75] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 76] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2400,6 +2417,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 75] = [
     &CHECK,
     &PLACE,
     &STAMPS,
+    &PATHS,
     &LIQUIFY,
     &WARP_GRID,
     &MESH_WARP,

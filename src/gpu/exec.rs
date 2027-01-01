@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
-use super::spec::{CHECK, FRAME_EGRESS, ParityClass, STAMPS};
+use super::kernels::{Basis, Buf, GpuWork, Layout, PathStep, Shape, Step, Threads, Upload, Words};
+use super::spec::{CHECK, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
 use crate::graph::{ImageValue, NodeKey, Pixels, PlaneValue, Rect, Uid, Value, under};
@@ -31,6 +31,7 @@ use super::device as dev;
 #[cfg(not(feature = "gpu"))]
 #[allow(dead_code)] // the stand-ins are never reached without a device
 mod dev {
+    use super::super::kernels::PathStep;
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
@@ -102,6 +103,16 @@ mod dev {
             _: &Arc<GpuBuffer>,
             _: Vec<u32>,
             _: &[u32],
+            _: [u32; 4],
+        ) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn path(
+            &mut self,
+            _: &Arc<GpuBuffer>,
+            _: [u32; 7],
+            _: PathStep,
             _: [u32; 4],
         ) -> Result<(), PixlError> {
             match self.never {}
@@ -695,6 +706,18 @@ impl Exec {
         })
     }
 
+    /// A path's picture on `rect` that is never made, for a node its reader
+    /// draws: its shape, on a buffer nothing reads.
+    pub(crate) fn unmade(&self, rect: Rect) -> Resident {
+        Resident {
+            buffer: self.flags.clone(),
+            shape: Shape {
+                rect,
+                layout: super::paint::PICTURE,
+            },
+        }
+    }
+
     /// Node `n`'s work recorded: its buffers made, its steps in order, then
     /// the check of its output into its counter. `spent` says of each input
     /// whether this is the last use of its value; a grade of one this render
@@ -783,6 +806,16 @@ impl Exec {
             }
         };
         let mut parity = ParityClass::Exact;
+        // A rectangle of the canvas, inside `out`, in the picture's own pixels.
+        let within = |a: Rect| {
+            [
+                a.x - out.x,
+                a.y - out.y,
+                a.right() - out.x,
+                a.bottom() - out.y,
+            ]
+            .map(|v| v as u32)
+        };
         let copy = match (work.onto, taken) {
             (Some(k), None) => Some(Step::Kernel(super::kernels::cut(
                 Buf::Input(k),
@@ -840,10 +873,19 @@ impl Exec {
                     let mut head = desc(out, dst.shape.layout, field)?.to_vec();
                     head.extend(desc(source.rect, source.layout, field)?);
                     head.extend(&s.common);
-                    // In the picture's own pixels: the area lies inside it.
-                    let (a, x, y) = (s.area, out.x, out.y);
-                    let area = [a.x - x, a.y - y, a.right() - x, a.bottom() - y].map(|v| v as u32);
+                    let area = within(s.area);
                     self.rec.stamp(&dst.buffer, from, head, &s.record, area)?;
+                }
+                Step::Path(s) => {
+                    parity = parity.max(PATHS.parity);
+                    let head = desc(out, dst.shape.layout, field)?;
+                    let area = within(s.area);
+                    self.transfers.push(Transfer {
+                        uid,
+                        direction: TransferDirection::Upload,
+                        bytes: (s.lists.len() + s.data.len()) as u64 * 4,
+                    });
+                    self.rec.path(&dst.buffer, head, s, area)?;
                 }
                 Step::Grade(g) => {
                     parity = parity.max(g.parity);

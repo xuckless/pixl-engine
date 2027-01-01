@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
+use super::kernels::PathStep;
 use super::mirror::{self, Pipe};
-use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, STAMPS};
+use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Step, Touch, Way, grid, reword,
@@ -666,18 +667,26 @@ struct Chain {
     words: Vec<u32>,
 }
 
-/// A stamps run's tile, pixels a side (`tpl_stamps.wgsl`).
-const STAMP_TILE: u32 = 32;
+/// A run's tile, pixels a side (`tpl_tiles.wgsl`).
+const RUN_TILE: u32 = 32;
 
-/// A run of stamps still taking records (`tpl_stamps.wgsl`).
-struct Stamps {
+/// The tiles of [`RUN_TILE`] pixels `area` touches, both x0, y0, x1, y1, half
+/// open.
+fn tiles_over([x0, y0, x1, y1]: [u32; 4]) -> [u32; 4] {
+    [
+        x0 / RUN_TILE,
+        y0 / RUN_TILE,
+        x1.div_ceil(RUN_TILE),
+        y1.div_ceil(RUN_TILE),
+    ]
+}
+
+/// A run of layers still taking records, one dispatch when it closes
+/// (`tpl_tiles.wgsl`).
+struct Run {
     /// The picture drawn on.
     on: Arc<GpuBuffer>,
-    /// The source's picture.
-    from: Arc<GpuBuffer>,
-    /// The picture's and the source's descriptors, then the kernel's fields:
-    /// what every record of the run shares.
-    head: Vec<u32>,
+    of: RunOf,
     records: Vec<u32>,
     /// The tiles each record touches: x0, y0, x1, y1, half open.
     spans: Vec<[u32; 4]>,
@@ -685,10 +694,29 @@ struct Stamps {
     entries: u64,
 }
 
+/// What a run's records lay.
+enum RunOf {
+    /// Placed pictures of one source (`tpl_stamps.wgsl`).
+    Stamps {
+        /// The source's picture.
+        from: Arc<GpuBuffer>,
+        /// The picture's and the source's descriptors, then the kernel's
+        /// fields: what every record of the run shares.
+        head: Vec<u32>,
+    },
+    /// Document paths (`tpl_paths.wgsl`).
+    Paths {
+        /// The picture's descriptor.
+        head: [u32; 7],
+        /// Every record's lists and data, end to end.
+        table: Vec<u32>,
+    },
+}
+
 /// What still takes work before it is queued.
 enum Open {
     Chain(Chain),
-    Stamps(Stamps),
+    Run(Run),
 }
 
 /// A render's work on the device, recorded and submitted as late as it can
@@ -784,7 +812,10 @@ impl Recorder {
         let pictures = match &self.open {
             None => [None, None],
             Some(Open::Chain(c)) => [Some(&c.on), c.from.as_ref().map(|(b, _)| b)],
-            Some(Open::Stamps(s)) => [Some(&s.on), Some(&s.from)],
+            Some(Open::Run(r)) => match &r.of {
+                RunOf::Stamps { from, .. } => [Some(&r.on), Some(from)],
+                RunOf::Paths { .. } => [Some(&r.on), None],
+            },
         };
         pictures.into_iter().flatten()
     }
@@ -893,11 +924,60 @@ impl Recorder {
             })
     }
 
+    /// The run a record of `words` words over `area` joins: the open one,
+    /// where it draws on `on`, `same` says it lays what this record does and
+    /// its words still bind; else what is open is queued and a run of `of`
+    /// begins.
+    fn run_on(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        words: usize,
+        area: [u32; 4],
+        same: impl Fn(&RunOf) -> bool,
+        of: impl FnOnce() -> RunOf,
+    ) -> Result<Run, PixlError> {
+        let [x0, y0, x1, y1] = tiles_over(area);
+        let touched = u64::from(x1 - x0) * u64::from(y1 - y0);
+        let most = (PARAMS_MAX_BYTES as u64).min(self.session.dev.max_binding) / 4;
+        match self.open.take() {
+            // At most: a tile and its start for each entry, and one start
+            // more.
+            Some(Open::Run(run))
+                if Arc::ptr_eq(&run.on, on)
+                    && same(&run.of)
+                    && (HEADER + 2 + run.records.len() + words) as u64
+                        + 3 * (run.entries + touched)
+                        < most =>
+            {
+                Ok(run)
+            }
+            open => {
+                self.open = open;
+                self.close()?;
+                Ok(Run {
+                    on: on.clone(),
+                    of: of(),
+                    records: Vec::new(),
+                    spans: Vec::new(),
+                    entries: 0,
+                })
+            }
+        }
+    }
+
+    /// `record` over `area` added to `run`, which is then the open one.
+    fn join(&mut self, mut run: Run, record: &[u32], area: [u32; 4]) {
+        let span = tiles_over(area);
+        run.records.extend_from_slice(record);
+        run.spans.push(span);
+        run.entries += u64::from(span[2] - span[0]) * u64::from(span[3] - span[1]);
+        self.open = Some(Open::Run(run));
+    }
+
     /// One picture laid on `on` from `from` through the `stamps` kernel,
     /// after what is recorded so far: `record` over `area` (`on`'s own
     /// pixels, x0, y0, x1, y1, half open). It joins the open run where the
-    /// two pictures and `head` are the run's and the run's words still bind;
-    /// else what is open is queued and a run begins.
+    /// two pictures and `head` are the run's and the run's words still bind.
     pub(crate) fn stamp(
         &mut self,
         on: &Arc<GpuBuffer>,
@@ -906,57 +986,90 @@ impl Recorder {
         record: &[u32],
         area: [u32; 4],
     ) -> Result<(), PixlError> {
-        let [x0, y0, x1, y1] = area;
-        let span = [
-            x0 / STAMP_TILE,
-            y0 / STAMP_TILE,
-            x1.div_ceil(STAMP_TILE),
-            y1.div_ceil(STAMP_TILE),
-        ];
-        let touched = u64::from(span[2] - span[0]) * u64::from(span[3] - span[1]);
-        let most = (PARAMS_MAX_BYTES as u64).min(self.session.dev.max_binding) / 4;
-        let mut run = match self.open.take() {
-            Some(Open::Stamps(s))
-                if Arc::ptr_eq(&s.on, on)
-                    && Arc::ptr_eq(&s.from, from)
-                    && s.head == head
-                    // At most: a tile and its start for each entry, and one
-                    // start more.
-                    && (HEADER + head.len() + 2 + s.records.len() + record.len()) as u64
-                        + 3 * (s.entries + touched)
-                        < most =>
-            {
-                s
-            }
-            open => {
-                self.open = open;
-                self.close()?;
-                self.hold(on);
-                self.hold(from);
-                Stamps {
-                    on: on.clone(),
-                    from: from.clone(),
-                    head,
-                    records: Vec::new(),
-                    spans: Vec::new(),
-                    entries: 0,
-                }
-            }
-        };
-        run.records.extend_from_slice(record);
-        run.spans.push(span);
-        run.entries += touched;
-        self.open = Some(Open::Stamps(run));
+        let run = self.run_on(
+            on,
+            head.len() + record.len(),
+            area,
+            |of| {
+                matches!(of, RunOf::Stamps { from: f, head: h }
+                    if Arc::ptr_eq(f, from) && *h == head)
+            },
+            || RunOf::Stamps {
+                from: from.clone(),
+                head: head.clone(),
+            },
+        )?;
+        self.join(run, record, area);
+        Ok(())
+    }
+
+    /// One document path laid on `on` (its descriptor `head`) through the
+    /// `paths` kernel, after what is recorded so far, over `area` as
+    /// [`Recorder::stamp`] takes it. It joins the open run on `on` while the
+    /// run's words and its table still bind.
+    pub(crate) fn path(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        head: [u32; 7],
+        step: PathStep,
+        area: [u32; 4],
+    ) -> Result<(), PixlError> {
+        let more = step.lists.len() + step.data.len();
+        let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
+        let mut run = self.run_on(
+            on,
+            step.record.len(),
+            area,
+            |of| {
+                matches!(of, RunOf::Paths { head: h, table }
+                    if *h == head && (table.len() + more) as u64 <= bound)
+            },
+            || RunOf::Paths {
+                head,
+                table: Vec::new(),
+            },
+        )?;
+        let mut record = step.record;
+        if let RunOf::Paths { table, .. } = &mut run.of {
+            // Where its lists and its data begin: the record's two words
+            // after its header.
+            let at = PATH_SHAPE_WORDS as usize;
+            record[at] = table.len() as u32;
+            table.extend(step.lists);
+            record[at + 1] = table.len() as u32;
+            table.extend(step.data);
+        }
+        self.join(run, &record, area);
         Ok(())
     }
 
     /// A run's records binned by tile, their order kept, and queued as one
     /// dispatch over the tiles that hold any.
-    fn queue_stamps(&mut self, run: Stamps) -> Result<(), PixlError> {
-        // The picture's and the source's descriptors, 7 words each.
-        let (descs, fields) = run.head.split_at(14);
-        let across = descs[2].div_ceil(STAMP_TILE) as usize;
-        let mut count = vec![0u32; across * descs[3].div_ceil(STAMP_TILE) as usize];
+    fn queue_run(&mut self, run: Run) -> Result<(), PixlError> {
+        // The thread count, known once the tiles are.
+        let mut words = vec![0];
+        let (spec, fields, from) = match run.of {
+            RunOf::Stamps { from, head } => {
+                // The picture's and the source's descriptors, 7 words each.
+                let (descs, fields) = head.split_at(14);
+                words.extend(descs);
+                // Two sources not bound, and the word that is always 0.
+                words.extend([0; 15]);
+                (&STAMPS, fields.to_vec(), from)
+            }
+            RunOf::Paths { head, table } => {
+                words.extend(head);
+                // No source stated, and the word that is always 0.
+                words.extend([0; 22]);
+                let from = self.for_writing(table.len().max(1) as u64, "paths")?;
+                self.write(&from, 0, bytemuck::cast_slice(&table))?;
+                (&PATHS, Vec::new(), from)
+            }
+        };
+        debug_assert_eq!(words.len(), HEADER);
+        // The output's width and height.
+        let across = words[3].div_ceil(RUN_TILE) as usize;
+        let mut count = vec![0u32; across * words[4].div_ceil(RUN_TILE) as usize];
         let tiles_of = move |[x0, y0, x1, y1]: [u32; 4]| {
             (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y as usize * across + x as usize))
         };
@@ -984,22 +1097,20 @@ impl Recorder {
                 count[t] += 1;
             }
         }
-        let mut words = vec![tiles.len() as u32 * STAMP_TILE * STAMP_TILE];
-        words.extend(descs);
-        // Two sources not bound, and the word that is always 0.
-        words.extend([0; 15]);
-        debug_assert_eq!(words.len(), HEADER);
+        words[0] = tiles.len() as u32 * RUN_TILE * RUN_TILE;
         words.extend(fields);
         words.extend([run.spans.len() as u32, tiles.len() as u32]);
         words.extend(run.records);
         words.extend(tiles);
         words.extend(starts);
         words.extend(entries);
+        self.hold(&run.on);
+        self.hold(&from);
         let unread = &self.session.dev.unbound_read;
         // The kernel uses no scratch and counts nothing; its layout binds both.
         let binds = [
             &run.on.buffer,
-            &run.from.buffer,
+            &from.buffer,
             unread,
             unread,
             &self.scratch[0].buffer,
@@ -1008,11 +1119,11 @@ impl Recorder {
         .into_iter()
         .cloned()
         .collect();
-        let pipeline = self.graph_pipeline(&STAMPS, "main")?;
+        let pipeline = self.graph_pipeline(spec, "main")?;
         self.queue(
             Family::Graph,
             pipeline,
-            format_args!("{}", STAMPS.name),
+            format_args!("{}", spec.name),
             &words,
             binds,
         )
@@ -1068,7 +1179,7 @@ impl Recorder {
     fn close(&mut self) -> Result<(), PixlError> {
         let chain = match self.open.take() {
             None => return Ok(()),
-            Some(Open::Stamps(run)) => return self.queue_stamps(run),
+            Some(Open::Run(run)) => return self.queue_run(run),
             Some(Open::Chain(chain)) => chain,
         };
         let alpha = chain.from.as_ref().is_some_and(|(_, alpha)| *alpha);

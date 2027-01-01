@@ -3300,6 +3300,191 @@ fn stamped_layers_are_the_placed_ones() {
     }
 }
 
+/// Path `k` of the run: a star about a point of its own, closed but for every
+/// third.
+fn star_of(k: u32) -> VectorPath {
+    let (x, y) = ((k * 29 % PW) as f32 + 0.25, (k * 17 % PH) as f32 + 0.5);
+    let r = 5.0 + 3.0 * (k % 7) as f32;
+    let knots = (0..5)
+        .map(|i| {
+            let turn = (i * 2 % 5) as f32 * std::f32::consts::TAU / 5.0 + 0.1 * k as f32;
+            let at = [x + r * turn.cos(), y + r * turn.sin()];
+            Knot {
+                anchor: at,
+                in_ctrl: at,
+                out_ctrl: at,
+            }
+        })
+        .collect();
+    VectorPath {
+        subpaths: vec![Subpath {
+            closed: k % 3 != 0,
+            knots,
+            op: PathOp::Combine,
+        }],
+        fill_rule: if k % 2 == 0 {
+            FillRule::NonZero
+        } else {
+            FillRule::EvenOdd
+        },
+        // Two of them fill everything but themselves.
+        inverted: k == 12 || k == 47,
+    }
+}
+
+/// Sixty fills and strokes (`200 + k`, of path `100 + k`), each laid by its
+/// composite `300 + k` over a ramp, in six blends.
+fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
+    let stops = vec![
+        GradientStopPaint {
+            position: 0.0,
+            colour: [0.9, 0.2, 0.05],
+        },
+        GradientStopPaint {
+            position: 0.4,
+            colour: [0.1, 0.8, 0.3],
+        },
+        GradientStopPaint {
+            position: 1.0,
+            colour: [0.05, 0.1, 0.7],
+        },
+    ];
+    let mut nodes = vec![node(
+        3,
+        NodeKind::LinearGradientFill(linear_gradient_fill::LinearGradientFill {
+            canvas: [PW, PH],
+            stops: stops.clone(),
+            start: [0.0, 0.0],
+            end: [PW as f32, PH as f32],
+        }),
+        &[],
+    )];
+    let mut top = 3;
+    for k in 0..60u32 {
+        let paint = match k % 3 {
+            0 => VectorPaint::Solid([0.1 + 0.014 * k as f32, 0.5, 0.9 - 0.014 * k as f32]),
+            1 => VectorPaint::LinearGradient {
+                stops: stops.clone(),
+                start: [(k % 11) as f32, 0.0],
+                end: [60.0, (k % 13) as f32 * 4.0],
+            },
+            _ => VectorPaint::RadialGradient {
+                stops: stops.clone(),
+                centre: [(k * 29 % PW) as f32, (k * 17 % PH) as f32],
+                radius: 4.0 + (k % 9) as f32 * 3.0,
+            },
+        };
+        let kind = if k % 4 < 2 {
+            NodeKind::VectorFill(vector_fill::VectorFill {
+                canvas: [PW, PH],
+                paint,
+            })
+        } else {
+            NodeKind::VectorStroke(vector_stroke::VectorStroke {
+                canvas: [PW, PH],
+                stroke: VectorStroke {
+                    width: 1.5 + (k % 5) as f32,
+                    paint,
+                    opacity: 0.9,
+                    align: [StrokeAlign::Inside, StrokeAlign::Centre, StrokeAlign::Outside]
+                        [(k / 4 % 3) as usize],
+                    cap: [LineCap::Butt, LineCap::Round, LineCap::Square][(k / 3 % 3) as usize],
+                    join: LineJoin::Round,
+                    miter_limit: 4.0,
+                    dashes: if k % 8 == 2 {
+                        vec![2.0, 1.0]
+                    } else {
+                        Vec::new()
+                    },
+                    dash_offset: 0.0,
+                    width_profile: (k % 5 == 0).then(|| WidthProfile {
+                        points: vec![(0.0, 0.4), (0.5, 1.5), (1.0, 0.6)],
+                    }),
+                },
+            })
+        };
+        let (mode, space) = [
+            (BlendMode::Normal, GradeSpace::LinearWorking),
+            (BlendMode::Multiply, GradeSpace::LinearWorking),
+            (BlendMode::Dissolve, GradeSpace::LinearWorking),
+            (BlendMode::SoftLight, enc_srgb()),
+            (BlendMode::Screen, enc_srgb()),
+            (BlendMode::Color, enc_srgb()),
+        ][(k % 7 % 6) as usize]
+            .clone();
+        let (path, drawn, laid) = (u64::from(100 + k), u64::from(200 + k), u64::from(300 + k));
+        nodes.push(node(
+            path,
+            NodeKind::PathLiteral(path_literal::PathLiteral { path: star_of(k) }),
+            &[],
+        ));
+        nodes.push(node(drawn, kind, &[("geometry", path)]));
+        nodes.push(node(
+            laid,
+            NodeKind::Composite(composite::Composite {
+                blend: Blend { mode, space },
+                opacity: 0.4 + 0.1 * (k % 7) as f32,
+            }),
+            &[("under", top), ("over", drawn)],
+        ));
+        top = laid;
+    }
+    request_at(graph(nodes, top), on(session), Time::ZERO)
+}
+
+/// Sixty fills and strokes drawn as their composites lay them (validation off)
+/// are the very bits of each made by itself, being an output too; a region is
+/// that picture, cut; a cache keeps none of them.
+#[test]
+fn a_run_of_paths_is_the_paths_made_alone() {
+    let Some(s) = open() else { return };
+    let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
+    let runs = if validated() { 0 } else { 60 };
+    let request = |roi| {
+        let mut req = paths_request(&s);
+        req.roi = Some(roi);
+        req
+    };
+    let mut alone = request(canvas);
+    for k in 0..60u128 {
+        let name = format!("path{k}");
+        alone.graph.outputs.push(Output {
+            name: name.clone(),
+            from: Uid(200 + k),
+        });
+        alone.outputs.push(name);
+    }
+    let (rgb, alpha, nodes) = drawn(alone);
+    assert!(!nodes.iter().any(|n| n.1));
+    let cut = |v: &[u32], channels: usize| -> Vec<u32> {
+        v.chunks(PW as usize * channels)
+            .skip(region.y as usize)
+            .take(region.height as usize)
+            .flat_map(|row| &row[region.x as usize * channels..region.right() as usize * channels])
+            .copied()
+            .collect()
+    };
+    let cache = RenderCache::new(1 << 24);
+    let cases = [
+        (canvas, (rgb.clone(), alpha.clone())),
+        (region, (cut(&rgb, 3), cut(&alpha, 1))),
+    ];
+    for cached in [false, true] {
+        for (roi, want) in &cases {
+            let mut req = request(*roi);
+            req.cache = cached.then(|| cache.clone());
+            let (rgb, alpha, nodes) = drawn(req);
+            assert!((&rgb, &alpha) == (&want.0, &want.1), "{roi:?} {cached}");
+            assert_eq!(
+                nodes.iter().filter(|n| n.1).count(),
+                runs,
+                "{roi:?} {cached}"
+            );
+        }
+    }
+    check_requests(vec![("paths".into(), request(canvas))]);
+}
+
 /// With a cache, a layer is stamped the first time it is seen, made and kept
 /// the second time it stands still, and a hit the third; one that moves is
 /// stamped each time. Validation makes every layer by itself.
