@@ -31,7 +31,7 @@ caches and checks it like any node. There is no separate effect trait.
 - **Threads and cancel.** The engine's helpers are private: split the work
   over at most `cx.threads.workers()` threads of your own, keep the result the
   same at any count, and ask `cx.cancel.check(&cx.field)?` between steps.
-- **Refusals** are `PixlError::invalid_public(field, detail)` naming a `params`
+- **Refusals** are `PixlError::invalid(field, detail)` naming a `params`
   leaf; a missing plug-in id is refused by `nodes[<uid>].kind.Plugin.id`.
 
 A whole effect, with a reach and an animated parameter:

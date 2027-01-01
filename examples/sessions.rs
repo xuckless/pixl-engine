@@ -566,7 +566,7 @@ impl Host {
         };
         let nodes = self.render(graph, &out, at, roi, left)?.nodes;
         if !nodes.is_empty() && nodes.iter().all(|n| n.cache_hit) {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "frame",
                 "answered wholly from the cache: nothing was timed",
             ));
@@ -676,7 +676,7 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
 // ── What graphs are made of ──────────────────────────────────────────────────
 
 fn stated<T: serde::de::DeserializeOwned>(value: Json) -> Res<T> {
-    serde_json::from_value(value).map_err(|e| PixlError::invalid_public("row", e))
+    serde_json::from_value(value).map_err(|e| PixlError::invalid("row", e))
 }
 
 /// The pictures every catalogue graph may read, and the first of its own
@@ -799,7 +799,7 @@ fn png() -> Res<Vec<u8>> {
         })
         .collect();
     let mut bytes = Vec::new();
-    let failed = |e: png::EncodingError| PixlError::invalid_public("png", e);
+    let failed = |e: png::EncodingError| PixlError::invalid("png", e);
     let mut encoder = png::Encoder::new(&mut bytes, w, h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -928,7 +928,7 @@ fn raw_frames(
     step: f64,
 ) -> Res<Ready> {
     let at = format!("{}/tests/raws/{file}", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&at).map_err(|e| PixlError::invalid_public(&at, e))?;
+    let bytes = std::fs::read(&at).map_err(|e| PixlError::invalid(&at, e))?;
     host.resources.files.insert("raw".into(), Arc::new(bytes));
     let mut rows = vec![
         json!([{"RawDecode": {"source": {"Key": "raw"},
@@ -942,7 +942,7 @@ fn raw_frames(
     let names = ["out".to_string()];
     let developed = host.render(&graph, &names, Time::ZERO, None, &names)?;
     let Some((_, Value::Image(image))) = developed.outputs.first() else {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "raw",
             "the develop made no picture",
         ));
@@ -1041,7 +1041,7 @@ fn brush_frames(mut host: Host) -> Res<Ready> {
         };
         Some((n.uid, p.clone()))
     }) else {
-        return Err(PixlError::invalid_public("brush", "no paint node"));
+        return Err(PixlError::invalid("brush", "no paint node"));
     };
     let device = match &host.session {
         None => LiveDevice::Cpu,
@@ -1269,7 +1269,7 @@ impl FrameProvider for Decoded {
 /// through [`FrameProvider`].
 impl FrameSource for Decoded {
     fn frame(&self, _at: Time) -> Res<Image> {
-        Err(PixlError::invalid_public(
+        Err(PixlError::invalid(
             "frame",
             "read through Resources::frame_sources",
         ))
@@ -1458,7 +1458,7 @@ fn program(rows: Vec<UnitRow>, samples: &Samples, block: usize) -> Res<Program> 
         max_samples: 1 << 28,
     };
     Program::compile(&patch, config, samples, &mut |_| None, &|| false)
-        .map_err(|e| PixlError::invalid_public("patch", format!("{e:?}")))
+        .map_err(|e| PixlError::invalid("patch", format!("{e:?}")))
 }
 
 /// What a sound row plays and what its player does to it.
@@ -1486,7 +1486,7 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
     let per_second = RATE as usize / block;
     let spec = sound(block);
     let Count::Fixed(blocks) = spec.count else {
-        return Err(PixlError::invalid_public("sound", "a count of blocks"));
+        return Err(PixlError::invalid("sound", "a count of blocks"));
     };
     // The idle block is one more.
     let turns = if edits {
@@ -1506,7 +1506,7 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
     let mut next = compiled.into_iter();
     let first = next
         .next()
-        .ok_or_else(|| PixlError::invalid_public("sound", "no program"))?;
+        .ok_or_else(|| PixlError::invalid("sound", "no program"))?;
     let mut runtime = Runtime::new(first);
     let response_ms = block_ms(block) + block_ms(runtime.latency());
     let heard = Heard {
@@ -1533,7 +1533,7 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
         {
             runtime
                 .swap(program, FADE)
-                .map_err(|e| PixlError::invalid_public("swap", format!("{:?}", e.why)))?;
+                .map_err(|e| PixlError::invalid("swap", format!("{:?}", e.why)))?;
         }
         runtime.process(&[], 0, &events(i), &mut out);
         std::hint::black_box(&out);
@@ -1792,7 +1792,7 @@ fn vector_frames(mut host: Host, count: u32, gesture: Gesture) -> Res<Ready> {
         .filter(|n| matches!(n.kind, NodeKind::PathLiteral(_)))
         .nth(middle as usize)
         .map(|n| n.uid)
-        .ok_or_else(|| PixlError::invalid_public("vector", "no path node"))?;
+        .ok_or_else(|| PixlError::invalid("vector", "no path node"))?;
     frames(host, graph, gesture(uid, spot(middle, count)))
 }
 
@@ -2410,7 +2410,7 @@ fn decode_frames(mut host: Host, input: &str, encode: Json) -> Res<Ready> {
     let names = ["out".to_string()];
     let report = host.render(&encoded(encode)?, &names, Time::ZERO, None, &[])?;
     let Some((_, Value::Encoded(file))) = report.outputs.into_iter().next() else {
-        return Err(PixlError::invalid_public("encode", "no file was made"));
+        return Err(PixlError::invalid("encode", "no file was made"));
     };
     host.resources.files.insert("file".into(), file);
     let graph = nodes(
@@ -2486,7 +2486,7 @@ fn main() -> Res<()> {
     let mut device = if cfg!(feature = "gpu") { "both" } else { "cpu" }.to_string();
     let mut json_path = None;
     let mut args = std::env::args().skip(1);
-    let refuse = |field: &str, why: String| PixlError::invalid_public(field, why);
+    let refuse = |field: &str, why: String| PixlError::invalid(field, why);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -2563,7 +2563,7 @@ fn main() -> Res<()> {
     }
     if let Some(path) = json_path {
         let bytes = serde_json::to_vec_pretty(&bench.records)
-            .map_err(|e| PixlError::invalid_public("--json", e))?;
+            .map_err(|e| PixlError::invalid("--json", e))?;
         write_encoded_file(&path, &bytes)?;
     }
     Ok(())

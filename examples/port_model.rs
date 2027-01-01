@@ -41,7 +41,7 @@ impl ModelRuntime for Threshold {
     ) -> Result<Vec<Tensor<'static>>, PixlError> {
         // One input is declared, so one is fed: `[1, 3, SIDE, SIDE]`.
         let TensorData::F32(rgb) = &inputs[0].data else {
-            return Err(PixlError::invalid_public("image", "is not f32"));
+            return Err(PixlError::invalid("image", "is not f32"));
         };
         let pixels = SIDE * SIDE;
         let bright = (0..pixels)

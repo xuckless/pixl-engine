@@ -195,12 +195,6 @@ pub enum PixlError {
 }
 
 impl PixlError {
-    /// Build an `InvalidRequest` from outside the crate. Useful to a caller that
-    /// validates its own inputs and wants to report them in the same shape.
-    pub fn invalid_public(field: &str, detail: impl std::fmt::Display) -> Self {
-        PixlError::invalid(field, detail)
-    }
-
     pub(crate) fn io(path: impl std::fmt::Display, e: impl std::fmt::Display) -> Self {
         PixlError::Io {
             path: path.to_string(),
@@ -208,7 +202,9 @@ impl PixlError {
         }
     }
 
-    pub(crate) fn invalid(field: &str, detail: impl std::fmt::Display) -> Self {
+    /// An `InvalidRequest` naming `field` and why. A caller that validates its
+    /// own inputs, or a port of its own, reports them in the same shape.
+    pub fn invalid(field: &str, detail: impl std::fmt::Display) -> Self {
         PixlError::InvalidRequest {
             field: field.to_string(),
             detail: detail.to_string(),

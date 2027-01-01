@@ -41,6 +41,7 @@
 * `Subsampling::None`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `Chroma::Full`, `Wide`, `Half` are `Yuv444`, `Yuv422`, `Yuv420`.
 * `FrameChroma::Full`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `PixlError::invalid_public` is `PixlError::invalid`.
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.

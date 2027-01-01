@@ -89,7 +89,7 @@ impl Maker for Squares {
                 ..
             }
         ) {
-            return Err(PixlError::invalid_public("task", "makes picture layers"));
+            return Err(PixlError::invalid("task", "makes picture layers"));
         }
         Ok(())
     }

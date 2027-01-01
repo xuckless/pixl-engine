@@ -425,7 +425,7 @@ fn measure_source(
             src,
         ),
         _ => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "raw",
                 "unsupported raw mode for measure",
             ));

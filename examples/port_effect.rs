@@ -43,9 +43,9 @@ struct Params {
 impl PluginOp for Fringe {
     fn build(&self, params: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError> {
         let p: Params = serde::Deserialize::deserialize(params)
-            .map_err(|e| PixlError::invalid_public("offset", e))?;
+            .map_err(|e| PixlError::invalid("offset", e))?;
         if !(0.0..=4096.0).contains(&p.offset) {
-            return Err(PixlError::invalid_public("offset", "must be 0..=4096"));
+            return Err(PixlError::invalid("offset", "must be 0..=4096"));
         }
         Ok(Arc::new(Shift { offset: p.offset }))
     }
@@ -86,7 +86,7 @@ impl Op for Shift {
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let missing = || PixlError::invalid_public("image", "needs a picture");
+        let missing = || PixlError::invalid("image", "needs a picture");
         let input = inputs.image(0).ok_or_else(missing)?;
         let rect = cx.rect.ok_or_else(missing)?;
         // The picture's own right edge, not the region's: past it, the last

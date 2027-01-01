@@ -59,7 +59,7 @@ fn run() -> Result<(), PixlError> {
         "pq" => (HdrTransfer::Pq, 10_000.0f32),
         "hlg" => (HdrTransfer::Hlg, 1000.0f32),
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "transfer",
                 format!("{other} is not pq or hlg"),
             ));
@@ -67,10 +67,10 @@ fn run() -> Result<(), PixlError> {
     };
     let width: u32 = width
         .parse()
-        .map_err(|_| PixlError::invalid_public("width", "must be a pixel count"))?;
+        .map_err(|_| PixlError::invalid("width", "must be a pixel count"))?;
     let white: f32 = white
         .parse()
-        .map_err(|_| PixlError::invalid_public("white", "must be a luminance in cd/m²"))?;
+        .map_err(|_| PixlError::invalid("white", "must be a luminance in cd/m²"))?;
 
     let info = probe(Source::Path(input.clone()))?;
     let height = (((info.height as f64) * width as f64 / info.width as f64).round() as u32).max(1);
@@ -161,7 +161,7 @@ fn run() -> Result<(), PixlError> {
     let bytes = match &report.outputs[0].1 {
         Value::Encoded(b) => b.as_ref().clone(),
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "out",
                 format!("the encoder made {:?}", other.ty()),
             ));
