@@ -1096,7 +1096,10 @@ mod tests {
             for (got, want) in one.m.iter().zip(&want) {
                 assert!((got - want).abs() < 1e-8, "{name}: {got} vs {want}");
             }
-            assert!(one.m.as_chunks::<3>().0.iter().all(|m| m[1] == 0.0), "{name}");
+            assert!(
+                one.m.as_chunks::<3>().0.iter().all(|m| m[1] == 0.0),
+                "{name}"
+            );
         }
     }
 

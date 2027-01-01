@@ -20,13 +20,13 @@ use super::spec::{
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
+use crate::color::ColourSpaceRef;
 use crate::color::cms::{self, AnalyticParts};
 use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
 use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::color::master::WHITE_NITS;
-use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::pipeline::{carried, entered, source_primaries};

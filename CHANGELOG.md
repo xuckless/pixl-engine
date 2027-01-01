@@ -33,6 +33,8 @@
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
   frame of many triangles in less time.
+* **Straight edges:** a path's straight side is one edge however long, not a piece every
+  two pixels, so shapes, letters and extruded text have far fewer to walk.
 * **Zooming a drawing:** a gradient is painted only where its shape can show, not
   over the whole page.
 * **With a render cache, only what changed is made again:** a source's whole picture is

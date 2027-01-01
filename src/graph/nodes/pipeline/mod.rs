@@ -423,38 +423,35 @@ pub(crate) fn ingest(
     )?;
     // A stated space PIXL defines builds no profile: this runs each frame.
     let entry = cms::Entry::of(&resolved, known.as_ref(), colour_ch)?;
-    let frame =
-        match decoded {
-            Decoded::Image(img) if img.depth == Depth::F32 => {
-                FloatFrame::from_f32_image(img, threads)
-            }
-            Decoded::Image(img) => {
-                let (samples, alpha) = if resize::has_alpha(img.channels) {
-                    let (samples, alpha) =
-                        resize::split_alpha(&img.data, img.channels, img.depth, threads);
-                    (samples.into_owned(), alpha)
-                } else {
-                    (img.data, None)
-                };
-                let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
-                    entry.linearise(piece, colour_ch, img.depth, threads)
-                })?;
-                return Ok(ImageValue::new(
-                    rect,
-                    colour_ch,
-                    Pixels::Cpu(lin),
-                    alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
-                    state,
-                )
-                .on_planes(planes)
-                .on_primaries(frame_primaries.unwrap_or([
-                    [1.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                ])));
-            }
-            Decoded::Float(f) => f,
-        };
+    let frame = match decoded {
+        Decoded::Image(img) if img.depth == Depth::F32 => FloatFrame::from_f32_image(img, threads),
+        Decoded::Image(img) => {
+            let (samples, alpha) = if resize::has_alpha(img.channels) {
+                let (samples, alpha) =
+                    resize::split_alpha(&img.data, img.channels, img.depth, threads);
+                (samples.into_owned(), alpha)
+            } else {
+                (img.data, None)
+            };
+            let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
+                entry.linearise(piece, colour_ch, img.depth, threads)
+            })?;
+            return Ok(ImageValue::new(
+                rect,
+                colour_ch,
+                Pixels::Cpu(lin),
+                alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
+                state,
+            )
+            .on_planes(planes)
+            .on_primaries(frame_primaries.unwrap_or([
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ])));
+        }
+        Decoded::Float(f) => f,
+    };
     let mut lin = frame.colour;
     entry.float_move(colour_ch)?.apply(&mut lin, threads)?;
     Ok(ImageValue::new(

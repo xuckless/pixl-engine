@@ -386,6 +386,8 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 do not walk every segment at every pixel. One CPU function files the segments
 by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
 
+- A straight segment (its handles on its ends) stays one edge; a curve is cut
+  into chords of about two pixels, 64 at most.
 - A path is flattened once: a `Geometry` value keeps its outline (and each
   subpath's box) from the first reader on, and fills, strokes, `path_ink`,
   `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is

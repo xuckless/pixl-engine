@@ -2419,8 +2419,12 @@ fn cubics(sp: &Subpath) -> impl Iterator<Item = [[f64; 2]; 4]> + '_ {
     })
 }
 
-/// How many chords a segment is flattened into.
+/// How many chords a segment is flattened into: one where its handles lie on
+/// its ends, which makes it straight.
 fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
+    if c1 == p0 && c2 == p1 {
+        return 1;
+    }
     let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
     ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize
 }
@@ -2438,8 +2442,8 @@ pub(crate) fn outline_bytes(path: &VectorPath) -> usize {
         .sum()
 }
 
-/// Every subpath of `path` as a polyline: each cubic cut into chords of about
-/// two pixels, 1 to 64 of them. A [`crate::graph::Geometry`] keeps it.
+/// Every subpath of `path` as a polyline: a straight segment whole, any other
+/// cubic cut into chords of about two pixels, 1 to 64 of them. A [`crate::graph::Geometry`] keeps it.
 pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
     path.subpaths
         .iter()

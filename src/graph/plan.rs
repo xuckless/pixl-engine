@@ -779,9 +779,8 @@ impl<'r> Run<'r> {
                 let boxes = points.map(|q| [q.map(f64::from); 2]);
                 path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
             };
-            let on = |port: usize| -> Option<Rect> {
-                marked[read().find(|(s, _)| s.port == port)?.1]
-            };
+            let on =
+                |port: usize| -> Option<Rect> { marked[read().find(|(s, _)| s.port == port)?.1] };
             let ink = i.op.ink().filter(|_| stated(i.at.0));
             let mark = ink.and_then(|ink| lies(ink, path, on));
             marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
@@ -930,7 +929,10 @@ impl<'r> Run<'r> {
         for (n, i) in order.iter().enumerate() {
             let uid = i.at.0;
             let varies = i.varies
-                || i.srcs.iter().filter_map(|s| s.param.as_ref()).any(|d| d.varies)
+                || i.srcs
+                    .iter()
+                    .filter_map(|s| s.param.as_ref())
+                    .any(|d| d.varies)
                 || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
@@ -1173,10 +1175,8 @@ impl<'r> Run<'r> {
                             continue;
                         }
                         if stated[m].is_none() {
-                            let of: Vec<Option<Stated>> = places[m]
-                                .iter()
-                                .map(|k| stated[(*k)?].flatten())
-                                .collect();
+                            let of: Vec<Option<Stated>> =
+                                places[m].iter().map(|k| stated[(*k)?].flatten()).collect();
                             // A pinned value is the caller's, whatever the
                             // node would state.
                             stated[m] = Some(match stood[m].pinned {
@@ -1191,10 +1191,8 @@ impl<'r> Run<'r> {
                         break;
                     }
                 }
-                let of: Vec<Option<Stated>> = places[n]
-                    .iter()
-                    .map(|k| stated[(*k)?].flatten())
-                    .collect();
+                let of: Vec<Option<Stated>> =
+                    places[n].iter().map(|k| stated[(*k)?].flatten()).collect();
                 hides[n] = c.covers(&cx_of(n), &of, asked);
             }
             if hides[n] {
@@ -1509,10 +1507,7 @@ impl<'r> Run<'r> {
                                 uses[m] == 1,
                             ),
                             (None, None) => {
-                                return Err(PixlError::invariant(
-                                    &field,
-                                    "an input has no place",
-                                ));
+                                return Err(PixlError::invariant(&field, "an input has no place"));
                             }
                         };
                         ins.push((s.port, d));
