@@ -10,7 +10,8 @@
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
 //! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`,
 //! `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`, `liquify`,
-//! `heal_brush`, `clone_brush`, `smudge`, `type_text`; none named
+//! `heal_brush`, `clone_brush`, `smudge`, `type_text`, `pdf_open`, `pdf_view`,
+//! `svg_open`, `svg_view`, `psd_open`, `text_page`; none named
 //! is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
@@ -57,6 +58,8 @@
 
 #[path = "../tests/common/font.rs"]
 mod font;
+#[path = "sessions/pages.rs"]
+mod pages;
 #[path = "sessions/photoshop.rs"]
 mod photoshop;
 #[path = "sessions/video.rs"]
@@ -2472,7 +2475,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 25] = [
+const SESSIONS: [(&str, Session); 31] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2498,6 +2501,12 @@ const SESSIONS: [(&str, Session); 25] = [
     ("clone_brush", photoshop::clone_brush),
     ("smudge", photoshop::smudge),
     ("type_text", photoshop::type_text),
+    ("pdf_open", pages::pdf_open),
+    ("pdf_view", pages::pdf_view),
+    ("svg_open", pages::svg_open),
+    ("svg_view", pages::svg_view),
+    ("psd_open", pages::psd_open),
+    ("text_page", pages::text_page),
 ];
 
 fn main() -> Res<()> {
