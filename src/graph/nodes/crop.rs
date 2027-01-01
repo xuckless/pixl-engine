@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Stated, Value,
-    ValueType,
+    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Stated, Value, ValueType,
 };
 
 /// The input's pixels inside `rect` (canvas pixels, may be anywhere; the part

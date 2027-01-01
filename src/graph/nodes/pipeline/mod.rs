@@ -261,11 +261,7 @@ pub(crate) fn entered(
             SourceColour::Embedded | SourceColour::Stated { .. } | SourceColour::Hlg { .. },
         ) => crate::color::master::MAX_NITS,
     };
-    let headroom = if hlg {
-        peak
-    } else {
-        peak_nits.unwrap_or(peak)
-    };
+    let headroom = if hlg { peak } else { peak_nits.unwrap_or(peak) };
     Ok((display(Some(headroom), true), Some((cicp, peak))))
 }
 

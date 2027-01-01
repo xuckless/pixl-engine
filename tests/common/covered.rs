@@ -128,12 +128,54 @@ pub fn a_covered_picture_is_not_made(placement: &Placement) {
     let cases = [
         ("plain", 1.0, CANVAS, 1.0, normal, 1.0, false, CANVAS, true),
         ("region", 1.0, short, 1.0, normal, 1.0, false, inside, true),
-        ("pixel short", 1.0, short, 1.0, normal, 1.0, false, CANVAS, false),
-        ("faded", 1.0, CANVAS, 1.0, normal, 0.999, false, CANVAS, false),
-        ("multiply", 1.0, CANVAS, 1.0, BlendMode::Multiply, 1.0, false, CANVAS, false),
+        (
+            "pixel short",
+            1.0,
+            short,
+            1.0,
+            normal,
+            1.0,
+            false,
+            CANVAS,
+            false,
+        ),
+        (
+            "faded", 1.0, CANVAS, 1.0, normal, 0.999, false, CANVAS, false,
+        ),
+        (
+            "multiply",
+            1.0,
+            CANVAS,
+            1.0,
+            BlendMode::Multiply,
+            1.0,
+            false,
+            CANVAS,
+            false,
+        ),
         ("masked", 1.0, CANVAS, 1.0, normal, 1.0, true, CANVAS, false),
-        ("over alpha", 1.0, CANVAS, 0.5, normal, 1.0, false, CANVAS, false),
-        ("under alpha", 0.5, CANVAS, 1.0, normal, 1.0, false, CANVAS, false),
+        (
+            "over alpha",
+            1.0,
+            CANVAS,
+            0.5,
+            normal,
+            1.0,
+            false,
+            CANVAS,
+            false,
+        ),
+        (
+            "under alpha",
+            0.5,
+            CANVAS,
+            1.0,
+            normal,
+            1.0,
+            false,
+            CANVAS,
+            false,
+        ),
     ];
     for (name, below, rect, alpha, mode, opacity, masked, roi, unmade) in cases {
         let graph = || {
@@ -149,7 +191,11 @@ pub fn a_covered_picture_is_not_made(placement: &Placement) {
                 over(5, mode, opacity, &inputs),
             ];
             if masked {
-                nodes.push(node(6, NodeKind::AlphaToPlane(AlphaToPlane {}), &[("image", 1)]));
+                nodes.push(node(
+                    6,
+                    NodeKind::AlphaToPlane(AlphaToPlane {}),
+                    &[("image", 1)],
+                ));
             }
             nodes
         };
@@ -157,7 +203,10 @@ pub fn a_covered_picture_is_not_made(placement: &Placement) {
         let (_, bits, nodes) = run(5, roi, None);
         let made = |uid| nodes.iter().any(|n| n.uid == Uid(uid));
         assert_eq!(!made(3), unmade, "{name}");
-        let top = nodes.iter().find(|n| n.uid == Uid(5)).expect("the composite");
+        let top = nodes
+            .iter()
+            .find(|n| n.uid == Uid(5))
+            .expect("the composite");
         assert_eq!(
             top.detail.as_deref() == Some("covers what is under it"),
             unmade,
