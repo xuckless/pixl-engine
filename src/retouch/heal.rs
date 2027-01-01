@@ -528,11 +528,9 @@ fn largest_residual<const CH: usize>(level: &mut Level<CH>, team: &mut Team) -> 
     for c in 0..2 {
         let diag = &level.diag[c];
         let largest = team.max_over(&mut level.r[c][..diag.len()], MIN_PER_RUN, |first, run| {
-            run.iter()
-                .zip(&diag[first..])
-                .fold(0f64, |worst, (r, &a)| {
-                    r.iter().fold(worst, |worst, s| worst.max(s.abs() / a))
-                })
+            run.iter().zip(&diag[first..]).fold(0f64, |worst, (r, &a)| {
+                r.iter().fold(worst, |worst, s| worst.max(s.abs() / a))
+            })
         });
         worst = worst.max(largest);
     }

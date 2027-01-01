@@ -1346,7 +1346,17 @@ pub(crate) fn device(
         .filter(|_| !held.maps)
         .map(|p| {
             cancel.check(field)?;
-            device_view(&draws, &mats, (&[], &[]), p, origin, square, threads, most, field)
+            device_view(
+                &draws,
+                &mats,
+                (&[], &[]),
+                p,
+                origin,
+                square,
+                threads,
+                most,
+                field,
+            )
         })
         .collect::<Result<_, PixlError>>()?;
     let faces = if held.faces {
@@ -2294,8 +2304,14 @@ mod tests {
             ("across tiles", [[3.3, 2.7], [5.1, 40.4], [37.2, 21.9]]),
             // Its box ends inside a pixel and on a tile's edge.
             ("a sliver", [[15.2, 1.3], [16.0, 1.6], [15.9, 30.7]]),
-            ("inside a pixel", [[20.05, 20.05], [20.1, 20.9], [20.9, 20.1]]),
-            ("off the frame", [[-30.5, -10.5], [10.5, 70.5], [60.5, 12.5]]),
+            (
+                "inside a pixel",
+                [[20.05, 20.05], [20.1, 20.9], [20.9, 20.1]],
+            ),
+            (
+                "off the frame",
+                [[-30.5, -10.5], [10.5, 70.5], [60.5, 12.5]],
+            ),
         ];
         for (name, corners) in cases {
             let mesh = MeshGeometry {
@@ -2322,8 +2338,7 @@ mod tests {
                         let [a, b] = [corners[k], corners[(k + 1) % 3]].map(|c| c.map(f64::from));
                         (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
                     });
-                    let inside =
-                        turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0);
+                    let inside = turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0);
                     let d = [(x % 16) as f32 + o[0] as f32, (y % 16) as f32 + o[1] as f32];
                     let covered = (words[list]..words[list + 2]).any(|n| {
                         let e = view.entries as usize + n as usize * ENTRY_WORDS;

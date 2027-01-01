@@ -1254,9 +1254,8 @@ mod tests {
                     let ([x, y], [w, h], per) = view;
                     let rect = Rect::new(x, y, w, h);
                     let one = Threads::Scoped(1);
-                    let tiled =
-                        Stroke::new(&flats, &s, (rect, per), &one, Cancel::NONE, "stroke")
-                            .expect("lists");
+                    let tiled = Stroke::new(&flats, &s, (rect, per), &one, Cancel::NONE, "stroke")
+                        .expect("lists");
                     for p in centres(view) {
                         assert_eq!(
                             tiled.coverage(p).to_bits(),
@@ -1277,8 +1276,17 @@ mod tests {
             square(PathOp::Combine, [200.0, 200.0], 10.0),
         ]);
         let view = (Rect::new(0, 0, 256, 256), [1.0, 1.0]);
-        let tiled =
-            Fill::new(&flats, FillRule::NonZero, false, view, Cancel::NONE, "fill").expect("lists");
+        let one = Threads::Scoped(1);
+        let tiled = Fill::new(
+            &flats,
+            FillRule::NonZero,
+            false,
+            view,
+            &one,
+            Cancel::NONE,
+            "fill",
+        )
+        .expect("lists");
         assert_eq!(tiled.tiles.at([0.5, 0.5]).count(), 0);
         assert_eq!(tiled.tiles.at([205.5, 7.5]).count(), 1);
     }

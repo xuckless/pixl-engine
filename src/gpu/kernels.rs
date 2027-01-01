@@ -2263,8 +2263,7 @@ fn vector(
         Cover::Stroke(s) => {
             let lists = match path {
                 Some(p) => {
-                    let tiled =
-                        Stroke::new(p.outline(), s, view, &threads, cx.cancel, cx.field)?;
+                    let tiled = Stroke::new(p.outline(), s, view, &threads, cx.cancel, cx.field)?;
                     Some(tiled.packed(cx.field)?)
                 }
                 None => None,

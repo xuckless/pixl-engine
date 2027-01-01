@@ -80,11 +80,7 @@ mod dev {
             match self.never {}
         }
 
-        pub(crate) fn for_writing(
-            &mut self,
-            _: u64,
-            _: &str,
-        ) -> Result<Arc<GpuBuffer>, PixlError> {
+        pub(crate) fn for_writing(&mut self, _: u64, _: &str) -> Result<Arc<GpuBuffer>, PixlError> {
             match self.never {}
         }
 

@@ -12,12 +12,12 @@
 //!
 //! Stated limits, beside each operation:
 //!
-//! - [`boolean`] is **resolution-dependent**: both fills are sampled on
+//! - [`boolean_outlines`] is **resolution-dependent**: both fills are sampled on
 //!   an axis-aligned grid at the caller's resolution and the result is
 //!   traced by marching squares. It is the honest tractable boolean
 //!   here, not an exact arrangement (craft-libs' `pathops` computes the
 //!   exact one); fine features thinner than a grid cell can vanish.
-//! - [`offset_path`] does **no self-intersection cleanup**: a tight
+//! - [`offset_outline`] does **no self-intersection cleanup**: a tight
 //!   concave offset may self-intersect and is emitted as-is.
 //! - [`rounded_corners`] rounds the flattened polyline's vertices, so a
 //!   smooth curve's flattening points are filleted like any other
@@ -1135,16 +1135,7 @@ pub fn arrowhead(
 /// Open subpaths have no offset here and are omitted. No self-intersection
 /// cleanup: a tight inward offset of a concave corner can cross itself
 /// and is emitted as-is (rasterise it knowing that). `distance` must be
-/// finite.
-pub fn offset_path(
-    path: &VectorPath,
-    distance: f32,
-    join: LineJoin,
-) -> Result<VectorPath, PixlError> {
-    offset_outline(path, &flatten(path), distance, join)
-}
-
-/// [`offset_path`] of a path already flattened.
+/// finite. `flats` is the path flattened.
 pub(crate) fn offset_outline(
     path: &VectorPath,
     flats: &[Flat],
@@ -1213,7 +1204,7 @@ fn is_hole(flats: &[Flat], comp: &std::ops::Range<usize>, probe: P, rule: DocFil
 
 // ── Booleans by raster + marching squares ──────────────────────────────
 
-/// How two filled paths combine in [`boolean`].
+/// How two filled paths combine in [`boolean_outlines`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BoolOp {
@@ -1227,7 +1218,7 @@ pub enum BoolOp {
     Xor,
 }
 
-/// The grid cap for [`boolean`]: nodes (not cells) a call may sample.
+/// The grid cap for [`boolean_outlines`]: nodes (not cells) a call may sample.
 const MAX_BOOLEAN_NODES: usize = 8_388_608;
 
 /// Four directions round a node, turned off the axes and diagonals so that
@@ -1256,19 +1247,6 @@ const AROUND: [P; 4] = [[1.0, 0.37], [-0.37, 1.0], [-1.0, -0.37], [0.37, -1.0]];
 /// a grid cell (a hairline sliver, a sharp spike) can shrink, vanish,
 /// or change topology, and diagonal edges come back faceted at the
 /// grid pitch. It is not an exact arrangement.
-pub fn boolean(
-    a: &VectorPath,
-    b: &VectorPath,
-    op: BoolOp,
-    resolution: f32,
-    threads: usize,
-    cancel: Cancel<'_>,
-) -> Result<VectorPath, PixlError> {
-    let (flats_a, flats_b) = (flatten(a), flatten(b));
-    boolean_outlines((a, &flats_a), (b, &flats_b), op, resolution, threads, cancel)
-}
-
-/// [`boolean`] of paths already flattened, each given with its outline.
 pub(crate) fn boolean_outlines(
     (a, flats_a): (&VectorPath, &[Flat]),
     (b, flats_b): (&VectorPath, &[Flat]),

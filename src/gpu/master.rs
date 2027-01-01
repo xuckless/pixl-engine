@@ -556,15 +556,10 @@ pub(crate) fn gamut_compression(g: &GamutCompression, cx: &GpuCx) -> Result<GpuK
                             line: Some(format!("reach {reach} (measured)")),
                         })
                     });
-                    measured(
-                        steps,
-                        bins,
-                        then,
-                        move |moved, g| match guard {
-                            false => format!("{moved} pixels moved"),
-                            true => format!("{moved} pixels moved, {g} guarded"),
-                        },
-                    )
+                    measured(steps, bins, then, move |moved, g| match guard {
+                        false => format!("{moved} pixels moved"),
+                        true => format!("{moved} pixels moved, {g} guarded"),
+                    })
                 }
             };
             Ok((program, report("gamut compression".to_string(), false)))

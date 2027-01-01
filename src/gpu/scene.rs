@@ -132,11 +132,7 @@ fn fields(
         .u("taps", taps.len() as u32)
         .array(
             "offsets",
-            &taps
-                .iter()
-                .flatten()
-                .map(|v| *v as f32)
-                .collect::<Vec<_>>(),
+            &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
         )
 }
 

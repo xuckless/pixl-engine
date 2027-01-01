@@ -68,14 +68,8 @@ impl Op for VectorStroke {
         let (opacity, s) = (self.stroke.opacity, &self.stroke);
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
         let view = (rect, proxy.per_canvas);
-        let tiled = vector_tiles::Stroke::new(
-            path.outline(),
-            s,
-            view,
-            &cx.threads,
-            cx.cancel,
-            &cx.field,
-        )?;
+        let tiled =
+            vector_tiles::Stroke::new(path.outline(), s, view, &cx.threads, cx.cancel, &cx.field)?;
         let cov = coverage_from(rect, &proxy, &cx.threads, |p| tiled.coverage(p) * opacity);
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
     }

@@ -102,7 +102,11 @@ impl Device {
             return self.forget(&buffer);
         }
         spare.bytes += buffer.size();
-        spare.free.entry(buffer.size() / 4).or_default().push(buffer);
+        spare
+            .free
+            .entry(buffer.size() / 4)
+            .or_default()
+            .push(buffer);
     }
 
     /// A kept buffer of `room` words.
