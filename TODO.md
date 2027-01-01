@@ -204,6 +204,10 @@ Numbers in place of hopes. None of these has ever been measured.
 | A ten-layer 4K comp, played | 33.3 ms (30 a second) |
 | A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart |
 | The same at 1080p, under a grade | 16.7 ms (60 a second) |
+| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) |
+| 3D layers, lights and a camera in a played 1080p comp | 33.3 ms (30 a second) |
+| A PDF or design page, first shown | 200 ms |
+| The same page, scrolled and zoomed | 16.7 ms (60 a second) |
 | 32 voices with effects, live | under half of a 128-frame block |
 
 A picture passes when the rate holds over the whole run **and** 99 frames in 100 come
@@ -246,6 +250,8 @@ where it says "known".
   its speed: sampled from outside once a second, from `vector_live` on.
 - The start: from opening the engine to the first picture.
 - An M2 Pro, then a phone.
+- 3D inside a comp, a PDF, an SVG, a PSD and a page of text: sessions being written.
+- A scene built by hand: a mesh added, moved and given another material.
 
 Not speed, found on the way: `roster_golden` uses a picture that states no colour and
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
