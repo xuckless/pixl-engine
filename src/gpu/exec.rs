@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
-use super::spec::{CHECK, FRAME_EGRESS, ParityClass};
+use super::spec::{CHECK, FRAME_EGRESS, ParityClass, STAMPS};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
 use crate::graph::{ImageValue, NodeKey, Pixels, PlaneValue, Rect, Uid, Value, under};
@@ -93,6 +93,17 @@ mod dev {
         }
 
         pub(crate) fn dispatch(&mut self, _: &Dispatch<'_>) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn stamp(
+            &mut self,
+            _: &Arc<GpuBuffer>,
+            _: &Arc<GpuBuffer>,
+            _: Vec<u32>,
+            _: &[u32],
+            _: [u32; 4],
+        ) -> Result<(), PixlError> {
             match self.never {}
         }
 
@@ -822,6 +833,17 @@ impl Exec {
                         tmp: &tmp,
                         flags: &flags,
                     })?;
+                }
+                Step::Stamp(s) => {
+                    parity = parity.max(STAMPS.parity);
+                    let (from, source) = pick(&s.from)?;
+                    let mut head = desc(out, dst.shape.layout, field)?.to_vec();
+                    head.extend(desc(source.rect, source.layout, field)?);
+                    head.extend(&s.common);
+                    // In the picture's own pixels: the area lies inside it.
+                    let (a, x, y) = (s.area, out.x, out.y);
+                    let area = [a.x - x, a.y - y, a.right() - x, a.bottom() - y].map(|v| v as u32);
+                    self.rec.stamp(&dst.buffer, from, head, &s.record, area)?;
                 }
                 Step::Grade(g) => {
                     parity = parity.max(g.parity);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 use super::mirror::{self, Pipe};
-use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec};
+use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Step, Touch, Way, grid, reword,
@@ -666,6 +666,31 @@ struct Chain {
     words: Vec<u32>,
 }
 
+/// A stamps run's tile, pixels a side (`tpl_stamps.wgsl`).
+const STAMP_TILE: u32 = 32;
+
+/// A run of stamps still taking records (`tpl_stamps.wgsl`).
+struct Stamps {
+    /// The picture drawn on.
+    on: Arc<GpuBuffer>,
+    /// The source's picture.
+    from: Arc<GpuBuffer>,
+    /// The picture's and the source's descriptors, then the kernel's fields:
+    /// what every record of the run shares.
+    head: Vec<u32>,
+    records: Vec<u32>,
+    /// The tiles each record touches: x0, y0, x1, y1, half open.
+    spans: Vec<[u32; 4]>,
+    /// The tiles touched, summed over the records.
+    entries: u64,
+}
+
+/// What still takes work before it is queued.
+enum Open {
+    Chain(Chain),
+    Stamps(Stamps),
+}
+
 /// A render's work on the device, recorded and submitted as late as it can
 /// be: when something is read back, or at the render's end. Consecutive pixel
 /// kernels on one picture join one pass, whichever nodes they come from; the
@@ -690,7 +715,7 @@ pub(crate) struct Recorder {
     scratch: [Arc<GpuBuffer>; 3],
     counters: Arc<GpuBuffer>,
     tallied: u64,
-    chain: Option<Chain>,
+    open: Option<Open>,
     /// This render's free buffers.
     pool: Arc<Pool>,
 }
@@ -716,7 +741,7 @@ impl Recorder {
             // Full from the start: the first program takes a zeroed buffer.
             tallied: counters.floats,
             counters,
-            chain: None,
+            open: None,
             pool,
         })
     }
@@ -753,19 +778,22 @@ impl Recorder {
         std::ptr::eq(buffer.home.as_ptr(), Arc::as_ptr(&self.pool))
     }
 
-    /// The open pass's pictures: the one it writes, and the one it starts
-    /// from.
-    fn open(&self) -> impl Iterator<Item = &Arc<GpuBuffer>> {
-        self.chain
-            .iter()
-            .flat_map(|c| std::iter::once(&c.on).chain(c.from.iter().map(|(b, _)| b)))
+    /// The open pass's or run's pictures: the one it writes, and the one it
+    /// reads.
+    fn drawing(&self) -> impl Iterator<Item = &Arc<GpuBuffer>> {
+        let pictures = match &self.open {
+            None => [None, None],
+            Some(Open::Chain(c)) => [Some(&c.on), c.from.as_ref().map(|(b, _)| b)],
+            Some(Open::Stamps(s)) => [Some(&s.on), Some(&s.from)],
+        };
+        pictures.into_iter().flatten()
     }
 
     /// Whether `buffer` is this render's own and held by nobody but the one
-    /// value asked about (and the open pass), so that value may be written
-    /// over.
+    /// value asked about (and the open pass or run), so that value may be
+    /// written over.
     pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
-        let open = self.open().filter(|b| Arc::ptr_eq(b, buffer)).count();
+        let open = self.drawing().filter(|b| Arc::ptr_eq(b, buffer)).count();
         self.owns(buffer) && Arc::strong_count(buffer) == 1 + open
     }
 
@@ -788,7 +816,8 @@ impl Recorder {
         at: u64,
         bytes: &[u8],
     ) -> Result<(), PixlError> {
-        if self.named.contains(&buffer.buffer) || self.open().any(|b| b.buffer == buffer.buffer) {
+        if self.named.contains(&buffer.buffer) || self.drawing().any(|b| b.buffer == buffer.buffer)
+        {
             self.submit()?;
         }
         let mut to = at * 4;
@@ -848,21 +877,153 @@ impl Recorder {
         }
     }
 
+    fn graph_pipeline(
+        &self,
+        spec: &OpSpec,
+        entry: &str,
+    ) -> Result<wgpu::ComputePipeline, PixlError> {
+        self.session
+            .dev
+            .graph
+            .iter()
+            .find(|(s, e, _)| std::ptr::eq(*s, spec) && *e == entry)
+            .map(|(_, _, p)| p.clone())
+            .ok_or_else(|| {
+                PixlError::invariant("gpu", format!("no pipeline {}::{entry}", spec.name))
+            })
+    }
+
+    /// One picture laid on `on` from `from` through the `stamps` kernel,
+    /// after what is recorded so far: `record` over `area` (`on`'s own
+    /// pixels, x0, y0, x1, y1, half open). It joins the open run where the
+    /// two pictures and `head` are the run's and the run's words still bind;
+    /// else what is open is queued and a run begins.
+    pub(crate) fn stamp(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        from: &Arc<GpuBuffer>,
+        head: Vec<u32>,
+        record: &[u32],
+        area: [u32; 4],
+    ) -> Result<(), PixlError> {
+        let [x0, y0, x1, y1] = area;
+        let span = [
+            x0 / STAMP_TILE,
+            y0 / STAMP_TILE,
+            x1.div_ceil(STAMP_TILE),
+            y1.div_ceil(STAMP_TILE),
+        ];
+        let touched = u64::from(span[2] - span[0]) * u64::from(span[3] - span[1]);
+        let most = (PARAMS_MAX_BYTES as u64).min(self.session.dev.max_binding) / 4;
+        let mut run = match self.open.take() {
+            Some(Open::Stamps(s))
+                if Arc::ptr_eq(&s.on, on)
+                    && Arc::ptr_eq(&s.from, from)
+                    && s.head == head
+                    // At most: a tile and its start for each entry.
+                    && (HEADER + head.len() + 2 + s.records.len() + record.len()) as u64
+                        + 3 * (s.entries + touched)
+                        + 1
+                        <= most =>
+            {
+                s
+            }
+            open => {
+                self.open = open;
+                self.close()?;
+                self.hold(on);
+                self.hold(from);
+                Stamps {
+                    on: on.clone(),
+                    from: from.clone(),
+                    head,
+                    records: Vec::new(),
+                    spans: Vec::new(),
+                    entries: 0,
+                }
+            }
+        };
+        run.records.extend_from_slice(record);
+        run.spans.push(span);
+        run.entries += touched;
+        self.open = Some(Open::Stamps(run));
+        Ok(())
+    }
+
+    /// A run's records binned by tile, their order kept, and queued as one
+    /// dispatch over the tiles that hold any.
+    fn queue_stamps(&mut self, run: Stamps) -> Result<(), PixlError> {
+        // The picture's and the source's descriptors, 7 words each.
+        let (descs, fields) = run.head.split_at(14);
+        let across = descs[2].div_ceil(STAMP_TILE) as usize;
+        let mut count = vec![0u32; across * descs[3].div_ceil(STAMP_TILE) as usize];
+        let tiles_of = move |[x0, y0, x1, y1]: [u32; 4]| {
+            (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y as usize * across + x as usize))
+        };
+        for &span in &run.spans {
+            for t in tiles_of(span) {
+                count[t] += 1;
+            }
+        }
+        // Each tile's count becomes where its next entry goes.
+        let (mut tiles, mut starts, mut total) = (Vec::new(), Vec::new(), 0);
+        for (t, c) in count.iter_mut().enumerate() {
+            let held = *c;
+            if held > 0 {
+                tiles.push(t as u32);
+                starts.push(total);
+                *c = total;
+                total += held;
+            }
+        }
+        starts.push(total);
+        let mut entries = vec![0u32; total as usize];
+        for (r, &span) in run.spans.iter().enumerate() {
+            for t in tiles_of(span) {
+                entries[count[t] as usize] = r as u32;
+                count[t] += 1;
+            }
+        }
+        let mut words = vec![tiles.len() as u32 * STAMP_TILE * STAMP_TILE];
+        words.extend(descs);
+        // Two sources not bound, and the word that is always 0.
+        words.extend([0; 15]);
+        debug_assert_eq!(words.len(), HEADER);
+        words.extend(fields);
+        words.extend([run.spans.len() as u32, tiles.len() as u32]);
+        words.extend(run.records);
+        words.extend(tiles);
+        words.extend(starts);
+        words.extend(entries);
+        let unread = &self.session.dev.unbound_read;
+        // The kernel uses no scratch and counts nothing; its layout binds both.
+        let binds = [
+            &run.on.buffer,
+            &run.from.buffer,
+            unread,
+            unread,
+            &self.scratch[0].buffer,
+            &self.scratch[1].buffer,
+        ]
+        .into_iter()
+        .cloned()
+        .collect();
+        let pipeline = self.graph_pipeline(&STAMPS, "main")?;
+        self.queue(
+            Family::Graph,
+            pipeline,
+            format_args!("{}", STAMPS.name),
+            &words,
+            binds,
+        )
+    }
+
     /// One graph dispatch, after what is recorded so far (WebGPU's rule: a
     /// dispatch's writes are visible to the next). A source a kernel does
     /// not read is bound to the session's stand-in (its descriptor says so).
     pub(crate) fn dispatch(&mut self, d: &Dispatch<'_>) -> Result<(), PixlError> {
         self.close()?;
-        let pipeline = self
-            .session
-            .dev
-            .graph
-            .iter()
-            .find(|(s, e, _)| std::ptr::eq(*s, d.spec) && *e == d.entry)
-            .map(|(_, _, p)| p.clone())
-            .ok_or_else(|| {
-                PixlError::invariant("gpu", format!("no pipeline {}::{}", d.spec.name, d.entry))
-            })?;
+        let pipeline = self.graph_pipeline(d.spec, d.entry)?;
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
                 Bound::Value(b) => self.hold(b),
@@ -903,10 +1064,12 @@ impl Recorder {
         .collect()
     }
 
-    /// The open pass queued: nothing joins it any more.
+    /// The open pass or run queued: nothing joins it any more.
     fn close(&mut self) -> Result<(), PixlError> {
-        let Some(chain) = self.chain.take() else {
-            return Ok(());
+        let chain = match self.open.take() {
+            None => return Ok(()),
+            Some(Open::Stamps(run)) => return self.queue_stamps(run),
+            Some(Open::Chain(chain)) => chain,
         };
         let alpha = chain.from.as_ref().is_some_and(|(_, alpha)| *alpha);
         let mut words = vec![
@@ -943,8 +1106,8 @@ impl Recorder {
                         format!("{} is not over its picture's pixels", step.kernel.name()),
                     ));
                 }
-                let mut chain = match self.chain.take() {
-                    Some(c)
+                let mut chain = match self.open.take() {
+                    Some(Open::Chain(c))
                         if Arc::ptr_eq(&c.on, on)
                             && c.pixels == pixels
                             && touch.follows(c.touch) =>
@@ -952,7 +1115,7 @@ impl Recorder {
                         c
                     }
                     open => {
-                        self.chain = open;
+                        self.open = open;
                         self.close()?;
                         Chain {
                             on: on.clone(),
@@ -974,7 +1137,7 @@ impl Recorder {
                 debug_assert_eq!(record.len(), spec::RECORD_HEADER as usize);
                 chain.words.extend(record);
                 chain.words.extend(step.words);
-                self.chain = Some(chain);
+                self.open = Some(Open::Chain(chain));
                 Ok(())
             }
             Way::Grid => {
@@ -1040,14 +1203,14 @@ impl Recorder {
         if let Some((source, alpha)) = from {
             self.close()?;
             self.hold(source);
-            self.chain = Some(Chain {
+            self.open = Some(Open::Chain(Chain {
                 on: on.clone(),
                 from: Some((source.clone(), alpha)),
                 pixels,
                 touch: Touch::Nothing,
                 names: Vec::new(),
                 words: Vec::new(),
-            });
+            }));
         }
         let tallies = std::mem::take(&mut program.tallies);
         let counters = self.counters.clone();

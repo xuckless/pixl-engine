@@ -927,7 +927,8 @@ template's own fields, packed before a spec's, name the `Sampler`:
 point whose every tap is clear writes zeros without any),
 `BilinearClamp` effects' straight bilinear, `BilinearTransparent`
 CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
-two-pass convolution, alpha premultiplied), Mosaic (a RAW develop's
+two-pass convolution, alpha premultiplied), Stamps (a run of placed
+pictures laid on one picture, "Batching" below), Mosaic (a RAW develop's
 kernels: `kernel(i)`, with the filter array, the area and the white
 balance as the template's fields). A step states its thread count
 (`Threads::Destination` or `Count(n)`). The grade family
@@ -998,6 +999,19 @@ counters come back with whatever is read next, never on their own.
   of one pixel, and neighbouring ones are run by the generated `chain`
   entry: one dispatch, a record an op, whichever node each came from. A
   kernel that reads its neighbours ends the chain.
+- *One dispatch for a run of moved layers.* A `Place` read only by a
+  `Composite` as its `over`, laid on a picture with no mask, both on the
+  device, is a *stamp* where validation is off: it is not made by itself
+  (its report says "drawn with its reader"), and the composite samples the
+  source as it lays it. Composites that stamp one source onto one picture
+  with one resampler, blend mode and space, one after another, are one
+  dispatch of the `stamps` kernel: their records are binned by 32-pixel
+  tiles, order kept, and each pixel's running colour stays in a register from
+  layer to layer. The taps and the source-over are `Place`'s and
+  `Composite`'s own, so the bits are theirs. Any other dispatch, a write, a
+  readback or a submit ends the run. With a cache only a layer that moved is
+  stamped: a `Place` whose key the render before also asked for is made, and
+  kept.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;

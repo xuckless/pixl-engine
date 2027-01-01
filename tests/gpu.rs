@@ -3091,6 +3091,212 @@ fn placed_layers_hold_parity() {
     check_requests(cases);
 }
 
+/// A layer of [`sprite_request`]: which source it places (node 1 or 2), where
+/// the source's centre lands, its turn in degrees, its size, and its blend.
+struct Sprite {
+    source: u64,
+    at: [f64; 2],
+    turn: f64,
+    scale: f64,
+    mode: BlendMode,
+}
+
+/// `layers` over an opaque picture (node 3): layer `k` is transform `100 + k`,
+/// `Place` `200 + k` and `Composite` `300 + k`, whose output is the last.
+fn sprite_request(
+    session: &Arc<GpuSession>,
+    resampler: Resampler,
+    layers: &[Sprite],
+) -> RenderRequest {
+    let sources = [
+        (1, "a", PixelAlpha::Straight, 4, 0.0),
+        (2, "b", PixelAlpha::Straight, 4, 1.0),
+        (3, "under", PixelAlpha::None, 3, 0.5),
+    ];
+    let mut nodes: Vec<Node> = sources
+        .iter()
+        .map(|&(id, key, alpha, ..)| {
+            let kind = NodeKind::PixelSource(PixelSource {
+                key: key.into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                range: SignalRange::Full,
+                alpha,
+            });
+            node(id, kind, &[])
+        })
+        .collect();
+    let mut top = 3;
+    for (k, layer) in (0..).zip(layers) {
+        nodes.push(node(
+            100 + k,
+            NodeKind::Transform3(transform3::Transform3 {
+                translate: [layer.at[0], layer.at[1], 0.0],
+                rotate: [0.0, 0.0, layer.turn],
+                scale: [layer.scale, layer.scale, 1.0],
+                anchor: [f64::from(PW) * 0.5, f64::from(PH) * 0.5, 0.0],
+            }),
+            &[],
+        ));
+        nodes.push(node(
+            200 + k,
+            NodeKind::Place(place::Place { resampler }),
+            &[("image", layer.source), ("transform", 100 + k)],
+        ));
+        nodes.push(node(
+            300 + k,
+            NodeKind::Composite(composite::Composite {
+                blend: Blend {
+                    mode: layer.mode,
+                    space: GradeSpace::LinearWorking,
+                },
+                opacity: 0.8,
+            }),
+            &[("under", top), ("over", 200 + k)],
+        ));
+        top = 300 + k;
+    }
+    let Placement::Gpu(gpu) = on(session) else {
+        panic!("on() is a whole-GPU placement");
+    };
+    let placement = Placement::PerNode {
+        gpu,
+        cpu_nodes: [1, 2, 3].map(Uid).to_vec(),
+    };
+    let mut req = request_at(graph(nodes, top), placement, Time::ZERO);
+    for (_, key, _, channels, phase) in sources {
+        req.resources
+            .pixels
+            .insert(key.into(), picture(channels, phase));
+    }
+    req
+}
+
+/// The first output's colour and alpha as bits, and each node's report line
+/// and cache hit.
+#[allow(clippy::type_complexity)]
+fn drawn(req: RenderRequest) -> (Vec<u32>, Vec<u32>, Vec<(Uid, bool, bool)>) {
+    let report = pixl_engine::graph::render(req).expect("renders");
+    let Value::Image(img) = &report.outputs[0].1 else {
+        panic!("an image");
+    };
+    let bits = |p: &Pixels| -> Vec<u32> {
+        let samples = p.cpu().expect("read back");
+        samples.iter().map(|v| v.to_bits()).collect()
+    };
+    let nodes = report.nodes.iter().map(|n| {
+        let stamped = n.detail.as_deref() == Some("drawn with its reader");
+        (n.uid, stamped, n.cache_hit)
+    });
+    (
+        bits(&img.rgb),
+        bits(img.alpha.as_ref().expect("alpha")),
+        nodes.collect(),
+    )
+}
+
+/// Thirty overlapping layers, turned and scaled, whose sources and blends
+/// change along the stack, are stamped (with validation off) into the very
+/// bits their places make when each is made by itself, being an output too;
+/// a region is that picture, cut.
+#[test]
+fn stamped_layers_are_the_placed_ones() {
+    let Some(s) = open() else { return };
+    let layers: Vec<Sprite> = (0..30u32)
+        .map(|k| Sprite {
+            source: u64::from(1 + k / 3 % 2),
+            at: [f64::from(k * 29 % PW) + 0.25, f64::from(k * 17 % PH) + 0.5],
+            turn: f64::from(k * 37 % 360),
+            scale: 0.3 + 0.15 * f64::from(k % 7),
+            mode: [BlendMode::Normal, BlendMode::Multiply, BlendMode::Dissolve]
+                [(k / 10) as usize],
+        })
+        .collect();
+    let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
+    let stamps = if validated() { 0 } else { layers.len() };
+    for resampler in [
+        Resampler::Nearest,
+        Resampler::Bilinear,
+        Resampler::CatmullRom,
+        Resampler::Lanczos3,
+    ] {
+        let request = |roi| {
+            let mut req = sprite_request(&s, resampler, &layers);
+            req.roi = Some(roi);
+            req
+        };
+        let mut alone = request(canvas);
+        for k in 0..layers.len() as u64 {
+            let name = format!("place{k}");
+            alone.graph.outputs.push(Output {
+                name: name.clone(),
+                from: Uid(u128::from(200 + k)),
+            });
+            alone.outputs.push(name);
+        }
+        let (rgb, alpha, nodes) = drawn(alone);
+        assert!(!nodes.iter().any(|n| n.1), "{resampler:?}");
+        let cut = |v: &[u32], channels: usize| -> Vec<u32> {
+            v.chunks(PW as usize * channels)
+                .skip(region.y as usize)
+                .take(region.height as usize)
+                .flat_map(|row| {
+                    &row[region.x as usize * channels..region.right() as usize * channels]
+                })
+                .copied()
+                .collect()
+        };
+        for (roi, want) in [
+            (canvas, (rgb.clone(), alpha.clone())),
+            (region, (cut(&rgb, 3), cut(&alpha, 1))),
+        ] {
+            let (rgb, alpha, nodes) = drawn(request(roi));
+            assert!((rgb, alpha) == want, "{resampler:?} {roi:?}");
+            assert_eq!(
+                nodes.iter().filter(|n| n.1).count(),
+                stamps,
+                "{resampler:?} {roi:?}"
+            );
+        }
+        check_requests(vec![(format!("stamps_{resampler:?}"), request(canvas))]);
+    }
+}
+
+/// With a cache, a layer is stamped the first time it is seen, made and kept
+/// the second time it stands still, and a hit the third; one that moves is
+/// stamped each time. Validation makes every layer by itself.
+#[test]
+fn a_still_layer_is_kept_and_a_moving_one_stamped() {
+    let Some(s) = open() else { return };
+    let cache = RenderCache::new(1 << 24);
+    let sprite = |source, x| Sprite {
+        source,
+        at: [x, 30.0],
+        turn: 11.0,
+        scale: 0.7,
+        mode: BlendMode::Normal,
+    };
+    let still = if validated() {
+        [(false, false), (false, true), (false, true)]
+    } else {
+        [(true, false), (false, false), (false, true)]
+    };
+    for (k, want) in still.into_iter().enumerate() {
+        let layers = [sprite(1, 20.0 + 5.0 * k as f64), sprite(2, 60.0)];
+        let request = || sprite_request(&s, Resampler::Bilinear, &layers);
+        let mut cached = request();
+        cached.cache = Some(cache.clone());
+        let (rgb, alpha, nodes) = drawn(cached);
+        let of = |uid: u128| {
+            let n = nodes.iter().find(|n| n.0 == Uid(uid)).expect("reported");
+            (n.1, n.2)
+        };
+        assert_eq!(of(200), (!validated(), false), "render {k}");
+        assert_eq!(of(201), want, "render {k}");
+        let (fresh_rgb, fresh_alpha, _) = drawn(request());
+        assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "render {k}");
+    }
+}
+
 /// One node a case: its name, itself, and its inputs by port.
 type Inputs = Vec<(&'static str, u64)>;
 type Case = (&'static str, NodeKind, Inputs);

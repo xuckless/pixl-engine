@@ -513,7 +513,7 @@ pub(crate) fn deep_flatten(d: &DeepFlatten, cx: &GpuCx) -> Result<GpuKernel, Pix
     }
     let mut blends: Vec<u32> = Vec::new();
     for b in &deep.blends {
-        let fields = match blend_words(b, &d.colour)? {
+        let fields = match blend_words(b, "inputs", false, &d.colour)? {
             Ok(words) => words,
             Err(why) => return Ok(GpuKernel::none(why)),
         };

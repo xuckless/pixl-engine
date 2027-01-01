@@ -40,6 +40,7 @@
   triangles. On the GPU a triangle is read only where it covers, a pixel's samples are
   taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
   back to the host.
+* **A run of moved layers is drawn by one GPU command.**
 * **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
   GPU feather is now the CPU's bit for bit.
 * **GPU layers** hold six weights an axis where nothing is made smaller.

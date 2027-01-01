@@ -17,16 +17,18 @@ use super::curve::{self, Curve};
 use super::kind::Written;
 use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
+use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, Op, Pictures, PlanCx, PlanIn,
-    PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
+    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op, Pictures,
+    PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, grades, refusal, resized,
+    Buf, GpuCx, GpuKernel, GpuWork, Layout, Stamp, Step, cut, cut_layout, grades, laid, refusal,
+    resized,
 };
 use crate::gpu::spec::ParityClass;
 use crate::limits::{Cap, Limits};
@@ -71,7 +73,7 @@ impl Done {
 /// curves resolved at its time.
 enum KindOf {
     Stated,
-    Resolved(Box<super::NodeKind>),
+    Resolved(Box<NodeKind>),
 }
 
 /// One edge of an instance: the op's port, the producing instance (after
@@ -382,6 +384,15 @@ impl<'r> Run<'r> {
 
     fn output_of(&self, uid: Uid) -> ValueType {
         self.g.base[self.g.index[&uid]].output()
+    }
+
+    /// `i`'s payload as it was built: the stated one, or its curves'
+    /// resolution.
+    fn kind<'a>(&'a self, i: &'a Inst) -> &'a NodeKind {
+        match &i.kind_of {
+            KindOf::Stated => &self.g.graph.nodes[i.node].kind,
+            KindOf::Resolved(k) => k,
+        }
     }
 
     /// The instance `at` passes on (itself, or what its wire leads to).
@@ -959,7 +970,8 @@ impl<'r> Run<'r> {
         // of a stack of layers, drawn over by the next. None is kept, but the
         // one under the first layer that changed since the cache's last render.
         let before = cache.map_or_else(HashSet::new, |c| {
-            c.asked((0..len).filter(|n| stacks(*n)).map(|n| keys[n].0).collect())
+            let drawn = (0..len).filter(|&n| stacks(n) || order[n].kind == "Place");
+            c.asked(drawn.map(|n| keys[n].0).collect())
         });
         let step_of_a_stack: Vec<bool> = (0..len)
             .map(|n| {
@@ -997,6 +1009,45 @@ impl<'r> Run<'r> {
             }
             check
         };
+        // A `Place` that only a `Composite` reads, as what it lays on a
+        // picture, is a stamp: not made by itself, but sampled by that
+        // composite as it lays it (`gpu::kernels::laid`). Only one that moved:
+        // one the cache's last render asked for is made, and kept.
+        let mut stamps: Vec<Option<Stamp>> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let lays = |r: usize| {
+                let port = |p: usize| order[r].srcs.iter().find(|s| s.port == p);
+                stacks(r)
+                    && port(0).is_some()
+                    && port(1).is_some_and(|s| idx[&s.from] == n)
+                    && port(2).is_none()
+            };
+            let moved = hits[n].is_none() && uses[n] == 1 && !before.contains(&keys[n].0);
+            let read = reader[n]
+                .filter(|&r| moved && !validation_on() && on_gpu(n) && on_gpu(r) && lays(r));
+            stamps.push(
+                if let (NodeKind::Place(p), Some(_), Some(rect)) = (self.kind(i), read, rect[n]) {
+                    let cx = plan_cx(
+                        i,
+                        &idx,
+                        &ext,
+                        ext[n],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    );
+                    let map = p.map(&cx).map_err(|e| under(e, &node_field(i.at.0)))?;
+                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Stamp {
+                        map,
+                        resampler: p.resampler,
+                        rect,
+                    })
+                } else {
+                    None
+                },
+            );
+        }
         // The device's executor, when the placement names one and a value read
         // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
@@ -1155,8 +1206,16 @@ impl<'r> Run<'r> {
                             (Some(_), NodeDevice::Gpu) | (None, _) => None,
                         });
                     }
+                    // The input that is a stamp, by its port: what this node
+                    // draws itself, from the source held in its place.
+                    let drawn = i
+                        .srcs
+                        .iter()
+                        .filter(|s| s.param.is_none())
+                        .find_map(|s| Some((s.port, stamps[idx[&s.from]].as_ref()?)));
                     if let (Some(ink), Some(planned)) = (trim[n], rect[n]) {
-                        rect[n] = Some(inked(ink, &ins, scale, planned));
+                        let stamped = drawn.map(|(port, s)| (port, s.rect));
+                        rect[n] = Some(inked(ink, &ins, stamped, scale, planned));
                     }
                     let mut pcx = plan_cx(
                         &i,
@@ -1170,8 +1229,8 @@ impl<'r> Run<'r> {
                     );
                     let first = i.srcs.iter().find(|s| s.param.is_none());
                     let first = first.map(|s| keys[idx[&s.from]].0);
-                    // A step of a pass is no value to keep.
-                    let mut keep = !step_of_a_stack[n];
+                    // A step of a pass is no value to keep, nor a stamp.
+                    let mut keep = !step_of_a_stack[n] && stamps[n].is_none();
                     // The source's picture at its own size, made here to keep.
                     let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
@@ -1245,55 +1304,77 @@ impl<'r> Run<'r> {
                                             last.push(spent);
                                         }
                                     }
-                                    let kind = match &i.kind_of {
-                                        KindOf::Stated => &*self.g.graph.nodes[i.node].kind,
-                                        KindOf::Resolved(k) => k,
-                                    };
-                                    let Some(t) = target else {
-                                        return Err(PixlError::invariant(
-                                            &field,
-                                            "a GPU node with no device",
-                                        ));
-                                    };
-                                    // A source brings its picture at its own size.
-                                    pcx.extent = brought[n].or(ext[n]);
-                                    let gcx = GpuCx {
-                                        plan: pcx,
-                                        field: &field,
-                                        out: brought[n].unwrap_or(out),
-                                        inputs: shapes,
-                                        frames: &res.gpu_frames,
-                                        session: &t.session,
-                                        threads: threads.workers(),
-                                        cancel: self.cancel,
-                                        kept: cache.zip(first),
-                                    };
-                                    let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
-                                        GpuKernel::Work(w) => w,
-                                        GpuKernel::None(why) => {
-                                            return Err(refusal(&field, i.kind, &why.0));
-                                        }
-                                    };
-                                    keep &= !(passes[n] && work.one_pass());
-                                    let made = brought[n].unwrap_or(out);
-                                    let (r, class) = x.run(
-                                        n,
-                                        uid,
-                                        &field,
-                                        made,
-                                        work,
-                                        &residents,
-                                        &last,
-                                        self.cancel,
-                                    )?;
-                                    if let Some(k) = full_keys[n] {
-                                        let said = Said {
-                                            detail: None,
-                                            parity: class,
+                                    if stamps[n].is_some() {
+                                        // Not run: its reader is handed its
+                                        // source, cut as it would have read it.
+                                        let &[source] = residents.as_slice() else {
+                                            return Err(PixlError::invariant(
+                                                &field,
+                                                "a stamp with no one picture",
+                                            ));
                                         };
-                                        made_full = Some((k, Slot::Device(r.clone()), said));
+                                        detail = Some("drawn with its reader".to_string());
+                                        (source.clone(), ParityClass::Warp)
+                                    } else {
+                                        let Some(t) = target else {
+                                            return Err(PixlError::invariant(
+                                                &field,
+                                                "a GPU node with no device",
+                                            ));
+                                        };
+                                        // A source brings its picture at its own size.
+                                        pcx.extent = brought[n].or(ext[n]);
+                                        let gcx = GpuCx {
+                                            plan: pcx,
+                                            field: &field,
+                                            out: brought[n].unwrap_or(out),
+                                            inputs: shapes,
+                                            frames: &res.gpu_frames,
+                                            session: &t.session,
+                                            threads: threads.workers(),
+                                            cancel: self.cancel,
+                                            kept: cache.zip(first),
+                                        };
+                                        let kind = self.kind(&i);
+                                        let packed = match drawn {
+                                            None => kind.gpu(&gcx),
+                                            Some((_, stamp)) => {
+                                                let NodeKind::Composite(c) = kind else {
+                                                    return Err(PixlError::invariant(
+                                                        &field,
+                                                        "a stamp read by no composite",
+                                                    ));
+                                                };
+                                                laid(c, &gcx, Some(stamp))
+                                            }
+                                        };
+                                        let work = match packed.map_err(|e| under(e, &field))? {
+                                            GpuKernel::Work(w) => w,
+                                            GpuKernel::None(why) => {
+                                                return Err(refusal(&field, i.kind, &why.0));
+                                            }
+                                        };
+                                        keep &= !(passes[n] && work.one_pass());
+                                        let made = brought[n].unwrap_or(out);
+                                        let (r, class) = x.run(
+                                            n,
+                                            uid,
+                                            &field,
+                                            made,
+                                            work,
+                                            &residents,
+                                            &last,
+                                            self.cancel,
+                                        )?;
+                                        if let Some(k) = full_keys[n] {
+                                            let said = Said {
+                                                detail: None,
+                                                parity: class,
+                                            };
+                                            made_full = Some((k, Slot::Device(r.clone()), said));
+                                        }
+                                        (r, class)
                                     }
-                                    (r, class)
                                 }
                             };
                             parity = class;
@@ -1580,7 +1661,13 @@ fn plan_cx<'a>(
 /// The part of `planned` that a picture with this `ink` is made on: all it
 /// can mark there, or one clear pixel where that is nothing (no rectangle is
 /// empty, which a device cannot hold).
-fn inked(ink: Ink, inputs: &[(usize, &Done)], scale: crate::time::Rational, planned: Rect) -> Rect {
+fn inked(
+    ink: Ink,
+    inputs: &[(usize, &Done)],
+    stamped: Option<(usize, Rect)>,
+    scale: crate::time::Rational,
+    planned: Rect,
+) -> Rect {
     let marked = match ink {
         Ink::Path {
             canvas,
@@ -1593,7 +1680,11 @@ fn inked(ink: Ink, inputs: &[(usize, &Done)], scale: crate::time::Rational, plan
         Ink::Inputs => inputs
             .iter()
             .filter(|(_, d)| d.ty() == ValueType::Image)
-            .filter_map(|(_, d)| d.slot.rect())
+            // A stamp's input holds its source: it marks where it is drawn.
+            .filter_map(|(port, d)| match stamped {
+                Some((at, rect)) if at == *port => Some(rect),
+                Some(_) | None => d.slot.rect(),
+            })
             .reduce(Rect::union),
     };
     let Some(marked) = marked else {

@@ -14,7 +14,7 @@ use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
     FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA,
-    PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler,
+    PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, STAMPS, Sampler,
     TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
@@ -30,6 +30,7 @@ use crate::error::PixlError;
 use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::pipeline::{SourceColour, carried, source_primaries};
 use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
+use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
@@ -354,6 +355,29 @@ pub struct KernelStep {
     pub fields: Vec<u32>,
 }
 
+/// A `Place` its reader draws as it lays it (`plan.rs`): the placement, and
+/// the rectangle the `Place` would have made.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stamp {
+    pub map: PlaneMap,
+    pub resampler: crate::request::Resampler,
+    pub rect: Rect,
+}
+
+/// One picture laid on the output through a plane's map by the `stamps`
+/// kernel; a run of these on one picture is one dispatch
+/// (`device::Recorder::stamp`).
+pub struct StampStep {
+    /// The source's picture.
+    pub from: Buf,
+    /// The kernel's fields, which a run has in common.
+    pub common: Vec<u32>,
+    /// This one's record (`tpl_stamps.wgsl`).
+    pub record: Vec<u32>,
+    /// What it may touch, on the canvas: inside the output.
+    pub area: Rect,
+}
+
 /// A grade program (the grade family's kernels, `plan_grade_held`) run on
 /// `from`'s picture into `on`, a buffer of its shape; the executor makes them
 /// one buffer when nothing else reads `from`.
@@ -368,6 +392,7 @@ pub struct GradeStep {
 /// One step of a node's work, in order.
 pub enum Step {
     Kernel(KernelStep),
+    Stamp(StampStep),
     Grade(GradeStep),
     Host(HostStep),
     /// A line of the node's report, known when planned.
@@ -483,9 +508,12 @@ impl GpuWork {
                         .iter()
                         .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
             }
-            Step::Kernel(_) | Step::Host(_) | Step::Line(_) | Step::Write(..) | Step::Keep(..) => {
-                false
-            }
+            Step::Kernel(_)
+            | Step::Stamp(_)
+            | Step::Host(_)
+            | Step::Line(_)
+            | Step::Write(..)
+            | Step::Keep(..) => false,
         })
     }
 
@@ -640,10 +668,12 @@ pub(crate) fn switch(
 /// out.
 pub(super) fn blend_words(
     blend: &crate::color::grade::Blend,
+    field: &str,
+    grey: bool,
     colour: &ColourState,
 ) -> Result<Result<Vec<u32>, String>, PixlError> {
     let hdr = crate::graph::nodes::grade_ops::hdr_scale(colour);
-    let plan = grade_run::plan_blend(blend, "inputs", false, hdr)?;
+    let plan = grade_run::plan_blend(blend, field, grey, hdr)?;
     let mode = BLEND_MODES.iter().position(|m| *m == blend.mode);
     Ok(match plan.device_moves() {
         Some([enter, leave]) => {
@@ -740,6 +770,16 @@ pub(crate) fn composite(
     c: &crate::graph::nodes::composite::Composite,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
+    laid(c, cx, None)
+}
+
+/// [`composite`]'s work. With a stamp, port 1 holds the stamp's source, which
+/// the composite samples as it lays it, onto the picture under it.
+pub(crate) fn laid(
+    c: &crate::graph::nodes::composite::Composite,
+    cx: &GpuCx,
+    stamp: Option<&Stamp>,
+) -> Result<GpuKernel, PixlError> {
     let (over, over_shape, ch, _, over_colour) = cx.image(1)?;
     let under = cx.image(0).ok();
     if under.is_some_and(|u| u.2 != ch) {
@@ -759,41 +799,86 @@ pub(crate) fn composite(
     let colour = crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), over_colour)?;
     let mask = coverage_buf(cx)?;
     // Past the picture laid on it, `under` is kept as it is.
+    let over_rect = stamp.map_or(over_shape.rect, |s| s.rect);
     let area = match under {
-        Some(_) => cx.out.intersect(over_shape.rect),
+        Some(_) => cx.out.intersect(over_rect),
         None => cx.out,
-    };
-    let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)? {
-        Ok(p) => p,
-        Err(why) => return Ok(GpuKernel::none(why)),
     };
     let Some(frame) = cx.plan.extent else {
         return Err(PixlError::invariant(cx.field, "no frame to composite in"));
     };
-    let fields = fields
-        .u("under_in_place", u32::from(under.is_some()))
-        .u("over_solid", 0)
-        .v3("over_rgb", [0.0; 3])
-        .v3("area", corner(area))
-        .u("dissolve", u32::from(c.blend.mode == BlendMode::Dissolve))
-        .v3(
-            "frame",
-            [frame.x as f32, frame.y as f32, frame.width as f32],
-        );
-    let laid = KernelStep {
-        threads: Threads::Count(area.pixels() as u32),
-        ..step(
-            &COMPOSITE,
-            Buf::Output,
-            [None, Some(Buf::Input(over)), mask],
-            fields,
-        )?
+    let lay = match stamp {
+        None => {
+            let fields =
+                match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)? {
+                    Ok(p) => p,
+                    Err(why) => return Ok(GpuKernel::none(why)),
+                };
+            let fields = fields
+                .u("under_in_place", u32::from(under.is_some()))
+                .u("over_solid", 0)
+                .v3("over_rgb", [0.0; 3])
+                .v3("area", corner(area))
+                .u("dissolve", u32::from(c.blend.mode == BlendMode::Dissolve))
+                .v3(
+                    "frame",
+                    [frame.x as f32, frame.y as f32, frame.width as f32],
+                );
+            Step::Kernel(KernelStep {
+                threads: Threads::Count(area.pixels() as u32),
+                ..step(
+                    &COMPOSITE,
+                    Buf::Output,
+                    [None, Some(Buf::Input(over)), mask],
+                    fields,
+                )?
+            })
+        }
+        Some(s) => {
+            let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
+                Ok(w) => w,
+                Err(why) => return Ok(GpuKernel::none(why)),
+            };
+            let read = Reading {
+                sampler: Sampler::Kernel,
+                kernel: kernel_of(s.resampler, "resampler")?,
+                bounds: bordered(over_shape.rect),
+                alpha_in: true,
+            };
+            let common = reading(&STAMPS, read)?
+                .u("mode", words[0])
+                .u("clamp_inputs", words[1])
+                .bits("enter", &words[2..20])
+                .bits("leave", &words[20..])
+                .bits("words", &[])
+                .done()?;
+            let (inv, depth, clip_on, clip) = plane_words(&s.map)?;
+            let mut record: Vec<u32> = inv
+                .iter()
+                .flatten()
+                .chain(&depth)
+                .map(|v| v.to_bits())
+                .collect();
+            record.push(u32::from(clip_on));
+            record.extend(clip.map(f32::to_bits));
+            record.push(c.opacity.to_bits());
+            for v in [area.x, area.y, area.right(), area.bottom(), frame.x, frame.y] {
+                record.push(i32_of(v)? as u32);
+            }
+            record.push(frame.width);
+            Step::Stamp(StampStep {
+                from: Buf::Input(over),
+                common,
+                record,
+                area,
+            })
+        }
     };
     Ok(GpuKernel::Work(GpuWork {
         onto: under.map(|u| u.0),
         steps: match area.is_empty() {
             true => Vec::new(),
-            false => vec![Step::Kernel(laid)],
+            false => vec![lay],
         },
         ..GpuWork::of(Layout::Image {
             channels: ch,
@@ -846,7 +931,7 @@ fn move_clip(
             centre: [cx, cy],
             resampler,
         } => {
-            let map = crate::graph::nodes::place::PlaneMap {
+            let map = PlaneMap {
                 h: [
                     scale,
                     0.0,
@@ -1746,8 +1831,13 @@ pub(super) fn gather(
     sources: [Option<Buf>; 3],
     fields: impl FnOnce(Pack) -> Pack,
 ) -> Result<KernelStep, PixlError> {
+    step(spec, dst, sources, fields(reading(spec, read)?))
+}
+
+/// `spec`'s fields, begun with the gather's own.
+fn reading(spec: &'static OpSpec, read: Reading) -> Result<Pack, PixlError> {
     let [lx, ly, hx, hy] = read.bounds;
-    let pack = spec
+    Ok(spec
         .pack()
         .u("sampler", read.sampler.word())
         .u("kernel", read.kernel)
@@ -1755,8 +1845,7 @@ pub(super) fn gather(
         .i("lo_y", i32_of(ly)?)
         .i("hi_x", i32_of(hx)?)
         .i("hi_y", i32_of(hy)?)
-        .u("alpha_in", u32::from(read.alpha_in));
-    step(spec, dst, sources, fields(pack))
+        .u("alpha_in", u32::from(read.alpha_in)))
 }
 
 /// `warp_image`'s source box: the delivered rectangle inside its
@@ -1818,10 +1907,24 @@ fn finite(v: f64) -> f32 {
     (v as f32).clamp(f32::MIN, f32::MAX)
 }
 
+/// A map as the kernels read it: H⁻¹, the depth row, whether a clip plane
+/// holds, and the two.
+#[allow(clippy::type_complexity)]
+fn plane_words(map: &PlaneMap) -> Result<([[f32; 3]; 3], [f32; 3], bool, [f32; 2]), PixlError> {
+    let inv = crate::graph::nodes::transform3::inv3(&map.h)
+        .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
+    Ok((
+        mat3(&inv),
+        map.depth.map(|v| v as f32),
+        map.clip.0.is_finite() || map.clip.1.is_finite(),
+        [finite(map.clip.0), finite(map.clip.1)],
+    ))
+}
+
 /// `src` (of shape `s`) through `map` into `dst`, and what that makes
 /// (`PlaneMap::place`): at the identity, its own samples cut.
 pub(super) fn placed(
-    map: &crate::graph::nodes::place::PlaneMap,
+    map: &PlaneMap,
     (src, s): (Buf, Shape),
     out: Rect,
     resampler: crate::request::Resampler,
@@ -1830,9 +1933,7 @@ pub(super) fn placed(
     if map.is_identity() {
         return Ok((cut(src, dst)?, cut_layout(s, out)));
     }
-    let inv = crate::graph::nodes::transform3::inv3(&map.h)
-        .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
-    let clip_on = map.clip.0.is_finite() || map.clip.1.is_finite();
+    let (inv, depth, clip_on, clip) = plane_words(map)?;
     let step = gather(
         &PLACE,
         Reading {
@@ -1844,10 +1945,10 @@ pub(super) fn placed(
         dst,
         [Some(src), None, None],
         |f| {
-            f.m3("inv", mat3(&inv))
-                .v3("depth", map.depth.map(|v| v as f32))
+            f.m3("inv", inv)
+                .v3("depth", depth)
                 .u("clip_on", u32::from(clip_on))
-                .v2("clip", [finite(map.clip.0), finite(map.clip.1)])
+                .v2("clip", clip)
         },
     )?;
     Ok((step, warped(s)))

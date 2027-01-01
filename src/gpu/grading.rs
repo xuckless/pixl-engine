@@ -4,8 +4,8 @@
 //! (`GradeOps`, `Adjustment`).
 
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, GradeStep, HostStep, KernelStep, Layout, Shape, Step,
-    blend_fields, coverage_buf, cut, cut_layout, step,
+    Basis, Buf, GpuCx, GpuKernel, GpuWork, GradeStep, HostStep, KernelStep, Layout, Shape,
+    StampStep, Step, blend_fields, coverage_buf, cut, cut_layout, step,
 };
 use super::plan::Planner;
 use super::spec::LAYER_MIX;
@@ -486,6 +486,11 @@ impl<'a> Grading<'a, '_> {
                     from: h.from.into_iter().map(here).collect(),
                     to: here(h.to),
                     ..h
+                }),
+                // Only the plan makes one, and none is composed here.
+                Step::Stamp(s) => Step::Stamp(StampStep {
+                    from: here(s.from),
+                    ..s
                 }),
                 Step::Line(line) => Step::Line(line),
                 Step::Write(b, at, words) => Step::Write(here(b), at, words),

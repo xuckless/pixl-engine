@@ -109,6 +109,11 @@ pub(crate) enum Template {
     /// template's fields name the sampler ([`Sampler`]), its kernel, the
     /// box taps are clamped to and whether the source's alpha is read.
     Gather,
+    /// A run of placed pictures laid on the output through one blend, one
+    /// thread per pixel of each 32 × 32 tile a record touches
+    /// (`device::Recorder::stamp` bins them). The body is the blend formulas;
+    /// the template's fields are the gather's.
+    Stamps,
     /// A two-pass resize of a canvas at the origin (`fast_image_resize`'s
     /// convolution, alpha premultiplied): `pass_x` (source → scratch, the
     /// output's columns over the source's rows) then `pass_y` (scratch →
@@ -207,12 +212,22 @@ impl Template {
         match self {
             Template::Grade | Template::Runs => "",
             Template::Pointwise => include_str!("tpl_pointwise.wgsl"),
-            Template::Composite => include_str!("tpl_composite.wgsl"),
+            Template::Composite => {
+                concat!(include_str!("over.wgsl"), include_str!("tpl_composite.wgsl"))
+            }
             Template::Separable => include_str!("tpl_separable.wgsl"),
             Template::Reduce => include_str!("tpl_reduce.wgsl"),
             Template::Gather => concat!(
                 include_str!("sampler.wgsl"),
+                include_str!("gather.wgsl"),
                 include_str!("tpl_gather.wgsl")
+            ),
+            Template::Stamps => concat!(
+                include_str!("over.wgsl"),
+                include_str!("sampler.wgsl"),
+                include_str!("gather.wgsl"),
+                include_str!("plane_map.wgsl"),
+                include_str!("tpl_stamps.wgsl")
             ),
             Template::Resize => include_str!("tpl_resize.wgsl"),
             Template::Mosaic => include_str!("tpl_mosaic.wgsl"),
@@ -230,7 +245,7 @@ impl Template {
             | Template::Separable
             | Template::Runs
             | Template::Reduce => &[],
-            Template::Gather => GATHER_FIELDS,
+            Template::Gather | Template::Stamps => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
             Template::Mosaic => MOSAIC_FIELDS,
         }
@@ -245,7 +260,7 @@ impl Template {
             Template::Separable => "separable",
             Template::Runs => "runs",
             Template::Reduce => "reduce",
-            Template::Gather => "gather",
+            Template::Gather | Template::Stamps => "gather",
             Template::Resize => "resize",
             Template::Mosaic => "mosaic",
         }
@@ -259,6 +274,7 @@ impl Template {
             | Template::Composite
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
             | Template::Mosaic => &["main"],
             Template::Separable | Template::Runs | Template::Resize => &["pass_x", "pass_y"],
         }
@@ -421,6 +437,7 @@ impl OpSpec {
             | Template::Runs
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
             | Template::Resize
             | Template::Mosaic => GRAPH_HEADER,
         }
@@ -439,6 +456,7 @@ impl OpSpec {
             | Template::Runs
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
             | Template::Resize
             | Template::Mosaic => "",
         };
@@ -598,14 +616,14 @@ impl Pack {
         self.bits(name, &w)
     }
 
-    /// An array or tail field as raw words (a hash's 64-bit streams, low
+    /// An array, move or tail field as raw words (a hash's 64-bit streams, low
     /// word first), read in WGSL at `<name>_at()`.
     pub(crate) fn bits(self, name: &str, w: &[u32]) -> Pack {
         let kind = match self.spec.field_at(self.next) {
             Some(Field {
-                kind: FieldKind::Array(n),
+                kind: kind @ (FieldKind::Array(_) | FieldKind::Move),
                 ..
-            }) => FieldKind::Array(*n),
+            }) => *kind,
             Some(_) | None => FieldKind::Tail,
         };
         self.put(name, kind, w)
@@ -1458,12 +1476,31 @@ pub(crate) static CHECK: OpSpec = OpSpec {
 pub(crate) static PLACE: OpSpec = OpSpec {
     name: "place",
     template: Template::Gather,
-    body: include_str!("ops/place.wgsl"),
+    body: concat!(
+        include_str!("plane_map.wgsl"),
+        include_str!("ops/place.wgsl")
+    ),
     fields: &[
         field("inv", FieldKind::Mat3),
         field("depth", FieldKind::Vec3),
         field("clip_on", FieldKind::U32),
         field("clip", FieldKind::Vec2),
+    ],
+    parity: ParityClass::Warp,
+};
+
+/// A run of placed pictures laid on one picture: `Composite`s whose `over` is
+/// a `Place` that is not made by itself.
+pub(crate) static STAMPS: OpSpec = OpSpec {
+    name: "stamps",
+    template: Template::Stamps,
+    body: include_str!("ops/blend.wgsl"),
+    fields: &[
+        field("mode", FieldKind::U32),
+        field("clamp_inputs", FieldKind::U32),
+        field("enter", FieldKind::Move),
+        field("leave", FieldKind::Move),
+        field("words", FieldKind::Tail),
     ],
     parity: ParityClass::Warp,
 };
@@ -2337,7 +2374,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 74] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 75] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2358,6 +2395,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 74] = [
     &FRAME_EGRESS,
     &CHECK,
     &PLACE,
+    &STAMPS,
     &LIQUIFY,
     &WARP_GRID,
     &MESH_WARP,
