@@ -277,10 +277,13 @@ the same picture, each only for a row above that is still missed:
 - **Left of Denoise's estimate** (built: a few numbers come back, not the picture): it is not
   kept for a grade with a mask input, and with two Denoises a change to one measures both.
 - **Several layers blending in one ICC profile** each build that profile once a frame.
-- **For the cold start** (Impeller): today every kernel is compiled one after another
-  when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
-  it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
-  has one on Vulkan only; Metal needs its own way).
+- **The cold start, as built** (2027-01-01, RTX 5060, the driver's cache empty): opening the GPU takes
+  0.2 s, no longer 14, and each kernel is compiled by the first render that needs it. The first
+  picture then takes 0.5 s (a video), 0.85 (a drawing, text, sprites), 1.7 (3D), 2.1 to 2.4 (a page)
+  and 3.3 to 5.3 (a RAW, a photo, a brush): 3.2 s of that last is one kernel, the chain of
+  every pixel operation. With the driver's cache filled all of it is a few tenths. Left: split
+  the chain, or start with the operations a graph has; a pipeline cache whose bytes the host keeps,
+  for a driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only
@@ -292,7 +295,7 @@ where it says "known".
 | 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Known: the fill itself. 500 paths in one `VectorFill` take 1.2 s at 1080p and 9.2 s at 4K, strokes and a page of text the same way; 1 adds to it. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
-| 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
+| 5 | Opening the GPU | 14 s, now 0.2 s | Known: every kernel was compiled at the start | Built: each when first needed, or ahead with `GpuSession::prepare`; what is left is said above |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
 | 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
 | 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
