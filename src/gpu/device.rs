@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 use super::card::{self, Card, Targets};
-use super::kernels::{Layer, PathInk, PathStep, Source};
+use super::kernels::{Layer, PathStep, PathWords, Source};
 use super::mirror::{self, Pipe};
 use super::spec::{
     self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
@@ -826,7 +826,7 @@ enum RunOf {
         table: Vec<u32>,
         /// Where each path's lie in it, by its address; held so that no
         /// other path takes the address while the run is open.
-        placed: HashMap<usize, (Arc<PathInk>, [u32; 2])>,
+        placed: HashMap<usize, (Arc<PathWords>, [u32; 2])>,
     },
 }
 
@@ -1227,11 +1227,7 @@ impl Recorder {
         area: [u32; 4],
     ) -> Result<(), PixlError> {
         // At most: a path the run holds already adds nothing.
-        let more: usize = step
-            .entries
-            .iter()
-            .map(|(_, ink)| ink.lists.len() + ink.data.len())
-            .sum();
+        let more: usize = step.entries.iter().map(|(_, ink)| ink.words.len()).sum();
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
         let words = step.record.len() + 3 + step.entries.len() * PATH_ENTRY_WORDS;
         let mut run = self.run_on(
@@ -1260,13 +1256,16 @@ impl Recorder {
         } = &mut run
         {
             for (corner, ink) in step.entries {
-                let at = placed.entry(Arc::as_ptr(&ink) as usize).or_insert_with(|| {
-                    let lists = table.len() as u32;
-                    table.extend_from_slice(&ink.lists);
-                    let data = table.len() as u32;
-                    table.extend_from_slice(&ink.data);
-                    (ink.clone(), [lists, data])
-                });
+                let words = &ink.words;
+                let at = placed
+                    .entry(Arc::as_ptr(words) as usize)
+                    .or_insert_with(|| {
+                        let lists = table.len() as u32;
+                        table.extend_from_slice(&words.lists);
+                        let data = table.len() as u32;
+                        table.extend_from_slice(&words.data);
+                        (words.clone(), [lists, data])
+                    });
                 tail.extend_from_slice(&ink.shape);
                 tail.extend(at.1);
                 tail.extend(corner);

@@ -418,16 +418,27 @@ pub(crate) struct Inked {
 pub(crate) struct PathInk {
     /// The header (`load_ink`, or `load_ramp` for a ramp fill).
     pub(super) shape: [u32; PATH_SHAPE_WORDS as usize],
+    pub(super) words: Arc<PathWords>,
+}
+
+/// The words of a path the device reads from a buffer.
+pub(crate) struct PathWords {
     /// The paint's stops, then a stroke's width profile.
     pub(super) data: Vec<u32>,
     /// `vector_tiles`' upload; none without a path.
     pub(super) lists: Vec<u32>,
 }
 
+impl PathWords {
+    pub(super) fn len(&self) -> usize {
+        self.data.len() + self.lists.len()
+    }
+}
+
 impl PathInk {
     /// What the caller's cache is charged for it.
     pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of::<PathInk>() + 4 * (self.data.len() + self.lists.len())
+        std::mem::size_of::<PathInk>() + std::mem::size_of::<PathWords>() + 4 * self.words.len()
     }
 }
 
@@ -2973,7 +2984,10 @@ impl<'a> InkJob<'a> {
             groups,
             segments,
         ];
-        Ok(PathInk { shape, data, lists })
+        Ok(PathInk {
+            shape,
+            words: Arc::new(PathWords { data, lists }),
+        })
     }
 }
 
@@ -3031,15 +3045,15 @@ fn vector(
     let ink = job.ink(cx.threads, cx.cancel, &mut Default::default())?;
     let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     // The lists, on source 2, after a pattern's tile.
-    let lists = (!ink.lists.is_empty()).then(|| {
+    let lists = (!ink.words.lists.is_empty()).then(|| {
         let at = uploads.len();
-        uploads.extend(table(ink.lists));
+        uploads.extend(table(ink.words.lists.clone()));
         Buf::Upload(at)
     });
     let fields = VECTOR
         .pack()
         .bits("shape", &ink.shape)
-        .bits("data", &ink.data);
+        .bits("data", &ink.words.data);
     Ok(GpuKernel::Work(GpuWork {
         uploads,
         steps: vec![Step::Kernel(step(
@@ -3202,8 +3216,10 @@ impl Ramp {
         shape[19] = self.stop_count;
         PathInk {
             shape,
-            data: self.stops.iter().map(|v| v.to_bits()).collect(),
-            lists: Vec::new(),
+            words: Arc::new(PathWords {
+                data: self.stops.iter().map(|v| v.to_bits()).collect(),
+                lists: Vec::new(),
+            }),
         }
     }
 }
@@ -3339,7 +3355,7 @@ mod tests {
                 job.ink(within, Cancel::NONE, scratch)
             })
         };
-        let words = |ink: &PathInk| (ink.shape, ink.data.clone(), ink.lists.clone());
+        let words = |ink: &PathInk| (ink.shape, ink.words.data.clone(), ink.words.lists.clone());
         let alone: Vec<_> = jobs
             .iter()
             .map(|job| {

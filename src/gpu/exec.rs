@@ -923,7 +923,7 @@ impl Exec {
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
                     let words = s.entries.iter();
-                    let words = words.map(|(_, ink)| ink.lists.len() + ink.data.len());
+                    let words = words.map(|(_, ink)| ink.words.len());
                     self.transfers.push(Transfer {
                         uid,
                         direction: TransferDirection::Upload,
