@@ -19,15 +19,29 @@ fn plane_blur(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let y = i / w;
     let radius = i32(p[7]);
     let hole = i32(p[6]);
-    var sum = 0.0;
+    // The sample's place on its line, the line's length, and its first word.
+    var at = i32(x);
+    var len = i32(w);
+    var line = p[1] + y * w;
+    var along = 1u;
     if (p[5] == 1u) {
-        let len = i32(p[4]);
-        for (var j = -radius; j <= radius; j++) {
-            sum += word(u32(8 + radius + j)) * planes[p[1] + u32(mirrored(i32(y) + j * hole, len)) * w + x];
+        at = i32(y);
+        len = i32(p[4]);
+        line = p[1] + x;
+        along = w;
+    }
+    var sum = 0.0;
+    if (at - radius * hole >= 0 && at + radius * hole < len) {
+        // No tap is past an end, so none is mirrored: each is one step on.
+        var from = line + u32(at - radius * hole) * along;
+        let step = u32(hole) * along;
+        for (var k = 0u; k <= 2u * u32(radius); k++) {
+            sum += word(8u + k) * planes[from];
+            from += step;
         }
     } else {
         for (var j = -radius; j <= radius; j++) {
-            sum += word(u32(8 + radius + j)) * planes[p[1] + y * w + u32(mirrored(i32(x) + j * hole, i32(w)))];
+            sum += word(u32(8 + radius + j)) * planes[line + u32(mirrored(at + j * hole, len)) * along];
         }
     }
     planes[p[2] + i] = sum;
