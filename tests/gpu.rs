@@ -4967,6 +4967,62 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ));
         over_pictures(session, &format!("scene_{name}"), nodes)
     };
+    // Twenty see-through layers, more than one walk of the device's keeps,
+    // nearer first: the first two lie in one plane, as do the sixteenth and
+    // seventeenth; a solid one stands in the middle of the stack on the left,
+    // and two see-through ones cross through it and each other. Untextured,
+    // bilinear, nearest and cubic by turns.
+    let stacked = {
+        let layers = (0..20).map(|i| {
+            let plane = match i {
+                1 => 0,
+                16 => 15,
+                i => i,
+            };
+            let at = [0.0, 0.0, -3.0 - 0.1 * f64::from(plane)];
+            let alpha = if i < 2 { 0.5 } else { 0.2 };
+            (at, 0.0, [8.0, 6.0], "Blend", alpha)
+        });
+        let others = [
+            ([-1.5, 0.0, -3.95], 0.0, [3.0, 6.0], "Opaque", 1.0),
+            ([0.0, 0.0, -4.0], 50.0, [3.0, 6.0], "Blend", 0.3),
+            ([0.0, 0.0, -4.0], -50.0, [3.0, 6.0], "Blend", 0.3),
+        ];
+        let mut nodes = Vec::new();
+        let mut merged = Vec::new();
+        for (k, (at, turn, [width, height], mode, alpha)) in (0..).zip(layers.chain(others)) {
+            let (posed, id) = (100 + k, 200 + k);
+            nodes.push(pose(posed, at, [0.0, turn, 0.0]));
+            let mut edges = vec![("transform", posed)];
+            let texture = match k % 4 {
+                0 => plain.clone(),
+                source => {
+                    edges.push(("base_colour_texture", source));
+                    let resampler = ["Bilinear", "Nearest", "CatmullRom"][source as usize - 1];
+                    sampled(resampler, "ClampToEdge", "ClampToEdge")
+                }
+            };
+            nodes.push(mesh(
+                id,
+                json!({"Plane": {"width": width, "height": height}}),
+                texture,
+                json!("Unlit"),
+                json!(mode),
+                alpha,
+                &edges,
+            ));
+            merged.push(("scenes", id));
+        }
+        nodes.push(node(59, of(json!({"SceneMerge": {}})), &merged));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, wide.clone(), json!("Off"), 60));
+        nodes.push(node(
+            70,
+            render(json!("RotatedGrid4")),
+            &[("scene", 59), ("camera", 61)],
+        ));
+        over_pictures(session, "scene_stacked", nodes)
+    };
     // The card's triangles, beside the CPU's: a sphere of triangles under a
     // pixel each, two boxes through each other, and a box through the near
     // plane beside a sphere that stands clear of it. (The room itself mixes
@@ -5038,6 +5094,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         near_beside,
         moved,
         halves,
+        stacked,
         flattened,
         solid("solid_only"),
         seen("clipped", &cut, json!("Off"), render(json!("RotatedGrid4"))),
