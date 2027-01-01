@@ -1189,11 +1189,12 @@ mod tests {
             inverted: false,
         });
         let charged = value.bytes();
-        assert!(charged >= 4 * size_of::<Knot>() + 20 * 16, "{charged}");
+        assert!(charged >= 4 * size_of::<Knot>() + 4 * 16, "{charged}");
         let Value::Geometry(g) = &value else {
             panic!("not geometry");
         };
-        assert_eq!(g.outline()[0].pts.len(), 20);
+        // A straight side is one piece, however long.
+        assert_eq!(g.outline()[0].pts.len(), 4);
         let found = g.outline()[0].bounds.as_flattened();
         let near = |(a, b): (&f64, f64)| (a - b).abs() < 1e-9;
         assert!(

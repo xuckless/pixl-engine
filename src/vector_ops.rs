@@ -864,6 +864,26 @@ fn dash_runs_pts(
     (runs, full)
 }
 
+/// `pts` with each side cut evenly into pieces of at most two pixels, 64 at
+/// most.
+fn sides_cut(pts: &[P], closed: bool) -> Vec<P> {
+    let mut out = Vec::with_capacity(pts.len());
+    for (i, &a) in pts.iter().enumerate() {
+        out.push(a);
+        let b = match pts.get(i + 1) {
+            Some(b) => *b,
+            None if closed => pts[0],
+            None => continue,
+        };
+        let n = (dist(a, b) / 2.0).ceil().clamp(1.0, 64.0) as usize;
+        out.extend((1..n).map(|k| {
+            let t = k as f64 / n as f64;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        }));
+    }
+    out
+}
+
 /// The shared outline core: `width_mult(t)` is the width multiplier at
 /// arc-length fraction `t` along a subpath (1 for a uniform stroke).
 fn outline_core(
@@ -874,7 +894,13 @@ fn outline_core(
     validate_path(path, "path")?;
     validate_stroke(stroke, "stroke")?;
     let base_w = f64::from(stroke.width);
-    let flats = flats_of(path);
+    let mut flats = flats_of(path);
+    if stroke.width_profile.is_some() {
+        // The width is read at each point, so a straight side needs points too.
+        for (pts, closed, _) in &mut flats {
+            *pts = sides_cut(pts, *closed);
+        }
+    }
     let pattern: Vec<f64> = stroke
         .dashes
         .iter()

@@ -1808,7 +1808,7 @@ impl Analytic {
 
     /// The input curve and the matrix: everything but the output curve.
     #[inline]
-    fn to_matrix(&self, px: &mut [f32]) {
+    fn to_matrix(self, px: &mut [f32]) {
         for v in px.iter_mut() {
             *v = self.decode.eval(*v);
         }
@@ -3496,9 +3496,7 @@ mod tests {
             let name = space.name();
             let profile = profile_for(&space).unwrap();
             assert!(
-                analytic_into(Some(&space), &profile, 3)
-                    .unwrap()
-                    .is_some(),
+                analytic_into(Some(&space), &profile, 3).unwrap().is_some(),
                 "{name} left the analytic path"
             );
             let joined = joined_matrix(colorants(&working).unwrap(), colorants(&profile).unwrap())
@@ -3936,11 +3934,7 @@ mod tests {
             }
         }
         // A pairing with no analytic move is held as none.
-        assert!(
-            held(&ColourSpaceRef::GenericGray22, 3)
-                .unwrap()
-                .is_none()
-        );
+        assert!(held(&ColourSpaceRef::GenericGray22, 3).unwrap().is_none());
     }
 
     #[test]

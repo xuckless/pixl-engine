@@ -1541,11 +1541,7 @@ fn an_extruded_square_is_a_closed_solid_facing_out() {
     let square: &[(f64, f64)] = &[(0.0, 0.0)];
     let chamfer: &[(f64, f64)] = &[(0.0, 0.25), (0.25, 0.0)];
     // Two steps round a quarter circle of radius 0.5.
-    let round: &[(f64, f64)] = &[
-        (0.0, 0.5),
-        (0.5 * (1.0 - h), 0.5 * (1.0 - h)),
-        (0.5, 0.0),
-    ];
+    let round: &[(f64, f64)] = &[(0.0, 0.5), (0.5 * (1.0 - h), 0.5 * (1.0 - h)), (0.5, 0.0)];
     let cut = json!({"Chamfer": {"size": 0.25}});
     let curve = json!({"Round": {"radius": 0.5, "segments": 2}});
     let flat = json!("Flat");
@@ -1603,7 +1599,10 @@ fn an_extruded_square_is_a_closed_solid_facing_out() {
             assert!(corners.iter().any(|c| same(c, p)), "{name}: {p:?} added");
         }
         for c in &corners {
-            assert!(positions.iter().any(|p| same(c, p)), "{name}: {c:?} missing");
+            assert!(
+                positions.iter().any(|p| same(c, p)),
+                "{name}: {c:?} missing"
+            );
         }
 
         let solid = |p: [f64; 3]| {
@@ -1619,9 +1618,8 @@ fn an_extruded_square_is_a_closed_solid_facing_out() {
                     w[0].1 + (t - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1)
                 });
             let within = |v: f64, from: f64, to: f64| v > from && v < to;
-            let hole = holed
-                && within(x, 1.0 - inset, 3.0 + inset)
-                && within(y, 1.0 - inset, 3.0 + inset);
+            let hole =
+                holed && within(x, 1.0 - inset, 3.0 + inset) && within(y, 1.0 - inset, 3.0 + inset);
             within(x, inset, 4.0 - inset) && within(y, inset, 4.0 - inset) && !hole
         };
         let key = |p: [f64; 3]| p.map(|c| (c * 1e5).round() as i64);

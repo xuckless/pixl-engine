@@ -449,9 +449,8 @@ fn a_trap_spreads_the_lighter_ink_under_the_darker() {
     let cyan = SpotAlternate::Cmyk([1.0, 0.0, 0.0, 0.0]);
     let black = SpotAlternate::Cmyk([0.0, 0.0, 0.0, 1.0]);
     // Each pixel's squared distance from the middle.
-    let at = || {
-        (0..7i32).flat_map(|y| (0..7i32).map(move |x| (x - 3) * (x - 3) + (y - 3) * (y - 3)))
-    };
+    let at =
+        || (0..7i32).flat_map(|y| (0..7i32).map(move |x| (x - 3) * (x - 3) + (y - 3) * (y - 3)));
     let light: Vec<u8> = at().map(|d| if d == 0 { 255 } else { 0 }).collect();
     let dark: Vec<u8> = at().map(|d| if d == 0 { 0 } else { 255 }).collect();
     // (the darker ink, min_step, width, scale, radius, the ink spread)
