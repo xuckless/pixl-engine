@@ -3,11 +3,12 @@
 //! graph spec in its own), buffers made, written and read, a batch of graph
 //! dispatches, and a grade program run in place on a buffer.
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
+use super::mirror::{self, Pipe};
 use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
@@ -24,6 +25,10 @@ const WAIT: Duration = Duration::from_secs(60);
 const POOL_MAX_BUFFERS: usize = 8;
 /// [`POOL_MAX_BUFFERS`]'s byte cap (256 MiB).
 const POOL_MAX_BYTES: u64 = 256 << 20;
+
+/// Each family's storage bindings from 0: which are read-only.
+const GRADE_READ_ONLY: [bool; 8] = [true, false, true, false, false, false, false, false];
+const GRAPH_READ_ONLY: [bool; 7] = [true, false, true, true, true, false, false];
 
 /// Whether wgpu validation scopes wrap GPU work: in a debug build, or when
 /// `PIXL_GPU_VALIDATE=1` is set in the environment (read once).
@@ -82,6 +87,8 @@ pub(crate) struct Device {
     /// with conflicting access, so the two are distinct buffers).
     unbound_read: wgpu::Buffer,
     unbound_write: wgpu::Buffer,
+    /// The WebGPU test instrument's child ([`mirror`]), almost always `None`.
+    mirror: Option<Mutex<Pipe>>,
 }
 
 impl Device {
@@ -92,7 +99,32 @@ impl Device {
         let retained: u64 = pool.iter().map(|(size, _)| *size).sum();
         if pool.len() < POOL_MAX_BUFFERS && retained + bytes <= POOL_MAX_BYTES {
             pool.push((bytes, buffer));
+        } else {
+            self.forget(&buffer);
         }
+    }
+
+    /// The mirror's pipe, held: what one request sends and is answered goes
+    /// out under one guard. No [`GpuBuffer`] may drop while it is held
+    /// ([`Device::forget`] takes it).
+    fn pipe(&self) -> Option<MutexGuard<'_, Pipe>> {
+        self.mirror
+            .as_ref()
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// `buffer` is about to be freed.
+    pub(crate) fn forget(&self, buffer: &wgpu::Buffer) {
+        if let Some(mut pipe) = self.pipe() {
+            pipe.forget(buffer);
+        }
+    }
+
+    /// `bytes` written into `buffer` from byte `at`.
+    fn put(&self, buffer: &wgpu::Buffer, at: u64, bytes: &[u8]) -> Result<(), PixlError> {
+        self.queue.write_buffer(buffer, at, bytes);
+        self.pipe()
+            .map_or(Ok(()), |mut pipe| pipe.write(buffer, at, bytes))
     }
 }
 
@@ -169,6 +201,22 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         mark(&on_lost, format!("device lost ({reason:?}): {msg}"))
     });
 
+    let mirror = mirror::open()?;
+    let mut adapter_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+    let mut max_binding = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let mut max_groups = limits.max_compute_workgroups_per_dimension;
+    let mut offset_align = u64::from(limits.min_storage_buffer_offset_alignment);
+    // Mirrored, what a browser cannot bind is refused by the same fields.
+    if let Some(m) = &mirror {
+        adapter_name = format!("{adapter_name} through WebGPU ({})", m.name);
+        max_binding = max_binding.min(m.max_binding);
+        max_groups = max_groups.min(m.max_groups);
+        offset_align = offset_align.max(m.offset_align);
+    }
+    let mirror = mirror.map(Mutex::new);
+
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     // A step's words (binding 0) take a dynamic offset into one buffer of a
     // batch's steps (Pass 118c), so a batch binds once a step.
@@ -192,10 +240,14 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             entries: &entries,
         })
     };
-    let grade_layout = layout_of(&[true, false, true, false, false, false, false, false]);
-    let graph_layout = layout_of(&[true, false, true, true, true, false, false]);
+    let grade_layout = layout_of(&GRADE_READ_ONLY);
+    let graph_layout = layout_of(&GRAPH_READ_ONLY);
     let pipelines =
-        |layout: &wgpu::BindGroupLayout, source: &str, label: &str, entries: &[&str]| {
+        |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
+         source: &str,
+         label: &str,
+         entries: &[&str]|
+         -> Result<Vec<wgpu::ComputePipeline>, PixlError> {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -205,7 +257,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
-            entries
+            let made = entries
                 .iter()
                 .map(|entry| {
                     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -217,7 +269,12 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
                         cache: None,
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            if let Some(m) = &mirror {
+                let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
+                pipe.module(label, source, read_only, entries, &made)?;
+            }
+            Ok(made)
         };
     let grids: Vec<Kernel> = Kernel::ALL
         .into_iter()
@@ -226,8 +283,13 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let names: Vec<&str> = std::iter::once("chain")
         .chain(grids.iter().map(|k| k.name()))
         .collect();
-    let mut made =
-        pipelines(&grade_layout, &spec::grade_module(), "pixl grade", &names).into_iter();
+    let mut made = pipelines(
+        (&grade_layout, &GRADE_READ_ONLY[..]),
+        &spec::grade_module(),
+        "pixl grade",
+        &names,
+    )?
+    .into_iter();
     let chain = made
         .next()
         .ok_or_else(|| PixlError::invariant("gpu", "the grade's chain made no pipeline"))?;
@@ -235,7 +297,8 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let mut graph = Vec::new();
     for s in GRAPH_SPECS {
         let entries = s.template.entries();
-        let made = pipelines(&graph_layout, &spec::graph_module(s), s.name, entries);
+        let family = (&graph_layout, &GRAPH_READ_ONLY[..]);
+        let made = pipelines(family, &spec::graph_module(s), s.name, entries)?;
         graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
     }
     if let Some(e) = pollster::block_on(scope.pop()) {
@@ -243,6 +306,9 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             "gpu",
             format!("{}: the kernels didn't build ({e})", info.name),
         ));
+    }
+    if let Some(m) = &mirror {
+        m.lock().unwrap_or_else(|e| e.into_inner()).built()?;
     }
     let unbound = |label: &str| {
         device.create_buffer(&wgpu::BufferDescriptor {
@@ -256,7 +322,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let unbound_write = unbound("unbound write");
     Ok(Arc::new(GpuSession {
         id,
-        adapter: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
+        adapter: adapter_name,
         backend: spec.backend,
         open_ms: started.elapsed().as_secs_f64() * 1e3,
         dev: Device {
@@ -267,15 +333,14 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             grade,
             graph_layout,
             graph,
-            max_binding: limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size),
-            max_groups: limits.max_compute_workgroups_per_dimension,
-            offset_align: u64::from(limits.min_storage_buffer_offset_alignment),
+            max_binding,
+            max_groups,
+            offset_align,
             broken,
             pool: Mutex::new(Vec::new()),
             unbound_read,
             unbound_write,
+            mirror,
         },
     }))
 }
@@ -379,9 +444,7 @@ pub(crate) fn write(buffer: &GpuBuffer, at: u64, words: &[u32]) -> Result<(), Pi
         buffer
             .session
             .dev
-            .queue
-            .write_buffer(&buffer.buffer, at * 4, bytemuck::cast_slice(words));
-        Ok(())
+            .put(&buffer.buffer, at * 4, bytemuck::cast_slice(words))
     })
 }
 
@@ -392,17 +455,20 @@ pub(crate) fn read(buffer: &GpuBuffer, at: u64, len: u64) -> Result<Vec<u32>, Pi
         .dev
         .device
         .create_command_encoder(&Default::default());
-    submit(&buffer.session, encoder, &[(&buffer.buffer, at, len)])
+    let wants = [(&buffer.buffer, at, len)];
+    submit(&buffer.session, encoder, &wants, buffer.session.dev.pipe())
         .map(|mut got| got.pop().unwrap_or_default())
 }
 
 /// `encoder`'s work submitted, then `len` words of each wanted buffer from
 /// word `at`: every readback of one submit behind one wait, and no wait when
-/// nothing is wanted.
+/// nothing is wanted. With the mirror's `pipe`, the words returned are the
+/// child's; `None` reads this device's own.
 fn submit(
     session: &GpuSession,
     mut encoder: wgpu::CommandEncoder,
     wants: &[(&wgpu::Buffer, u64, u64)],
+    pipe: Option<MutexGuard<'_, Pipe>>,
 ) -> Result<Vec<Vec<u32>>, PixlError> {
     scoped(session, || {
         let staging: Vec<wgpu::Buffer> = wants
@@ -437,7 +503,7 @@ fn submit(
                 .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?
                 .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?;
         }
-        staging
+        let native = staging
             .iter()
             .zip(wants)
             .map(|(from, &(_, _, len))| {
@@ -450,7 +516,11 @@ fn submit(
                     .copy_from_slice(&view[..len as usize * 4]);
                 Ok(words)
             })
-            .collect()
+            .collect::<Result<Vec<_>, PixlError>>()?;
+        match pipe {
+            None => Ok(native),
+            Some(mut pipe) => pipe.read(wants),
+        }
     })
 }
 
@@ -499,14 +569,14 @@ enum Family {
 }
 
 /// A dispatch not submitted yet, its words at `at` in the recorder's.
-struct Queued {
+pub(super) struct Queued {
     family: Family,
-    pipeline: wgpu::ComputePipeline,
+    pub(super) pipeline: wgpu::ComputePipeline,
     /// Bindings 1 and up.
-    binds: Vec<wgpu::Buffer>,
-    at: u64,
-    bytes: u64,
-    groups: [u32; 2],
+    pub(super) binds: Vec<wgpu::Buffer>,
+    pub(super) at: u64,
+    pub(super) bytes: u64,
+    pub(super) groups: [u32; 2],
 }
 
 /// A pass over a picture still taking records (`grade.wgsl`'s `chain`).
@@ -991,7 +1061,11 @@ impl Recorder {
                 drop(pass);
                 Ok(encoder)
             })?;
-        let got = submit(session, encoder, wants)?;
+        let mut pipe = session.dev.pipe();
+        if let Some(pipe) = &mut pipe {
+            pipe.batch(&clears, &params, &queued)?;
+        }
+        let got = submit(session, encoder, wants, pipe)?;
         self.borrowed.clear();
         Ok(got)
     }
@@ -1032,11 +1106,11 @@ pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::
             mapped_at_creation: false,
         });
         let whole = pixels.len() - pixels.len() % wgpu::COPY_BUFFER_ALIGNMENT as usize;
-        session.dev.queue.write_buffer(&buffer, 0, &pixels[..whole]);
+        session.dev.put(&buffer, 0, &pixels[..whole])?;
         if whole < pixels.len() {
             let mut tail = [0u8; wgpu::COPY_BUFFER_ALIGNMENT as usize];
             tail[..pixels.len() - whole].copy_from_slice(&pixels[whole..]);
-            session.dev.queue.write_buffer(&buffer, whole as u64, &tail);
+            session.dev.put(&buffer, whole as u64, &tail)?;
         }
         session.dev.queue.submit([]);
         wait(session)?;
@@ -1059,6 +1133,7 @@ pub(crate) fn read_frame(frame: &GpuFrame) -> Result<Vec<u8>, PixlError> {
         session,
         encoder,
         &[(&frame.buffer, 0, whole.div_ceil(4) as u64)],
+        session.dev.pipe(),
     )?
     .pop()
     .unwrap_or_default();
@@ -1111,6 +1186,17 @@ pub(crate) fn copy_texture(
         origin: wgpu::Origin3d::ZERO,
         aspect: wgpu::TextureAspect::All,
     };
+    // The mirror has no textures: a copy's buffer crosses the pipe, the
+    // child's words in before they go into a texture, this device's out
+    // after they came from one.
+    let lines_words = [(buffer, 0, buffer.size() / 4)];
+    if let (TextureCopy::IntoTexture, Some(mut pipe)) = (way, session.dev.pipe()) {
+        let words = pipe.read(&lines_words)?.pop().unwrap_or_default();
+        session
+            .dev
+            .queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(&words));
+    }
     scoped(session, || {
         let mut encoder = session
             .dev
@@ -1130,7 +1216,19 @@ pub(crate) fn copy_texture(
         );
         session.dev.queue.submit([encoder.finish()]);
         wait(session)
-    })
+    })?;
+    if let (TextureCopy::OutOfTexture, Some(m)) = (way, &session.dev.mirror) {
+        let encoder = session
+            .dev
+            .device
+            .create_command_encoder(&Default::default());
+        let words = submit(session, encoder, &lines_words, None)?
+            .pop()
+            .unwrap_or_default();
+        let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
+        pipe.write(buffer, 0, bytemuck::cast_slice(&words))?;
+    }
+    Ok(())
 }
 
 /// The state a caller's texture is in between two uses of it here: two reads at
