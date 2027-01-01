@@ -234,6 +234,21 @@ then, last of the speed work, rows 4 and 5:
 
 Then [what is still missing](#what-is-still-missing).
 
+*Taken from how others do it* (Skia's Graphite, Vello, Impeller, read 2027-01-01), each
+the same picture, each only for a row above that is still missed:
+
+- **Draw nothing that is covered** (Graphite's depth test): a layer wholly under an
+  opaque one, at full opacity and in Normal, is not made. For timelines and comps.
+- **One pass for many shapes** (Vello): paths of one picture binned by tile and drawn
+  by one command, as a run of moved layers is now. For 1,000 paths panned.
+- **Work only at the edges** (Vello's sparse strips): a tile wholly inside a shape is
+  filled, one wholly outside is skipped, and only an edge's tile works out coverage.
+  See first what `VectorFill` does of this already.
+- **For the cold start** (Impeller): today every kernel is compiled one after another
+  when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
+  it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
+  has one on Vulkan only; Metal needs its own way).
+
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only
 where it says "known".
@@ -295,6 +310,20 @@ not tried one by one:
   text and smart objects arrive as pixels.
 - Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
 
+- *Under a user interface* (the owner, 2027-01-01). To draw an app's interface, and not
+  only what is in it:
+  - a start in 50 to 100 ms, where opening the GPU takes about 13 s cold (the cold
+    start, [above](#fixes-the-timings-ask-for), comes first);
+  - drawing straight into the app's surface, and only the part that changed
+    ([another app's window](#inside-another-apps-window));
+  - small text from a store of drawn glyphs: thousands at 10 to 18 px, scrolled at 120 a
+    second. A page of text is drawn from its outlines today. A stored glyph is keyed by
+    its place within the pixel, or it is not the same picture;
+  - thousands of small rectangles, borders, shadows and labels in one command, not one
+    or more for each node;
+  - dozens of changes a frame from another language. Over C an edit is JSON; time it
+    first, then a typed call for the common ones. No protobuf (the owner, 2027-01-01).
+
 *Done when* each line is built with a test of its values, or refused here with its reason.
 
 ### Inside another app's window
@@ -304,6 +333,7 @@ So that an app can put a picture on screen without copying it:
 1. `wgpu` 31.
 2. A `GpuSession` on a device the host already owns.
 3. A finished picture in the display's own primaries, alpha premultiplied.
+4. Only the rectangle that changed is drawn and shown.
 
 *Done when* an example in this repository renders on a device it was handed.
 
