@@ -47,6 +47,67 @@ fn plane_blur(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     planes[p[2] + i] = sum;
 }
 
+// The picture under a mirrored kernel, its three channels at once
+// (`detail::blurred`'s two walks): along the rows into three interleaved
+// planes, then down the columns of those back into the picture as
+// `keep · v + gain · blur + add`. p: [n, planes, w, h, radius, keep, gain,
+// add], then 2 radius + 1 weights.
+@compute @workgroup_size(256)
+fn picture_across(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let w = p[2];
+    let radius = i32(p[4]);
+    let at = i32(i % w);
+    let line = i - i % w;
+    let inside = at - radius >= 0 && at + radius < i32(w);
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    for (var j = -radius; j <= radius; j++) {
+        var t = at + j;
+        if (!inside) {
+            t = mirrored(t, i32(w));
+        }
+        let k = (line + u32(t)) * 3u;
+        sum += word(u32(8 + radius + j)) * vec3<f32>(px[k], px[k + 1u], px[k + 2u]);
+    }
+    let o = p[1] + i * 3u;
+    planes[o] = sum.x;
+    planes[o + 1u] = sum.y;
+    planes[o + 2u] = sum.z;
+}
+
+@compute @workgroup_size(256)
+fn picture_down(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let w = p[2];
+    let h = i32(p[3]);
+    let radius = i32(p[4]);
+    let at = i32(i / w);
+    let x = i % w;
+    let inside = at - radius >= 0 && at + radius < h;
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    for (var j = -radius; j <= radius; j++) {
+        var t = at + j;
+        if (!inside) {
+            t = mirrored(t, h);
+        }
+        let k = p[1] + (x + u32(t) * w) * 3u;
+        sum += word(u32(8 + radius + j)) * vec3<f32>(planes[k], planes[k + 1u], planes[k + 2u]);
+    }
+    let o = i * 3u;
+    let v = vec3<f32>(px[o], px[o + 1u], px[o + 2u]);
+    let d = word(6u) * sum + word(7u);
+    let out = word(5u) * v + d;
+    px[o] = out.x;
+    px[o + 1u] = out.y;
+    px[o + 2u] = out.z;
+}
+
 // `detail::edge_mask`: a plane's central difference between two steps.
 // p: [n, src, dst, w, h, lo, hi].
 @compute @workgroup_size(256)

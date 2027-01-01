@@ -347,6 +347,8 @@ pub(crate) enum Kernel {
     /// The ops that read past a pixel, Qualifier, Denoise and the ICtCp bands
     /// (`spatial.wgsl`).
     PlaneBlur,
+    PictureAcross,
+    PictureDown,
     EdgeRamp,
     PlaneSum,
     SharpenAdd,
@@ -375,7 +377,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 85] = [
+    pub(crate) const ALL: [Kernel; 87] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -439,6 +441,8 @@ impl Kernel {
         Kernel::SelectiveColour,
         Kernel::Lut,
         Kernel::PlaneBlur,
+        Kernel::PictureAcross,
+        Kernel::PictureDown,
         Kernel::EdgeRamp,
         Kernel::PlaneSum,
         Kernel::SharpenAdd,
@@ -550,6 +554,8 @@ impl Kernel {
             | Kernel::LlExpandX
             | Kernel::LlExpandY
             | Kernel::PlaneBlur
+            | Kernel::PictureAcross
+            | Kernel::PictureDown
             | Kernel::EdgeRamp
             | Kernel::PlaneSum
             | Kernel::NoiseMean
@@ -626,6 +632,8 @@ impl Kernel {
             Kernel::LlExpandX => "ll_expand_x",
             Kernel::LlExpandY => "ll_expand_y",
             Kernel::PlaneBlur => "plane_blur",
+            Kernel::PictureAcross => "picture_across",
+            Kernel::PictureDown => "picture_down",
             Kernel::EdgeRamp => "edge_ramp",
             Kernel::PlaneSum => "plane_sum",
             Kernel::SharpenAdd => "sharpen_add",

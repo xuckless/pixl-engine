@@ -625,20 +625,21 @@ impl Planner<'_> {
         Ok(with_tones(line, stage, read.unwrap_or(false)))
     }
 
-    /// Every channel mixed with its Gaussian blur.
+    /// Every channel mixed with its Gaussian blur, `keep · v + gain · blur +
+    /// add`: the rows of all three into interleaved planes, then the columns
+    /// of those back into the picture, two passes for the three.
     pub(super) fn blur_picture(&mut self, sigma: f32, by: [f32; 3]) -> Result<(), PixlError> {
-        let [plane, tmp] = self.planes(0)?;
+        let [tmp, _, _] = self.planes(0)?;
         let kernel = gaussian(sigma);
-        for c in 0..3 {
-            self.channel_plane(plane, c);
-            blur(
-                &mut self.program.steps,
-                self.window,
-                [plane, tmp, plane],
-                &kernel,
-                1,
-            );
-            self.mix(plane, c, by);
+        let head = [
+            self.pixels,
+            tmp,
+            self.window.width,
+            self.window.height,
+            kernel.len() as u32 / 2,
+        ];
+        for pass in [Kernel::PictureAcross, Kernel::PictureDown] {
+            self.push(pass, words(&head, bits(&by).chain(bits(&kernel))));
         }
         Ok(())
     }
