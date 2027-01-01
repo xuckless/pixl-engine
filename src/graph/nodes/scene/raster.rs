@@ -24,7 +24,7 @@
 //! stand in the world, and shades what it meets as a fragment.
 
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Index, Range};
 use std::sync::Arc;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -113,7 +113,7 @@ impl SamplePattern {
 
 pub(crate) const TILE: u32 = 16;
 
-/// The most triangles a scene is drawn from: every mesh node projects its own,
+/// The most triangles a scene is drawn from: every mesh node has its own,
 /// a few hundred bytes each, so shared geometry drawn many times adds up.
 const MAX_TRIANGLES: u64 = 1 << 24;
 
@@ -169,20 +169,22 @@ struct Face {
 }
 
 /// How much of a scene's triangle a projected one is.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Part {
     /// All of the scene's triangle of this number, in scene order: its normals
     /// and texture points are that triangle's.
     Whole(u32),
-    /// What the near or far plane left of one: its own.
-    Clipped,
+    /// What the near or far plane left of one: its own surface.
+    Clipped(Box<Face>),
 }
 
 /// A projected triangle.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Tri {
-    face: Face,
     part: Part,
+    mat: usize,
+    /// Its corners in the world.
+    world: [V3; 3],
     xy: [[f64; 2]; 3],
     /// 1 / w per vertex (perspective-correct weights).
     inv_w: [f64; 3],
@@ -205,6 +207,61 @@ impl Tri {
             y1 = y1.max(v[1]);
         }
         [x0, y0, x1, y1]
+    }
+
+    /// Its surface: the scene's triangle's, of `faces`, or its own.
+    fn face<'a>(&'a self, faces: &'a [Face]) -> &'a Face {
+        match &self.part {
+            Part::Whole(number) => &faces[*number as usize],
+            Part::Clipped(own) => own,
+        }
+    }
+}
+
+/// A view's triangles, in the runs that made them and numbered through them.
+struct Tris {
+    runs: Vec<Vec<Tri>>,
+    /// The number of each run's first.
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl Tris {
+    /// `runs`, at least one, end to end.
+    fn of(runs: Vec<Vec<Tri>>) -> Tris {
+        let mut len = 0;
+        let starts = runs
+            .iter()
+            .map(|run| {
+                let first = len;
+                len += run.len();
+                first
+            })
+            .collect();
+        Tris { runs, starts, len }
+    }
+
+    /// The run triangle `i` lies in, and its place there.
+    fn place(&self, i: usize) -> (usize, usize) {
+        let run = self.starts.partition_point(|&first| first <= i) - 1;
+        (run, i - self.starts[run])
+    }
+
+    /// The triangles from number `first` (at most `len`) on.
+    fn onward(&self, first: usize) -> impl Iterator<Item = &Tri> {
+        let (run, i) = self.place(first);
+        self.runs[run][i..]
+            .iter()
+            .chain(self.runs[run + 1..].iter().flatten())
+    }
+}
+
+impl Index<usize> for Tris {
+    type Output = Tri;
+
+    fn index(&self, i: usize) -> &Tri {
+        let (run, i) = self.place(i);
+        &self.runs[run][i]
     }
 }
 
@@ -413,6 +470,17 @@ fn material<'a, T: Clone>(
     })
 }
 
+/// The vertices of each of a mesh's triangles, by its number, wound as `world`
+/// has it.
+fn wound<'a>(world: &[f64; 16], g: &'a MeshGeometry) -> impl Fn(usize) -> [u32; 3] + use<'a> {
+    let flip = deform::mirrored(world);
+    let triangles = g.indices.as_chunks::<3>().0;
+    move |k| {
+        let [a, b, c] = triangles[k];
+        if flip { [a, c, b] } else { [a, b, c] }
+    }
+}
+
 /// A mesh's triangle by its number, wound as the world has it; `to_view` takes
 /// its points into a view.
 fn corners<'a>(
@@ -421,7 +489,7 @@ fn corners<'a>(
     g: &'a MeshGeometry,
 ) -> impl Fn(usize) -> [Vert; 3] + 'a {
     let nm = normal_matrix(world);
-    let flip = deform::mirrored(world);
+    let ids = wound(world, g);
     let vert = move |i: u32| {
         let i = i as usize;
         let pos = g.positions[i].map(f64::from);
@@ -442,47 +510,63 @@ fn corners<'a>(
             ],
         }
     };
-    let triangles = g.indices.as_chunks::<3>().0;
-    move |k| {
-        let t = triangles[k];
-        let (b, c) = if flip { (t[2], t[1]) } else { (t[1], t[2]) };
-        [vert(t[0]), vert(b), vert(c)]
-    }
+    move |k| ids(k).map(&vert)
 }
 
-/// What `run` makes of every triangle of `draws`, on the caller's threads,
-/// joined in scene order: it is given a draw, which of its triangles, and the
-/// first one's number among the scene's.
-fn each_triangle<T: Clone + Send + 'static>(
-    draws: &[Draw],
-    threads: &par::Threads,
-    run: impl Fn(&Draw, Range<usize>, u32, &mut Vec<T>) + Sync,
-) -> Vec<T> {
-    let count = |d: &Draw| d.1.indices.len() / 3;
-    let total = draws.iter().map(count).sum();
-    par::map_ranges_min(total, par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        let mut out = Vec::with_capacity(n);
-        let mut start = 0;
-        for d in draws {
-            let end = start + count(d);
-            let (a, b) = (first.max(start), (first + n).min(end));
-            if a < b {
-                // At most `MAX_TRIANGLES`.
-                run(d, a - start..b - start, a as u32, &mut out);
-            }
-            start = end;
-        }
-        out
+fn triangle_count(d: &Draw) -> usize {
+    d.1.indices.len() / 3
+}
+
+/// Of lists of these `lengths` laid end to end, the parts the `n` places from
+/// `first` lie in: which list, which of its places, and where the first of
+/// them lies among all.
+fn spans(
+    lengths: impl Iterator<Item = usize>,
+    first: usize,
+    n: usize,
+) -> impl Iterator<Item = (usize, Range<usize>, usize)> {
+    let mut next = 0;
+    lengths.enumerate().filter_map(move |(list, len)| {
+        let start = next;
+        next += len;
+        let (a, b) = (first.max(start), (first + n).min(next));
+        (a < b).then(|| (list, a - start..b - start, a))
     })
-    .concat()
+}
+
+/// `put` every triangle of `draws`, as it stands in the world, into its own
+/// `unit` of `out`, which holds them all in scene order.
+fn each_face<T: Send + 'static>(
+    draws: &[Draw],
+    out: &mut [T],
+    unit: usize,
+    threads: &par::Threads,
+    put: impl Fn(Face, &mut [T]) + Sync,
+) {
+    par::for_each_run_min(out, unit, par::MIN_UNITS_PER_RUN, threads, |first, run| {
+        let n = run.len() / unit;
+        let mut places = run.chunks_exact_mut(unit);
+        for (d, ks, _) in spans(draws.iter().map(triangle_count), first, n) {
+            let (world, g, mat, _) = &draws[d];
+            let at = corners(world, IDENTITY, g);
+            for (k, to) in ks.zip(&mut places) {
+                put(face(at(k), *mat), to);
+            }
+        }
+    });
 }
 
 /// Every triangle of `draws` where it stands in the world, in scene order.
 fn faces(draws: &[Draw], threads: &par::Threads) -> Vec<Face> {
-    each_triangle(draws, threads, |(world, g, mat, _), run, _, out| {
-        let at = corners(world, IDENTITY, g);
-        out.extend(run.map(|k| face(at(k), *mat)));
-    })
+    let blank = Face {
+        world: [[0.0; 3]; 3],
+        normal: [[0.0; 3]; 3],
+        uv: [[[0.0; 2]; 2]; 3],
+        mat: 0,
+    };
+    let mut out = vec![blank; draws.iter().map(triangle_count).sum()];
+    each_face(draws, &mut out, 1, threads, |f, to| to.fill(f));
+    out
 }
 
 fn face(v: [Vert; 3], mat: usize) -> Face {
@@ -498,7 +582,7 @@ fn face(v: [Vert; 3], mat: usize) -> Face {
 /// tree of boxes. No camera is in it, so it stands while the meshes, their
 /// transforms and materials do.
 pub(crate) struct Tree {
-    faces: Vec<Face>,
+    faces: Arc<Vec<Face>>,
     bvh: Bvh,
 }
 
@@ -519,13 +603,12 @@ struct Mirror {
     tree: Arc<Tree>,
 }
 
-/// The reflection a render traces, over the `kept` tree or one built here;
-/// none where nothing is traced.
+/// The reflection a render traces, over the `kept` tree or one built here
+/// over `faces`; none where nothing is traced.
 fn mirror(
     reflections: Reflections,
-    draws: &[Draw],
     kept: Option<Arc<Tree>>,
-    threads: &par::Threads,
+    faces: impl FnOnce() -> Arc<Vec<Face>>,
 ) -> Option<Mirror> {
     let Reflections::Traced {
         samples,
@@ -536,7 +619,7 @@ fn mirror(
         return None;
     };
     let tree = kept.unwrap_or_else(|| {
-        let faces = faces(draws, threads);
+        let faces = faces();
         let bvh = Bvh::of(faces.len(), |i| faces[i as usize].world);
         Arc::new(Tree { faces, bvh })
     });
@@ -556,67 +639,143 @@ enum Eye {
     Along(V3),
 }
 
-/// Every triangle of `draws` seen through `p`, clipped, culled, projected.
+/// What a triangle reads of a vertex in one view.
+#[derive(Clone, Copy)]
+struct Corner {
+    world: V3,
+    xy: [f64; 2],
+    inv_w: f64,
+    depth: f64,
+}
+
+/// Every triangle of `draws` seen through `p`, clipped, culled, projected, on
+/// the caller's threads, in scene order.
 fn triangles<T: Sync>(
     draws: &[Draw],
     mats: &[Mat<T>],
     p: &Projector,
     threads: &par::Threads,
-) -> Vec<Tri> {
-    let inside = |v: &Vert| {
-        let d = -v.view[2];
+) -> Tris {
+    let to_view: Vec<[f64; 16]> = draws.iter().map(|d| mul(&p.view, &d.0)).collect();
+    let corner = |d: usize, i: usize| {
+        let (world, g, ..) = &draws[d];
+        let pos = g.positions[i].map(f64::from);
+        let (xy, w, depth) = p.project(point(&to_view[d], pos));
+        Corner {
+            world: point(world, pos),
+            xy,
+            inv_w: 1.0 / w,
+            depth,
+        }
+    };
+    // Each vertex once a draw, before its triangles. A draw's table has no more
+    // places than its triangles have corners, so that their cap bounds it too: a
+    // vertex past them (a mesh with more vertices than corners) is worked out
+    // where it is read.
+    let held = |d: &Draw| d.1.positions.len().min(d.1.indices.len());
+    let mut end = 0;
+    let tables: Vec<Range<usize>> = draws
+        .iter()
+        .map(|d| {
+            let first = end;
+            end += held(d);
+            first..end
+        })
+        .collect();
+    let blank = Corner {
+        world: [0.0; 3],
+        xy: [0.0; 2],
+        inv_w: 0.0,
+        depth: 0.0,
+    };
+    let mut table = vec![blank; end];
+    par::for_each_run_min(
+        &mut table,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            let n = run.len();
+            let mut places = run.iter_mut();
+            for (d, is, _) in spans(draws.iter().map(held), first, n) {
+                for (i, to) in is.zip(&mut places) {
+                    *to = corner(d, i);
+                }
+            }
+        },
+    );
+    let inside = |v: &Corner| {
+        let d = v.depth;
         (!p.near.is_finite() || d - p.near >= 0.0) && (!p.far.is_finite() || p.far - d >= 0.0)
     };
-    each_triangle(
-        draws,
-        threads,
-        |(world, g, mat, order), run, first, tris| {
-            let at = corners(world, mul(&p.view, world), g);
-            for (number, k) in (first..).zip(run) {
-                let t = at(k);
+    let total = draws.iter().map(triangle_count).sum();
+    let runs = par::map_ranges_min(total, par::MIN_UNITS_PER_RUN, threads, |first, n| {
+        let mut tris = Vec::with_capacity(n);
+        for (d, run, at) in spans(draws.iter().map(triangle_count), first, n) {
+            let (world, g, mat, order) = &draws[d];
+            let ids = wound(world, g);
+            let whole = corners(world, to_view[d], g);
+            let table = &table[tables[d].clone()];
+            let mut put = |v: [Corner; 3], part: Part| {
+                let xy = v.map(|v| v.xy);
+                let area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1])
+                    - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
+                if !(area.is_finite() && area != 0.0) {
+                    return;
+                }
+                if area > 0.0 && mats[*mat].faces == Faces::Front {
+                    return;
+                }
+                tris.push(Tri {
+                    part,
+                    mat: *mat,
+                    world: v.map(|v| v.world),
+                    xy,
+                    inv_w: v.map(|v| v.inv_w),
+                    depth: v.map(|v| v.depth),
+                    area,
+                    order: *order,
+                });
+            };
+            // At most `MAX_TRIANGLES`.
+            for (number, k) in (at as u32..).zip(run) {
+                let t = ids(k).map(|i| {
+                    let i = i as usize;
+                    table.get(i).copied().unwrap_or_else(|| corner(d, i))
+                });
+                if t.iter().all(inside) {
+                    put(t, Part::Whole(number));
+                    continue;
+                }
                 // Only a triangle the planes cross is given a list of its own.
-                let cut;
-                let (poly, part): (&[Vert], Part) = if t.iter().all(inside) {
-                    (&t, Part::Whole(number))
-                } else {
-                    let mut left = t.to_vec();
-                    if p.near.is_finite() {
-                        left = clip(left, |d| d - p.near);
-                    }
-                    if p.far.is_finite() {
-                        left = clip(left, |d| p.far - d);
-                    }
-                    cut = left;
-                    (&cut, Part::Clipped)
-                };
+                let mut poly = whole(k).to_vec();
+                if p.near.is_finite() {
+                    poly = clip(poly, |d| d - p.near);
+                }
+                if p.far.is_finite() {
+                    poly = clip(poly, |d| p.far - d);
+                }
                 if poly.len() < 3 {
                     continue;
                 }
                 for k in 1..poly.len() - 1 {
                     let v = [poly[0], poly[k], poly[k + 1]];
-                    let projected = v.map(|v| p.project(v.view));
-                    let xy = projected.map(|q| q.0);
-                    let area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1])
-                        - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
-                    if !(area.is_finite() && area != 0.0) {
-                        continue;
-                    }
-                    if area > 0.0 && mats[*mat].faces == Faces::Front {
-                        continue;
-                    }
-                    tris.push(Tri {
-                        face: face(v, *mat),
-                        part,
-                        xy,
-                        inv_w: projected.map(|q| 1.0 / q.1),
-                        depth: projected.map(|q| q.2),
-                        area,
-                        order: *order,
+                    let shot = v.map(|v| {
+                        let (xy, w, depth) = p.project(v.view);
+                        Corner {
+                            world: v.world,
+                            xy,
+                            inv_w: 1.0 / w,
+                            depth,
+                        }
                     });
+                    put(shot, Part::Clipped(Box::new(face(v, *mat))));
                 }
             }
-        },
-    )
+        }
+        tris
+    });
+    Tris::of(runs)
 }
 
 /// The edge opposite each vertex, by its ends.
@@ -822,7 +981,7 @@ struct BinRun {
 /// blended boxes cover more than [`MAX_TILE_BLENDED`] of its `samples` a
 /// pixel (0: none is kept waiting).
 fn binned<T: Sync>(
-    tris: &[Tri],
+    tris: &Tris,
     mats: &[Mat<T>],
     rect: Rect,
     samples: usize,
@@ -841,16 +1000,19 @@ fn binned<T: Sync>(
     };
     let refuse = |why: String| Err(PixlError::invalid(&format!("{field}.scene"), why));
     // Each triangle's box and the tiles it meets.
-    let boxes = par::map_ranges_min(tris.len(), par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        tris[first..first + n]
-            .iter()
-            .map(|t| {
+    let mut boxes = vec![([0.0f64; 4], None::<[u32; 4]>); tris.len];
+    par::for_each_run_min(
+        &mut boxes,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (to, t) in run.iter_mut().zip(tris.onward(first)) {
                 let b = t.bounds();
-                (b, met(b))
-            })
-            .collect::<Vec<_>>()
-    })
-    .concat();
+                *to = (b, met(b));
+            }
+        },
+    );
     let entries: u64 = boxes
         .iter()
         .filter_map(|b| b.1)
@@ -863,24 +1025,24 @@ fn binned<T: Sync>(
     }
     // The slot `t` takes in each tile it meets.
     let slots = |t: &Tri, [a, b, c, d]: [u32; 4]| {
-        let kind = match mats[t.face.mat].alpha_mode {
+        let kind = match mats[t.mat].alpha_mode {
             AlphaMode::Opaque | AlphaMode::Mask { .. } => 0,
             AlphaMode::Blend => 1,
         };
         (c..=d).flat_map(move |y| (a..=b).map(move |x| 2 * (y * tw + x) as usize + kind))
     };
     // The triangles in runs: each counts its own, per tile.
-    let mut runs = par::map_ranges_min(tris.len(), par::MIN_UNITS_PER_RUN, threads, |first, n| {
+    let mut runs = par::map_ranges_min(tris.len, par::MIN_UNITS_PER_RUN, threads, |first, n| {
         let mut run = BinRun {
             triangles: first..first + n,
             slots: vec![0; 2 * tiles],
             waiting: vec![0; tiles],
         };
-        for i in run.triangles.clone() {
+        for (i, t) in run.triangles.clone().zip(tris.onward(first)) {
             let ([x0, y0, x1, y1], Some(found)) = boxes[i] else {
                 continue;
             };
-            for slot in slots(&tris[i], found) {
+            for slot in slots(t, found) {
                 run.slots[slot] += 1;
                 if slot % 2 == 1 && samples > 0 {
                     // The pixels `TileCx::seen` walks for it in this tile.
@@ -921,11 +1083,12 @@ fn binned<T: Sync>(
     let listed: Vec<AtomicU32> = (0..next).map(|_| AtomicU32::new(0)).collect();
     par::for_each_run_min(&mut runs, 1, 1, threads, |_, mine| {
         for run in mine {
-            for i in run.triangles.clone() {
+            let first = run.triangles.start;
+            for (i, t) in run.triangles.clone().zip(tris.onward(first)) {
                 let Some(found) = boxes[i].1 else {
                     continue;
                 };
-                for slot in slots(&tris[i], found) {
+                for slot in slots(t, found) {
                     // At most `MAX_TRIANGLES` clipped into a few each.
                     listed[run.slots[slot] as usize].store(i as u32, Ordering::Relaxed);
                     run.slots[slot] += 1;
@@ -956,16 +1119,18 @@ pub(crate) fn render(
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
     let (mats, draws) = gather(scene, texels)?;
+    // No camera is in the faces: every view and the reflections read one table.
+    let standing = Arc::new(faces(&draws, threads));
     let lighting = lit(
         scene,
-        (&mats, &draws),
+        (&mats, &draws, &standing),
         shadows,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, &draws, None, threads);
+    let mirror = mirror(reflections, None, || standing.clone());
     let (offsets, lens) = match output {
         Output::Colour => (pattern.offsets(), camera.lens_points()),
         Output::Depth { .. } => (vec![[0.5, 0.5]], vec![[0.0, 0.0]]),
@@ -986,6 +1151,7 @@ pub(crate) fn render(
         let bins = binned(&tris, &mats, rect, samples, threads, field)?;
         let ctx = TileCx {
             tris: &tris,
+            faces: &standing,
             mats: &mats,
             lighting: &lighting,
             mirror: mirror.as_ref(),
@@ -1049,7 +1215,7 @@ fn hold_maps(
 /// for them.
 fn lit<'a>(
     scene: &'a SceneValue,
-    (mats, draws): (&[Mat], &[Draw]),
+    (mats, draws, faces): (&[Mat], &[Draw], &[Face]),
     shadows: Shadows,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
@@ -1085,6 +1251,7 @@ fn lit<'a>(
             let bins = binned(&tris, mats, rect, 0, threads, field)?;
             let ctx = TileCx {
                 tris: &tris,
+                faces,
                 mats,
                 lighting: &nothing,
                 mirror: None,
@@ -1142,16 +1309,17 @@ pub(crate) fn deep(
     field: &str,
 ) -> Result<DeepSamples, PixlError> {
     let (mats, draws) = gather(scene, texels)?;
+    let standing = Arc::new(faces(&draws, threads));
     let lighting = lit(
         scene,
-        (&mats, &draws),
+        (&mats, &draws, &standing),
         shadows,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, &draws, None, threads);
+    let mirror = mirror(reflections, None, || standing.clone());
     let offsets = pattern.offsets();
     DeepSamples::holds(rect, offsets.len(), field)?;
     let p = camera.projector([0.0, 0.0])?;
@@ -1159,6 +1327,7 @@ pub(crate) fn deep(
     let bins = binned(&tris, &mats, rect, offsets.len(), threads, field)?;
     let ctx = TileCx {
         tris: &tris,
+        faces: &standing,
         mats: &mats,
         lighting: &lighting,
         mirror: mirror.as_ref(),
@@ -1415,7 +1584,8 @@ pub(crate) fn device(
             (Some(made), len)
         }
     };
-    let traced = mirror(reflections, &draws, held.tree.clone(), threads)
+    let standing = || Arc::new(faces(&draws, threads));
+    let traced = mirror(reflections, held.tree.clone(), standing)
         .map(|m| {
             let boxes = m.tree.bvh.boxes.len() * 8;
             let order = &m.tree.bvh.order;
@@ -1446,7 +1616,7 @@ pub(crate) fn device(
                         let front = u32::from(mats[f.mat].faces == Faces::Front);
                         let leaf = [(f.mat * MATERIAL_WORDS) as u32, i, front]
                             .into_iter()
-                            .chain(floats(corner_offsets(f, origin)))
+                            .chain(floats(corner_offsets(f.world, origin)))
                             .chain(surface_words(f));
                         for (to, word) in to.iter_mut().zip(leaf) {
                             *to = word;
@@ -1488,17 +1658,14 @@ pub(crate) fn device(
     let faces = if held.faces {
         Vec::new()
     } else {
-        each_triangle(&draws, threads, |(world, g, mat, _), run, _, out| {
-            let at = corners(world, IDENTITY, g);
-            out.extend(run.map(|k| {
-                let mut words = [0; SURFACE_WORDS];
-                for (to, word) in words.iter_mut().zip(surface_words(&face(at(k), *mat))) {
-                    *to = word;
-                }
-                words
-            }));
-        })
-        .into_flattened()
+        let count: usize = draws.iter().map(triangle_count).sum();
+        let mut table = vec![0; count * SURFACE_WORDS];
+        each_face(&draws, &mut table, SURFACE_WORDS, threads, |f, to| {
+            for (to, word) in to.iter_mut().zip(surface_words(&f)) {
+                *to = word;
+            }
+        });
+        table
     };
     Ok(DeviceScene {
         materials,
@@ -1683,9 +1850,9 @@ fn device_materials(
     Ok(DeviceMaterials { words, copies, len })
 }
 
-/// A face's corners as `ops/scene.wgsl` reads them: places from `origin`.
-fn corner_offsets(f: &Face, origin: V3) -> impl Iterator<Item = f64> {
-    f.world.into_iter().flat_map(move |v| sub(v, origin))
+/// A triangle's corners as `ops/scene.wgsl` reads them: places from `origin`.
+fn corner_offsets(world: [V3; 3], origin: V3) -> impl Iterator<Item = f64> {
+    world.into_iter().flat_map(move |v| sub(v, origin))
 }
 
 /// A face's normals and both sets of texture points, as the device reads them:
@@ -1727,10 +1894,10 @@ fn device_view<T: Sync>(
     // Every part's size is known, so each is written once, where it stays.
     let lamps: Vec<u32> = lights.iter().flat_map(|l| l.words(origin)).collect();
     let clipped = tris
-        .iter()
-        .filter(|t| matches!(t.part, Part::Clipped))
+        .onward(0)
+        .filter(|t| matches!(t.part, Part::Clipped(_)))
         .count();
-    let surfaces = lamps.len() + tris.len() * TRIANGLE_WORDS;
+    let surfaces = lamps.len() + tris.len * TRIANGLE_WORDS;
     let lists = surfaces + clipped * SURFACE_WORDS;
     let boxes = lists + bins.starts.len();
     let entries = boxes + bins.listed.len();
@@ -1757,21 +1924,21 @@ fn device_view<T: Sync>(
         par::MIN_UNITS_PER_RUN,
         threads,
         |first, run| {
-            for (i, to) in (first..).zip(run.as_chunks_mut::<TRIANGLE_WORDS>().0) {
-                let t = &tris[i];
+            let places = run.as_chunks_mut::<TRIANGLE_WORDS>().0;
+            for (to, t) in places.iter_mut().zip(tris.onward(first)) {
                 let back = u32::from(t.area > 0.0);
                 // A clipped triangle's own surface is placed after the records.
                 let (cut, surface) = match t.part {
                     Part::Whole(number) => (0, number * SURFACE_WORDS as u32),
-                    Part::Clipped => (1 << 1, 0),
+                    Part::Clipped(_) => (1 << 1, 0),
                 };
                 // The weights are a ratio, so any one scale of 1 / w serves.
                 let most = t.inv_w.iter().fold(0f64, |m, v| m.max(v.abs()));
-                let record = [(t.face.mat * MATERIAL_WORDS) as u32, back | cut]
+                let record = [(t.mat * MATERIAL_WORDS) as u32, back | cut]
                     .into_iter()
                     .chain(floats(t.inv_w.map(|v| v / most)))
                     .chain(floats(t.depth))
-                    .chain(floats(corner_offsets(&t.face, origin)))
+                    .chain(floats(corner_offsets(t.world, origin)))
                     .chain([surface]);
                 for (to, word) in to.iter_mut().zip(record) {
                     *to = word;
@@ -1780,13 +1947,16 @@ fn device_view<T: Sync>(
         },
     );
     let cut = tris
-        .iter()
+        .onward(0)
         .enumerate()
-        .filter(|(_, t)| matches!(t.part, Part::Clipped));
+        .filter_map(|(i, t)| match &t.part {
+            Part::Clipped(own) => Some((i, own)),
+            Part::Whole(_) => None,
+        });
     let places = own.as_chunks_mut::<SURFACE_WORDS>().0;
-    for (k, ((i, t), to)) in cut.zip(places).enumerate() {
+    for (k, ((i, face), to)) in cut.zip(places).enumerate() {
         records[(i + 1) * TRIANGLE_WORDS - 1] = (surfaces + k * SURFACE_WORDS) as u32;
-        for (to, word) in to.iter_mut().zip(surface_words(&t.face)) {
+        for (to, word) in to.iter_mut().zip(surface_words(face)) {
             *to = word;
         }
     }
@@ -1882,7 +2052,9 @@ struct Seen {
 }
 
 struct TileCx<'a> {
-    tris: &'a [Tri],
+    tris: &'a Tris,
+    /// The surfaces of the whole ones.
+    faces: &'a [Face],
     mats: &'a [Mat<'a>],
     lighting: &'a Lighting<'a>,
     mirror: Option<&'a Mirror>,
@@ -1925,7 +2097,7 @@ impl TileCx<'_> {
         let colour_pass = matches!(self.output, Output::Colour);
         for &ti in bin {
             let t = &self.tris[ti as usize];
-            let m = &self.mats[t.face.mat];
+            let m = &self.mats[t.mat];
             let [x0, y0, x1, y1] = t.bounds();
             let i0 = ((x0.floor() as i64).max(r.x) - r.x) as usize;
             let i1 = ((x1.ceil() as i64).min(r.right()) - r.x).max(0) as usize;
@@ -1963,8 +2135,9 @@ impl TileCx<'_> {
                                 }
                                 if let AlphaMode::Mask { cutoff } = m.alpha_mode {
                                     let near = beside(t, q);
-                                    let own = &mut samplers[t.face.mat];
-                                    let (_, a) = surface_colour(&t.face, m, &near, &w, own);
+                                    let own = &mut samplers[t.mat];
+                                    let f = t.face(self.faces);
+                                    let (_, a) = surface_colour(f, m, &near, &w, own);
                                     if a < cutoff {
                                         continue;
                                     }
@@ -2026,7 +2199,8 @@ impl TileCx<'_> {
             Eye::Along(unit(self.p.eye))
         };
         let near = beside(t, q);
-        self.fragment(&t.face, t.area > 0.0, &near, &w, eye, self.mirror, samplers)
+        let f = t.face(self.faces);
+        self.fragment(f, t.area > 0.0, &near, &w, eye, self.mirror, samplers)
     }
 
     /// The light, straight, and the alpha of `f` at the weights `w`, seen
@@ -2288,12 +2462,8 @@ mod tests {
     /// A front-facing triangle over the whole of `0..side`, at `depth`.
     fn cover(side: f64, depth: f64, mat: usize) -> Tri {
         Tri {
-            face: Face {
-                world: [[0.0; 3]; 3],
-                normal: [[0.0, 0.0, 1.0]; 3],
-                uv: [[[0.0; 2]; 2]; 3],
-                mat,
-            },
+            mat,
+            world: [[0.0; 3]; 3],
             xy: [[0.0, 0.0], [0.0, 2.0 * side], [2.0 * side, 0.0]],
             inv_w: [1.0; 3],
             depth: [depth; 3],
@@ -2346,6 +2516,7 @@ mod tests {
                 })
                 .collect();
             let rect = Rect::new(0, 0, side, side);
+            let tris = Tris::of(vec![tris]);
             let got = binned(&tris, &[mat(mode)], rect, samples, &Threads::Scoped(3), "n");
             let got = got.err().map(|e| e.to_string());
             assert_eq!(got.is_some(), refused.is_some(), "{name}");
@@ -2378,11 +2549,7 @@ mod tests {
             for kind in 0..2 {
                 let meets = (0u32..).zip(&tris).filter(|(_, t)| {
                     let [x0, y0, x1, y1] = t.bounds();
-                    t.face.mat == kind
-                        && x0 < left + 16.0
-                        && x1 >= left
-                        && y0 < top + 16.0
-                        && y1 >= top
+                    t.mat == kind && x0 < left + 16.0 && x1 >= left && y0 < top + 16.0 && y1 >= top
                 });
                 listed.extend(meets.map(|(i, _)| i));
                 starts.push(listed.len() as u32);
@@ -2391,6 +2558,10 @@ mod tests {
         assert_eq!(listed.iter().filter(|&&i| i == 0).count(), 8);
         assert_eq!(starts[16], starts[24]);
         let mats = [mat(AlphaMode::Opaque), mat(AlphaMode::Blend)];
+        // The triangles come in runs of any length, one of them empty.
+        let mut runs: Vec<Vec<Tri>> = tris.chunks(4099).map(<[Tri]>::to_vec).collect();
+        runs.insert(1, Vec::new());
+        let tris = Tris::of(runs);
         for n in [1, 3, 16] {
             let bins = binned(&tris, &mats, rect, 4, &Threads::Scoped(n), "n").unwrap();
             assert_eq!(bins.starts, starts, "{n} threads");
@@ -2424,7 +2595,8 @@ mod tests {
         }
     }
 
-    /// `mesh` twice, solid and then half seen through, one unit apart.
+    /// `mesh` twice, solid and then half seen through and mirrored, one unit
+    /// apart, both seen from both sides.
     fn two_sheets(mesh: &MeshGeometry) -> SceneValue {
         let material = |alpha_mode| SceneMaterial {
             base_colour: [0.8, 0.6, 0.4],
@@ -2444,6 +2616,7 @@ mod tests {
         let node = |material: usize| {
             let mut world = IDENTITY;
             world[14] = material as f64;
+            world[0] = if material == 1 { -1.0 } else { 1.0 };
             SceneNode {
                 world,
                 content: SceneContent::Mesh {
@@ -2506,11 +2679,13 @@ mod tests {
 
     /// A triangle has one record of [`TRIANGLE_WORDS`] and, whole, no surface
     /// of its own; the table holds every triangle's once, whatever the camera;
-    /// and the words and the CPU's samples are the same at 1 and 8 threads.
+    /// the records name the triangles the CPU walks, in scene order; and the
+    /// words and the CPU's samples are the same at 1 and 8 threads.
     #[test]
     fn a_view_refers_to_the_scenes_faces_at_any_thread_count() {
         // 72 × 72 × 2 a sheet: past one thread's run.
-        let scene = two_sheets(&grid(72, 3.0, -5.0, 1.0));
+        let mesh = grid(72, 3.0, -5.0, 1.0);
+        let scene = two_sheets(&mesh);
         let all = 2 * 2 * 72 * 72;
         // Nothing is clipped at a far of 9; 4.49 cuts the solid sheet between corners.
         for (name, far) in [("whole", 9.0), ("clipped", 4.49)] {
@@ -2535,20 +2710,57 @@ mod tests {
             // Records, then the clipped ones' own surfaces, up to the lists.
             let mats = gather(&scene, texels).unwrap();
             let p = camera(0.0, far).projector([0.0, 0.0]).unwrap();
-            let tris = triangles(&mats.1, &mats.0, &p, &Threads::Scoped(1));
+            let tris = triangles(&mats.1, &mats.0, &p, &Threads::Scoped(3));
             let clipped = tris
-                .iter()
-                .filter(|t| matches!(t.part, Part::Clipped))
+                .onward(0)
+                .filter(|t| matches!(t.part, Part::Clipped(_)))
                 .count();
             assert_eq!(clipped > 0, far < 9.0, "{name}");
             if far == 9.0 {
-                assert_eq!(tris.len(), all, "{name}");
+                assert_eq!(tris.len, all, "{name}");
             }
             assert_eq!(
                 one.views[0].lists as usize,
-                tris.len() * TRIANGLE_WORDS + clipped * SURFACE_WORDS,
+                tris.len * TRIANGLE_WORDS + clipped * SURFACE_WORDS,
                 "{name}"
             );
+            let (records, _) = words.as_chunks::<TRIANGLE_WORDS>();
+            let mut own = tris.len * TRIANGLE_WORDS;
+            for (i, (t, record)) in tris.onward(0).zip(records).enumerate() {
+                let (cut, surface) = match t.part {
+                    Part::Whole(number) => (0, number as usize * SURFACE_WORDS),
+                    Part::Clipped(_) => {
+                        own += SURFACE_WORDS;
+                        (2, own - SURFACE_WORDS)
+                    }
+                };
+                // Neither sheet turns its back, the mirrored one neither.
+                assert_eq!(
+                    (record[0] as usize, record[1], record[17] as usize),
+                    (t.mat * MATERIAL_WORDS, cut, surface),
+                    "{name}: {i}"
+                );
+            }
+            // Every triangle is whole here, so record `i` is the scene's
+            // triangle `i`: its corners from the mesh, each sheet's transform
+            // and the eye at the origin, a mirrored one's wound the other way.
+            if far == 9.0 {
+                for (i, record) in records[..all].iter().enumerate() {
+                    let (sheet, k) = (i / (all / 2), i % (all / 2));
+                    let [a, b, c] = mesh.indices.as_chunks::<3>().0[k];
+                    let ids = if sheet == 1 { [a, c, b] } else { [a, b, c] };
+                    let want: Vec<u32> = ids
+                        .iter()
+                        .flat_map(|&v| {
+                            let [x, y, z] = mesh.positions[v as usize];
+                            // `0.0 − x`: a zero stays positive, as a sum gives.
+                            let x = if sheet == 1 { 0.0 - x } else { x };
+                            [x, y, z + sheet as f32].map(f32::to_bits)
+                        })
+                        .collect();
+                    assert_eq!(record[8..17], want[..], "{name}: {i}");
+                }
+            }
             let [a, b] = [1, 8].map(|n| {
                 let (rgb, alpha) = render(
                     &scene,
@@ -2598,12 +2810,16 @@ mod tests {
             ),
         ];
         for (name, corners) in cases {
+            // A vertex no triangle names comes first, so the last is past what
+            // the vertex table holds and is worked out where it is read.
+            let mut positions = vec![[0.0, 0.0, -5.0]];
+            positions.extend(corners.map(|[x, y]| [x - 24.0, 24.0 - y, -5.0]));
             let mesh = MeshGeometry {
-                positions: corners.map(|[x, y]| [x - 24.0, 24.0 - y, -5.0]).to_vec(),
-                normals: vec![[0.0, 0.0, 1.0]; 3],
-                uvs: vec![[0.0; 2]; 3],
+                positions,
+                normals: vec![[0.0, 0.0, 1.0]; 4],
+                uvs: vec![[0.0; 2]; 4],
                 second_uvs: Vec::new(),
-                indices: vec![0, 1, 2],
+                indices: vec![1, 2, 3],
                 skin: Vec::new(),
                 targets: Vec::new(),
             };

@@ -169,12 +169,17 @@ points are all relative to one origin, the camera's eye (a flat view's first
 corner).
 
 **What a frame prepares.** The host's work for a view (project, clip, cull,
-bin, write the words) runs on the caller's threads, in runs joined in scene
-order, and allocates nothing for a triangle the near and far planes leave
-whole; the CPU renderer shares the projecting and binning. A view's record is
-18 words a triangle. Its normals and texture points hold no camera: they stand
-once a render in a table of 21 words a triangle, which a whole triangle's
-record refers to (a clipped one carries its own). A tile list's entry is 11
+bin, write the words) runs on the caller's threads, in runs numbered through
+in scene order and never joined into one list. Each vertex of a draw is
+projected once a view, then read by its triangles (a mesh with more vertices
+than its triangles have corners works out those past that number where they
+are read, so the table stays within the triangles' cap). Nothing is allocated
+for a triangle the near and far planes leave whole; the CPU renderer shares
+the projecting and binning. A view's record is 18 words a triangle. Normals
+and texture points hold no camera: the CPU makes them once a render, for every
+view and the reflections' tree, and the device has them once in a table of 21
+words a triangle, which a whole triangle's record refers to (a clipped one
+carries its own). A tile list's entry is 11
 words: the triangle; its box of pixels in the tile, so a pixel outside it reads
 no more, and which edges it owns; its edges' values at the tile's corner and
 their slopes, so coverage is settled before the record is read. The box was
