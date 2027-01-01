@@ -20,9 +20,13 @@
 //! through [`texture`]. Reimplemented after lightcraft's
 //! GPU pipeline, not ported.
 
+#[cfg(feature = "gpu")]
+mod card;
 mod dehaze;
 #[cfg(feature = "gpu")]
 mod device;
+#[cfg(test)]
+pub(crate) mod ds;
 pub(crate) mod effects;
 pub mod exec;
 pub(crate) mod frame;
@@ -37,6 +41,8 @@ pub(crate) mod master;
 mod mirror;
 pub(crate) mod paint;
 pub mod parity;
+#[cfg(feature = "gpu")]
+mod pipelines;
 mod plan;
 #[cfg(test)]
 mod prelude;
@@ -94,10 +100,9 @@ pub struct GpuSpec {
     pub adapter: GpuAdapter,
 }
 
-/// A GPU and its compiled kernels, opened once by the caller (about 0.4 s on
-/// the M2 Pro) and named on every request that grades on it. Owned by the
-/// caller, as a `ModelSession` is: PIXL keeps nothing between calls but
-/// what the caller holds.
+/// A GPU and its kernels, opened once by the caller and named on every request
+/// that runs on it. Owned by the caller, as a `ModelSession` is: PIXL keeps
+/// nothing between calls but what the caller holds.
 pub struct GpuSession {
     /// This session's number in the process, from 1: part of every cache
     /// key a node on it makes (two sessions' buffers are never mixed).
@@ -111,11 +116,23 @@ pub struct GpuSession {
 }
 
 impl GpuSession {
-    /// Open `spec`'s device and compile the kernels. Refused by
-    /// `gpu.backend` or `gpu.adapter` for a device that isn't there;
+    /// Open `spec`'s device. No kernel is compiled: each is when a render first
+    /// needs it, which that render waits for, or ahead of it by
+    /// [`GpuSession::prepare`]. Refused by `gpu.backend` or `gpu.adapter` for a device that isn't there;
     /// `NotImplemented` without the `gpu` feature.
     pub fn open(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
         open_session(spec)
+    }
+
+    /// Compile every kernel no render has needed yet, on `threads`. Renders on
+    /// the session may run meanwhile, each waiting only for the kernels it
+    /// needs. Refused by `threads`, or by the kernel that did not build.
+    pub fn prepare(&self, threads: &crate::par::Threads) -> Result<(), PixlError> {
+        threads.validate("threads")?;
+        #[cfg(feature = "gpu")]
+        return self.dev.pipelines.all(threads);
+        #[cfg(not(feature = "gpu"))]
+        return Ok(());
     }
 
     /// The adapter, as wgpu names it, with its backend and kind.
@@ -131,6 +148,33 @@ impl GpuSession {
     /// How long [`GpuSession::open`] took.
     pub fn open_ms(&self) -> f64 {
         self.open_ms
+    }
+
+    /// The bytes the device binds in one buffer. A build without the `gpu`
+    /// feature opens no session to ask.
+    fn bound(&self) -> u64 {
+        #[cfg(feature = "gpu")]
+        return self.dev.max_binding;
+        #[cfg(not(feature = "gpu"))]
+        return 0;
+    }
+
+    /// Whether the device binds `bytes` in one buffer.
+    pub(crate) fn binds(&self, bytes: u64) -> bool {
+        bytes <= self.bound()
+    }
+
+    /// The longest side of a card pass's targets, in texels.
+    pub(crate) fn target_side(&self) -> u32 {
+        #[cfg(feature = "gpu")]
+        return self.dev.max_target;
+        #[cfg(not(feature = "gpu"))]
+        return 0;
+    }
+
+    /// The words a kernel can count in one buffer.
+    pub(crate) fn binds_words(&self) -> usize {
+        (self.bound() / 4).min(u64::from(u32::MAX)) as usize
     }
 }
 
@@ -168,6 +212,9 @@ pub struct GpuBuffer {
     pub(crate) floats: u64,
     #[cfg(feature = "gpu")]
     pub(crate) buffer: wgpu::Buffer,
+    /// The free list of the render that made it.
+    #[cfg(feature = "gpu")]
+    pub(crate) home: std::sync::Weak<device::Pool>,
     #[cfg(not(feature = "gpu"))]
     pub(crate) never: std::convert::Infallible,
 }
@@ -182,18 +229,26 @@ impl GpuBuffer {
     pub fn session(&self) -> &Arc<GpuSession> {
         &self.session
     }
+
+    /// The bytes it holds on the device: its length rounded up to its size
+    /// class.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        #[cfg(feature = "gpu")]
+        return self.buffer.size();
+        #[cfg(not(feature = "gpu"))]
+        match self.never {}
+    }
 }
 
-/// A dropped buffer returns to its session's pool for the next `alloc` of
-/// the same byte size (the pool's caps and ordering invariant are in
-/// `device::Device`); a clone goes in, so the pool never holds a
-/// `GpuBuffer` and its `Arc` back to the session cannot cycle.
+/// A dropped buffer's room goes back to its render's free list
+/// (`device::Pool`); one that outlives the render, to its session's.
 #[cfg(feature = "gpu")]
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
-        self.session
-            .dev
-            .release(self.floats.max(1) * 4, self.buffer.clone());
+        match self.home.upgrade() {
+            Some(pool) => pool.give(self.buffer.clone()),
+            None => self.session.dev.release(self.buffer.clone()),
+        }
     }
 }
 
@@ -267,9 +322,10 @@ pub(crate) enum Kernel {
     /// a colour, 0.0 not), for the tests alone.
     GuardBits,
     /// Dehaze (Pass 116e, `dehaze.wgsl`): a plane's exact box mean along
-    /// its lines, then its steps in order.
-    BoxPrefix,
-    BoxDiv,
+    /// its columns, and (`box_rows`) the same along its rows, then its steps
+    /// in order.
+    BoxRuns,
+    BoxRows,
     DehazeDark,
     MinBlocks,
     MinOut,
@@ -282,6 +338,13 @@ pub(crate) enum Kernel {
     ChannelPlane,
     DehazeRecover,
     DehazeVeil,
+    /// The atmospheric light's candidates (`dehaze.wgsl`): the dark channel,
+    /// its patch minimum's histogram, the cut's bucket, and the pixels at or
+    /// above it listed.
+    LightDark,
+    LightHist,
+    LightCut,
+    LightList,
     /// Tone's local Laplacian base (Pass 118b, `laplacian.wgsl`): the
     /// stage's luma into a plane, its range, a plane filled, a level's
     /// remap, REDUCE across and down, EXPAND across and down (the down pass
@@ -297,9 +360,13 @@ pub(crate) enum Kernel {
     /// The ops that read past a pixel, Qualifier, Denoise and the ICtCp bands
     /// (`spatial.wgsl`).
     PlaneBlur,
+    PictureAcross,
+    PictureDown,
     EdgeRamp,
     PlaneSum,
-    SharpenPlane,
+    SharpenAdd,
+    NoiseMean,
+    NoiseMedian,
     NoiseBand,
     IctcpBands,
     PlaneMix,
@@ -323,7 +390,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 79] = [
+    pub(crate) const ALL: [Kernel; 87] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -354,8 +421,8 @@ impl Kernel {
         Kernel::GuardMark,
         Kernel::GuardStep,
         Kernel::GuardBits,
-        Kernel::BoxPrefix,
-        Kernel::BoxDiv,
+        Kernel::BoxRuns,
+        Kernel::BoxRows,
         Kernel::DehazeDark,
         Kernel::MinBlocks,
         Kernel::MinOut,
@@ -368,6 +435,10 @@ impl Kernel {
         Kernel::ChannelPlane,
         Kernel::DehazeRecover,
         Kernel::DehazeVeil,
+        Kernel::LightDark,
+        Kernel::LightHist,
+        Kernel::LightCut,
+        Kernel::LightList,
         Kernel::LlLuma,
         Kernel::LlRange,
         Kernel::LlFill,
@@ -383,9 +454,13 @@ impl Kernel {
         Kernel::SelectiveColour,
         Kernel::Lut,
         Kernel::PlaneBlur,
+        Kernel::PictureAcross,
+        Kernel::PictureDown,
         Kernel::EdgeRamp,
         Kernel::PlaneSum,
-        Kernel::SharpenPlane,
+        Kernel::SharpenAdd,
+        Kernel::NoiseMean,
+        Kernel::NoiseMedian,
         Kernel::NoiseBand,
         Kernel::CellRange,
         Kernel::SpanRange,
@@ -413,6 +488,9 @@ impl Kernel {
     /// How it runs. A new pixel kernel is a `fn <name>(i: u32)` on `pixel` in
     /// WGSL and a name in a `Pixel` arm here; the chain picks it up.
     pub(crate) fn way(self) -> Way {
+        let own = |reads: &'static [usize], writes: &'static [usize]| {
+            Way::Pixel(Touch::Own { reads, writes })
+        };
         match self {
             Kernel::SpaceMove
             | Kernel::Primary
@@ -450,29 +528,32 @@ impl Kernel {
             | Kernel::GuardBits
             | Kernel::DehazeVeil
             | Kernel::IctcpBands => Way::Pixel(Touch::Nothing),
-            Kernel::Tone
-            | Kernel::DehazeRecover
-            | Kernel::LlRange
-            | Kernel::PlaneMix
-            | Kernel::LocalContrast
-            | Kernel::Defringe
-            | Kernel::MotionBlur
-            | Kernel::Qualified
-            | Kernel::DerivedChannel
-            | Kernel::SmoothApply
-            | Kernel::SmoothTransfer => Way::Pixel(Touch::Reads),
+            // The base plane's offset is word 9; 0, a plane's own start,
+            // without one.
+            Kernel::Tone => own(&[9], &[]),
+            Kernel::DehazeRecover => own(&[1, 2], &[]),
+            Kernel::PlaneMix | Kernel::Qualified | Kernel::DerivedChannel => own(&[1], &[]),
+            Kernel::LocalContrast | Kernel::SharpenAdd => own(&[1, 2, 3], &[]),
+            Kernel::Defringe => own(&[1, 2], &[]),
             Kernel::DehazeDark
             | Kernel::DehazeLuma
             | Kernel::ChannelPlane
-            | Kernel::LlLuma
             | Kernel::GlowKnee
-            | Kernel::KneeChannel
             | Kernel::QualifierKey
-            | Kernel::SignedLuma
-            | Kernel::SmoothField => Way::Pixel(Touch::Writes),
+            | Kernel::SignedLuma => own(&[], &[1]),
+            Kernel::LlLuma => own(&[], &[4]),
+            Kernel::KneeChannel => own(&[2], &[1]),
+            Kernel::LlRange | Kernel::MotionBlur | Kernel::SmoothApply | Kernel::SmoothTransfer => {
+                Way::Pixel(Touch::Reads)
+            }
+            Kernel::SmoothField => Way::Pixel(Touch::Writes),
             Kernel::ZeroWords
-            | Kernel::BoxPrefix
-            | Kernel::BoxDiv
+            | Kernel::LightDark
+            | Kernel::LightHist
+            | Kernel::LightCut
+            | Kernel::LightList
+            | Kernel::BoxRuns
+            | Kernel::BoxRows
             | Kernel::MinBlocks
             | Kernel::MinOut
             | Kernel::DehazeT
@@ -487,9 +568,12 @@ impl Kernel {
             | Kernel::LlExpandX
             | Kernel::LlExpandY
             | Kernel::PlaneBlur
+            | Kernel::PictureAcross
+            | Kernel::PictureDown
             | Kernel::EdgeRamp
             | Kernel::PlaneSum
-            | Kernel::SharpenPlane
+            | Kernel::NoiseMean
+            | Kernel::NoiseMedian
             | Kernel::NoiseBand
             | Kernel::CellRange
             | Kernel::SpanRange => Way::Grid,
@@ -535,8 +619,8 @@ impl Kernel {
             Kernel::GuardMark => "guard_mark",
             Kernel::GuardStep => "guard_step",
             Kernel::GuardBits => "guard_bits",
-            Kernel::BoxPrefix => "box_prefix",
-            Kernel::BoxDiv => "box_div",
+            Kernel::BoxRuns => "box_runs",
+            Kernel::BoxRows => "box_rows",
             Kernel::DehazeDark => "dehaze_dark",
             Kernel::MinBlocks => "min_blocks",
             Kernel::MinOut => "min_out",
@@ -549,6 +633,10 @@ impl Kernel {
             Kernel::ChannelPlane => "channel_plane",
             Kernel::DehazeRecover => "dehaze_recover",
             Kernel::DehazeVeil => "dehaze_veil",
+            Kernel::LightDark => "light_dark",
+            Kernel::LightHist => "light_hist",
+            Kernel::LightCut => "light_cut",
+            Kernel::LightList => "light_list",
             Kernel::LlLuma => "ll_luma",
             Kernel::LlRange => "ll_range",
             Kernel::LlFill => "ll_fill",
@@ -558,9 +646,13 @@ impl Kernel {
             Kernel::LlExpandX => "ll_expand_x",
             Kernel::LlExpandY => "ll_expand_y",
             Kernel::PlaneBlur => "plane_blur",
+            Kernel::PictureAcross => "picture_across",
+            Kernel::PictureDown => "picture_down",
             Kernel::EdgeRamp => "edge_ramp",
             Kernel::PlaneSum => "plane_sum",
-            Kernel::SharpenPlane => "sharpen_plane",
+            Kernel::SharpenAdd => "sharpen_add",
+            Kernel::NoiseMean => "noise_mean",
+            Kernel::NoiseMedian => "noise_median",
             Kernel::NoiseBand => "noise_band",
             Kernel::CellRange => "cell_range",
             Kernel::SpanRange => "span_range",
@@ -594,34 +686,66 @@ pub(crate) enum Way {
     Grid,
 }
 
-/// What a pixel kernel does with the program's scratch (`planes`). Its own
-/// pixel's element stands at an offset the program lays out, so another
-/// record's may be the same word seen from another pixel.
+/// What a pixel kernel does with the program's scratch (`planes`).
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Touch {
     Nothing,
+    /// Reads anywhere in the scratch (another pixel's element, or planes its
+    /// words do not name).
     Reads,
+    /// Writes likewise.
     Writes,
+    /// Only the running pixel's element of each plane it names: the words at
+    /// these places hold the planes' offsets.
+    Own {
+        reads: &'static [usize],
+        writes: &'static [usize],
+    },
 }
 
-impl Touch {
-    /// Whether a record that does `self` may run in one pass with records
-    /// that did `before`: a write stands alone against any other touch.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub(crate) fn follows(self, before: Touch) -> bool {
-        match (before, self) {
-            (Touch::Nothing, _) | (_, Touch::Nothing) | (Touch::Reads, Touch::Reads) => true,
-            (Touch::Writes, Touch::Reads | Touch::Writes) | (Touch::Reads, Touch::Writes) => false,
-        }
-    }
+/// One plane a chain's record touches: the one at offset `at`, at the running
+/// pixel only, or (`None`) anywhere in the scratch.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub at: Option<u32>,
+    pub write: bool,
+}
 
-    /// What a pass that did `self` does with `next` joined.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub(crate) fn and(self, next: Touch) -> Touch {
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl Span {
+    /// Whether two records of one pass over `pixels` may not both have these:
+    /// one writes, and another pixel's thread may meet the same word. Planes
+    /// at one offset meet only in one thread, which runs its records in order;
+    /// planes `pixels` or more apart never meet.
+    pub(crate) fn clashes(self, other: Span, pixels: u32) -> bool {
+        (self.write || other.write)
+            && match (self.at, other.at) {
+                (Some(a), Some(b)) => a != b && a.abs_diff(b) < pixels,
+                (Some(_), None) | (None, Some(_)) | (None, None) => true,
+            }
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl Touch {
+    /// The planes a record with these words touches.
+    pub(crate) fn spans(self, words: &[u32]) -> Vec<Span> {
+        let anywhere = |write| vec![Span { at: None, write }];
         match self {
-            Touch::Nothing => next,
-            Touch::Reads | Touch::Writes => self,
+            Touch::Nothing => Vec::new(),
+            Touch::Reads => anywhere(false),
+            Touch::Writes => anywhere(true),
+            Touch::Own { reads, writes } => [(reads, false), (writes, true)]
+                .into_iter()
+                .flat_map(|(at, write)| {
+                    at.iter().map(move |&w| Span {
+                        at: words.get(w).copied(),
+                        write,
+                    })
+                })
+                .collect(),
         }
     }
 }
@@ -722,13 +846,23 @@ pub(crate) enum Scratchpad {
     Counters,
 }
 
-/// What a [`Read`] makes of what it read: the steps that go in at its
-/// place, and the line of the op it was read for, when only the reading
-/// can say it (Dehaze's light).
+/// What a [`Read`] makes of what it read.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // read by the device only
-pub(crate) struct Then {
-    pub steps: Vec<Step>,
-    pub line: Option<String>,
+pub(crate) enum Then {
+    /// The steps that go in at the read's place, and the line of the op it
+    /// was read for, when only the reading can say it (Dehaze's light).
+    Steps {
+        steps: Vec<Step>,
+        line: Option<String>,
+    },
+    /// What was read could not say it: another read at the same place, as a
+    /// [`Read`]'s fields.
+    Again {
+        from: Scratchpad,
+        at: u64,
+        len: u64,
+        then: ThenFn,
+    },
 }
 
 /// A [`Read`]'s continuation.
@@ -737,17 +871,16 @@ pub(crate) type ThenFn = Box<dyn FnOnce(&[u32]) -> Result<Then, PixlError> + Sen
 /// A pause in a render: before `steps[before]`, submit what is queued,
 /// wait, read `len` elements of `from` from element `at` (as `u32`;
 /// `f32::from_bits` for floats), and run the steps `then` makes of them
-/// there, exactly before `steps[before]`. `then`'s steps don't pause again
-/// and fit the program's scratch; its line, if any, replaces the report's
-/// line at `op` (`layers[l].stages[s].ops[o]`).
+/// there, exactly before `steps[before]`, or read again there
+/// ([`Then::Again`]). The steps don't pause and fit the program's scratch;
+/// their line, if any, replaces the report's line at `op`
+/// (`layers[l].stages[s].ops[o]`).
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // read by the device only
 pub(crate) struct Read {
     pub before: usize,
     pub from: Scratchpad,
     pub at: u64,
     pub len: u64,
-    /// What it reads, for the device's report line.
-    pub what: &'static str,
     pub op: Option<(usize, usize, usize)>,
     pub then: ThenFn,
 }
@@ -791,6 +924,16 @@ impl Graded {
     }
 }
 
+/// A report's lines, its ops' in order.
+pub(crate) fn lines(report: &crate::color::grade::GradeReport) -> Vec<String> {
+    report
+        .layers
+        .iter()
+        .flat_map(|l| &l.stages)
+        .flat_map(|s| s.ops.iter().cloned())
+        .collect()
+}
+
 /// A report's line at `op` replaced.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub(crate) fn reword(
@@ -819,6 +962,23 @@ pub(crate) const COUNTER_WORDS: u64 = 11;
 
 /// Threads per workgroup, as the kernels declare.
 pub(crate) const WORKGROUP: u32 = 256;
+
+/// `common.wgsl`'s `prefix_stretch` over what a group's threads hold, step
+/// for step, for the tests that run its callers.
+#[cfg(test)]
+pub(crate) fn prefix_stretch<T: Copy>(stretch: &mut [T; 256], add: impl Fn(T, T) -> T) {
+    for j in 0..16 {
+        for k in 16 * j + 1..16 * j + 16 {
+            stretch[k] = add(stretch[k - 1], stretch[k]);
+        }
+    }
+    for k in (31..256).step_by(16) {
+        stretch[k] = add(stretch[k - 16], stretch[k]);
+    }
+    for j in (16..256).filter(|j| j % 16 != 15) {
+        stretch[j] = add(stretch[(j & 0xf0) - 1], stretch[j]);
+    }
+}
 
 /// The workgroups a dispatch of `threads` threads takes, 256 to a group,
 /// as `[x, y]` with `x ≤ max_groups` (the kernels fold `y` back with
@@ -920,6 +1080,9 @@ pub(crate) struct HeldCtx<'a> {
     pub given: Option<&'a crate::held::HeldMeasurements>,
     pub made: Arc<std::sync::Mutex<Vec<crate::held::HeldEntry>>>,
     pub threads: usize,
+    /// The caller's render cache and a digest of the picture and grade
+    /// ([`spatial::estimates`]), where a device's noise estimate is kept.
+    pub estimates: Option<(&'a crate::graph::RenderCache, [u8; 32])>,
 }
 
 impl HeldCtx<'_> {
@@ -930,6 +1093,7 @@ impl HeldCtx<'_> {
             given: None,
             made: Arc::new(std::sync::Mutex::new(Vec::new())),
             threads: 1,
+            estimates: None,
         }
     }
 }
@@ -978,54 +1142,61 @@ fn tone_words(
     )
 }
 
-/// A Dehaze's pause: before `before`, the working buffer (the op's input)
-/// read back, the light measured on it as the CPU measures it, and the
-/// op's steps planned from that light; on the whole frame the light is
-/// kept in the run's record ([`crate::held`]). A region that measures holds only its
-/// part, as on the CPU, and keeps nothing.
+/// `words` hold the `want` a read asked for.
+fn read_held(words: &[u32], want: u64, field: &str) -> Result<(), PixlError> {
+    match words.len() as u64 == want {
+        true => Ok(()),
+        false => Err(PixlError::Invariant {
+            stage: "grade (gpu)".to_string(),
+            detail: format!(
+                "{field}: the readback held {} words, {want} were asked for",
+                words.len()
+            ),
+        }),
+    }
+}
+
+/// A Dehaze's pause: before `before`, the device's list of the pixels its
+/// light can be made of ([`dehaze::light`]) read back, the light chosen from
+/// them by the CPU's own code, and the op's steps planned from that light; on
+/// the whole frame the light is kept in the run's record ([`crate::held`]). A
+/// region that measures holds only its part, as on the CPU, and keeps
+/// nothing. Where more pixels reach the cut than the list holds (a flat sky),
+/// the working buffer (the op's input) is read back instead and measured
+/// whole. `kept` takes the light and where it came from, for later renders of
+/// the same input ([`plan::Planner::light`]).
 #[allow(clippy::too_many_arguments)]
 fn dehaze_read(
     d: crate::color::grade::Dehaze,
+    light: &dehaze::Light,
     before: usize,
     op: (usize, usize, usize),
     window: &crate::framing::Window,
     luma: [f32; 3],
     field: String,
     held: &HeldCtx<'_>,
+    kept: Option<Arc<std::sync::OnceLock<([f32; 3], String)>>>,
 ) -> Result<Read, PixlError> {
     let window = *window;
     let whole = (window.width, window.height) == (window.frame_width, window.frame_height);
     let (w, h) = (window.width as usize, window.height as usize);
-    let len = (w as u64) * (h as u64) * 3;
+    let picture = (w as u64) * (h as u64) * 3;
+    let (take, cap) = (light.take, light.cap);
+    let list = (dehaze::LIGHT_HEAD + dehaze::LIGHT_ENTRY * cap) as u64;
     let made = held.made.clone();
     let threads = held.threads;
-    let then: ThenFn = Box::new(move |words: &[u32]| {
-        if words.len() as u64 != len {
-            return Err(PixlError::Invariant {
-                stage: "grade (gpu)".to_string(),
-                detail: format!(
-                    "{field}: the readback held {} samples, the rectangle {len}",
-                    words.len()
-                ),
-            });
+    let r = dehaze::radius_px(&d, &window);
+    let path = field.clone();
+    let lit = move |a: [f32; 3], from: String| -> Result<Then, PixlError> {
+        let planned = dehaze::plan(&d, a, &from, &window, luma, &path)?;
+        if let Some(slot) = kept {
+            slot.get_or_init(|| (a, from));
         }
-        let buf: Vec<f32> = words.iter().map(|&v| f32::from_bits(v)).collect();
-        let r = dehaze::radius_px(&d, &window);
-        let (a, taken) = crate::color::detail::dehaze_light(&buf, w, h, r, threads);
-        drop(buf);
-        let planned = dehaze::plan(
-            &d,
-            a,
-            &format!("from the {taken} haziest px, measured on the CPU"),
-            &window,
-            luma,
-            &field,
-        )?;
         if whole {
             made.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(crate::held::HeldEntry {
-                    path: field,
+                    path,
                     frame: (window.frame_width, window.frame_height),
                     value: crate::held::Held::Dehaze {
                         radius_px: r,
@@ -1033,17 +1204,58 @@ fn dehaze_read(
                     },
                 });
         }
-        Ok(Then {
+        Ok(Then::Steps {
             steps: planned.steps,
             line: Some(planned.line),
         })
+    };
+    let then: ThenFn = Box::new(move |words: &[u32]| {
+        read_held(words, list, &field)?;
+        let count = words[1] as usize;
+        if count > cap {
+            return Ok(Then::Again {
+                from: Scratchpad::Working,
+                at: 0,
+                len: picture,
+                then: Box::new(move |words: &[u32]| {
+                    read_held(words, picture, &field)?;
+                    let buf: Vec<f32> = words.iter().map(|&v| f32::from_bits(v)).collect();
+                    let (a, taken) = crate::color::detail::dehaze_light(&buf, w, h, r, threads);
+                    drop(buf);
+                    lit(
+                        a,
+                        format!(
+                            "from the {taken} haziest px, measured on the CPU from the whole picture read back ({count} px reach the cut, past the device's list of {cap})"
+                        ),
+                    )
+                }),
+            });
+        }
+        // The list in pixel order, so an entry's place ranks and sums as its
+        // pixel does.
+        let mut listed = words[dehaze::LIGHT_HEAD..][..dehaze::LIGHT_ENTRY * count]
+            .as_chunks::<{ dehaze::LIGHT_ENTRY }>()
+            .0
+            .to_vec();
+        listed.sort_unstable_by_key(|e| e[0]);
+        let keys = listed.iter().enumerate().map(|(i, e)| (e[1], i)).collect();
+        let (a, taken) = crate::color::detail::haziest_mean(keys, take, |i| {
+            let [_, _, r, g, b] = listed[i];
+            [r, g, b].map(f32::from_bits)
+        });
+        lit(
+            a,
+            format!(
+                "from the {taken} haziest px, measured on the CPU from the {count} the device listed ({} KiB read back)",
+                (list * 4).div_ceil(1024)
+            ),
+        )
     });
     Ok(Read {
         before,
-        from: Scratchpad::Working,
+        from: Scratchpad::Words,
         at: 0,
-        len,
-        what: "a Dehaze's input, its atmospheric light measured on the CPU",
+        len: list,
         op: Some(op),
         then,
     })
@@ -1380,6 +1592,40 @@ mod tests {
         planned(g).unwrap().0.iter().map(|s| s.kernel).collect()
     }
 
+    /// Records share a pass unless one writes what another pixel's thread may
+    /// meet: planes of `n` at one offset, or `n` or more apart, never do.
+    #[test]
+    fn records_clash_only_where_two_pixels_may_meet_a_written_word() {
+        let n = 100u32;
+        let read = |at| Span { at, write: false };
+        let write = |at| Span { at, write: true };
+        for (a, b, clash) in [
+            (read(Some(0)), read(Some(50)), false),
+            (read(None), read(None), false),
+            (write(Some(0)), write(Some(100)), false),
+            (write(Some(200)), read(Some(200)), false),
+            (write(Some(0)), read(Some(99)), true),
+            (write(Some(150)), write(Some(100)), true),
+            (write(None), read(Some(0)), true),
+            (read(None), write(Some(0)), true),
+        ] {
+            assert_eq!(a.clashes(b, n), clash, "{a:?} {b:?}");
+            assert_eq!(b.clashes(a, n), clash, "{b:?} {a:?}");
+        }
+        // The planes a record's words name, and no others.
+        let spans = |k: Kernel, words: &[u32]| match k.way() {
+            Way::Pixel(touch) => touch.spans(words),
+            Way::Grid => panic!("{k:?} is no pixel kernel"),
+        };
+        assert_eq!(spans(Kernel::DehazeLuma, &[n, 300]), [write(Some(300))]);
+        assert_eq!(
+            spans(Kernel::KneeChannel, &[n, 100, 200, 2]),
+            [read(Some(200)), write(Some(100))]
+        );
+        assert!(spans(Kernel::Primary, &[n]).is_empty());
+        assert_eq!(spans(Kernel::MotionBlur, &[n, 0]), [read(None)]);
+    }
+
     fn refused(g: &Grade) -> String {
         match planned(g) {
             Err(PixlError::InvalidRequest { field, .. }) => field,
@@ -1617,11 +1863,76 @@ mod tests {
         })
     }
 
-    /// Pass 116e: a Dehaze without held pauses at its input (after the
-    /// guard's mark and the ops before it), measures there and plans its
-    /// steps from the light, keeping it on the whole frame only; with its
-    /// light held it plans the steps at once; at amount 0 nothing, and a
-    /// negative amount is the veil alone.
+    /// The words a light's read holds (`len` of them) for a device that
+    /// listed `listed` (`index`, dark value, colour) and counted `count`.
+    fn light_list(len: u64, count: u32, listed: &[(u32, f32, [f32; 3])]) -> Vec<u32> {
+        let mut words = vec![0, count];
+        for &(i, dark, rgb) in listed {
+            words.extend([i, crate::color::detail::order_key(dark)]);
+            words.extend(rgb.map(f32::to_bits));
+        }
+        words.resize(len as usize, 0);
+        words
+    }
+
+    fn planned_by(then: ThenFn, words: &[u32]) -> (Vec<Step>, String) {
+        let Then::Steps { steps, line } = then(words).unwrap() else {
+            panic!("the light is measured");
+        };
+        (steps, line.unwrap_or_default())
+    }
+
+    /// A Denoise's estimate is read from tile statistics once and kept in
+    /// the caller's cache: a later render of the same picture plans from it,
+    /// whatever the strength, and one of another picture or reach reads again.
+    #[test]
+    fn a_kept_noise_estimate_reads_nothing_back() {
+        let cache = crate::graph::RenderCache::new(1 << 20);
+        let window = crate::framing::Window::full(64, 48);
+        // The read's length, and the words planned once it is answered.
+        let planned = |strength: f32, reach: f32, seen: u8| {
+            let op = GradeOp::Denoise(crate::color::grade::Denoise {
+                luminance: strength,
+                luminance_detail: 0.5,
+                colour: strength,
+                colour_detail: 0.5,
+                reach,
+            });
+            let g = grade(true, 1.0, vec![linear(vec![op])]);
+            let plan = grade_run::plan(&g, false, None, 64, 48, crate::limits::Cap::NONE).unwrap();
+            let ctx = HeldCtx {
+                estimates: Some((&cache, [seen; 32])),
+                ..HeldCtx::off()
+            };
+            let (program, _) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).unwrap();
+            let median = program
+                .steps
+                .iter()
+                .any(|s| s.kernel == Kernel::NoiseMedian);
+            let read = program.reads.into_iter().next().map(|read| {
+                assert_eq!(read.from, Scratchpad::Words);
+                (read.then)(&vec![0; read.len as usize]).unwrap();
+                read.len
+            });
+            assert_eq!(median, read.is_some());
+            read
+        };
+        // 2 × 2 tiles, a mean and two levels' medians, three planes.
+        assert_eq!(planned(0.5, 0.1, 1), Some(4 * 3 * 3));
+        assert_eq!(planned(0.5, 0.1, 1), None);
+        assert_eq!(planned(0.9, 0.1, 1), None);
+        assert!(planned(0.5, 0.1, 2).is_some(), "another picture");
+        // One level.
+        assert_eq!(planned(0.5, 0.04, 1), Some(4 * 2 * 3), "another reach");
+    }
+
+    /// Pass 116e: a Dehaze without held lists its light's candidates and
+    /// pauses after them (after the guard's mark and the ops before it),
+    /// chooses from the list and plans its steps from the light, keeping it
+    /// on the whole frame only; a list past its length reads the picture;
+    /// with its light held it plans the steps at once; at amount 0 nothing,
+    /// and a negative amount is the veil alone.
     #[test]
     fn dehaze_pauses_to_measure_or_runs_from_its_held_light() {
         let (w, h) = (64u32, 48u32);
@@ -1636,31 +1947,64 @@ mod tests {
         let kernels = |steps: &[Step]| steps.iter().map(|s| s.kernel).collect::<Vec<_>>();
         assert_eq!(
             kernels(&program.steps),
-            [Kernel::GuardMark, Kernel::Primary, Kernel::GuardStep]
+            [
+                Kernel::GuardMark,
+                Kernel::Primary,
+                Kernel::ZeroWords,
+                Kernel::ZeroWords,
+                Kernel::LightDark,
+                Kernel::MinBlocks,
+                Kernel::MinOut,
+                Kernel::MinBlocks,
+                Kernel::MinOut,
+                Kernel::LightHist,
+                Kernel::LightCut,
+                Kernel::LightList,
+                Kernel::GuardStep
+            ]
         );
         assert_eq!(program.reads.len(), 1);
         assert!(program.planes >= 3 * u64::from(w * h));
         let read = program.reads.into_iter().next().unwrap();
+        // The picture is smaller than the list's floor: it lists all of it.
+        let len = 2 + 5 * u64::from(w * h);
         assert_eq!(
-            (read.before, read.op, read.len),
-            (2, Some((0, 0, 1)), u64::from(w * h * 3))
+            (read.before, read.from, read.op, read.len),
+            (12, Scratchpad::Words, Some((0, 0, 1)), len)
         );
+        assert!(program.words > len);
         assert!(report.layers[0].stages[0].ops[1].contains("readback"));
-        // A picture with haze in it: brighter, flatter toward the top.
-        let words: Vec<u32> = (0..w * h * 3)
-            .map(|i| {
-                let y = (i / 3 / w) as f32 / h as f32;
-                (0.2 + 0.6 * (1.0 - y) + 0.01 * (i % 7) as f32).to_bits()
-            })
-            .collect();
-        let then = (read.then)(&words).unwrap();
-        let k = kernels(&then.steps);
+        // 3072 px take 4: of five with one dark value, the four lowest
+        // indices, whatever order the device listed them in.
+        let listed = [9u32, 2, 3000, 40, 7].map(|i| {
+            let v = 0.25 + i as f32 / 8000.0;
+            (i, 0.5, [v, v + 0.1, v + 0.2])
+        });
+        let (steps, line) = planned_by(read.then, &light_list(len, 5, &listed));
+        let k = kernels(&steps);
         assert_eq!(k.first(), Some(&Kernel::DehazeDark));
         assert_eq!(k.last(), Some(&Kernel::DehazeRecover));
-        assert!(then.line.unwrap().contains("measured on the CPU"));
+        assert!(line.contains("measured on the CPU"));
+        let mean = |c: usize| {
+            let sum: f64 = [2u32, 7, 9, 40]
+                .iter()
+                .map(|&i| {
+                    let v = 0.25 + i as f32 / 8000.0;
+                    f64::from([v, v + 0.1, v + 0.2][c])
+                })
+                .sum();
+            (sum / 4.0) as f32
+        };
         let made = ctx.made.lock().unwrap().clone();
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].path, "grade.layers[0].stages[0].ops[1]");
+        let crate::held::Held::Dehaze { light, .. } = made[0].value else {
+            panic!("a Dehaze's light");
+        };
+        assert_eq!(
+            light.map(f32::to_bits),
+            [0, 1, 2].map(|c| mean(c).to_bits())
+        );
 
         // The same light, held: the steps at once, the same ones.
         let held = crate::held::HeldMeasurements::new(made);
@@ -1674,7 +2018,8 @@ mod tests {
         assert_eq!(kernels(&program.steps)[2..program.steps.len() - 1], k[..]);
         assert!(report.layers[0].stages[0].ops[1].contains(") held,"));
 
-        // A region measures its own part and keeps nothing.
+        // A region measures its own part and keeps nothing; where more
+        // pixels reach the cut than the list holds, from the part read back.
         let part = crate::framing::Window {
             x: 8,
             y: 4,
@@ -1685,8 +2030,18 @@ mod tests {
         let ctx = HeldCtx::off();
         let (program, _) = plan_grade_held(&plan, &part, GuardSums::DoubleSingle, &ctx).unwrap();
         let read = program.reads.into_iter().next().unwrap();
-        let words: Vec<u32> = vec![0.5f32.to_bits(); 32 * 20 * 3];
-        (read.then)(&words).unwrap();
+        let Then::Again {
+            from,
+            at,
+            len,
+            then,
+        } = (read.then)(&light_list(read.len, 32 * 20 + 1, &[])).unwrap()
+        else {
+            panic!("the picture is read");
+        };
+        assert_eq!((from, at, len), (Scratchpad::Working, 0, 32 * 20 * 3));
+        let (_, line) = planned_by(then, &vec![0.5f32.to_bits(); 32 * 20 * 3]);
+        assert!(line.contains("whole picture read back"));
         assert!(ctx.made.lock().unwrap().is_empty());
 
         // Amount 0: nothing; a negative amount: the veil.
@@ -1699,8 +2054,9 @@ mod tests {
                 assert!(program.steps.is_empty() && program.reads.is_empty());
             } else {
                 let read = program.reads.into_iter().next().unwrap();
-                let then = (read.then)(&vec![0.5f32.to_bits(); (w * h * 3) as usize]).unwrap();
-                assert_eq!(kernels(&then.steps), want);
+                let listed = [(0, 0.5, [0.5; 3])];
+                let (steps, _) = planned_by(read.then, &light_list(read.len, 1, &listed));
+                assert_eq!(kernels(&steps), want);
             }
         }
     }
@@ -1767,31 +2123,13 @@ mod tests {
     /// on the CPU, without a GPU (Pass 116d's diagnostics).
     #[test]
     fn the_shaders_decision_in_f32_decides_the_hard_cases_as_the_guard() {
+        use super::ds::{add, mul};
+
         let guard = crate::color::pixlrgb::Guard::new();
         let cases = crate::color::pixlrgb::guard_hard_cases();
         for sums in [GuardSums::DoubleSingle, GuardSums::F32] {
             let p = guard_words(&guard, 0, sums);
             let word = |i: usize| f32::from_bits(p[i]);
-            let two_sum = |a: f32, b: f32| {
-                let s = a + b;
-                let bb = s - a;
-                [s, (a - (s - bb)) + (b - bb)]
-            };
-            let quick = |a: f32, b: f32| {
-                let s = a + b;
-                [s, b - (s - a)]
-            };
-            let add = |a: [f32; 2], b: [f32; 2]| {
-                let s = two_sum(a[0], b[0]);
-                let t = two_sum(a[1], b[1]);
-                let u = quick(s[0], s[1] + t[0]);
-                quick(u[0], u[1] + t[1])
-            };
-            let mul = |a: [f32; 2], b: [f32; 2]| {
-                let hi = a[0] * b[0];
-                let err = a[0].mul_add(b[0], -hi);
-                quick(hi, err + (a[0] * b[1] + a[1] * b[0]))
-            };
             let neg = |a: [f32; 2]| [-a[0], -a[1]];
             let dw = |i: usize| [word(i), word(i + 1)];
             let ge0 = |a: [f32; 2]| a[0] > 0.0 || (a[0] == 0.0 && a[1] >= 0.0);
@@ -2107,10 +2445,9 @@ mod tests {
             from: Scratchpad::Counters,
             at: SPARE_COUNTERS,
             len: 2,
-            what: "test",
             op: None,
             then: Box::new(|_| {
-                Ok(Then {
+                Ok(Then::Steps {
                     steps: Vec::new(),
                     line: None,
                 })

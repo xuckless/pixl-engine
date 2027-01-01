@@ -6,17 +6,21 @@
 //! comes in with its headroom, an HLG one is refused (its OOTF needs a
 //! display peak — hand its samples to a `PixelSource` with
 //! `PixelColour::Hlg`).
+//!
+//! On a GPU the picture's samples are uploaded as they are stored and read
+//! there (`frame_unpack`); one with an ICC profile has no kernel.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value};
+use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
 use crate::error::PixlError;
 use crate::graph::{
-    EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value, ValueType,
 };
 use crate::image::Image;
+use crate::request::Depth;
 
 /// A picture the caller holds, by its key, at the canvas origin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,7 +32,7 @@ pub struct Still {
 }
 
 impl Still {
-    fn image<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Image>, PixlError> {
+    pub(crate) fn image<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Image>, PixlError> {
         res.stills.get(&self.key).ok_or_else(|| {
             PixlError::invalid(
                 "key",
@@ -67,7 +71,25 @@ impl Op for Still {
         source_value(value, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    /// Opaque when it has no alpha; its colour is the one it states.
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        let img = self.image(cx.resources).ok()?;
+        if !matches!(img.channels, 1 | 3) {
+            return None;
+        }
+        Some(Stated {
+            channels: img.channels,
+            colour: stated_colour(
+                &SourceColour::Embedded,
+                &img.meta,
+                img.channels,
+                img.depth == Depth::F32,
+            )?,
+            opaque: cx.extent?,
+        })
+    }
+
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }

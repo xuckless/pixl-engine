@@ -94,6 +94,10 @@ pub(crate) enum Template {
     /// `pass_y` (scratch → output): the body defines `reach()`, `weight(j)`,
     /// `norm(i, len, axis)`, `from_output()` and `finish(v)`.
     Separable,
+    /// The body is the whole of two entry points over the graph family's
+    /// bindings, `pass_x` then `pass_y`, each step stating its thread count
+    /// (runs of lines, not pixels).
+    Runs,
     /// A reduction over the output's samples in a fixed tree per workgroup
     /// (stable per device), the groups' results joined by `atomicMin`: the
     /// body defines `element(k) -> u32`.
@@ -105,6 +109,15 @@ pub(crate) enum Template {
     /// template's fields name the sampler ([`Sampler`]), its kernel, the
     /// box taps are clamped to and whether the source's alpha is read.
     Gather,
+    /// A run of placed pictures laid on the output through one blend, one
+    /// thread per pixel of each 32 × 32 tile a record touches
+    /// (`device::Recorder::stamp` bins them). The body is the blend formulas;
+    /// the template's fields are the gather's.
+    Stamps,
+    /// A run of document paths laid on one picture through each one's blend,
+    /// dispatched as [`Template::Stamps`] is (`device::Recorder::path`). The
+    /// body is the blend formulas and the path's coverage and paint.
+    Paths,
     /// A two-pass resize of a canvas at the origin (`fast_image_resize`'s
     /// convolution, alpha premultiplied): `pass_x` (source → scratch, the
     /// output's columns over the source's rows) then `pass_y` (scratch →
@@ -201,14 +214,33 @@ impl Template {
     /// whole entry points).
     pub(crate) fn source(self) -> &'static str {
         match self {
-            Template::Grade => "",
+            Template::Grade | Template::Runs => "",
             Template::Pointwise => include_str!("tpl_pointwise.wgsl"),
-            Template::Composite => include_str!("tpl_composite.wgsl"),
+            Template::Composite => {
+                concat!(
+                    include_str!("over.wgsl"),
+                    include_str!("tpl_composite.wgsl")
+                )
+            }
             Template::Separable => include_str!("tpl_separable.wgsl"),
             Template::Reduce => include_str!("tpl_reduce.wgsl"),
             Template::Gather => concat!(
                 include_str!("sampler.wgsl"),
+                include_str!("gather.wgsl"),
                 include_str!("tpl_gather.wgsl")
+            ),
+            Template::Stamps => concat!(
+                include_str!("over.wgsl"),
+                include_str!("sampler.wgsl"),
+                include_str!("gather.wgsl"),
+                include_str!("plane_map.wgsl"),
+                include_str!("tpl_stamps.wgsl"),
+                include_str!("tpl_tiles.wgsl")
+            ),
+            Template::Paths => concat!(
+                include_str!("over.wgsl"),
+                include_str!("tpl_paths.wgsl"),
+                include_str!("tpl_tiles.wgsl")
             ),
             Template::Resize => include_str!("tpl_resize.wgsl"),
             Template::Mosaic => include_str!("tpl_mosaic.wgsl"),
@@ -224,7 +256,10 @@ impl Template {
             | Template::Pointwise
             | Template::Composite
             | Template::Separable
-            | Template::Reduce => &[],
+            | Template::Runs
+            | Template::Reduce
+            | Template::Paths
+            | Template::Stamps => &[],
             Template::Gather => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
             Template::Mosaic => MOSAIC_FIELDS,
@@ -238,8 +273,11 @@ impl Template {
             Template::Pointwise => "pointwise",
             Template::Composite => "composite_tpl",
             Template::Separable => "separable",
+            Template::Runs => "runs",
             Template::Reduce => "reduce",
             Template::Gather => "gather",
+            Template::Stamps => "stamps_tpl",
+            Template::Paths => "paths",
             Template::Resize => "resize",
             Template::Mosaic => "mosaic",
         }
@@ -253,8 +291,10 @@ impl Template {
             | Template::Composite
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
+            | Template::Paths
             | Template::Mosaic => &["main"],
-            Template::Separable | Template::Resize => &["pass_x", "pass_y"],
+            Template::Separable | Template::Runs | Template::Resize => &["pass_x", "pass_y"],
         }
     }
 }
@@ -412,8 +452,11 @@ impl OpSpec {
             Template::Pointwise
             | Template::Composite
             | Template::Separable
+            | Template::Runs
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
+            | Template::Paths
             | Template::Resize
             | Template::Mosaic => GRAPH_HEADER,
         }
@@ -429,8 +472,11 @@ impl OpSpec {
             Template::Pointwise
             | Template::Composite
             | Template::Separable
+            | Template::Runs
             | Template::Reduce
             | Template::Gather
+            | Template::Stamps
+            | Template::Paths
             | Template::Resize
             | Template::Mosaic => "",
         };
@@ -590,14 +636,14 @@ impl Pack {
         self.bits(name, &w)
     }
 
-    /// An array or tail field as raw words (a hash's 64-bit streams, low
+    /// An array, move or tail field as raw words (a hash's 64-bit streams, low
     /// word first), read in WGSL at `<name>_at()`.
     pub(crate) fn bits(self, name: &str, w: &[u32]) -> Pack {
         let kind = match self.spec.field_at(self.next) {
             Some(Field {
-                kind: FieldKind::Array(n),
+                kind: kind @ (FieldKind::Array(_) | FieldKind::Move),
                 ..
-            }) => FieldKind::Array(*n),
+            }) => *kind,
             Some(_) | None => FieldKind::Tail,
         };
         self.put(name, kind, w)
@@ -1187,6 +1233,7 @@ pub(crate) static COMPOSITE: OpSpec = OpSpec {
         field("under_in_place", FieldKind::U32),
         field("over_solid", FieldKind::U32),
         field("over_rgb", FieldKind::Vec3),
+        field("area", FieldKind::Vec3),
         field("dissolve", FieldKind::U32),
         field("frame", FieldKind::Vec3),
     ],
@@ -1286,6 +1333,9 @@ pub(crate) static POLYGON: OpSpec = OpSpec {
     parity: ParityClass::Spatial,
 };
 
+/// The words of a path's header (`vector_parts.wgsl`'s `load_ink`).
+pub(crate) const PATH_SHAPE_WORDS: u32 = 26;
+
 /// The document's vector nodes (`vector.wgsl`): a paint times a coverage.
 /// `VectorFill`, `VectorStroke`, `PaintFill`, `LinearGradientFill`,
 /// `RadialGradientFill`.
@@ -1294,25 +1344,11 @@ pub(crate) static VECTOR: OpSpec = OpSpec {
     template: Template::Pointwise,
     body: concat!(
         include_str!("ops/flats.wgsl"),
+        include_str!("ops/vector_parts.wgsl"),
         include_str!("ops/vector.wgsl")
     ),
     fields: &[
-        field("mode", FieldKind::U32),
-        field("paint", FieldKind::U32),
-        field("per_canvas", FieldKind::Vec2),
-        field("a", FieldKind::Vec2),
-        field("b", FieldKind::Vec2),
-        field("radius", FieldKind::F32),
-        field("solid", FieldKind::Vec3),
-        field("stop_count", FieldKind::U32),
-        field("rule", FieldKind::U32),
-        field("inverted", FieldKind::U32),
-        field("width", FieldKind::F32),
-        field("opacity", FieldKind::F32),
-        field("align", FieldKind::U32),
-        field("profile_count", FieldKind::U32),
-        field("flats", FieldKind::U32),
-        field("flat_count", FieldKind::U32),
+        field("shape", FieldKind::Array(PATH_SHAPE_WORDS)),
         field("data", FieldKind::Tail),
     ],
     parity: ParityClass::Spatial,
@@ -1322,7 +1358,10 @@ pub(crate) static VECTOR: OpSpec = OpSpec {
 pub(crate) static RAMP: OpSpec = OpSpec {
     name: "ramp",
     template: Template::Pointwise,
-    body: include_str!("ops/ramp.wgsl"),
+    body: concat!(
+        include_str!("ops/ramp_parts.wgsl"),
+        include_str!("ops/ramp.wgsl")
+    ),
     fields: &[
         field("per_canvas", FieldKind::Vec2),
         field("row_x", FieldKind::Vec3),
@@ -1341,19 +1380,22 @@ pub(crate) static RAMP: OpSpec = OpSpec {
 };
 
 /// A three-pass box blur in each direction with each side's rule
-/// (`mask_raster::feather`), the last pass snapping below 1e-6 to 0 and
-/// above 1 to 1. `PlaneFeather`.
+/// (`mask_raster::feather`) in its fixed point, by running sums over runs of
+/// `run` samples (across, a group to a run, summed by prefix; down, a thread
+/// to a run), the last pass snapping below 1e-6 to 0 and above 1 to 1.
+/// `PlaneFeather`, `PlaneSmooth`.
 pub(crate) static FEATHER: OpSpec = OpSpec {
     name: "feather",
-    template: Template::Separable,
+    template: Template::Runs,
     body: include_str!("ops/feather.wgsl"),
     fields: &[
-        field("radius", FieldKind::I32),
+        field("radius", FieldKind::U32),
         field("extend", FieldKind::Array(4)),
         field("from_output", FieldKind::U32),
         field("last", FieldKind::U32),
+        field("run", FieldKind::U32),
     ],
-    parity: ParityClass::Spatial,
+    parity: ParityClass::Exact,
 };
 
 /// A Gaussian of `⌈3σ⌉` taps each side, taps outside the plane 0.
@@ -1387,6 +1429,35 @@ pub(crate) static FRAME_INGEST: OpSpec = OpSpec {
     parity: ParityClass::Exact,
 };
 
+/// A decoder's bytes (`frame::Unpacking`) into linear PixlRGB: codes, range,
+/// chroma, matrix and alpha as `MemoryFrame::read` does them, then the move
+/// the ingest makes. `FrameSourceRead`.
+pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
+    name: "frame_unpack",
+    template: Template::Pointwise,
+    body: include_str!("ops/frame_unpack.wgsl"),
+    fields: &[
+        field("kind", FieldKind::U32),
+        field("shift", FieldKind::U32),
+        field("mask", FieldKind::U32),
+        field("v210", FieldKind::U32),
+        field("channels", FieldKind::U32),
+        field("alpha_mode", FieldKind::U32),
+        field("planes", FieldKind::Array(16)),
+        field("yuv", FieldKind::U32),
+        field("weights", FieldKind::Vec2),
+        field("luma", FieldKind::Vec2),
+        field("chroma", FieldKind::Vec2),
+        field("alpha", FieldKind::Vec2),
+        field("chroma_w", FieldKind::U32),
+        field("chroma_h", FieldKind::U32),
+        field("across", FieldKind::U32),
+        field("down", FieldKind::U32),
+        field("move", FieldKind::Move),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
 /// A picture into a caller's texture's rows (`GpuTexture::write`): RGBA f16
 /// (rounded once) or f32, into the counters' binding.
 pub(crate) static FRAME_EGRESS: OpSpec = OpSpec {
@@ -1396,6 +1467,9 @@ pub(crate) static FRAME_EGRESS: OpSpec = OpSpec {
     fields: &[field("f16", FieldKind::U32), field("row", FieldKind::U32)],
     parity: ParityClass::Exact,
 };
+
+/// The samples a thread of [`CHECK`] takes (`ops/check.wgsl`'s `REDUCE_RUN`).
+pub(crate) const CHECK_RUN: u64 = 8;
 
 /// Pass 98's check on the device, after every GPU node: the first sample
 /// that is not a number, or (from `bounded_from`) outside `0..=1`, by its
@@ -1417,7 +1491,10 @@ pub(crate) static CHECK: OpSpec = OpSpec {
 pub(crate) static PLACE: OpSpec = OpSpec {
     name: "place",
     template: Template::Gather,
-    body: include_str!("ops/place.wgsl"),
+    body: concat!(
+        include_str!("plane_map.wgsl"),
+        include_str!("ops/place.wgsl")
+    ),
     fields: &[
         field("inv", FieldKind::Mat3),
         field("depth", FieldKind::Vec3),
@@ -1425,6 +1502,37 @@ pub(crate) static PLACE: OpSpec = OpSpec {
         field("clip", FieldKind::Vec2),
     ],
     parity: ParityClass::Warp,
+};
+
+/// The pictures and planes one run of `stamps` reads: with its words and the
+/// picture it draws on, WebGPU's eight storage buffers a stage.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))] // the device's layout
+pub(crate) const STAMP_SOURCES: usize = 6;
+
+/// A run of layers laid on one picture: `Composite`s, their `over` read at the
+/// pixel or a `Place` that is not made by itself.
+pub(crate) static STAMPS: OpSpec = OpSpec {
+    name: "stamps",
+    template: Template::Stamps,
+    body: include_str!("ops/blend.wgsl"),
+    fields: &[field("words", FieldKind::Tail)],
+    parity: ParityClass::Warp,
+};
+
+/// A run of document paths laid on one picture: `Composite`s whose `over` is a
+/// `VectorFill`, a `VectorStroke`, a `RampFill` or a group of them that is not
+/// made by itself, seen through no mask or one that is paths' coverage.
+pub(crate) static PATHS: OpSpec = OpSpec {
+    name: "paths",
+    template: Template::Paths,
+    body: concat!(
+        include_str!("ops/blend.wgsl"),
+        include_str!("ops/flats.wgsl"),
+        include_str!("ops/vector_parts.wgsl"),
+        include_str!("ops/ramp_parts.wgsl")
+    ),
+    fields: &[field("words", FieldKind::Tail)],
+    parity: ParityClass::Spatial,
 };
 
 /// `Liquify`'s dabs as a displacement field (five words a dab: centre,
@@ -2229,24 +2337,35 @@ pub(crate) static LAY: OpSpec = OpSpec {
 
 // ── a scene ──
 
-/// One coverage sample of `raster::render` a pixel: source 0 the materials and
+/// Every coverage sample of one view of `raster::render` a pixel: source 0 the materials and
 /// their texels, source 1 the view's lights, triangles and tile lists
 /// (`raster::DeviceView`), `lists` where the lists start and `entries` their
-/// entries, `rays` the background's ways; `samples` is 0 where nothing is
-/// traced. `weight` of the sample is added to the output, or its depth
+/// entries, `rays` the background's ways, source 2 the faces' table (or, copied
+/// into the scratch, held shadow maps); `samples` is 0 where nothing is
+/// traced; `taps` samples at `offsets` (x then y each) inside the pixel.
+/// `card` triangles are the card's, their records from `records` in source 1
+/// and, in the scratch from `ids`, a plane of `stride` × `tall` words a sample
+/// of which it left where.
+/// `weight` of each is added to the output in turn, or the depth of the one
 /// written. `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
     name: "scene",
     template: Template::Pointwise,
-    body: concat!(include_str!("sampler.wgsl"), include_str!("ops/scene.wgsl")),
+    body: concat!(
+        include_str!("sampler.wgsl"),
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_edge.wgsl"),
+        include_str!("ops/scene_solid.wgsl"),
+        include_str!("ops/scene.wgsl")
+    ),
     fields: &[
         field("mode", FieldKind::U32),
         field("weight", FieldKind::F32),
-        field("offset", FieldKind::Vec2),
         field("empty", FieldKind::F32),
         field("across", FieldKind::U32),
         field("lights", FieldKind::U32),
         field("lists", FieldKind::U32),
+        field("boxes", FieldKind::U32),
         field("entries", FieldKind::U32),
         field("perspective", FieldKind::U32),
         field("to_eye", FieldKind::Vec3),
@@ -2263,8 +2382,97 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("tree", FieldKind::U32),
         field("leaves", FieldKind::U32),
         field("rays", FieldKind::U32),
+        field("taps", FieldKind::U32),
+        field("card", FieldKind::U32),
+        field("records", FieldKind::U32),
+        field("ids", FieldKind::U32),
+        field("stride", FieldKind::U32),
+        field("offsets", FieldKind::Tail),
     ],
     parity: ParityClass::Vote,
+};
+
+/// The boxes and entries of one view's tile lists (`raster::DeviceView`),
+/// written into the view's buffer, a thread an entry: source 0 each
+/// triangle's `raster::MADE_WORDS`, then from `starts` the tiles' starts and
+/// from `listed` the listed triangles. `SceneRender`, `SceneDepth`.
+pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
+    name: "scene_expand",
+    template: Template::Pointwise,
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_edge.wgsl"),
+        include_str!("ops/scene_expand.wgsl")
+    ),
+    fields: &[
+        field("tiles", FieldKind::U32),
+        field("across", FieldKind::U32),
+        field("starts", FieldKind::U32),
+        field("listed", FieldKind::U32),
+        field("boxes", FieldKind::U32),
+        field("entries", FieldKind::U32),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
+/// The card's meshes (`raster::DeviceMeshes`, source 0) projected into
+/// `raster::POINT_WORDS` a vertex, a thread each: source 1 the view's table of
+/// draws; `x`, `y` the frame's centre and `k` the focal length, each a
+/// double-single. `SceneRender`.
+pub(crate) static SCENE_POINTS: OpSpec = OpSpec {
+    name: "scene_points",
+    template: Template::Pointwise,
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_points.wgsl")
+    ),
+    fields: &[
+        field("perspective", FieldKind::U32),
+        field("x", FieldKind::Vec2),
+        field("y", FieldKind::Vec2),
+        field("k", FieldKind::Vec2),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
+/// The record of every triangle of the card's meshes written into a view's
+/// buffer from word `records`, a thread each: source 0 the meshes, its
+/// triangles from `indices`; source 1 the view's table of draws; source 2 the
+/// projected vertices. `SceneRender`.
+pub(crate) static SCENE_RECORDS: OpSpec = OpSpec {
+    name: "scene_records",
+    template: Template::Pointwise,
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_records.wgsl")
+    ),
+    fields: &[
+        field("indices", FieldKind::U32),
+        field("records", FieldKind::U32),
+        field("perspective", FieldKind::U32),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
+/// A picture's texels copied into a scene's materials from word `at`, as
+/// `raster::device_materials` lays the host's; `data`: read as numbers.
+/// `SceneRender`, `SceneDepth`.
+pub(crate) static SCENE_TEXELS: OpSpec = OpSpec {
+    name: "scene_texels",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_texels.wgsl"),
+    fields: &[field("at", FieldKind::U32), field("data", FieldKind::U32)],
+    parity: ParityClass::Pointwise,
+};
+
+/// Which blocks of a picture's texels hold any alpha, in a scene's materials.
+/// `SceneRender`.
+pub(crate) static SCENE_CLEAR: OpSpec = OpSpec {
+    name: "scene_clear",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_clear.wgsl"),
+    fields: &[field("at", FieldKind::U32)],
+    parity: ParityClass::Pointwise,
 };
 
 /// A drawn scene as an image: divided by its alpha when premultiplied, times
@@ -2282,7 +2490,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 72] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 80] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2299,9 +2507,12 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 72] = [
     &FEATHER,
     &GAUSSIAN,
     &FRAME_INGEST,
+    &FRAME_UNPACK,
     &FRAME_EGRESS,
     &CHECK,
     &PLACE,
+    &STAMPS,
+    &PATHS,
     &LIQUIFY,
     &WARP_GRID,
     &MESH_WARP,
@@ -2354,7 +2565,12 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 72] = [
     &RETOUCH,
     &LAY,
     &SCENE,
+    &SCENE_EXPAND,
+    &SCENE_POINTS,
+    &SCENE_RECORDS,
     &SCENE_RESOLVE,
+    &SCENE_TEXELS,
+    &SCENE_CLEAR,
 ];
 
 /// The words before a chain's records: the pixel count, the records, 1 when
@@ -2422,6 +2638,7 @@ pub(crate) fn grade_module() -> String {
         s.push_str(&spec.accessors());
         s.push_str(spec.body);
     }
+    s.push_str(include_str!("ds.wgsl"));
     s.push_str(include_str!("guard.wgsl"));
     s.push_str(include_str!("master.wgsl"));
     s.push_str(include_str!("effects.wgsl"));

@@ -160,14 +160,15 @@ fn decode_then(
                         colour: SourceColour::Embedded,
                         gain_map: None,
                         scale: DecodeScale::Full,
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: Vec::new(),
                 },
                 Node {
                     uid: next,
                     name: name.into(),
-                    kind: second,
+                    kind: second.into(),
                     curves: Vec::new(),
                     inputs: vec![Input {
                         port: "image".into(),

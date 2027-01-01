@@ -6,8 +6,11 @@
 //! region decodes only its context. A `Remove` step's model comes from
 //! `Resources::model_sessions`, and its `ModelSpace` is `Srgb` (the graph
 //! has no source encoding). The convert lowering builds this node from
-//! `ConvertRequest::retouch`.
+//! `ConvertRequest::retouch`. With a `RenderCache`, the picture before the
+//! first step that changed since the last render is kept, and a render
+//! starts from it (geometry.md, Retouch).
 
+use std::any::Any;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -16,9 +19,11 @@ use super::image_in;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::kind::json_strings;
 use crate::graph::nodes::grade_ops::hdr_scale;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Inputs, NodeKey, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
+    RenderCache, Value, ValueType,
 };
 use crate::limits::Cap;
 use crate::retouch::{RetouchGeometry, RetouchStage, plan_geometry};
@@ -43,7 +48,75 @@ pub(crate) fn bounds(r: Rect) -> MaskBounds {
     }
 }
 
+/// What a retouch takes from the caller's cache and gives it: pictures as
+/// they stood after its first steps, `T` where the node runs (an
+/// [`ImageValue`] without alpha on the CPU, a resident buffer on a device).
+pub(crate) struct Resume<T> {
+    /// The steps a kept picture has had, and the picture.
+    pub from: Option<(usize, Arc<T>)>,
+    /// The step count whose picture this render keeps, and its key.
+    pub keep: Option<(usize, NodeKey)>,
+}
+
 impl Retouch {
+    /// The kept picture to start from and the one to keep, for a render that
+    /// works over `need` with `live` steps. A picture after `k` steps is keyed
+    /// by the input's key (`under`) and those steps. It is used only where it
+    /// covers `need`, and kept only when every step that writes inside `need`
+    /// ran, so it is exact all over. The one to keep is before the first step
+    /// that changed since this node's last render. Without a cache, neither.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn resume<T: Any + Send + Sync>(
+        &self,
+        cache: Option<(&RenderCache, NodeKey)>,
+        cx: &PlanCx,
+        field: &str,
+        device: u64,
+        geometry: &RetouchGeometry,
+        need: Rect,
+        live: &[bool],
+        rect_of: fn(&T) -> Rect,
+    ) -> Result<Resume<T>, PixlError> {
+        let Some((cache, under)) = cache else {
+            return Ok(Resume {
+                from: None,
+                keep: None,
+            });
+        };
+        let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
+            let outside = cache.outside(&json_strings(payload), cx.resources);
+            NodeKey::of(
+                kind, payload, &outside, under, None, cx.scale, cx.span, None, device, None,
+            )
+        };
+        let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| PixlError::invalid("retouch", e));
+        let space = json(serde_json::to_vec(&(&self.retouch.space, self.channels)))?;
+        let mut last = key("Retouch.space", &space, &[(0, under)]);
+        let mut keys = Vec::with_capacity(self.retouch.steps.len());
+        for step in &self.retouch.steps {
+            let step = json(serde_json::to_vec(step))?;
+            last = key("Retouch.step", &step, &[(0, last)]);
+            keys.push(last);
+        }
+        let asked = key("Retouch.asked", field.as_bytes(), &[]);
+        let before = cache
+            .state(&asked)
+            .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());
+        let same = before.map_or(0, |b| {
+            b.iter().zip(&keys).take_while(|(a, b)| a == b).count()
+        });
+        let from = (1..=keys.len()).rev().find_map(|n| {
+            let kept = cache.state(&keys[n - 1])?.downcast::<T>().ok()?;
+            (need.intersect(rect_of(&kept)) == need).then_some((n, kept))
+        });
+        let done = from.as_ref().map_or(0, |(n, _)| *n);
+        let exact = (0..same).all(|k| live[k] || !geometry.touches(k, bounds(need)));
+        let keep = (same > done && exact).then(|| (same, keys[same - 1]));
+        let bytes = std::mem::size_of_val(keys.as_slice());
+        cache.put_state(asked, Arc::new(keys), bytes);
+        Ok(Resume { from, keep })
+    }
+
     pub(crate) fn geometry(
         &self,
         frame: Rect,
@@ -132,6 +205,16 @@ impl Op for Retouch {
             ));
         }
         let img = ImageValue::cut(img, needed)?;
+        let Resume { from, keep } = self.resume::<ImageValue>(
+            cx.cache.zip(cx.under),
+            &cx.plan,
+            &cx.field,
+            0,
+            &geometry,
+            needed,
+            &live,
+            |kept| kept.rect,
+        )?;
         let plan = geometry.with_space(
             &self.retouch.space,
             "retouch",
@@ -149,15 +232,21 @@ impl Op for Retouch {
                 height: need.height,
             },
             live,
+            done: from.as_ref().map_or(0, |(n, _)| *n),
+            keep: keep.map(|(n, _)| n),
         };
-        let mut rgb = img.rgb.cpu()?.to_vec();
-        let report = crate::retouch::run(
+        let mut rgb = match &from {
+            Some((_, kept)) => ImageValue::cut(kept, needed)?.rgb.cpu()?.to_vec(),
+            None => img.rgb.cpu()?.to_vec(),
+        };
+        let (report, kept) = crate::retouch::run(
             &mut rgb,
             self.channels as usize,
             &stage,
             cx.threads.workers(),
             cx.cancel,
             crate::ai::session::Sessions::of(&cx.plan.resources.model_sessions),
+            cx.cache,
         )?;
         cx.detail = Some(
             report
@@ -167,6 +256,16 @@ impl Op for Retouch {
                 .collect::<Vec<_>>()
                 .join("; "),
         );
+        if let (Some(cache), Some((_, key)), Some(kept)) = (cx.cache, keep, kept) {
+            let size = (needed.width, needed.height);
+            let ch = self.channels as usize;
+            cx.checks
+                .pixels(&cx.field, None, &kept, ch, None, size, &cx.threads)?;
+            let bytes = std::mem::size_of_val(kept.as_slice());
+            let pixels = Pixels::Cpu(kept);
+            let kept = ImageValue::new(needed, img.channels, pixels, None, img.colour);
+            cache.put_state(key, Arc::new(kept), bytes);
+        }
         let whole = Arc::new(ImageValue::new(
             img.rect,
             img.channels,

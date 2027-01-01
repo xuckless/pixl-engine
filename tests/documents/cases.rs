@@ -360,7 +360,7 @@ fn radial() -> Value {
 pub fn sources(graph: &Graph, within: Option<Uid>) -> Vec<Uid> {
     let of = |n: &Node| {
         let uid = within.map_or(n.uid, |outer| Uid::derive(outer, &n.uid.to_string()));
-        match &n.kind {
+        match &*n.kind {
             NodeKind::RasterImage(_) | NodeKind::Still(_) => vec![uid],
             NodeKind::Subgraph(inner) => sources(&inner.graph, Some(uid)),
             _ => Vec::new(),

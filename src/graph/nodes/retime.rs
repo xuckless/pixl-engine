@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Stated, Value, ValueType,
 };
 use crate::time::{Speed, Time};
 
@@ -75,6 +75,11 @@ impl Op for Retime {
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.offset == Time::ZERO && self.speed == Speed::ONE && self.clamp.is_none()).then_some(0)
+    }
+
+    // Its input's picture, of another time.
+    fn states(&self, _cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
+        inputs.first().copied().flatten()
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

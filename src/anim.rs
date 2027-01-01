@@ -42,7 +42,7 @@ fn invalid(field: impl std::fmt::Display, detail: impl std::fmt::Display) -> Pix
     PixlError::invalid(&field.to_string(), detail)
 }
 
-fn finite(field: &str, v: f64) -> Result<(), PixlError> {
+fn finite(field: impl std::fmt::Display, v: f64) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
@@ -50,7 +50,7 @@ fn finite(field: &str, v: f64) -> Result<(), PixlError> {
     }
 }
 
-fn finite32(field: &str, v: f32) -> Result<(), PixlError> {
+fn finite32(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
@@ -198,11 +198,11 @@ impl BezierCurve {
                     "key times must be strictly increasing",
                 ));
             }
-            finite(&format!("{kf}.value"), k.value)?;
-            finite(&format!("{kf}.in_handle.0"), k.in_handle.0)?;
-            finite(&format!("{kf}.in_handle.1"), k.in_handle.1)?;
-            finite(&format!("{kf}.out_handle.0"), k.out_handle.0)?;
-            finite(&format!("{kf}.out_handle.1"), k.out_handle.1)?;
+            finite(format_args!("{kf}.value"), k.value)?;
+            finite(format_args!("{kf}.in_handle.0"), k.in_handle.0)?;
+            finite(format_args!("{kf}.in_handle.1"), k.in_handle.1)?;
+            finite(format_args!("{kf}.out_handle.0"), k.out_handle.0)?;
+            finite(format_args!("{kf}.out_handle.1"), k.out_handle.1)?;
             if i > 0 {
                 let seg = (k.at - self.keys[i - 1].at).to_f64();
                 let prev_out = self.keys[i - 1].out_handle.0;
@@ -380,7 +380,7 @@ pub fn from_track(track: &Track<f64>) -> Result<BezierCurve, PixlError> {
                 "key times must be strictly increasing",
             ));
         }
-        finite(&format!("track.keys[{i}].value"), k.value)?;
+        finite(format_args!("track.keys[{i}].value"), k.value)?;
     }
     let mut keys: Vec<BezierKey> = track
         .keys

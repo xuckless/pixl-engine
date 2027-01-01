@@ -3,17 +3,23 @@
 //! function it names, its planes the rectangle's, laid out from 0 in the
 //! program's scratch.
 
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
+
+use sha2::{Digest, Sha256};
+
 use super::dehaze::{self, box_mean, guided};
 use super::effects::Tones;
+use super::kernels::GpuCx;
 use super::plan::{COUNTED, Place, Planner, primary_fields};
-use super::{Kernel, Read, Scratchpad, Step, Then, tone_words, with_count};
+use super::{Kernel, Read, Scratchpad, Step, Then, read_held, tone_words, with_count};
 use crate::color::denoise::{self, Curves};
 use crate::color::detail::{self, CLARITY_EPSILON, DEHAZE_KNEE, SHARPEN_MASK_SIGMA};
 use crate::color::effects::defringe_line;
 use crate::color::glow;
 use crate::color::grade::{
-    Bloom, BloomSource, Defringe, Denoise, Halation, HslKey, KeyBand, LocalContrast, MotionBlur,
-    Primary, Sharpen, Tone,
+    Bloom, BloomSource, Defringe, Denoise, Grade, GradeOp, Halation, HslKey, KeyBand,
+    LocalContrast, MotionBlur, Primary, Sharpen, Tone,
 };
 use crate::color::grade_run::{
     PlannedOp, StagePlan, denoise_line, denoise_measures, held_denoise, qualifier_line, with_tones,
@@ -22,6 +28,7 @@ use crate::color::perceptual::DeviceBands;
 use crate::color::smoothing::{self, Parts, Ran};
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::{NodeKey, RenderCache, json_strings};
 
 /// Every channel, as `plane_mix` names it.
 const EVERY: u32 = 3;
@@ -70,6 +77,155 @@ fn gaussian(sigma: f32) -> Vec<f32> {
         .collect()
 }
 
+/// `gain · [P, Q]` into `dst`, over `n` pixels.
+fn plane_sum(n: u32, p: u32, q: u32, dst: u32, gain: [f32; 2]) -> Step {
+    Step {
+        kernel: Kernel::PlaneSum,
+        words: words(&[n, p, q, dst], bits(&gain)),
+    }
+}
+
+/// The à trous bands of the plane in `a`, `next` its blur's place and `tmp`
+/// the blur's row pass: each level blurred, then `band`'s step of the level,
+/// the plane and its blur.
+fn bands(
+    steps: &mut Vec<Step>,
+    window: &Window,
+    [a, next, tmp]: [u32; 3],
+    levels: usize,
+    mut band: impl FnMut(usize, u32, u32) -> Step,
+) {
+    let (mut from, mut to) = (a, next);
+    for level in 0..levels {
+        blur(steps, window, [from, tmp, to], &denoise::B3, 1 << level);
+        steps.push(band(level, from, to));
+        std::mem::swap(&mut from, &mut to);
+    }
+}
+
+/// The device's half of measuring `d`'s noise over `window`, on five planes
+/// of the rectangle: the steps that leave in `words` what
+/// [`denoise::curves_of`] reads, and how many words that is.
+fn measured(d: &Denoise, levels: usize, window: &Window, luma: [f32; 3]) -> (Vec<Step>, u32) {
+    let n = window.width * window.height;
+    let [l, a, next, tmp, key] = std::array::from_fn(|k| k as u32 * n);
+    let (w, h) = (window.width as usize, window.height as usize);
+    let grid = denoise::Tiling::of(w, h);
+    // Past a GPU word only on a frame whose planes are refused first.
+    let [count, tw, th, cols] = [grid.count, grid.tile.0, grid.tile.1, grid.cols].map(|v| v as u32);
+    let stat = |kernel: Kernel, threads: u32, a: u32, b: u32, at: u32| Step {
+        kernel,
+        words: vec![threads, a, b, at, window.width, window.height, tw, th, cols],
+    };
+    let mut steps = vec![Step {
+        kernel: Kernel::DehazeLuma,
+        words: words(&[n, l], bits(&luma)),
+    }];
+    let (_, chroma) = denoise::chroma_planes(luma);
+    let mut at = 0;
+    for (p, wanted) in [d.luminance > 0.0, d.colour > 0.0, d.colour > 0.0]
+        .into_iter()
+        .enumerate()
+    {
+        if !wanted {
+            continue;
+        }
+        // The plane into `a`, as the CPU builds it, and its key.
+        let keyed = match p.checked_sub(1) {
+            None => {
+                steps.push(plane_sum(n, l, l, a, [1.0, 0.0]));
+                l
+            }
+            Some(c) => {
+                steps.push(Step {
+                    kernel: Kernel::ChannelPlane,
+                    words: vec![n, key, chroma[c] as u32],
+                });
+                steps.push(plane_sum(n, key, l, a, [1.0, -1.0]));
+                key
+            }
+        };
+        steps.push(stat(Kernel::NoiseMean, count, keyed, 0, at));
+        at += count;
+        bands(&mut steps, window, [a, next, tmp], levels, |_, from, to| {
+            let step = stat(Kernel::NoiseMedian, count * 256, from, to, at);
+            at += count;
+            step
+        });
+    }
+    (steps, at)
+}
+
+/// Where a device's noise estimates are kept for a node of `grade`: the
+/// caller's cache, and a digest of the picture (the input's key) and of the
+/// grade with what it names outside itself. A grade with one Denoise leaves
+/// that op's strengths and details out of the digest (the noise is measured
+/// before them, so dragging them reads nothing back); with more, each is part
+/// of what the ones after it are measured on. `None` without a cache, without
+/// a Denoise, or when the node has another picture input than the graded one
+/// (the key is then not known to be the graded picture's).
+pub(super) fn estimates<'a>(
+    cx: &GpuCx<'a>,
+    grade: &Grade,
+) -> Result<Option<(&'a RenderCache, [u8; 32])>, PixlError> {
+    fn denoises<'g>(ops: &'g mut [GradeOp], found: &mut Vec<&'g mut Denoise>) {
+        for op in ops {
+            if let GradeOp::Denoise(d) = op {
+                found.push(d);
+            } else if let GradeOp::Masked { ops, .. } = op {
+                denoises(ops, found);
+            }
+        }
+    }
+    let Some((cache, source)) = cx.kept.filter(|_| cx.inputs.len() == 1) else {
+        return Ok(None);
+    };
+    let mut grade = grade.clone();
+    let mut found = Vec::new();
+    for stage in grade.layers.iter_mut().flat_map(|l| &mut l.stages) {
+        denoises(&mut stage.ops, &mut found);
+    }
+    match found.as_mut_slice() {
+        [] => return Ok(None),
+        [d] => {
+            **d = Denoise {
+                luminance: 0.0,
+                luminance_detail: 0.0,
+                colour: 0.0,
+                colour_detail: 0.0,
+                reach: d.reach,
+            }
+        }
+        _ => {}
+    }
+    let json = serde_json::to_vec(&grade)
+        .map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))?;
+    let outside = cache.outside(&json_strings(&json), cx.plan.resources);
+    let mut h = Sha256::new();
+    for part in [&source.0[..], &json, &outside, &cx.session.id.to_le_bytes()] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    Ok(Some((cache, h.finalize().into())))
+}
+
+/// The value a render cache holds under `key`, filled by the first render that
+/// makes it and empty until then; `bytes` is what it will take.
+pub(super) fn slot<T: Any + Send + Sync>(
+    cache: &RenderCache,
+    key: NodeKey,
+    bytes: usize,
+) -> Arc<OnceLock<T>> {
+    let there = cache
+        .state(&key)
+        .and_then(|s| s.downcast::<OnceLock<T>>().ok());
+    there.unwrap_or_else(|| {
+        let slot = Arc::new(OnceLock::new());
+        cache.put_state(key, slot.clone(), bytes);
+        slot
+    })
+}
+
 /// Denoise over `window` with its noise known (`denoise::denoise_pixels`), on
 /// six planes of the rectangle.
 fn denoised(
@@ -89,10 +245,6 @@ fn denoised(
         kernel: Kernel::PlaneMix,
         words: words(&[n, plane, channel], bits(&[keep, gain, 0.0])),
     };
-    let sum_of = |p: u32, q: u32, dst: u32, gain: [f32; 2]| Step {
-        kernel: Kernel::PlaneSum,
-        words: words(&[n, p, q, dst], bits(&gain)),
-    };
     // The plane in `a`, keyed by the one in `key`, shrunk into `sum`.
     let shrink = |steps: &mut Vec<Step>, curve: &denoise::Curve, detail: f32| {
         let taps = 2 * denoise::KEY_RADIUS + 1;
@@ -105,10 +257,8 @@ fn denoised(
         );
         let (at, amplitude, shape) = curve.thresholds();
         let factor = Denoise::threshold_factor(detail);
-        let (mut from, mut to) = (a, next);
-        for (level, shape) in shape.iter().enumerate().take(levels) {
-            blur(steps, window, [from, tmp, to], &denoise::B3, 1 << level);
-            steps.push(Step {
+        bands(steps, window, [a, next, tmp], levels, |level, from, to| {
+            Step {
                 kernel: Kernel::NoiseBand,
                 words: words(
                     &[
@@ -117,16 +267,15 @@ fn denoised(
                         to,
                         key,
                         sum,
-                        (factor * shape).to_bits(),
+                        (factor * shape[level]).to_bits(),
                         u32::from(level == 0),
                         u32::from(level + 1 == levels),
                         at.len() as u32,
                     ],
                     bits(at).chain(bits(amplitude)),
                 ),
-            });
-            std::mem::swap(&mut from, &mut to);
-        }
+            }
+        });
     };
     let [of_luma, of_chroma @ ..] = curves;
     let (derived, planes) = denoise::chroma_planes(luma);
@@ -139,7 +288,7 @@ fn denoised(
                 kernel: Kernel::ChannelPlane,
                 words: vec![n, key, i],
             });
-            steps.push(sum_of(key, l, a, [1.0, -1.0]));
+            steps.push(plane_sum(n, key, l, a, [1.0, -1.0]));
             shrink(&mut steps, curve, d.colour_detail);
             steps.push(mix(sum, i, 1.0 - amount, amount));
             steps.push(mix(l, i, 1.0, amount));
@@ -156,7 +305,7 @@ fn denoised(
     if let (true, Some(curve)) = (d.luminance > 0.0, of_luma) {
         let amount = d.luminance.min(1.0);
         for dst in [a, key] {
-            steps.push(sum_of(l, l, dst, [1.0, 0.0]));
+            steps.push(plane_sum(n, l, l, dst, [1.0, 0.0]));
         }
         shrink(&mut steps, curve, d.luminance_detail);
         steps.push(mix(sum, EVERY, 1.0, amount));
@@ -166,17 +315,15 @@ fn denoised(
 }
 
 impl Planner<'_> {
-    /// `planes` of the scratch for this op, and the box means' sums.
+    /// `planes` of the scratch for this op.
     fn room(&mut self, planes: u64) -> Result<(), PixlError> {
-        let sums = dehaze::words_for(self.window);
-        if planes.max(sums) > u64::from(u32::MAX) {
+        if planes > u64::from(u32::MAX) {
             return Err(PixlError::invalid(
                 "region",
                 "the op's planes on this rectangle are past what a GPU word addresses; render a smaller frame",
             ));
         }
         self.program.planes = self.program.planes.max(planes);
-        self.program.words = self.program.words.max(sums);
         Ok(())
     }
 
@@ -215,7 +362,7 @@ impl Planner<'_> {
     fn spread(&mut self, r: usize) {
         let size = self.frame();
         for _ in 0..3 {
-            box_mean(&mut self.program.steps, 0, self.pixels, size, r, 0);
+            box_mean(&mut self.program.steps, 0, self.pixels, size, r, 0, 1);
         }
     }
 
@@ -277,7 +424,7 @@ impl Planner<'_> {
         .fold(0, |z, (_, side)| z | side);
         let size = self.frame();
         for _ in 0..if r > 0 { 3 } else { 0 } {
-            box_mean(&mut self.program.steps, k, scratch, size, r, zeros);
+            box_mean(&mut self.program.steps, k, scratch, size, r, zeros, 1);
         }
         Ok(k)
     }
@@ -360,13 +507,12 @@ impl Planner<'_> {
             self.edge_ramp(smooth, tmp, ramp);
         }
         self.push(
-            Kernel::SharpenPlane,
+            Kernel::SharpenAdd,
             words(
-                &[self.pixels, l, blurred, tmp, u32::from(masked), blurred],
+                &[self.pixels, l, blurred, tmp, u32::from(masked)],
                 bits(&[s.amount, limit]),
             ),
         );
-        self.mix(blurred, EVERY, [1.0, 1.0, 0.0]);
         Ok(detail::sharpen_line(s))
     }
 
@@ -392,7 +538,7 @@ impl Planner<'_> {
         let size = self.frame();
         let average = |steps: &mut Vec<Step>| {
             for plane in [mean, square] {
-                box_mean(steps, plane, scratch, size, r, 0);
+                box_mean(steps, plane, scratch, size, r, 0, 1);
             }
         };
         average(&mut self.program.steps);
@@ -497,20 +643,21 @@ impl Planner<'_> {
         Ok(with_tones(line, stage, read.unwrap_or(false)))
     }
 
-    /// Every channel mixed with its Gaussian blur.
+    /// Every channel mixed with its Gaussian blur, `keep · v + gain · blur +
+    /// add`: the rows of all three into interleaved planes, then the columns
+    /// of those back into the picture, two passes for the three.
     pub(super) fn blur_picture(&mut self, sigma: f32, by: [f32; 3]) -> Result<(), PixlError> {
-        let [plane, tmp] = self.planes(0)?;
+        let [tmp, _, _] = self.planes(0)?;
         let kernel = gaussian(sigma);
-        for c in 0..3 {
-            self.channel_plane(plane, c);
-            blur(
-                &mut self.program.steps,
-                self.window,
-                [plane, tmp, plane],
-                &kernel,
-                1,
-            );
-            self.mix(plane, c, by);
+        let head = [
+            self.pixels,
+            tmp,
+            self.window.width,
+            self.window.height,
+            kernel.len() as u32 / 2,
+        ];
+        for pass in [Kernel::PictureAcross, Kernel::PictureDown] {
+            self.push(pass, words(&head, bits(&by).chain(bits(&kernel))));
         }
         Ok(())
     }
@@ -581,8 +728,9 @@ impl Planner<'_> {
         Ok(COUNTED.to_string())
     }
 
-    /// Denoise, its noise held, or measured by the CPU's own arithmetic on a
-    /// readback of the op's input.
+    /// Denoise, its noise held, kept from an earlier render of the same
+    /// picture, or measured: the device takes each tile's statistics, which
+    /// are read back and chosen from by the CPU's own code.
     pub(super) fn denoise(
         &mut self,
         d: &Denoise,
@@ -604,24 +752,50 @@ impl Planner<'_> {
                 .extend(denoised(d, curves, levels, &window, luma));
             return Ok(denoise_line(d, levels, curves));
         }
-        let (d, path, made, threads) = (
-            *d,
-            field.to_string(),
-            self.held.made.clone(),
-            self.held.threads,
-        );
+        let size = (window.width as usize, window.height as usize);
+        // Filled by the first render that measures it; empty until then.
+        let kept = self.held.estimates.map(|(cache, seen)| {
+            let planes = [d.luminance > 0.0, d.colour > 0.0];
+            let of = format!(
+                "{field} {window:?} {levels} {:?} {planes:?}",
+                luma.map(f32::to_bits)
+            );
+            let key = NodeKey(
+                Sha256::new()
+                    .chain_update(b"denoise estimate")
+                    .chain_update(seen)
+                    .chain_update(of)
+                    .finalize()
+                    .into(),
+            );
+            // At most: three planes' indices of the flat tiles and their few
+            // numbers.
+            let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
+            slot::<Curves>(cache, key, bytes)
+        });
+        if let Some(curves) = kept.as_deref().and_then(OnceLock::get) {
+            self.program
+                .steps
+                .extend(denoised(d, curves, levels, &window, luma));
+            return Ok(denoise_line(d, levels, curves));
+        }
+        let (steps, len) = measured(d, levels, &window, luma);
+        self.program.steps.extend(steps);
+        self.program.words = self.program.words.max(u64::from(len));
+        let (d, path, made) = (*d, field.to_string(), self.held.made.clone());
         self.program.reads.push(Read {
             before: self.program.steps.len(),
-            from: Scratchpad::Working,
+            from: Scratchpad::Words,
             at: 0,
-            len: u64::from(self.pixels) * 3,
-            what: "denoise: its input, for the noise",
+            len: u64::from(len),
             op: Some(at),
             then: Box::new(move |got| {
-                let mut buf: Vec<f32> = got.iter().map(|v| f32::from_bits(*v)).collect();
-                let size = (window.width as usize, window.height as usize);
-                let curves = denoise::measure(&mut buf, size, levels, &d, luma, threads)?;
-                let then = Then {
+                read_held(got, u64::from(len), &path)?;
+                let curves = denoise::curves_of(got, size, levels, &d);
+                if let Some(slot) = kept {
+                    slot.get_or_init(|| curves.clone());
+                }
+                let then = Then::Steps {
                     steps: denoised(&d, &curves, levels, &window, luma),
                     line: Some(denoise_line(&d, levels, &curves)),
                 };
@@ -667,9 +841,11 @@ impl Planner<'_> {
         }
         let (n, luma, window, r) = (self.pixels, stage.luma, self.window, plan.radius_px);
         dehaze::counts(r, window, &format!("{field}.smoothing"))?;
-        let cells = dehaze::guided_planes(r, window) / 5;
+        let (lw, lh) = dehaze::cells(r, window);
+        let cells = (lw * lh) as u64;
         let past = inner.program.planes;
-        self.room(past + 8 * u64::from(n) + 9 * cells)?;
+        let means = dehaze::guided_planes(r, window);
+        self.room(past + 8 * u64::from(n) + 4 * cells + means)?;
         let (past, cells) = (past as u32, cells as u32);
         let plane = |k: u32| past + k * n;
         let (input, scratch) = (plane(0), plane(8) + 4 * cells);

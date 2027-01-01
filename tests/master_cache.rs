@@ -105,7 +105,8 @@ fn mc_encode_f32(
                     colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
                     range: SignalRange::Full,
                     alpha,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -122,7 +123,8 @@ fn mc_encode_f32(
                     decoded_upright: false,
                     warped: false,
                     synthesised: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -170,7 +172,8 @@ fn mc_decode_f32(
                 source: FileSource::Key("src".into()),
                 key: key.to_string(),
                 settings: Vec::new(),
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

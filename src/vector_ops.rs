@@ -12,12 +12,12 @@
 //!
 //! Stated limits, beside each operation:
 //!
-//! - [`boolean`] is **resolution-dependent**: both fills are sampled on
+//! - [`boolean_outlines`] is **resolution-dependent**: both fills are sampled on
 //!   an axis-aligned grid at the caller's resolution and the result is
 //!   traced by marching squares. It is the honest tractable boolean
 //!   here, not an exact arrangement (craft-libs' `pathops` computes the
 //!   exact one); fine features thinner than a grid cell can vanish.
-//! - [`offset_path`] does **no self-intersection cleanup**: a tight
+//! - [`offset_outline`] does **no self-intersection cleanup**: a tight
 //!   concave offset may self-intersect and is emitted as-is.
 //! - [`rounded_corners`] rounds the flattened polyline's vertices, so a
 //!   smooth curve's flattening points are filleted like any other
@@ -864,6 +864,26 @@ fn dash_runs_pts(
     (runs, full)
 }
 
+/// `pts` with each side cut evenly into pieces of at most two pixels, 64 at
+/// most.
+fn sides_cut(pts: &[P], closed: bool) -> Vec<P> {
+    let mut out = Vec::with_capacity(pts.len());
+    for (i, &a) in pts.iter().enumerate() {
+        out.push(a);
+        let b = match pts.get(i + 1) {
+            Some(b) => *b,
+            None if closed => pts[0],
+            None => continue,
+        };
+        let n = (dist(a, b) / 2.0).ceil().clamp(1.0, 64.0) as usize;
+        out.extend((1..n).map(|k| {
+            let t = k as f64 / n as f64;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        }));
+    }
+    out
+}
+
 /// The shared outline core: `width_mult(t)` is the width multiplier at
 /// arc-length fraction `t` along a subpath (1 for a uniform stroke).
 fn outline_core(
@@ -874,7 +894,13 @@ fn outline_core(
     validate_path(path, "path")?;
     validate_stroke(stroke, "stroke")?;
     let base_w = f64::from(stroke.width);
-    let flats = flats_of(path);
+    let mut flats = flats_of(path);
+    if stroke.width_profile.is_some() {
+        // The width is read at each point, so a straight side needs points too.
+        for (pts, closed, _) in &mut flats {
+            *pts = sides_cut(pts, *closed);
+        }
+    }
     let pattern: Vec<f64> = stroke
         .dashes
         .iter()
@@ -1135,9 +1161,10 @@ pub fn arrowhead(
 /// Open subpaths have no offset here and are omitted. No self-intersection
 /// cleanup: a tight inward offset of a concave corner can cross itself
 /// and is emitted as-is (rasterise it knowing that). `distance` must be
-/// finite.
-pub fn offset_path(
+/// finite. `flats` is the path flattened.
+pub(crate) fn offset_outline(
     path: &VectorPath,
+    flats: &[Flat],
     distance: f32,
     join: LineJoin,
 ) -> Result<VectorPath, PixlError> {
@@ -1149,9 +1176,8 @@ pub fn offset_path(
     }
     validate_path(path, "path")?;
     let d = f64::from(distance);
-    let flats = flatten(path);
     let mut out: Vec<FlatSub> = Vec::new();
-    for comp in components(&flats) {
+    for comp in components(flats) {
         let head = flats[comp.start].op;
         // The first loop emitted for a component carries its op.
         let mut op = head;
@@ -1168,7 +1194,7 @@ pub fn offset_path(
                 continue;
             }
             let (sig_in, probe) = inward(&pts);
-            let hole = is_hole(&flats, &comp, probe, path.fill_rule) != path.inverted;
+            let hole = is_hole(flats, &comp, probe, path.fill_rule) != path.inverted;
             let sigma = if (d >= 0.0) != hole { -sig_in } else { sig_in };
             let mags = vec![d.abs(); pts.len()];
             let ring = offset_ring(&pts, sigma, &mags, join, 10.0, Ring::Offset);
@@ -1204,7 +1230,7 @@ fn is_hole(flats: &[Flat], comp: &std::ops::Range<usize>, probe: P, rule: DocFil
 
 // ── Booleans by raster + marching squares ──────────────────────────────
 
-/// How two filled paths combine in [`boolean`].
+/// How two filled paths combine in [`boolean_outlines`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BoolOp {
@@ -1218,7 +1244,7 @@ pub enum BoolOp {
     Xor,
 }
 
-/// The grid cap for [`boolean`]: nodes (not cells) a call may sample.
+/// The grid cap for [`boolean_outlines`]: nodes (not cells) a call may sample.
 const MAX_BOOLEAN_NODES: usize = 8_388_608;
 
 /// Four directions round a node, turned off the axes and diagonals so that
@@ -1247,9 +1273,9 @@ const AROUND: [P; 4] = [[1.0, 0.37], [-0.37, 1.0], [-1.0, -0.37], [0.37, -1.0]];
 /// a grid cell (a hairline sliver, a sharp spike) can shrink, vanish,
 /// or change topology, and diagonal edges come back faceted at the
 /// grid pitch. It is not an exact arrangement.
-pub fn boolean(
-    a: &VectorPath,
-    b: &VectorPath,
+pub(crate) fn boolean_outlines(
+    (a, flats_a): (&VectorPath, &[Flat]),
+    (b, flats_b): (&VectorPath, &[Flat]),
     op: BoolOp,
     resolution: f32,
     threads: usize,
@@ -1297,16 +1323,14 @@ pub fn boolean(
         ));
     }
     let origin = [lo[0] - cell, lo[1] - cell];
-    let flats_a = flatten(a);
-    let flats_b = flatten(b);
     let row_parts = par::map_ranges_min(
         ny,
         1,
         &crate::par::Threads::Scoped(threads as u32),
         |first_row, rows| {
             let field_at = |p: P| {
-                let fa = f64::from(fill_coverage(p, &flats_a, a.fill_rule, a.inverted)) - 0.5;
-                let fb = f64::from(fill_coverage(p, &flats_b, b.fill_rule, b.inverted)) - 0.5;
+                let fa = f64::from(fill_coverage(p, flats_a, a.fill_rule, a.inverted)) - 0.5;
+                let fb = f64::from(fill_coverage(p, flats_b, b.fill_rule, b.inverted)) - 0.5;
                 match op {
                     BoolOp::Union => fa.max(fb),
                     BoolOp::Intersect => fa.min(fb),

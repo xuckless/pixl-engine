@@ -613,9 +613,10 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     words that way: the Mac decided ~116 hard cases apart, worse than plain
     f32, while the same code in Rust f32 decided none apart
     (`gpu::tests::the_shaders_decision_in_f32_decides_the_hard_cases_as_the_guard`).
-    In `src/gpu/guard.wgsl`, **every intermediate of an error-free sum goes
-    through `opaque()`** (XOR with a buffer word that is 0, which the compiler
-    can't see), so no two can cancel algebraically. Any new double-single or
+    In `src/gpu/ds.wgsl` (the guard's and the scene entries' sums), **every
+    intermediate of an error-free sum goes through `opaque()`** (XOR with a
+    buffer word that is 0, which the compiler can't see), so no two can cancel
+    algebraically. Any new double-single or
     compensated code goes through it too, and gets a Rust f32 emulation test
     beside it. **So does a sum that picks between candidates** (PPG's
     gradients, `raw_ppg.wgsl`): fused or reordered, a near tie falls the other

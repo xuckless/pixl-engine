@@ -8,9 +8,11 @@
 //! **Layer space is the canvas grid.** A content node states the `canvas`
 //! (the document's `[width, height]`) it paints on: its extent is
 //! `(0, 0, width, height)` and its geometry is in canvas pixels. A
-//! `Geometry` value is evaluated, never planned (only Scalar, Vector and
-//! Transform are plan-time parameters), so a node that paints a path cannot
-//! take its extent from it; the canvas is stated instead. Pixel quantities
+//! `Geometry` value is evaluated, never planned (only Scalar, Vector,
+//! Transform and Camera are plan-time parameters), so a node that paints a
+//! path cannot take its extent from it; the canvas is stated instead, and a
+//! fill or stroke that only `Composite`s read is made around its path alone
+//! (`Op::ink`). Pixel quantities
 //! (widths, radii, offsets) are canvas pixels. **A proxy render's `scale`**
 //! (`PlanCx::scale`) is applied three ways. The nodes that paint from
 //! formulas (`LinearGradientFill`, `RadialGradientFill`, `RampFill`, `VectorFill`,
@@ -31,10 +33,12 @@
 
 use std::sync::Arc;
 
-use crate::document::{Content, ResolvedPaint, RunCtx};
+use crate::color::mask::BrushStrokes;
+use crate::document::{Bounds, Content, NOWHERE, ResolvedPaint, RunCtx, strokes_window, union};
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, ImageValue, Pixels, PlaneRole, PlaneValue, Rect, Referred, Value,
+    ColourState, EvalCx, Geometry, ImageValue, Ink, Pixels, PlaneRole, PlaneValue, Rect, Referred,
+    Value,
 };
 use crate::limits::Cap;
 use crate::par;
@@ -46,6 +50,38 @@ pub(crate) const DOCUMENT_COLOUR: ColourState = ColourState {
     referred: Referred::Display,
     unbounded: false,
 };
+
+/// The part of `canvas` at `scale` that a path lying within `boxes` (its
+/// flattened outline's, or its knots' and handles'), drawn with a reach of
+/// `grow` canvas pixels, can mark; `None` when it may mark any of it (an
+/// `inverted` path the node fills outside of, a point that is no number).
+pub(crate) fn path_ink(
+    boxes: impl Iterator<Item = Bounds>,
+    inverted: bool,
+    (canvas, grow, inverts): ([u32; 2], f64, bool),
+    scale: Rational,
+) -> Option<Rect> {
+    if inverts && inverted {
+        return None;
+    }
+    let [[x0, y0], [x1, y1]] = boxes.fold(NOWHERE, union);
+    if x0 > x1 {
+        return Some(Rect::new(0, 0, 0, 0));
+    }
+    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let proxy = Proxy::of(canvas, scale);
+    let [px, py] = proxy.per_canvas;
+    let (w, h) = (f64::from(proxy.rect.width), f64::from(proxy.rect.height));
+    let device = |v: f64, per: f64, side: f64| (v * per).clamp(0.0, side);
+    Some(Rect::around(
+        device(x0 - grow, px, w),
+        device(y0 - grow, py, h),
+        device(x1 + grow, px, w),
+        device(y1 + grow, py, h),
+    ))
+}
 
 /// The canvas as the extent of a content node.
 pub(crate) fn canvas_rect(canvas: [u32; 2]) -> Rect {
@@ -118,6 +154,15 @@ pub(crate) fn run_ctx<'a>(cx: &'a EvalCx, canvas: [u32; 2]) -> RunCtx<'a> {
         height: canvas[1],
         rect: cx.rect,
     }
+}
+
+/// The [`Ink`] of brush strokes on a `canvas`: the pixels within `extent`
+/// radii of a dab ([`strokes_window`]).
+pub(crate) fn strokes_ink(strokes: &BrushStrokes, [w, h]: [u32; 2], grow: [f64; 2]) -> Ink {
+    let b = strokes_window(strokes, w, h, grow);
+    Ink::Within(b.map_or(Rect::new(0, 0, 0, 0), |b| {
+        Rect::new(b.x.into(), b.y.into(), b.width, b.height)
+    }))
 }
 
 /// Straight RGBA samples on `rect` as an image (no alpha plane when every
@@ -247,7 +292,7 @@ pub(crate) trait PathStep {
     /// `cx` carries the render's threads, cancel and limits.
     fn run(
         &self,
-        paths: &[&crate::document::VectorPath],
+        paths: &[&Geometry],
         cx: &crate::graph::EvalCx<'_>,
     ) -> Result<crate::document::VectorPath, PixlError>;
 }
@@ -305,7 +350,7 @@ macro_rules! path_op {
                 cx.cancel.check(&cx.field)?;
                 let out = super::PathStep::run(self, &paths, cx)?;
                 cx.cancel.check(&cx.field)?;
-                Ok(crate::graph::Value::Geometry(std::sync::Arc::new(out)))
+                Ok(out.into())
             }
         }
     };

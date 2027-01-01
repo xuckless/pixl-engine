@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::color::cms::{self, SpaceMove};
+use crate::color::cms::SpaceMove;
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 
 /// Port `image`, RGB: the weighted sum of its sRGB-encoded channels, times its
@@ -30,10 +30,8 @@ pub struct EncodedLumaToPlane {
 impl EncodedLumaToPlane {
     /// Linear PixlRGB into encoded sRGB.
     pub(crate) fn encode(&self) -> Result<SpaceMove, PixlError> {
-        let srgb = ColourSpaceRef::Srgb;
-        SpaceMove::into_space(
-            Some(&srgb),
-            &cms::profile_for(&srgb)?,
+        SpaceMove::into_named(
+            &ColourSpaceRef::Srgb,
             3,
             RenderingIntent::RelativeColorimetric,
             true,
@@ -67,6 +65,15 @@ impl Op for EncodedLumaToPlane {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // The weighted sum is times the alpha.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

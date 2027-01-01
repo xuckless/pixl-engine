@@ -3,9 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
-use crate::document::{ResolvedPaint, VectorPaint, fill_coverage, flatten, validate_paint};
+use crate::document::{ResolvedPaint, VectorPaint, validate_paint};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::vector_tiles::{Fill, Scratch};
 
 /// The path's interior (its own fill rule, `inverted` honoured), by signed
 /// distance to the flattened outline (`clamp(½ − d)`), painted with `paint`
@@ -44,16 +47,31 @@ impl Op for VectorFill {
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
     }
+    fn ink(&self) -> Option<Ink> {
+        // The edge's ramp is half a canvas pixel; one leaves the devices room.
+        Some(Ink::Path {
+            canvas: self.canvas,
+            grow: 1.0,
+            inverts: true,
+        })
+    }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {
             return Err(PixlError::invariant(&cx.field, "no geometry to fill"));
         };
         let paint = ResolvedPaint::resolve(&self.paint, "paint", &run_ctx(cx, self.canvas))?;
-        let flats = flatten(path);
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
-        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
-            fill_coverage(p, &flats, path.fill_rule, path.inverted)
-        });
+        let fill = Fill::new(
+            path.outline(),
+            path.fill_rule,
+            path.inverted,
+            (rect, proxy.per_canvas),
+            &cx.threads,
+            cx.cancel,
+            &cx.field,
+            &mut Scratch::default(),
+        )?;
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| fill.coverage(p));
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
     }
 }

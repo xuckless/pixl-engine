@@ -112,9 +112,11 @@ extruded alike.
 The CPU oracle, deterministic: per lens point, every mesh and plane is moved
 into view space, clipped against near and far, projected, culled by its
 `faces` (a world or skin matrix with a negative determinant reverses its
-triangles' winding, as glTF says), and binned into 16 × 16 tiles; tiles run in parallel through
-`crate::par`, triangles in scene order inside each, so the bytes are the same
-at any thread count and a region is the full render cut. Per coverage sample
+triangles' winding, as glTF says), and binned into 16 × 16 tiles (runs of
+triangles each list their own, into one list a view); tiles run in parallel
+through `crate::par`, inside each the solid triangles and then the blended,
+each in scene order, so the bytes are the same at any thread count and a region
+is the full render cut. Per coverage sample
 (`SamplePattern::Centre`, `OrderedGrid { per_side }`, `RotatedGrid4`) a
 z-buffer keeps the nearest `Opaque`/`Mask` fragment (equal depths keep the
 earlier triangle); `Blend` fragments in front of it are **sorted per sample,
@@ -166,10 +168,109 @@ neither the tree's order nor the thread count changes a sample. The GPU's
 points are all relative to one origin, the camera's eye (a flat view's first
 corner).
 
+**What a view cannot see is not prepared.** A mesh whose box (its positions',
+found once a render, one pass over them) lies wholly past one plane of a view
+(left, right, top or bottom of the asked region's tiles, a pixel out; near;
+far) is not projected, and a triangle whose screen box meets no tile of the
+region gets no record and no list entry. The planes are asked in view space,
+widened far past what rounding moves a point by, so the picture is the one
+drawn with nothing left out. Each light's map culls by its own square.
+Reflections meet every triangle, and the ball the shadow maps are fitted to
+holds every mesh, whatever the camera sees. The 2^24 cap counts the scene's
+triangles, seen or not; the tile lists and what a device binds count only
+those kept.
+
+**The card finds, the kernel decides** (GPU, `SceneRender`). A draw of an
+`Opaque` material whose box lies wholly between the near and far planes is not
+walked by the host at all: the device projects its vertices in double-single
+(`ops/scene_points.wgsl`, the CPU's point to about 2^-45), writes each
+triangle's record (`ops/scene_records.wgsl`) and draws them with its own
+rasteriser (`src/gpu/card.rs`, `ops/scene_card.wgsl`), one pass a coverage
+sample with the view shifted so that the sample lies on the pixel's centre,
+into triangle numbers. The hardware snaps corners to 1/256 pixel, so it decides
+nothing: each triangle is drawn inside one slightly larger (by 1/64 pixel and a
+2^-20 of its farthest coordinate; a thin or small one inside a long thin one),
+and the fragment tests the exact sample with the tile entries' own edges and
+writes the kernel's own depth (`ops/scene_solid.wgsl`, one code for both). What
+stays is the nearest triangle that covers the sample, whatever its size; of
+equal f32 depths the earlier. The kernel shades it after walking the lists,
+which hold every other draw: `Mask`, `Blend`, and what meets a plane. It is one
+rule by what a draw is, with no option. The meshes
+(4 words a vertex, 5 a triangle) are kept under the scene's key; a lens point
+takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
+(the region's size, rows of a multiple of 64) in the scratch. Where the region
+is more than the device's texture side, every triangle is listed.
+`SceneDepth` and the shadow maps keep the host's path: the depth needs one pass
+at the centre; a map needs the same for its own view,
+its meshes being these.
+
+**What a frame prepares.** The host's work for a view (project, clip, cull,
+bin, write the words) runs on the caller's threads, in runs numbered through
+in scene order and never joined into one list. Each vertex of a draw is
+projected once a view, then read by its triangles (a mesh with more vertices
+than its triangles have corners works out those past that number where they
+are read, so the table stays within the triangles' cap). Nothing is allocated
+for a triangle the near and far planes leave whole; the CPU renderer shares
+the projecting and binning. A view's record is 19 words a triangle (the last
+its number in the scene, which settles equal depths). Normals
+and texture points hold no camera: the CPU makes them once a render, for every
+view and the reflections' tree, and the device has them once in a table of 21
+words a triangle, which a whole triangle's record refers to (a clipped one
+carries its own). A tile list's entry is 11
+words: the triangle; its box of pixels in the tile, so a pixel outside it reads
+no more, and which edges it owns; its edges' values at the tile's corner and
+their slopes, so coverage is settled before the record is read. The box was
+chosen over smaller tiles: one word, and the tiles, the CPU's samples and the
+refusals stay as they were. **The device makes the entries**
+(`ops/scene_expand.wgsl`, one thread an entry, which finds its tile by a binary
+search of the starts): the host writes the view's buffer but for them, and
+beside it 17 words a triangle (its owned edges and side, decided in f64; its
+pixel box; its screen corners from the view rectangle's corner as
+double-singles), the starts and the listed triangle numbers. A value at a
+tile's corner is within 1e-13 of the size of its terms of f64's, so its f32 word
+is the CPU's or one ulp off, and a corner at an integer or half pixel gives the
+CPU's words exactly. One device dispatch takes all of a lens point's
+coverage samples. A texture drawn at about its own size or larger (bilinear,
+not widened) is read by its four texels with no loop, and a nearest one works
+out no footprint. Corners stay with each view, relative to its origin: f32
+holds what is near the eye, which one fixed origin would not do for a camera
+far from it. A tile's solid triangles are listed apart from its blended ones,
+so a pixel walks the blended list only for what is blended. **One walk a
+sample.** For each sample the walk keeps the entries that cover it in front of
+its solid fragment in a list of 16 (entry and depth, in the thread's own
+memory), sorted as they are found (nearer first, of equal depths the later
+entry in front), then lays them front to back until nothing shows through.
+Where more cover it, the 16 are laid and the list is walked again for what
+lies behind the last, so any number of layers is drawn. The edges are read
+once a sample, not once for the four: lists for four samples are 128 words a
+thread, which would spill, and the words read again are the cache's. A tile's
+entries are not split or reordered by box: their order settles equal depths,
+and a box is one word. With a `RenderCache`, three things are kept under the
+scene input's key (and the scale, span and session), so a camera that moves
+does not make them again: the table and the shadow maps on the device, and the
+reflections' tree on the host (its words are written relative to the view's
+origin every frame). Without traced reflections the materials' buffer
+(records, every texture's texels, the environments') is kept on the device the
+same way, so a moving camera writes no texel again; with them the tree follows
+it in the one buffer, which is then made each frame. Any change upstream of
+the scene, a light's too, makes them all anew.
+
+**Pictures made on the device stay there.** A picture that reaches a
+`SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,
+`SceneMerge` and `SceneTransform` is not read back: the scene holds it where it
+lies and a kernel (`scene_texels`) copies its texels into the materials' buffer,
+premultiplied as the host's are. It is decided when the render is planned
+(`Op::pictures`): a scene that is an output, or that any other node reads (a
+`SceneRender` on the CPU, `SceneDeep`), holds host pixels, and its cache key is
+apart from the one that holds the device's. A mesh's textures and a panorama are
+read on the host. The materials' buffer is refused by `scene` before it is made
+where it is more than one GPU buffer binds.
+
 **Working memory** is bounded, refused by the node's `scene`: at most 2^24
 triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples
-under blended surfaces' boxes in one tile. A texture is held and uploaded once
-however many materials read it.
+under blended surfaces' boxes in one tile; on the device, a view whose words
+are more than a GPU word counts. A texture is held and uploaded once however
+many materials read it.
 
 **Shadows** (`shadow.rs`): `Shadows::Maps` draws the scene's depth from each
 light through the same rasteriser: one map over the whole scene for a

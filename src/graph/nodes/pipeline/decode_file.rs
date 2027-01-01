@@ -17,7 +17,7 @@ use super::{Decoded, FileSource, SourceColour, ingest, source_value};
 use crate::color::master::WHITE_NITS;
 use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::limits::Cap;
 use crate::request::InputFormat;
 
@@ -182,7 +182,7 @@ impl Op for DecodeFile {
         source_value(value, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }

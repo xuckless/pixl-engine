@@ -192,7 +192,7 @@ pub(crate) fn plane_shift(p: &PlaneShift, cx: &GpuCx) -> Result<GpuKernel, PixlE
 pub(crate) fn plane_stroke_band(b: &PlaneStrokeBand, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     let (k, s) = cx.plane(0)?;
     let (w, h) = (s.rect.width as usize, s.rect.height as usize);
-    let width = f64::from(b.width) * cx.plan.scale.to_f64();
+    let width = f64::from(b.width);
     let (lo, hi) = match b.align {
         StrokeAlign::Inside => (-width, 0.0),
         StrokeAlign::Centre => (-width / 2.0, width / 2.0),

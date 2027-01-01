@@ -10,7 +10,12 @@ use pixl_engine::graph::Placement;
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAnalysisKind};
+use pixl_engine::graph::nodes::pipeline::retouch::Retouch as RetouchNode;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
+use pixl_engine::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
+};
+use pixl_engine::graph::render::{RenderRequest, RenderSpan, Resources};
 use pixl_engine::graph::*;
 use pixl_engine::*;
 use std::io::Write;
@@ -791,34 +796,40 @@ fn a_retouch_runs_on_an_hdr_master_in_its_working_space() {
 
 #[test]
 fn a_cancel_stops_a_long_retouch_between_steps() {
-    // Forty 480 px heals on a textured frame take seconds; the token is
-    // cancelled well before that.
+    // Forty 480 px heals on a textured frame; the token is cancelled once one
+    // has had time to run, on whatever machine and beside whatever else.
     let png = textured(1600, 1200);
+    let heals = |n: usize, cancel: Option<std::sync::Arc<CancelToken>>| {
+        convert(ConvertRequest {
+            retouch: Some(Retouch {
+                space: srgb(),
+                steps: vec![RetouchStep::Heal(spot(circle(0.25, 0.5, 0.4), 0.3875, 0.0, 0.0)); n],
+            }),
+            threads: 2,
+            limits: None,
+            cancel,
+            ..request(png.clone())
+        })
+    };
+    let started = std::time::Instant::now();
+    heals(1, None).expect("one heal");
+    let one = started.elapsed();
     let token = CancelToken::new();
     let later = token.clone();
     let canceller = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(one);
         later.cancel();
     });
     let started = std::time::Instant::now();
-    let result = convert(ConvertRequest {
-        retouch: Some(Retouch {
-            space: srgb(),
-            steps: vec![RetouchStep::Heal(spot(circle(0.25, 0.5, 0.4), 0.3875, 0.0, 0.0)); 40],
-        }),
-        threads: 2,
-        limits: None,
-        cancel: Some(token),
-        ..request(png)
-    });
+    let result = heals(40, Some(token));
     canceller.join().unwrap();
     match result {
         Err(PixlError::Cancelled { stage }) => assert_eq!(stage, "retouch"),
         other => panic!("expected a cancel, got {:?}", other.map(|r| r.retouch)),
     }
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "{:?}",
+        started.elapsed() < 4 * one,
+        "{:?}, one heal {one:?}",
         started.elapsed()
     );
 }
@@ -1960,7 +1971,8 @@ fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceRepo
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1974,7 +1986,8 @@ fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceRepo
                         refine: None,
                         score,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -2689,7 +2702,7 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
     let node = |uid: Uid, kind: NodeKind, from: Option<Uid>| Node {
         uid,
         name: format!("n{uid}"),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: from
             .map(|from| Input {
@@ -2783,5 +2796,120 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
         let shared = run(&[("part", cropped), ("source", decode)], threads);
         assert_eq!(samples(&shared[0]), want, "{threads} threads");
         assert_eq!(samples(&shared[1]), samples(&straight[1]));
+    }
+}
+
+// ── The kept picture ─────────────────────────────────────────────────────────
+
+/// With a cache a retouch starts from the picture the cache kept: every render
+/// equals the one without a cache, and the steps that picture has had are not
+/// run again. The counts follow from the rule: a render keeps the picture
+/// before the first step that changed since the last one.
+#[test]
+fn a_retouch_with_a_cache_redoes_only_what_changed() {
+    let (w, h) = (64u32, 48u32);
+    let samples: Vec<f32> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (f64::from(i % w), f64::from(i / w));
+            [0, 1, 2].map(|c| (0.2 + 0.6 * noise(x, y, c)) as f32)
+        })
+        .collect();
+    // One picture: another of the same samples is another input.
+    let pixels = Arc::new(CallerPixels {
+        width: w,
+        height: h,
+        channels: 3,
+        samples: PixelSamples::F32(samples),
+    });
+    // Each step copies from where the next one writes, so order shows; the
+    // second solves a membrane.
+    let step = |k: usize| {
+        let x = 0.2 + 0.15 * k as f32;
+        let dx = if k == 4 { -0.15 } else { 0.15 };
+        let s = spot(circle(x, 0.5, 0.08), dx, 0.0, 0.02);
+        match k {
+            1 => RetouchStep::Heal(s),
+            _ => RetouchStep::Clone(s),
+        }
+    };
+    let run = |steps: &[usize], roi: Option<Rect>, cache: Option<Arc<RenderCache>>| {
+        let node = |uid, kind: NodeKind, inputs| Node {
+            uid: Uid(uid),
+            name: format!("n{uid}"),
+            kind: kind.into(),
+            curves: Vec::new(),
+            inputs,
+        };
+        let source = NodeKind::PixelSource(PixelSource {
+            key: "px".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::None,
+        });
+        let retouch = NodeKind::Retouch(RetouchNode {
+            retouch: Retouch {
+                space: srgb(),
+                steps: steps.iter().map(|&k| step(k)).collect(),
+            },
+            channels: 3,
+        });
+        let image = Input {
+            port: "image".into(),
+            from: Uid(1),
+        };
+        let mut resources = Resources::empty();
+        resources.pixels.insert("px".into(), Arc::clone(&pixels));
+        let report = pixl_engine::graph::render(RenderRequest {
+            graph: Graph {
+                nodes: vec![node(1, source, Vec::new()), node(2, retouch, vec![image])],
+                outputs: vec![Output {
+                    name: "out".into(),
+                    from: Uid(2),
+                }],
+            },
+            outputs: vec!["out".into()],
+            at: Time::ZERO,
+            span: RenderSpan::Instant,
+            roi,
+            scale: Rational { num: 1, den: 1 },
+            placement: Placement::Cpu,
+            threads: pixl_engine::Threads::Scoped(2),
+            limits: None,
+            cancel: None,
+            cache,
+            resources,
+        })
+        .expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img.rgb.cpu().unwrap().iter().map(|v| v.to_bits()).collect();
+        let reused = report
+            .nodes
+            .iter()
+            .filter_map(|n| n.detail.as_deref())
+            .map(|d| d.matches("the cache kept").count())
+            .sum::<usize>();
+        (bits, reused)
+    };
+    let cache = RenderCache::new(1 << 26);
+    let left = Some(Rect::new(0, 0, 24, 48));
+    let renders: [(&str, &[usize], Option<Rect>, Option<usize>); 9] = [
+        ("first", &[0, 1], None, Some(0)),
+        ("added", &[0, 1, 2], None, Some(0)),
+        ("added again", &[0, 1, 2, 3], None, Some(2)),
+        ("and again", &[0, 1, 2, 3, 4], None, Some(3)),
+        ("removed", &[0, 1, 3, 4], None, Some(2)),
+        ("moved", &[3, 0, 1, 4], None, Some(0)),
+        ("back to an earlier list", &[0, 1, 2, 3, 0], None, Some(4)),
+        ("a region", &[0, 1, 2], left, None),
+        ("a region, added", &[0, 1, 2, 0], left, None),
+    ];
+    for (name, steps, roi, want) in renders {
+        let (got, reused) = run(steps, roi, Some(Arc::clone(&cache)));
+        assert_eq!(got, run(steps, roi, None).0, "{name}");
+        if let Some(want) = want {
+            assert_eq!(reused, want, "{name}");
+        }
     }
 }

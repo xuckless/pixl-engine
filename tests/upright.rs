@@ -141,7 +141,8 @@ fn suggest(
                     colour,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -150,7 +151,8 @@ fn suggest(
                 name: "upright".into(),
                 kind: NodeKind::ImageAnalysis(ImageAnalysis {
                     analysis: ImageAnalysisKind::Upright { mode, focal },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

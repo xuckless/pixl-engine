@@ -362,7 +362,8 @@ fn decode_graph(
                     colour,
                     gain_map,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             }],
@@ -404,7 +405,8 @@ fn decode_png_embedded(png: &[u8], threads: u32) -> Result<Vec<f32>, PixlError> 
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             }],
@@ -625,7 +627,8 @@ fn meta_of_path(path: &str, input: InputFormat) -> Result<Meta, PixlError> {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Path(path.to_string()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             }],

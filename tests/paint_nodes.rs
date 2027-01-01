@@ -144,7 +144,8 @@ fn backdrop_node() -> Node {
             ],
             start: [0.0, 0.0],
             end: [f64::from(W) as f32, 0.0],
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     }
@@ -205,7 +206,7 @@ fn graph(case: &Case) -> Graph {
     nodes.push(Node {
         uid: PAINT,
         name: "paint".into(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs,
     });
@@ -572,7 +573,7 @@ fn a_live_stroke_is_the_node_replayed() {
             std::sync::Arc::new(image_of(&render_graph(&g, None, Threads::Scoped(1))))
         };
         let node = graph(&started).nodes.pop().unwrap().kind;
-        let brush = match node {
+        let brush = match (*node).clone() {
             NodeKind::PaintStrokes(n) => LiveBrush::Paint(n),
             NodeKind::EraseStrokes(node) => LiveBrush::Erase {
                 node,
@@ -621,7 +622,7 @@ fn a_live_stroke_is_the_node_replayed() {
                 let mut so_far = graph(&started);
                 let mut stroke = last.clone();
                 stroke.dabs.truncate(to);
-                match &mut so_far.nodes.last_mut().unwrap().kind {
+                match &mut *so_far.nodes.last_mut().unwrap().kind {
                     NodeKind::PaintStrokes(n) => {
                         n.strokes.strokes.push(stroke);
                         if let Pen::Stated { states, .. } = &mut n.pen {

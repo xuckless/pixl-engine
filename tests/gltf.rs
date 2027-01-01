@@ -303,7 +303,7 @@ fn a_texture_transform_and_an_emissive_strength_reach_the_material() {
         .nodes
         .iter()
         .find_map(|n| {
-            let NodeKind::SceneMesh(m) = &n.kind else {
+            let NodeKind::SceneMesh(m) = &*n.kind else {
                 return None;
             };
             Some(&m.material)

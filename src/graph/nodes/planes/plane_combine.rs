@@ -7,7 +7,7 @@ use super::{coverage, coverage_in};
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::par;
 
@@ -48,6 +48,20 @@ impl Op for PlaneCombine {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // `m + c − m·c` is 0 where both are, `m·(1 − c)` where `m` is, `m·c`
+    // where either is.
+    fn ink(&self) -> Option<Ink> {
+        Some(match self.mode {
+            MaskMode::Add => Ink::Any(&[BASE, LAYER]),
+            MaskMode::Subtract => Ink::All(&[BASE]),
+            MaskMode::Intersect => Ink::All(&[BASE, LAYER]),
+        })
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

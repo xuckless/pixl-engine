@@ -11,8 +11,8 @@ use pixl_engine::graph::lower::document::graph_from_document;
 use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
 use pixl_engine::graph::query::GraphView;
 use pixl_engine::graph::{
-    Edit, Graph, ImageValue, NodeKind, Placement, Rect, RenderReport, RenderRequest, RenderSpan,
-    Resources, Uid, Value, apply_edits, render,
+    Edit, Graph, ImageValue, NodeKind, Output, Placement, Rect, RenderReport, RenderRequest,
+    RenderSpan, Resources, Uid, Value, apply_edits, render,
 };
 use pixl_engine::{
     FontData, FontFormat, GradeOp, GradeSpace, GradeStage, LayerStyle, PixlError, Primary,
@@ -1580,7 +1580,303 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
     refused("a bevel's highlight", graph, "paint[1]");
 }
 
+// ── Paths made on their own box ──────────────────────────────────────────
+
+/// `graph` rendered with every node an output besides `out`: an output is
+/// made on its whole rectangle, so no path is cut to its box.
+fn on_whole_canvases(graph: Graph, den: i64) -> RenderReport {
+    let mut graph = graph;
+    let every: Vec<Output> = graph
+        .nodes
+        .iter()
+        .map(|n| Output {
+            name: n.uid.to_string(),
+            from: n.uid,
+        })
+        .collect();
+    let mut asked = vec!["out".to_string()];
+    asked.extend(every.iter().map(|o| o.name.clone()));
+    graph.outputs.extend(every);
+    render(RenderRequest {
+        outputs: asked,
+        scale: Rational { num: 1, den },
+        ..request(graph, None, None)
+    })
+    .expect("renders")
+}
+
+/// The pixels made by every node of `kind`.
+fn made(report: &RenderReport, kind: &str) -> usize {
+    report
+        .nodes
+        .iter()
+        .filter(|n| n.kind == kind)
+        .filter_map(|n| n.rect)
+        .map(Rect::pixels)
+        .sum()
+}
+
+#[test]
+fn paths_made_on_their_own_box_are_the_paths_made_on_the_canvas() {
+    let stroke = |width: f32, align: &str, cap: &str, dashes: &[f32], profile: Json| {
+        json!({"width": width, "paint": {"Solid": BLUE}, "opacity": 0.75, "align": align,
+            "cap": cap, "join": "Miter", "miter_limit": 10.0, "dashes": dashes,
+            "dash_offset": 0.25, "width_profile": profile})
+    };
+    let open = |knots: Vec<Json>| json!({"closed": false, "op": "Combine", "knots": knots});
+    let bent = path_of(
+        vec![open(vec![
+            corner(12.0, 50.0),
+            corner(40.0, 12.0),
+            corner(44.0, 52.0),
+        ])],
+        "NonZero",
+    );
+    // A leaf whose handles reach well past it.
+    let leaf = path_of(
+        vec![json!({"closed": true, "op": "Combine", "knots": [
+            {"anchor": [20.0, 30.0], "in_ctrl": [30.0, 60.0], "out_ctrl": [30.0, 0.0]},
+            {"anchor": [70.0, 30.0], "in_ctrl": [60.0, 0.0], "out_ctrl": [60.0, 60.0]}]})],
+        "NonZero",
+    );
+    let drawn_by = |path: &Json, fill: Json, stroke: Json| {
+        layer(
+            json!({"Vector": {"path": path, "fill": fill, "stroke": stroke}}),
+            json!({}),
+        )
+    };
+    let mut inverted = path_of(
+        vec![loop_of([30.0, 20.0, 50.0, 40.0], "Combine")],
+        "NonZero",
+    );
+    inverted["inverted"] = json!(true);
+    let text = layer(
+        json!({"Text": {"text": "AB", "at": [30.0, 20.0], "size_px": 20.0, "colour": RED,
+            "font": {"Resource": {"key": "made", "fallback_fonts": []}}, "frames": []}}),
+        json!({}),
+    );
+    let mut styled = boxed([30.3, 20.7, 50.1, 40.9], RED);
+    styled["styles"] = json!([
+        {"DropShadow": {"colour": BLUE, "opacity": 0.5, "offset": [9.0, 7.0], "radius": 2.0}},
+        {"Stroke": {"width": 3.0, "paint": {"Solid": BLUE}, "align": "Outside"}}]);
+    let mut masked = boxed([10.0, 10.0, 80.0, 40.0], RED);
+    masked["mask"] = left_half();
+    let mut dissolved = boxed([10.5, 10.0, 60.0, 40.0], RED);
+    dissolved["blend"] = blend("Dissolve");
+    dissolved["opacity"] = json!(0.5);
+    let cases = [
+        (
+            "two squares",
+            vec![
+                boxed([4.3, 5.7, 20.1, 18.9], RED),
+                boxed([50.5, 30.0, 70.0, 50.0], BLUE),
+            ],
+        ),
+        (
+            "a fill under a wide mitred stroke",
+            vec![drawn_by(
+                &bent,
+                json!({"Solid": RED}),
+                stroke(
+                    7.0,
+                    "Centre",
+                    "Square",
+                    &[],
+                    json!({"points": [[0.0, 1.0], [1.0, 2.0]]}),
+                ),
+            )],
+        ),
+        (
+            "dashes outside a leaf",
+            vec![drawn_by(
+                &leaf,
+                Json::Null,
+                stroke(5.0, "Outside", "Round", &[2.0, 1.0], Json::Null),
+            )],
+        ),
+        (
+            "a curved fill",
+            vec![drawn_by(&leaf, json!({"Solid": RED}), Json::Null)],
+        ),
+        ("an inverted fill", vec![filled(inverted, RED)]),
+        ("text", vec![text]),
+        ("styles", vec![styled]),
+        ("a mask", vec![masked]),
+        ("a dissolve", vec![dissolved]),
+        (
+            "shapes off the canvas's edges",
+            vec![
+                boxed([-10.0, -10.0, 6.5, 6.5], RED),
+                boxed([200.0, 200.0, 220.0, 220.0], BLUE),
+            ],
+        ),
+    ];
+    let every: Vec<Json> = cases
+        .iter()
+        .flat_map(|(_, layers)| layers.clone())
+        .collect();
+    for (name, layers) in cases.iter().cloned().chain([("all of them", every)]) {
+        for den in [1, 3] {
+            let graph = lower([96, 64], layers.clone()).expect(name);
+            let whole = on_whole_canvases(graph.clone(), den);
+            let want = image(whole.outputs[0].1.clone());
+            let got = proxy(graph, den);
+            assert_eq!(got.rect, want.rect, "{name} at 1/{den}");
+            assert_eq!(
+                got.rgb.cpu().unwrap(),
+                want.rgb.cpu().unwrap(),
+                "{name} at 1/{den}"
+            );
+            let alpha = |i: &ImageValue| i.alpha.as_ref().map(|a| a.cpu().unwrap().to_vec());
+            assert_eq!(alpha(&got), alpha(&want), "{name} at 1/{den}");
+        }
+    }
+}
+
+#[test]
+fn a_hundred_small_shapes_are_made_on_a_hundred_small_boxes() {
+    // 4 × 4 squares on whole pixels; each box is a pixel wider all round.
+    let layers = (0..100)
+        .map(|k| {
+            let (x, y) = (2.0 + 25.0 * (k % 10) as f32, 2.0 + 25.0 * (k / 10) as f32);
+            boxed([x, y, x + 4.0, y + 4.0], RED)
+        })
+        .collect();
+    let done = report(lower([256, 256], layers).expect("lowers"), None, None).expect("renders");
+    assert_eq!(made(&done, "VectorFill"), 100 * 6 * 6);
+    let picture = image(done.outputs[0].1.clone());
+    assert_eq!(picture.rect, Rect::new(0, 0, 256, 256));
+    assert_eq!(px(&picture, 229, 229), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px(&picture, 232, 232)[3], 0.0);
+}
+
+/// The geometry `nodes` end in, as "path", filled white over a clear
+/// `96 × 96` solid.
+fn over_clear<'a>(mut nodes: Vec<(&'a str, Json, &'a [(&'a str, &'a str)])>) -> Graph {
+    let fill = json!({"VectorFill": {"canvas": [96, 96], "paint": {"Solid": [1.0, 1.0, 1.0]}}});
+    let over = json!({"Composite": {"blend": blend("Normal"), "opacity": 1.0}});
+    nodes.extend([
+        ("clear", blank([0, 0, 96, 96], 0.0), &[] as &[(&str, &str)]),
+        ("fill", fill, &[("geometry", "path")]),
+        ("over", over, &[("under", "clear"), ("over", "fill")]),
+    ]);
+    graph(&nodes)
+}
+
+fn literal(path: Json) -> Json {
+    json!({"PathLiteral": {"path": path}})
+}
+
+#[test]
+fn a_dragged_corner_is_never_clipped_by_where_it_was() {
+    let cache = RenderCache::new(1 << 24);
+    for to in [12.0, 60.0, 30.0, 90.0, 12.0] {
+        let square = path_of(vec![loop_of([4.0, 4.0, to, to], "Combine")], "NonZero");
+        let graph = over_clear(vec![("path", literal(square), &[])]);
+        let done = report(graph, None, Some(Arc::clone(&cache))).expect("renders");
+        let picture = image(done.outputs[0].1.clone());
+        let at = to as i64;
+        assert_eq!(px(&picture, at - 1, at - 1)[3], 1.0, "inside {to}");
+        assert_eq!(px(&picture, at, at)[3], 0.0, "outside {to}");
+    }
+}
+
+#[test]
+fn an_inverted_path_takes_the_canvas_and_an_empty_one_a_pixel() {
+    let mut inverted = path_of(
+        vec![loop_of([30.0, 30.0, 40.0, 40.0], "Combine")],
+        "NonZero",
+    );
+    inverted["inverted"] = json!(true);
+    // Two squares that do not meet have an empty intersection.
+    let apart = |x: f32| {
+        literal(path_of(
+            vec![loop_of([x, 10.0, x + 8.0, 18.0], "Combine")],
+            "NonZero",
+        ))
+    };
+    let meet = json!({"PathBoolean": {"op": "Intersect", "resolution": 1.0}});
+    let ports: &[(&str, &str)] = &[("a", "a"), ("b", "b")];
+    for (nodes, pixels, corner_alpha) in [
+        (vec![("path", literal(inverted), &[] as &[_])], 96 * 96, 1.0),
+        (
+            vec![
+                ("a", apart(10.0), &[] as &[_]),
+                ("b", apart(50.0), &[]),
+                ("path", meet, ports),
+            ],
+            1,
+            0.0,
+        ),
+    ] {
+        let done = report(over_clear(nodes), None, None).expect("renders");
+        assert_eq!(made(&done, "VectorFill"), pixels);
+        let picture = image(done.outputs[0].1.clone());
+        assert_eq!(picture.rect, Rect::new(0, 0, 96, 96));
+        assert_eq!(px(&picture, 95, 95)[3], corner_alpha);
+    }
+}
+
 // ── Edits, the cache and bounds ──────────────────────────────────────────
+
+/// A layer is drawn just before it is laid down, so a page of many layers
+/// holds the picture so far and one layer, never all of them.
+#[test]
+fn a_layer_is_drawn_just_before_it_is_laid_down() {
+    let layers = (0..6)
+        .map(|k| solid([0.1 * k as f32, 0.5, 0.25], json!({"opacity": 0.5})))
+        .collect();
+    let mut graph = lower([8, 8], layers).expect("lowers");
+    // The order a graph lists its nodes in says nothing.
+    graph
+        .nodes
+        .sort_by_key(|n| matches!(*n.kind, NodeKind::Composite(_)));
+    let made = report(graph, None, None).expect("renders").nodes;
+    let waiting = made.iter().scan(0i32, |drawn, n| {
+        *drawn += if n.kind == "Composite" { -1 } else { 1 };
+        Some(*drawn)
+    });
+    assert!(waiting.max() <= Some(2), "{made:?}");
+}
+
+/// A layer dragged in a stack: what lies under it is made once more at most,
+/// whatever its depth, and the picture is the one no cache gives.
+#[test]
+fn a_dragged_layer_keeps_one_picture_of_what_is_under_it() {
+    let layers = (0..6)
+        .map(|k| solid([0.1 * k as f32, 0.5, 0.25], json!({"opacity": 0.5})))
+        .collect();
+    let base = lower([8, 8], layers).expect("lowers");
+    let stack: Vec<Uid> = base
+        .nodes
+        .iter()
+        .filter(|n| matches!(*n.kind, NodeKind::Composite(_)))
+        .map(|n| n.uid)
+        .collect();
+    let dragged = stack[stack.len() - 2];
+    let cache = RenderCache::new(1 << 20);
+    let made = |opacity: f32| {
+        let edit = Edit::SetParam {
+            uid: dragged,
+            path: "/opacity".into(),
+            value: json!(opacity),
+        };
+        let graph = apply_edits(&base, &[edit]).expect("applies").0;
+        let drawn = |cache| report(graph.clone(), None, cache).expect("renders");
+        let (kept, plain) = (drawn(Some(cache.clone())), drawn(None));
+        assert_eq!(
+            image(kept.outputs[0].1.clone()).rgb.cpu().expect("host"),
+            image(plain.outputs[0].1.clone()).rgb.cpu().expect("host"),
+            "at {opacity}"
+        );
+        let blended = |n: &&pixl_engine::graph::NodeReport| stack.contains(&n.uid) && !n.cache_hit;
+        kept.nodes.iter().filter(blended).count()
+    };
+    assert_eq!(made(0.1), stack.len(), "the first render makes every layer");
+    assert_eq!(made(0.2), stack.len(), "the second finds what is dragged");
+    assert_eq!(made(0.3), 2, "then the dragged layer and the one over it");
+    assert_eq!(made(0.4), 2);
+}
 
 #[test]
 fn an_edit_is_rendered_past_the_cache_and_its_inverse_restores_the_picture() {
@@ -1592,7 +1888,7 @@ fn an_edit_is_rendered_past_the_cache_and_its_inverse_restores_the_picture() {
         .nodes
         .iter()
         .rev()
-        .find(|n| matches!(n.kind, NodeKind::Composite(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Composite(_)))
         .expect("a composite")
         .uid;
     let cache = RenderCache::new(1 << 20);
@@ -1639,7 +1935,7 @@ fn a_placed_picture_is_bounded_by_where_it_lies() {
     let place = g
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::Place(_)))
+        .find(|n| matches!(*n.kind, NodeKind::Place(_)))
         .expect("a placement")
         .uid;
     let view = GraphView::new(&g, &resources());
@@ -1741,7 +2037,7 @@ fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
     let warp = graph
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, NodeKind::WarpGrid(_)))
+        .find(|n| matches!(*n.kind, NodeKind::WarpGrid(_)))
         .expect("a warp");
     let from = warp.inputs[0].from;
     let cut = graph
@@ -1749,7 +2045,7 @@ fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
         .iter()
         .find(|n| n.uid == from)
         .expect("its input");
-    let NodeKind::Crop(cut) = &cut.kind else {
+    let NodeKind::Crop(cut) = &*cut.kind else {
         panic!("the warp reads the canvas: {:?}", cut.kind);
     };
     // The shape's box is 7..25, its shadow ends at 28.

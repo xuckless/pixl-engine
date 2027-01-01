@@ -104,11 +104,12 @@ impl Op for TextAnimator {
                     .map(|s| self.glyph(s, glyph.weight, anchor)),
             );
         }
-        Ok(Value::Geometry(Arc::new(VectorPath {
+        Ok(VectorPath {
             subpaths,
             fill_rule: path.fill_rule,
             inverted: path.inverted,
-        })))
+        }
+        .into())
     }
 }
 

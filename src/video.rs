@@ -621,7 +621,7 @@ fn validate_offset(p: &Param<[f32; 2]>, field: &str) -> Result<(), PixlError> {
     match p {
         Param::Constant(v) => {
             for (i, x) in v.iter().enumerate() {
-                finite(&format!("{field}[{i}]"), *x)?;
+                finite(format_args!("{field}[{i}]"), *x)?;
             }
             Ok(())
         }
@@ -629,7 +629,7 @@ fn validate_offset(p: &Param<[f32; 2]>, field: &str) -> Result<(), PixlError> {
             tr.validate(field)?;
             for (i, k) in tr.keys.iter().enumerate() {
                 for j in 0..2 {
-                    finite(&format!("{field}.keys[{i}].value[{j}]"), k.value[j])?;
+                    finite(format_args!("{field}.keys[{i}].value[{j}]"), k.value[j])?;
                 }
             }
             Ok(())

@@ -501,6 +501,12 @@ impl FrameProvider for Frames {
     fn size(&self) -> (u32, u32) {
         (self.spec.width, self.spec.height)
     }
+
+    /// Not known: `pixl.h`'s frame source does not say whether its frames are
+    /// all as its spec states them before one is asked for.
+    fn describes(&self) -> Option<MemoryFrame> {
+        None
+    }
 }
 
 /// A decoder as the reply's object `frame_source`, for a call's

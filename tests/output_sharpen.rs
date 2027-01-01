@@ -70,7 +70,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -83,7 +84,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -104,7 +106,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     alpha: matches!(info.channels, 2 | 4),
                     metadata: MetadataPolicy::preserve_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {
@@ -346,7 +349,7 @@ fn lowered_grade(req: &ConvertRequest) -> (GradeSpace, Vec<GradeOp>) {
     let info = probe(req.source.clone()).unwrap();
     let lowered = graph_from_convert_request(req, &info, Uid(0)).unwrap();
     for n in &lowered.graph.nodes {
-        if let NodeKind::GradeOps(g) = &n.kind
+        if let NodeKind::GradeOps(g) = &*n.kind
             && g.ops.iter().any(|op| matches!(op, GradeOp::Sharpen(_)))
         {
             return (g.space.clone(), g.ops.clone());

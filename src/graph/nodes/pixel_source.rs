@@ -16,16 +16,21 @@
 //! 8- and 16-bit paths exactly); a limited range or premultiplied alpha is
 //! undone in `f32` first, so nothing rounds before the one rounding a sink
 //! makes. `f16` widens to `f32` exactly.
+//!
+//! On a GPU the samples are uploaded as they are stored, and the same steps
+//! run there (`frame_unpack`); samples stated in an ICC profile have no
+//! kernel.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value};
+use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
 use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::{
-    EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated,
+    Value, ValueType,
 };
 use crate::image::Image;
 use crate::request::Depth;
@@ -126,7 +131,10 @@ pub struct PixelSource {
 }
 
 impl PixelSource {
-    fn pixels<'a>(&self, res: &'a Resources) -> Result<&'a Arc<CallerPixels>, PixlError> {
+    pub(crate) fn pixels<'a>(
+        &self,
+        res: &'a Resources,
+    ) -> Result<&'a Arc<CallerPixels>, PixlError> {
         res.pixels.get(&self.key).ok_or_else(|| {
             PixlError::invalid(
                 "key",
@@ -135,9 +143,9 @@ impl PixelSource {
         })
     }
 
-    /// The samples as an `Image` the ingest reads: at their own depth when
-    /// nothing is undone, else in `f32`.
-    fn image(&self, p: &CallerPixels) -> Result<Image, PixlError> {
+    /// The channel count and whether the range is limited, refused unless the
+    /// samples are what the payload describes.
+    pub(crate) fn shape(&self, p: &CallerPixels) -> Result<(usize, bool), PixlError> {
         let ch = usize::from(p.channels);
         if !(1..=4).contains(&ch) {
             return Err(PixlError::invalid(
@@ -186,6 +194,13 @@ impl PixelSource {
                 ));
             }
         };
+        Ok((ch, limited))
+    }
+
+    /// The samples as an `Image` the ingest reads: at their own depth when
+    /// nothing is undone, else in `f32`.
+    fn image(&self, p: &CallerPixels) -> Result<Image, PixlError> {
+        let (ch, limited) = self.shape(p)?;
         let undo = limited || self.alpha == PixelAlpha::Premultiplied;
         let (depth, data) = match (&p.samples, undo) {
             (PixelSamples::U8(v), false) => (Depth::Eight, v.clone()),
@@ -260,34 +275,18 @@ impl PixelSource {
     /// `p`, as this node describes it, in the working space.
     pub(crate) fn enter(&self, p: &CallerPixels, cx: &mut EvalCx) -> Result<Value, PixlError> {
         let img = self.image(p)?;
-        let (colour, headroom) = match &self.colour {
-            PixelColour::Space { space } => (
-                SourceColour::Stated {
-                    space: space.clone(),
-                },
-                None,
-            ),
-            PixelColour::Hlg { display_peak_nits } => (
-                SourceColour::Hlg {
-                    display_peak_nits: *display_peak_nits,
-                },
-                None,
-            ),
-            // The linear profile's move to the working space is the
-            // identity, bit for bit; the headroom is stated.
-            PixelColour::WorkingLinear { peak_nits } => (
-                SourceColour::Stated {
-                    space: ColourSpaceRef::LinearPixlRgb,
-                },
-                (*peak_nits > crate::color::master::WHITE_NITS).then_some(*peak_nits),
-            ),
-        };
+        let (colour, headroom) = self.colour.entry();
         let mut value = ingest(Decoded::Image(img), &colour, "colour", cx)?;
-        if let Some(nits) = headroom {
-            value.colour.headroom_nits = Some(nits);
-            value.colour.unbounded = true;
-        }
+        raise(&mut value.colour, headroom);
         source_value(value, cx)
+    }
+}
+
+/// `colour` with the headroom its samples state.
+pub(crate) fn raise(colour: &mut ColourState, headroom: Option<f32>) {
+    if let Some(nits) = headroom {
+        colour.headroom_nits = Some(nits);
+        colour.unbounded = true;
     }
 }
 
@@ -318,12 +317,58 @@ impl Op for PixelSource {
         self.enter(p, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
+    }
+
+    /// Opaque with no alpha; its colour is the one it states.
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        if self.alpha != PixelAlpha::None {
+            return None;
+        }
+        let p = self.pixels(cx.resources).ok()?;
+        let (ch, limited) = self.shape(p).ok()?;
+        let channels = u8::try_from(ch).ok()?;
+        let float = limited || matches!(p.samples, PixelSamples::F16(_) | PixelSamples::F32(_));
+        let (source, headroom) = self.colour.entry();
+        let mut colour = stated_colour(&source, &Default::default(), channels, float)?;
+        raise(&mut colour, headroom);
+        Some(Stated {
+            channels,
+            colour,
+            opaque: cx.extent?,
+        })
     }
 }
 
 impl PixelColour {
+    /// What the ingest reads these samples as, and the headroom they state
+    /// above what it would give them.
+    pub(crate) fn entry(&self) -> (SourceColour, Option<f32>) {
+        match self {
+            PixelColour::Space { space } => (
+                SourceColour::Stated {
+                    space: space.clone(),
+                },
+                None,
+            ),
+            PixelColour::Hlg { display_peak_nits } => (
+                SourceColour::Hlg {
+                    display_peak_nits: *display_peak_nits,
+                },
+                None,
+            ),
+            // The linear profile's move to the working space is the
+            // identity, bit for bit; the headroom is stated.
+            PixelColour::WorkingLinear { peak_nits } => (
+                SourceColour::Stated {
+                    space: ColourSpaceRef::LinearPixlRgb,
+                },
+                (*peak_nits > crate::color::master::WHITE_NITS).then_some(*peak_nits),
+            ),
+        }
+    }
+
     /// Refused by its own fields under `field`.
     pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
         match self {

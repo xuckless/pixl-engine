@@ -362,11 +362,11 @@ fn inv(field: &str, detail: impl Into<String>) -> PixlError {
     PixlError::invalid(field, detail.into())
 }
 
-fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+fn finite(field: impl std::fmt::Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
-        Err(inv(field, format!("must be finite, got {v}")))
+        Err(inv(&field.to_string(), format!("must be finite, got {v}")))
     }
 }
 
@@ -574,7 +574,7 @@ fn vector_bounds(
         if !seen.insert(uid) {
             continue;
         }
-        let stroke = match node(uid).map(|n| &n.kind) {
+        let stroke = match node(uid).map(|n| &*n.kind) {
             Some(NodeKind::Composite(_)) => {
                 open.extend(["under", "over"].iter().filter_map(|p| from(uid, p)));
                 continue;
@@ -585,9 +585,9 @@ fn vector_bounds(
         };
         let geometry = from(uid, "geometry")
             .ok_or_else(|| inv(field, format!("{uid} has nothing on its geometry port")))?;
-        let laid = match node(geometry).map(|n| &n.kind) {
+        let laid = match node(geometry).map(|n| &*n.kind) {
             Some(NodeKind::GlyphOutlines(_)) => from(geometry, "glyphs")
-                .filter(|&g| matches!(node(g).map(|n| &n.kind), Some(NodeKind::TextLayout(_)))),
+                .filter(|&g| matches!(node(g).map(|n| &*n.kind), Some(NodeKind::TextLayout(_)))),
             _ => None,
         };
         if let Some(laid) = laid {
@@ -650,7 +650,7 @@ fn place_parts(
 ) -> Result<(Uid, Uid, Transform3), PixlError> {
     let node = |uid: Uid| graph.nodes.iter().find(|n| n.uid == uid);
     let p = node(place).ok_or_else(|| inv(field, format!("no node has uid {place}")))?;
-    if !matches!(p.kind, NodeKind::Place(_)) {
+    if !matches!(*p.kind, NodeKind::Place(_)) {
         return Err(inv(
             field,
             format!(
@@ -673,7 +673,7 @@ fn place_parts(
     };
     let (image, transform) = (edge("image")?, edge("transform")?);
     let t = node(transform).ok_or_else(|| inv(field, format!("no node has uid {transform}")))?;
-    let NodeKind::Transform3(payload) = &t.kind else {
+    let NodeKind::Transform3(payload) = &*t.kind else {
         return Err(inv(
             field,
             format!(
@@ -745,17 +745,17 @@ fn validate_node(
                     .iter()
                     .find(|n| n.uid == crop)
                     .ok_or_else(|| inv(&field, format!("no node has uid {crop}")))?;
-                if !matches!(n.kind, NodeKind::Crop(_)) {
+                if !matches!(*n.kind, NodeKind::Crop(_)) {
                     return Err(inv(
                         &field,
                         format!("{crop} is a {}, not a Crop", n.kind.name()),
                     ));
                 }
             }
-            finite(&format!("{path}.rect.x"), frame.rect.x)?;
-            finite(&format!("{path}.rect.y"), frame.rect.y)?;
+            finite(format_args!("{path}.rect.x"), frame.rect.x)?;
+            finite(format_args!("{path}.rect.y"), frame.rect.y)?;
             for (v, name) in [(frame.rect.width, "width"), (frame.rect.height, "height")] {
-                finite(&format!("{path}.rect.{name}"), v)?;
+                finite(format_args!("{path}.rect.{name}"), v)?;
                 if v <= 0.0 {
                     return Err(inv(
                         &format!("{path}.rect.{name}"),
@@ -819,8 +819,8 @@ fn validate_node(
             match &leaf.placement {
                 Placement::Flow { .. } => Ok(()),
                 Placement::Absolute { offset } => {
-                    finite(&format!("{path}.placement.offset[0]"), offset[0])?;
-                    finite(&format!("{path}.placement.offset[1]"), offset[1])?;
+                    finite(format_args!("{path}.placement.offset[0]"), offset[0])?;
+                    finite(format_args!("{path}.placement.offset[1]"), offset[1])?;
                     Ok(())
                 }
                 Placement::Grid {
@@ -1809,10 +1809,10 @@ fn resolve_tracks(tracks: &[GridTrack], inner: f32, gap: f32) -> Vec<f32> {
 // ── Public entry points ──────────────────────────────────────────────────────
 
 fn finite_rect(r: RectF, what: &str) -> Result<(), PixlError> {
-    finite(&format!("{what}.x"), r.x)?;
-    finite(&format!("{what}.y"), r.y)?;
+    finite(format_args!("{what}.x"), r.x)?;
+    finite(format_args!("{what}.y"), r.y)?;
     for (v, name) in [(r.width, "width"), (r.height, "height")] {
-        finite(&format!("{what}.{name}"), v)?;
+        finite(format_args!("{what}.{name}"), v)?;
         if v <= 0.0 {
             return Err(inv(
                 &format!("{what}.{name}"),

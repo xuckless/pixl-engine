@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::VectorPath;
 use crate::error::PixlError;
+use crate::graph::Geometry;
 
 /// `vector_ops::rounded_corners`: the path is flattened and every vertex of
 /// the polyline (curve flattening points too) replaced by an arc of `radius`
@@ -21,7 +22,7 @@ pub struct PathRoundedCorners {
 impl PathStep for PathRoundedCorners {
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         _cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
         crate::vector_ops::rounded_corners(p[0], self.radius)

@@ -149,7 +149,8 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
                     } else {
                         PixelAlpha::None
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -170,7 +171,8 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -319,7 +321,8 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             kind: NodeKind::SourceMetadata(SourceMetadata {
                 source: FileSource::Key("src".into()),
                 input,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

@@ -263,7 +263,8 @@ fn measure_source(
                     colour,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -277,7 +278,8 @@ fn measure_source(
                         ..m.clone()
                     },
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),

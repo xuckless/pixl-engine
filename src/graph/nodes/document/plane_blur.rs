@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, NodeKind, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
 use crate::par;
+use crate::time::Rational;
 
 /// The widest Gaussian σ the engine blurs by, pixels: its kernel is `6σ + 1`
 /// taps, so an unbounded σ is an unbounded allocation. Photoshop's own blur
@@ -26,26 +28,6 @@ pub struct PlaneBlur {
 }
 
 impl PlaneBlur {
-    /// This blur at a proxy render's `scale`: σ in device pixels.
-    fn at(&self, scale: crate::time::Rational) -> PlaneBlur {
-        PlaneBlur {
-            sigma: (f64::from(self.sigma) * scale.to_f64()) as f32,
-        }
-    }
-
-    fn check(&self) -> Result<(), PixlError> {
-        if !(0.0..=MAX_SIGMA).contains(&self.sigma) {
-            return Err(PixlError::invalid(
-                "sigma",
-                format!(
-                    "must be in 0..={MAX_SIGMA} pixels at the render's scale, got {}",
-                    self.sigma
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     fn k(&self) -> usize {
         ((3.0 * f64::from(self.sigma)).ceil() as usize).max(1)
     }
@@ -58,16 +40,39 @@ impl Op for PlaneBlur {
     fn output(&self) -> ValueType {
         ValueType::Plane
     }
+    // The plan validates it again: a scale above 1 widens the blur.
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::PlaneBlur(PlaneBlur {
+            sigma: (f64::from(self.sigma) * scale.to_f64()) as f32,
+        }))
+    }
     fn validate(&self) -> Result<(), PixlError> {
-        self.check()
+        if !(0.0..=MAX_SIGMA).contains(&self.sigma) {
+            return Err(PixlError::invalid(
+                "sigma",
+                format!(
+                    "must be in 0..={MAX_SIGMA} pixels at the render's scale, got {}",
+                    self.sigma
+                ),
+            ));
+        }
+        Ok(())
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
-        // A scale above 1 widens the blur past what validate saw.
-        self.at(cx.scale).check()?;
         Ok(cx.input_extent(0))
     }
-    fn reach(&self, out: Rect, _port: usize, cx: &PlanCx) -> Reach {
-        Reach::Rect(out.grow(self.at(cx.scale).k()))
+    fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Rect(out.grow(self.k()))
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(0))
+    }
+    fn moved(&self, from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        Some(from.grow(self.k()))
+    }
+    // It blurs over the rectangle it is given: that holds the whole blur.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(self.k())
     }
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.sigma == 0.0).then_some(0)
@@ -76,10 +81,9 @@ impl Op for PlaneBlur {
         let (Some(p), Some(out)) = (inputs.plane(0), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no plane to blur"));
         };
-        let me = self.at(cx.plan.scale);
         let (w, h) = (p.rect.width as usize, p.rect.height as usize);
-        let k = me.k() as i64;
-        let s2 = 2.0 * f64::from(me.sigma) * f64::from(me.sigma);
+        let k = self.k() as i64;
+        let s2 = 2.0 * f64::from(self.sigma) * f64::from(self.sigma);
         let raw: Vec<f64> = (-k..=k).map(|j| (-((j * j) as f64) / s2).exp()).collect();
         let total: f64 = raw.iter().sum();
         let kernel: Vec<f64> = raw.iter().map(|v| v / total).collect();

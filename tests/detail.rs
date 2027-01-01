@@ -189,14 +189,15 @@ fn graph_of(
                 colour,
                 range: SignalRange::Full,
                 alpha: PixelAlpha::None,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         },
         Node {
             uid: grade,
             name: "grade".into(),
-            kind: NodeKind::GradeOps(GradeOps { space, ops }),
+            kind: NodeKind::GradeOps(GradeOps { space, ops }).into(),
             curves: Vec::new(),
             inputs: vec![Input {
                 port: "image".into(),
@@ -210,7 +211,7 @@ fn graph_of(
             nodes.push(Node {
                 uid,
                 name: "sink".into(),
-                kind: NodeKind::EncodeFile(enc),
+                kind: NodeKind::EncodeFile(enc).into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -580,14 +581,15 @@ fn an_onnx_analysis_without_the_model_runtime_is_not_implemented() {
                         colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
                         range: SignalRange::Full,
                         alpha: PixelAlpha::None,
-                    }),
+                    })
+                    .into(),
                     curves: Vec::new(),
                     inputs: Vec::new(),
                 },
                 Node {
                     uid: Uid(2),
                     name: name.into(),
-                    kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }),
+                    kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }).into(),
                     curves: Vec::new(),
                     inputs: vec![Input {
                         port: "image".into(),

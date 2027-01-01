@@ -4,16 +4,17 @@
 
 use std::sync::Arc;
 
+use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Threads, Upload, cut,
-    step,
+    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Threads, Upload, Words,
+    cut, step,
 };
 use super::spec::{LAY, RETOUCH};
 use crate::ai::session::Sessions;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::graph::nodes::grade_ops::hdr_scale;
-use crate::graph::nodes::pipeline::retouch::{Retouch, bounds};
+use crate::graph::nodes::pipeline::retouch::{Resume, Retouch, bounds};
 use crate::graph::{PlaneRole, Rect};
 use crate::retouch::{DeviceStep, Toward};
 
@@ -33,14 +34,25 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
         return Err(PixlError::invariant(cx.field, "the input has no extent"));
     };
     let geometry = node.geometry(frame, cx.plan.limits)?;
-    let (need, live) = geometry.needs(bounds(cx.out));
-    let need = rect(need);
+    let (reach, live) = geometry.needs(bounds(cx.out));
+    let need = rect(reach);
     if need.intersect(s.rect) != need {
         return Err(PixlError::invariant(
             cx.field,
             format!("the steps need {need:?}, the input covers {:?}", s.rect),
         ));
     }
+    let Resume { from, keep } = node.resume::<Resident>(
+        cx.kept,
+        &cx.plan,
+        cx.field,
+        cx.session.id,
+        &geometry,
+        need,
+        &live,
+        |kept| kept.shape.rect,
+    )?;
+    let done = from.as_ref().map_or(0, |(n, _)| *n);
     let plan = Arc::new(geometry.with_space(
         &node.retouch.space,
         "retouch",
@@ -73,15 +85,23 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
     };
     work.steps
         .push(Step::Kernel(cut(Buf::Input(k), picture.clone())?));
+    if let Some((_, kept)) = from {
+        // The kept picture's colour over this one's.
+        let over = kept.shape.rect;
+        let held = Some(Buf::Held(kept));
+        let mut lay = step(&LAY, picture.clone(), [held, None, None], LAY.pack())?;
+        lay.threads = Threads::Count(over.width * over.height);
+        work.steps.push(Step::Kernel(lay));
+    }
     for (n, on) in plan
-        .on_device(&live, ch, cx.threads)
+        .on_device(&live, done, ch, cx.threads)
         .into_iter()
         .enumerate()
     {
-        let (patch, over) = match on {
+        let laid = match on {
             DeviceStep::Idle(line) => {
                 work.steps.push(Step::Line(line));
-                continue;
+                None
             }
             DeviceStep::Blend(b) => {
                 let mut plane = |v: Vec<f32>| {
@@ -92,7 +112,7 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                                 role: PlaneRole::Weight,
                             },
                         },
-                        words: v.into_iter().map(f32::to_bits).collect(),
+                        words: Words::Floats(v),
                     });
                     Buf::Upload(work.uploads.len() - 1)
                 };
@@ -121,7 +141,7 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                         .moved("leave", &leave),
                 )?));
                 work.steps.push(Step::Line(b.line));
-                (patch, b.over)
+                Some((patch, b.over))
             }
             DeviceStep::Host { reads, writes } => {
                 let from = buffer(&mut work, reads);
@@ -130,6 +150,7 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                     .push(Step::Kernel(cut(picture.clone(), from.clone())?));
                 let (plan, threads) = (plan.clone(), cx.threads);
                 let sessions = cx.plan.resources.model_sessions.clone();
+                let cache = cx.cache.cloned();
                 let ch = usize::from(ch);
                 work.steps.push(Step::Host(HostStep {
                     from: vec![from],
@@ -137,7 +158,9 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                     make: Box::new(move |read, cancel| {
                         let mut px = read.into_iter().next().unwrap_or_default();
                         let sessions = Sessions::of(&sessions);
-                        let report = plan.step(n, &mut px, ch, reads, threads, cancel, sessions)?;
+                        let cache = cache.as_deref();
+                        let report =
+                            plan.step(n, &mut px, ch, reads, threads, cancel, sessions, cache)?;
                         let row = reads.width as usize * ch;
                         let x = (writes.x - reads.x) as usize * ch;
                         let made = px
@@ -150,12 +173,22 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                         Ok((made, report.line))
                     }),
                 }));
-                (patch, writes)
+                Some((patch, writes))
             }
         };
-        let mut lay = step(&LAY, picture.clone(), [Some(patch), None, None], LAY.pack())?;
-        lay.threads = Threads::Count(over.width * over.height);
-        work.steps.push(Step::Kernel(lay));
+        if let Some((patch, over)) = laid {
+            let mut lay = step(&LAY, picture.clone(), [Some(patch), None, None], LAY.pack())?;
+            lay.threads = Threads::Count(over.width * over.height);
+            work.steps.push(Step::Kernel(lay));
+        }
+        if let Some((at, key)) = keep
+            && at == n + 1
+        {
+            let save = buffer(&mut work, reach);
+            work.steps
+                .push(Step::Kernel(cut(picture.clone(), save.clone())?));
+            work.steps.push(Step::Keep(save, key));
+        }
     }
     if need != cx.out {
         work.steps.push(Step::Kernel(cut(picture, Buf::Output)?));

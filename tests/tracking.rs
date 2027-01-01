@@ -8,6 +8,7 @@ mod graph;
 use std::sync::Arc;
 
 use graph::*;
+use pixl_engine::frame::MemoryFrame;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
 use pixl_engine::graph::nodes::motion::mask_transport::MaskTransport;
 use pixl_engine::graph::nodes::motion::planar_track::PlanarTrack;
@@ -57,6 +58,9 @@ impl FrameProvider for Shaken {
     }
     fn size(&self) -> (u32, u32) {
         (SIDE_PX, SIDE_PX)
+    }
+    fn describes(&self) -> Option<MemoryFrame> {
+        None
     }
 }
 

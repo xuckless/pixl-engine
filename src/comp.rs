@@ -417,11 +417,11 @@ fn validate_comp<'a>(
             ));
         }
         if let Some(d) = l.depth {
-            finite(&format!("{f}.depth"), d)?;
+            finite(format_args!("{f}.depth"), d)?;
         }
         if let Some(m) = l.transform4 {
             for (k, v) in m.iter().enumerate() {
-                finite(&format!("{f}.transform4[{k}]"), *v)?;
+                finite(format_args!("{f}.transform4[{k}]"), *v)?;
             }
             for k in [3usize, 7, 11] {
                 if m[k].abs() > 1e-6 {
@@ -534,12 +534,12 @@ pub(crate) fn validate_anim(a: &AnimLayer, field: &str) -> Result<(), PixlError>
     }
     if let Some(p) = &a.rotation_degrees {
         match p {
-            Param::Constant(v) => finite(&format!("{field}.rotation_degrees"), *v)?,
+            Param::Constant(v) => finite(format_args!("{field}.rotation_degrees"), *v)?,
             Param::Animated(tr) => {
                 track_times(tr, &format!("{field}.rotation_degrees"))?;
                 for (i, k) in tr.keys.iter().enumerate() {
                     finite(
-                        &format!("{field}.rotation_degrees.keys[{i}].value"),
+                        format_args!("{field}.rotation_degrees.keys[{i}].value"),
                         k.value,
                     )?;
                 }

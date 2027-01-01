@@ -2109,7 +2109,7 @@ fn dashed(path: &VectorPath, stroke: &VectorStroke) -> Option<VectorPath> {
             out_ctrl: p,
         }
     };
-    let subpaths = stroke_runs(&flats, &stroke)
+    let subpaths = stroke_runs(&flats, &stroke, |_| true)
         .ok()?
         .iter()
         .map(|run| Subpath {

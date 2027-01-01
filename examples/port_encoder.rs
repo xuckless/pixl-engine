@@ -55,10 +55,10 @@ fn graph() -> Graph {
                 .to_vec(),
         ),
     };
-    let node = |uid, kind, curves, inputs| Node {
+    let node = |uid, kind: NodeKind, curves, inputs| Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves,
         inputs,
     };

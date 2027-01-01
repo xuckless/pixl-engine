@@ -125,6 +125,11 @@ pub(crate) trait Shaper {
     fn is_identity(&self) -> bool;
     /// What is read past each output pixel on a `frame`-sized frame.
     fn reach_px(&self, frame: (u32, u32)) -> ReadReach;
+    /// Whether each sample is worked out from itself alone and 0 stays 0:
+    /// the plane then marks only where its input does.
+    fn keeps_clear(&self) -> bool {
+        false
+    }
     /// Refuse what the frame's size makes impossible.
     fn check_frame(&self, _frame: (u32, u32)) -> Result<(), PixlError> {
         Ok(())
@@ -197,6 +202,12 @@ macro_rules! shaper_op {
             fn identity(&self, _cx: &crate::graph::PlanCx) -> Option<usize> {
                 super::Shaper::is_identity(self).then_some(super::PLANE)
             }
+            fn ink(&self) -> Option<crate::graph::Ink> {
+                super::Shaper::keeps_clear(self).then_some(crate::graph::Ink::All(&[super::PLANE]))
+            }
+            fn takes_short(&self, _port: usize) -> Option<usize> {
+                super::Shaper::keeps_clear(self).then_some(0)
+            }
             fn eval(
                 &self,
                 cx: &mut crate::graph::EvalCx,
@@ -256,6 +267,14 @@ pub(crate) fn generator_reach<G: Generator>(g: &G, out: Rect, cx: &PlanCx) -> Re
         return Reach::Whole;
     };
     g.reads(f.width.min(f.height)).rect(out)
+}
+
+/// [`Op::reads_no_sample`] of a generator: its shape only stands on the frame.
+///
+/// [`Op::reads_no_sample`]: crate::graph::Op::reads_no_sample
+pub(crate) fn generator_looks<G: Generator>(g: &G, cx: &PlanCx) -> bool {
+    cx.input_extent(FRAME)
+        .is_some_and(|f| matches!(g.reads(f.width.min(f.height)), ReadReach::Nothing))
 }
 
 pub(crate) fn generator_eval<G: Generator>(
@@ -346,6 +365,9 @@ macro_rules! generator_op {
                 cx: &crate::graph::PlanCx,
             ) -> crate::graph::Reach {
                 super::generator_reach(self, out, cx)
+            }
+            fn reads_no_sample(&self, _port: usize, cx: &crate::graph::PlanCx) -> bool {
+                super::generator_looks(self, cx)
             }
             fn eval(
                 &self,

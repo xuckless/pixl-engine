@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::VectorPath;
 use crate::error::PixlError;
+use crate::graph::Geometry;
 
 /// Which ends of an open subpath carry an arrowhead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +37,7 @@ pub struct PathArrowhead {
 impl PathStep for PathArrowhead {
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         _cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
         let (at_start, at_end) = match self.ends {

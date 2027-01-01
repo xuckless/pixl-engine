@@ -135,7 +135,6 @@ fn measured(
     steps: Vec<super::Step>,
     bins: u64,
     then: ThenFn,
-    what: &'static str,
     line: impl FnOnce(u64, u64) -> String + Send + 'static,
 ) -> Program {
     let at = steps.len();
@@ -146,7 +145,6 @@ fn measured(
             from: Scratchpad::Words,
             at: 0,
             len: bins,
-            what,
             op: Some((0, 0, 0)),
             then,
         }],
@@ -410,12 +408,12 @@ pub(crate) fn headroom_ceiling(h: &HeadroomCeiling, cx: &GpuCx) -> Result<GpuKer
                         let peak = peak_of(w);
                         let ceiling = master::ceiling_nits(stated_ceiling, peak);
                         let limit = master::ceiling_limit(peak, ceiling);
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: vec![hold_step(pixels, &limit, rec2020)?],
                             line: Some(format!("peak {peak} cd/m² (measured), ceiling {ceiling}")),
                         })
                     });
-                    measured(steps, bins, then, "the peak's histogram", counts)
+                    measured(steps, bins, then, counts)
                 }
             };
             Ok((program, report("headroom ceiling".to_string(), true)))
@@ -457,12 +455,12 @@ pub(crate) fn display_tone_map(d: &DisplayToneMap, cx: &GpuCx) -> Result<GpuKern
                     steps.push(guard_clip(pixels));
                     let then: ThenFn = Box::new(move |w: &[u32]| {
                         let peak = peak_of(w);
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: hold(peak)?,
                             line: Some(format!("from {peak} cd/m² (measured)")),
                         })
                     });
-                    measured(steps, bins, then, "the peak's histogram", counts)
+                    measured(steps, bins, then, counts)
                 }
             };
             Ok((program, report("display tone map".to_string(), true)))
@@ -553,21 +551,15 @@ pub(crate) fn gamut_compression(g: &GamutCompression, cx: &GpuCx) -> Result<GpuK
                         let reach = master::nearest_rank(&bins_of(w), master::REACH_PERCENTILE)
                             .map_or(1.0, master::reach_of_bin)
                             as f32;
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: compress_steps(pixels, target, f64::from(reach))?,
                             line: Some(format!("reach {reach} (measured)")),
                         })
                     });
-                    measured(
-                        steps,
-                        bins,
-                        then,
-                        "the reach's histogram",
-                        move |moved, g| match guard {
-                            false => format!("{moved} pixels moved"),
-                            true => format!("{moved} pixels moved, {g} guarded"),
-                        },
-                    )
+                    measured(steps, bins, then, move |moved, g| match guard {
+                        false => format!("{moved} pixels moved"),
+                        true => format!("{moved} pixels moved, {g} guarded"),
+                    })
                 }
             };
             Ok((program, report("gamut compression".to_string(), false)))

@@ -113,6 +113,7 @@ use crate::color::mask::{Feather, FeatherEdge, FillRule, MaskBounds, Point, Refi
 use crate::color::{mask_raster, mask_run};
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::RenderCache;
 
 /// The steps, and the space they blend and solve in.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -866,6 +867,10 @@ pub(crate) struct RetouchStage<'a> {
     /// Which steps run: all of them over the whole frame, the ones a
     /// region's context needs over a region.
     pub live: Vec<bool>,
+    /// The steps the buffer has had already (a kept picture): not run again.
+    pub done: usize,
+    /// The step count after which the picture is wanted back, above `done`.
+    pub keep: Option<usize>,
 }
 
 /// Plan `retouch` for a `width × height` frame of `colour_ch` colour
@@ -1274,12 +1279,18 @@ impl RetouchGeometry {
         let mut need = wanted;
         let mut live = vec![false; self.steps.len()];
         for (k, step) in self.steps.iter().enumerate().rev() {
-            if step.identity.is_none() && intersects(step.writes, need) {
+            if self.touches(k, need) {
                 live[k] = true;
                 need = union(need, step.reads);
             }
         }
         (need, live)
+    }
+
+    /// Whether step `k` changes anything, and does so inside `within`.
+    pub(crate) fn touches(&self, k: usize, within: MaskBounds) -> bool {
+        let step = &self.steps[k];
+        step.identity.is_none() && intersects(step.writes, within)
     }
 
     /// Add the space: planned as a grade stage in it would be, with its
@@ -1614,14 +1625,18 @@ fn union(a: MaskBounds, b: MaskBounds) -> MaskBounds {
 
 impl StepPlan {
     /// The line of a step that does not run; `None` for one that does.
-    fn idle(&self, live: bool) -> Option<String> {
-        match (self.identity, live) {
-            (Some(why), _) => Some(format!("{}: {why}, not run", self.describe)),
-            (None, false) => Some(format!(
+    fn idle(&self, done: bool, live: bool) -> Option<String> {
+        match (self.identity, done, live) {
+            (Some(why), _, _) => Some(format!("{}: {why}, not run", self.describe)),
+            (None, true, _) => Some(format!(
+                "{}: in the picture the cache kept, not run",
+                self.describe
+            )),
+            (None, false, false) => Some(format!(
                 "{}: outside what the region's context needs, not run",
                 self.describe
             )),
-            (None, true) => None,
+            (None, false, true) => None,
         }
     }
 }
@@ -1669,14 +1684,22 @@ impl RetouchPlan {
     }
 
     /// The steps as the device runs them, `live` as
-    /// [`RetouchGeometry::needs`] says; a picture of `ch` channels.
-    pub(crate) fn on_device(&self, live: &[bool], ch: u8, threads: usize) -> Vec<DeviceStep> {
+    /// [`RetouchGeometry::needs`] says, after the `done` the picture has had;
+    /// a picture of `ch` channels.
+    pub(crate) fn on_device(
+        &self,
+        live: &[bool],
+        done: usize,
+        ch: u8,
+        threads: usize,
+    ) -> Vec<DeviceStep> {
         let moves = ch == 3 && self.space.device_moves().is_some();
         self.geometry
             .steps
             .iter()
             .zip(live)
-            .map(|(step, &live)| match step.idle(live) {
+            .enumerate()
+            .map(|(k, (step, &live))| match step.idle(k < done, live) {
                 Some(line) => DeviceStep::Idle(line),
                 None => step
                     .blend(self.geometry.frame, threads)
@@ -1703,6 +1726,7 @@ impl RetouchPlan {
         threads: usize,
         cancel: Cancel,
         sessions: Sessions,
+        cache: Option<&RenderCache>,
     ) -> Result<RetouchStepReport, PixlError> {
         let step = self
             .geometry
@@ -1719,7 +1743,7 @@ impl RetouchPlan {
         };
         let moves = self.models.get(k).and_then(Option::as_ref);
         run_step(
-            buf, ch, &window, self, step, moves, threads, cancel, sessions,
+            buf, ch, &window, self, step, moves, threads, cancel, sessions, cache,
         )
     }
 }
@@ -1814,7 +1838,8 @@ impl StepPlan {
 }
 
 /// Run every live step over `buf` (`ch` colour channels per pixel, the
-/// working space, covering `stage.window` of the frame).
+/// working space, covering `stage.window` of the frame). Also returns the
+/// buffer as it stood after `stage.keep` steps.
 pub(crate) fn run(
     buf: &mut [f32],
     ch: usize,
@@ -1822,13 +1847,15 @@ pub(crate) fn run(
     threads: usize,
     cancel: Cancel,
     sessions: Sessions,
-) -> Result<RetouchReport, PixlError> {
+    cache: Option<&RenderCache>,
+) -> Result<(RetouchReport, Option<Vec<f32>>), PixlError> {
     let plan = stage.plan;
+    let mut kept = None;
     let mut steps = Vec::with_capacity(plan.geometry.steps.len());
     for (k, (step, &live)) in plan.geometry.steps.iter().zip(&stage.live).enumerate() {
         cancel.check("retouch")?;
-        if let Some(line) = step.idle(live) {
-            steps.push(RetouchStepReport {
+        steps.push(match step.idle(k < stage.done, live) {
+            Some(line) => RetouchStepReport {
                 ran: false,
                 pixels: 0,
                 bounds: None,
@@ -1836,26 +1863,30 @@ pub(crate) fn run(
                 fill: None,
                 remove: None,
                 line,
-            });
-            continue;
+            },
+            None => run_step(
+                buf,
+                ch,
+                &stage.window,
+                plan,
+                step,
+                plan.models.get(k).and_then(Option::as_ref),
+                threads,
+                cancel,
+                sessions,
+                cache,
+            )?,
+        });
+        if stage.keep == Some(k + 1) {
+            kept = Some(buf.to_vec());
         }
-        steps.push(run_step(
-            buf,
-            ch,
-            &stage.window,
-            plan,
-            step,
-            plan.models.get(k).and_then(Option::as_ref),
-            threads,
-            cancel,
-            sessions,
-        )?);
     }
     cancel.check("retouch")?;
-    Ok(RetouchReport {
+    let report = RetouchReport {
         space: plan.space.space.name(),
         steps,
-    })
+    };
+    Ok((report, kept))
 }
 
 /// The step's coverage over its raster rectangle: shape, feather, opacity.
@@ -1994,6 +2025,7 @@ fn run_step(
     threads: usize,
     cancel: Cancel,
     sessions: Sessions,
+    cache: Option<&RenderCache>,
 ) -> Result<RetouchStepReport, PixlError> {
     let frame = plan.geometry.frame;
     let plane = coverage(
@@ -2072,20 +2104,23 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64 + dx, y as i64 + dy);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let soft: Vec<usize> = (0..cells.len()).filter(|&k| cells[k].2 < 1.0).collect();
             let mut dest_s: Vec<f32> = soft
                 .iter()
                 .flat_map(|&k| {
                     let i = at_buf(cells[k].0 as i64, cells[k].1 as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut src_s: Vec<f32> = soft
                 .iter()
-                .flat_map(|&k| source[k * ch..(k + 1) * ch].to_vec())
+                .flat_map(|&k| &source[k * ch..(k + 1) * ch])
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
@@ -2123,53 +2158,50 @@ fn run_step(
                     && at_plane(x, y) > 0.0
             };
             let mut kind = vec![heal::ABSENT; bw * bh];
-            for j in 0..bh {
-                for i in 0..bw {
-                    let (x, y) = (b.x + i as u32, b.y + j as u32);
-                    kind[j * bw + i] = if inside(x, y) {
-                        heal::UNKNOWN
-                    } else {
-                        let near = (x > b.x && inside(x - 1, y))
-                            || (x + 1 < b.x + b.width && inside(x + 1, y))
-                            || (y > b.y && inside(x, y - 1))
-                            || (y + 1 < b.y + b.height && inside(x, y + 1));
-                        if near { heal::FIXED } else { heal::ABSENT }
-                    };
+            for (j, row) in kind.chunks_exact_mut(bw).enumerate() {
+                let y = b.y + j as u32;
+                for (i, k) in row.iter_mut().enumerate() {
+                    if inside(b.x + i as u32, y) {
+                        *k = heal::UNKNOWN;
+                    }
                 }
             }
-            // Destination and source over the spot and its ring, in the
-            // space: unknowns and ring cells in the box's scan order.
-            let used: Vec<usize> = (0..bw * bh).filter(|&k| kind[k] != heal::ABSENT).collect();
-            let frame_of = |k: usize| {
-                (
-                    (b.x as usize + k % bw) as i64,
-                    (b.y as usize + k / bw) as i64,
-                )
-            };
-            let mut dest_s: Vec<f32> = used
+            for j in 0..bh {
+                for i in 0..bw {
+                    let k = j * bw + i;
+                    let near = || {
+                        (i > 0 && kind[k - 1] == heal::UNKNOWN)
+                            || (i + 1 < bw && kind[k + 1] == heal::UNKNOWN)
+                            || (j > 0 && kind[k - bw] == heal::UNKNOWN)
+                            || (j + 1 < bh && kind[k + bw] == heal::UNKNOWN)
+                    };
+                    if kind[k] != heal::UNKNOWN && near() {
+                        kind[k] = heal::FIXED;
+                    }
+                }
+            }
+            // The spot and its ring, in the box's scan order: where each
+            // pixel is in the frame, its destination and source in the space.
+            let used: Vec<(u32, u32, u8)> = kind
                 .iter()
-                .flat_map(|&k| {
-                    let (x, y) = frame_of(k);
-                    let i = at_buf(x, y);
-                    buf[i..i + ch].to_vec()
-                })
+                .enumerate()
+                .filter(|&(_, &kd)| kd != heal::ABSENT)
+                .map(|(k, &kd)| (b.x + (k % bw) as u32, b.y + (k / bw) as u32, kd))
                 .collect();
-            let mut src_s: Vec<f32> = used
-                .iter()
-                .flat_map(|&k| {
-                    let (x, y) = frame_of(k);
-                    let i = at_buf(x + dx, y + dy);
-                    buf[i..i + ch].to_vec()
-                })
-                .collect();
+            let mut dest_s = Vec::with_capacity(used.len() * ch);
+            let mut src_s = Vec::with_capacity(used.len() * ch);
+            for &(x, y, _) in &used {
+                let (x, y) = (x as i64, y as i64);
+                let (d, s) = (at_buf(x, y), at_buf(x + dx, y + dy));
+                dest_s.extend_from_slice(&buf[d..d + ch]);
+                src_s.extend_from_slice(&buf[s..s + ch]);
+            }
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
             let mut ring = Vec::new();
-            for (j, &k) in used.iter().enumerate() {
-                if kind[k] == heal::FIXED {
-                    for c in 0..ch {
-                        ring.push(dest_s[j * ch + c] as f64 - src_s[j * ch + c] as f64);
-                    }
+            for (j, _) in used.iter().enumerate().filter(|(_, u)| u.2 == heal::FIXED) {
+                for c in 0..ch {
+                    ring.push(dest_s[j * ch + c] as f64 - src_s[j * ch + c] as f64);
                 }
             }
             if ring.is_empty() {
@@ -2184,27 +2216,27 @@ fn run_step(
                 b.y == 0,
                 b.y + b.height == frame.1,
             ];
-            let solved = heal::solve(&kind, (bw, bh), edges, ch, &ring, threads, cancel)?;
-            // The healed values, the lerp, and the pixels that moved.
-            let unknown: Vec<usize> = (0..used.len())
-                .filter(|&j| kind[used[j]] == heal::UNKNOWN)
-                .collect();
-            let mut healed = Vec::with_capacity(unknown.len() * ch);
-            let mut dest_u = Vec::with_capacity(unknown.len() * ch);
-            let mut weights = Vec::with_capacity(unknown.len());
-            for (n, &j) in unknown.iter().enumerate() {
+            let solved = heal::solve(&kind, (bw, bh), edges, ch, &ring, threads, cancel, cache)?;
+            // The healed values, the lerp, and the pixels that moved. The
+            // unknowns' destinations are packed to the front of `dest_s`.
+            let unknowns = solved.m.len() / ch;
+            let mut healed = Vec::with_capacity(solved.m.len());
+            let mut weights = Vec::with_capacity(unknowns);
+            let mut at = Vec::with_capacity(unknowns);
+            for (j, &(x, y, kd)) in used.iter().enumerate() {
+                if kd != heal::UNKNOWN {
+                    continue;
+                }
+                let n = at.len();
                 for c in 0..ch {
                     healed.push((src_s[j * ch + c] as f64 + solved.m[n * ch + c]) as f32);
-                    dest_u.push(dest_s[j * ch + c]);
                 }
-                let (x, y) = frame_of(used[j]);
-                weights.push(at_plane(x as u32, y as u32));
+                dest_s.copy_within(j * ch..(j + 1) * ch, n * ch);
+                weights.push(at_plane(x, y));
+                at.push(at_buf(x as i64, y as i64));
             }
-            let (out, changed) = blend(&dest_u, &healed, &weights, ch);
-            write_back(buf, space, out, &changed, chu, threads, |n| {
-                let (x, y) = frame_of(used[unknown[n]]);
-                at_buf(x, y)
-            })?;
+            let (out, changed) = blend(&dest_s[..at.len() * ch], &healed, &weights, ch);
+            write_back(buf, space, out, &changed, chu, threads, |n| at[n])?;
             heal_report = Some(HealReport {
                 ring_pixels: (ring.len() / ch) as u64,
                 cycles: solved.cycles,
@@ -2247,8 +2279,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64 - dx, y as i64 - dy);
-                    snapshot[i..i + ch].to_vec()
+                    &snapshot[i..i + ch]
                 })
+                .copied()
                 .collect();
             let soft: Vec<usize> = (0..dest_cells.len())
                 .filter(|&k| dest_cells[k].2 < 1.0)
@@ -2257,12 +2290,14 @@ fn run_step(
                 .iter()
                 .flat_map(|&k| {
                     let i = at_buf(dest_cells[k].0 as i64, dest_cells[k].1 as i64);
-                    snapshot[i..i + ch].to_vec()
+                    &snapshot[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut src_s: Vec<f32> = soft
                 .iter()
-                .flat_map(|&k| source[k * ch..(k + 1) * ch].to_vec())
+                .flat_map(|&k| &source[k * ch..(k + 1) * ch])
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
@@ -2287,8 +2322,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    img[i..i + ch].to_vec()
+                    &img[i..i + ch]
                 })
+                .copied()
                 .collect();
             let holes: Vec<(u32, u32)> = cells.iter().map(|&(x, y, _)| (x, y)).collect();
             let filled = fill::fill(
@@ -2354,8 +2390,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    img[i..i + ch].to_vec()
+                    &img[i..i + ch]
                 })
+                .copied()
                 .collect();
             let holes: Vec<(u32, u32)> = cells.iter().map(|&(x, y, _)| (x, y)).collect();
             // The source area, rasterised over the whole frame with no
@@ -2421,8 +2458,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             let mut result = values;
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
@@ -2479,8 +2517,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             let mut out = dest_s.clone();
@@ -2524,8 +2563,9 @@ fn run_step(
                 .iter()
                 .flat_map(|&(x, y, _)| {
                     let i = at_buf(x as i64, y as i64);
-                    buf[i..i + ch].to_vec()
+                    &buf[i..i + ch]
                 })
+                .copied()
                 .collect();
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             let mut target = dest_s.clone();

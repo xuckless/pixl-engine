@@ -22,7 +22,7 @@ use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::framing::Orientation;
 use crate::graph::{
-    Arity, EvalCx, Inputs, MosaicValue, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
+    Arity, Brings, EvalCx, Inputs, MosaicValue, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
     ValueType,
 };
 use crate::raw::demosaic_model::SceneDemosaic;
@@ -267,8 +267,8 @@ impl Op for RawDevelop {
         super::source_value(value, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Part
     }
 }
 

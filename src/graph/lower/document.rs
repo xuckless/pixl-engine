@@ -675,8 +675,8 @@ fn content_and_kernel(
     Ok((out, kernel))
 }
 
-/// The layer's mask plane, evaluated on `source`, the backdrop cut to the
-/// canvas (the mask's frame).
+/// The layer's mask plane, evaluated on `source`, the canvas (the mask's
+/// frame): the backdrop cut to it where the mask reads pixels.
 fn mask_plane(
     layer: &DocumentLayer,
     source: Uid,
@@ -772,7 +772,11 @@ pub fn layer_to_nodes(
     refuse_unread(layer, &field)?;
     let back = backdrop_or_blank(backdrop, canvas, path, b);
     let backdrop = Some(back);
-    let frame = if layer.mask.is_some() || matches!(layer.kind, K::Adjustment { .. }) {
+    let keyed = layer
+        .mask
+        .as_ref()
+        .is_some_and(crate::color::mask::Mask::keys_pixels);
+    let frame = if keyed || matches!(layer.kind, K::Adjustment { .. }) {
         add_image(
             b,
             &format!("{path}/frame"),
@@ -784,7 +788,13 @@ pub fn layer_to_nodes(
     } else {
         back
     };
-    let mask = mask_plane(layer, frame, path, b)?;
+    // A mask that is shapes alone stands on the canvas, not on the backdrop: it
+    // is the same plane whatever changes below.
+    let stands_on = match layer.mask.is_some() && !keyed {
+        true => blank(canvas, &format!("{path}/mask"), b),
+        false => frame,
+    };
+    let mask = mask_plane(layer, stands_on, path, b)?;
     let masked = |plane: Option<Uid>| -> Vec<(&'static str, Uid)> {
         plane.map(|m| ("mask", m)).into_iter().collect()
     };

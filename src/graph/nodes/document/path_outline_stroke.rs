@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::{VectorPath, VectorStroke};
 use crate::error::PixlError;
+use crate::graph::Geometry;
 
 /// `vector_ops::outline_stroke`: the closed outline of `stroke` (width,
 /// caps, joins with the miter-limit bevel fallback, dashes, and the
@@ -21,7 +22,7 @@ pub struct PathOutlineStroke {
 impl PathStep for PathOutlineStroke {
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         _cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
         crate::vector_ops::outline_stroke(p[0], &self.stroke)

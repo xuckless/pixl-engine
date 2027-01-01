@@ -94,7 +94,7 @@ impl GraphBuilder {
         self.nodes.push(Node {
             uid,
             name: name.into(),
-            kind,
+            kind: kind.into(),
             curves: Vec::new(),
             inputs: inputs
                 .iter()

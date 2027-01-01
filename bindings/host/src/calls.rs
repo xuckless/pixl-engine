@@ -165,6 +165,7 @@ calls! {
     "cache_pin", &[&["cache", "value"]], [], cache_pin_call;
     "cache_unpin", &[&["cache"]], [], cache_unpin_call;
     "gpu", NONE, ["gpu"], gpu_call;
+    "gpu_prepare", &[&["gpu", "pool"]], [], gpu_prepare_call;
     "gpu_frame", &[&["gpu", "samples"]], ["frame"], gpu_frame_call;
     "texture_frame", &[&["texture"]], ["frame"], texture_frame_call;
 
@@ -997,6 +998,7 @@ asks! {
     CacheAsk { budget_bytes: usize }
     PinAsk { node: Uid }
     GpuAsk { spec: GpuSpec }
+    GpuPrepareAsk { threads: Workers }
     GpuFrameAsk { spec: GpuFrameSpec }
 }
 
@@ -1161,6 +1163,13 @@ fn gpu_call(request: Json, _: &Objects) -> Answer {
     }));
     reply.hold("gpu".into(), Object::Gpu(session));
     Ok(reply)
+}
+
+fn gpu_prepare_call(request: Json, o: &Objects) -> Answer {
+    let r: GpuPrepareAsk = read(request)?;
+    let session: Arc<GpuSession> = o.needed("gpu")?;
+    session.prepare(&r.threads.threads(o)?)?;
+    Ok(Reply::json(json!({})))
 }
 
 fn gpu_frame_call(request: Json, o: &Objects) -> Answer {

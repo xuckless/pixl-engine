@@ -123,6 +123,7 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `cache_pin` | `node` | `cache`, `value` (a kept output) | |
 | `cache_unpin` | `node` | `cache` | |
 | `gpu` | `spec` | | `gpu` |
+| `gpu_prepare` | `threads` | `gpu`, [`pool`] | |
 | `gpu_frame` | `spec` | `gpu`, `samples` | `frame` |
 | `texture_frame` | nothing | `texture` | `frame` |
 | `model` | `model` | [`cancel`] | `model` |

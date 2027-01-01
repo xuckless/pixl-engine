@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::value::{SceneContent, SceneNode, SceneValue};
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, Op, Pictures, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 
 /// Port `scenes` (variadic, in order). No parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +20,10 @@ pub struct SceneMerge {}
 impl Op for SceneMerge {
     fn ports(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("scenes", ValueType::Scene, Arity::Variadic)]
+    }
+
+    fn pictures(&self, _port: usize) -> Pictures {
+        Pictures::Carried
     }
 
     fn output(&self) -> ValueType {

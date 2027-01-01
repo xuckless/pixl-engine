@@ -72,6 +72,6 @@ impl Op for VectorNetworkPaths {
             NetworkPart::Segments => network_stroke_path(&self.network),
             NetworkPart::Junctions { radius } => network_junction_path(&self.network, radius),
         };
-        Ok(Value::Geometry(std::sync::Arc::new(path)))
+        Ok(path.into())
     }
 }

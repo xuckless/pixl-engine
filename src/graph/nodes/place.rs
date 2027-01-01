@@ -24,7 +24,8 @@ use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, CameraValue, DepthOfField};
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
 use crate::request::Resampler;
 use crate::time::Rational;
@@ -185,7 +186,7 @@ fn apply(m: &[f64; 9], x: f64, y: f64) -> Option<(f64, f64)> {
 /// The box `m` maps `r`'s corners into, `None` when one is behind the eye.
 /// (A homography maps a rectangle in front of the eye to a convex
 /// quadrilateral, so its corners bound it.)
-fn mapped_box(m: &[f64; 9], r: Rect) -> Option<[f64; 4]> {
+pub(crate) fn mapped_box(m: &[f64; 9], r: Rect) -> Option<[f64; 4]> {
     let (x0, y0, x1, y1) = (r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
@@ -336,6 +337,23 @@ impl Op for Place {
         }
         let support = warp::support_of(self.resampler).unwrap_or(1) as f64;
         Reach::Rect(Rect::around(b[0], b[1], b[2], b[3]).grow((support * f).ceil() as usize + 1))
+    }
+
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(IMAGE))
+    }
+
+    /// Its taps reach a kernel's support past a pixel, in source pixels where
+    /// it enlarges and in output ones where it does not; twice over, for a
+    /// turned axis.
+    fn moved(&self, from: Rect, cx: &PlanCx) -> Option<Rect> {
+        let taps = warp::support_of(self.resampler).unwrap_or(1) + 1;
+        let marked = self.map(cx).ok()?.extent(from.grow(taps)).ok()?;
+        Some(marked.grow(2 * taps))
+    }
+
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == IMAGE).then_some(0)
     }
 
     fn identity(&self, cx: &PlanCx) -> Option<usize> {

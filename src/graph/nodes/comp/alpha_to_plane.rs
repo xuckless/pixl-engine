@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 use std::sync::Arc;
 
@@ -31,6 +31,15 @@ impl Op for AlphaToPlane {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // The matte of a clear pixel is 0.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

@@ -273,7 +273,8 @@ fn measure_source(
                         resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -291,7 +292,8 @@ fn measure_source(
                         colour,
                     },
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -305,7 +307,8 @@ fn measure_source(
                 kind: NodeKind::Measure(MeasureNode {
                     measure: measure_knobs(),
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -341,7 +344,8 @@ fn measure_source(
                         resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -351,7 +355,7 @@ fn measure_source(
                     nodes.push(Node {
                         uid: u,
                         name: "raw/mosaic_denoise".into(),
-                        kind: NodeKind::MosaicDenoise(MosaicDenoise { denoise: md }),
+                        kind: NodeKind::MosaicDenoise(MosaicDenoise { denoise: md }).into(),
                         curves: Vec::new(),
                         inputs: vec![Input {
                             port: "mosaic".into(),
@@ -375,7 +379,8 @@ fn measure_source(
                         demosaic,
                     },
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -389,7 +394,8 @@ fn measure_source(
                 kind: NodeKind::Measure(MeasureNode {
                     measure: measure_knobs(),
                     signal: None,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -418,7 +424,7 @@ fn measure_source(
     nodes.push(Node {
         uid: src,
         name: "source".into(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     });
@@ -429,7 +435,8 @@ fn measure_source(
         kind: NodeKind::Measure(MeasureNode {
             measure: measure_knobs(),
             signal: None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -498,7 +505,8 @@ fn decode_only(
                     colour: SourceColour::Embedded,
                     gain_map,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             }],
@@ -1362,14 +1370,15 @@ mod models {
                             colour: SourceColour::Embedded,
                             gain_map: None,
                             scale: DecodeScale::Full,
-                        }),
+                        })
+                        .into(),
                         curves: Vec::new(),
                         inputs: Vec::new(),
                     },
                     Node {
                         uid: analysis_uid,
                         name: "analysis".into(),
-                        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }),
+                        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis }).into(),
                         curves: Vec::new(),
                         inputs: vec![Input {
                             port: "image".into(),

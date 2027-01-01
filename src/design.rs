@@ -1185,7 +1185,7 @@ pub mod on_graph {
             .enumerate()
             .map(|(i, &uid)| {
                 let field = format!("nodes[{i}]");
-                let kind = graph.nodes.iter().find(|n| n.uid == uid).map(|n| &n.kind);
+                let kind = graph.nodes.iter().find(|n| n.uid == uid).map(|n| &*n.kind);
                 let Some(NodeKind::VectorNetworkPaths(held)) = kind else {
                     return Err(PixlError::invalid(
                         &field,
@@ -1342,7 +1342,7 @@ pub mod on_graph {
             .iter()
             .find(|n| n.uid == instance)
             .ok_or_else(|| bad(format!("no node has uid {instance}")))?;
-        let NodeKind::Subgraph(sub) = &node.kind else {
+        let NodeKind::Subgraph(sub) = &*node.kind else {
             return Err(bad(format!(
                 "{instance} is a {}, not a Subgraph",
                 node.kind.name()
@@ -1362,7 +1362,7 @@ pub mod on_graph {
             .ok_or_else(|| bad(format!("the instance has no output named {:?}", sub.output)))?;
         let mut wires: HashMap<Uid, Uid> = HashMap::new();
         for n in &sub.graph.nodes {
-            if let NodeKind::SubgraphInput(p) = &n.kind {
+            if let NodeKind::SubgraphInput(p) = &*n.kind {
                 let from = node
                     .inputs
                     .iter()

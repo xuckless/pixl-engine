@@ -204,7 +204,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -217,7 +218,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     colour,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -238,7 +240,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     alpha: matches!(info.channels, 2 | 4),
                     metadata: MetadataPolicy::preserve_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {
@@ -497,7 +500,8 @@ fn a_layer_masks_plane_is_its_coverage_exactly() {
     lowered.graph.nodes.push(Node {
         uid: plane_img,
         name: "plane image".into(),
-        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {}),
+        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {})
+            .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "plane".into(),
@@ -528,7 +532,8 @@ fn a_layer_masks_plane_is_its_coverage_exactly() {
                 metadata: MetadataPolicy::strip_all(),
                 reset_exif_orientation: false,
             },
-        ),
+        )
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -914,7 +919,8 @@ fn a_plane_can_be_written_as_a_jpeg() {
     lowered.graph.nodes.push(Node {
         uid: plane_img,
         name: "plane image".into(),
-        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {}),
+        kind: NodeKind::PlaneImage(pixl_engine::graph::nodes::pipeline::plane_image::PlaneImage {})
+            .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "plane".into(),
@@ -942,7 +948,8 @@ fn a_plane_can_be_written_as_a_jpeg() {
                 metadata: MetadataPolicy::strip_all(),
                 reset_exif_orientation: false,
             },
-        ),
+        )
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),

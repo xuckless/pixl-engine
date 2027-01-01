@@ -133,7 +133,8 @@ fn decode_f32_tiff(bytes: Vec<u8>) -> (u32, u32, Vec<f32>) {
                 },
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

@@ -1,16 +1,20 @@
 //! Scenes and deep pictures through the public graph API: closed forms.
 
+#[path = "common/graph.rs"]
+mod graph;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 
 use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
-use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SkinVertex};
+use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SceneContent, SkinVertex};
 use pixl_engine::graph::{
     Graph, ImageValue, Input, Node, NodeKind, Output, Placement, Rect, RenderRequest, RenderSpan,
     Resources, Uid, Value, render,
 };
-use pixl_engine::{Limits, PixlError, Rational, Threads, Time};
+use pixl_engine::{Limits, PathOp, PixlError, Rational, Threads, Time, VectorPath};
 
 const SIDE: u32 = 48;
 
@@ -19,7 +23,8 @@ fn node(uid: u64, kind: Json, edges: &[(&str, u64)]) -> Node {
         uid: Uid(uid.into()),
         name: format!("n{uid}"),
         kind: serde_json::from_value::<NodeKind>(kind.clone())
-            .unwrap_or_else(|e| panic!("{kind}: {e}")),
+            .unwrap_or_else(|e| panic!("{kind}: {e}"))
+            .into(),
         curves: Vec::new(),
         inputs: edges
             .iter()
@@ -252,14 +257,15 @@ fn a_deep_layer_blends_as_composite_does() {
 }
 
 /// A box over a sheet, lit from 45° aside: black where its outline falls, and
-/// elsewhere the sheet as it is without shadows.
+/// elsewhere the sheet as it is without shadows. A box beside the view is not
+/// drawn and throws its outline into it all the same.
 #[test]
 fn a_box_throws_its_outline_along_the_light() {
-    let nodes = |shadows: Json| {
+    let nodes = |box_x: f64, shadows: Json| {
         vec![
             pose(1, [0.0, 0.0, 0.0], [0.0; 3]),
             pose(2, [0.0, 0.0, -10.0], [0.0; 3]),
-            pose(3, [0.0, 0.0, -8.0], [0.0; 3]),
+            pose(3, [box_x, 0.0, -8.0], [0.0; 3]),
             mesh(
                 4,
                 json!({"Primitive": {"Plane": {"width": 4.0, "height": 4.0}}}),
@@ -289,19 +295,25 @@ fn a_box_throws_its_outline_along_the_light() {
             scene_render(10, 8, 9, shadows),
         ]
     };
-    let (open, _) = samples(&picture(&nodes(json!("None")), 10, None));
-    let maps = json!({"Maps": {"size": 512, "bias": 0.0, "softness": 0}});
-    let (cast, _) = samples(&picture(&nodes(maps), 10, None));
     // The light looks along −Z turned 45° about +Y: towards −X.
     let at = |x: f64, y: f64| {
         let px = |v: f64| ((v + 2.0) / 4.0 * f64::from(SIDE)) as usize;
         (px(-y) * SIDE as usize + px(x)) * 3
     };
-    let shadow = at(-1.8, 0.0);
-    assert!(open[shadow] > 0.0);
-    assert_eq!(cast[shadow], 0.0);
-    for clear in [at(1.5, 0.0), at(-1.8, 1.5)] {
-        assert_eq!(cast[clear], open[clear]);
+    // The view is ±2 wide: the second box stands wholly right of it.
+    for (box_x, dark, lit) in [
+        (0.0, [-1.8, 0.0], [[1.5, 0.0], [-1.8, 1.5]]),
+        (2.8, [0.8, 0.0], [[-1.5, 0.0], [0.8, 1.5]]),
+    ] {
+        let (open, _) = samples(&picture(&nodes(box_x, json!("None")), 10, None));
+        let maps = json!({"Maps": {"size": 512, "bias": 0.0, "softness": 0}});
+        let (cast, _) = samples(&picture(&nodes(box_x, maps), 10, None));
+        let shadow = at(dark[0], dark[1]);
+        assert!(open[shadow] > 0.0, "{box_x}");
+        assert_eq!(cast[shadow], 0.0, "{box_x}");
+        for [x, y] in lit {
+            assert_eq!(cast[at(x, y)], open[at(x, y)], "{box_x}: {x},{y}");
+        }
     }
 }
 
@@ -1499,6 +1511,322 @@ fn an_image_plane_shows_its_picture_where_its_pose_puts_it() {
             let want = if x < 18 { left } else { right };
             for (got, want) in rgb[i * 3..i * 3 + 3].iter().zip(want) {
                 assert!((got - want).abs() < 1e-6, "({x}, {y}): {got} for {want}");
+            }
+        }
+    }
+}
+
+/// Node 2: `path` (node 1) as a solid `depth` deep.
+fn extrusion(path: &VectorPath, depth: f64, bevel: &Json, sides: &Json) -> [Node; 2] {
+    [
+        node(1, json!({"PathLiteral": {"path": path}}), &[]),
+        node(
+            2,
+            json!({"SceneExtrude": {"depth": depth, "bevel": bevel, "sides": sides,
+                "material": material(json!("Unlit"), 1.0)}}),
+            &[("geometry", 1)],
+        ),
+    ]
+}
+
+/// The square `0..4`, with or without the hole `1..3`, 2 deep. A point is in
+/// the solid when it is inside the outline moved in by the bevel's inset at
+/// its distance from the nearer cap; the mesh must have exactly the corners of
+/// those outlines, face out of that solid and close over it.
+#[test]
+fn an_extruded_square_is_a_closed_solid_facing_out() {
+    const DEPTH: f64 = 2.0;
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // (distance from a cap, inset there), from the cap inwards.
+    let square: &[(f64, f64)] = &[(0.0, 0.0)];
+    let chamfer: &[(f64, f64)] = &[(0.0, 0.25), (0.25, 0.0)];
+    // Two steps round a quarter circle of radius 0.5.
+    let round: &[(f64, f64)] = &[(0.0, 0.5), (0.5 * (1.0 - h), 0.5 * (1.0 - h)), (0.5, 0.0)];
+    let cut = json!({"Chamfer": {"size": 0.25}});
+    let curve = json!({"Round": {"radius": 0.5, "segments": 2}});
+    let flat = json!("Flat");
+    let smooth = json!({"Smooth": {"max_degrees": 30.0}});
+    for (name, holed, bevel, profile, sides) in [
+        ("square", false, json!("None"), square, &flat),
+        // Corners of 90° are past 30°: smoothing leaves them sharp.
+        ("sharp", false, json!("None"), square, &smooth),
+        ("hole", true, json!("None"), square, &flat),
+        ("chamfer", false, cut.clone(), chamfer, &flat),
+        ("round", false, curve, round, &flat),
+        ("chamfered hole", true, cut, chamfer, &flat),
+    ] {
+        let mut subpaths = vec![graph::rect(0.0, 0.0, 4.0, 4.0, PathOp::Combine)];
+        if holed {
+            subpaths.push(graph::rect(1.0, 1.0, 3.0, 3.0, PathOp::Subtract));
+        }
+        let nodes = extrusion(&graph::path(subpaths), DEPTH, &bevel, sides);
+        let report = render(request(&nodes, 2, None, None)).unwrap();
+        let Value::Scene(scene) = &report.outputs[0].1 else {
+            panic!("{name}: no scene");
+        };
+        let SceneContent::Mesh { geometry, .. } = &scene.nodes[0].content else {
+            panic!("{name}: no mesh");
+        };
+        let positions: Vec<[f64; 3]> = geometry
+            .positions
+            .iter()
+            .map(|p| p.map(f64::from))
+            .collect();
+
+        // The corners, in the solid's frame (x, −y, z). The caps of a holed
+        // outline are also cut above and below the hole's sides.
+        let mut corners = Vec::new();
+        for (i, &(d, inset)) in profile.iter().enumerate() {
+            let (outer, inner) = ([inset, 4.0 - inset], [1.0 - inset, 3.0 + inset]);
+            let mut ring = Vec::new();
+            for x in 0..2 {
+                for y in 0..2 {
+                    ring.push([outer[x], outer[y]]);
+                    if holed {
+                        ring.push([inner[x], inner[y]]);
+                        if i == 0 {
+                            ring.push([inner[x], outer[y]]);
+                        }
+                    }
+                }
+            }
+            for [x, y] in ring {
+                corners.extend([[x, -y, -d], [x, -y, d - DEPTH]]);
+            }
+        }
+        let same = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|c| (a[c] - b[c]).abs() < 1e-5);
+        for p in &positions {
+            assert!(corners.iter().any(|c| same(c, p)), "{name}: {p:?} added");
+        }
+        for c in &corners {
+            assert!(
+                positions.iter().any(|p| same(c, p)),
+                "{name}: {c:?} missing"
+            );
+        }
+
+        let solid = |p: [f64; 3]| {
+            let (x, y, z) = (p[0], -p[1], p[2]);
+            if !(z < 0.0 && z > -DEPTH) {
+                return false;
+            }
+            let t = (-z).min(DEPTH + z);
+            let inset = profile
+                .windows(2)
+                .find(|w| t < w[1].0)
+                .map_or(profile[profile.len() - 1].1, |w| {
+                    w[0].1 + (t - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1)
+                });
+            let within = |v: f64, from: f64, to: f64| v > from && v < to;
+            let hole =
+                holed && within(x, 1.0 - inset, 3.0 + inset) && within(y, 1.0 - inset, 3.0 + inset);
+            within(x, inset, 4.0 - inset) && within(y, inset, 4.0 - inset) && !hole
+        };
+        let key = |p: [f64; 3]| p.map(|c| (c * 1e5).round() as i64);
+        let mut edges: HashMap<([i64; 3], [i64; 3]), u32> = HashMap::new();
+        for triangle in geometry.indices.as_chunks::<3>().0 {
+            let v = triangle.map(|i| positions[i as usize]);
+            let along = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|c| b[c] - a[c]);
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (a, b) = (along(v[0], v[1]), along(v[0], v[2]));
+            let cross = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            let normal = cross.map(|c| c / dot(cross, cross).sqrt());
+            for i in triangle {
+                let stated = geometry.normals[*i as usize].map(f64::from);
+                assert!(same(&stated, &normal), "{name}: {stated:?} for {normal:?}");
+            }
+            let centre = [0, 1, 2].map(|c| (v[0][c] + v[1][c] + v[2][c]) / 3.0);
+            let off = |by: f64| [0, 1, 2].map(|c| centre[c] + by * normal[c]);
+            assert!(
+                solid(off(-0.01)) && !solid(off(0.01)),
+                "{name}: the face at {centre:?} does not face out"
+            );
+            // Each side of the triangle, cut at every corner lying on it: a
+            // cap may meet two of a neighbour's edges with one of its own.
+            for k in 0..3 {
+                let (from, to) = (v[k], v[(k + 1) % 3]);
+                let d = along(from, to);
+                let mut cuts: Vec<(f64, [i64; 3])> = positions
+                    .iter()
+                    .filter_map(|&p| {
+                        let t = dot(along(from, p), d) / dot(d, d);
+                        let on = [0, 1, 2].map(|c| from[c] + t * d[c]);
+                        (t > 1e-6 && t < 1.0 - 1e-6 && same(&on, &p)).then_some((t, key(p)))
+                    })
+                    .collect();
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.dedup_by_key(|c| c.1);
+                let mut at = key(from);
+                for next in cuts.iter().map(|c| c.1).chain([key(to)]) {
+                    *edges.entry((at, next)).or_default() += 1;
+                    at = next;
+                }
+            }
+        }
+        for (&(a, b), &count) in &edges {
+            assert_eq!(
+                (count, edges.get(&(b, a))),
+                (1, Some(&1)),
+                "{name}: the edge {a:?} to {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_extrusion_is_refused_by_field() {
+    let square = || graph::path(vec![graph::rect(0.0, 0.0, 4.0, 4.0, PathOp::Combine)]);
+    let inverted = VectorPath {
+        inverted: true,
+        ..square()
+    };
+    let none = json!("None");
+    let flat = json!("Flat");
+    let round = |segments| json!({"Round": {"radius": 0.5, "segments": segments}});
+    let smooth = |degrees| json!({"Smooth": {"max_degrees": degrees}});
+    for (path, depth, bevel, sides, field) in [
+        (square(), 0.0, none.clone(), flat.clone(), "depth"),
+        (square(), -1.0, none.clone(), flat.clone(), "depth"),
+        // Both ends are bevelled: 1.5 twice is past the depth of 2.
+        (
+            square(),
+            2.0,
+            json!({"Chamfer": {"size": 1.5}}),
+            flat.clone(),
+            "bevel",
+        ),
+        (square(), 2.0, round(0), flat.clone(), "bevel.segments"),
+        (square(), 2.0, round(65), flat.clone(), "bevel.segments"),
+        (
+            square(),
+            2.0,
+            none.clone(),
+            smooth(0.0),
+            "sides.Smooth.max_degrees",
+        ),
+        (
+            square(),
+            2.0,
+            none.clone(),
+            smooth(181.0),
+            "sides.Smooth.max_degrees",
+        ),
+        (inverted, 2.0, none, flat, "geometry"),
+    ] {
+        let nodes = extrusion(&path, depth, &bevel, &sides);
+        match render(request(&nodes, 2, None, None)) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => {
+                assert!(got.ends_with(field), "{got} for {field}");
+            }
+            other => panic!("{field}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+/// A small shape on a large page is made round itself alone, whether it is
+/// moved into the page or posed in a scene, and the picture is the one made
+/// from the whole page's: asked for by name, a node is made as asked.
+#[test]
+fn a_moved_shape_is_made_where_it_has_paint() {
+    const PAGE: u32 = 400;
+    // A 40 × 30 rectangle at (200, 150).
+    let corners = [
+        [200.0, 150.0],
+        [240.0, 150.0],
+        [240.0, 180.0],
+        [200.0, 180.0],
+    ];
+    let knots: Vec<Json> = corners
+        .iter()
+        .map(|c| json!({"anchor": c, "in_ctrl": c, "out_ctrl": c}))
+        .collect();
+    let path = json!({"subpaths": [{"knots": knots, "closed": true, "op": "Combine"}],
+        "fill_rule": "NonZero", "inverted": false});
+    let shape = |uid: u64, rgb: [f32; 3]| {
+        let fill = json!({"VectorFill": {"canvas": [PAGE, PAGE], "paint": {"Solid": rgb}}});
+        [
+            node(uid + 1, json!({"PathLiteral": {"path": path}}), &[]),
+            node(uid, fill, &[("geometry", uid + 1)]),
+        ]
+    };
+    let clear = json!({"Solid": {"rect": {"x": 0, "y": 0, "width": PAGE, "height": PAGE},
+        "rgb": [0.0, 0.0, 0.0], "alpha": 0.0, "colour": colour()}});
+    for resampler in ["Nearest", "Bilinear", "CatmullRom", "Lanczos3"] {
+        let plane = json!({"SceneImagePlane": {"resampler": resampler, "opacity": 0.8,
+            "shading": "Unlit"}});
+        let mut nodes = vec![
+            node(20, clear.clone(), &[]),
+            pose(21, [30.0, -12.5, 0.0], [0.0, 0.0, 25.0]),
+            node(
+                22,
+                json!({"Place": {"resampler": resampler}}),
+                &[("image", 10), ("transform", 21)],
+            ),
+            node(
+                23,
+                json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 1.0}}),
+                &[("under", 20), ("over", 22)],
+            ),
+            pose(30, [-180.0, -165.0, 0.0], [0.0, 35.0, 0.0]),
+            pose(31, [-220.0, -155.0, 0.0], [20.0, 0.0, 0.0]),
+            node(32, plane.clone(), &[("image", 10), ("transform", 30)]),
+            node(33, plane, &[("image", 12), ("transform", 31)]),
+            node(
+                34,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 32), ("scenes", 33)],
+            ),
+            pose(35, [0.0; 3], [0.0; 3]),
+            node(
+                36,
+                json!({"Camera": {"projection": {"Orthographic": {"height": 80.0,
+                    "depth": "Unclipped"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 96, "height": 96}}}),
+                &[("transform", 35)],
+            ),
+            scene_render(37, 34, 36, json!("None")),
+        ];
+        nodes.extend(shape(10, [0.9, 0.2, 0.1]));
+        nodes.extend(shape(12, [0.1, 0.3, 0.8]));
+        for (out, drawn) in [(23, vec![10u64]), (37, vec![10, 12])] {
+            let run = |whole: bool| {
+                let mut req = request(&nodes, out, None, None);
+                if whole {
+                    for &uid in &drawn {
+                        let name = format!("whole{uid}");
+                        req.graph.outputs.push(Output {
+                            name: name.clone(),
+                            from: Uid(uid.into()),
+                        });
+                        req.outputs.push(name);
+                    }
+                }
+                let report = render(req).unwrap();
+                let Value::Image(image) = &report.outputs[0].1 else {
+                    panic!("a picture");
+                };
+                let made: Vec<usize> = report
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == "VectorFill" || n.kind == "Place")
+                    .filter_map(|n| Some(n.rect?.pixels()))
+                    .collect();
+                (samples(image), made)
+            };
+            let what = format!("{resampler}, {out}");
+            let ((rgb, alpha), made) = run(false);
+            let (whole, full) = run(true);
+            assert!(alpha.iter().any(|a| *a > 0.5), "{what}: nothing is drawn");
+            // Of 160,000: the shape, and the clear pixels a tap may read.
+            assert!(made.iter().all(|n| *n <= 92 * 82), "{what}: {made:?}");
+            assert!(full.contains(&((PAGE * PAGE) as usize)), "{what}: {full:?}");
+            for (a, b) in rgb.iter().zip(&whole.0).chain(alpha.iter().zip(&whole.1)) {
+                assert!((a - b).abs() <= 2e-6, "{what}: {a} for {b}");
             }
         }
     }

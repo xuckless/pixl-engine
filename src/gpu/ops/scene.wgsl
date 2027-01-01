@@ -1,17 +1,28 @@
-// `raster::TileCx::tile` for one coverage sample of each pixel, transcribed.
-// A triangle's edges are planes over the pixel's offset inside its 16-pixel
-// tile, their constants made for the tile in f64, so an f32 edge near a
-// sample is told from it as f64 tells it. The nearest `Opaque` or `Mask`
-// fragment is found first; the `Blend` ones in front of it are then taken
-// farthest first (equal depths in scene order), each found by a pass over the
-// tile's list, so no fragment is stored. A shadow map is drawn the same way,
-// its depths kept in `tmp`, map after map.
+// `raster::TileCx::tile` for the coverage samples of each pixel, transcribed:
+// one dispatch takes all of a view's. A triangle's edges are planes over the
+// pixel's offset inside its 16-pixel tile, their constants made for the tile
+// in f64, so an f32 edge near a sample is told from it as f64 tells it. Each
+// entry of a tile's lists holds the box of the triangle's pixels in the tile,
+// so a pixel outside it reads no more, then the edges, so coverage is settled
+// before the triangle's record is read. The nearest `Opaque` or `Mask`
+// fragment of every sample is found first, in the tile's solid list; the
+// `Blend` ones in front of it are then taken farthest first (equal depths in scene order), each
+// found by a pass over the tile's blended list, so no fragment is stored. A
+// shadow map is drawn the same way, its depths kept in `tmp`, map after map;
+// kept maps are copied there (mode 4) from `src2`, and copied out (mode 5).
+// A triangle's normals and texture points are in `src2`, the scene's table,
+// but for a clipped one's, which are with the view's words.
+//
+// The card's triangles (`scene_card()` records of them, none where it draws
+// nothing): their records, `SCENE_CARD_RECORD` words each from
+// `scene_records()` in `src1`, and in `tmp` from `scene_ids()` a plane a sample,
+// `scene_stride()` words a row, holding the nearest of them that covers it
+// (`scene_card.wgsl`, which tests the sample by this kernel's own code).
 //
 // A traced reflection is `reflections.rs` and `TileCx::along`, the tree and its
 // triangles in `src0`. A ray's hit is shaded as a fragment but traces nothing:
 // WGSL has no recursion.
 
-const SCENE_TILE: u32 = 16u;
 // Where a material's textures begin, fifteen words each (the texels' place,
 // shape and reading; the two rows that take a corner's coordinates to texels;
 // which set): the base colour's, the metallic-roughness, normal, occlusion and
@@ -28,31 +39,37 @@ const SCENE_AROUND: u32 = 43u;
 const SCENE_BOX: u32 = 8u;
 const SCENE_FACE: u32 = 33u;
 const SCENE_LIGHT: u32 = 16u;
-const SCENE_TRIANGLE: u32 = 44u;
+// A list entry: its triangle; its edges' values at the tile's corner; their
+// slopes, x then y. The entries' boxes lie by themselves, a word each, since a
+// walk reads every one of them and few entries: the box of its pixels in the
+// tile (four bits each: first and last across, first and last down) and, from
+// bit 16, which edges it owns.
+const SCENE_ENTRY: u32 = 10u;
 const SCENE_PI: f32 = 3.14159265358979;
+// No list entry.
+const SCENE_NONE: u32 = 0xffffffffu;
 
 fn scene_m(i: u32) -> f32 {
     return bitcast<f32>(src0[i]);
 }
 
-fn scene_v(i: u32) -> f32 {
-    return bitcast<f32>(src1[i]);
-}
-
-fn scene_v3(i: u32) -> vec3<f32> {
-    return vec3<f32>(scene_v(i), scene_v(i + 1u), scene_v(i + 2u));
+fn scene_word(i: u32) -> u32 {
+    return src1[i];
 }
 
 struct Hit {
     tri: u32, // its record's first word
     mat: u32, // its material's
-    covered: bool,
+    dx: vec3<f32>, // its edges' slopes, x and y; none for a ray's
+    dy: vec3<f32>,
     w: vec3<f32>, // perspective-correct
     sum: f32,
     depth: f32,
     back: bool, // its back is seen
     // Met by a ray: the record is in `src0`, its corners where a view's are.
     traced: bool,
+    normals: u32, // their first word; its texture points follow them
+    tabled: bool, // they are in the scene's table, `src2`
 }
 
 fn scene_t(h: Hit, k: u32) -> f32 {
@@ -66,69 +83,181 @@ fn scene_t3(h: Hit, k: u32) -> vec3<f32> {
     return vec3<f32>(scene_t(h, k), scene_t(h, k + 1u), scene_t(h, k + 2u));
 }
 
-// The triangle of list entry `e` at `d`, the sample's offset in its tile.
-fn scene_hit(e: u32, d: vec2<f32>) -> Hit {
-    let t = scene_lights() * SCENE_LIGHT + src1[e] * SCENE_TRIANGLE;
-    let owns = src1[t + 1u];
-    var v = vec3<f32>(0.0, 0.0, 0.0);
-    var covered = true;
-    for (var k = 0u; k < 3u; k++) {
-        v[k] = scene_v(t + 2u + 2u * k) * d.x + scene_v(t + 3u + 2u * k) * d.y + scene_v(e + 1u + k);
-        covered = covered && (v[k] > 0.0 || (v[k] == 0.0 && ((owns >> k) & 1u) == 1u));
+// Word `k` of the hit's normals and texture points.
+fn scene_f(h: Hit, k: u32) -> f32 {
+    if (h.traced) {
+        return scene_m(h.normals + k);
     }
-    let w = v * scene_v3(t + 8u);
-    let sum = w.x + w.y + w.z;
-    let at = w / sum;
-    return Hit(t, src1[t], covered, at, sum, dot(at, scene_v3(t + 11u)), ((owns >> 3u) & 1u) == 1u, false);
+    if (h.tabled) {
+        return bitcast<f32>(src2[h.normals + k]);
+    }
+    return scene_v(h.normals + k);
 }
 
-fn scene_texel(m: u32, x: i32, y: i32, c: u32) -> f32 {
+// The normal of corner `k`.
+fn scene_n(h: Hit, k: u32) -> vec3<f32> {
+    return vec3<f32>(scene_f(h, 3u * k), scene_f(h, 3u * k + 1u), scene_f(h, 3u * k + 2u));
+}
+
+// Whether entry `e`'s box holds the tile's pixel `p`: no sample of another
+// pixel is its triangle's.
+fn scene_boxed(e: u32, p: vec2<u32>) -> bool {
+    let b = src1[scene_boxes() + e];
+    return p.x >= (b & 15u) && p.x <= ((b >> 4u) & 15u) && p.y >= ((b >> 8u) & 15u) && p.y <= ((b >> 12u) & 15u);
+}
+
+// An entry's edges, read once for all of a pixel's samples.
+fn scene_edges(e: u32) -> SceneEdges {
+    let at = scene_entries() + SCENE_ENTRY * e;
+    return SceneEdges(
+        vec3<f32>(scene_v(at + 4u), scene_v(at + 6u), scene_v(at + 8u)),
+        vec3<f32>(scene_v(at + 5u), scene_v(at + 7u), scene_v(at + 9u)),
+        scene_v3(at + 1u),
+        src1[scene_boxes() + e] >> 16u,
+    );
+}
+
+// The edges' values at `d`, a sample known to be covered.
+fn scene_values(g: SceneEdges, d: vec2<f32>) -> vec3<f32> {
+    return g.x * d.x + g.y * d.y + g.corner;
+}
+
+// The first word of record `i`, of the listed triangles'.
+fn scene_record(i: u32) -> u32 {
+    return scene_lights() * SCENE_LIGHT + i * SCENE_TRIANGLE;
+}
+
+// The triangle of the record at `t` where its edges `g` are `v`.
+fn scene_hit(t: u32, g: SceneEdges, v: vec3<f32>) -> Hit {
+    let flags = src1[t + 1u];
+    let w = scene_weights(t, v);
+    let at = w.xyz;
+    let back = (flags & 1u) == 1u;
+    let tabled = (flags & 2u) == 0u;
+    return Hit(t, src1[t], g.x, g.y, at, w.w, dot(at, scene_v3(t + 5u)), back, false, src1[t + 17u], tabled);
+}
+
+// Whether a solid hit at `depth`, the scene's triangle `number`, stands before
+// the one held: nearer, or as near and earlier.
+fn scene_nearer(depth: f32, number: u32, found: bool, held: f32, at: u32) -> bool {
+    return !found || depth < held || (depth == held && number < at);
+}
+
+// The texel at (x, y) of the picture from word `first`, `w` texels a row of
+// `stride` words: its `ch` channels, and its alpha where it has one, else 1.
+fn scene_texel(first: u32, w: u32, stride: u32, ch: u32, has_alpha: bool, x: i32, y: i32) -> vec4<f32> {
+    let o = first + (u32(y) * w + u32(x)) * stride;
+    // No component by a number: a vector so indexed leaves the registers.
+    var v = vec4<f32>(scene_m(o), 0.0, 0.0, 1.0);
+    if (ch == 3u) {
+        v.y = scene_m(o + 1u);
+        v.z = scene_m(o + 2u);
+    }
+    if (has_alpha) {
+        v.w = scene_m(o + ch);
+    }
+    return v;
+}
+
+// Bilinear's two weights on one axis where it is not widened, normalised as
+// `gather_axis` does: `first` is the first tap of the sample at `s`.
+fn scene_tent(s: f32, first: i32) -> vec2<f32> {
+    let a = gather_weight(1u, s - f32(first));
+    let b = gather_weight(1u, s - f32(first + 1));
+    let sum = a + b;
+    return vec2<f32>(a / sum, b / sum);
+}
+
+// Whether every texel read at `at` is clear, told by the marks of their blocks
+// (`scene_clear.wgsl`), which lie after the texels; false where the reading
+// spans more than two blocks an axis, which is not looked into.
+fn scene_clear(m: u32, at: vec2<f32>, scale: vec2<f32>, hi: vec2<i32>) -> bool {
+    let kernel = src0[m + 5u];
+    let reach = vec2<i32>(gather_reach(kernel, scale.x), gather_reach(kernel, scale.y));
+    let middle = vec2<i32>(floor(at - 0.5));
+    let a = vec2<u32>(clamp(middle - reach + 1, vec2<i32>(0, 0), hi)) / 8u;
+    let b = vec2<u32>(clamp(middle + reach, vec2<i32>(0, 0), hi)) / 8u;
+    if (any(b - a > vec2<u32>(1u, 1u))) {
+        return false;
+    }
     let w = src0[m + 1u];
-    return scene_m(src0[m] + (u32(y) * w + u32(x)) * src0[m + 3u] + c);
+    let marks = src0[m] + w * src0[m + 2u] * src0[m + 3u];
+    let across = (w + 7u) / 8u;
+    let top = marks + a.y * across;
+    let low = marks + b.y * across;
+    return (src0[top + a.x] | src0[top + b.x] | src0[low + a.x] | src0[low + b.x]) == 0u;
 }
 
 // `warp::PointSampler` on the texture whose words are at `m`: straight
 // colour, alpha.
 fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
-    let hi = vec2<i32>(i32(src0[m + 1u]) - 1, i32(src0[m + 2u]) - 1);
+    let first_word = src0[m];
+    let w = src0[m + 1u];
+    let hi = vec2<i32>(i32(w) - 1, i32(src0[m + 2u]) - 1);
     let stride = src0[m + 3u];
-    let has_alpha = src0[m + 4u] == 1u;
+    let has_alpha = src0[m + 4u] != 0u;
     let ch = select(stride, stride - 1u, has_alpha);
     let kernel = src0[m + 5u];
-    var c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    var c: vec4<f32>;
     if (kernel == 0u) {
         let x = clamp(i32(floor(at.x)), 0, hi.x);
         let y = clamp(i32(floor(at.y)), 0, hi.y);
-        for (var k = 0u; k < ch; k++) {
-            c[k] = scene_texel(m, x, y, k);
-        }
-        if (has_alpha) {
-            c.w = scene_texel(m, x, y, ch);
-            if (c.w > GATHER_EPSILON) {
-                c = vec4<f32>(c.xyz / c.w, c.w);
-            }
+        c = scene_texel(first_word, w, stride, ch, has_alpha, x, y);
+        if (has_alpha && c.w > GATHER_EPSILON) {
+            c = vec4<f32>(c.xyz / c.w, c.w);
         }
     } else {
-        var wx: array<f32, 48>;
-        var wy: array<f32, 48>;
-        let ax = gather_axis(kernel, at.x - 0.5, scale.x, &wx);
-        let ay = gather_axis(kernel, at.y - 0.5, scale.y, &wy);
+        if (src0[m + 4u] == 2u && scene_clear(m, at, scale, hi)) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
         var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-        for (var j = 0; j < ay.n; j++) {
-            let y = clamp(ay.first + j, 0, hi.y);
-            var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-            for (var i = 0; i < ax.n; i++) {
-                let x = clamp(ax.first + i, 0, hi.x);
-                var v = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-                for (var k = 0u; k < ch; k++) {
-                    v[k] = scene_texel(m, x, y, k);
+        if (kernel == 1u && all(scale <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE))) {
+            // A texture at about its own size, or larger: two taps an axis.
+            let s = at - 0.5;
+            let first = vec2<i32>(floor(s));
+            let low = clamp(first, vec2<i32>(0, 0), hi);
+            let high = clamp(first + 1, vec2<i32>(0, 0), hi);
+            let wx = scene_tent(s.x, first.x);
+            let wy = scene_tent(s.y, first.y);
+            let top = wx.x * scene_texel(first_word, w, stride, ch, has_alpha, low.x, low.y)
+                + wx.y * scene_texel(first_word, w, stride, ch, has_alpha, high.x, low.y);
+            let bottom = wx.x * scene_texel(first_word, w, stride, ch, has_alpha, low.x, high.y)
+                + wx.y * scene_texel(first_word, w, stride, ch, has_alpha, high.x, high.y);
+            sum = wy.x * top + wy.y * bottom;
+        } else if (kernel == 1u) {
+            // Bilinear made smaller: each weight worked out where it is used
+            // (`gather_tent_group`), which costs less than a table of them.
+            let f = vec2<f32>(gather_widening(scale.x), gather_widening(scale.y));
+            let s = at - 0.5;
+            let taps = gather_tent_taps(s, f);
+            let first = taps.xy;
+            let n = taps.zw;
+            let across = gather_tent_sum(s.x, first.x, n.x, f.x);
+            let down = gather_tent_sum(s.y, first.y, n.y, f.y);
+            for (var j = 0; j < n.y; j++) {
+                let y = clamp(first.y + j, 0, hi.y);
+                var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                for (var i = 0; i < n.x; i++) {
+                    let x = clamp(first.x + i, 0, hi.x);
+                    let wx = gather_weight(1u, (s.x - f32(first.x + i)) / f.x) / across;
+                    line += wx * scene_texel(first_word, w, stride, ch, has_alpha, x, y);
                 }
-                if (has_alpha) {
-                    v.w = scene_texel(m, x, y, ch);
-                }
-                line += wx[i] * v;
+                sum += gather_weight(1u, (s.y - f32(first.y + j)) / f.y) / down * line;
             }
-            sum += wy[j] * line;
+        } else {
+            var wx: array<f32, 48>;
+            var wy: array<f32, 48>;
+            let ax = gather_axis(kernel, at.x - 0.5, scale.x, &wx);
+            let ay = gather_axis(kernel, at.y - 0.5, scale.y, &wy);
+            for (var j = 0; j < ay.n; j++) {
+                let y = clamp(ay.first + j, 0, hi.y);
+                var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+                for (var i = 0; i < ax.n; i++) {
+                    let x = clamp(ax.first + i, 0, hi.x);
+                    line += wx[i] * scene_texel(first_word, w, stride, ch, has_alpha, x, y);
+                }
+                sum += wy[j] * line;
+            }
         }
         c = vec4<f32>(sum.xyz, 1.0);
         if (has_alpha) {
@@ -160,8 +289,8 @@ fn scene_wrap(v: f32, len: f32, mode: u32) -> f32 {
 // Corner `k` of the hit's triangle in the set the texture at `m` reads, scaled and
 // turned into its texels but not yet moved.
 fn scene_turned(h: Hit, m: u32, k: u32) -> vec2<f32> {
-    let at = 32u + 4u * k + 2u * src0[m + 14u];
-    let p = vec2<f32>(scene_t(h, at), scene_t(h, at + 1u));
+    let at = 9u + 4u * k + 2u * src0[m + 14u];
+    let p = vec2<f32>(scene_f(h, at), scene_f(h, at + 1u));
     return vec2<f32>(
         scene_m(m + 8u) * p.x + scene_m(m + 9u) * p.y,
         scene_m(m + 11u) * p.x + scene_m(m + 12u) * p.y,
@@ -187,14 +316,15 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
     let c = scene_corner(h, m, 2u);
     let u = vec3<f32>(a.x, b.x, c.x);
     let v = vec3<f32>(a.y, b.y, c.y);
-    // A ray reads textures at their own texels: it has no next pixel.
+    // A ray reads textures at their own texels: it has no next pixel. Nearest
+    // (kernel 0) reads no scale.
     var scale = vec2<f32>(1.0, 1.0);
-    if (!h.traced) {
-        let iw = scene_v3(t + 8u);
+    if (!h.traced && src0[m + 5u] != 0u) {
+        let iw = scene_v3(t + 2u);
         // The weights a pixel right and a pixel down, less these: worked out
         // as the change itself.
-        let px = vec3<f32>(scene_v(t + 2u), scene_v(t + 4u), scene_v(t + 6u)) * iw;
-        let py = vec3<f32>(scene_v(t + 3u), scene_v(t + 5u), scene_v(t + 7u)) * iw;
+        let px = h.dx * iw;
+        let py = h.dy * iw;
         let sx = px.x + px.y + px.z;
         let sy = py.x + py.y + py.z;
         let wx = (px - h.w * sx) / (h.sum + sx);
@@ -235,8 +365,8 @@ fn scene_window(reach: f32, d: f32) -> f32 {
 // Texture points may be in any positive scale along each axis: only their
 // directions count. The offset is left out, where f32 would lose a difference.
 fn scene_bent(h: Hit, m: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<f32> {
-    let e1 = scene_t3(h, 17u) - scene_t3(h, 14u);
-    let e2 = scene_t3(h, 20u) - scene_t3(h, 14u);
+    let e1 = scene_t3(h, 11u) - scene_t3(h, 8u);
+    let e2 = scene_t3(h, 14u) - scene_t3(h, 8u);
     let first = scene_turned(h, m, 0u);
     let d1 = scene_turned(h, m, 1u) - first;
     let d2 = scene_turned(h, m, 2u) - first;
@@ -397,8 +527,8 @@ fn scene_around_light(e: u32, n: vec3<f32>, off: vec3<f32>, roughness: f32, diff
 // every point relative to the views' one origin.
 fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> SceneSurface {
     let m = h.mat;
-    let at = h.w.x * scene_t3(h, 14u) + h.w.y * scene_t3(h, 17u) + h.w.z * scene_t3(h, 20u);
-    var n = scene_unit(h.w.x * scene_t3(h, 23u) + h.w.y * scene_t3(h, 26u) + h.w.z * scene_t3(h, 29u));
+    let at = h.w.x * scene_t3(h, 8u) + h.w.y * scene_t3(h, 11u) + h.w.z * scene_t3(h, 14u);
+    var n = scene_unit(h.w.x * scene_n(h, 0u) + h.w.y * scene_n(h, 1u) + h.w.z * scene_n(h, 2u));
     if (src0[m + SCENE_NORMAL + 1u] != 0u) {
         n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
@@ -603,9 +733,9 @@ fn scene_along(origin: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
             }
             break;
         }
-        // A leaf's corners, normals and texture points lie 11 words before
-        // where a view's record has them.
-        let h = Hit(met.record - 11u, src0[met.record], true, met.w, 1.0, met.t, met.back, true);
+        // A leaf's corners lie 5 words before where a view's record has
+        // them; its normals and texture points follow them.
+        let h = Hit(met.record - 5u, src0[met.record], vec3<f32>(0.0), vec3<f32>(0.0), met.w, 1.0, met.t, met.back, true, met.record + 12u, false);
         let mode = src0[h.mat + 4u];
         let c = scene_colour(h);
         if (mode == 1u && c.w < scene_m(h.mat + 5u)) {
@@ -681,82 +811,217 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
     return back;
 }
 
-fn body(i: u32, x: i32, y: i32) {
-    let on = out_desc();
-    var px = vec2<u32>(u32(x - on.x), u32(y - on.y));
-    if (scene_mode() == 3u) {
-        px = vec2<u32>(i % scene_size(), i / scene_size());
-    }
-    let tile = px / SCENE_TILE;
-    let d = vec2<f32>(px - tile * SCENE_TILE) + scene_offset();
-    let list = scene_lists() + tile.y * scene_across() + tile.x;
-    let first = scene_entries() + 4u * src1[list];
-    let last = scene_entries() + 4u * src1[list + 1u];
+// How far from 1 an opaque texel's sampled alpha may round: eight steps.
+const OPAQUE_ROUNDING: f32 = 4.8e-7;
 
-    var found = false;
-    var nearest: Hit;
-    for (var e = first; e < last; e += 4u) {
-        let h = scene_hit(e, d);
-        let mode = src0[h.mat + 4u];
-        if (!h.covered || mode == 2u || (found && h.depth >= nearest.depth)) {
-            continue;
-        }
-        if (mode == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
-            continue;
-        }
-        nearest = h;
-        found = true;
-    }
-    if (scene_mode() == 1u || scene_mode() == 3u) {
-        let depth = select(scene_empty(), nearest.depth, found);
-        if (scene_mode() == 3u) {
-            tmp[scene_first() + i] = depth;
-        } else {
-            dst[i] = depth;
-        }
+// Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
+// pixels in blocks of 8 by 4, so the threads a device runs as one see the same
+// few triangles.
+fn scene_pixel(t: u32) -> vec2<u32> {
+    let tile = t / (SCENE_TILE * SCENE_TILE);
+    let k = t % (SCENE_TILE * SCENE_TILE);
+    let inner = vec2<u32>((k & 7u) | ((k >> 2u) & 8u), ((k >> 3u) & 3u) | ((k >> 4u) & 12u));
+    return vec2<u32>(tile % scene_across(), tile / scene_across()) * SCENE_TILE + inner;
+}
+
+fn body(t: u32, _x: i32, _y: i32) {
+    if (scene_mode() == 4u) {
+        tmp[t] = bitcast<f32>(src2[t]);
         return;
     }
-    var c: vec4<f32>;
-    if (found) {
-        c = vec4<f32>(scene_fragment(nearest).xyz, 1.0);
-    } else {
-        c = scene_behind(vec2<f32>(px) + scene_offset());
+    if (scene_mode() == 5u) {
+        dst[t] = tmp[t];
+        return;
     }
-    // Lists are in scene order, so of equal depths the first entry not yet
-    // laid is next.
-    var laid_depth = 0.0;
-    var laid = 0u;
-    loop {
-        var some = false;
-        var next: Hit;
-        var next_entry = 0u;
-        for (var e = first; e < last; e += 4u) {
-            let h = scene_hit(e, d);
-            if (!h.covered || src0[h.mat + 4u] != 2u || (found && h.depth >= nearest.depth)) {
+    let on = out_desc();
+    let px = scene_pixel(t);
+    let size = select(vec2<u32>(on.w, on.h), vec2<u32>(scene_size(), scene_size()), scene_mode() == 3u);
+    if (any(px >= size)) {
+        return;
+    }
+    let i = px.y * size.x + px.x;
+    let tile = px / SCENE_TILE;
+    let inner = px - tile * SCENE_TILE;
+    let corner = vec2<f32>(inner);
+    // A tile's solid entries, then its blended ones.
+    let list = scene_lists() + 2u * (tile.y * scene_across() + tile.x);
+    let first = src1[list];
+    let blended = src1[list + 1u];
+    let last = src1[list + 2u];
+
+    let n = on.w * on.h;
+    // The samples are added in order to what the views before left.
+    var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    if (scene_mode() == 0u) {
+        sum = vec4<f32>(dst[3u * i], dst[3u * i + 1u], dst[3u * i + 2u], dst[3u * n + i]);
+    }
+    // Four samples at a time, so what is kept of each stays in registers.
+    for (var four = 0u; four < scene_taps(); four += 4u) {
+        let taps = min(scene_taps() - four, 4u);
+        // Each sample's nearest solid fragment: whether it has one, its depth,
+        // its number among the scene's triangles, and where it is found again:
+        // a list entry, or the record of one of the card's.
+        var found = vec4<bool>(false, false, false, false);
+        var carded = vec4<bool>(false, false, false, false);
+        var nearest: vec4<u32>;
+        var numbers: vec4<u32>;
+        var depth: vec4<f32>;
+        var v: vec3<f32>;
+        if (scene_card() > 0u) {
+            for (var s = 0u; s < taps; s++) {
+                let plane = scene_ids() + (four + s) * scene_stride() * on.h;
+                let mark = bitcast<u32>(tmp[plane + px.y * scene_stride() + px.x]);
+                if (mark == 0u) {
+                    continue;
+                }
+                // The pass has tested the sample: the nearest of the card's.
+                let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
+                let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                let h = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s)));
+                depth[s] = h.depth;
+                numbers[s] = src1[r + 18u];
+                nearest[s] = r;
+                found[s] = true;
+                carded[s] = true;
+            }
+        }
+        for (var e = first; e < blended; e++) {
+            if (!scene_boxed(e, inner)) {
                 continue;
             }
-            let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e > laid);
-            if (waits && (!some || h.depth > next.depth)) {
-                next = h;
-                next_entry = e;
-                some = true;
+            let g = scene_edges(e);
+            let r = scene_record(src1[scene_entries() + SCENE_ENTRY * e]);
+            for (var s = 0u; s < taps; s++) {
+                if (!scene_covers(g, corner + scene_tap(four + s), &v)) {
+                    continue;
+                }
+                let h = scene_hit(r, g, v);
+                let number = src1[r + 18u];
+                if (!scene_nearer(h.depth, number, found[s], depth[s], numbers[s])) {
+                    continue;
+                }
+                if (src0[h.mat + 4u] == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
+                    continue;
+                }
+                depth[s] = h.depth;
+                numbers[s] = number;
+                nearest[s] = e;
+                found[s] = true;
+                carded[s] = false;
             }
         }
-        if (!some) {
-            break;
+        // A depth is of one sample.
+        if (scene_mode() == 1u || scene_mode() == 3u) {
+            let seen = select(scene_empty(), depth.x, found.x);
+            if (scene_mode() == 3u) {
+                tmp[scene_first() + i] = seen;
+            } else {
+                dst[i] = seen;
+            }
+            return;
         }
-        let f = scene_fragment(next);
-        c = vec4<f32>(f.xyz * f.w, f.w) + c * (1.0 - f.w);
-        laid_depth = next.depth;
-        laid = next_entry;
+        for (var s = 0u; s < taps; s++) {
+            let d = corner + scene_tap(four + s);
+            let solid = found[s];
+            // From the front back, so that nothing behind what hides it is
+            // shaded: nearer first, of equal depths the later entry (lists are
+            // in scene order, which the CPU lays from the back). A walk of
+            // the blended list keeps the foremost eight that cover the
+            // sample, sorted, in two vectors, so they stay in registers; where
+            // there are more, they are laid and the list is walked again for
+            // what lies behind the last. The nearest solid comes after them.
+            let limit = depth[s];
+            var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+            var through = 1.0;
+            var laid_depth = 0.0;
+            // The entry last laid: past them all before any is.
+            var laid = last;
+            var more = true;
+            while (more && through > 0.0) {
+                var near_e = vec4<u32>(SCENE_NONE);
+                var far_e = vec4<u32>(SCENE_NONE);
+                var near_d = vec4<f32>(0.0);
+                var far_d = vec4<f32>(0.0);
+                more = false;
+                for (var e = blended; e < last; e++) {
+                    if (!scene_boxed(e, inner)) {
+                        continue;
+                    }
+                    let g = scene_edges(e);
+                    if (!scene_covers(g, d, &v)) {
+                        continue;
+                    }
+                    let at = scene_hit(scene_record(src1[scene_entries() + SCENE_ENTRY * e]), g, v).depth;
+                    if (solid && at >= limit) {
+                        continue;
+                    }
+                    if (!(laid == last || at > laid_depth || (at == laid_depth && e < laid))) {
+                        continue;
+                    }
+                    // Its place is before all as far as it, which are earlier
+                    // entries; each of those moves one on, the last of eight
+                    // out.
+                    let a = (near_e == vec4<u32>(SCENE_NONE)) | (near_d >= vec4<f32>(at));
+                    let b = (far_e == vec4<u32>(SCENE_NONE)) | (far_d >= vec4<f32>(at));
+                    more = more || far_e.w != SCENE_NONE;
+                    let after_a = vec4<bool>(false, a.xyz);
+                    let after_b = vec4<bool>(a.w, b.xyz);
+                    let next_e = vec4<u32>(near_e.w, far_e.xyz);
+                    let next_d = vec4<f32>(near_d.w, far_d.xyz);
+                    far_e = select(far_e, select(vec4<u32>(e), next_e, after_b), b);
+                    far_d = select(far_d, select(vec4<f32>(at), next_d, after_b), b);
+                    near_e = select(near_e, select(vec4<u32>(e), vec4<u32>(e, near_e.xyz), after_a), a);
+                    near_d = select(near_d, select(vec4<f32>(at), vec4<f32>(at, near_d.xyz), after_a), a);
+                }
+                // Each in turn from the front of the eight, then the solid.
+                var under = solid && !more;
+                while (through > 0.0 && (near_e.x != SCENE_NONE || under)) {
+                    let e = near_e.x;
+                    let behind = e == SCENE_NONE;
+                    var g: SceneEdges;
+                    var r = nearest[s];
+                    if (behind && carded[s]) {
+                        g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                    } else {
+                        let entry = select(e, r, behind);
+                        g = scene_edges(entry);
+                        r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
+                    }
+                    // The hit again, by the code that found it.
+                    let f = scene_fragment(scene_hit(r, g, scene_values(g, d)));
+                    let alpha = select(f.w, 1.0, behind);
+                    c += through * vec4<f32>(f.xyz * alpha, alpha);
+                    // An opaque picture's alpha is a sum of weights, a few
+                    // roundings off 1.
+                    through = select(through * (1.0 - alpha), 0.0, 1.0 - alpha < OPAQUE_ROUNDING);
+                    if (behind) {
+                        under = false;
+                    } else {
+                        laid_depth = near_d.x;
+                        laid = e;
+                    }
+                    near_e = vec4<u32>(near_e.yzw, far_e.x);
+                    near_d = vec4<f32>(near_d.yzw, far_d.x);
+                    far_e = vec4<u32>(far_e.yzw, SCENE_NONE);
+                    far_d = vec4<f32>(far_d.yzw, 0.0);
+                }
+            }
+            if (!solid && through > 0.0) {
+                c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
+            }
+            let share = c * scene_weight();
+            if (scene_mode() == 2u && four + s == 0u) {
+                sum = share;
+            } else {
+                sum += share;
+            }
+        }
     }
-    let share = c * scene_weight();
-    let n = on.w * on.h;
-    if (scene_mode() == 2u) {
-        put_rgb(i, share.xyz);
-        put_alpha(i, share.w);
-    } else {
-        put_rgb(i, vec3<f32>(dst[3u * i], dst[3u * i + 1u], dst[3u * i + 2u]) + share.xyz);
-        put_alpha(i, dst[3u * n + i] + share.w);
-    }
+    put_rgb(i, sum.xyz);
+    put_alpha(i, sum.w);
+}
+
+// Sample `s`'s place in its pixel.
+fn scene_tap(s: u32) -> vec2<f32> {
+    return vec2<f32>(scene_offsets(2u * s), scene_offsets(2u * s + 1u));
 }

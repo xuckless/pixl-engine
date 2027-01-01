@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::frame_blend::blend_images;
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::time::Time;
 
@@ -65,6 +65,15 @@ impl Op for ShutterIntegrate {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // Marked wherever any sample is; a clear one adds nothing to either sum.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Any(&[0]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {

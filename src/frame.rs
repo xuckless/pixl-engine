@@ -118,6 +118,18 @@ impl FrameSample {
         }
     }
 
+    /// `[kind, shift, mask]` as the device decodes a code: 0 a byte, 1 sixteen
+    /// bits shifted and masked, 2 a half float, 3 a float.
+    pub(crate) fn words(self) -> [u32; 3] {
+        match self {
+            FrameSample::U8 => [0, 0, 0],
+            FrameSample::Low { bits } => [1, 0, u32::from(u16::MAX >> (16 - bits))],
+            FrameSample::High { bits } => [1, u32::from(16 - bits), u32::from(u16::MAX)],
+            FrameSample::F16 => [2, 0, 0],
+            FrameSample::F32 => [3, 0, 0],
+        }
+    }
+
     /// The code at `at` of `row`.
     fn code(self, row: &[u8], at: usize) -> f32 {
         let word = || u16::from_le_bytes([row[at], row[at + 1]]);
@@ -850,6 +862,147 @@ impl MemoryFrame {
             },
             range,
         )
+    }
+}
+
+/// How the device's `frame_unpack` kernel reads a frame's bytes: what
+/// [`MemoryFrame::read`] does, as numbers.
+pub(crate) struct Unpacking {
+    /// [`FrameSample::words`].
+    pub sample: [u32; 3],
+    /// v210's three codes to a word.
+    pub v210: bool,
+    /// Colour samples a pixel, 1 or 3.
+    pub channels: u8,
+    /// `[offset, stride]` in bytes and `[first, step]` in samples, for R, G,
+    /// B (or Y, Cb, Cr, or grey) and then alpha.
+    pub planes: [u32; 16],
+    /// YUV's `(Kr, Kb)`; `None` for RGB and grey.
+    pub weights: Option<[f32; 2]>,
+    /// `[zero, span]` of colour or luma codes.
+    pub luma: [f32; 2],
+    /// `[zero, span]` of chroma codes.
+    pub chroma: [f32; 2],
+    /// `[zero, span]` of alpha codes.
+    pub alpha: [f32; 2],
+    /// Chroma's columns and rows.
+    pub chroma_size: [u32; 2],
+    /// Across and down: 0 not halved, 1 the sample on the first of its two,
+    /// 2 between them.
+    pub sides: [u32; 2],
+    /// [`MemoryFrame::read`] hands on integers at their own depth, so the
+    /// picture stays bounded.
+    pub integers: bool,
+}
+
+impl Unpacking {
+    /// Samples interleaved as they lie, row by row with no padding: grey or
+    /// RGB, then alpha, by `channels` (1 to 4). The rows' bytes fit a `u32`
+    /// where the whole picture binds on a device.
+    pub(crate) fn interleaved(
+        (width, height): (u32, u32),
+        channels: u8,
+        sample: FrameSample,
+        range: SignalRange,
+    ) -> Unpacking {
+        let colour = crate::resize::colour_channels(channels);
+        let stride = width
+            .saturating_mul(u32::from(channels))
+            .saturating_mul(sample.bytes() as u32);
+        let mut planes = [0u32; 16];
+        for (c, slot) in planes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // Slot 3 is the alpha's, the sample after the colour.
+            let first = match c {
+                3 if colour < channels => Some(u32::from(colour)),
+                3 => None,
+                c if c < usize::from(colour) => Some(c as u32),
+                _ => None,
+            };
+            if let Some(first) = first {
+                *slot = [0, stride, first, u32::from(channels)];
+            }
+        }
+        let luma = Scale::of(sample, range, false);
+        let alpha = Scale::of(sample, SignalRange::Full, false);
+        Unpacking {
+            sample: sample.words(),
+            v210: false,
+            channels: colour,
+            planes,
+            weights: None,
+            luma: [luma.zero, luma.span],
+            chroma: [luma.zero, luma.span],
+            alpha: [alpha.zero, alpha.span],
+            chroma_size: [width, height],
+            sides: [0, 0],
+            integers: matches!(sample.bits(), Some(8 | 16)) && range == SignalRange::Full,
+        }
+    }
+}
+
+impl MemoryFrame {
+    /// The frame is validated against its bytes.
+    pub(crate) fn unpacking(&self) -> Unpacking {
+        let (colour, fourth) = self.layout.components();
+        let mut planes = [0u32; 16];
+        let parts = colour.iter().map(Some).chain(std::iter::repeat(None));
+        let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
+        for (slot, part) in planes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(parts.take(3).chain([fourth.as_ref()]))
+        {
+            if let Some(c) = part {
+                let at = self.planes[c.plane];
+                // The bytes fit one binding, so what is cut off here is only
+                // the stride of a plane of one row, which nothing multiplies.
+                *slot = [
+                    at.offset as u32,
+                    at.stride as u32,
+                    c.first as u32,
+                    c.step as u32,
+                ];
+            }
+        }
+        let (sample, range, yuv) = match self.layout {
+            FrameLayout::Rgb { sample, range, .. } | FrameLayout::Grey { sample, range } => {
+                (sample, range, None)
+            }
+            FrameLayout::Yuv {
+                planes,
+                sample,
+                range,
+                matrix,
+                ..
+            } => (sample, range, Some((planes, matrix.weights()))),
+        };
+        let scale = |range, chroma| {
+            let s = Scale::of(sample, range, chroma);
+            [s.zero, s.span]
+        };
+        let chroma = yuv.map_or(FrameChroma::Yuv444, |(planes, _)| planes.chroma());
+        let (cw, ch) = chroma_size(chroma, u64::from(self.width), u64::from(self.height));
+        Unpacking {
+            sample: sample.words(),
+            v210: matches!(yuv, Some((YuvPlanes::V210 { .. }, _))),
+            channels: colour.len() as u8,
+            planes,
+            weights: yuv.map(|(_, (kr, kb))| [kr, kb]),
+            luma: scale(range, false),
+            chroma: scale(range, true),
+            alpha: scale(SignalRange::Full, false),
+            chroma_size: [cw as u32, ch as u32],
+            sides: halved(chroma).map(|side| match side {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            }),
+            integers: yuv.is_none()
+                && matches!(sample.bits(), Some(8 | 16))
+                && range == SignalRange::Full
+                && self.layout.alpha() != PixelAlpha::Premultiplied,
+        }
     }
 }
 

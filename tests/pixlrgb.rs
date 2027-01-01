@@ -148,7 +148,8 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             kind: NodeKind::SourceMetadata(SourceMetadata {
                 source: FileSource::Key("src".into()),
                 input,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

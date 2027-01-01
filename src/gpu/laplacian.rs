@@ -249,7 +249,7 @@ pub(crate) fn after(
         kernel: Kernel::Tone,
         words: tone,
     });
-    Ok(Then {
+    Ok(Then::Steps {
         steps,
         line: Some(format!(
             "tone: highlights {:+.2}, shadows {:+.2}, whites {:+.2}, blacks {:+.2}; weights from a local Laplacian base (depth {n} of {depth}, {} px, σ {sigma}, spacing {spacing}; {built} levels over luma {lo:.4}..{hi:.4})",
@@ -279,7 +279,6 @@ pub(crate) fn read(
         from: Scratchpad::Counters,
         at: SPARE_COUNTERS,
         len: 2,
-        what: "tone's base: the luma's range",
         op: Some(op),
         then: Box::new(move |words| after(&l, range(words), depth, sigma, spacing, &t, tone)),
     }
@@ -452,15 +451,15 @@ mod tests {
             base: None,
         };
         let then = after(&l, range(&counters), depth, 0.1, 0.05, &tone, vec![1]).unwrap();
-        for s in &then.steps {
+        let Then::Steps { steps, line } = then else {
+            panic!("the range plans the rest");
+        };
+        for s in &steps {
             run(s, &mut planes, &mut counters, &mut px);
         }
         let base = l.base() as usize;
         let n = (window.width * window.height) as usize;
-        (
-            planes[base..base + n].to_vec(),
-            then.line.unwrap_or_default(),
-        )
+        (planes[base..base + n].to_vec(), line.unwrap_or_default())
     }
 
     fn cpu(frame: &[f32], fw: usize, window: Window, depth: u32) -> Vec<f32> {

@@ -29,17 +29,116 @@
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.
 
+### Faster: the same picture
+
+* **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
+  frame of many triangles in less time.
+* **Straight edges:** a path's straight side is one edge however long, not a piece every
+  two pixels, so shapes, letters and extruded text have far fewer to walk.
+* **Zooming a drawing:** a gradient is painted only where its shape can show, not
+  over the whole page.
+* **With a render cache, only what changed is made again:** a source's whole picture is
+  kept and panned over; `Retouch` reruns the steps from the last change; a moved camera
+  reuses the scene's faces, materials, shadow maps and reflection tree.
+* **A dab on a layer no longer redraws the layers under it:** with a render cache they
+  are drawn once, whole, and each dab's part is cut from that picture.
+* **Shapes, strokes, text and layers** that are only composited are made around their own
+  outline, and a path is flattened once.
+* **3D:** a frame is prepared on the caller's threads, its tiles filled by runs of
+  triangles. On the GPU a triangle is read only where it covers, a pixel's samples are
+  taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
+  back to the host.
+* **A moving camera costs less:** each vertex is projected once.
+* **Blurs on the GPU** (feathered masks, dehaze, guided filters) read memory along rows.
+* **Denoise on the GPU** measures the noise there and reads back a few numbers, not the
+  picture; with a render cache a dragged strength reads nothing back.
+* **`PixelSource`, `Still` and `RasterImage` run on the GPU** where placed there; their
+  samples go up once, so a zoom uploads nothing. An ICC profile keeps them on the CPU.
+* **Grades on the GPU take fewer passes:** a picture's three channels are blurred together,
+  and ops that touch different planes share a pass. With a render cache a drag starts
+  again from the picture before the op dragged, and Dehaze keeps the light it found.
+* **See-through 3D layers** are gathered in one walk a sample, eight at a time, not one a
+  layer.
+* **Layers on the GPU share a pass:** masked, moved and in any blend, up to six pictures and
+  masks a pass, and a cached picture under them is no longer copied first.
+* **Shapes seen through clips, filled and stroked, or filled with a gradient** are drawn with
+  the plain ones in one pass on the GPU.
+* **Zooming and panning vector art and text:** a path's tiles are fixed to the page, so a zoom
+  sorts nothing again until it has doubled and a pan never does; with a render cache the
+  paths' words stay on the GPU, and only new ones go up.
+* **Pictures on a zoomed page** that are read on the CPU (an ICC profile's) go to the GPU once
+  and are resized there, not resized on the CPU and uploaded at every step.
+* **Opening the GPU** compiles nothing, 0.2 s in place of 14 with an empty driver cache (RTX
+  5060): a render compiles the kernels it is the first to need, and `GpuSession::prepare`
+  (`gpu_prepare` in C) compiles the rest on threads the caller gives.
+* **Large graphs:** a render borrows each node's payload, no longer copying it, asks a node's
+  ports and validity once, and writes a field's name only to refuse it. A value a zoom cannot
+  change (an outline, laid out text, a transform) is found again at every scale.
+* **A picture is made only where it has paint**, through a move, a 3D pose, a mask, a blur, a
+  crop, a brush or a grade: a small shape on a large page costs its own size
+  (`Op::takes_short`, `Op::moved`).
+* **3D layers and textures on the GPU** read only the texels that weigh anything, and pass
+  over the clear parts of a picture.
+* **Fixed: a comp layer's mask moved** when a layer below it hung over the canvas's edge. A
+  mask of shapes alone is also kept while the layers below change.
+* **The heal brush solves faster:** its preconditioner is 32-bit, the answer and its stop
+  test still 64-bit, and a spot moved without changing its shape only solves.
+* **Zooming pages and drawings:** shapes are prepared on all the caller's threads, outlines
+  and glyph runs are no longer made again at each scale, and a render walks its nodes
+  with far fewer lookups and allocations.
+* **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
+  camera no longer makes the host project and bin them.
+* **A mesh outside the view costs next to nothing:** it is not projected, and a
+  triangle off the picture is not uploaded.
+* **A run of moved layers is drawn by one GPU command.**
+* **A moved or scaled picture is sampled for less on the GPU:** each texel is looked up
+  once, and Bilinear has no tables. Copies and the check of each finished picture too.
+* **Paths laid one over another are drawn by one command,** and with a render cache one
+  that stands still is not worked out again.
+* **A stack of layers is drawn on one picture on the GPU,** made at its final size, not copied
+  larger step by step.
+* **A picture wholly under an opaque one is not made:** a layer or a track laid plainly
+  over all that is asked of it hides what is under it, where the source states its
+  frames: the lower track of a timeline is not decoded.
+* **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
+  GPU feather is now the CPU's bit for bit.
+* **Dehaze on the GPU reads back the pixels it measures, not the picture.**
+* **GPU layers** hold six weights an axis where nothing is made smaller.
+* **GPU memory:** a render reuses its buffers by size, and an upload neither submits nor
+  copies twice.
+* **GPU checks:** with a render cache, a picture is checked when it is an output, read on
+  the host, or first read from the cache, not each time one is made. A report lists the
+  checks that ran.
+* A heal is solved by one set of threads, and a node that did not change is not written
+  out as JSON for each render.
+* **A heal takes fewer cycles:** conjugate gradients preconditioned by the multigrid
+  cycle, to the same tolerance.
+* **Less work every frame:** blends, grades and frames in a built-in colour space build
+  no colour profile after the first, and a graph of many nodes is planned with fewer
+  lookups and no names it does not use.
+
 ### Changed: a picture may differ
 
 * A vector layer in an auto layout hugs its shape, not its canvas.
+* A closed stroke with a width profile covers what any part of its path reaches with
+  its own width, as an open one does: no seam where two sides are as near.
 * A butt end of a stroke is antialiased, and dashes stay open at a curve's joints:
   they used to fill a gap shorter than the stroke is wide.
 * Below full scale every picture and every length in pixels is made at that scale, so
   a small preview shows what the full picture does. A crop there cuts the same part.
 * A warp or a push on text spans its letters, on a styled shape its shadow too.
+* **A picture given a new alpha** (`SetAlpha`) and then composited shows wherever the new
+  alpha does; it was cut to where the old one was.
 
 ### Breaking
 
+* `FrameProvider` has one more required method, `describes`: every frame's
+  `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
+  differs from it is refused by `key`.
+* `Op::brings_picture` is `Op::brings`, which says whether the picture comes `Whole` or
+  in `Part`; `Op::pictures` says what a node does with the samples of one.
+* `Node::kind` is a `graph::Kind`: build it with `.into()` and match on `&*node.kind`.
+* `Value::Geometry` holds a `graph::Geometry`.
 * `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
   sampler states `coordinates`, and a mesh `second_uvs`.
 * Two variables of one name in a set of tokens are refused.

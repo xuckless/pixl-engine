@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::apply::FloatFrame;
 use crate::color::hdr::primaries_of_space;
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColourSource, ColourSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
+use crate::color::{Cicp, ColourSource, ColourSpaceRef, Resolved, cms, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
     ColourState, EvalCx, ImagePlanes, ImageValue, Inputs, Pixels, PlanCx, Rect, Referred,
@@ -205,6 +205,103 @@ pub(crate) enum Decoded {
     Float(FloatFrame),
 }
 
+/// The chromaticities of what enters: the named space's, else its CICP
+/// code's.
+pub(crate) fn source_primaries(
+    known: Option<&ColourSpaceRef>,
+    resolved: &Resolved,
+) -> Option<[[f64; 2]; 3]> {
+    known.and_then(primaries_of_space).or_else(|| {
+        resolved
+            .cicp
+            .and_then(|c| crate::color::hdr::primaries_of_code(c.primaries))
+    })
+}
+
+/// A frame's own primaries `p` into the working space, as the image carries
+/// them for a per-channel stage (pitfall 32).
+pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
+    pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32))
+}
+
+/// A developed RAW's camera → frame matrix, moved on to PixlRGB through the
+/// frame's primaries `p`; a frame whose space names none keeps no planes.
+pub(crate) fn entered_planes(
+    meta: &crate::metadata::Meta,
+    p: Option<[[f64; 2]; 3]>,
+) -> ImagePlanes {
+    match (meta.camera_planes, p) {
+        (Some(c), Some(p)) => ImagePlanes::Camera(crate::metadata::CameraPlanes {
+            to_frame: c
+                .to_working(pixlrgb::from_primaries(p))
+                .map(|r| r.map(|v| v as f32)),
+            clipped_pixels: c.clipped_pixels,
+        }),
+        (Some(_), None) | (None, _) => ImagePlanes::Frame,
+    }
+}
+
+/// The colour state [`ingest`] gives a signal described by `resolved` and
+/// entered as `colour` says, `float` when its samples are `f32`, `peak_nits`
+/// the file's own MaxCLL; of an HDR signal, also its CICP and the peak it is
+/// decoded at. An HLG signal with no display peak is refused by `field`.
+pub(crate) fn entered(
+    resolved: &Resolved,
+    colour: &SourceColour,
+    peak_nits: Option<f32>,
+    float: bool,
+    field: &str,
+) -> Result<(ColourState, Option<(Cicp, f32)>), PixlError> {
+    let display = |headroom_nits, unbounded| ColourState {
+        headroom_nits,
+        referred: Referred::Display,
+        unbounded,
+    };
+    if !resolved.is_hdr() {
+        return Ok((display(None, float), None));
+    }
+    let cicp = resolved
+        .cicp
+        .ok_or_else(|| PixlError::invariant(field, "an HDR description without CICP"))?;
+    let hlg = cicp.transfer == 18;
+    let peak = match (hlg, colour) {
+        (true, SourceColour::Hlg { display_peak_nits }) => *display_peak_nits,
+        (true, SourceColour::Embedded | SourceColour::Stated { .. }) => {
+            return Err(PixlError::invalid(
+                field,
+                "the source is HLG, whose OOTF is evaluated for a display peak — state SourceColour::Hlg",
+            ));
+        }
+        // PQ's range: 10 000 cd/m².
+        (
+            false,
+            SourceColour::Embedded | SourceColour::Stated { .. } | SourceColour::Hlg { .. },
+        ) => crate::color::master::MAX_NITS,
+    };
+    let headroom = if hlg { peak } else { peak_nits.unwrap_or(peak) };
+    Ok((display(Some(headroom), true), Some((cicp, peak))))
+}
+
+/// [`entered`]'s state, from a picture's description alone: what a source of
+/// `channels` (1 or 3) states of it before making it. `None` when ingest would
+/// refuse the description, and for an applied gain map, which is not stated.
+pub(crate) fn stated_colour(
+    colour: &SourceColour,
+    meta: &crate::metadata::Meta,
+    channels: u8,
+    float: bool,
+) -> Option<ColourState> {
+    if meta.linear_hdr {
+        return None;
+    }
+    let resolved = colour.resolve(meta, "colour").ok()?;
+    if !resolved.is_hdr() {
+        cms::check_embedded(&resolved, channels, "colour", "").ok()?;
+    }
+    let (state, _) = entered(&resolved, colour, meta.peak_nits, float, "colour").ok()?;
+    Some(state)
+}
+
 /// The one way into the graph: decoded samples → linear PixlRGB with
 /// 1.0 = SDR white (203 cd/m²), alpha split into its own plane.
 ///
@@ -282,7 +379,6 @@ pub(crate) fn ingest(
         ));
     }
     let resolved = colour.resolve(&meta, field)?;
-    let grey = colour_ch == 1;
     // The built-in space these pixels are, when PIXL can name one: a stated
     // space, or an embedded PixlRGB profile byte for byte (a Scene frame's),
     // as in `color::apply`'s egress. A CICP description names primaries too.
@@ -292,55 +388,22 @@ pub(crate) fn ingest(
         Some(_) => None,
         None => resolved.space.clone(),
     };
-    let primaries = known.as_ref().and_then(primaries_of_space).or_else(|| {
-        resolved
-            .cicp
-            .and_then(|c| crate::color::hdr::primaries_of_code(c.primaries))
-    });
-    // The frame's own primaries into the working space, carried on the
-    // image for a per-channel stage (pitfall 32).
-    let frame_primaries =
-        primaries.map(|p| pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32)));
-    // A developed RAW's camera → frame matrix, moved on to PixlRGB through
-    // the frame's primaries; a frame whose space names none keeps no planes.
-    let planes = match (meta.camera_planes, primaries) {
-        (Some(c), Some(p)) => ImagePlanes::Camera(crate::metadata::CameraPlanes {
-            to_frame: c
-                .to_working(pixlrgb::from_primaries(p))
-                .map(|r| r.map(|v| v as f32)),
-            clipped_pixels: c.clipped_pixels,
-        }),
-        (Some(_), None) | (None, _) => ImagePlanes::Frame,
+    let primaries = source_primaries(known.as_ref(), &resolved);
+    let frame_primaries = primaries.map(carried);
+    let planes = entered_planes(&meta, primaries);
+    let float = match &decoded {
+        Decoded::Image(img) => img.depth == Depth::F32,
+        Decoded::Float(f) => f.source_depth == Depth::F32,
     };
-    if resolved.is_hdr() {
-        let cicp = resolved
-            .cicp
-            .ok_or_else(|| PixlError::invariant(field, "an HDR description without CICP"))?;
-        let hlg = cicp.transfer == 18;
-        let peak = match (hlg, colour) {
-            (true, SourceColour::Hlg { display_peak_nits }) => *display_peak_nits,
-            (true, SourceColour::Embedded | SourceColour::Stated { .. }) => {
-                return Err(PixlError::invalid(
-                    field,
-                    "the source is HLG, whose OOTF is evaluated for a display peak — state SourceColour::Hlg",
-                ));
-            }
-            // PQ's range: 10 000 cd/m².
-            (
-                false,
-                SourceColour::Embedded | SourceColour::Stated { .. } | SourceColour::Hlg { .. },
-            ) => crate::color::master::MAX_NITS,
-        };
+    // A float file is unbounded; a reconstructed JPEG is 8-bit picture data
+    // made in float, and any step takes it.
+    let (state, hdr) = entered(&resolved, colour, meta.peak_nits, float, field)?;
+    if let Some((cicp, peak)) = hdr {
         let Decoded::Image(img) = decoded else {
             return Err(PixlError::unsupported(
                 "a float frame from an hdr source",
                 "a PQ/HLG source enters from its decoded signal",
             ));
-        };
-        let headroom = if hlg {
-            peak
-        } else {
-            img.meta.peak_nits.unwrap_or(peak)
         };
         let (samples, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);
         let lin = crate::color::apply::hdr_signal_to_working(
@@ -351,7 +414,7 @@ pub(crate) fn ingest(
             colour_ch,
             Pixels::Cpu(lin),
             alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
-            display(Some(headroom), true),
+            state,
         )
         .on_primaries(frame_primaries.unwrap_or([
             [1.0, 0.0, 0.0],
@@ -365,69 +428,45 @@ pub(crate) fn ingest(
         field,
         "state what the pixels are with SourceColour::Stated",
     )?;
-    let profile = cms::source_profile(&resolved, grey)?;
-    let frame =
-        match decoded {
-            Decoded::Image(img) if img.depth == Depth::F32 => {
-                FloatFrame::from_f32_image(img, threads)
-            }
-            Decoded::Image(img) => {
-                let (samples, alpha) = if resize::has_alpha(img.channels) {
-                    let (samples, alpha) =
-                        resize::split_alpha(&img.data, img.channels, img.depth, threads);
-                    (samples.into_owned(), alpha)
-                } else {
-                    (img.data, None)
-                };
-                let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
-                    match &known {
-                        Some(k) => cms::to_linear_f32(
-                            piece,
-                            colour_ch,
-                            img.depth,
-                            &profile,
-                            Some(k),
-                            threads,
-                        ),
-                        None => cms::embedded_to_linear_f32(
-                            piece, colour_ch, img.depth, &profile, threads,
-                        ),
-                    }
-                })?;
-                return Ok(ImageValue::new(
-                    rect,
-                    colour_ch,
-                    Pixels::Cpu(lin),
-                    alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
-                    display(None, false),
-                )
-                .on_planes(planes)
-                .on_primaries(frame_primaries.unwrap_or([
-                    [1.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                ])));
-            }
-            Decoded::Float(f) => f,
-        };
-    // A float file is unbounded; a reconstructed JPEG is 8-bit picture data
-    // made in float, and any step takes it.
-    let unbounded = frame.source_depth == Depth::F32;
+    // A stated space PIXL defines builds no profile: this runs each frame.
+    let entry = cms::Entry::of(&resolved, known.as_ref(), colour_ch)?;
+    let frame = match decoded {
+        Decoded::Image(img) if img.depth == Depth::F32 => FloatFrame::from_f32_image(img, threads),
+        Decoded::Image(img) => {
+            let (samples, alpha) = if resize::has_alpha(img.channels) {
+                let (samples, alpha) =
+                    resize::split_alpha(&img.data, img.channels, img.depth, threads);
+                (samples.into_owned(), alpha)
+            } else {
+                (img.data, None)
+            };
+            let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
+                entry.linearise(piece, colour_ch, img.depth, threads)
+            })?;
+            return Ok(ImageValue::new(
+                rect,
+                colour_ch,
+                Pixels::Cpu(lin),
+                alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
+                state,
+            )
+            .on_planes(planes)
+            .on_primaries(frame_primaries.unwrap_or([
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ])));
+        }
+        Decoded::Float(f) => f,
+    };
     let mut lin = frame.colour;
-    cms::SpaceMove::out_of_space(
-        known.as_ref(),
-        &profile,
-        colour_ch,
-        RenderingIntent::RelativeColorimetric,
-        true,
-    )?
-    .apply(&mut lin, threads)?;
+    entry.float_move(colour_ch)?.apply(&mut lin, threads)?;
     Ok(ImageValue::new(
         rect,
         colour_ch,
         Pixels::Cpu(lin),
         frame.alpha.map(Pixels::Cpu),
-        display(None, unbounded),
+        state,
     )
     .on_planes(planes)
     .on_primaries(frame_primaries.unwrap_or([

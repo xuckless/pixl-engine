@@ -96,7 +96,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -109,7 +110,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -130,7 +132,8 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
                     alpha: matches!(info.channels, 2 | 4),
                     metadata: MetadataPolicy::preserve_all(),
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {

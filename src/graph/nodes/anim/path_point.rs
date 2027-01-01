@@ -5,7 +5,7 @@
 //! `Place`'s transform or another node's `parent`.
 use serde::{Deserialize, Serialize};
 
-use crate::document::{arc_len, flatten, point_at};
+use crate::document::{arc_len, point_at};
 use crate::error::PixlError;
 use crate::graph::nodes::transform3::{Transform3, mul};
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
@@ -47,8 +47,7 @@ impl Op for PathPoint {
         let Some(Value::Geometry(g)) = inputs.one(0) else {
             return Err(PixlError::invariant(&cx.field, "no path"));
         };
-        let flat = flatten(g);
-        let Some(sub) = flat.first().filter(|f| f.pts.len() >= 2) else {
+        let Some(sub) = g.outline().first().filter(|f| f.pts.len() >= 2) else {
             return Err(PixlError::invalid(
                 "path",
                 "needs a subpath of at least two points",

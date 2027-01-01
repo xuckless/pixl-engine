@@ -163,6 +163,14 @@ pub trait FrameProvider: Send + Sync {
     /// Every frame's `(width, height)` in pixels, known before a frame is
     /// decoded so the plan can state the node's extent.
     fn size(&self) -> (u32, u32);
+    /// Every frame's description, when all of them share one and it is known
+    /// before any is decoded; `None`: not known, so every frame a render could
+    /// show is asked for. With it, a frame under an opaque one is not asked
+    /// for. As [`Self::size`] is, it is held to: a [`Frame::Picture`], or a
+    /// [`Frame::Memory`] of another size, layout or colour, is refused by
+    /// `key`. Its `planes` only say where bytes lie, and may differ from frame
+    /// to frame.
+    fn describes(&self) -> Option<crate::frame::MemoryFrame>;
 }
 
 /// What a render makes in time: one instant, or the interval starting at it.
@@ -255,14 +263,13 @@ pub struct RenderReport {
 /// (`detach_instance`'s ids), so a group or a nested comp is part of the one
 /// pass. One in `cpu_nodes`, pinned in `cache`, or with curves of its own,
 /// stays a node. One not valid is refused as the CPU render refuses it.
-fn inlined(
-    graph: &Graph,
+fn inline(
+    graph: &mut Graph,
     cpu_nodes: &[Uid],
     cache: Option<&RenderCache>,
-) -> Result<Graph, PixlError> {
-    let mut graph = graph.clone();
+) -> Result<(), PixlError> {
     while let Some((uid, sub)) = graph.nodes.iter().find_map(|n| {
-        let NodeKind::Subgraph(sub) = &n.kind else {
+        let NodeKind::Subgraph(sub) = &*n.kind else {
             return None;
         };
         let stays = !n.curves.is_empty()
@@ -272,25 +279,25 @@ fn inlined(
     }) {
         let field = format!("nodes[{uid}]");
         sub.validate().map_err(|e| super::under(e, &field))?;
-        let edits = detach_instance(&graph, uid).map_err(|e| super::under(e, &field))?;
-        graph = apply_edits(&graph, &edits)?.0;
+        let edits = detach_instance(graph, uid).map_err(|e| super::under(e, &field))?;
+        *graph = apply_edits(graph, &edits)?.0;
     }
-    Ok(graph)
+    Ok(())
 }
 
 /// Plan and run `request` (see `docs/engine/graph.md` for the order).
 pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
-    let request = match &request.placement {
-        Placement::Cpu => request,
-        Placement::Gpu(_) => RenderRequest {
-            graph: inlined(&request.graph, &[], request.cache.as_deref())?,
-            ..request
-        },
-        Placement::PerNode { cpu_nodes, .. } => RenderRequest {
-            graph: inlined(&request.graph, cpu_nodes, request.cache.as_deref())?,
-            ..request
-        },
+    let mut request = request;
+    // A device render's groups become their nodes (`inline`), those named
+    // here apart.
+    let apart: Option<&[Uid]> = match &request.placement {
+        Placement::Cpu => None,
+        Placement::Gpu(_) => Some(&[]),
+        Placement::PerNode { cpu_nodes, .. } => Some(cpu_nodes),
     };
+    if let Some(apart) = apart {
+        inline(&mut request.graph, apart, request.cache.as_deref())?;
+    }
     request.threads.validate("threads")?;
     if let Some(l) = &request.limits {
         l.validate("limits")?;
@@ -372,7 +379,8 @@ mod tests {
             kind: NodeKind::SubgraphInput(SubgraphInput {
                 name: "a".into(),
                 value_type: ValueType::Scalar,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         };
@@ -389,7 +397,8 @@ mod tests {
                         }],
                     }),
                     output: "out".into(),
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "a".into(),
@@ -398,8 +407,8 @@ mod tests {
             }],
             outputs: Vec::new(),
         };
-        let twice = outer(vec![hole(1), hole(2)]);
-        let e = inlined(&twice, &[], None).expect_err("two inputs named a");
+        let mut twice = outer(vec![hole(1), hole(2)]);
+        let e = inline(&mut twice, &[], None).expect_err("two inputs named a");
         assert!(
             matches!(&e, PixlError::InvalidRequest { field, .. } if field == &format!("nodes[{}].graph", Uid(9))),
             "{e:?}"
@@ -407,7 +416,9 @@ mod tests {
         let cache = RenderCache::new(0);
         cache.pin(Uid(9), Value::Scalar(1.0));
         let once = outer(vec![hole(1)]);
-        assert_eq!(inlined(&once, &[], Some(&cache)).ok(), Some(once));
+        let mut kept = once.clone();
+        assert!(inline(&mut kept, &[], Some(&cache)).is_ok());
+        assert_eq!(kept, once);
     }
 
     #[test]
@@ -430,14 +441,15 @@ mod tests {
                                 referred: Referred::Display,
                                 unbounded: false,
                             },
-                        }),
+                        })
+                        .into(),
                         curves: Vec::new(),
                         inputs: Vec::new(),
                     },
                     Node {
                         uid: Uid(2),
                         name: "luma".into(),
-                        kind: NodeKind::LumaToPlane(LumaToPlane {}),
+                        kind: NodeKind::LumaToPlane(LumaToPlane {}).into(),
                         curves: Vec::new(),
                         inputs: vec![Input {
                             port: "image".into(),

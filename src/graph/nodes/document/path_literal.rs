@@ -34,6 +34,6 @@ impl Op for PathLiteral {
         Reach::Whole
     }
     fn eval(&self, _cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
-        Ok(Value::Geometry(std::sync::Arc::new(self.path.clone())))
+        Ok(self.path.clone().into())
     }
 }

@@ -3,13 +3,15 @@
 //! through the plane, and a layer mixed over the picture it was given
 //! (`GradeOps`, `Adjustment`).
 
+use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, GradeStep, HostStep, KernelStep, Layout, Shape, Step,
-    blend_fields, coverage_buf, cut, cut_layout, step,
+    Basis, Buf, DrawStep, GpuCx, GpuKernel, GpuWork, GradeStep, HostStep, KernelStep, Layout,
+    Shape, StampStep, Step, blend_fields, coverage_buf, cut, cut_layout, step,
 };
 use super::plan::Planner;
+use super::spatial;
 use super::spec::LAYER_MIX;
-use super::{HeldCtx, Program};
+use super::{HeldCtx, ParityClass, Program, lines};
 use crate::color::cms::AnalyticParts;
 use crate::color::grade::{
     Blend, BlendMode, ClampedSamples, Grade, GradeLayer, GradeLayerReport, GradeOp, GradeReport,
@@ -26,8 +28,11 @@ use crate::graph::nodes::document::adjustment::Adjustment;
 use crate::graph::nodes::grade_ops::{GradeOps, hdr_scale, renamed};
 use crate::graph::nodes::pipeline::grade_probe::{self, GradeProbe, LayerPlane};
 use crate::graph::nodes::planes::window_of;
-use crate::graph::{ColourState, PlanCx, PlanIn, PlaneRole, Rect, Uid};
+use crate::graph::{
+    ColourState, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, json_strings,
+};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A node's grade as it is planned: its input picture, over the rectangle it
 /// was delivered on, and the work so far.
@@ -39,6 +44,80 @@ struct Grading<'a, 'c> {
     /// The picture's shape, every working picture's too.
     shape: Shape,
     work: GpuWork,
+    /// A `GradeOps`'s, with a render cache.
+    cuts: Option<Cuts<'c>>,
+}
+
+/// Where a `GradeOps` render with a cache stops to keep its picture between
+/// two ops, or to start from one kept there, as `Retouch` does between its
+/// steps.
+struct Cuts<'c> {
+    cache: &'c RenderCache,
+    /// The key of the picture before each op, and after the last: the input's,
+    /// the space and the ops before it.
+    before: Vec<NodeKey>,
+    /// The latest picture the cache holds, and the op it stands before.
+    from: Option<(usize, Arc<Resident>)>,
+    /// The op before which this render keeps its picture: the first that
+    /// differs from the last render's.
+    keep: Option<(usize, NodeKey)>,
+}
+
+impl<'c> Cuts<'c> {
+    /// `node`'s over `rect`; none without a cache. The ops asked for are kept
+    /// for the next render to compare with.
+    fn of(node: &GradeOps, cx: &GpuCx<'c>, rect: Rect) -> Result<Option<Cuts<'c>>, PixlError> {
+        let Some((cache, under)) = cx.kept else {
+            return Ok(None);
+        };
+        let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
+            let outside = cache.outside(&json_strings(payload), cx.plan.resources);
+            NodeKey::of(
+                kind,
+                payload,
+                &outside,
+                under,
+                Some(rect),
+                cx.plan.scale,
+                cx.plan.span,
+                None,
+                cx.session.id,
+                None,
+            )
+        };
+        let json = |v: serde_json::Result<Vec<u8>>| {
+            v.map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))
+        };
+        let space = json(serde_json::to_vec(&node.space))?;
+        let mut last = key("GradeOps.space", &space, &[(0, under)]);
+        let mut before = vec![last];
+        for op in &node.ops {
+            last = key("GradeOps.op", &json(serde_json::to_vec(op))?, &[(0, last)]);
+            before.push(last);
+        }
+        let asked = key("GradeOps.asked", cx.field.as_bytes(), &[]);
+        let prior = cache
+            .state(&asked)
+            .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());
+        let same = prior.map_or(0, |b| {
+            let alike = b.iter().zip(&before).take_while(|(a, b)| a == b).count();
+            alike.saturating_sub(1)
+        });
+        let from = (1..node.ops.len()).rev().find_map(|n| {
+            let kept = cache.state(&before[n])?.downcast::<Resident>().ok()?;
+            Some((n, kept))
+        });
+        let done = from.as_ref().map_or(0, |(n, _)| *n);
+        let keep = (same > done && same < node.ops.len()).then(|| (same, before[same]));
+        let bytes = std::mem::size_of_val(before.as_slice());
+        cache.put_state(asked, Arc::new(before.clone()), bytes);
+        Ok(Some(Cuts {
+            cache,
+            before,
+            from,
+            keep,
+        }))
+    }
 }
 
 /// One program's lines as the report of one stage.
@@ -207,9 +286,77 @@ impl<'a> Grading<'a, '_> {
     fn stage(&mut self, from: Buf, on: Buf, s: &Stage) -> Result<(), PixlError> {
         let mut run = self.enter(from, on, s)?;
         for i in 0..s.plan.ops.len() {
+            self.cut_at(&mut run, s, i)?;
+            run.planner.light = self.cuts.as_ref().map(|c| (c.cache, c.before[i]));
             self.op(&mut run, s, i)?;
         }
         self.leave(run, s)
+    }
+
+    /// Before op `i`: the steps so far replaced by the picture an earlier
+    /// render kept there (their lines stay), or the picture there kept for the
+    /// next render. Neither where a step so far pauses or counts: its line and
+    /// its measurement come only from running it.
+    fn cut_at(&mut self, run: &mut Run<'a>, s: &Stage, i: usize) -> Result<(), PixlError> {
+        let Some(cuts) = &self.cuts else {
+            return Ok(());
+        };
+        let from = cuts.from.as_ref().filter(|(at, _)| *at == i);
+        let from = from.map(|(_, kept)| kept.clone());
+        let keep = cuts.keep.filter(|(at, _)| *at == i).map(|(_, key)| key);
+        if from.is_none() && keep.is_none() {
+            return Ok(());
+        }
+        self.flush(run, s)?;
+        let said: Option<Vec<String>> = self
+            .work
+            .steps
+            .iter()
+            .map(|step| match step {
+                Step::Grade(g) => (g.program.reads.is_empty() && g.program.tallies.is_empty())
+                    .then(|| lines(&g.report).join("; ")),
+                Step::Line(line) => Some(line.clone()),
+                Step::Kernel(_) | Step::Write(..) => Some(String::new()),
+                Step::Draw(_)
+                | Step::Stamp(_)
+                | Step::Path(_)
+                | Step::Host(_)
+                | Step::Keep(..)
+                | Step::Stow(..) => None,
+            })
+            .collect();
+        let Some(said) = said else {
+            return Ok(());
+        };
+        // Pixel ops alone cost the one pass that copying their result would.
+        let reads_past = |step: &Step| match step {
+            Step::Grade(g) => g.parity != ParityClass::Pointwise,
+            Step::Kernel(_) => true,
+            Step::Draw(_)
+            | Step::Stamp(_)
+            | Step::Path(_)
+            | Step::Host(_)
+            | Step::Line(_)
+            | Step::Write(..)
+            | Step::Keep(..)
+            | Step::Stow(..) => false,
+        };
+        if let Some(kept) = from {
+            let said = said.into_iter().filter(|line| !line.is_empty());
+            self.work.steps = said.map(Step::Line).collect();
+            let resumed = format!("the first {i} op(s) from the picture the cache kept");
+            self.work.steps.push(Step::Line(resumed));
+            let lay = cut(Buf::Held(kept), run.on.clone())?;
+            self.work.steps.push(Step::Kernel(lay));
+        } else if let Some(key) = keep
+            && self.work.steps.iter().any(reads_past)
+        {
+            let save = self.buffer(self.shape);
+            let copy = cut(run.on.clone(), save.clone())?;
+            self.work.steps.push(Step::Kernel(copy));
+            self.work.steps.push(Step::Keep(save, key));
+        }
+        Ok(())
     }
 
     fn enter(&self, from: Buf, on: Buf, s: &Stage) -> Result<Run<'a>, PixlError> {
@@ -467,6 +614,7 @@ impl<'a> Grading<'a, '_> {
             Buf::Upload(k) => Buf::Upload(uploads + k),
             Buf::Input(k) => inputs[k].1.clone(),
             Buf::Frame(f) => Buf::Frame(f),
+            Buf::Held(r) => Buf::Held(r),
         };
         self.work
             .steps
@@ -486,7 +634,21 @@ impl<'a> Grading<'a, '_> {
                     to: here(h.to),
                     ..h
                 }),
+                // Only the plan makes one, and none is composed here.
+                Step::Stamp(s) => Step::Stamp(StampStep {
+                    from: here(s.from),
+                    mask: s.mask.map(here),
+                    ..s
+                }),
+                Step::Path(s) => Step::Path(s),
+                Step::Draw(d) => Step::Draw(DrawStep {
+                    view: here(d.view),
+                    ..d
+                }),
                 Step::Line(line) => Step::Line(line),
+                Step::Write(b, at, words) => Step::Write(here(b), at, words),
+                Step::Keep(b, key) => Step::Keep(here(b), key),
+                Step::Stow(b, key) => Step::Stow(here(b), key),
             }));
         Ok((out, shape))
     }
@@ -558,6 +720,7 @@ fn graded(
     .map_err(named)?;
     let held = HeldCtx {
         threads: cx.threads,
+        estimates: spatial::estimates(cx, grade)?,
         ..HeldCtx::off()
     };
     let window = window_of(frame, shape.rect);
@@ -567,6 +730,7 @@ fn graded(
         frame,
         window: &window,
         shape,
+        cuts: None,
         // A grade mixes colour: the channels are the working space's after it.
         work: GpuWork::of(match cut_layout(shape, cx.out) {
             Layout::Image {
@@ -595,6 +759,7 @@ fn graded(
 pub(crate) fn grade_ops(node: &GradeOps, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     let grade = node.grade();
     graded(cx, &grade, "grade", renamed, |g, given, plan| {
+        g.cuts = Cuts::of(node, g.cx, g.shape.rect)?;
         let whole = g.shape.rect == cx.out;
         let on = match whole {
             true => Buf::Output,

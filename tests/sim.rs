@@ -62,7 +62,7 @@ fn asked(
             nodes: vec![Node {
                 uid: Uid(1),
                 name: "sim".into(),
-                kind: kind.clone(),
+                kind: kind.clone().into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             }],

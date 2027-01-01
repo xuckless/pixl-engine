@@ -11,11 +11,19 @@ timecode; moved out of `video.rs`, which re-exports it).
   names a node `nodes[<hex>]`. `Uid::derive(namespace, path)` = the first 16
   bytes of SHA-256(namespace big-endian ‖ path), for importers.
 - **`Graph { nodes, outputs: Vec<Output { name, from }> }`**,
-  **`Node { uid, name (report only), kind: NodeKind, curves, inputs: Vec<Input { port, from }> }`**.
+  **`Node { uid, name (report only), kind: Kind, curves, inputs: Vec<Input { port, from }> }`**.
   Every node has exactly one output. Edges are explicit; a variadic port
   takes several edges in order. Node order means nothing to evaluation.
+- **`Kind`** (`kind.rs`): a `NodeKind` behind an `Arc`, which it derefs to;
+  `From<NodeKind>`, and it serialises, compares and prints as one. Clones of a
+  graph share it, so `apply_edits` copies only the nodes it changes. The first
+  render of a kind writes it down (the digest of its JSON and that JSON's
+  strings) and keeps that on it; the only way to change it, a mutable deref,
+  drops it. So an unchanged node is not written again by a later render, with
+  or without a cache.
 - **`Value`** (`value.rs`): `Image(Arc<ImageValue>)`, `Plane`, `Geometry`
-  (the document's `VectorPath`), `Transform([f64; 16]` column-major, element
+  (a `Geometry`: the document's `VectorPath`, which it derefs to and is made
+  `From`, and its flattened outline), `Transform([f64; 16]` column-major, element
   `(r, c)` at `c*4 + r`), `Scalar`, `Vector`, `Audio`, `Mosaic`,
   `Measurement(Arc<dyn Any>)`, `Scene`, `Encoded`; `ValueType` matches.
   Scalar, Vector and Transform are **parameter types**: evaluated while the
@@ -47,11 +55,12 @@ for time (`anim::solve_u`, `anim::bez`), `out` an offset from the left key,
 `crate::expr` with its inputs' Scalars and `time`; `seed` keys its
 randomness (a stated field: the expression context needs one). A curve's
 inputs must output Scalar and are real dependencies (cycle-checked,
-evaluated during resolution). Resolution: serialise the kind, set each
-leaf (a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`;
-a missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and
-a negative sample on an unsigned field by `…curves[i].curve`),
-deserialise. A node with no curves is used as written.
+evaluated during resolution). Resolution sets each leaf on a copy of the kind
+(a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`; a
+missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and a
+negative sample on an unsigned field by `…curves[i].curve`). The leaves graphs
+animate and edit are set in place (`patch_typed_leaf` lists them); any other
+goes through JSON and back. A node with no curves is used as written.
 
 ## Ops: adding a node kind
 
@@ -140,7 +149,10 @@ raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, 
    inputs are evaluated right then by their own (memoised) render.
 3. **Identities**: a resolved node whose `identity()` names a port with
    exactly one edge becomes a wire to that edge's instance.
-4. **Order** by the graph's topological position, then time.
+4. **Order** the instances the outputs reach through raster edges, each just
+   before what first reads it, the input with most values waiting first. An
+   instance is numbered as it is built and one map finds it by `(uid, time)`;
+   from the order on, a node is its place in it and nothing is searched by uid.
 5. **Extents** forward; **rectangles** backward: each output's
    `roi ∩ extent`, each input the union of its consumers' `reach`,
    clamped to its extent (`Whole` asks the extent).
@@ -157,17 +169,75 @@ raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, 
 `RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
 than the budget is not kept; a picture or mesh shared by several values counts
 in each). `NodeKey` = SHA-256 over kind name, the
-resolved payload's JSON, the identity of every resource it names (the `Arc`,
+payload's digest (SHA-256 of the stated JSON; for a node with curves, of that
+digest and each curve's path and sampled value's bits, so nothing is written
+per frame and `-0.0` is not `0.0`), the identity of every resource it names (the `Arc`,
 not its bytes: new content under a key is a new `Arc` and a miss; a
 `FrameProvider` or plug-in must answer the same for the same request), the
 length and modification time of every file path it states, the inputs'
-`(port, key)`, rect, scale, and the
+`(port, key)`, rect, scale, whether it
+was made on its ink alone, and the
 time only when the node (a non-`Constant` curve, `time_varying`) or
 anything upstream varies. A resource key is hashed, not what it holds: a
 changed still, file or picture needs a new key. A GPU frame is the
 exception, known by itself, so one key may name each video frame in turn.
 A value made on a GPU is kept only once the whole render's checks and
-counts have passed. `pin(uid, value)` / `unpin(uid)`: a pinned value
+counts have passed, and says whether it was itself checked ("Checks.", below):
+one that was not is checked by the first render that reads it from the cache,
+and marked checked once that render passes. A node may keep values of its own in the same budget and
+eviction: a simulation its states, `Retouch` the picture after its first steps
+([geometry.md](geometry.md#retouch-srcretouch)), a `GradeOps` on a device its
+picture before the op that changed.
+
+A source that reads its whole picture whatever part is asked (`Op::brings` =
+`Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
+`FrameSourceRead`, `DecodeFile`, `JpegReconstruct`, `RawEmbeddedPreview`,
+`MasterCacheSource`, `RasterImage`) makes it whole in a render with a cache,
+so its key does not change with the rectangle: it is read once, and uploaded
+once. Each reader is handed the rectangle it asked, copied out on the CPU or
+cut by a kernel on the device (a grade there measures, and a resize walks,
+all it is handed), so no sample differs from a render without the cache. Its
+`NodeReport::rect` is the whole. It is made as asked, as without a cache,
+when the whole at 16 bytes a pixel (32 on a GPU placement: the value and its
+upload) is past the budget or past `limits`, when it is pinned, when it is a
+device output, and when it is made on a GPU and read by the host (an output,
+or a CPU node). `RawDevelop` develops only the part asked and `GpuFrameRead`
+takes its frame whole or not at all (`Brings::Part`): both are keyed by the
+rectangle. Every other node is too, and is not served by cutting a value kept
+for a larger rectangle.
+
+At a proxy scale, such a source's picture at its own size is kept too, where
+the whole is admitted on the same terms (the budget, the device's binding,
+`limits`, no pin), under the very key a full-size render gives it made whole.
+Every scale and the full size share it: the source is read once, and at
+another scale only the resize runs, to the same bits. It is checked as any
+kept value is, its report's `detail` says what it said when made, and
+`cache_hit` still speaks of the node's own output (the resized picture) alone.
+
+**Where that resize runs.** A source read on the device is resized there. So is
+one read on the CPU (a file in an ICC profile) whose every reader takes it on
+the device, where the device binds it at its own size: it is uploaded once,
+kept with its upload, and another scale resizes what lies there. The choice is
+the graph's and the device's, never the cache's, so a render with a cache and
+one without make the same bits; the node's `parity` is then the resize's.
+
+**The picture under a change.** A node's *still key* is its key but for its
+rectangle and its inputs' (their still keys): what it is, wherever it is asked
+for, so a pan or a dab leaves it. A picture that lies under a `Composite` (on
+`under`), is asked for over less than its extent, and whose still key the
+cache's last render asked for while it did not ask for that composite's, is the
+picture under the first layer that changed. It is made once over its extent,
+under a key of its still inputs and that extent, and its readers are handed
+their parts of it, by the same cut as a source's; while the cache holds it, it
+is read whatever was asked before. A region is the full render, cut, so no
+sample differs. It is admitted on the terms above (the budget, the device's
+binding, `limits`, no pin, not a device output, not made on a GPU and read by
+the host), and is otherwise made as asked. Painting on the top of a stack
+therefore draws the layers under the brush from one kept picture. What was
+asked for is remembered from the last render that had layers or placed
+pictures.
+
+`pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
 changes its key, so everything downstream recomputes.
 
@@ -298,7 +368,7 @@ styled layer's box is grown by its styles' reach (text's stays its letters).
   mosaic's first picture: photosites are not resized) is evaluated at its own
   size, and the plan resamples what it made to that size scaled (`Rect::scaled`:
   edges rounded, a side keeping a pixel) with the `Bilinear` kernel, widened by
-  the scale, on the CPU or the device (`Op::brings_picture`). At 1/1 nothing is
+  the scale, on the CPU or the device (`Op::brings`). At 1/1 nothing is
   touched. A mosaic itself keeps its photosites.
 - Pixel lengths a payload states are rescaled once, when the node is planned
   (`Op::at_scale`): `Glow.radius`, `LightRays.length`, `FractalNoise.scale`,
@@ -323,6 +393,161 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 `scale`. Each replaces the same-named `DocumentLayerKind` arm of
 `document.rs`.
 
+**Vector paths by tile** (`vector_tiles.rs`). `VectorFill` and `VectorStroke`
+do not walk every segment at every pixel. One CPU function files the segments
+by tiles, for both devices: a pixel reads its tile's list.
+
+- A tile is a square of the canvas: its side the power of two canvas pixels
+  (`2^k`, `k` may be negative) nearest to 16 output pixels, so within about
+  11.3 to 22.6 of them, on whole multiples of that side. A zoom inside one
+  octave keeps the side. Coverage is worked out from canvas points, so which
+  tiles are used changes no sample; a pixel finds its own by
+  `floor(point / side)`, held to the region filed.
+- The region filed is the path's box (its outline's bounds grown by its ink,
+  and by a tile) where that holds the pixels asked and is at most 4096 tiles,
+  so a pan files nothing; else the rectangle asked grown out to whole blocks
+  of 32 tiles, cut to the box where the box holds it.
+
+- A straight segment (its handles on its ends) stays one edge; a curve is cut
+  into chords of about two pixels, 64 at most.
+- A path is flattened once: a `Geometry` value keeps its outline (and each
+  subpath's box) from the first reader on, and fills, strokes, `path_ink`,
+  `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
+  immutable, so never stale. The cache charges the outline when the value is
+  put in, made or not: its chord count is told from the knots alone.
+- An outline is in canvas pixels, so a zoom does not make it again: the key of a
+  `Geometry`, `Glyphs` or parameter value made of such values alone names no
+  scale, and every scale finds it. One read off a picture, a plugin's and a
+  subgraph's do name it.
+- What a composite draws from words alone (a fill, a stroke, a ramp) is made
+  before the first picture: the outlines are flattened, and then the words of
+  the paths the cache does not hold are filed, side by side on the caller's
+  threads (64 knots or more a run, each run taking the next path). With a
+  cache the words are kept under the node's key at no scale or rectangle and
+  the region's tiles, so a zoom inside an octave and a pan over the region
+  file and upload nothing new; the header, with the canvas scale, is made each
+  render. Each node
+  takes its words, or its refusal, in its own turn, so the words, their order
+  and the error are those of one thread. A run of several threads files each
+  path on one.
+- The lists are counted and then filled into one buffer, sized for the group
+  and segment tables after them, and a worker keeps its buffers from path to
+  path (`vector_tiles::Scratch`).
+- A subpath whose box is past that reach from the region filed is not filed,
+  nor walked for dashes. Rows of tiles are filed on the caller's threads from
+  4096 segments, into the same lists at any count.
+- A segment is listed where it comes within reach of the tile: half a pixel for
+  a fill; for a stroke its widest half width (twice at a square cap), or its
+  widest band beside a loop, plus a pixel. Past the reach its term is a
+  saturated coverage, so the minimum over the listed segments is the same.
+- A segment wholly to the right of a tile changes the inside test only by a step
+  at each end. Steps above or below the tile are a constant winding, steps level
+  with it are listed, and opposite steps at one height cancel.
+- The margin on every comparison is `1/16 + 32 ε L` canvas pixels (`ε` of f32,
+  `L` the largest coordinate), so nothing left out can round into reach on
+  either device, nor a point at a tile's edge that reads the neighbour. The
+  CPU's coverage is bit for bit the walk over every segment.
+- The lists hold at most 256 words a tile of the region at the starting side
+  (at least 262144 in all), a count no scale changes within an octave; a path
+  too dense for that takes twice the side, and again, down to two tiles an
+  axis. Past what the device binds, the render is refused by `placement`.
+- The node's extent is still the whole canvas (a `Geometry` is not plan-time);
+  what is made of it may be less (below).
+
+**A picture wholly under an opaque one is not made** (`Op::states`). A node may
+state, before it is made, its channel count, its colour state, and that every
+pixel's alpha is exactly 0 or 1, and 1 on a rectangle: `Solid` (alpha 1 or 0);
+`Still`, `PixelSource`, `MemoryFrameRead` and `GpuFrameRead` without alpha;
+`FrameSourceRead` whose provider describes such frames
+(`FrameProvider::describes`, held to: another frame is refused by `key`, its
+plane offsets and strides apart); `Crop` and `Retime` of such a picture; a
+`Composite` laid plainly over such pictures; and a `Sequence` whose playing clips
+are all at full strength, unmoved and with no dip. The colour state is the one
+ingest gives, HDR's too, from the description (`pipeline::entered`); an applied
+gain map's is not stated. No other node states anything (the default), so a
+timeline clip under `FlowFrames`, `Place` or a track grade covers nothing; nor
+does a pinned one. A statement is asked for only under a composite that is made,
+is Normal at opacity 1 and has `under`, `over` and no mask: `over`'s first, and
+`under`'s only when `over` is opaque over what is asked.
+
+A `Composite` does not read its `under` when it is Normal, at opacity exactly 1
+(a curve's value at the render's time), with no mask, its `over` is stated opaque
+over all that is asked of the composite, its `under` is stated, both have one
+channel count, and the `under`'s colour state adds nothing to the `over`'s (no
+more headroom, not unbounded where it is not, the same referred). Then `s = 1`
+and `ab` is 0 or 1, so `(1 − ab)·Cover + ab·Cover = Cover` and `αout = 1`: the
+picture is the one with `under`, on both devices, under the same key (a `-0.0`
+of `over` on a negative sample may keep its sign). At an `ab` between, the sum
+may round away from `Cover`, so such an `under` is made. The composite's report
+says "covers what is under it"; what only lay under it has no report. Rectangles
+and limits are planned as if nothing were covered. What only making a hidden
+picture would refuse (a placement with no kernel, a sample that is not a number,
+a colour profile that does not parse) is not raised.
+
+**A picture is made where it can be anything but clear** (`Op::ink`). Planning
+takes extents and rectangles from the payloads as before. A render first runs
+what makes geometry, and what only that needs (nothing that reads a picture),
+then works out forward, once, where every picture lies: a node that is read
+only by nodes that take a short picture (`Op::takes_short`), and is no output,
+has its rectangle cut to its ink:
+
+- `VectorFill`, `VectorStroke`: the flattened path's box, cut to the canvas,
+  grown by a canvas pixel for a fill and by the stroke's widest width and a
+  pixel for a stroke (past every cap, join and aligned band). An inverted fill
+  is the canvas.
+- `Composite`: where its `under` lies, and where its `over` and its mask (if
+  any) both do, so a fill under a stroke stays the size of the two.
+- `Crop`, `AlphaToPlane`, `LumaToPlane`, `EncodedLumaToPlane`, `Channels`,
+  `ToneMap`, `Expand`, `PeakLimit`, `HeadroomCeiling`, `DisplayToneMap`,
+  `GamutCompression`, `EraseStrokes`, `GradeOps`: where the picture lies.
+- `SetAlpha`: where the plane lies (the picture's own alpha is not used).
+- `PlaneOpacity`, `PlaneContrast`, `PlaneCurve` that keeps 0 at 0,
+  `MaskFromPlane` not inverted, `PlaneBevel`: where the plane lies.
+- `PlaneCombine`: `Add` where either plane does, `Subtract` where `base` does,
+  `Intersect` where both do.
+- `PaintStrokes`, `PatternPaint`, `Smudge`: the strokes' box on the canvas.
+- `Mix`, `ShutterIntegrate`: where any picture it mixes lies.
+- `Place`, `Liquify`, `WarpGrid`, `Displacement`, `CornerPin`, `PlaneBlur`,
+  `PlaneStrokeBand`, `PlaneOffset`: where the input's marks are carried to.
+- A clear `Solid` (alpha 0): nowhere. It is not itself cut.
+- Nothing there at all (an empty path, a shape off the canvas or outside the
+  region) is one clear pixel: no rectangle is empty.
+
+Outside the ink a picture's alpha (a plane's sample) is 0, and a cut pads with
+0, so no sample that shows differs. A reader takes a short picture when it
+reads what is missing as clear, and may ask for clear pixels round the marks: a
+blur its reach, a scene's plane its widest tap. One that lets the colour under
+a clear pixel through (`Op::shows_hidden`: `Crop`, the colour nodes) takes none
+where a reader past it may show that colour, as `SetAlpha` does, or where it is
+an output. Every other reader (measured effects, plug-ins, `Smudge`'s backdrop,
+`Displacement`'s map) is handed the whole rectangle it asked for, and extents
+do not change. The
+`NodeReport`'s `rect` is what was made; the key says it was cut.
+
+**On a device a stack's picture has from its first step the size it ends at.** A composite
+whose samples one other alone reads, as that one's `under`, on the same device (a
+mask whose shape only stands on it reads none, `Op::reads_no_sample`; no cache
+hit, not kept whole) is a link of a chain, and on a device every link is made on
+the rectangle of the chain's last. Each step still lays only where its `over` is,
+so it draws on the picture before it in place, and a run of paths or stamps is
+not broken. A step whose `under` cannot be taken over (the cache holds it) starts
+from it inside its own pass; only a path's step copies it first. A chain is
+as large as its own ink: a group laid on the page ends where the page takes it as
+`over`, and stays the group's size. A link's `NodeReport.rect` is that one. The
+CPU makes each step anew, so it makes it no larger than what it holds so far.
+
+**A composite asks what it lays only where that can show.** A gradient is a
+ramp the size of the page seen through the shape's coverage as the composite's
+mask. Planning therefore works out, forward, where each picture can be anything
+but clear (the same `Op::ink`, a drawn path by the box of its `PathLiteral`'s
+knots and handles; anything else, its extent), and a `Composite` asks its `over`
+and its mask only where both can: outside, `s = 0` and `under` is kept. What
+they read is asked the same rectangle in turn, so every value made is exact on
+its own rectangle and no reader pads it except the composite, with zeros. Where
+the two never meet, one pixel is asked. Nothing is bounded where a node under
+the `over` or the mask measures what it sees (`Op::exact`), or by the ink of a
+pinned node.
+
 Path contracts: `PathBoolean` and `PathOutlineStroke` emit one component per
 shape, later loops `Join`ed, so their holes are holes; a boolean of `inverted`
 operands states an `inverted` result where it is unbounded. `PathOffset`'s
@@ -332,8 +557,9 @@ and gaps is refused by `stroke.dashes`; an odd pattern repeats once, as SVG's
 does. `PathLiveShape` takes `sides` in `3..=10000` and finite numbers.
 
 A document's stack (`lower::document`): the canvas is always under it, so a
-mask or an `Adjustment` reads the backdrop cut to the canvas and its fractions
-are of the canvas; a pass-through group's opacity and mask are a `Mix` of the
+mask that reads pixels, or an `Adjustment`, reads the backdrop cut to the canvas,
+a mask of shapes alone stands on the empty canvas (the same plane whatever
+changes below), and a mask's fractions are of the canvas, in a comp too; a pass-through group's opacity and mask are a `Mix` of the
 backdrop with the group's result; layer styles read a silhouette grown by zeros
 to the widest style's reach; a field a layer's kind does not read
 (`blend.mode`, `transform`, `styles`, `liquify`) is refused by name.
@@ -766,7 +992,8 @@ Importers: [import.md](import.md).
 The CPU executor is the oracle: bit-exact, the same at any thread count. A
 GPU render is held to a stated tolerance against it. Backends: Metal
 (Apple's systems) and Vulkan (Linux, Windows, Android). The graph family's
-kernels bind 7 storage buffers a dispatch and the grade family's 8. There
+kernels bind 7 storage buffers a dispatch and the grade family's 8; a scene's
+card pass, the one render pipeline, 2. There
 is no web build yet, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
 
 **The WebGPU mirror** (`webgpu-mirror`, `src/gpu/mirror.rs`) is a test
@@ -774,7 +1001,7 @@ instrument, not a backend: it holds the kernels to Chrome's WebGPU (Dawn)
 with no wasm build. With `PIXL_WEBGPU_MIRROR` naming
 `tools/webgpu/mirror.mjs` and `PIXL_DAWN` the directory of the `webgpu`
 npm package (0.6.2), each session starts that program and gives it every
-module, buffer, write and dispatch; every readback is Dawn's, so the parity
+module, buffer, write, dispatch and card pass; every readback is Dawn's, so the parity
 suite judges Dawn. The device has no features and WebGPU's default limits
 (`PIXL_WEBGPU_LIMITS=max`: the adapter's), and the session refuses what
 they cannot bind by the field it always does. The native work still runs,
@@ -813,6 +1040,10 @@ A plane output is always read back (`PlaneValue` holds CPU samples).
 (uploaded once, reused); a `GpuFrameRead { key, colour }` node reads one
 on its own session through the `frame_ingest` kernel (f16 or f32, RGB or
 RGBA, into colour plus an alpha plane). On the CPU it is refused.
+A host's decoded video frame comes in through `FrameSourceRead`, which
+unpacks it on the device (see the table below). The frame is one binding, so
+past the device's largest (128 MiB under WebGPU's default limits) it is
+refused by `placement`.
 Platform textures come in through `GpuTexture` ("A platform's textures",
 below); an Android hardware buffer is not taken.
 
@@ -824,13 +1055,16 @@ word's offset is written once. Templates (`tpl_*.wgsl`): Pointwise
 (`body(i, x, y)`), Composite (the 27 blend formulas as one switch,
 source-over with separate alpha, an optional mask, an analytic space move
 in and out), Separable (`pass_x`/`pass_y` with `weight`, `norm`,
-`finish`), Reduce (a fixed per-workgroup tree, then `atomicMin`), Gather
+`finish`), Reduce (a run of elements a thread, `atomicMin` where one is found), Gather
 (an inverse map per output pixel, `map(x, y, c)` and `post_alpha`; the
 template's own fields, packed before a spec's, name the `Sampler`:
-`Kernel` is `warp::PointSampler` with its widening under minification,
+`Kernel` is `warp::PointSampler` with its widening under minification
+(an unstretched point keeps six weights an axis, a stretched one 48; a
+point whose every tap is clear writes zeros without any),
 `BilinearClamp` effects' straight bilinear, `BilinearTransparent`
 CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
-two-pass convolution, alpha premultiplied), Mosaic (a RAW develop's
+two-pass convolution, alpha premultiplied), Stamps (a run of layers laid
+on one picture, "Batching" below), Mosaic (a RAW develop's
 kernels: `kernel(i)`, with the filter array, the area and the white
 balance as the template's fields). A step states its thread count
 (`Threads::Destination` or `Count(n)`). The grade family
@@ -845,12 +1079,16 @@ and its line in `node_kinds!` names the packer: `Kind(Payload) =>
 crate::gpu::kernels::packer`. A line with no packer is `GpuKernel::None`.
 `NodeKind::gpu_coverage()` lists them.
 
-**Checks.** After every GPU node, the float check runs on the device:
-the `check` reduce writes the first sample that is not a number (or an
-alpha or coverage sample outside `0..=1`) into the node's counter. The
-counters are read before any readback and at the end. The first bad node
-in evaluation order fails the render with `Invariant` naming
-`nodes[<uid>]`.
+**Checks.** The float check runs on the device: the `check` reduce writes the
+first sample that is not a number (or an alpha or coverage sample outside
+`0..=1`) into the node's counter. With or without a cache, it runs after a GPU
+node whose output is wanted or read back by a CPU node, and after every GPU
+node when validation is on. A value a node keeps of its own is checked when
+made. A cached device value that was not checked is checked, under the node
+that reads it from the cache, before its first reader, in the first render that
+reads it; a bad one stays unchecked, so every later reader is refused too. The
+counters are read before any readback and at the end. The first bad node in
+evaluation order fails the render with `Invariant` naming `nodes[<uid>]`.
 
 **Parity** (`parity.rs`): `parity(request, gpu_placement)` renders on
 `Cpu` and on the GPU and compares every raster output: absolute error at
@@ -864,17 +1102,126 @@ F32 ≤ 5e-4, mean ≤ 5e-4); Vote (a demosaic's choice between candidates,
 which may flip where two all but tie, so its bar is the mean: F32 ≤ 5e-6,
 largest ≤ 0.1; measured over three cameras' whole files at 5e-7 and 0.023).
 
+**Buffers** (`device::Pool`). A buffer's room is its length rounded up to a
+size class (from 64 words, quarter steps of a power of two, never past what
+the device binds); `GpuBuffer::floats` stays the length asked, and a cache
+charges the room. A render keeps a free list by class: a buffer goes back to
+it when its last holder drops it, and work recorded later uses it again (one
+queue, in order). The list ends with the render; what is free then, and a
+buffer that outlives it, go to the session, which keeps 256 MiB of them. An upload does not submit:
+the queue's writes run before the work submitted next, so an upload or a
+cleared buffer takes only one the queued work does not name, and a write to
+one it does name submits first. Past 64 MiB of writes since the last submit,
+the recording is submitted; a longer write goes in parts of that size, so the
+queue's staging stays bounded.
+
+**Uploads.** An upload's words are data with an owner (`kernels::Words`): a
+packer's own, or a caller's as they stand (a decoder's bytes, a host picture
+or plane). The host copies none of the second kind: the queue's one copy into
+its staging memory (`write_buffer`, on the render's thread) is the only one.
+Bytes go as they lie, little-endian, a tail short of a word padded with zeros.
+`FrameSourceRead`, `PixelSource`, `Still` and `RasterImage` unpack on the
+device (`frame_unpack`); `MemoryFrameRead` is the host's, and what reaches the
+device is its working-space `f32` picture.
+
+**A source's samples.** Placed on the device, `PixelSource`, `Still` and
+`RasterImage` upload their samples once, as stored (8- or 16-bit integers,
+half or `f32`), and the cache keeps them under the node's key at its own size
+and the session, with what reads them. Where the picture itself is not kept
+(no room to keep it whole), another scale or rectangle decodes no file and
+uploads nothing: the kernel reads the kept samples, and a proxy's resize
+follows on the device. A node named in `cpu_nodes` is made on the CPU as
+before. One with no kernel is refused like any other: samples or a file in an
+ICC profile, a colour whose move is Little CMS's, an applied gain map, and a
+source larger than one binding.
+
 **Batching.** A render is one recording (`device::Recorder`), submitted
-only when something must come back: a wanted output, a CPU node's input, or
-a measurement that plans what follows (a Dehaze light, a local Laplacian's
-range). Report counts and the check's counters come back with whatever is
-read next, never on their own.
+only when something must come back (a wanted output, a CPU node's input, a
+measurement that plans what follows: a Dehaze light, a local Laplacian's
+range) or when too much is queued or written. Report counts and the check's
+counters come back with whatever is read next, never on their own.
 - *One pass for the edits of several nodes.* A grade whose input nothing
   else reads (one consumer, not an output, not held by the caller's cache)
   is made on that input's own buffer. Its pointwise kernels are functions
   of one pixel, and neighbouring ones are run by the generated `chain`
   entry: one dispatch, a record an op, whichever node each came from. A
-  kernel that reads its neighbours ends the chain.
+  kernel that reads its neighbours ends the chain. Records that use the
+  scratch share a pass where each meets only its own pixel's element of
+  the planes it names, and what one writes no other thread of the pass
+  reads or writes (`Touch`): a plane at the same offset, or a picture's
+  pixels or more apart.
+- *One dispatch for a run of layers.* A `Composite` on a picture, both on the
+  device, is a record of the `stamps` kernel: its `over` read at the pixel as it
+  lies, or, for a `Place` only that composite reads, sampled as it is laid (a
+  *stamp*, where validation is off: the `Place` is not made by itself and its
+  report says "drawn with its reader"); its mask read at the same pixel; its
+  own opacity, blend mode and space. Composites on one picture, one after
+  another, are one dispatch, whatever they lay: the records are binned by
+  32-pixel tiles, order kept, and each pixel's running colour stays in a
+  register from layer to layer. The taps and the source-over are `Place`'s and
+  `Composite`'s own, so the bits are theirs. A run reads at most six pictures
+  and planes (`STAMP_SOURCES`: with its words and the picture it draws on,
+  WebGPU's eight storage buffers a stage), one read by several layers counted
+  once; a seventh begins another run. Packing sources into one buffer by a copy
+  is not done: the copy reads and writes a whole source, which is what the pass
+  it would save reads and writes of the picture.
+  - A layer's box, then its mask, are tested before its picture is read.
+  - A layer that is Normal at opacity 1 with no mask and an `over` with no
+    alpha plane replaces what lies under it (`source_over` gives `cs` itself
+    at 1, over anything), so a tile it covers whole starts at it. A placed
+    picture never does: its alpha is a sum of weights that need not come to 1.
+  - Where `under` is not the picture drawn on, the run starts from it (slot
+    0) and lays every tile, in place of a copy before it.
+  - A dispatch that neither binds the run's picture nor writes one it reads (a
+    mask made between two layers) is queued ahead of it and does not end it.
+    Any other dispatch, a write of a buffer it draws or reads, a readback or a
+    submit does.
+  - With a cache only a layer that moved is stamped: a `Place` whose still key
+    ("The picture under a change.") the render before also asked for is made,
+    and kept.
+  - A step with nothing to do on the picture it lies on, of its very shape (a
+    `Crop` to the whole picture, a layer wholly off it), is that picture: no
+    copy.
+- *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
+  solid or a ramp (a glyph outline filled is one), or a gradient over the canvas
+  (`RampFill`, `LinearGradientFill`, `RadialGradientFill`), that one
+  `Composite` alone lays as `over` on a picture, is not made by itself either,
+  whether or not the render before asked for it: its report says "drawn with
+  its reader". Nor is a group of them (plain composites with no mask, one of
+  them on another, as a layer's fill and stroke are), nor a mask that is paths'
+  coverage alone: a fill's or stroke's `AlphaToPlane`, the same through a plain
+  composite over a clear solid, and such planes intersected (nested clips). A
+  group holds 8 paints and a mask multiplies 8 clips at most. A clip's plane is
+  still made for a reader that needs the picture of it (an image, a soft mask
+  met with it); the paths beside it draw from the words all the same.
+  Composites that draw paths onto one picture, one after another, whatever
+  their paths, paints, blends, opacities and clips, are one dispatch of the
+  `paths` kernel, binned and laid as the stamps are. A record is the blend and
+  a list of entries, each a path's header or a ramp's: the paints, then the
+  clips. The mask is found before any paint's edge is read, no pixel outside a
+  clip's picture is visited, and a tile inside a path reads no segment of it
+  but for the steps that do not cancel. The lists and stops lie end to end in
+  one buffer, a path there once however often it is drawn, and a run ends
+  where its words or that buffer would pass a binding. The coverage and paint
+  (`ops/vector_parts.wgsl`, `ops/ramp_parts.wgsl`) and the source-over are
+  `vector`'s, `ramp`'s and `composite`'s own: paths and their clips are the
+  very bits of those made alone, ramps and groups within a rounding (a driver
+  may fuse a product and a sum in one shader and not in another). A
+  pattern, a soft mask or any other made plane as a mask, a group with an
+  opacity or a blend of its own, a picture read twice and a picture that is no
+  path's are made as before.
+  With a cache a path's words (its tile lists and its paint) are kept under its
+  key, so one that stands still is only laid.
+- *The words stay on the card.* With a cache, each session keeps one buffer of
+  paths' words in it (a shelf): a path's words are written there once and
+  found again by their address, so a frame uploads only the words that are
+  new (`transfers` counts those alone) and its runs bind the shelf. Places are
+  only appended, so a write never lands under work that reads it and forces no
+  submit. Where a step's words do not fit, a shelf of twice the size (at most
+  64 MiB, a binding and the cache's budget) starts empty, and the run ends
+  there; the old one goes once no recorded work names it. Its bytes are
+  charged to the cache, which may drop it. Without a cache, and for words past
+  the largest shelf, a run uploads its own table.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;
@@ -929,9 +1276,9 @@ case of theirs has run.
 | TileImage | `tile_image` (each pixel gathers the copies that reach it, in the CPU's order; over 1024 of them at one pixel it is refused) | Warp |
 | MaskLinearGradient, MaskBidirectionalGradient, MaskRadialGradient, MaskEllipse | `mask_gradient` | Pointwise |
 | MaskRect, MaskPolygon | `polygon` (`rasterise_pixels` per pixel: 16 sub-scanlines, the winding at the pixel's edge, its crossings in order, `add_span`'s formulas; refused when edges × (1 + the most one line crosses) passes 2²²) | Spatial |
-| VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a stroke as the runs the CPU reads, dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
+| VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a path as the per-tile lists the CPU reads, see "Vector paths by tile"; a stroke's dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
 | PlaneBlur | `gaussian` (separable) | Spatial |
-| PlaneFeather | `feather` (3× box each way, f32 where the CPU sums fixed point) | Spatial |
+| PlaneFeather | `feather` (3× box each way in the CPU's fixed point, by running sums: down, a thread to a run of `max(2r + 1, 64)` samples of a column; across, a group to a run of a row, `2r + 1` rounded up to a multiple of 256, summed 256 samples at a time by prefix in workgroup memory, so its threads read neighbours and not 256 rows) | Exact |
 | Place (identity: `cut`), Liquify, WarpGrid, Framing (its orientation, and a crop alone: `turn`) | `place`, `liquify`, `warp_grid`, `framing` on Gather, sampler `Kernel` | Warp |
 | Retouch | clone, red eye and pet eye: `retouch` over the step's own pixels (their coverage from the CPU's rasteriser), laid back by `lay`. Heal, Patch, Move, Fill, Remove and any step with a refine are the CPU's own code over what the step reads, on the caller's threads (`Step::Host`: those pixels read back, the changed ones uploaded, one wait a step): a membrane solved in f64 and a patch search a rounding would send elsewhere | Pointwise; Exact for a host step |
 | LensCorrection | `lens_gain` on the source (the flat field in its planes, a source vignetting, into the planes red and blue are placed apart in), `lens` on Gather, sampler `Kernel` (every map's displacement worked out by itself, never as the difference of two canvas points), `lens_gain` on the frame (back, its vignetting). A device image carries its `planes` and `primaries` (`Basis`) as the CPU's does | Warp; Pointwise with gains alone |
@@ -939,13 +1286,13 @@ case of theirs has run.
 | CornerPin, PlaneOffset | `corner_pin` (`BilinearTransparent`), `plane_offset` (`BilinearZero`) | Warp |
 | Resample | Resize (Nearest, Bilinear, CatmullRom, Lanczos3; `Ai` is `None`) | Warp |
 | GradeProbe | GradeOps' runner as far as the plane: a group's mask cut out, or the qualifier's key written into the picture and cut | as GradeOps |
-| GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`), Dehaze and the local Laplacian (their own files), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise is measured by the CPU's code on a readback. A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
+| GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`; GaussianBlur and HighPass take the picture's three channels in one pass a direction), Dehaze and the local Laplacian (their own files; Dehaze's box means, which the tone ops, the Qualifier, the glows, local contrast and smoothing share, are exact 96-bit sums, along rows by `box_rows`, a group to a run summed by prefix as PlaneFeather's are, then down columns by `box_runs`, a thread to a run, with the guided filter's four planes, then two, in one dispatch a direction; the patch minimum's threads lie along rows in both directions), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise, when not held, is measured by the device as far as order statistics: for each 32 px tile (the whole rectangle when none counts) the key's exact mean and each band's median |d| (the exact sample, found a byte at a time from its bits by counting), and only those are read back, for the CPU's code to choose the bins and flat tiles from. With a render cache the curves are kept under the picture's key, the grade (a single Denoise's strengths and details left out) and the rectangle, so dragging the strength reads nothing back; a node with a mask input keeps none. Dehaze's light, when not held, is chosen by the CPU's code from a list the device makes: the dark channel and its patch minimum (exact minima by order key, one zero), a histogram of the keys' top 16 bits, and every pixel at or above the cut's bucket (four times what the light takes, at least 65,536 entries), which is all that is read back; where more reach the cut (a flat sky) the picture is read instead, a second wait, and the line says so. With a render cache a `GradeOps` keeps that light under its input and the ops before it, so a drag of the op or of a later one reads nothing back; and it keeps its picture before the op that changed since the last render (where the ops before it read past their pixel), under the same key, and starts there the next time (`Cuts`, its report: "the cache kept"). Not where an op before it pauses for a measurement (a local Laplacian base, an unkept light or noise) or counts for its line (a Qualifier, Defringe, smoothing, PerceptualHsl, Density, a counted Lut or Vignette). A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
 | MasterGuard | `guard.wgsl`'s mark on `before`, then its step on a copy of `image`; the pulls read once for the line. Grey is `None` | Pointwise |
 | ToneMap, Expand, PeakLimit, DisplayToneMap, GamutCompression, MasterLook | grade-family programs (`master.wgsl`: hdr.rs's curves and limit, the master's hold and gamut compression along the ICtCp path, the final guard on `guard.wgsl`'s words, PIXL's look table and tone, a DCP's tone curve) on a copy of the input, then cut; the counters read once for the line. Grey is `None` | Pointwise |
 | HeadroomCeiling | as above; a measured peak is a histogram counted on the device, its percentile taken by `master::nearest_rank` (shared with the CPU). A measured peak under `Ceiling::Peak` is `None` (the output's headroom is unknown before the measure) | Pointwise |
 | InspectPlane | the headroom plane (`headroom_plane`, graph pointwise). The gamut warning is `None` (Little CMS) | Pointwise |
 | MaskFromPlane | `plane_algebra` | Pointwise |
-| PlaneSmooth | `feather`, then `plane_algebra`'s last step | Spatial |
+| PlaneSmooth | `feather`, then `plane_algebra`'s last step | Pointwise |
 | PlaneGrow | `extreme` (a sliding extreme widened by doubling, each axis) | Exact |
 | PlaneShift | `disc` (a disc's rows read from a table of maxima over 2^level samples, a level at a time, so the cost is the radius, not its square) | Pointwise |
 | PlaneStrokeBand | `band` (the chamfer is the exact Manhattan distance, which is separable: relaxed by doubling strides) | Pointwise |
@@ -969,8 +1316,10 @@ case of theirs has run.
 | Smudge, Mixer | `paint`: the colour each segment lays down on one thread, then the segments laid on all | Spatial |
 | GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
 | GpuFrameRead | `frame_ingest` | Exact |
+| PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
+| FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
-| SceneRender, SceneDepth | `scene`, one dispatch a coverage sample and lens point: the nearest opaque fragment, then the blended ones in front of it farthest first, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; an edge's constant is made for its tile in f64, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table, as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
+| SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into the number of the nearest triangle at each sample, its fragments testing coverage and depth by the kernel's own code ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
 
 **CPU-only by nature** (no raster output, or the work is a codec, a
@@ -986,8 +1335,8 @@ SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
 SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
-OpticalFlow); sources and sinks (Still, PixelSource, MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
-EncodeFile, EncodeGainMapFile, EncodePlates, FrameSourceRead, RasterImage);
+OpticalFlow); sources and sinks (MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
+EncodeFile, EncodeGainMapFile, EncodePlates);
 models (Enhance, PromptSegment, MosaicDenoise); CmykSeparations (Little
 CMS); GlyphRun (glyphs) and PlateTrap and PlateOverprint (ink plates), which make no raster;
 PlateProof (its plates are CPU values and its colour is the press's ICC profile,
@@ -1059,7 +1408,11 @@ texture's device, size and format, and nothing of the other two.
 
 **The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
-adapter }` (415 ms on the M2 Pro); a backend or adapter that is not there,
+adapter }`. Opening compiles no kernel: a render compiles those it is the first
+to need and waits for them, and `GpuSession::prepare` compiles every other on
+the threads it is given, while renders run (a host calls it from a thread of
+its own once its first picture is up). A kernel that does not build is that
+render's error, kept: it would fail again. A backend or adapter that is not there,
 a software one included, is refused by `gpu.backend` / `gpu.adapter`. A
 device error or loss mid-render is an error, never a silent CPU rerun.
 Exports stay on the CPU unless the caller places them. The 2026-10 spike

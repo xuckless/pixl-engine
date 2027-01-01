@@ -3,32 +3,42 @@
 //! graph spec in its own), buffers made, written and read, a batch of graph
 //! dispatches, and a grade program run in place on a buffer.
 
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
+use super::card::{self, Targets};
+use super::kernels::{Layer, PathInk, PathStep, PathWords, Source};
 use super::mirror::{self, Pipe};
-use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec};
+use super::pipelines::{Layouts, Pipelines};
+use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
-    Graded, Kernel, Program, Scratchpad, Step, Touch, Way, grid, reword,
+    Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
+use crate::graph::{NodeKey, RenderCache};
+
+/// A `paths` entry's words (`tpl_paths.wgsl`): a header, where its lists and
+/// data begin, and its picture's corner, width and height.
+const PATH_ENTRY_WORDS: usize = PATH_SHAPE_WORDS as usize + 6;
 
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Buffers retained in [`Device::pool`]: at most this many, and at most
-/// [`POOL_MAX_BYTES`] between them; a return past either cap drops the buffer.
-const POOL_MAX_BUFFERS: usize = 8;
-/// [`POOL_MAX_BUFFERS`]'s byte cap (256 MiB).
-const POOL_MAX_BYTES: u64 = 256 << 20;
+/// What [`Device::spare`] holds at most (256 MiB); a return past it frees the
+/// buffer.
+const SPARE_MAX_BYTES: u64 = 256 << 20;
 
 /// Each family's storage bindings from 0: which are read-only.
 const GRADE_READ_ONLY: [bool; 8] = [true, false, true, false, false, false, false, false];
 const GRAPH_READ_ONLY: [bool; 7] = [true, false, true, true, true, false, false];
+/// The stamps': its words, the picture, [`STAMP_SOURCES`] to read.
+const TILES_READ_ONLY: [bool; 2 + STAMP_SOURCES] =
+    [true, false, true, true, true, true, true, true];
 
 /// Whether wgpu validation scopes wrap GPU work: in a debug build, or when
 /// `PIXL_GPU_VALIDATE=1` is set in the environment (read once).
@@ -48,17 +58,12 @@ pub(crate) fn validation_on() -> bool {
 pub(crate) struct Device {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// The grade family's layout (8 storage buffers), the chain that runs
-    /// its pixel kernels, and each grid kernel ([`Kernel::way`]).
-    grade_layout: wgpu::BindGroupLayout,
-    chain: wgpu::ComputePipeline,
-    grade: Vec<(Kernel, wgpu::ComputePipeline)>,
-    /// The graph family's layout (7 storage buffers) and each spec's entry
-    /// points.
-    graph_layout: wgpu::BindGroupLayout,
-    graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
+    /// The compiled kernels, their layouts and the render pipeline.
+    pub(super) pipelines: Pipelines,
+    /// The longest side of the render pipeline's targets.
+    pub(super) max_target: u32,
     /// The largest buffer a kernel may bind.
-    max_binding: u64,
+    pub(super) max_binding: u64,
     /// The longest grid side, in workgroups.
     max_groups: u32,
     /// Where a storage binding may start in a buffer (a step's words).
@@ -66,21 +71,12 @@ pub(crate) struct Device {
     /// The first error the device raised outside a batch's scopes, or its
     /// loss: once set, every batch refuses.
     broken: Arc<Mutex<Option<String>>>,
-    /// Storage buffers returned by dropped [`GpuBuffer`]s, keyed by exact
-    /// byte size, capped at [`POOL_MAX_BUFFERS`] buffers and
-    /// [`POOL_MAX_BYTES`] total (a return past either drops the buffer).
-    /// Only `alloc`'s buffers enter, so params, staging and frame buffers
-    /// are never pooled. The pool holds raw `wgpu::Buffer`s, not
-    /// `GpuBuffer`s, whose `Arc` back to this session would cycle.
-    ///
-    /// Same-queue ordering invariant: a pooled buffer may still have
-    /// submitted work reading or writing it when it is returned, and it is
-    /// reused without waiting. That is safe because this session has one
-    /// queue: every reuse (a bind, a `write_buffer`) is enqueued after the
-    /// earlier work on that queue, and the GPU executes one queue in order.
-    /// Work recorded but not submitted has no place in that order, so a
-    /// [`Recorder`] holds every buffer its queued work names until it submits.
-    pool: Mutex<Vec<(u64, wgpu::Buffer)>>,
+    /// Free buffers between renders, by room in words, and their bytes: the
+    /// next frame is mostly the last one's sizes, and a new buffer is the
+    /// driver's work and a clear. Only a [`Pool`]'s buffers enter. All work
+    /// that names one is submitted (a [`Recorder`] holds what its queue names),
+    /// and one queue runs in order, so it is used again without waiting.
+    spare: Mutex<Spare>,
     /// One-word stand-ins for a binding a kernel does not read, made once in
     /// `open`: `read` for a read-only source, `write` for the grade family's
     /// unused writable one (one buffer cannot be bound twice in a dispatch
@@ -88,20 +84,63 @@ pub(crate) struct Device {
     unbound_read: wgpu::Buffer,
     unbound_write: wgpu::Buffer,
     /// The WebGPU test instrument's child ([`mirror`]), almost always `None`.
-    mirror: Option<Mutex<Pipe>>,
+    mirror: Option<Arc<Mutex<Pipe>>>,
+}
+
+/// Free buffers by room in words, free card targets, and the bytes they all
+/// take.
+#[derive(Default)]
+struct Spare {
+    bytes: u64,
+    free: HashMap<u64, Vec<wgpu::Buffer>>,
+    targets: Vec<Targets>,
 }
 
 impl Device {
-    /// Return a buffer of `bytes` to the pool, unless it would pass the
-    /// caps in its field's doc.
-    pub(crate) fn release(&self, bytes: u64, buffer: wgpu::Buffer) {
-        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        let retained: u64 = pool.iter().map(|(size, _)| *size).sum();
-        if pool.len() < POOL_MAX_BUFFERS && retained + bytes <= POOL_MAX_BYTES {
-            pool.push((bytes, buffer));
-        } else {
-            self.forget(&buffer);
+    fn spare(&self) -> MutexGuard<'_, Spare> {
+        self.spare.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keep a buffer no render holds for the next one, within
+    /// [`SPARE_MAX_BYTES`].
+    pub(super) fn release(&self, buffer: wgpu::Buffer) {
+        let mut spare = self.spare();
+        if spare.bytes + buffer.size() > SPARE_MAX_BYTES {
+            drop(spare);
+            return self.forget(&buffer);
         }
+        spare.bytes += buffer.size();
+        spare
+            .free
+            .entry(buffer.size() / 4)
+            .or_default()
+            .push(buffer);
+    }
+
+    /// [`Device::release`] for a card pass's targets.
+    fn release_targets(&self, targets: Targets) {
+        let mut spare = self.spare();
+        if spare.bytes + targets.bytes() <= SPARE_MAX_BYTES {
+            spare.bytes += targets.bytes();
+            spare.targets.push(targets);
+        }
+    }
+
+    /// Kept targets of `size`.
+    fn reuse_targets(&self, size: [u32; 2]) -> Option<Targets> {
+        let mut spare = self.spare();
+        let k = spare.targets.iter().position(|t| t.size == size)?;
+        let targets = spare.targets.swap_remove(k);
+        spare.bytes -= targets.bytes();
+        Some(targets)
+    }
+
+    /// A kept buffer of `room` words.
+    fn reuse(&self, room: u64) -> Option<wgpu::Buffer> {
+        let mut spare = self.spare();
+        let buffer = spare.free.get_mut(&room)?.pop()?;
+        spare.bytes -= buffer.size();
+        Some(buffer)
     }
 
     /// The mirror's pipe, held: what one request sends and is answered goes
@@ -120,11 +159,21 @@ impl Device {
         }
     }
 
-    /// `bytes` written into `buffer` from byte `at`.
+    /// `bytes` written into `buffer` from byte `at` (a word's), a tail short
+    /// of a word padded with zeros: wgpu copies whole words. The queue takes
+    /// its one copy of them into its staging memory.
     fn put(&self, buffer: &wgpu::Buffer, at: u64, bytes: &[u8]) -> Result<(), PixlError> {
-        self.queue.write_buffer(buffer, at, bytes);
-        self.pipe()
-            .map_or(Ok(()), |mut pipe| pipe.write(buffer, at, bytes))
+        let (whole, tail) = bytes.split_at(bytes.len() - bytes.len() % 4);
+        let mut last = [0u8; 4];
+        last[..tail.len()].copy_from_slice(tail);
+        let padded = (!tail.is_empty()).then_some((at + whole.len() as u64, &last[..]));
+        for (at, part) in std::iter::once((at, whole)).chain(padded) {
+            self.queue.write_buffer(buffer, at, part);
+            if let Some(mut pipe) = self.pipe() {
+                pipe.write(buffer, at, part)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -207,17 +256,19 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     let mut max_groups = limits.max_compute_workgroups_per_dimension;
+    let mut max_target = limits.max_texture_dimension_2d;
     let mut offset_align = u64::from(limits.min_storage_buffer_offset_alignment);
     // Mirrored, what a browser cannot bind is refused by the same fields.
     if let Some(m) = &mirror {
         adapter_name = format!("{adapter_name} through WebGPU ({})", m.name);
         max_binding = max_binding.min(m.max_binding);
         max_groups = max_groups.min(m.max_groups);
+        // WebGPU's default, which the mirror's device has at least.
+        max_target = max_target.min(8192);
         offset_align = offset_align.max(m.offset_align);
     }
-    let mirror = mirror.map(Mutex::new);
+    let mirror = mirror.map(|m| Arc::new(Mutex::new(m)));
 
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     // A step's words (binding 0) take a dynamic offset into one buffer of a
     // batch's steps (Pass 118c), so a batch binds once a step.
     let layout_of = |read_only: &[bool]| {
@@ -240,75 +291,12 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             entries: &entries,
         })
     };
-    let grade_layout = layout_of(&GRADE_READ_ONLY);
-    let graph_layout = layout_of(&GRAPH_READ_ONLY);
-    let pipelines = |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
-                     source: &str,
-                     label: &str,
-                     entries: &[&str]|
-     -> Result<Vec<wgpu::ComputePipeline>, PixlError> {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(layout)],
-            immediate_size: 0,
-        });
-        let made = entries
-            .iter()
-            .map(|entry| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&pipeline_layout),
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
-            .collect::<Vec<_>>();
-        if let Some(m) = &mirror {
-            let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
-            pipe.module(label, source, read_only, entries, &made)?;
-        }
-        Ok(made)
+    let layouts = Layouts {
+        grade: (layout_of(&GRADE_READ_ONLY), &GRADE_READ_ONLY),
+        graph: (layout_of(&GRAPH_READ_ONLY), &GRAPH_READ_ONLY),
+        tiles: (layout_of(&TILES_READ_ONLY), &TILES_READ_ONLY),
     };
-    let grids: Vec<Kernel> = Kernel::ALL
-        .into_iter()
-        .filter(|k| k.way() == Way::Grid)
-        .collect();
-    let names: Vec<&str> = std::iter::once("chain")
-        .chain(grids.iter().map(|k| k.name()))
-        .collect();
-    let mut made = pipelines(
-        (&grade_layout, &GRADE_READ_ONLY[..]),
-        &spec::grade_module(),
-        "pixl grade",
-        &names,
-    )?
-    .into_iter();
-    let chain = made
-        .next()
-        .ok_or_else(|| PixlError::invariant("gpu", "the grade's chain made no pipeline"))?;
-    let grade = grids.into_iter().zip(made).collect();
-    let mut graph = Vec::new();
-    for s in GRAPH_SPECS {
-        let entries = s.template.entries();
-        let family = (&graph_layout, &GRAPH_READ_ONLY[..]);
-        let made = pipelines(family, &spec::graph_module(s), s.name, entries)?;
-        graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
-    }
-    if let Some(e) = pollster::block_on(scope.pop()) {
-        return Err(PixlError::grade(
-            "gpu",
-            format!("{}: the kernels didn't build ({e})", info.name),
-        ));
-    }
-    if let Some(m) = &mirror {
-        m.lock().unwrap_or_else(|e| e.into_inner()).built()?;
-    }
+    let pipelines = Pipelines::new(&device, &info.name, layouts, mirror.clone());
     let unbound = |label: &str| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -327,16 +315,13 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         dev: Device {
             device,
             queue,
-            grade_layout,
-            chain,
-            grade,
-            graph_layout,
-            graph,
+            pipelines,
+            max_target,
             max_binding,
             max_groups,
             offset_align,
             broken,
-            pool: Mutex::new(Vec::new()),
+            spare: Mutex::new(Spare::default()),
             unbound_read,
             unbound_write,
             mirror,
@@ -404,47 +389,119 @@ const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
     .union(wgpu::BufferUsages::COPY_SRC)
     .union(wgpu::BufferUsages::COPY_DST);
 
-/// A storage buffer of `floats` 4-byte words (at least one), uninitialised.
-pub(crate) fn alloc(
-    session: &Arc<GpuSession>,
-    floats: u64,
-    label: &str,
-) -> Result<GpuBuffer, PixlError> {
-    let bytes = floats.max(1) * 4;
-    session.fits(label, bytes)?;
-    scoped(session, || {
-        let pooled = {
-            let mut pool = session.dev.pool.lock().unwrap_or_else(|e| e.into_inner());
-            pool.iter()
-                .position(|(size, _)| *size == bytes)
-                .map(|i| pool.swap_remove(i))
-        };
-        Ok(GpuBuffer {
-            session: session.clone(),
-            floats: floats.max(1),
-            buffer: pooled.map_or_else(
-                || {
-                    session.dev.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(label),
-                        size: bytes,
-                        usage: STORAGE,
-                        mapped_at_creation: false,
-                    })
-                },
-                |(_, buffer)| buffer,
-            ),
-        })
-    })
+/// A buffer's room for `words`: its size class (from 64 words, a quarter of
+/// a power of two apart), no more than `most`.
+fn room(words: u64, most: u64) -> u64 {
+    let words = words.max(64);
+    words.next_multiple_of(1 << (words.ilog2() - 2)).min(most)
 }
 
-/// `words` written into `buffer` from word `at`.
-pub(crate) fn write(buffer: &GpuBuffer, at: u64, words: &[u32]) -> Result<(), PixlError> {
-    scoped(&buffer.session, || {
-        buffer
-            .session
-            .dev
-            .put(&buffer.buffer, at * 4, bytemuck::cast_slice(words))
-    })
+/// Who writes a buffer taken from a [`Pool`] first.
+// A buffer's hash is its identity, which its interior mutability never moves.
+#[allow(clippy::mutable_key_type)]
+#[derive(Clone, Copy)]
+enum First<'a> {
+    /// Work recorded from now on: the queue keeps it after the last use.
+    Recorded,
+    /// The queue's write or a clear, which run before the queued work: never
+    /// a buffer that work names (these).
+    Ahead(&'a HashSet<wgpu::Buffer>),
+}
+
+/// A render's free buffers, by room in words. Its [`Recorder`] owns it and a
+/// [`GpuBuffer`] knows it weakly; what is free at the render's end, and a
+/// buffer that outlives it, go to the session's few ([`Device::spare`]).
+pub(crate) struct Pool {
+    session: Arc<GpuSession>,
+    /// Oldest returned at the front. Raw buffers, so that no [`GpuBuffer`]
+    /// can drop under this lock.
+    free: Mutex<HashMap<u64, VecDeque<wgpu::Buffer>>>,
+    /// One pair of card targets a size the render has drawn at.
+    targets: Mutex<Vec<Targets>>,
+}
+
+impl Pool {
+    fn free(&self) -> MutexGuard<'_, HashMap<u64, VecDeque<wgpu::Buffer>>> {
+        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A buffer nobody holds any more. Queued work may still name it: what is
+    /// recorded later runs after that (one queue, in order).
+    pub(super) fn give(&self, buffer: wgpu::Buffer) {
+        self.free()
+            .entry(buffer.size() / 4)
+            .or_default()
+            .push_back(buffer);
+    }
+
+    /// The render's card targets of `size`: its own, the session's spare, or
+    /// new ones. Recorded work alone names them, in order.
+    fn targets(&self, size: [u32; 2]) -> Result<Targets, PixlError> {
+        let mut held = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = held.iter().find(|t| t.size == size) {
+            return Ok(t.clone());
+        }
+        let dev = &self.session.dev;
+        let made = match dev.reuse_targets(size) {
+            Some(t) => t,
+            None => scoped(&self.session, || Ok(Targets::new(&dev.device, size)))?,
+        };
+        held.push(made.clone());
+        Ok(made)
+    }
+
+    /// A storage buffer of `floats` 4-byte words (at least one),
+    /// uninitialised: a free one of its class, or a new one.
+    fn take(
+        self: &Arc<Self>,
+        floats: u64,
+        label: &str,
+        first: First<'_>,
+    ) -> Result<Arc<GpuBuffer>, PixlError> {
+        let session = &self.session;
+        let floats = floats.max(1);
+        session.fits(label, floats * 4)?;
+        let room = room(floats, session.dev.max_binding / 4);
+        let free = self.free().get_mut(&room).and_then(|class| match first {
+            First::Recorded => class.pop_back(),
+            First::Ahead(named) => match class.front().is_some_and(|b| !named.contains(b)) {
+                true => class.pop_front(),
+                false => None,
+            },
+        });
+        let buffer = match free.or_else(|| session.dev.reuse(room)) {
+            Some(buffer) => buffer,
+            None => scoped(session, || {
+                Ok(session.dev.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: room * 4,
+                    usage: STORAGE,
+                    mapped_at_creation: false,
+                }))
+            })?,
+        };
+        Ok(Arc::new(GpuBuffer {
+            session: session.clone(),
+            floats,
+            buffer,
+            home: Arc::downgrade(self),
+        }))
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let free = self.free.get_mut().unwrap_or_else(|e| e.into_inner());
+        for (_, class) in free.drain() {
+            for buffer in class {
+                self.session.dev.release(buffer);
+            }
+        }
+        let targets = self.targets.get_mut().unwrap_or_else(|e| e.into_inner());
+        for t in targets.drain(..) {
+            self.session.dev.release_targets(t);
+        }
+    }
 }
 
 /// `len` words of `buffer` from word `at`, of work already submitted.
@@ -559,23 +616,58 @@ pub(crate) const HEADER: usize = GRAPH_HEADER as usize;
 const TALLIES: u64 = 1024;
 /// The queued words past which a recorder submits what it has.
 const PARAMS_MAX_BYTES: usize = 32 << 20;
+/// The bytes written since the last submit past which a recorder submits: the
+/// queue stages each write until then.
+const WRITES_MAX_BYTES: u64 = 64 << 20;
 
 /// The bindings a dispatch is laid out by.
 #[derive(Clone, Copy)]
-enum Family {
+pub(super) enum Family {
     Grade,
     Graph,
+    /// The graph family's words and picture, and [`STAMP_SOURCES`] read-only
+    /// pictures in place of its sources and scratch (`tpl_stamps.wgsl`).
+    Tiles,
 }
 
-/// A dispatch not submitted yet, its words at `at` in the recorder's.
+/// A dispatch or a card pass not submitted yet, its words at `at` in the
+/// recorder's.
 pub(super) struct Queued {
-    family: Family,
-    pub(super) pipeline: wgpu::ComputePipeline,
+    pub(super) pass: Pass,
     /// Bindings 1 and up.
     pub(super) binds: Vec<wgpu::Buffer>,
     pub(super) at: u64,
     pub(super) bytes: u64,
-    pub(super) groups: [u32; 2],
+}
+
+/// What a [`Queued`] runs.
+pub(super) enum Pass {
+    Compute {
+        family: Family,
+        pipeline: wgpu::ComputePipeline,
+        groups: [u32; 2],
+    },
+    /// [`card::pass`].
+    Card {
+        targets: Box<Targets>,
+        vertices: u32,
+        into: wgpu::Buffer,
+        /// The word of `into` the numbers start at, and the words a row.
+        at: u64,
+        stride: u32,
+    },
+}
+
+/// One card pass: its words (`ops/scene_card.wgsl`'s `p`), the view's buffer,
+/// and where in `into` the numbers of its targets of `size` go.
+pub(crate) struct Draw<'a> {
+    pub words: &'a [u32],
+    pub view: &'a Arc<GpuBuffer>,
+    pub size: [u32; 2],
+    pub vertices: u32,
+    pub into: &'a Arc<GpuBuffer>,
+    pub at: u64,
+    pub stride: u32,
 }
 
 /// A pass over a picture still taking records (`grade.wgsl`'s `chain`).
@@ -585,24 +677,225 @@ struct Chain {
     /// `None` works in place.
     from: Option<(Arc<GpuBuffer>, bool)>,
     pixels: u32,
-    touch: Touch,
+    /// What its records touch of the scratch.
+    spans: Vec<Span>,
     names: Vec<&'static str>,
     words: Vec<u32>,
+}
+
+/// A run's tile, pixels a side (`tpl_tiles.wgsl`).
+const RUN_TILE: u32 = 32;
+
+/// The tiles of [`RUN_TILE`] pixels `area` touches, both x0, y0, x1, y1, half
+/// open.
+fn tiles_over([x0, y0, x1, y1]: [u32; 4]) -> [u32; 4] {
+    [
+        x0 / RUN_TILE,
+        y0 / RUN_TILE,
+        x1.div_ceil(RUN_TILE),
+        y1.div_ceil(RUN_TILE),
+    ]
+}
+
+/// A run of layers still taking records, one dispatch when it closes
+/// (`tpl_tiles.wgsl`).
+struct Run {
+    /// The picture drawn on.
+    on: Arc<GpuBuffer>,
+    of: RunOf,
+    records: Vec<u32>,
+    /// The tiles each record touches: x0, y0, x1, y1, half open.
+    spans: Vec<[u32; 4]>,
+    /// The records that replace what lies under them, each with the tiles it
+    /// covers whole (as `spans`), in order.
+    hiding: Vec<(usize, [u32; 4])>,
+    /// The tiles touched, summed over the records.
+    entries: u64,
+    /// Words after the tile lists: a run of paths' entries.
+    tail: Vec<u32>,
+}
+
+/// What a run's records lay.
+enum RunOf {
+    /// Layers (`tpl_stamps.wgsl`).
+    Stamps {
+        /// The picture's descriptor.
+        head: [u32; 7],
+        /// The pictures and planes bound, slot k after the picture drawn on.
+        sources: Vec<Source>,
+        /// Whether the run starts from slot 0 in place of the picture drawn
+        /// on.
+        based: bool,
+    },
+    /// Document paths (`tpl_paths.wgsl`).
+    Paths {
+        /// The picture's descriptor.
+        head: [u32; 7],
+        from: PathSource,
+    },
+}
+
+/// Where a run of paths reads its words.
+enum PathSource {
+    /// A shelf on the device, the words there already.
+    Shelf(Arc<Shelf>),
+    /// Uploaded with the run.
+    Table {
+        /// Every entry's lists and data, end to end.
+        table: Vec<u32>,
+        /// Where each path's lie in it, by its address; held so that no
+        /// other path takes the address while the run is open.
+        placed: HashMap<usize, (Arc<PathWords>, [u32; 2])>,
+    },
+}
+
+/// Paths' words resident on a session's device, kept in the caller's cache
+/// between renders: each path's put once and found again by its address.
+///
+/// Words are only ever appended, so a write never lands under work that reads
+/// the place it writes: a queue's writes land before the work submitted next,
+/// and what was written is never written again. So a write here forces no
+/// submit, unlike [`Recorder::write`]. Every run that reads a shelf writes what
+/// is placed on it first, in one piece.
+struct Shelf {
+    /// Its length, [`GpuBuffer::floats`], is the words it holds.
+    buffer: Arc<GpuBuffer>,
+    shelved: Mutex<Shelved>,
+}
+
+/// What lies on a [`Shelf`].
+struct Shelved {
+    /// The words taken that are not written yet: the last of `used`.
+    fresh: Vec<u32>,
+    /// The words taken, from the buffer's start.
+    used: u64,
+    /// Where each path's lists and data begin, by its address; the `Weak`
+    /// keeps the address from a second path.
+    at: HashMap<usize, (Weak<PathWords>, [u32; 2])>,
+}
+
+/// Where each entry's lists and data begin on a shelf, in the entries' order,
+/// and the bytes of the words that were not there.
+type Places = (Vec<[u32; 2]>, u64);
+
+/// The words of a cache's first shelf: a page's.
+const SHELF_WORDS: u64 = 1 << 20;
+
+impl Shelf {
+    fn shelved(&self) -> MutexGuard<'_, Shelved> {
+        self.shelved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `entries`' places, those of words not on the shelf after the last;
+    /// `None` where one does not fit. What is new is written by
+    /// [`Shelf::write`].
+    fn place(&self, entries: &[([u32; 4], Arc<PathInk>)]) -> Option<Places> {
+        let mut shelved = self.shelved();
+        let Shelved { fresh, used, at } = &mut *shelved;
+        let before = *used;
+        let places = entries
+            .iter()
+            .map(|(_, ink)| {
+                let words = &ink.words;
+                let address = Arc::as_ptr(words) as usize;
+                if let Some((_, place)) = at.get(&address) {
+                    return Some(*place);
+                }
+                let end = *used + words.len() as u64;
+                if end > self.buffer.floats {
+                    return None;
+                }
+                // A shelf is within a binding, so its places fit a word.
+                let lists = *used as u32;
+                let place = [lists, lists + words.lists.len() as u32];
+                fresh.extend_from_slice(&words.lists);
+                fresh.extend_from_slice(&words.data);
+                *used = end;
+                at.insert(address, (Arc::downgrade(words), place));
+                Some(place)
+            })
+            .collect::<Option<_>>()?;
+        Some((places, (*used - before) * 4))
+    }
+
+    /// The words placed since the last time, whichever render placed them, onto
+    /// the device: before the work that reads them is submitted. Returns their
+    /// bytes.
+    fn write(&self) -> Result<u64, PixlError> {
+        let mut shelved = self.shelved();
+        let bytes = shelved.fresh.len() as u64 * 4;
+        if bytes > 0 {
+            let at = shelved.used * 4 - bytes;
+            let session = &self.buffer.session;
+            scoped(session, || {
+                let words = bytemuck::cast_slice(&shelved.fresh);
+                session.dev.put(&self.buffer.buffer, at, words)
+            })?;
+            shelved.fresh.clear();
+        }
+        Ok(bytes)
+    }
+}
+
+/// The words of a stamp's record that state its picture's slot, whether it is
+/// masked and the mask's slot (`tpl_stamps.wgsl`).
+const STAMP_SLOT: usize = 24;
+const STAMP_MASK_SLOT: usize = 26;
+
+fn same_source(a: &Source, b: &Source) -> bool {
+    Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1
+}
+
+impl Run {
+    /// The pictures it reads beside the one it draws on.
+    fn sources(&self) -> &[Source] {
+        match &self.of {
+            RunOf::Stamps { sources, .. } => sources,
+            RunOf::Paths { .. } => &[],
+        }
+    }
+
+    /// Whether `d` must wait for this run: it binds the picture drawn on, or
+    /// may write one the run reads.
+    fn held_by(&self, d: &Dispatch<'_>) -> bool {
+        let written = [d.dst.buffer(), &d.tmp.buffer, &d.flags.buffer];
+        d.sources
+            .iter()
+            .flatten()
+            .map(Bound::buffer)
+            .chain(written)
+            .any(|b| *b == self.on.buffer)
+            || written
+                .iter()
+                .any(|w| self.sources().iter().any(|s| s.0.buffer == **w))
+    }
+}
+
+/// What still takes work before it is queued.
+enum Open {
+    Chain(Chain),
+    Run(Run),
 }
 
 /// A render's work on the device, recorded and submitted as late as it can
 /// be: when something is read back, or at the render's end. Consecutive pixel
 /// kernels on one picture join one pass, whichever nodes they come from; the
 /// scratch and the counters are the render's, not a node's.
+// A buffer's hash is its identity, which its interior mutability never moves.
+#[allow(clippy::mutable_key_type)]
 pub(crate) struct Recorder {
+    /// The cache's shelf of paths' words, once asked for.
+    shelf: Option<Arc<Shelf>>,
     session: Arc<GpuSession>,
     queued: Vec<Queued>,
     params: Vec<u8>,
     /// Buffers to zero before the queued work.
     clears: Vec<wgpu::Buffer>,
-    /// Every buffer this render made: one nobody else holds is free again,
-    /// for work recorded after its last use.
-    made: Vec<Arc<GpuBuffer>>,
+    /// Every buffer the queued work and the clears name. The queue's writes
+    /// land before them, so writing one of these submits first.
+    named: HashSet<wgpu::Buffer>,
+    /// Bytes written since the last submit.
+    written: u64,
     /// Buffers from outside this render (a cached value) the queued work
     /// names, held until it is submitted.
     borrowed: Vec<Arc<GpuBuffer>>,
@@ -610,94 +903,135 @@ pub(crate) struct Recorder {
     scratch: [Arc<GpuBuffer>; 3],
     counters: Arc<GpuBuffer>,
     tallied: u64,
-    chain: Option<Chain>,
-    /// Each dispatch in order, for a report.
-    pub(crate) log: Vec<String>,
+    open: Option<Open>,
+    /// This render's free buffers.
+    pool: Arc<Pool>,
 }
 
 impl Recorder {
     pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
-        let one = || alloc(session, 1, "scratch").map(Arc::new);
+        let pool = Arc::new(Pool {
+            session: session.clone(),
+            free: Mutex::new(HashMap::new()),
+            targets: Mutex::new(Vec::new()),
+        });
+        let one = || pool.take(1, "scratch", First::Recorded);
         let scratch = [one()?, one()?, one()?];
         let counters = one()?;
         Ok(Recorder {
+            shelf: None,
             session: session.clone(),
             queued: Vec::new(),
             params: Vec::new(),
             clears: Vec::new(),
-            made: scratch.iter().chain([&counters]).cloned().collect(),
+            named: HashSet::new(),
+            written: 0,
             borrowed: Vec::new(),
             scratch,
             // Full from the start: the first program takes a zeroed buffer.
             tallied: counters.floats,
             counters,
-            chain: None,
-            log: Vec::new(),
+            open: None,
+            pool,
         })
     }
 
-    /// A buffer of `floats` words, uninitialised: one this render made and
-    /// no longer holds, or the session's.
+    /// A buffer of `floats` words, uninitialised, for recorded work to fill:
+    /// one this render made and no longer holds, or a new one.
     pub(crate) fn alloc(&mut self, floats: u64, label: &str) -> Result<Arc<GpuBuffer>, PixlError> {
-        let free = self
-            .made
-            .iter()
-            .find(|b| b.floats == floats.max(1) && Arc::strong_count(b) == 1);
-        if let Some(b) = free {
-            return Ok(b.clone());
-        }
-        let b = Arc::new(alloc(&self.session, floats, label)?);
-        self.made.push(b.clone());
-        Ok(b)
+        self.pool.take(floats, label, First::Recorded)
     }
 
-    /// Counters of `words` words, all 0. Never a buffer this render has used:
-    /// they are zeroed before everything it queued.
+    /// [`Recorder::alloc`] for [`Recorder::write`] to fill: one the write
+    /// reaches without a submit.
+    pub(crate) fn for_writing(
+        &mut self,
+        floats: u64,
+        label: &str,
+    ) -> Result<Arc<GpuBuffer>, PixlError> {
+        self.pool.take(floats, label, First::Ahead(&self.named))
+    }
+
+    /// Counters of `words` words, all 0. Never a buffer the queued work
+    /// names: they are zeroed before everything queued.
     pub(crate) fn zeroed(&mut self, words: u64) -> Result<Arc<GpuBuffer>, PixlError> {
-        let fresh = Arc::new(alloc(&self.session, words, "counters")?);
-        self.made.push(fresh.clone());
+        let fresh = self
+            .pool
+            .take(words, "counters", First::Ahead(&self.named))?;
         self.clears.push(fresh.buffer.clone());
+        self.named.insert(fresh.buffer.clone());
         Ok(fresh)
     }
 
-    /// Whether `buffer` is this render's own and held by nobody but it and
-    /// the one value asked about, so that value may be written over.
-    pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
-        let same = |b: &&Arc<GpuBuffer>| Arc::ptr_eq(b, buffer);
-        let open = self
-            .chain
-            .iter()
-            .flat_map(|c| std::iter::once(&c.on).chain(c.from.iter().map(|(b, _)| b)))
-            .filter(same)
-            .count();
-        Arc::strong_count(buffer) == 2 + open && self.made.iter().filter(same).count() == 1
+    /// Whether `buffer` is this render's own.
+    fn owns(&self, buffer: &GpuBuffer) -> bool {
+        std::ptr::eq(buffer.home.as_ptr(), Arc::as_ptr(&self.pool))
     }
 
+    /// The open pass's or run's pictures: the one it writes, and those it
+    /// reads.
+    fn drawing(&self) -> impl Iterator<Item = &Arc<GpuBuffer>> {
+        let (pictures, sources): ([Option<&Arc<GpuBuffer>>; 2], &[Source]) = match &self.open {
+            None => ([None, None], &[]),
+            Some(Open::Chain(c)) => ([Some(&c.on), c.from.as_ref().map(|(b, _)| b)], &[]),
+            Some(Open::Run(r)) => ([Some(&r.on), None], r.sources()),
+        };
+        pictures
+            .into_iter()
+            .flatten()
+            .chain(sources.iter().map(|s| &s.0))
+    }
+
+    /// Whether `buffer` is this render's own and held by nobody but the one
+    /// value asked about (and the open pass or run), so that value may be
+    /// written over.
+    pub(crate) fn spent(&self, buffer: &Arc<GpuBuffer>) -> bool {
+        let open = self.drawing().filter(|b| Arc::ptr_eq(b, buffer)).count();
+        self.owns(buffer) && Arc::strong_count(buffer) == 1 + open
+    }
+
+    /// A buffer this render did not make is kept until the work that names it
+    /// is submitted: its own render may be running, and would use it again.
     fn hold(&mut self, buffer: &Arc<GpuBuffer>) {
-        let mut held = self.made.iter().chain(&self.borrowed);
-        if !held.any(|b| Arc::ptr_eq(b, buffer)) {
+        if !self.owns(buffer) {
             self.borrowed.push(buffer.clone());
         }
     }
 
-    /// `words` written into `buffer` from word `at`, after everything
-    /// recorded so far (a queue's writes land before the work submitted
-    /// next, so that work goes first).
+    /// `bytes` written into `buffer` from word `at` ([`Device::put`]), after
+    /// everything recorded so far. A queue's writes land before the work
+    /// submitted next, so only a buffer that work names makes it go first.
+    /// They go in parts of [`WRITES_MAX_BYTES`], submitted as that fills, so
+    /// the queue's staging stays bounded.
     pub(crate) fn write(
         &mut self,
         buffer: &GpuBuffer,
         at: u64,
-        words: &[u32],
+        bytes: &[u8],
     ) -> Result<(), PixlError> {
-        self.submit()?;
-        write(buffer, at, words)
+        if self.named.contains(&buffer.buffer) || self.drawing().any(|b| b.buffer == buffer.buffer)
+        {
+            self.submit()?;
+        }
+        let mut to = at * 4;
+        for part in bytes.chunks(WRITES_MAX_BYTES as usize) {
+            scoped(&buffer.session, || {
+                buffer.session.dev.put(&buffer.buffer, to, part)
+            })?;
+            to += part.len() as u64;
+            self.written += part.len() as u64;
+            if self.written > WRITES_MAX_BYTES {
+                self.submit()?;
+            }
+        }
+        Ok(())
     }
 
     fn queue(
         &mut self,
         family: Family,
         pipeline: wgpu::ComputePipeline,
-        name: &str,
+        name: std::fmt::Arguments<'_>,
         words: &[u32],
         binds: Vec<wgpu::Buffer>,
     ) -> Result<(), PixlError> {
@@ -715,48 +1049,446 @@ impl Recorder {
                 ),
             ));
         };
+        let pass = Pass::Compute {
+            family,
+            pipeline,
+            groups,
+        };
+        self.push(pass, words, binds)
+    }
+
+    /// `pass` with its `words` and bindings, after what is queued.
+    fn push(
+        &mut self,
+        pass: Pass,
+        words: &[u32],
+        binds: Vec<wgpu::Buffer>,
+    ) -> Result<(), PixlError> {
         let bytes = words.len() as u64 * 4;
         self.session.fits("a kernel's words", bytes)?;
-        let at = (self.params.len() as u64).next_multiple_of(dev.offset_align.max(4));
+        let align = self.session.dev.offset_align.max(4);
+        let at = (self.params.len() as u64).next_multiple_of(align);
         self.params.resize(at as usize, 0);
         self.params
             .extend_from_slice(bytemuck::cast_slice::<u32, u8>(words));
+        self.named.extend(binds.iter().cloned());
+        if let Pass::Card { into, .. } = &pass {
+            self.named.insert(into.clone());
+        }
         self.queued.push(Queued {
-            family,
-            pipeline,
+            pass,
             binds,
             at,
             bytes,
-            groups,
         });
-        self.log.push(format!("{name} ({} words)", words.len()));
         match self.params.len() > PARAMS_MAX_BYTES {
             true => self.encode(&[]).map(drop),
             false => Ok(()),
         }
     }
 
+    /// The run a record of `words` words over `area` joins: the open one,
+    /// where it draws on `on`, `same` says it lays what this record does and
+    /// its words still bind; else what is open is queued and a run of `of`
+    /// begins.
+    fn run_on(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        words: usize,
+        area: [u32; 4],
+        same: impl Fn(&RunOf) -> bool,
+        of: impl FnOnce() -> RunOf,
+    ) -> Result<Run, PixlError> {
+        let [x0, y0, x1, y1] = tiles_over(area);
+        let touched = u64::from(x1 - x0) * u64::from(y1 - y0);
+        let most = (PARAMS_MAX_BYTES as u64).min(self.session.dev.max_binding) / 4;
+        match self.open.take() {
+            // At most: a tile and its start for each entry, and one start
+            // more.
+            Some(Open::Run(run))
+                if Arc::ptr_eq(&run.on, on)
+                    && same(&run.of)
+                    && (HEADER + 2 + run.records.len() + run.tail.len() + words) as u64
+                        + 3 * (run.entries + touched)
+                        < most =>
+            {
+                Ok(run)
+            }
+            open => {
+                self.open = open;
+                self.close()?;
+                Ok(Run {
+                    on: on.clone(),
+                    of: of(),
+                    records: Vec::new(),
+                    spans: Vec::new(),
+                    hiding: Vec::new(),
+                    entries: 0,
+                    tail: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// `record` over `area` added to `run`, which is then the open one.
+    fn join(&mut self, mut run: Run, record: &[u32], area: [u32; 4]) {
+        let span = tiles_over(area);
+        run.records.extend_from_slice(record);
+        run.spans.push(span);
+        run.entries += u64::from(span[2] - span[0]) * u64::from(span[3] - span[1]);
+        self.open = Some(Open::Run(run));
+    }
+
+    /// One layer laid on its picture through the `stamps` kernel, after what
+    /// is recorded so far. It joins the open run where the picture is the
+    /// run's, its sources fit the run's [`STAMP_SOURCES`] and the run's words
+    /// still bind. A `base` is stated only on a picture nothing has drawn on
+    /// yet, so it always begins a run.
+    pub(crate) fn stamp(&mut self, layer: Layer<'_>) -> Result<(), PixlError> {
+        let Layer {
+            on,
+            head,
+            base,
+            from,
+            mask,
+            record,
+            area,
+            hides,
+        } = layer;
+        let reads = [Some(&from), mask.as_ref()];
+        let mut run = self.run_on(
+            on,
+            // Its record, and the run's own words before the records.
+            1 + 7 * STAMP_SOURCES + record.len(),
+            area,
+            |of| {
+                matches!(of, RunOf::Stamps { head: h, sources, .. }
+                    if *h == head
+                        && sources.len()
+                            + reads
+                                .iter()
+                                .flatten()
+                                .filter(|r| !sources.iter().any(|s| same_source(s, r)))
+                                .count()
+                            <= STAMP_SOURCES)
+            },
+            || RunOf::Stamps {
+                head,
+                based: base.is_some(),
+                sources: base.clone().into_iter().collect(),
+            },
+        )?;
+        let mut record = record.to_vec();
+        if let RunOf::Stamps { sources, .. } = &mut run.of {
+            for (at, read) in [STAMP_SLOT, STAMP_MASK_SLOT].into_iter().zip(reads) {
+                let Some(read) = read else { continue };
+                let slot = match sources.iter().position(|s| same_source(s, read)) {
+                    Some(slot) => slot,
+                    None => {
+                        sources.push(read.clone());
+                        sources.len() - 1
+                    }
+                };
+                record[at] = slot as u32;
+            }
+        }
+        if hides {
+            // The tiles it covers to their edges, or to the picture's.
+            let whole = |lo: u32, hi: u32, side: u32| {
+                let end = match hi == side {
+                    true => hi.div_ceil(RUN_TILE),
+                    false => hi / RUN_TILE,
+                };
+                [lo.div_ceil(RUN_TILE), end]
+            };
+            let [x0, x1] = whole(area[0], area[2], head[2]);
+            let [y0, y1] = whole(area[1], area[3], head[3]);
+            run.hiding.push((run.spans.len(), [x0, y0, x1, y1]));
+        }
+        self.join(run, &record, area);
+        Ok(())
+    }
+
+    /// The shelf in `cache` holding `entries`' words, and their places: the
+    /// session's, or a new one of twice its size where they do not fit it, up
+    /// to what one buffer, one stage of writes and a quarter of the cache's
+    /// budget hold. `None` where they do not fit even so. The cache is asked
+    /// once a recorder.
+    fn shelve(
+        &mut self,
+        cache: &RenderCache,
+        entries: &[([u32; 4], Arc<PathInk>)],
+    ) -> Result<Option<(Arc<Shelf>, Places)>, PixlError> {
+        let id = self.session.id;
+        let held = match self.shelf.take() {
+            Some(shelf) => Some(shelf),
+            None => cache
+                .state(&NodeKey::shelf(id))
+                .and_then(|s| s.downcast::<Shelf>().ok()),
+        };
+        if let Some(shelf) = &held
+            && let Some(places) = shelf.place(entries)
+        {
+            self.shelf = held.clone();
+            return Ok(Some((shelf.clone(), places)));
+        }
+        let bytes = WRITES_MAX_BYTES.min(self.session.dev.max_binding);
+        let limit = bytes.min(cache.budget() as u64 / 4) / 4;
+        // A buffer's room is its size class ([`room`], from 64 words): the
+        // largest class within the limit is the largest shelf.
+        if limit < 64 {
+            return Ok(None);
+        }
+        let largest = limit - limit % (1 << (limit.ilog2() - 2));
+        // At most what they need: a path named twice counts once on the shelf.
+        let need: u64 = entries.iter().map(|(_, ink)| ink.words.len() as u64).sum();
+        if need > largest {
+            self.shelf = held;
+            return Ok(None);
+        }
+        let old = held.map_or(SHELF_WORDS / 2, |shelf| shelf.buffer.floats);
+        let shelf = Arc::new(Shelf {
+            buffer: self.for_writing((2 * old).max(need).min(largest), "paths")?,
+            shelved: Mutex::new(Shelved {
+                fresh: Vec::new(),
+                used: 0,
+                at: HashMap::new(),
+            }),
+        });
+        let places = shelf
+            .place(entries)
+            .ok_or_else(|| PixlError::invariant("gpu", "a new shelf too small for its paths"))?;
+        let held_bytes = shelf.buffer.held_bytes() as usize;
+        cache.put_state(NodeKey::shelf(id), shelf.clone(), held_bytes);
+        self.shelf = Some(shelf.clone());
+        Ok(Some((shelf, places)))
+    }
+
+    /// One layer of document paths laid on `on` (its descriptor `head`)
+    /// through the `paths` kernel, after what is recorded so far, over `area`
+    /// as [`Recorder::stamp`] takes it. It joins the open run on `on` while the
+    /// run's words still bind and they are read from the same place: `cache`'s
+    /// shelf ([`Recorder::shelve`]), or without a cache (or past a shelf) a
+    /// table uploaded with the run. Returns the bytes of path words it
+    /// uploads.
+    pub(crate) fn path(
+        &mut self,
+        on: &Arc<GpuBuffer>,
+        head: [u32; 7],
+        step: PathStep,
+        area: [u32; 4],
+        cache: Option<&RenderCache>,
+    ) -> Result<u64, PixlError> {
+        let shelved = match cache {
+            Some(cache) => self.shelve(cache, &step.entries)?,
+            None => None,
+        };
+        // At most: a path the run holds already adds nothing.
+        let more: usize = step.entries.iter().map(|(_, ink)| ink.words.len()).sum();
+        let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
+        let words = step.record.len() + 3 + step.entries.len() * PATH_ENTRY_WORDS;
+        let mut run = self.run_on(
+            on,
+            words,
+            area,
+            |of| {
+                matches!(of, RunOf::Paths { head: h, from }
+                if *h == head && match (from, &shelved) {
+                    (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
+                    (PathSource::Table { table, .. }, None) => {
+                        (table.len() + more) as u64 <= bound
+                    }
+                    (PathSource::Shelf(_), None) | (PathSource::Table { .. }, Some(_)) => false,
+                })
+            },
+            || RunOf::Paths {
+                head,
+                from: match &shelved {
+                    Some((shelf, _)) => PathSource::Shelf(shelf.clone()),
+                    None => PathSource::Table {
+                        table: Vec::new(),
+                        placed: HashMap::new(),
+                    },
+                },
+            },
+        )?;
+        let mut record = step.record;
+        // The entries fit a word: `run_on` holds a run's words to a binding.
+        let first = (run.tail.len() / PATH_ENTRY_WORDS) as u32;
+        let clips = step.entries.len() as u32 - step.paints;
+        record.extend([first, step.paints, clips]);
+        let (places, uploaded) = match shelved {
+            Some((_, placed)) => placed,
+            None => (Vec::new(), more as u64 * 4),
+        };
+        if let Run {
+            of: RunOf::Paths { from, .. },
+            tail,
+            ..
+        } = &mut run
+        {
+            for (k, (corner, ink)) in step.entries.into_iter().enumerate() {
+                let at = match from {
+                    PathSource::Shelf(_) => places[k],
+                    PathSource::Table { table, placed } => {
+                        let words = &ink.words;
+                        placed
+                            .entry(Arc::as_ptr(words) as usize)
+                            .or_insert_with(|| {
+                                let lists = table.len() as u32;
+                                table.extend_from_slice(&words.lists);
+                                let data = table.len() as u32;
+                                table.extend_from_slice(&words.data);
+                                (words.clone(), [lists, data])
+                            })
+                            .1
+                    }
+                };
+                tail.extend_from_slice(&ink.shape);
+                tail.extend(at);
+                tail.extend(corner);
+            }
+        }
+        self.join(run, &record, area);
+        Ok(uploaded)
+    }
+
+    /// A run's records binned by tile, their order kept, and queued as one
+    /// dispatch over the tiles that hold any.
+    fn queue_run(&mut self, run: Run) -> Result<(), PixlError> {
+        // The thread count, known once the tiles are.
+        let mut words = vec![0];
+        // Whether every tile is laid: the picture holds nothing yet.
+        let mut every = false;
+        let (spec, family, fields, sources) = match run.of {
+            RunOf::Stamps {
+                head,
+                sources,
+                based,
+            } => {
+                every = based;
+                words.extend(head);
+                // No source stated in the family's places, and the word that
+                // is always 0.
+                words.extend([0; 22]);
+                let mut fields = vec![u32::from(based)];
+                for k in 0..STAMP_SOURCES {
+                    fields.extend(sources.get(k).map_or([0; 7], |s| s.1));
+                }
+                let sources: Vec<Arc<GpuBuffer>> = sources.into_iter().map(|s| s.0).collect();
+                (&STAMPS, Family::Tiles, fields, sources)
+            }
+            RunOf::Paths { head, from } => {
+                words.extend(head);
+                // No source stated, and the word that is always 0.
+                words.extend([0; 22]);
+                let from = match from {
+                    PathSource::Shelf(shelf) => {
+                        // The queue stages them until a submit.
+                        self.written += shelf.write()?;
+                        shelf.buffer.clone()
+                    }
+                    PathSource::Table { table, .. } => {
+                        let from = self.for_writing(table.len().max(1) as u64, "paths")?;
+                        self.write(&from, 0, bytemuck::cast_slice(&table))?;
+                        from
+                    }
+                };
+                (&PATHS, Family::Graph, Vec::new(), vec![from])
+            }
+        };
+        debug_assert_eq!(words.len(), HEADER);
+        // The output's width and height.
+        let across = words[3].div_ceil(RUN_TILE) as usize;
+        let mut count = vec![0u32; across * words[4].div_ceil(RUN_TILE) as usize];
+        let tiles_of = move |[x0, y0, x1, y1]: [u32; 4]| {
+            (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y as usize * across + x as usize))
+        };
+        // Each tile's first record: the last that hides what is under it.
+        let mut first = vec![0usize; count.len()];
+        for &(r, covered) in &run.hiding {
+            for t in tiles_of(covered) {
+                first[t] = r;
+            }
+        }
+        for (r, &span) in run.spans.iter().enumerate() {
+            for t in tiles_of(span).filter(|&t| r >= first[t]) {
+                count[t] += 1;
+            }
+        }
+        // Each tile's count becomes where its next entry goes.
+        let (mut tiles, mut starts, mut total) = (Vec::new(), Vec::new(), 0);
+        for (t, c) in count.iter_mut().enumerate() {
+            let held = *c;
+            if held > 0 || every {
+                tiles.push(t as u32);
+                starts.push(total);
+                *c = total;
+                total += held;
+            }
+        }
+        starts.push(total);
+        let mut entries = vec![0u32; total as usize];
+        for (r, &span) in run.spans.iter().enumerate() {
+            for t in tiles_of(span).filter(|&t| r >= first[t]) {
+                entries[count[t] as usize] = r as u32;
+                count[t] += 1;
+            }
+        }
+        words[0] = tiles.len() as u32 * RUN_TILE * RUN_TILE;
+        words.extend(fields);
+        words.extend([run.spans.len() as u32, tiles.len() as u32]);
+        words.extend(run.records);
+        words.extend(tiles);
+        words.extend(starts);
+        words.extend(entries);
+        words.extend(run.tail);
+        self.hold(&run.on);
+        for source in &sources {
+            self.hold(source);
+        }
+        let unread = &self.session.dev.unbound_read;
+        let mut binds = vec![run.on.buffer.clone()];
+        binds.extend(sources.iter().map(|s| s.buffer.clone()));
+        match family {
+            // Slots not filled read nothing.
+            Family::Tiles => binds.resize(1 + STAMP_SOURCES, unread.clone()),
+            // The paths use no scratch and count nothing; their layout binds
+            // both.
+            Family::Graph | Family::Grade => {
+                binds.resize(4, unread.clone());
+                binds.extend(self.scratch[..2].iter().map(|b| b.buffer.clone()));
+            }
+        }
+        let pipeline = self.session.dev.pipelines.graph(spec, "main")?.clone();
+        self.queue(
+            family,
+            pipeline,
+            format_args!("{}", spec.name),
+            &words,
+            binds,
+        )
+    }
+
     /// One graph dispatch, after what is recorded so far (WebGPU's rule: a
     /// dispatch's writes are visible to the next). A source a kernel does
     /// not read is bound to the session's stand-in (its descriptor says so).
     pub(crate) fn dispatch(&mut self, d: &Dispatch<'_>) -> Result<(), PixlError> {
-        self.close()?;
-        let pipeline = self
-            .session
-            .dev
-            .graph
-            .iter()
-            .find(|(s, e, _)| std::ptr::eq(*s, d.spec) && *e == d.entry)
-            .map(|(_, _, p)| p.clone())
-            .ok_or_else(|| {
-                PixlError::invariant("gpu", format!("no pipeline {}::{}", d.spec.name, d.entry))
-            })?;
+        // A run still open takes records after this dispatch, and is queued
+        // after it: only where neither can see that (a mask made between two
+        // layers).
+        if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
+            self.close()?;
+        }
+        let pipeline = self.session.dev.pipelines.graph(d.spec, d.entry)?.clone();
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
                 Bound::Value(b) => self.hold(b),
                 Bound::Frame(_) => {}
             }
         }
+        self.hold(d.tmp);
+        self.hold(d.flags);
         let binds = std::iter::once(d.dst.buffer())
             .chain(d.sources.iter().map(|s| {
                 s.as_ref()
@@ -768,10 +1500,26 @@ impl Recorder {
         self.queue(
             Family::Graph,
             pipeline,
-            &format!("{}::{}", d.spec.name, d.entry),
+            format_args!("{}::{}", d.spec.name, d.entry),
             &d.words,
             binds,
         )
+    }
+
+    /// One card pass ([`card`]), after what is recorded so far.
+    pub(crate) fn draw(&mut self, d: &Draw<'_>) -> Result<(), PixlError> {
+        self.close()?;
+        let targets = Box::new(self.pool.targets(d.size)?);
+        self.hold(d.view);
+        self.hold(d.into);
+        let pass = Pass::Card {
+            targets,
+            vertices: d.vertices,
+            into: d.into.buffer.clone(),
+            at: d.at,
+            stride: d.stride,
+        };
+        self.push(pass, d.words, vec![d.view.buffer.clone()])
     }
 
     /// Bindings 1 to 7 of the grade family (`grade.wgsl`).
@@ -789,10 +1537,12 @@ impl Recorder {
         .collect()
     }
 
-    /// The open pass queued: nothing joins it any more.
+    /// The open pass or run queued: nothing joins it any more.
     fn close(&mut self) -> Result<(), PixlError> {
-        let Some(chain) = self.chain.take() else {
-            return Ok(());
+        let chain = match self.open.take() {
+            None => return Ok(()),
+            Some(Open::Run(run)) => return self.queue_run(run),
+            Some(Open::Chain(chain)) => chain,
         };
         let alpha = chain.from.as_ref().is_some_and(|(_, alpha)| *alpha);
         let mut words = vec![
@@ -806,8 +1556,8 @@ impl Recorder {
         let binds = self.grade_binds(&chain.on, chain.from.as_ref().map(|(b, _)| &**b));
         self.queue(
             Family::Grade,
-            self.session.dev.chain.clone(),
-            &format!("chain [{}]", chain.names.join(", ")),
+            self.session.dev.pipelines.chain()?.clone(),
+            format_args!("chain {:?}", chain.names),
             &words,
             binds,
         )
@@ -829,28 +1579,31 @@ impl Recorder {
                         format!("{} is not over its picture's pixels", step.kernel.name()),
                     ));
                 }
-                let mut chain = match self.chain.take() {
-                    Some(c)
+                let spans = touch.spans(&step.words);
+                let mut chain = match self.open.take() {
+                    Some(Open::Chain(c))
                         if Arc::ptr_eq(&c.on, on)
                             && c.pixels == pixels
-                            && touch.follows(c.touch) =>
+                            && !spans
+                                .iter()
+                                .any(|s| c.spans.iter().any(|p| s.clashes(*p, pixels))) =>
                     {
                         c
                     }
                     open => {
-                        self.chain = open;
+                        self.open = open;
                         self.close()?;
                         Chain {
                             on: on.clone(),
                             from: None,
                             pixels,
-                            touch: Touch::Nothing,
+                            spans: Vec::new(),
                             names: Vec::new(),
                             words: Vec::new(),
                         }
                     }
                 };
-                chain.touch = chain.touch.and(touch);
+                chain.spans.extend(spans);
                 chain.names.push(step.kernel.name());
                 let record = [
                     step.kernel.index() as u32,
@@ -860,26 +1613,17 @@ impl Recorder {
                 debug_assert_eq!(record.len(), spec::RECORD_HEADER as usize);
                 chain.words.extend(record);
                 chain.words.extend(step.words);
-                self.chain = Some(chain);
+                self.open = Some(Open::Chain(chain));
                 Ok(())
             }
             Way::Grid => {
                 self.close()?;
-                let pipeline = self
-                    .session
-                    .dev
-                    .grade
-                    .iter()
-                    .find(|(k, _)| *k == step.kernel)
-                    .map(|(_, p)| p.clone())
-                    .ok_or_else(|| {
-                        PixlError::invariant("gpu", format!("no pipeline {}", step.kernel.name()))
-                    })?;
+                let pipeline = self.session.dev.pipelines.grid(step.kernel)?.clone();
                 let binds = self.grade_binds(on, None);
                 self.queue(
                     Family::Grade,
                     pipeline,
-                    step.kernel.name(),
+                    format_args!("{}", step.kernel.name()),
                     &step.words,
                     binds,
                 )
@@ -926,14 +1670,14 @@ impl Recorder {
         if let Some((source, alpha)) = from {
             self.close()?;
             self.hold(source);
-            self.chain = Some(Chain {
+            self.open = Some(Open::Chain(Chain {
                 on: on.clone(),
                 from: Some((source.clone(), alpha)),
                 pixels,
-                touch: Touch::Nothing,
+                spans: Vec::new(),
                 names: Vec::new(),
                 words: Vec::new(),
-            });
+            }));
         }
         let tallies = std::mem::take(&mut program.tallies);
         let counters = self.counters.clone();
@@ -943,29 +1687,33 @@ impl Recorder {
             self.step(on, pixels, tally, step)?;
         }
         for (read, run) in reads.into_iter().zip(runs) {
-            cancel.check("grade")?;
-            let (source, at) = match read.from {
-                Scratchpad::Working => (on.clone(), read.at),
-                Scratchpad::Planes => (self.scratch[1].clone(), read.at),
-                Scratchpad::Words => (self.scratch[2].clone(), read.at),
-                Scratchpad::Counters => (counters.clone(), tally + read.at),
+            let (mut pad, mut at, mut len, mut then) = (read.from, read.at, read.len, read.then);
+            let (steps, line) = loop {
+                cancel.check("grade")?;
+                let (source, first) = match pad {
+                    Scratchpad::Working => (on.clone(), at),
+                    Scratchpad::Planes => (self.scratch[1].clone(), at),
+                    Scratchpad::Words => (self.scratch[2].clone(), at),
+                    Scratchpad::Counters => (counters.clone(), tally + at),
+                };
+                let got = self
+                    .read(&[(&*source, first, len)])?
+                    .pop()
+                    .unwrap_or_default();
+                match then(&got)? {
+                    Then::Steps { steps, line } => break (steps, line),
+                    Then::Again {
+                        from,
+                        at: next,
+                        len: more,
+                        then: after,
+                    } => (pad, at, len, then) = (from, next, more, after),
+                }
             };
-            let started = Instant::now();
-            let got = self
-                .read(&[(&*source, at, read.len)])?
-                .pop()
-                .unwrap_or_default();
-            self.log.push(format!(
-                "{}: read {} words ({:.1} ms)",
-                read.what,
-                read.len,
-                started.elapsed().as_secs_f64() * 1e3
-            ));
-            let then = (read.then)(&got)?;
-            if let (Some(line), Some(op)) = (then.line, read.op) {
+            if let (Some(line), Some(op)) = (line, read.op) {
                 reword(&mut report, op, line);
             }
-            for step in then.steps.into_iter().chain(run) {
+            for step in steps.into_iter().chain(run) {
                 self.step(on, pixels, tally, step)?;
             }
         }
@@ -981,7 +1729,7 @@ impl Recorder {
     /// Everything recorded so far on its way to the device.
     pub(crate) fn submit(&mut self) -> Result<(), PixlError> {
         self.close()?;
-        match self.queued.is_empty() {
+        match self.queued.is_empty() && self.clears.is_empty() && self.written == 0 {
             true => Ok(()),
             false => self.encode(&[]).map(drop),
         }
@@ -1001,8 +1749,8 @@ impl Recorder {
         self.encode(&wants)
     }
 
-    /// The queued dispatches as one compute pass, submitted, with what is
-    /// wanted back.
+    /// The queued work in order, each run of dispatches one compute pass,
+    /// submitted, with what is wanted back.
     fn encode(&mut self, wants: &[(&wgpu::Buffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
         let queued = std::mem::take(&mut self.queued);
         let params = std::mem::take(&mut self.params);
@@ -1023,10 +1771,8 @@ impl Recorder {
                     contents: &params,
                     usage: wgpu::BufferUsages::STORAGE,
                 });
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("render"),
-                    timestamp_writes: None,
-                });
+                // The open compute pass; a card pass ends it.
+                let mut open: Option<wgpu::ComputePass<'static>> = None;
                 for q in &queued {
                     let words = wgpu::BindGroupEntry {
                         binding: 0,
@@ -1045,19 +1791,60 @@ impl Recorder {
                                 }
                             }))
                             .collect();
-                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: match q.family {
-                            Family::Grade => &session.dev.grade_layout,
-                            Family::Graph => &session.dev.graph_layout,
-                        },
-                        entries: &entries,
-                    });
-                    pass.set_pipeline(&q.pipeline);
-                    pass.set_bind_group(0, &group, &[q.at as u32]);
-                    pass.dispatch_workgroups(q.groups[0], q.groups[1], 1);
+                    let group = |layout: &wgpu::BindGroupLayout| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout,
+                            entries: &entries,
+                        })
+                    };
+                    match &q.pass {
+                        Pass::Compute {
+                            family,
+                            pipeline,
+                            groups,
+                        } => {
+                            let group = group(match family {
+                                Family::Grade => &session.dev.pipelines.layouts.grade.0,
+                                Family::Graph => &session.dev.pipelines.layouts.graph.0,
+                                Family::Tiles => &session.dev.pipelines.layouts.tiles.0,
+                            });
+                            let pass = open.get_or_insert_with(|| {
+                                encoder
+                                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                        label: Some("render"),
+                                        timestamp_writes: None,
+                                    })
+                                    .forget_lifetime()
+                            });
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &group, &[q.at as u32]);
+                            pass.dispatch_workgroups(groups[0], groups[1], 1);
+                        }
+                        Pass::Card {
+                            targets,
+                            vertices,
+                            into,
+                            at,
+                            stride,
+                        } => {
+                            open = None;
+                            // Made when the pass was queued.
+                            let card = session.dev.pipelines.card()?;
+                            let group = group(&card.layout);
+                            card::pass(
+                                &mut encoder,
+                                card,
+                                &group,
+                                q.at as u32,
+                                targets,
+                                *vertices,
+                                (into, *at, *stride),
+                            );
+                        }
+                    }
                 }
-                drop(pass);
+                drop(open);
                 Ok(encoder)
             })?;
         let mut pipe = session.dev.pipe();
@@ -1065,6 +1852,8 @@ impl Recorder {
             pipe.batch(&clears, &params, &queued)?;
         }
         let got = submit(session, encoder, wants, pipe)?;
+        self.named.clear();
+        self.written = 0;
         self.borrowed.clear();
         Ok(got)
     }
@@ -1104,14 +1893,13 @@ pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::
             usage: STORAGE,
             mapped_at_creation: false,
         });
-        let whole = pixels.len() - pixels.len() % wgpu::COPY_BUFFER_ALIGNMENT as usize;
-        session.dev.put(&buffer, 0, &pixels[..whole])?;
-        if whole < pixels.len() {
-            let mut tail = [0u8; wgpu::COPY_BUFFER_ALIGNMENT as usize];
-            tail[..pixels.len() - whole].copy_from_slice(&pixels[whole..]);
-            session.dev.put(&buffer, whole as u64, &tail)?;
+        // A submit a part, so the queue's staging stays bounded.
+        for (k, part) in pixels.chunks(WRITES_MAX_BYTES as usize).enumerate() {
+            session
+                .dev
+                .put(&buffer, k as u64 * WRITES_MAX_BYTES, part)?;
+            session.dev.queue.submit([]);
         }
-        session.dev.queue.submit([]);
         wait(session)?;
         Ok(buffer)
     })
@@ -1255,7 +2043,7 @@ pub(crate) fn lines_buffer(session: &GpuSession, bytes: u64) -> Result<wgpu::Buf
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// Every module the device compiles parses and validates as naga
     /// (wgpu's shader compiler) reads it, on any machine: the grade family's
     /// and each graph spec's. A WGSL slip shows on Linux, not first at a
@@ -1263,8 +2051,13 @@ mod tests {
     #[test]
     fn the_kernels_parse_and_validate() {
         use wgpu::naga;
-        let modules = std::iter::once(("grade".to_string(), super::spec::grade_module())).chain(
-            super::GRAPH_SPECS
+        let modules = [
+            ("grade".to_string(), super::spec::grade_module()),
+            ("card".to_string(), super::super::card::WGSL.to_string()),
+        ]
+        .into_iter()
+        .chain(
+            crate::gpu::spec::GRAPH_SPECS
                 .iter()
                 .map(|s| (s.name.to_string(), super::spec::graph_module(s))),
         );
@@ -1279,5 +2072,357 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
         }
+    }
+
+    /// The classes are `q · 2^(k−2)` for `q` in `4..8`, from 64 words: a
+    /// buffer gets the first that holds it, and never more than the device
+    /// binds.
+    #[test]
+    fn a_buffers_room_is_its_size_class() {
+        let classes: Vec<u64> = (6..=20)
+            .flat_map(|k| (4..8).map(move |q| q << (k - 2)))
+            .collect();
+        for words in 1..=5000u64 {
+            let want = classes.iter().copied().find(|&c| c >= words);
+            assert_eq!(Some(super::room(words, u64::MAX)), want, "{words}");
+        }
+        assert_eq!(super::room(1000, 1001), 1001);
+    }
+
+    /// A device, or `None` where there is none and none is required
+    /// (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
+    pub(crate) fn session() -> Option<std::sync::Arc<crate::gpu::GpuSession>> {
+        use crate::gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
+        let opened = GpuSession::open(GpuSpec {
+            backend: if cfg!(target_vendor = "apple") {
+                GpuBackend::Metal
+            } else {
+                GpuBackend::Vulkan
+            },
+            adapter: GpuAdapter::HighPerformance,
+        });
+        match opened {
+            Ok(session) => Some(session),
+            Err(e) if std::env::var_os("PIXL_GPU_REQUIRED").is_none() => {
+                eprintln!("skipping: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// Bytes land as they stand, four to a little-endian word and the tail
+    /// padded with zeros: short of a word, and past what is staged at once.
+    #[test]
+    fn a_write_of_any_length_lands_whole() {
+        let Some(session) = session() else { return };
+        let mut rec = super::Recorder::new(&session).expect("a recorder");
+        let past = super::WRITES_MAX_BYTES as usize + 6;
+        for len in [1, 4, 7, past] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let words = len.div_ceil(4) as u64;
+            let buffer = rec.for_writing(words, "upload").expect("a buffer");
+            rec.write(&buffer, 0, &bytes).expect("written");
+            let want: Vec<u32> = (0..len.div_ceil(4))
+                .map(|w| {
+                    (0..4).fold(0u32, |v, k| {
+                        v | u32::from(*bytes.get(4 * w + k).unwrap_or(&0)) << (8 * k)
+                    })
+                })
+                .collect();
+            let got = rec.read(&[(&buffer, 0, words)]).expect("read");
+            assert!(got == [want], "{len} bytes");
+        }
+    }
+
+    /// Dehaze's light from the device's list is the CPU's over the whole
+    /// picture, bit for bit: a hazy picture, a flat sky past the list (the
+    /// picture read back instead), negative samples and samples past 1, signed
+    /// zeros at the cut, and tiny pictures.
+    #[test]
+    fn the_devices_atmospheric_light_is_the_cpus() {
+        use crate::color::grade::{
+            Blend, Dehaze, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage,
+        };
+        use crate::gpu::{GuardSums, HeldCtx, plan_grade_held};
+
+        let Some(session) = session() else { return };
+        let noise = |i: usize| {
+            let x = (i as u32).wrapping_mul(2_654_435_761) ^ 0x9E37_79B9;
+            (x >> 8) as f32 / (1u32 << 24) as f32
+        };
+        type Picture<'a> = &'a dyn Fn(usize, usize, usize) -> f32;
+        // Haze thickening toward the top.
+        let hazy = |x: usize, y: usize, c: usize| {
+            0.8 - 0.5 * (y as f32 / 360.0) + 0.2 * noise((y * 480 + x) * 3 + c)
+        };
+        // Most of it one bright value: 90 000 px reach the cut, past the list.
+        let sky = |x: usize, y: usize, c: usize| match y < 225 {
+            true => [0.7, 0.75, 0.9][c],
+            false => 0.3 * noise((y * 400 + x) * 3 + c),
+        };
+        let wild = |x: usize, y: usize, c: usize| 3.0 * noise((y * 301 + x) * 3 + c) - 1.0;
+        // The dark channel is a zero of either sign almost everywhere.
+        let zeros = |x: usize, y: usize, c: usize| match (c, (x + y) % 3) {
+            (0, 0) => -0.0,
+            (0, _) => 0.0,
+            _ => noise((y * 64 + x) * 3 + c),
+        };
+        let cases: [(&str, u32, u32, Picture<'_>, &str); 6] = [
+            ("hazy", 480, 360, &hazy, "the device listed"),
+            ("flat sky", 400, 300, &sky, "whole picture read back"),
+            ("negative and past 1", 301, 203, &wild, "the device listed"),
+            ("signed zeros", 64, 48, &zeros, "the device listed"),
+            ("one pixel", 1, 1, &hazy, "the device listed"),
+            ("3 by 2", 3, 2, &hazy, "the device listed"),
+        ];
+        let dehaze = Dehaze {
+            amount: 0.5,
+            radius: 0.02,
+            smoothing: None,
+        };
+        let grade = Grade {
+            layers: vec![GradeLayer {
+                name: "look".into(),
+                enabled: true,
+                opacity: 1.0,
+                mask: None,
+                blend: Blend::NORMAL,
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops: vec![GradeOp::Dehaze(dehaze)],
+                }],
+            }],
+        };
+        for (name, w, h, at, read) in cases {
+            let samples: Vec<f32> = (0..(w * h) as usize)
+                .flat_map(|i| {
+                    let (x, y) = (i % w as usize, i / w as usize);
+                    [at(x, y, 0), at(x, y, 1), at(x, y, 2)]
+                })
+                .collect();
+            let plan =
+                crate::color::grade_run::plan(&grade, false, None, w, h, crate::limits::Cap::NONE)
+                    .expect("planned");
+            let window = crate::framing::Window::full(w, h);
+            let ctx = HeldCtx::off();
+            let (program, report) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
+            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let picture = rec
+                .for_writing(samples.len() as u64, "picture")
+                .expect("a buffer");
+            let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+            rec.write(&picture, 0, &bytes).expect("written");
+            let graded = rec
+                .grade(
+                    &picture,
+                    None,
+                    w * h,
+                    program,
+                    report,
+                    crate::cancel::Cancel::NONE,
+                )
+                .expect("graded");
+            let r = crate::color::detail::dehaze_radius_px(&dehaze, &window);
+            let (want, _) =
+                crate::color::detail::dehaze_light(&samples, w as usize, h as usize, r, 4);
+            let made = ctx.made.lock().unwrap();
+            let Some(crate::held::Held::Dehaze { light, .. }) = made.first().map(|m| &m.value)
+            else {
+                panic!("{name}: a light");
+            };
+            assert_eq!(light.map(f32::to_bits), want.map(f32::to_bits), "{name}");
+            let line = &graded.report.layers[0].stages[0].ops[0];
+            // Too dark a light models no haze, and says where it came from all
+            // the same.
+            assert!(line.contains(read), "{name}: {line}");
+        }
+    }
+
+    /// Denoise's noise from the device's tile statistics is the CPU's over
+    /// the whole picture: a noisy gradient with clipped tiles, a flat picture,
+    /// one with most samples equal, and two no tile counts on (smaller than a
+    /// tile, and a long strip read whole). The two planes differ only by the
+    /// device's rounding, so the numbers do by as little.
+    #[test]
+    fn the_devices_noise_estimate_is_the_cpus() {
+        use crate::color::grade::{
+            Blend, Denoise, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage,
+        };
+        use crate::gpu::{GuardSums, HeldCtx, plan_grade_held};
+
+        let Some(session) = session() else { return };
+        let noise = |i: usize| {
+            let x = (i as u32).wrapping_mul(2_654_435_761) ^ 0x9E37_79B9;
+            (x >> 8) as f32 / (1u32 << 24) as f32
+        };
+        type Picture<'a> = &'a dyn Fn(usize, usize, usize) -> f32;
+        let gradient = |x: usize, y: usize, c: usize| {
+            0.1 + 0.003 * x as f32 + 0.05 * noise((y * 301 + x) * 3 + c)
+        };
+        let flat = |_: usize, _: usize, c: usize| [0.5, 0.25, 0.125][c];
+        let mostly = |x: usize, y: usize, c: usize| match (x + 3 * y) % 11 {
+            0 => noise((y * 130 + x) * 3 + c),
+            _ => 0.5,
+        };
+        let cases: [(&str, u32, u32, Picture<'_>); 5] = [
+            ("noisy gradient", 301, 203, &gradient),
+            ("flat", 96, 64, &flat),
+            ("most samples equal", 130, 97, &mostly),
+            ("smaller than a tile", 20, 12, &gradient),
+            ("a strip", 400, 5, &gradient),
+        ];
+        let denoise = Denoise {
+            luminance: 0.7,
+            luminance_detail: 0.3,
+            colour: 1.0,
+            colour_detail: 0.5,
+            reach: 0.1,
+        };
+        let grade = Grade {
+            layers: vec![GradeLayer {
+                name: "look".into(),
+                enabled: true,
+                opacity: 1.0,
+                mask: None,
+                blend: Blend::NORMAL,
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops: vec![GradeOp::Denoise(denoise)],
+                }],
+            }],
+        };
+        for (name, w, h, at) in cases {
+            let samples: Vec<f32> = (0..(w * h) as usize)
+                .flat_map(|i| {
+                    let (x, y) = (i % w as usize, i / w as usize);
+                    [at(x, y, 0), at(x, y, 1), at(x, y, 2)]
+                })
+                .collect();
+            let plan =
+                crate::color::grade_run::plan(&grade, false, None, w, h, crate::limits::Cap::NONE)
+                    .expect("planned");
+            let window = crate::framing::Window::full(w, h);
+            let ctx = HeldCtx::off();
+            let (program, report) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
+            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let picture = rec
+                .for_writing(samples.len() as u64, "picture")
+                .expect("a buffer");
+            let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+            rec.write(&picture, 0, &bytes).expect("written");
+            rec.grade(
+                &picture,
+                None,
+                w * h,
+                program,
+                report,
+                crate::cancel::Cancel::NONE,
+            )
+            .expect("graded");
+            let (wide, high) = (w as usize, h as usize);
+            let levels = crate::color::denoise::levels(denoise.reach, wide, high);
+            let want = crate::color::denoise::measure(
+                &mut samples.clone(),
+                (wide, high),
+                levels,
+                &denoise,
+                plan.layers[0].stages[0].luma,
+                4,
+            )
+            .expect("measured");
+            let made = ctx.made.lock().unwrap();
+            let Some(crate::held::Held::Denoise { curves, .. }) = made.first().map(|m| &m.value)
+            else {
+                panic!("{name}: a noise estimate");
+            };
+            let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 + 1e-3 * b.abs();
+            for (p, (got, want)) in curves.iter().zip(&want).enumerate() {
+                let (Some(got), Some(want)) = (got, want) else {
+                    panic!("{name}: plane {p} measured");
+                };
+                let (got, want) = (got.report(), want.report());
+                assert_eq!(got.bins.len(), want.bins.len(), "{name}: plane {p}");
+                for (g, c) in got.bins.iter().zip(&want.bins) {
+                    assert_eq!(
+                        (g.tiles, g.flat_tiles),
+                        (c.tiles, c.flat_tiles),
+                        "{name}: plane {p}"
+                    );
+                    assert!(
+                        close(g.level, c.level)
+                            && close(g.amplitude, c.amplitude)
+                            && close(g.amplitude_read, c.amplitude_read),
+                        "{name}: plane {p}: {g:?} for {c:?}"
+                    );
+                }
+                assert!(
+                    got.shape_read.len() == levels
+                        && got
+                            .shape_read
+                            .iter()
+                            .zip(&want.shape_read)
+                            .all(|(&g, &c)| close(g, c)),
+                    "{name}: plane {p}: {:?} for {:?}",
+                    got.shape_read,
+                    want.shape_read
+                );
+            }
+        }
+    }
+
+    // A buffer's hash is its identity.
+    #[allow(clippy::mutable_key_type)]
+    #[test]
+    fn a_renders_buffers_are_used_again() {
+        use std::collections::HashSet;
+
+        let Some(session) = session() else { return };
+        let mut rec = super::Recorder::new(&session).expect("a recorder");
+
+        // 300 layers of 300 sizes, two alive at a time: at most two buffers
+        // a class.
+        let (mut made, mut classes) = (HashSet::new(), HashSet::new());
+        let mut under = None;
+        for i in 0..300u64 {
+            let words = 100 + 37 * i;
+            let layer = rec.alloc(words, "layer").expect("a layer");
+            assert_eq!(layer.floats(), words);
+            assert!(layer.buffer.size() >= words * 4);
+            made.insert(layer.buffer.clone());
+            classes.insert(layer.buffer.size());
+            under = Some(layer);
+        }
+        assert!(
+            made.len() <= 2 * classes.len(),
+            "{} buffers, {} classes",
+            made.len(),
+            classes.len()
+        );
+        assert!(rec.spent(under.as_ref().expect("the last")));
+        let also = under.clone();
+        assert!(!rec.spent(also.as_ref().expect("the last")));
+
+        // A buffer queued work names (here a clear) is not written ahead of
+        // it: another is taken until the submit.
+        let first = rec.zeroed(64).expect("zeroed");
+        let named = first.buffer.clone();
+        drop(first);
+        let other = rec.for_writing(64, "upload").expect("another");
+        assert!(other.buffer != named);
+        rec.submit().expect("submits");
+        let again = rec.for_writing(64, "upload").expect("the first");
+        assert!(again.buffer == named);
+
+        // A write to a buffer a queued clear names lands after the clear.
+        let cleared = rec.zeroed(64).expect("zeroed");
+        rec.write(&cleared, 0, &7u32.to_le_bytes())
+            .expect("written");
+        assert_eq!(
+            rec.read(&[(&cleared, 0, 2)]).expect("read"),
+            vec![vec![7, 0]]
+        );
     }
 }

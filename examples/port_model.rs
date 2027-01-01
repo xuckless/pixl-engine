@@ -138,10 +138,10 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
         },
         plane_longest: None,
     };
-    let node = |uid, kind, inputs| Node {
+    let node = |uid, kind: NodeKind, inputs| Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs,
     };

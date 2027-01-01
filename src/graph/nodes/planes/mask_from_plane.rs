@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{PLANE, coverage};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::par;
 
@@ -37,6 +37,15 @@ impl Op for MaskFromPlane {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // Inverted, a clear sample is full coverage.
+    fn ink(&self) -> Option<Ink> {
+        (!self.invert).then_some(Ink::All(&[PLANE]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

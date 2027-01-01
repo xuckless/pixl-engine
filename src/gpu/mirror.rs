@@ -7,12 +7,13 @@
 //! Frames are little-endian: `u32 opcode, u32 length, payload` down the pipe,
 //! `u32 status, u32 length, payload` back, and only for [`Op::Hello`],
 //! [`Op::Built`] and [`Op::Read`].
+//! A batch's items are dispatches and card passes ([`super::card`]), in order.
 
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use super::device::Queued;
+use super::device::{Pass, Queued};
 use crate::error::PixlError;
 
 #[derive(Clone, Copy)]
@@ -26,6 +27,7 @@ enum Op {
     Clear = 7,
     Batch = 8,
     Read = 9,
+    Card = 10,
 }
 
 /// A frame's payload being written.
@@ -185,6 +187,13 @@ impl Pipe {
         self.send(Op::Module, &p.0, &[])
     }
 
+    /// The card pass's module ([`super::card`], its pipeline there too).
+    pub(crate) fn card(&mut self, source: &str) -> Result<(), PixlError> {
+        let mut p = Payload::default();
+        p.bytes(source.as_bytes());
+        self.send(Op::Card, &p.0, &[])
+    }
+
     /// Wait for every pipeline: refused with every module's errors.
     pub(crate) fn built(&mut self) -> Result<(), PixlError> {
         self.ask(Op::Built, &[]).map(drop)
@@ -228,8 +237,7 @@ impl Pipe {
         self.send(Op::Write, &p.0, bytes)
     }
 
-    /// `clears` zeroed, then the queued dispatches as one compute pass, their
-    /// words in `params`.
+    /// `clears` zeroed, then the queued work in order, its words in `params`.
     pub(super) fn batch(
         &mut self,
         clears: &[wgpu::Buffer],
@@ -247,13 +255,20 @@ impl Pipe {
         p.bytes(params);
         p.u32(queued.len() as u32);
         for q in queued {
-            let Some(&pipeline) = self.pipelines.get(&q.pipeline) else {
-                return Err(PixlError::invariant(
-                    "gpu",
-                    "a pipeline the mirror never saw",
-                ));
-            };
-            p.u32(pipeline);
+            // 0 a dispatch and its pipeline, 1 a card pass and what it draws.
+            match &q.pass {
+                Pass::Compute { pipeline, .. } => {
+                    let Some(&pipeline) = self.pipelines.get(pipeline) else {
+                        return Err(PixlError::invariant(
+                            "gpu",
+                            "a pipeline the mirror never saw",
+                        ));
+                    };
+                    p.u32(0);
+                    p.u32(pipeline);
+                }
+                Pass::Card { .. } => p.u32(1),
+            }
             p.u32(q.binds.len() as u32);
             for buffer in &q.binds {
                 let id = self.id(buffer)?;
@@ -261,8 +276,26 @@ impl Pipe {
             }
             p.u32(q.at as u32);
             p.u32(q.bytes as u32);
-            p.u32(q.groups[0]);
-            p.u32(q.groups[1]);
+            match &q.pass {
+                Pass::Compute { groups, .. } => {
+                    p.u32(groups[0]);
+                    p.u32(groups[1]);
+                }
+                Pass::Card {
+                    targets,
+                    vertices,
+                    into,
+                    at,
+                    stride,
+                } => {
+                    p.u32(targets.size[0]);
+                    p.u32(targets.size[1]);
+                    p.u32(*vertices);
+                    p.u32(self.id(into)?);
+                    p.u64(at * 4);
+                    p.u32(stride * 4);
+                }
+            }
         }
         self.send(Op::Batch, &p.0, &[])
     }

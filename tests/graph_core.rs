@@ -3,33 +3,69 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pixl_engine::graph::nodes::anim::path_point::PathPoint;
+use pixl_engine::graph::nodes::comp::alpha_to_plane::AlphaToPlane;
+use pixl_engine::graph::nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
+use pixl_engine::graph::nodes::comp::set_alpha::SetAlpha;
 use pixl_engine::graph::nodes::constant::Constant;
+use pixl_engine::graph::nodes::crop::Crop;
+use pixl_engine::graph::nodes::document::path_group::{PathGroup, PathMeeting};
 use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
+use pixl_engine::graph::nodes::document::plane_bevel::{BevelSide, PlaneBevel};
 use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
+use pixl_engine::graph::nodes::document::plane_offset::PlaneOffset;
+use pixl_engine::graph::nodes::document::plane_stroke_band::PlaneStrokeBand;
+use pixl_engine::graph::nodes::document::vector_fill::VectorFill;
+use pixl_engine::graph::nodes::math::Math;
+use pixl_engine::graph::nodes::pipeline::channels::Channels;
+use pixl_engine::graph::nodes::pipeline::display_tone_map::DisplayToneMap;
+use pixl_engine::graph::nodes::pipeline::expand::Expand;
+use pixl_engine::graph::nodes::pipeline::gamut_compression::{
+    GamutCompression, GamutCompressionTarget,
+};
+use pixl_engine::graph::nodes::pipeline::headroom_ceiling::HeadroomCeiling;
+use pixl_engine::graph::nodes::pipeline::peak_limit::PeakLimit;
+use pixl_engine::graph::nodes::pipeline::tone_map::ToneMap;
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
+use pixl_engine::graph::nodes::planes::mask_from_plane::MaskFromPlane;
+use pixl_engine::graph::nodes::planes::plane_combine::PlaneCombine;
+use pixl_engine::graph::nodes::planes::plane_contrast::PlaneContrast;
+use pixl_engine::graph::nodes::planes::plane_curve::PlaneCurve;
 use pixl_engine::graph::nodes::planes::plane_invert::PlaneInvert;
+use pixl_engine::graph::nodes::planes::plane_opacity::PlaneOpacity;
 use pixl_engine::graph::nodes::solid::Solid;
+use pixl_engine::graph::nodes::still::Still;
 use pixl_engine::graph::nodes::subgraph::{MAX_SUBGRAPH_DEPTH, Subgraph};
 use pixl_engine::graph::nodes::subgraph_input::SubgraphInput;
+use pixl_engine::graph::nodes::time::sequence::{EdgeTransition, Sequence, SequenceClip};
 use pixl_engine::graph::query::{
     GraphView, HitRender, RectF, SnapLine, artboard_roi, hit_test_bounds, hit_test_exact,
     snap_candidates, snap_point,
 };
 use pixl_engine::graph::value::{ImagePlane, SceneContent, SceneNode, SceneValue, Shading};
 use pixl_engine::graph::{
-    ColourState, Curve, Edit, EvalCx, Graph, Input, Inputs, Node, NodeKind, Op, Output, ParamCurve,
-    Placement, PlanCx, PlaneRole, PlaneValue, PluginNode, PluginOp, PortSpec, Reach, Rect,
-    Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, ValueType,
-    apply_edits, render,
+    Brings, ColourState, Curve, Edit, EvalCx, Graph, ImageValue, Input, Inputs, Node, NodeKind, Op,
+    Output, ParamCurve, Pixels, Placement, PlanCx, PlaneRole, PlaneValue, PluginNode, PluginOp,
+    PortSpec, Reach, Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
+    ValueType, apply_edits, render,
 };
 use pixl_engine::{
-    FillRule, Knot, PathOp, PixlError, Rational, Resampler, Subpath, Threads, Time, VectorPath,
+    BlendMode, Ceiling, Cicp, Depth, ExpandOperator, FillRule, HdrLimit, Image, Knot, MaskMode,
+    MasterPeak, MasterReach, Meta, PathOp, PixlError, Rational, Resampler, StrokeAlign, Subpath,
+    Threads, Time, ToneMapMode, ToneMapOperator, VectorPaint, VectorPath,
 };
+
+#[path = "common/covered.rs"]
+mod covered;
+#[path = "common/under.rs"]
+mod under;
+#[path = "common/zoomed.rs"]
+mod zoomed;
 
 const DISPLAY: ColourState = ColourState {
     headroom_nits: None,
@@ -41,7 +77,7 @@ fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
     Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .iter()
@@ -713,5 +749,817 @@ fn bounds_hits_and_snapping() {
         rect(f32::NAN, 0.0, 5.0, 5.0),
     ] {
         assert!(artboard_roi(canvas, bad).is_err(), "{bad:?}");
+    }
+}
+
+// ── A source kept whole ─────────────────────────────────────────────────────
+
+/// With a cache that holds it, a source is read once whatever rectangles are
+/// asked of it, and each of them is what a render with no cache makes, by
+/// itself and through a reader; a cache too small for the whole keeps the
+/// rectangle in the key.
+#[test]
+fn a_cached_source_is_read_once_and_cut_to_what_is_asked() {
+    const W: u32 = 16;
+    const H: u32 = 12;
+    let frame = pixels(W, H, 0.75);
+    let read = || graph(vec![node(1, source(), &[])], 1);
+    let through = || {
+        let luma = node(2, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]);
+        graph(vec![node(1, source(), &[]), luma], 2)
+    };
+    // The proxy's denominator and three rectangles of its canvas.
+    let scales = [
+        (
+            1,
+            [
+                Rect::new(3, 2, 5, 4),
+                Rect::new(0, 0, 2, 2),
+                Rect::new(9, 7, 7, 5),
+            ],
+        ),
+        (
+            2,
+            [
+                Rect::new(1, 1, 3, 2),
+                Rect::new(0, 0, 2, 2),
+                Rect::new(4, 3, 4, 3),
+            ],
+        ),
+    ];
+    // The budget, and whether the whole picture (3072 bytes at 16 a pixel,
+    // 768 at half scale) fits it.
+    for (budget, fits) in [(1 << 20, true), (700, false)] {
+        for (den, rois) in scales {
+            for (name, graph_of) in [
+                ("the source", &read as &dyn Fn() -> Graph),
+                ("its reader", &through),
+            ] {
+                let cache = RenderCache::new(budget);
+                for (k, roi) in rois.into_iter().enumerate() {
+                    let run = |cache: Option<Arc<RenderCache>>| {
+                        let mut req = request(graph_of(), with_pixels(frame.clone()));
+                        req.roi = Some(roi);
+                        req.scale = Rational { num: 1, den };
+                        req.cache = cache;
+                        let report = render(req).unwrap();
+                        (samples(&report.outputs[0].1), report.nodes[0].cache_hit)
+                    };
+                    let (kept, hit) = run(Some(cache.clone()));
+                    let what = format!("{name}, 1/{den}, budget {budget}, {roi:?}");
+                    assert_eq!(kept, run(None).0, "{what}");
+                    assert_eq!(hit, fits && k > 0, "{what}");
+                    if name == "the source" && den == 1 {
+                        // The ramp of `pixels`, cut.
+                        let n = (W * H * 3) as usize;
+                        let want: Vec<f32> = (roi.y..roi.y + i64::from(roi.height))
+                            .flat_map(|y| {
+                                let row = (y * i64::from(W) + roi.x) as usize * 3;
+                                row..row + roi.width as usize * 3
+                            })
+                            .map(|i| 0.75 * i as f32 / n as f32)
+                            .collect();
+                        assert_eq!(kept, want, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_layers_under_a_change_are_drawn_once() {
+    under::a_change_on_top_leaves_the_layers_under_it(&Placement::Cpu);
+}
+
+#[test]
+fn a_stack_is_made_on_one_rectangle() {
+    under::a_stack_is_made_on_one_rectangle(&Placement::Cpu);
+}
+
+#[test]
+fn a_picture_under_an_opaque_one_is_not_made() {
+    covered::a_covered_picture_is_not_made(&Placement::Cpu);
+}
+
+/// A timeline's shape, two tracks of one opaque clip each over a clear canvas:
+/// the lower track is not made, and the picture is the one a cover that states
+/// nothing (pinned) gives.
+#[test]
+fn a_track_under_an_opaque_one_is_not_made() {
+    let canvas = Rect::new(0, 0, 8, 6);
+    let track = |uid, clip| {
+        node(
+            uid,
+            NodeKind::Sequence(Sequence {
+                canvas: [8, 6],
+                colour: DISPLAY,
+                clips: vec![SequenceClip {
+                    start: Time::ZERO,
+                    duration: Time::new(1, 1).expect("a time"),
+                    opacity: 1.0,
+                    transition_in: EdgeTransition::Cut,
+                    transition_out: EdgeTransition::Cut,
+                }],
+            }),
+            &[("clip0", clip)],
+        )
+    };
+    let still = |uid, key: &str| node(uid, NodeKind::Still(Still { key: key.into() }), &[]);
+    let graph = || {
+        let normal = BlendMode::Normal;
+        vec![
+            covered::solid(1, canvas, [0.0; 3], 0.0),
+            still(2, "low"),
+            track(3, 2),
+            covered::over(4, normal, 1.0, &[("under", 1), ("over", 3)]),
+            still(5, "high"),
+            track(6, 5),
+            covered::over(7, normal, 1.0, &[("under", 4), ("over", 6)]),
+        ]
+    };
+    let resources = || {
+        let mut res = Resources::empty();
+        for (key, code) in [("low", 40), ("high", 200)] {
+            let picture = Image {
+                width: 8,
+                height: 6,
+                channels: 3,
+                depth: Depth::Eight,
+                data: vec![code; 8 * 6 * 3],
+                meta: Meta {
+                    cicp: Some(Cicp::SRGB),
+                    ..Meta::default()
+                },
+            };
+            res.stills.insert(key.into(), Arc::new(picture));
+        }
+        res
+    };
+    let run =
+        |out, cache| covered::drawn(graph(), out, canvas, resources(), &Placement::Cpu, cache);
+    let (_, bits, nodes) = run(7, None);
+    let mut made: Vec<u128> = nodes.iter().map(|n| n.uid.0).collect();
+    made.sort_unstable();
+    assert_eq!(made, [5, 6, 7]);
+    let cache = RenderCache::new(1 << 20);
+    cache.pin(Uid(6), run(6, None).0);
+    let (_, pinned, nodes) = run(7, Some(cache));
+    assert!(nodes.iter().any(|n| n.uid == Uid(2)));
+    assert_eq!(bits, pinned);
+}
+
+// ── A source over zooms ─────────────────────────────────────────────────────
+
+/// A 16 × 12 source that counts its reads and says it was counted.
+struct Counted(Arc<AtomicUsize>);
+
+impl PluginOp for Counted {
+    fn build(&self, _: &serde_json::Value) -> Result<Arc<dyn Op>, PixlError> {
+        Ok(Arc::new(Counted(self.0.clone())))
+    }
+}
+
+impl Op for Counted {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+    fn extent(&self, _: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        Ok(Some(Rect::new(0, 0, 16, 12)))
+    }
+    fn reach(&self, _: Rect, _: usize, _: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+    fn brings(&self) -> Brings {
+        Brings::Whole
+    }
+    fn eval(&self, cx: &mut EvalCx, _: &Inputs) -> Result<Value, PixlError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        cx.detail = Some("counted".into());
+        let rect = cx.rect.unwrap();
+        let rgb = (0..rect.pixels() * 3).map(|i| (i % 7) as f32 / 7.0);
+        Ok(Value::Image(Arc::new(ImageValue::new(
+            rect,
+            3,
+            Pixels::Cpu(rgb.collect()),
+            None,
+            DISPLAY,
+        ))))
+    }
+}
+
+/// With room for its own size, a source is read once whatever proxy scales and
+/// full sizes are rendered, in either order, to the bits a render without a
+/// cache makes; without that room each new scale reads it.
+#[test]
+fn a_source_is_read_once_over_zooms() {
+    let zoomed = [(1, 2), (1, 4), (3, 4), (1, 1)];
+    let full_first = [(1, 1), (1, 2), (1, 4), (3, 4)];
+    // The budget, and whether the whole (16 × 12 × 16 = 3072 bytes) fits it.
+    for (budget, fits) in [(1 << 20, true), (3000, false)] {
+        for scales in [zoomed, full_first] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::new(Counted(reads.clone())) as Arc<dyn PluginOp>;
+            let cache = RenderCache::new(budget);
+            let run = |(num, den): (i64, i64), op: &Arc<dyn PluginOp>, cache| {
+                let source = NodeKind::Plugin(PluginNode {
+                    id: "counted".into(),
+                    params: serde_json::Value::Null,
+                });
+                let res = Resources {
+                    plugins: HashMap::from([("counted".to_string(), op.clone())]),
+                    ..Resources::empty()
+                };
+                let mut req = request(graph(vec![node(1, source, &[])], 1), res);
+                req.scale = Rational { num, den };
+                req.cache = cache;
+                let mut report = render(req).unwrap();
+                let made = samples(&report.outputs.remove(0).1);
+                (made, report.nodes.remove(0))
+            };
+            for (k, scale) in scales.into_iter().enumerate() {
+                let what = format!("budget {budget}, {scales:?}, {scale:?}");
+                let (kept, said) = run(scale, &counted, Some(cache.clone()));
+                let fresh = Arc::new(Counted(Arc::new(AtomicUsize::new(0)))) as Arc<dyn PluginOp>;
+                assert_eq!(kept, run(scale, &fresh, None).0, "{what}");
+                let want = if fits { 1 } else { k + 1 };
+                assert_eq!(reads.load(Ordering::SeqCst), want, "{what}");
+                // Only the full size after a zoom is the node's own kept output.
+                let hit = fits && scale == (1, 1) && k > 0;
+                assert_eq!(said.cache_hit, hit, "{what}");
+                let detail = (!hit).then_some("counted");
+                assert_eq!(said.detail.as_deref(), detail, "{what}");
+            }
+        }
+    }
+}
+
+/// An outline, a path's own or one made of paths that a transform moved, is the
+/// same value at every scale, so what it was flattened to is made once.
+#[test]
+fn an_outline_is_kept_over_zooms() {
+    let knot = |x: f32, y: f32| Knot {
+        anchor: [x, y],
+        in_ctrl: [x, y],
+        out_ctrl: [x, y],
+    };
+    let path = VectorPath {
+        subpaths: vec![Subpath {
+            closed: true,
+            knots: vec![knot(1.0, 1.0), knot(30.0, 2.0), knot(9.0, 20.0)],
+            op: PathOp::Combine,
+        }],
+        fill_rule: FillRule::NonZero,
+        inverted: false,
+    };
+    let group = PathGroup {
+        meeting: PathMeeting::AsStated,
+    };
+    let moved = NodeKind::Transform3(pixl_engine::graph::nodes::transform3::Transform3 {
+        translate: [3.0, 4.0, 0.0],
+        rotate: [0.0; 3],
+        scale: [1.5, 1.5, 1.0],
+        anchor: [0.0; 3],
+    });
+    let cache = RenderCache::new(1 << 20);
+    for out in [1, 2, 4] {
+        let outline = |num| {
+            let nodes = vec![
+                node(
+                    1,
+                    NodeKind::PathLiteral(PathLiteral { path: path.clone() }),
+                    &[],
+                ),
+                node(2, NodeKind::PathGroup(group.clone()), &[("paths", 1)]),
+                node(3, moved.clone(), &[]),
+                node(
+                    4,
+                    NodeKind::PathGroup(group.clone()),
+                    &[("paths", 2), ("transform", 3)],
+                ),
+            ];
+            let mut req = request(graph(nodes, out), Resources::empty());
+            req.scale = Rational { num, den: 1 };
+            req.cache = Some(cache.clone());
+            match only(req).unwrap() {
+                Value::Geometry(outline) => outline,
+                other => panic!("{other:?}"),
+            }
+        };
+        let full = outline(1);
+        for num in [3, 2, 3] {
+            assert!(Arc::ptr_eq(&full, &outline(num)), "node {out} at {num}");
+        }
+    }
+}
+
+/// A shape's paint and mask are made around the shape alone, and the picture is
+/// bit for bit the one made with them over the whole page.
+#[test]
+fn a_masked_paint_is_made_where_its_mask_can_show() {
+    // The scale, and a region of the scaled page.
+    let views = [(1, None), (3, None), (3, Some(Rect::new(60, 45, 120, 90)))];
+    for (name, g) in zoomed::cases() {
+        for (num, roi) in views {
+            let run = |graph: Graph| {
+                let mut req = request(graph, Resources::empty());
+                req.outputs = vec!["picture".into()];
+                req.scale = Rational { num, den: 1 };
+                req.roi = roi;
+                let report = render(req).unwrap();
+                let Value::Image(img) = &report.outputs[0].1 else {
+                    panic!("a picture");
+                };
+                let bits: Vec<u32> = [Some(&img.rgb), img.alpha.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|plane| plane.cpu().unwrap())
+                    .map(|v| v.to_bits())
+                    .collect();
+                let paints: Vec<Rect> = report
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == "RampFill")
+                    .filter_map(|n| n.rect)
+                    .collect();
+                (bits, paints)
+            };
+            let (bounded, paints) = run(g.clone());
+            let what = format!("{name}, {num}×, {roi:?}");
+            assert_eq!(bounded, run(unbounded(&g)).0, "{what}");
+            // The 20 × 10 rectangle at (10, 10), a canvas pixel out.
+            if name == "linear" && num == 1 {
+                assert_eq!(paints, [Rect::new(9, 9, 22, 12)], "{what}");
+            }
+            // Nothing of it is on the page: one clear pixel.
+            if name == "off_page" {
+                assert!(paints.iter().all(|r| r.pixels() == 1), "{what}: {paints:?}");
+            }
+        }
+    }
+}
+
+/// `graph` with every mask added to a plane of zeros the plan knows no ink of
+/// (a full plane inverted): the same mask, and a composite asks what it lays
+/// over the whole rectangle.
+fn unbounded(graph: &Graph) -> Graph {
+    let mut graph = graph.clone();
+    let mut wraps = Vec::new();
+    for n in &mut graph.nodes {
+        if let NodeKind::Subgraph(s) = &mut *n.kind {
+            *s.graph = unbounded(&s.graph);
+        }
+        for input in n.inputs.iter_mut().filter(|i| i.port == "mask") {
+            let [full, ones, zeros, sum] =
+                ["full", "ones", "zeros", "whole"].map(|name| Uid::derive(n.uid, name));
+            let page = NodeKind::Solid(Solid {
+                rect: Rect::new(0, 0, 100, 80),
+                rgb: [0.0; 3],
+                alpha: 1.0,
+                colour: DISPLAY,
+            });
+            let add = NodeKind::PlaneCombine(PlaneCombine {
+                mode: MaskMode::Add,
+            });
+            for (uid, kind, inputs) in [
+                (full, page, vec![]),
+                (
+                    ones,
+                    NodeKind::AlphaToPlane(AlphaToPlane {}),
+                    vec![("image", full)],
+                ),
+                (
+                    zeros,
+                    NodeKind::PlaneInvert(PlaneInvert {}),
+                    vec![("plane", ones)],
+                ),
+                (sum, add, vec![("base", zeros), ("layer", input.from)]),
+            ] {
+                wraps.push(Node {
+                    uid,
+                    name: String::new(),
+                    kind: kind.into(),
+                    curves: Vec::new(),
+                    inputs: inputs
+                        .into_iter()
+                        .map(|(port, from)| Input {
+                            port: port.into(),
+                            from,
+                        })
+                        .collect(),
+                });
+            }
+            input.from = sum;
+        }
+    }
+    graph.nodes.extend(wraps);
+    graph
+}
+
+/// `expr` over `x` and `y`, two `Constant`s each set by a curve, read at 2 s
+/// through a curve that `Math` drives.
+fn math(expr: &str, vars: [&str; 2], x: f64, y: f64) -> Result<Value, PixlError> {
+    let constant = |uid, value| {
+        let mut n = node(uid, NodeKind::Constant(Constant { value: 0.0 }), &[]);
+        n.curves.push(ParamCurve {
+            path: "/value".into(),
+            curve: Curve::Constant(value),
+        });
+        n
+    };
+    let kind = NodeKind::Math(Math {
+        expr: expr.into(),
+        vars: vars.map(String::from).to_vec(),
+        seed: 7,
+    });
+    let nodes = vec![
+        constant(1, x),
+        constant(2, y),
+        node(3, kind, &[(vars[0], 1), (vars[1], 2)]),
+        driven(
+            node(4, NodeKind::Constant(Constant { value: 0.0 }), &[]),
+            "/value",
+            3,
+        ),
+    ];
+    let mut req = request(graph(nodes, 4), Resources::empty());
+    req.at = Time::new(2, 1).unwrap();
+    only(req)
+}
+
+#[test]
+fn math_works_out_each_operation_of_its_curve_fed_inputs() {
+    let (x, y) = (-7.5f64, 2.0f64);
+    let number = |expr: &str| match math(expr, ["x", "y"], x, y) {
+        Ok(Value::Scalar(v)) => v,
+        other => panic!("{expr}: {other:?}"),
+    };
+    for (expr, want) in [
+        ("x + y", -5.5),
+        ("x - y", -9.5),
+        ("x * y", -15.0),
+        ("x / y", -3.75),
+        // The remainder keeps the dividend's sign.
+        ("x % y", -1.5),
+        ("x ^ y", 56.25),
+        ("pow(y, 3)", 8.0),
+        ("-2 ^ 2", -4.0),
+        ("2 ^ 3 ^ 2", 512.0),
+        ("2 ^ -2", 0.25),
+        ("-x", 7.5),
+        ("!x", 0.0),
+        ("!0", 1.0),
+        ("x == y", 0.0),
+        ("x != y", 1.0),
+        ("x < y", 1.0),
+        ("x <= y", 1.0),
+        ("x > y", 0.0),
+        ("x >= y", 0.0),
+        ("x && y", 1.0),
+        ("x || 0", 1.0),
+        ("0 && 1 / 0", 0.0),
+        ("x < 0 ? y : 1 / 0", 2.0),
+        ("pi", std::f64::consts::PI),
+        ("e", std::f64::consts::E),
+        ("time", 2.0),
+        ("clamp(x, -1, 1)", -1.0),
+        ("lerp(x, y, 0.5)", -2.75),
+        ("mix(x, y, 2)", 11.5),
+        // 3t² − 2t³ at a quarter.
+        ("smoothstep(0, 8, y)", 0.15625),
+        ("sin(y)", y.sin()),
+        ("cos(y)", y.cos()),
+        ("tan(y)", y.tan()),
+        ("asin(0.5)", std::f64::consts::FRAC_PI_6),
+        ("acos(0.5)", std::f64::consts::FRAC_PI_3),
+        ("atan(y)", y.atan()),
+        ("atan2(y, x)", y.atan2(x)),
+        ("exp(y)", y.exp()),
+        ("log(y)", std::f64::consts::LN_2),
+        ("ln(y)", std::f64::consts::LN_2),
+        ("sqrt(y)", std::f64::consts::SQRT_2),
+        ("abs(x)", 7.5),
+        ("floor(x)", -8.0),
+        ("ceil(x)", -7.0),
+        // Half goes away from zero.
+        ("round(x)", -8.0),
+        ("trunc(x)", -7.0),
+        ("sign(x)", -1.0),
+        ("sign(0)", 0.0),
+        ("min(x, y, 0)", -7.5),
+        ("max(x, y, 0)", 2.0),
+    ] {
+        let got = number(expr);
+        assert!((got - want).abs() < 1e-12, "{expr}: {got} for {want}");
+    }
+    // The random ones are held to their stated ranges.
+    for (expr, from, to) in [
+        ("noise1(x)", -1.0, 1.0),
+        ("wiggle(3, y)", -2.0, 2.0),
+        ("random()", 0.0, 1.0),
+        ("random(5, 6)", 5.0, 6.0),
+    ] {
+        let got = number(expr);
+        assert!((from..=to).contains(&got), "{expr}: {got}");
+        assert_eq!(got, number(expr), "{expr} repeats");
+    }
+}
+
+#[test]
+fn math_refuses_by_field() {
+    for (expr, vars, field) in [
+        ("x / 0", ["x", "y"], "expr"),
+        ("x % 0", ["x", "y"], "expr"),
+        ("sqrt(x)", ["x", "y"], "expr"),
+        ("log(0)", ["x", "y"], "expr"),
+        ("ln(x)", ["x", "y"], "expr"),
+        ("asin(y)", ["x", "y"], "expr"),
+        ("exp(1000)", ["x", "y"], "expr"),
+        ("smoothstep(1, 1, x)", ["x", "y"], "expr"),
+        ("clamp(x, 1, -1)", ["x", "y"], "expr"),
+        // No cycle reaches a node.
+        ("loopOut()", ["x", "y"], "expr"),
+        ("x + z", ["x", "y"], "expr"),
+        ("1 +", ["x", "y"], "expr"),
+        ("nope(x)", ["x", "y"], "expr"),
+        ("random(x)", ["x", "y"], "expr"),
+    ] {
+        match math(expr, vars, -7.5, 2.0) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => {
+                assert!(got.ends_with(field), "{expr} {vars:?}: {got}");
+            }
+            other => panic!("{expr} {vars:?}: {other:?}"),
+        }
+    }
+    // Asked of the node itself: in a graph a port named twice is refused first,
+    // by its edges.
+    for (vars, field) in [
+        (["x", "x"], "vars[1]"),
+        (["", "y"], "vars[0]"),
+        (["x", "time"], "vars[1]"),
+    ] {
+        let node = Math {
+            expr: "x".into(),
+            vars: vars.map(String::from).to_vec(),
+            seed: 7,
+        };
+        match node.validate() {
+            Err(PixlError::InvalidRequest { field: got, .. }) => assert_eq!(got, field),
+            other => panic!("{vars:?}: {other:?}"),
+        }
+    }
+}
+
+/// Planes and masks of two small shapes on a large page: what feeds a node is
+/// made around the shapes, and the node makes what it makes of it made whole.
+#[test]
+fn a_plane_is_made_where_its_shape_has_paint() {
+    const PAGE: u32 = 400;
+    let shape = |uid: u128, [x, y]: [f32; 2], rgb: [f32; 3]| {
+        let knots = [[x, y], [x + 40.0, y], [x + 40.0, y + 30.0], [x, y + 30.0]]
+            .map(|p| Knot {
+                anchor: p,
+                in_ctrl: p,
+                out_ctrl: p,
+            })
+            .to_vec();
+        let path = VectorPath {
+            subpaths: vec![Subpath {
+                closed: true,
+                knots,
+                op: PathOp::Combine,
+            }],
+            fill_rule: FillRule::NonZero,
+            inverted: false,
+        };
+        let fill = VectorFill {
+            canvas: [PAGE, PAGE],
+            paint: VectorPaint::Solid(rgb),
+        };
+        [
+            node(uid - 1, NodeKind::PathLiteral(PathLiteral { path }), &[]),
+            node(uid, NodeKind::VectorFill(fill), &[("geometry", uid - 1)]),
+        ]
+    };
+    // 2 and 4 are the shapes, 5 and 6 their alphas.
+    let mut base = Vec::new();
+    base.extend(shape(2, [200.0, 150.0], [0.9, 0.2, 0.1]));
+    base.extend(shape(4, [220.0, 165.0], [0.1, 0.3, 0.8]));
+    let alpha = || NodeKind::AlphaToPlane(AlphaToPlane {});
+    base.push(node(5, alpha(), &[("image", 2)]));
+    base.push(node(6, alpha(), &[("image", 4)]));
+
+    let opacity = || NodeKind::PlaneOpacity(PlaneOpacity { opacity: 0.6 });
+    let blur = || NodeKind::PlaneBlur(PlaneBlur { sigma: 2.0 });
+    let offset = || {
+        NodeKind::PlaneOffset(PlaneOffset {
+            offset: [13.5, -7.25],
+        })
+    };
+    let band = |align| NodeKind::PlaneStrokeBand(PlaneStrokeBand { width: 5.0, align });
+    let bevel = || {
+        NodeKind::PlaneBevel(PlaneBevel {
+            size: 2.0,
+            angle_degrees: 270.0,
+            side: BevelSide::Highlight,
+        })
+    };
+    let combine = |mode| NodeKind::PlaneCombine(PlaneCombine { mode });
+    let invert = |invert| NodeKind::MaskFromPlane(MaskFromPlane { invert });
+    let encoded = || {
+        NodeKind::EncodedLumaToPlane(EncodedLumaToPlane {
+            weights: [0.3, 0.59, 0.11],
+        })
+    };
+    let tone = || {
+        NodeKind::ToneMap(ToneMap {
+            operator: ToneMapOperator::Clip,
+            mode: ToneMapMode::PerChannel,
+            source_peak_nits: 1000.0,
+            target_peak_nits: 203.0,
+        })
+    };
+
+    // The node asked for is 10, what lies under it 11; and which nodes are
+    // made around the shapes alone.
+    let mut cases: Vec<(&str, Vec<Node>, Vec<u128>)> = Vec::new();
+    for (name, kind) in [
+        ("opacity", opacity()),
+        (
+            "curve",
+            NodeKind::PlaneCurve(PlaneCurve {
+                values: vec![0.0, 0.8, 1.0],
+            }),
+        ),
+        (
+            "contrast",
+            NodeKind::PlaneContrast(PlaneContrast { contrast: 0.4 }),
+        ),
+        ("mask", invert(false)),
+        ("inverted mask", invert(true)),
+        ("blur", blur()),
+        ("offset", offset()),
+        ("band outside", band(StrokeAlign::Outside)),
+        ("band centre", band(StrokeAlign::Centre)),
+        ("band inside", band(StrokeAlign::Inside)),
+    ] {
+        cases.push((name, vec![node(10, kind, &[("plane", 5)])], vec![5]));
+    }
+    for (name, kind) in [
+        ("blur under", blur()),
+        ("offset under", offset()),
+        ("band under", band(StrokeAlign::Outside)),
+    ] {
+        let nodes = vec![
+            node(11, kind, &[("plane", 5)]),
+            node(10, opacity(), &[("plane", 11)]),
+        ];
+        cases.push((name, nodes, vec![5, 11]));
+    }
+    for (name, mode) in [
+        ("add", MaskMode::Add),
+        ("subtract", MaskMode::Subtract),
+        ("intersect", MaskMode::Intersect),
+    ] {
+        let ports = [("base", 5), ("layer", 6)];
+        cases.push((name, vec![node(10, combine(mode), &ports)], vec![5, 6]));
+        let nodes = vec![
+            node(11, combine(mode), &ports),
+            node(10, opacity(), &[("plane", 11)]),
+        ];
+        cases.push((name, nodes, vec![5, 6, 11]));
+    }
+    let blurred = [("plane", 5), ("blurred", 11)];
+    let nodes = vec![
+        node(11, blur(), &[("plane", 5)]),
+        node(10, bevel(), &blurred),
+    ];
+    cases.push(("bevel", nodes, vec![5, 11]));
+    let nodes = vec![
+        node(11, blur(), &[("plane", 5)]),
+        node(12, bevel(), &blurred),
+        node(10, opacity(), &[("plane", 12)]),
+    ];
+    cases.push(("bevel under", nodes, vec![5, 11, 12]));
+    for (name, kind) in [
+        (
+            "crop",
+            NodeKind::Crop(Crop {
+                rect: Rect::new(100, 100, 210, 220),
+            }),
+        ),
+        ("channels", NodeKind::Channels(Channels { channels: 3 })),
+        ("tone map", tone()),
+        (
+            "expand",
+            NodeKind::Expand(Expand {
+                operator: ExpandOperator::Linear {
+                    sdr_white_nits: 406.0,
+                },
+                peak_nits: 1000.0,
+            }),
+        ),
+        (
+            "peak limit",
+            NodeKind::PeakLimit(PeakLimit {
+                peak_nits: 400.0,
+                limit: HdrLimit::Clip,
+            }),
+        ),
+        (
+            "ceiling",
+            NodeKind::HeadroomCeiling(HeadroomCeiling {
+                peak: MasterPeak::Nits(1000.0),
+                ceiling: Ceiling::Nits(600.0),
+            }),
+        ),
+        (
+            "display tone map",
+            NodeKind::DisplayToneMap(DisplayToneMap {
+                peak: MasterPeak::Nits(1000.0),
+            }),
+        ),
+        (
+            "gamut",
+            NodeKind::GamutCompression(GamutCompression {
+                target: GamutCompressionTarget::Rec2020,
+                reach: MasterReach::Stated(2.0),
+            }),
+        ),
+    ] {
+        // Its picture's hidden colour may be shown: asked for, it reads the
+        // whole; under a node that shows none, nothing but the shape.
+        let under = |kind| node(11, kind, &[("image", 2)]);
+        let lit = vec![under(kind.clone()), node(10, alpha(), &[("image", 11)])];
+        cases.push((name, lit, vec![2, 11]));
+        let shown = [("image", 11), ("plane", 6)];
+        let set = node(10, NodeKind::SetAlpha(SetAlpha {}), &shown);
+        cases.push((name, vec![under(kind), set], vec![6]));
+    }
+    for (name, kind) in [
+        ("alpha", alpha()),
+        ("luma", NodeKind::LumaToPlane(LumaToPlane {})),
+        ("encoded luma", encoded()),
+    ] {
+        cases.push((name, vec![node(10, kind, &[("image", 2)])], vec![2]));
+    }
+    // What lies under another node: its ink is what makes it small.
+    let nodes = vec![
+        node(11, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 2)]),
+        node(10, opacity(), &[("plane", 11)]),
+    ];
+    cases.push(("luma under", nodes, vec![2, 11]));
+    // The picture is painted whole; only its new alpha may be short, and the
+    // alpha is the plane's wherever the picture's own was.
+    let laid = [("image", 2), ("plane", 6)];
+    let set = || NodeKind::SetAlpha(SetAlpha {});
+    cases.push(("set alpha", vec![node(10, set(), &laid)], vec![6]));
+    let nodes = vec![node(11, set(), &laid), node(10, alpha(), &[("image", 11)])];
+    cases.push(("set alpha under", nodes, vec![6, 11]));
+
+    for (name, nodes, small) in cases {
+        let nodes: Vec<Node> = base.iter().cloned().chain(nodes).collect();
+        let run = |whole: bool| {
+            let mut req = request(graph(nodes.clone(), 10), Resources::empty());
+            if whole {
+                // An output is made as asked.
+                for n in nodes.iter().filter(|n| ![1, 3, 10].contains(&n.uid.0)) {
+                    let named = format!("whole{}", n.uid);
+                    req.graph.outputs.push(Output {
+                        name: named.clone(),
+                        from: n.uid,
+                    });
+                    req.outputs.push(named);
+                }
+            }
+            let report = render(req).expect(name);
+            let made = match &report.outputs[0].1 {
+                Value::Image(i) => {
+                    let alpha = match &i.alpha {
+                        Some(a) => a.cpu().unwrap().to_vec(),
+                        None => vec![1.0; i.rect.pixels()],
+                    };
+                    [i.rgb.cpu().unwrap().to_vec(), alpha].concat()
+                }
+                other => samples(other),
+            };
+            let pixels = |uid: u128| {
+                let of = report.nodes.iter().find(|n| n.uid == Uid(uid));
+                of.and_then(|n| n.rect).expect(name).pixels()
+            };
+            (made, small.iter().map(|&u| pixels(u)).collect::<Vec<_>>())
+        };
+        let (made, around) = run(false);
+        let (whole, _) = run(true);
+        // Of 160,000.
+        assert!(around.iter().all(|&n| n <= 10_000), "{name}: {around:?}");
+        assert!(made.iter().any(|&v| v > 0.01), "{name}: nothing is drawn");
+        assert_eq!(made.len(), whole.len(), "{name}");
+        for (k, (a, b)) in made.iter().zip(&whole).enumerate() {
+            assert!((a - b).abs() <= 2e-6, "{name}, sample {k}: {a} for {b}");
+        }
     }
 }

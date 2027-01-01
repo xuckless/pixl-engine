@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::flatten;
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::text::layout::{
@@ -114,14 +113,14 @@ impl Op for TextLayout {
         let laid = match (&self.frame, path) {
             (Frame::Path { start_offset }, Some(Value::Geometry(p))) => {
                 let mut points = Vec::new();
-                for (i, f) in flatten(p).into_iter().enumerate() {
+                for (i, f) in p.outline().iter().enumerate() {
                     if f.closed {
                         return Err(PixlError::invalid(
                             "path",
                             format!("subpath {i} is closed; text runs along open subpaths"),
                         ));
                     }
-                    points.extend(f.pts);
+                    points.extend_from_slice(&f.pts);
                 }
                 lay_out_on_path(g, &Polyline { points }, *start_offset, &spec)?
             }

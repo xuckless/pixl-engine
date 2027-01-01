@@ -237,7 +237,7 @@ fn setup_with(req: ConvertRequest) -> Setup {
         .graph
         .nodes
         .iter()
-        .filter_map(|n| match &n.kind {
+        .filter_map(|n| match &*n.kind {
             NodeKind::PlaneRefine(p) => Some((
                 n.uid,
                 format!("refine:{}", n.uid),

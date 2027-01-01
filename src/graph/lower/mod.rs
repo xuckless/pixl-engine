@@ -64,7 +64,7 @@ impl LowerBuilder {
         self.nodes.push(Node {
             uid,
             name: path.to_string(),
-            kind,
+            kind: kind.into(),
             curves,
             inputs: inputs
                 .iter()

@@ -212,7 +212,8 @@ fn analysis(
                         resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -223,7 +224,8 @@ fn analysis(
                 kind: NodeKind::RawDevelop(RawDevelop {
                     mode: raw_develop_mode(mode),
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -247,7 +249,8 @@ fn analysis(
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -270,7 +273,8 @@ fn analysis(
                         transform: None,
                         outside: None,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -285,7 +289,7 @@ fn analysis(
     nodes.push(Node {
         uid: node,
         name: "analysis".into(),
-        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis: what }),
+        kind: NodeKind::ImageAnalysis(ImageAnalysis { analysis: what }).into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),

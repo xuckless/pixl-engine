@@ -527,7 +527,8 @@ pub fn harness_raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, Pix
             name: "raw_noise".into(),
             kind: NodeKind::RawNoise(RawNoiseNode {
                 request: request.clone(),
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

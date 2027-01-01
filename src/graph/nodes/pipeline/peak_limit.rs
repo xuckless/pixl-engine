@@ -11,7 +11,7 @@ use crate::color::master::WHITE_NITS;
 use crate::color::{HdrLimit, hdr, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 
 /// A picture's light held to a peak in nits, for the final pixels of an HDR output.
@@ -46,6 +46,19 @@ impl Op for PeakLimit {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // Colour alone: the alpha is the input's.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

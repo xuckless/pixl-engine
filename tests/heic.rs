@@ -103,7 +103,8 @@ fn decode_encoded(input: InputFormat, bytes: &[u8]) -> Image {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -116,7 +117,8 @@ fn decode_encoded(input: InputFormat, bytes: &[u8]) -> Image {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -142,7 +144,8 @@ fn decode_encoded(input: InputFormat, bytes: &[u8]) -> Image {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {

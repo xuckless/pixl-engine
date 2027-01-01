@@ -88,6 +88,9 @@
 //!   on a called-for [`Image`]; there is no carve layer kind — a caller
 //!   carves the source file then places it with an `Image` layer.
 
+use std::borrow::Cow;
+use std::fmt::Display;
+
 use crate::color::grade::{Blend, GradeLayer, GradeStage};
 pub(crate) use crate::color::mask::FillRule;
 use crate::color::mask::{BrushStroke, BrushStrokes, Dab, Mask, MaskBounds, RasterRef};
@@ -95,7 +98,7 @@ use crate::color::mask_run;
 use crate::color::mask_stroke::{
     self, Brush, Grain, Placed, Segment, Stamp, StrokePlan, Texture, Turns,
 };
-use crate::color::{ColourSpaceRef, cms};
+use crate::color::{ColourSpaceRef, Resolved, cms};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::Rect as GraphRect;
@@ -968,8 +971,8 @@ pub enum VectorPaint {
 /// fixed deterministic rule on [`flatten`] below (each cubic subdivided
 /// `clamp(ceil(control-polygon-length / 2px), 1, 64)` times), not
 /// PhotoCraft's tolerance-bound uniform subdivision. A stated
-/// `width_profile` scales the band by the nearest segment's arc-length
-/// fraction along its subpath (see the field).
+/// `width_profile` scales the band by the arc-length fraction along
+/// its subpath (see the field).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -998,7 +1001,8 @@ pub struct VectorStroke {
     /// is `width` times the profile's multiplier at that point's
     /// arc-length fraction along its subpath (`0` at the subpath start,
     /// `1` at its end; a closed subpath measures around the loop). The
-    /// live rasteriser applies it by the nearest segment's fraction;
+    /// live rasteriser covers what any point of the path reaches with its
+    /// own width;
     /// `crate::vector_ops::outline_stroke` outlines it, the width
     /// read at each vertex. `None` is a constant width.
     pub width_profile: Option<WidthProfile>,
@@ -1321,35 +1325,38 @@ pub enum TextAlign {
 
 // ── Validation ───────────────────────────────────────────────────────────────
 
-pub(crate) fn finite(field: &str, v: f32) -> Result<(), PixlError> {
+pub(crate) fn finite(field: impl Display, v: f32) -> Result<(), PixlError> {
     if v.is_finite() {
         Ok(())
     } else {
         Err(PixlError::invalid(
-            field,
+            &field.to_string(),
             format!("must be finite, got {v}"),
         ))
     }
 }
 
-pub(crate) fn finite2(field: &str, v: [f32; 2]) -> Result<(), PixlError> {
-    finite(&format!("{field}[0]"), v[0])?;
-    finite(&format!("{field}[1]"), v[1])
+pub(crate) fn finite2(field: impl Display, v: [f32; 2]) -> Result<(), PixlError> {
+    finite(format_args!("{field}[0]"), v[0])?;
+    finite(format_args!("{field}[1]"), v[1])
 }
 
-pub(crate) fn finite3(field: &str, v: [f32; 3]) -> Result<(), PixlError> {
-    finite(&format!("{field}[0]"), v[0])?;
-    finite(&format!("{field}[1]"), v[1])?;
-    finite(&format!("{field}[2]"), v[2])
+pub(crate) fn finite3(field: impl Display, v: [f32; 3]) -> Result<(), PixlError> {
+    finite(format_args!("{field}[0]"), v[0])?;
+    finite(format_args!("{field}[1]"), v[1])?;
+    finite(format_args!("{field}[2]"), v[2])
 }
 
-pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_paint(
+    paint: &VectorPaint,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     match paint {
         VectorPaint::Solid(c) => finite3(field, *c),
         VectorPaint::LinearGradient { stops, start, end } => {
             validate_stops(stops, field)?;
-            finite2(&format!("{field}.start"), *start)?;
-            finite2(&format!("{field}.end"), *end)
+            finite2(format_args!("{field}.start"), *start)?;
+            finite2(format_args!("{field}.end"), *end)
         }
         VectorPaint::RadialGradient {
             stops,
@@ -1357,7 +1364,7 @@ pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), Pix
             radius,
         } => {
             validate_stops(stops, field)?;
-            finite2(&format!("{field}.centre"), *centre)?;
+            finite2(format_args!("{field}.centre"), *centre)?;
             if !radius.is_finite() || *radius <= 0.0 || *radius > 1_000_000.0 {
                 return Err(PixlError::invalid(
                     &format!("{field}.radius"),
@@ -1380,7 +1387,10 @@ pub(crate) fn validate_paint(paint: &VectorPaint, field: &str) -> Result<(), Pix
     }
 }
 
-pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_stops(
+    stops: &[GradientStopPaint],
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if stops.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.stops"),
@@ -1389,7 +1399,7 @@ pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result
     }
     let mut prev: Option<f32> = None;
     for (i, s) in stops.iter().enumerate() {
-        let sf = format!("{field}.stops[{i}]");
+        let sf = format_args!("{field}.stops[{i}]");
         if !s.position.is_finite() || !(0.0..=1.0).contains(&s.position) {
             return Err(PixlError::invalid(
                 &format!("{sf}.position"),
@@ -1408,12 +1418,15 @@ pub(crate) fn validate_stops(stops: &[GradientStopPaint], field: &str) -> Result
             ));
         }
         prev = Some(s.position);
-        finite3(&format!("{sf}.colour"), s.colour)?;
+        finite3(format_args!("{sf}.colour"), s.colour)?;
     }
     Ok(())
 }
 
-pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_path(
+    path: &VectorPath,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if path.subpaths.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.subpaths"),
@@ -1421,7 +1434,7 @@ pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlEr
         ));
     }
     for (si, sp) in path.subpaths.iter().enumerate() {
-        let sf = format!("{field}.subpaths[{si}]");
+        let sf = format_args!("{field}.subpaths[{si}]");
         if sp.knots.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.knots"),
@@ -1429,16 +1442,19 @@ pub(crate) fn validate_path(path: &VectorPath, field: &str) -> Result<(), PixlEr
             ));
         }
         for (ki, k) in sp.knots.iter().enumerate() {
-            let kf = format!("{sf}.knots[{ki}]");
-            finite2(&format!("{kf}.anchor"), k.anchor)?;
-            finite2(&format!("{kf}.in_ctrl"), k.in_ctrl)?;
-            finite2(&format!("{kf}.out_ctrl"), k.out_ctrl)?;
+            let kf = format_args!("{sf}.knots[{ki}]");
+            finite2(format_args!("{kf}.anchor"), k.anchor)?;
+            finite2(format_args!("{kf}.in_ctrl"), k.in_ctrl)?;
+            finite2(format_args!("{kf}.out_ctrl"), k.out_ctrl)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_stroke(
+    s: &VectorStroke,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if !s.width.is_finite() || s.width <= 0.0 || s.width > 1_000_000.0 {
         return Err(PixlError::invalid(
             &format!("{field}.width"),
@@ -1448,7 +1464,7 @@ pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlE
             ),
         ));
     }
-    validate_paint(&s.paint, &format!("{field}.paint"))?;
+    validate_paint(&s.paint, format_args!("{field}.paint"))?;
     if let Some(profile) = &s.width_profile {
         profile.validate(&format!("{field}.width_profile"))?;
     }
@@ -1499,7 +1515,10 @@ pub(crate) fn validate_stroke(s: &VectorStroke, field: &str) -> Result<(), PixlE
 /// The dab ranges [`BrushStrokes`] states, checked here because its own
 /// validator is crate-private to the mask model and a disabled paint layer
 /// is still validated.
-pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_strokes(
+    s: &BrushStrokes,
+    field: impl Display + Copy,
+) -> Result<(), PixlError> {
     if s.strokes.is_empty() {
         return Err(PixlError::invalid(
             &format!("{field}.strokes"),
@@ -1511,7 +1530,7 @@ pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), Pixl
         &format!("{field}.strokes"),
     )?;
     for (i, st) in s.strokes.iter().enumerate() {
-        let sf = format!("{field}.strokes[{i}]");
+        let sf = format_args!("{field}.strokes[{i}]");
         if st.dabs.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.dabs"),
@@ -1526,7 +1545,7 @@ pub(crate) fn validate_strokes(s: &BrushStrokes, field: &str) -> Result<(), Pixl
                 ));
             }
         }
-        validate_dabs(&st.dabs, &sf)?;
+        validate_dabs(&st.dabs, sf)?;
     }
     Ok(())
 }
@@ -1546,9 +1565,9 @@ pub(crate) fn check_dab_count(total: usize, field: &str) -> Result<(), PixlError
 }
 
 /// Each dab's own ranges, by `field.dabs[j]`.
-pub(crate) fn validate_dabs(dabs: &[Dab], field: &str) -> Result<(), PixlError> {
+pub(crate) fn validate_dabs(dabs: &[Dab], field: impl Display + Copy) -> Result<(), PixlError> {
     for (j, d) in dabs.iter().enumerate() {
-        let df = format!("{field}.dabs[{j}]");
+        let df = format_args!("{field}.dabs[{j}]");
         for (name, v) in [("x", d.x), ("y", d.y)] {
             if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
                 return Err(PixlError::invalid(
@@ -1606,8 +1625,8 @@ pub(crate) fn validate_pen_states(
     for (j, s) in states.iter().enumerate() {
         let at = |name: &str| format!("{field}[{j}].{name}");
         within(&at("tilt_degrees"), s.tilt_degrees, 0.0..=90.0)?;
-        finite(&at("azimuth_degrees"), s.azimuth_degrees)?;
-        finite(&at("rotation_degrees"), s.rotation_degrees)?;
+        finite(at("azimuth_degrees"), s.azimuth_degrees)?;
+        finite(at("rotation_degrees"), s.rotation_degrees)?;
         within(&at("speed"), s.speed, 0.0..=f32::MAX)?;
     }
     Ok(())
@@ -1679,12 +1698,12 @@ pub(crate) fn validate_tip(tip: &PaintTip, s: &BrushStrokes, field: &str) -> Res
     let bitmap = match tip {
         PaintTip::Round => return Ok(()),
         PaintTip::Square { angle_degrees } | PaintTip::Flat { angle_degrees } => {
-            return finite(&format!("{field}.angle_degrees"), *angle_degrees);
+            return finite(format_args!("{field}.angle_degrees"), *angle_degrees);
         }
         PaintTip::Bitmap(bitmap) => bitmap,
     };
     finite(
-        &format!("{field}.Bitmap.angle_degrees"),
+        format_args!("{field}.Bitmap.angle_degrees"),
         bitmap.angle_degrees,
     )?;
     if let Some(g) = &bitmap.grain {
@@ -1741,15 +1760,16 @@ impl Content {
     }
 }
 
-/// An image layer's content: the picture read, resolved and linearised
-/// exactly as an overlay's is (see `overlay::plan_one`), at its own size.
-pub(crate) fn image_content(
+/// An image layer's picture as its file holds it, and what describes it: its
+/// own description, else sRGB. An HDR picture is refused, and so is a profile
+/// that is not of the pixels' colour model.
+pub(crate) fn layer_picture(
     source: &RasterRef,
     field: &str,
-    ctx: &RunCtx<'_>,
-) -> Result<Content, PixlError> {
+    cap: Cap<'_>,
+) -> Result<(Image, Resolved), PixlError> {
     let at = format!("{field}.kind.source");
-    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, ctx.cap)?;
+    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, cap)?;
     let format = source.format_name();
     let resolved =
         crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColourSpaceRef::Srgb);
@@ -1770,6 +1790,17 @@ pub(crate) fn image_content(
             "an image layer takes no colour override — re-tag the {format} with convert's colour: ColourPolicy::Assign {{ to }} and send that"
         ),
     )?;
+    Ok((img, resolved))
+}
+
+/// An image layer's content: the picture read, resolved and linearised
+/// exactly as an overlay's is (see `overlay::plan_one`), at its own size.
+pub(crate) fn image_content(
+    source: &RasterRef,
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Content, PixlError> {
+    let (img, resolved) = layer_picture(source, field, ctx.cap)?;
     let own = resize::colour_channels(img.channels);
     let threads = ctx.threads;
     let (colour_bytes, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);
@@ -1841,6 +1872,28 @@ pub(crate) fn paint_plan(
     tip: &PaintTip,
     ctx: &RunCtx<'_>,
 ) -> Result<StrokePlan, PixlError> {
+    let (strokes, turns) = paint_dabs(strokes, pen, dynamics, tip, (ctx.width, ctx.height));
+    mask_stroke::plan(
+        &strokes,
+        "strokes",
+        ctx.width,
+        ctx.height,
+        Brush {
+            stamp: read_tip(tip, ctx)?,
+            turns: Turns::PerDab(turns),
+        },
+    )
+}
+
+/// The dabs as they are laid on a `width × height` frame (the pen, then the
+/// dynamics), and the way the tip faces at each, by stroke then dab.
+fn paint_dabs(
+    strokes: &BrushStrokes,
+    pen: &Pen,
+    dynamics: &PaintDynamics,
+    tip: &PaintTip,
+    (width, height): (u32, u32),
+) -> (BrushStrokes, Vec<Vec<[f64; 2]>>) {
     let mut index = 0;
     let (strokes, turns) = strokes
         .strokes
@@ -1856,9 +1909,9 @@ pub(crate) fn paint_plan(
                         k,
                         &pen.at(i, k),
                         tip.angle_degrees(),
-                        (ctx.width, ctx.height),
+                        (width, height),
                     );
-                    let dab = jittered(&dab, first + k as u64, dynamics, ctx.width, ctx.height);
+                    let dab = jittered(&dab, first + k as u64, dynamics, width, height);
                     (dab, turn)
                 })
                 .unzip();
@@ -1872,16 +1925,7 @@ pub(crate) fn paint_plan(
             )
         })
         .unzip();
-    mask_stroke::plan(
-        &BrushStrokes { strokes },
-        "strokes",
-        ctx.width,
-        ctx.height,
-        Brush {
-            stamp: read_tip(tip, ctx)?,
-            turns: Turns::PerDab(turns),
-        },
-    )
+    (BrushStrokes { strokes }, turns)
 }
 
 // ── Paint dynamics, tips, pickup and pattern painting ────────────────────────
@@ -2055,13 +2099,14 @@ pub(crate) fn segment_box(segment: &Segment, stamp: &Stamp, rect: GraphRect) -> 
 }
 
 /// The document-clipped pixel rectangle `strokes` can reach: dab centres
-/// (frame fractions) grown by `extent × radius-as-fraction-of-shorter`.
+/// (frame fractions) grown by `extent × radius + past`, both fractions of the
+/// shorter side.
 /// `None` when no dab reaches the document.
 pub(crate) fn strokes_window(
     strokes: &BrushStrokes,
     width: u32,
     height: u32,
-    extent: f64,
+    [extent, past]: [f64; 2],
 ) -> Option<MaskBounds> {
     let shorter = f64::from(width.min(height));
     let mut lo = [f64::INFINITY; 2];
@@ -2072,7 +2117,7 @@ pub(crate) fn strokes_window(
                 f64::from(d.x) * f64::from(width),
                 f64::from(d.y) * f64::from(height),
             );
-            let r = f64::from(d.radius) * shorter * extent;
+            let r = (f64::from(d.radius) * extent + past) * shorter;
             lo[0] = lo[0].min(cx - r);
             lo[1] = lo[1].min(cy - r);
             hi[0] = hi[0].max(cx + r);
@@ -2125,7 +2170,7 @@ pub(crate) fn round_coverage(
     kind_field: &str,
     ctx: &RunCtx<'_>,
 ) -> Result<Option<(MaskBounds, Vec<f32>)>, PixlError> {
-    let Some(rect) = strokes_window(strokes, ctx.width, ctx.height, 1.0) else {
+    let Some(rect) = strokes_window(strokes, ctx.width, ctx.height, [1.0, 0.0]) else {
         return Ok(None);
     };
     let plan = mask_stroke::plan(strokes, kind_field, ctx.width, ctx.height, Brush::ROUND)?;
@@ -2382,34 +2427,76 @@ pub(crate) fn pattern_paint_content(
 
 /// One subpath, flattened: polyline points in f64 (no repeated closing
 /// point; a closed loop wraps to its first point).
+#[derive(Debug, Clone)]
 pub(crate) struct Flat {
     pub(crate) pts: Vec<[f64; 2]>,
     pub(crate) closed: bool,
     pub(crate) op: PathOp,
+    /// The box of `pts`.
+    pub(crate) bounds: Bounds,
 }
 
+/// A box by its least and greatest corner, in canvas pixels.
+pub(crate) type Bounds = [[f64; 2]; 2];
+
+/// The box of no point: a union with it changes nothing.
+pub(crate) const NOWHERE: Bounds = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+
+/// The box of a point that is no number: it may lie anywhere.
+const ANYWHERE: Bounds = [[f64::NEG_INFINITY; 2], [f64::INFINITY; 2]];
+
+/// The box holding both.
+pub(crate) fn union([a, b]: Bounds, [c, d]: Bounds) -> Bounds {
+    [
+        [a[0].min(c[0]), a[1].min(c[1])],
+        [b[0].max(d[0]), b[1].max(d[1])],
+    ]
+}
+
+/// The control points of each segment of a subpath.
+fn cubics(sp: &Subpath) -> impl Iterator<Item = [[f64; 2]; 4]> + '_ {
+    let n = sp.knots.len();
+    let segments = if sp.closed { n } else { n.saturating_sub(1) };
+    let pt = |p: [f32; 2]| [f64::from(p[0]), f64::from(p[1])];
+    (0..segments).map(move |s| {
+        let (a, b) = (&sp.knots[s % n], &sp.knots[(s + 1) % n]);
+        [pt(a.anchor), pt(a.out_ctrl), pt(b.in_ctrl), pt(b.anchor)]
+    })
+}
+
+/// How many chords a segment is flattened into: one where its handles lie on
+/// its ends, which makes it straight.
+fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
+    if c1 == p0 && c2 == p1 {
+        return 1;
+    }
+    let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
+    ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize
+}
+
+/// The most points [`flatten`] makes of a subpath.
+fn flat_points(sp: &Subpath) -> usize {
+    cubics(sp).map(chords).sum::<usize>() + 1
+}
+
+/// The most bytes [`flatten`] holds of `path`, told without making it.
+pub(crate) fn outline_bytes(path: &VectorPath) -> usize {
+    path.subpaths
+        .iter()
+        .map(|s| size_of::<Flat>() + flat_points(s) * size_of::<[f64; 2]>())
+        .sum()
+}
+
+/// Every subpath of `path` as a polyline: a straight segment whole, any other
+/// cubic cut into chords of about two pixels, 1 to 64 of them. A [`crate::graph::Geometry`] keeps it.
 pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
     path.subpaths
         .iter()
         .enumerate()
         .map(|(i, sp)| {
-            let mut pts: Vec<[f64; 2]> = Vec::new();
-            let n = sp.knots.len();
-            if n == 0 {
-                return Flat {
-                    pts,
-                    closed: sp.closed,
-                    op: Subpath::effective_op(path, i),
-                };
-            }
-            let seg_count = if sp.closed { n } else { n.saturating_sub(1) };
-            let pt = |p: [f32; 2]| [f64::from(p[0]), f64::from(p[1])];
-            for s in 0..seg_count {
-                let a = &sp.knots[s % n];
-                let b = &sp.knots[(s + 1) % n];
-                let (p0, c1, c2, p1) = (pt(a.anchor), pt(a.out_ctrl), pt(b.in_ctrl), pt(b.anchor));
-                let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
-                let steps = ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize;
+            let mut pts: Vec<[f64; 2]> = Vec::with_capacity(flat_points(sp));
+            for [p0, c1, c2, p1] in cubics(sp) {
+                let steps = chords([p0, c1, c2, p1]);
                 if pts.is_empty() {
                     pts.push(p0);
                 }
@@ -2438,22 +2525,27 @@ pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
                     pts.pop();
                 }
             }
+            let bounds = pts.iter().fold(NOWHERE, |b, &p| {
+                let finite = p[0].is_finite() && p[1].is_finite();
+                union(b, if finite { [p, p] } else { ANYWHERE })
+            });
             Flat {
                 pts,
                 closed: sp.closed,
                 op: Subpath::effective_op(path, i),
+                bounds,
             }
         })
         .collect()
 }
 
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 /// Distance from `p` to segment `a–b`, and the clamped parameter of the
 /// closest point.
-fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+pub(crate) fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let d = [b[0] - a[0], b[1] - a[1]];
     let dd = d[0] * d[0] + d[1] * d[1];
     let t = if dd <= 0.0 {
@@ -2480,40 +2572,35 @@ fn loop_dist(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
     m
 }
 
-/// Whether `p` is inside the closed loop: ray casting (+x crossings).
+/// Whether the segment `a–b` crosses the ray from `p` towards +x.
+pub(crate) fn crosses(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > p[0]
+}
+
+/// What the segment `a–b` adds to the winding number around `p`.
+pub(crate) fn winds(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i32 {
+    let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+    if a[1] <= p[1] {
+        i32::from(b[1] > p[1] && cross > 0.0)
+    } else if b[1] <= p[1] && cross < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Whether `p` is inside the closed loop: ray casting.
 fn loop_parity(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
     let n = pts.len();
-    let mut inside = false;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if x > p[0] {
-                inside = !inside;
-            }
-        }
-    }
-    inside
+    (0..n).fold(false, |inside, i| {
+        inside ^ crosses(p, pts[i], pts[(i + 1) % n])
+    })
 }
 
 /// Winding number of `p` around the closed loop.
 pub(crate) fn loop_winding(p: [f64; 2], pts: &[[f64; 2]]) -> i32 {
     let n = pts.len();
-    let mut wn = 0i32;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
-        if a[1] <= p[1] {
-            if b[1] > p[1] && cross > 0.0 {
-                wn += 1;
-            }
-        } else if b[1] <= p[1] && cross < 0.0 {
-            wn -= 1;
-        }
-    }
-    wn
+    (0..n).map(|i| winds(p, pts[i], pts[(i + 1) % n])).sum()
 }
 
 /// The path's components: ranges of subpath indices split at every subpath
@@ -2581,101 +2668,6 @@ fn profile_mult(s: &VectorStroke, t: f64) -> f64 {
     }
 }
 
-/// How far `p` lies outside an open polyline's stroke band under cap
-/// rules: the minimum, over the candidates the caps admit, of
-/// `distance − half-width at that point`. `hw_at` maps a local arc length
-/// along `pts` to the half width there, so a variable-width stroke is
-/// measured against the width at its nearest point (a stated
-/// approximation at joins, where the nearest segment decides). A `Butt`
-/// end is a straight edge through the endpoint.
-fn open_excess(
-    p: [f64; 2],
-    pts: &[[f64; 2]],
-    cap_start: LineCap,
-    cap_end: LineCap,
-    hw_at: &dyn Fn(f64) -> f64,
-) -> f64 {
-    if pts.is_empty() {
-        return f64::INFINITY;
-    }
-    if pts.len() == 1 {
-        return if cap_start == LineCap::Butt && cap_end == LineCap::Butt {
-            f64::INFINITY
-        } else {
-            dist(p, pts[0]) - hw_at(0.0)
-        };
-    }
-    let mut cum: Vec<f64> = Vec::with_capacity(pts.len());
-    let mut acc = 0.0f64;
-    for w in pts.windows(2) {
-        cum.push(acc);
-        acc += dist(w[0], w[1]);
-    }
-    cum.push(acc);
-    let last = pts.len() - 2;
-    let mut m = f64::INFINITY;
-    // How far along the segment before this one `p` lies.
-    let mut before = 0.0;
-    for i in 0..pts.len() - 1 {
-        let (a, b) = (pts[i], pts[i + 1]);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let dd = d[0] * d[0] + d[1] * d[1];
-        if dd <= 0.0 {
-            continue;
-        }
-        let l = dd.sqrt();
-        let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd;
-        let across = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / l;
-        let hw = hw_at(cum[i] + t.clamp(0.0, 1.0) * l);
-        // The band of this segment between its ends, and how far past each
-        // end `p` lies where the path ends there.
-        let ends = [
-            (i == 0, cap_start, -t * l, a),
-            (i == last, cap_end, (t - 1.0) * l, b),
-        ];
-        let body = ends
-            .iter()
-            .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
-            .fold(across - hw, |e, (_, _, past, _)| e.max(*past));
-        for (here, cap, past, end) in ends {
-            if here && past > 0.0 {
-                m = m.min(match cap {
-                    LineCap::Butt => body,
-                    LineCap::Round => dist(p, end) - hw,
-                    LineCap::Square => across.hypot((past - hw).max(0.0)) - hw,
-                });
-            }
-        }
-        if (0.0..=1.0).contains(&t) {
-            m = m.min(body);
-        } else if t < 0.0 && i > 0 && before >= 1.0 {
-            // A join covers the wedge between its two segments only: past
-            // that it would show beyond a butt end close by.
-            m = m.min(dist(p, a) - hw);
-        }
-        before = t;
-    }
-    m
-}
-
-/// Distance from `p` to a closed loop and the arc length around it, the
-/// closing segment included, of the closest point.
-fn loop_closest(p: [f64; 2], pts: &[[f64; 2]]) -> (f64, f64) {
-    let n = pts.len();
-    let mut closest = (f64::INFINITY, 0.0f64);
-    let mut arc = 0.0f64;
-    for i in 0..n {
-        let (a, b) = (pts[i], pts[(i + 1) % n]);
-        let l = dist(a, b);
-        let (d, t) = seg_dist(p, a, b);
-        if d < closest.0 {
-            closest = (d, arc + t * l);
-        }
-        arc += l;
-    }
-    closest
-}
-
 /// The point at arc length `s` along a polyline (`loop_`, closed included).
 pub(crate) fn point_at(pts: &[[f64; 2]], s: f64, closed: bool) -> [f64; 2] {
     if pts.is_empty() {
@@ -2711,9 +2703,10 @@ pub(crate) fn arc_len(pts: &[[f64; 2]], closed: bool) -> f64 {
 }
 
 /// A stretch of a stroke's centre line: a whole subpath, or one dash of it.
-/// What `stroke_coverage` and the device's kernel both read.
-pub(crate) struct StrokeRun {
-    pub(crate) pts: Vec<[f64; 2]>,
+/// What `vector_tiles::Stroke` files, for both devices.
+pub(crate) struct StrokeRun<'a> {
+    /// A subpath's own points, or a dash's.
+    pub(crate) pts: Cow<'a, [[f64; 2]]>,
     /// A loop, whose band is aligned to its edge; an open run's is centred.
     pub(crate) closed: bool,
     /// The caps at the first and the last point: a dash's own ends are cut.
@@ -2724,9 +2717,9 @@ pub(crate) struct StrokeRun {
     pub(crate) total: f64,
 }
 
-impl StrokeRun {
+impl StrokeRun<'_> {
     /// The stroke's width `arc` along the run.
-    fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
+    pub(crate) fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
         let t = if self.total > 0.0 {
             (self.from + arc) / self.total
         } else {
@@ -2835,9 +2828,14 @@ pub(crate) fn arc_span(pts: &[[f64; 2]], arcs: &[f64], s0: f64, s1: f64) -> Vec<
         .collect()
 }
 
-/// The runs `s` draws along `flats`. Refused by `stroke.dashes` past
-/// [`MAX_DASH_STEPS`].
-pub(crate) fn stroke_runs(flats: &[Flat], s: &VectorStroke) -> Result<Vec<StrokeRun>, PixlError> {
+/// The runs `s` draws along the subpaths of `flats` that `seen` keeps.
+/// Refused by `stroke.dashes` past [`MAX_DASH_STEPS`], counted over all of
+/// them.
+pub(crate) fn stroke_runs<'a>(
+    flats: &'a [Flat],
+    s: &VectorStroke,
+    seen: impl Fn(&Flat) -> bool,
+) -> Result<Vec<StrokeRun<'a>>, PixlError> {
     let in_widths = |v: f32| f64::from(v) * f64::from(s.width);
     let pattern: Vec<f64> = s.dashes.iter().map(|&d| in_widths(d)).collect();
     if !pattern.is_empty() {
@@ -2846,14 +2844,14 @@ pub(crate) fn stroke_runs(flats: &[Flat], s: &VectorStroke) -> Result<Vec<Stroke
     }
     Ok(flats
         .iter()
-        .filter(|f| !f.pts.is_empty())
-        .flat_map(|f| {
+        .filter(|f| !f.pts.is_empty() && seen(f))
+        .flat_map(|f| -> Vec<StrokeRun<'a>> {
             if !pattern.is_empty() {
                 return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
             }
             let closed = f.closed && f.pts.len() >= 2;
             vec![StrokeRun {
-                pts: f.pts.clone(),
+                pts: Cow::Borrowed(&f.pts),
                 closed,
                 caps: [s.cap; 2],
                 from: 0.0,
@@ -2871,48 +2869,20 @@ fn dash_runs(
     pattern: &[f64],
     offset: f64,
     cap: LineCap,
-) -> Vec<StrokeRun> {
+) -> Vec<StrokeRun<'static>> {
     let arcs = arc_table(pts, closed);
     let total_arc = arcs.last().copied().unwrap_or(0.0);
     let end = |at_path_end: bool| if at_path_end { cap } else { LineCap::Butt };
     dash_intervals(total_arc, pattern, offset)
         .into_iter()
         .map(|(s0, s1)| StrokeRun {
-            pts: arc_span(pts, &arcs, s0, s1),
+            pts: Cow::Owned(arc_span(pts, &arcs, s0, s1)),
             closed: false,
             caps: [end(!closed && s0 <= 0.0), end(!closed && s1 >= total_arc)],
             from: s0,
             total: total_arc,
         })
         .collect()
-}
-
-/// Stroke coverage at `p` (before the stroke's opacity): the union of the
-/// runs' bands. See the module docs for the stated joins/alignment
-/// approximations.
-pub(crate) fn stroke_coverage(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke) -> f32 {
-    let mut cov = 0.0f64;
-    for run in runs {
-        let outside = if run.closed {
-            let (d, arc) = loop_closest(p, &run.pts);
-            let sd = if loop_parity(p, &run.pts) { -d } else { d };
-            // The band's width at the nearest point: a stated
-            // `width_profile` scales it there.
-            let w = run.width_at(s, arc);
-            let (lo, hi) = match s.align {
-                StrokeAlign::Inside => (-w, 0.0),
-                StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
-                StrokeAlign::Outside => (0.0, w),
-            };
-            // Negative inside the band, as `open_excess` is.
-            (lo - sd).max(sd - hi)
-        } else {
-            let half = |arc: f64| run.width_at(s, arc) / 2.0;
-            open_excess(p, &run.pts, run.caps[0], run.caps[1], &half)
-        };
-        cov = cov.max((0.5 - outside).clamp(0.0, 1.0));
-    }
-    cov as f32
 }
 
 /// A [`VectorPaint`] resolved for sampling: a pattern's picture is read
@@ -3087,7 +3057,7 @@ pub(crate) fn validate_warp(warp: &WarpGrid, field: &str) -> Result<(), PixlErro
         ));
     }
     for (i, o) in warp.offsets.iter().enumerate() {
-        finite2(&format!("{field}.offsets[{i}]"), *o)?;
+        finite2(format_args!("{field}.offsets[{i}]"), *o)?;
     }
     Ok(())
 }
@@ -3104,7 +3074,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
         ));
     }
     for (i, st) in liquify.iter().enumerate() {
-        let sf = format!("{field}[{i}]");
+        let sf = format_args!("{field}[{i}]");
         if st.dabs.is_empty() {
             return Err(PixlError::invalid(
                 &format!("{sf}.dabs"),
@@ -3112,7 +3082,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
             ));
         }
         for (j, d) in st.dabs.iter().enumerate() {
-            let df = format!("{sf}.dabs[{j}]");
+            let df = format_args!("{sf}.dabs[{j}]");
             for (name, v) in [("x", d.x), ("y", d.y)] {
                 if !v.is_finite() || !(-1.0..=2.0).contains(&v) {
                     return Err(PixlError::invalid(
@@ -3132,7 +3102,7 @@ pub(crate) fn validate_liquify(liquify: &[LiquifyStroke], field: &str) -> Result
                     ),
                 ));
             }
-            finite2(&format!("{df}.push"), d.push)?;
+            finite2(format_args!("{df}.push"), d.push)?;
             if d.push[0].abs() > 1_000_000.0 || d.push[1].abs() > 1_000_000.0 {
                 return Err(PixlError::invalid(
                     &format!("{df}.push"),

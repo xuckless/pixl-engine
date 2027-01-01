@@ -11,7 +11,9 @@ use super::super::transform3::{IDENTITY, mul};
 use super::{one_node, validate_resampler, validate_shading};
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, ImagePlane, SceneContent, Shading};
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, Op, Pictures, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::request::Resampler;
 
 /// Ports: `image`, `transform` (the layer's pose in the canvas frame).
@@ -38,6 +40,21 @@ impl Op for SceneImagePlane {
             PortSpec::new("image", ValueType::Image, Arity::Required),
             PortSpec::new("transform", ValueType::Transform, Arity::Required),
         ]
+    }
+
+    /// The plane drawn is the picture's rectangle, whose edge texels its taps
+    /// repeat: they must be clear, as far as the widest reach.
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        let support = crate::warp::support_of(self.resampler).unwrap_or(1);
+        let widest = support * crate::warp::MAX_MINIFICATION as usize;
+        (port == IMAGE).then_some(widest + 1)
+    }
+
+    fn pictures(&self, port: usize) -> Pictures {
+        match port {
+            IMAGE => Pictures::Carried,
+            _ => Pictures::Host,
+        }
     }
 
     fn output(&self) -> ValueType {

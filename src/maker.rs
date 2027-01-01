@@ -384,7 +384,7 @@ impl Draft {
             node: Node {
                 uid,
                 name: name.to_string(),
-                kind,
+                kind: kind.into(),
                 curves: Vec::new(),
                 inputs,
             },

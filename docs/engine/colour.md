@@ -401,7 +401,9 @@ maths is in [grading.md](grading.md#log-spaces-and-log-wheels)).
   `How::Log` move for them (matrix and curve in `f64`, one rounding) and go
   through `profile_for` + `into_space` / `out_of_space` for every other
   space; `SpaceMoves::new` (stages, blends, white balance's eyedropper,
-  stated colours) and a mask's keying space use them. `is_analytic()` is
+  stated colours) and a mask's keying space use them. A space PIXL defines has
+  its move made once a process and held (`cms::held`: a constant of the space,
+  no caller's data), as has the way in of a source stated in one. `is_analytic()` is
   true for a log move, and `analytic_parts()` gives the GPU its curve and
   matrix, so a log stage runs on the device, held to the GPU parity bars
   (`TOLERANCES`, `src/gpu/spec.rs`; `tests/gpu.rs` runs `AcesCct`,

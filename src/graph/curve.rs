@@ -3,10 +3,12 @@
 //! bool) leaf of it, addressed by a JSON pointer, with a [`Curve`] sampled
 //! at the render's time.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{NodeKind, Uid};
 use crate::anim::{bez, solve_u};
+use crate::document::{VectorPaint, VectorStroke};
 use crate::error::PixlError;
 use crate::expr::{self, ExprCtx};
 use crate::time::Time;
@@ -414,6 +416,70 @@ fn assign_indexed<T>(
     }
 }
 
+/// Set a leaf that is no single number (a vector, a colour, a knot's point):
+/// a JSON value by conversion; a sample is refused.
+fn assign_whole<T: Serialize + DeserializeOwned>(
+    slot: &mut T,
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    match assign {
+        LeafAssign::Sample(_) => Err(LeafRefusal::NotNumberOrBool),
+        LeafAssign::Json(v) => {
+            let new = T::deserialize(v).map_err(LeafRefusal::BadJson)?;
+            let old = serde_json::to_value(&*slot).map_err(LeafRefusal::BadJson)?;
+            *slot = new;
+            Ok(TypedPatch::Applied(Some(old)))
+        }
+    }
+}
+
+/// The array `slot` whole (`rest` empty), or its element `rest` names.
+fn assign_array<T, const N: usize>(
+    slot: &mut [T; N],
+    rest: &[String],
+    assign: LeafAssign<'_>,
+    setter: fn(&mut T, LeafAssign<'_>) -> Result<TypedPatch, LeafRefusal>,
+) -> Result<TypedPatch, LeafRefusal>
+where
+    [T; N]: Serialize + DeserializeOwned,
+{
+    match rest {
+        [] => assign_whole(slot, assign),
+        [i] => assign_indexed(slot, i, assign, setter),
+        _ => Ok(TypedPatch::NotTyped),
+    }
+}
+
+/// A paint's `Solid` colour, whole or by channel; `segs` are those after the
+/// paint.
+fn assign_paint(
+    paint: &mut VectorPaint,
+    segs: &[String],
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    if let VectorPaint::Solid(rgb) = paint
+        && let [tag, rest @ ..] = segs
+        && tag == "Solid"
+    {
+        return assign_array(rgb, rest, assign, assign_f32);
+    }
+    Ok(TypedPatch::NotTyped)
+}
+
+/// A stroke's width, opacity and colour; `segs` are those after the stroke.
+fn assign_stroke(
+    stroke: &mut VectorStroke,
+    segs: &[String],
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    match segs {
+        [only] if only == "width" => assign_f32(&mut stroke.width, assign),
+        [only] if only == "opacity" => assign_f32(&mut stroke.opacity, assign),
+        [head, rest @ ..] if head == "paint" => assign_paint(&mut stroke.paint, rest, assign),
+        _ => Ok(TypedPatch::NotTyped),
+    }
+}
+
 impl NodeKind {
     /// A kind no typed shape claims: the named fall-through of
     /// [`patch_typed_leaf`], so its match over kinds lists the claimed ones
@@ -424,11 +490,16 @@ impl NodeKind {
 }
 
 /// Set the leaf at `path` in `kind` on the typed fast path: clone-free, no
-/// serialisation. The claimed shapes are the ones the lowerers produce —
-/// `Constant` `/value`; `Transform3` `/translate|rotate|scale/{i}`;
-/// `Composite`, `LayerMix` and `SceneImagePlane` `/opacity`; `Switch` `/selector`;
-/// `Sequence` `/clips/{i}/opacity`; `Solid` `/rgb/{i}`; and a `Plugin`'s
-/// `/params/…`, whose leaf stays JSON. Everything else — other kinds,
+/// serialisation. The claimed shapes are the ones graphs animate and edit —
+/// `Constant` `/value`; `Transform3` `/translate|rotate|scale|anchor`, whole
+/// or `/{i}`; `Composite`, `LayerMix`, `SceneImagePlane` and `PlaneOpacity`
+/// `/opacity`; `Switch` `/selector`; `Sequence` `/clips/{i}/opacity`; `Solid`
+/// `/rgb` or `/rgb/{i}`; `VectorFill` `/paint/Solid[/{i}]`; `VectorStroke`
+/// and `PathOutlineStroke` `/stroke/width|opacity|paint/Solid[/{i}]`;
+/// `PathLiteral` `/path/subpaths/{s}/knots/{k}/anchor|in_ctrl|out_ctrl[/{i}]`;
+/// `PlaneBlur` `/sigma`; `PathOffset` `/distance`; `TrimPath` `/start|end`;
+/// `TimeRemap` `/seconds`; and a `Plugin`'s `/params/…`, whose leaf stays
+/// JSON. A whole vector takes a JSON value, never a sample. Everything else — other kinds,
 /// other paths on these kinds, out-of-range or non-canonical indices —
 /// answers [`TypedPatch::NotTyped`] unmutated, and the caller falls back
 /// to the JSON round-trip, which preserves every other addressable leaf
@@ -453,14 +524,15 @@ pub(crate) fn patch_typed_leaf(
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::Transform3(p) => match segs.as_slice() {
-            [field, idx] => {
-                let slot: &mut [f64] = match field.as_str() {
-                    "translate" => &mut p.translate[..],
-                    "rotate" => &mut p.rotate[..],
-                    "scale" => &mut p.scale[..],
+            [field, rest @ ..] => {
+                let slot = match field.as_str() {
+                    "translate" => &mut p.translate,
+                    "rotate" => &mut p.rotate,
+                    "scale" => &mut p.scale,
+                    "anchor" => &mut p.anchor,
                     _ => return Ok(TypedPatch::NotTyped),
                 };
-                assign_indexed(slot, idx, assign, assign_f64)
+                assign_array(slot, rest, assign, assign_f64)
             }
             _ => Ok(TypedPatch::NotTyped),
         },
@@ -481,7 +553,62 @@ pub(crate) fn patch_typed_leaf(
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::Solid(p) => match segs.as_slice() {
-            [only, idx] if only == "rgb" => assign_indexed(&mut p.rgb[..], idx, assign, assign_f32),
+            [only, rest @ ..] if only == "rgb" => {
+                assign_array(&mut p.rgb, rest, assign, assign_f32)
+            }
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::VectorFill(p) => match segs.as_slice() {
+            [head, rest @ ..] if head == "paint" => assign_paint(&mut p.paint, rest, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::VectorStroke(p) => match segs.as_slice() {
+            [head, rest @ ..] if head == "stroke" => assign_stroke(&mut p.stroke, rest, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PathOutlineStroke(p) => match segs.as_slice() {
+            [head, rest @ ..] if head == "stroke" => assign_stroke(&mut p.stroke, rest, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PathLiteral(p) => match segs.as_slice() {
+            [head, subpaths, s, knots, k, point, rest @ ..]
+                if head == "path" && subpaths == "subpaths" && knots == "knots" =>
+            {
+                let knot = segment_index(s)
+                    .and_then(|i| p.path.subpaths.get_mut(i))
+                    .and_then(|sub| sub.knots.get_mut(segment_index(k)?));
+                let Some(knot) = knot else {
+                    return Ok(TypedPatch::NotTyped);
+                };
+                let slot = match point.as_str() {
+                    "anchor" => &mut knot.anchor,
+                    "in_ctrl" => &mut knot.in_ctrl,
+                    "out_ctrl" => &mut knot.out_ctrl,
+                    _ => return Ok(TypedPatch::NotTyped),
+                };
+                assign_array(slot, rest, assign, assign_f32)
+            }
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PlaneOpacity(p) => match segs.as_slice() {
+            [only] if only == "opacity" => assign_f32(&mut p.opacity, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PlaneBlur(p) => match segs.as_slice() {
+            [only] if only == "sigma" => assign_f32(&mut p.sigma, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PathOffset(p) => match segs.as_slice() {
+            [only] if only == "distance" => assign_f32(&mut p.distance, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::TrimPath(p) => match segs.as_slice() {
+            [only] if only == "start" => assign_f32(&mut p.start, assign),
+            [only] if only == "end" => assign_f32(&mut p.end, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::TimeRemap(p) => match segs.as_slice() {
+            [only] if only == "seconds" => assign_f64(&mut p.seconds, assign),
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::Sequence(p) => match segs.as_slice() {
@@ -646,6 +773,15 @@ mod tests {
             rotate: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
             anchor: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn grey(level: f32, alpha: f32) -> Solid {
+        Solid {
+            rect: crate::graph::Rect::new(0, 0, 2, 2),
+            rgb: [level; 3],
+            alpha,
+            colour: DISPLAY,
         }
     }
 
@@ -872,7 +1008,7 @@ mod tests {
                 }),
             ),
             (
-                "Transform3 fallback /anchor/1",
+                "Transform3 /anchor/1",
                 NodeKind::Transform3(transform3()),
                 "/anchor/1",
                 4.0,
@@ -880,6 +1016,13 @@ mod tests {
                     anchor: [0.0, 4.0, 0.0],
                     ..transform3()
                 }),
+            ),
+            (
+                "Solid fallback /alpha",
+                NodeKind::Solid(grey(0.0, 1.0)),
+                "/alpha",
+                0.25,
+                NodeKind::Solid(grey(0.0, 0.25)),
             ),
         ];
         for (name, kind, path, v, expected) in rows {
@@ -1009,25 +1152,106 @@ mod tests {
         }
     }
 
+    /// A typed leaf ends where the payload written to JSON, set there and read
+    /// back would, and an edit's inverse is the old leaf as written.
+    #[test]
+    fn typed_leaves_read_as_the_payload_written_and_read_back() {
+        let stroke = json!({
+            "width": 2.0, "paint": { "Solid": [0.0, 0.0, 0.0] }, "opacity": 1.0,
+            "align": "Centre", "cap": "Butt", "join": "Miter", "miter_limit": 4.0,
+            "dashes": [], "dash_offset": 0.0, "width_profile": null
+        });
+        let knot = json!({ "anchor": [0.0, 0.0], "in_ctrl": [0.0, 0.0], "out_ctrl": [0.0, 0.0] });
+        let path = json!({ "path": {
+            "subpaths": [{ "closed": false, "knots": [knot], "op": "Combine" }],
+            "fill_rule": "NonZero", "inverted": false
+        } });
+        let fill = json!({ "canvas": [4, 4], "paint": { "Solid": [0.0, 0.0, 0.0] } });
+        let outline = json!({ "stroke": stroke });
+        let stroked = json!({ "canvas": [4, 4], "stroke": stroke });
+        let trim = json!({ "start": 0.0, "end": 1.0 });
+        let rows = [
+            ("VectorFill", &fill, "/paint/Solid", json!([1.0, 0.5, 0.25])),
+            ("VectorFill", &fill, "/paint/Solid/1", json!(0.5)),
+            ("VectorStroke", &stroked, "/stroke/width", json!(3.5)),
+            ("VectorStroke", &stroked, "/stroke/opacity", json!(0.5)),
+            (
+                "VectorStroke",
+                &stroked,
+                "/stroke/paint/Solid/2",
+                json!(0.5),
+            ),
+            ("PathOutlineStroke", &outline, "/stroke/width", json!(0.5)),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/anchor",
+                json!([3.0, -4.0]),
+            ),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/in_ctrl/0",
+                json!(-1.5),
+            ),
+            (
+                "PathLiteral",
+                &path,
+                "/path/subpaths/0/knots/0/out_ctrl/1",
+                json!(2.5),
+            ),
+            (
+                "PlaneOpacity",
+                &json!({ "opacity": 1.0 }),
+                "/opacity",
+                json!(0.25),
+            ),
+            ("PlaneBlur", &json!({ "sigma": 1.0 }), "/sigma", json!(2.5)),
+            (
+                "PathOffset",
+                &json!({ "distance": 1.0, "join": "Round" }),
+                "/distance",
+                json!(-2.0),
+            ),
+            ("TrimPath", &trim, "/start", json!(0.25)),
+            ("TrimPath", &trim, "/end", json!(0.75)),
+            (
+                "TimeRemap",
+                &json!({ "seconds": 0.0 }),
+                "/seconds",
+                json!(1.5),
+            ),
+        ];
+        for (name, payload, at, value) in rows {
+            let read = |doc| serde_json::from_value::<NodeKind>(doc).expect(name);
+            let mut doc = json!({});
+            doc[name] = payload.clone();
+            let mut kind = read(doc.clone());
+            let pointer = format!("/{name}{at}");
+            let written = serde_json::to_value(&kind).expect(name);
+            let old = written.pointer(&pointer).expect(name).clone();
+            *doc.pointer_mut(&pointer).expect(name) = value.clone();
+            let got = patch_typed_leaf(&mut kind, at, LeafAssign::Json(&value));
+            assert!(
+                matches!(&got, Ok(TypedPatch::Applied(Some(v))) if *v == old),
+                "{name} {at}: {got:?}"
+            );
+            assert_eq!(kind, read(doc), "{name} {at}");
+        }
+    }
+
     /// Curves apply in slice order across the fast path and the fallback:
     /// the last write to a leaf wins.
     #[test]
     fn curves_apply_in_slice_order_across_paths() {
-        let kind = NodeKind::Transform3(transform3());
-        let curves = vec![
-            leaf("/anchor/1"),
-            leaf("/translate/0"),
-            leaf("/translate/0"),
-        ];
-        let got = resolve(&kind, &curves, &[4.0, 1.0, 2.0], FIELD).expect("resolve");
-        assert_eq!(
-            got,
-            NodeKind::Transform3(Transform3 {
-                translate: [2.0, 0.0, 0.0],
-                anchor: [0.0, 4.0, 0.0],
-                ..transform3()
-            })
-        );
+        let kind = NodeKind::Solid(grey(0.0, 1.0));
+        let curves = vec![leaf("/alpha"), leaf("/rgb/0"), leaf("/rgb/0")];
+        let got = resolve(&kind, &curves, &[0.5, 1.0, 2.0], FIELD).expect("resolve");
+        let want = Solid {
+            rgb: [2.0, 0.0, 0.0],
+            ..grey(0.0, 0.5)
+        };
+        assert_eq!(got, NodeKind::Solid(want));
     }
 
     /// `Edit::SetParam` shares the core: claimed shapes patch typed (the
@@ -1038,7 +1262,7 @@ mod tests {
         let node = |kind: NodeKind| crate::graph::Node {
             uid: Uid(1),
             name: "n".to_string(),
-            kind,
+            kind: kind.into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         };
@@ -1058,29 +1282,23 @@ mod tests {
         )
         .expect("typed SetParam");
         assert_eq!(
-            next.nodes[0].kind,
+            *next.nodes[0].kind,
             NodeKind::Constant(Constant { value: 2.5 })
         );
         let (back, _) = apply_edits(&next, &undo).expect("undo");
         assert_eq!(back, g);
 
-        let g = graph(NodeKind::Transform3(transform3()));
+        let g = graph(NodeKind::Solid(grey(0.0, 1.0)));
         let (next, undo) = apply_edits(
             &g,
             &[Edit::SetParam {
                 uid: Uid(1),
-                path: "/anchor/0".to_string(),
-                value: json!(7.0),
+                path: "/alpha".to_string(),
+                value: json!(0.5),
             }],
         )
         .expect("fallback SetParam");
-        assert_eq!(
-            next.nodes[0].kind,
-            NodeKind::Transform3(Transform3 {
-                anchor: [7.0, 0.0, 0.0],
-                ..transform3()
-            })
-        );
+        assert_eq!(*next.nodes[0].kind, NodeKind::Solid(grey(0.0, 0.5)));
         let (back, _) = apply_edits(&next, &undo).expect("undo");
         assert_eq!(back, g);
 

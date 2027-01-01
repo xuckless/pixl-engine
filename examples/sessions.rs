@@ -644,7 +644,7 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
             let sources: Vec<Uid> = graph
                 .nodes
                 .iter()
-                .filter(|n| matches!(n.kind, NodeKind::PixelSource(_)) && read(n.uid))
+                .filter(|n| matches!(*n.kind, NodeKind::PixelSource(_)) && read(n.uid))
                 .map(|n| n.uid)
                 .collect();
             let mut made = Vec::new();
@@ -1047,7 +1047,7 @@ fn painted_document() -> Res<Graph> {
 fn brush_frames(mut host: Host) -> Res<Ready> {
     let graph = painted_document()?;
     let Some((uid, paint)) = graph.nodes.iter().find_map(|n| {
-        let NodeKind::PaintStrokes(p) = &n.kind else {
+        let NodeKind::PaintStrokes(p) = &*n.kind else {
             return None;
         };
         Some((n.uid, p.clone()))
@@ -1274,6 +1274,9 @@ impl FrameProvider for Decoded {
     fn size(&self) -> (u32, u32) {
         (self.layout.width, self.layout.height)
     }
+    fn describes(&self) -> Option<MemoryFrame> {
+        Some(self.layout.clone())
+    }
 }
 
 /// What the timeline's own type asks of a source; the graph reads frames
@@ -1372,15 +1375,20 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
         audio_tracks: Vec::new(),
     };
     let graph = out_of(graph_from_timeline(&timeline, Uid(0))?, "image");
-    // From 0.5 s, where the first fade begins.
-    frames(
-        host,
-        graph,
-        Change::Play {
-            first: 12,
-            fps: FPS,
-        },
-    )
+    // From 0.5 s, where the first fade begins, and round again at 2 s, where
+    // the last clip ends.
+    let cache = host.cache.clone();
+    Ok(Ready {
+        step: Box::new(move |i| {
+            let at = Time {
+                ticks: 12 + i as i64 % 36,
+                timescale: FPS,
+            };
+            host.frame(&graph, at, None)
+        }),
+        cache: Some(cache),
+        heard: None,
+    })
 }
 
 fn timeline_4k(b: &mut Bench) -> Res<()> {
@@ -1681,12 +1689,26 @@ fn game_2d(b: &mut Bench) -> Res<()> {
 
 // ── 7. A 3D game: meshes seen by a moving camera ─────────────────────────────
 
-/// `(meshes, segments, rings, columns)`: about 100,000 triangles in all.
-const MESHES: [(u64, u32, u32, u64); 3] = [(1, 320, 160, 1), (10, 100, 51, 5), (100, 32, 17, 10)];
+/// Where the meshes of a 3D game stand.
+#[derive(Clone, Copy)]
+enum Stand {
+    /// In a wall before the camera, all of them seen.
+    Wall,
+    /// On a ring round the eye, most of them outside the view.
+    Round,
+}
+
+/// `(meshes, segments, rings, columns, stand)`: about 100,000 triangles in all.
+const MESHES: [(u64, u32, u32, u64, Stand); 4] = [
+    (1, 320, 160, 1, Stand::Wall),
+    (10, 100, 51, 5, Stand::Wall),
+    (100, 32, 17, 10, Stand::Wall),
+    (100, 32, 17, 10, Stand::Round),
+];
 
 fn game_3d_frames(
     host: Host,
-    (count, segments, rings, columns): (u64, u32, u32, u64),
+    (count, segments, rings, columns, stand): (u64, u32, u32, u64, Stand),
     shadows: Json,
 ) -> Res<Ready> {
     let down = count.div_ceil(columns);
@@ -1699,7 +1721,14 @@ fn game_3d_frames(
         let moved = FIRST + 2 + 2 * m;
         let sphere = json!({"Sphere": {"radius": 0.4 * apart, "segments": segments,
             "rings": rings}});
-        things.push(still_transform([x, y, -8.0], [0.0; 3], 1.0, [0.0; 3]));
+        let spot = match stand {
+            Stand::Wall => [x, y, -8.0],
+            Stand::Round => {
+                let (sin, cos) = (m as f64 / count as f64 * std::f64::consts::TAU).sin_cos();
+                [8.0 * sin, y, -8.0 * cos]
+            }
+        };
+        things.push(still_transform(spot, [0.0; 3], 1.0, [0.0; 3]));
         things.push(mesh(sphere, moved));
         merged.push(moved + 1);
     }
@@ -1727,7 +1756,12 @@ fn game_3d(b: &mut Bench) -> Res<()> {
                 let shadows = shadows.clone();
                 b.row(
                     "game_3d",
-                    format!("{} meshes, {name}", meshes.0),
+                    match meshes.4 {
+                        Stand::Wall => format!("{} meshes, {name}", meshes.0),
+                        Stand::Round => {
+                            format!("{} meshes around the camera, {name}", meshes.0)
+                        }
+                    },
                     mode,
                     REALTIME,
                     move || game_3d_frames(host, meshes, shadows),
@@ -1800,7 +1834,7 @@ fn vector_frames(mut host: Host, count: u32, gesture: Gesture) -> Res<Ready> {
     let uid = graph
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::PathLiteral(_)))
+        .filter(|n| matches!(*n.kind, NodeKind::PathLiteral(_)))
         .nth(middle as usize)
         .map(|n| n.uid)
         .ok_or_else(|| PixlError::invalid("vector", "no path node"))?;
@@ -2133,7 +2167,7 @@ fn scene(
         .collect();
     rows.push(json!([{"SceneMerge": {}}, all]));
     rows.push(json!([{"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows, "reflections": reflections,
-        "exposure_stops": 0.0, "colour": {"headroom_nits": null, "referred": "Display",
+        "exposure_stops": 0.0, "colour": {"headroom_nits": 1000.0, "referred": "Display",
         "unbounded": false}}}, [["scene", aim + 3], ["camera", FIRST + 1]]]));
     nodes(Json::Array(rows))
 }
@@ -2513,10 +2547,20 @@ const SESSIONS: [(&str, Session); 33] = [
     ("text_page", pages::text_page),
 ];
 
+/// When the GPU's kernels are compiled: all before the first session, on a
+/// thread beside it, or each by the first frame that needs it.
+#[derive(Debug, Clone, Copy)]
+enum Kernels {
+    Ahead,
+    Beside,
+    Asked,
+}
+
 fn main() -> Res<()> {
     let mut chosen: Vec<Session> = Vec::new();
     let mut device = if cfg!(feature = "gpu") { "both" } else { "cpu" }.to_string();
     let mut json_path = None;
+    let mut kernels = Kernels::Ahead;
     let mut args = std::env::args().skip(1);
     let refuse = |field: &str, why: String| PixlError::invalid(field, why);
     while let Some(arg) = args.next() {
@@ -2527,6 +2571,13 @@ fn main() -> Res<()> {
         match arg.as_str() {
             "--device" => device = value()?,
             "--json" => json_path = Some(value()?),
+            "--kernels" => {
+                let when = value()?;
+                kernels = [Kernels::Ahead, Kernels::Beside, Kernels::Asked]
+                    .into_iter()
+                    .find(|k| format!("{k:?}").to_lowercase() == when)
+                    .ok_or_else(|| refuse("--kernels", "is ahead, beside or asked".into()))?;
+            }
             name => {
                 let session = SESSIONS
                     .iter()
@@ -2545,6 +2596,7 @@ fn main() -> Res<()> {
         .find(|(name, _)| *name == device)
         .map(|(_, modes)| *modes)
         .ok_or_else(|| refuse("--device", "is cpu, gpu or both".into()))?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
     let session = if modes.iter().any(|m| *m != Mode::Cpu) {
         let session = GpuSession::open(GpuSpec {
             backend: if cfg!(target_vendor = "apple") {
@@ -2559,11 +2611,24 @@ fn main() -> Res<()> {
             session.adapter(),
             session.open_ms()
         );
+        let prepare = {
+            let session = session.clone();
+            move || -> Res<()> {
+                let started = Instant::now();
+                session.prepare(&Threads::Scoped(threads))?;
+                println!("# every kernel compiled in {:.0} ms", elapsed_ms(started));
+                Ok(())
+            }
+        };
+        match kernels {
+            Kernels::Ahead => prepare()?,
+            Kernels::Beside => drop(std::thread::spawn(prepare)),
+            Kernels::Asked => {}
+        }
         Some(session)
     } else {
         None
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
     println!(
         "# {threads} CPU threads; times in ms, peak and cache in MiB; verdicts per budget in ms"
     );

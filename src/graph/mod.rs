@@ -12,6 +12,7 @@ pub mod audio;
 pub mod cache;
 pub mod curve;
 pub mod edit;
+mod kind;
 pub mod live;
 pub mod lower;
 pub mod nodes;
@@ -30,13 +31,15 @@ use sha2::{Digest, Sha256};
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use edit::{Edit, apply_edits};
+pub use kind::Kind;
+pub(crate) use kind::json_strings;
 pub use render::{
     Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
     RenderRequest, RenderSpan, Resources, render,
 };
 pub use value::{
-    AudioValue, CfaPattern, ColourState, ImagePlanes, ImageValue, MosaicValue, Pixels, PlaneRole,
-    PlaneValue, Rect, Referred, SceneValue, Value, ValueType, copy_overlap,
+    AudioValue, CfaPattern, ColourState, Geometry, ImagePlanes, ImageValue, MosaicValue, Pixels,
+    PlaneRole, PlaneValue, Rect, Referred, SceneValue, Value, ValueType, copy_overlap,
 };
 
 use crate::cancel::Cancel;
@@ -70,7 +73,12 @@ impl Uid {
 
 impl fmt::Display for Uid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:032x}", self.0)
+        // Written by hand: a render names every node it reports on.
+        let digits: [u8; 32] = std::array::from_fn(|k| {
+            let d = (self.0 >> (124 - 4 * k)) as u8 & 15;
+            d + if d < 10 { b'0' } else { b'a' - 10 }
+        });
+        f.write_str(std::str::from_utf8(&digits).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -128,7 +136,7 @@ pub struct Node {
     /// For reports only; never a key.
     pub name: String,
     /// What the node does, with its parameters.
-    pub kind: NodeKind,
+    pub kind: Kind,
     /// Leaves of the payload overridden over time; each path at most once.
     pub curves: Vec<ParamCurve>,
     /// Explicit edges: `port` names one of the op's [`PortSpec`]s (a
@@ -202,6 +210,80 @@ pub enum Reach {
     Whole,
 }
 
+/// Where a node's picture can be anything but clear (its alpha, a plane's
+/// sample, above 0), as what it is made from says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ink {
+    /// Around the path on its one input: the flattened outline's box, `grow`
+    /// canvas pixels out, on the `canvas` it is drawn on. With `inverts`, an
+    /// inverted path is everywhere.
+    Path {
+        /// The drawing node's `[width, height]`.
+        canvas: [u32; 2],
+        /// In canvas pixels.
+        grow: f64,
+        /// Whether the node fills outside an inverted path.
+        inverts: bool,
+    },
+    /// Only where the raster inputs on all of these ports lie: the node
+    /// multiplies by each. Anywhere when one is not connected.
+    All(&'static [usize]),
+    /// Wherever any connected one of these raster inputs lies: the node is
+    /// clear where they all are. Anywhere when none is connected.
+    Any(&'static [usize]),
+    /// Inside this rectangle, in canvas pixels, which the payload states.
+    Within(Rect),
+    /// A composite: where `under` lies, and where `over` and the mask, if
+    /// any, both do.
+    Laid,
+    /// Where [`Op::moved`] takes what the picture on this port marks.
+    Moved(usize),
+    /// Nowhere: a clear picture.
+    Nowhere,
+}
+
+/// Whether a node brings a picture in from outside the graph, and how much
+/// of it a render has it make. One that does is planned and evaluated at the
+/// source's own size, and the plan resamples what it makes to the render's
+/// scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brings {
+    /// Not a source.
+    Nothing,
+    /// A source that reads its whole picture whatever part is asked: with a
+    /// cache that has room for it, the whole is made once and kept, and each
+    /// reader is given the part it asks.
+    Whole,
+    /// A source that does only the asked part's work, or takes only its
+    /// whole frame: made on the rectangle asked.
+    Part,
+}
+
+/// What a node knows of the picture it will make, before it is made
+/// ([`Op::states`]): enough for the plan to see what that picture hides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stated {
+    /// Colour samples a pixel: 1 (grey) or 3.
+    pub channels: u8,
+    /// The picture's colour state.
+    pub colour: ColourState,
+    /// Every pixel's alpha is exactly 0 or 1, and it is 1 on all of this
+    /// (canvas pixels, inside the node's extent; empty: none is known to be).
+    pub opaque: Rect,
+}
+
+/// What a node does with the samples of a picture that reaches it on a port:
+/// the picture itself, or one a scene there holds ([`Op::pictures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pictures {
+    /// Reads them on the host: one on a device is read back first.
+    Host,
+    /// Reads none: its output holds the picture as it is, wherever it lies.
+    Carried,
+    /// Its GPU kernel reads them where they lie; on the CPU, as [`Self::Host`].
+    Kernel,
+}
+
 /// A node kind's behaviour. Implemented by each payload type (and by what a
 /// [`PluginOp`] builds). Ports are indexed in [`Op::ports`]'s order; every
 /// method sees the payload *resolved at the render's time* (its curves
@@ -218,10 +300,22 @@ pub trait Op: Send + Sync {
         None
     }
 
-    /// Whether the node brings a picture in from outside the graph. It is
-    /// planned and evaluated at the source's own size, and the plan resamples
-    /// what it makes to the render's scale.
-    fn brings_picture(&self) -> bool {
+    /// Whether the node brings a picture in from outside the graph.
+    fn brings(&self) -> Brings {
+        Brings::Nothing
+    }
+
+    /// What the node does with the samples of the pictures on `port`. The
+    /// plan leaves a picture on the device only where every node that gets it
+    /// takes it there, and no output holds it.
+    fn pictures(&self, _port: usize) -> Pictures {
+        Pictures::Host
+    }
+
+    /// Whether the node reads no sample of the picture on `port`, only where
+    /// it lies. The plan then lets the one node that does read it work in its
+    /// place.
+    fn reads_no_sample(&self, _port: usize, _cx: &PlanCx) -> bool {
         false
     }
 
@@ -269,6 +363,46 @@ pub trait Op: Send + Sync {
         None
     }
 
+    /// `Some`: the node's picture is clear (alpha, or a plane's sample, 0)
+    /// outside what `Ink` says. A `Composite` asks its `over` and its mask
+    /// only where both can be anything else, and so for all they read. When
+    /// every reader of a node [takes a short picture](Op::takes_short), the
+    /// plan makes it on that part of its rectangle alone. Extents stay as
+    /// stated.
+    fn ink(&self) -> Option<Ink> {
+        None
+    }
+
+    /// Where the node's picture can mark when the one on [`Ink::Moved`]'s port
+    /// is clear outside `from`. `None`: anywhere.
+    fn moved(&self, _from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        None
+    }
+
+    /// `Some`: the picture on `port` may be given on less than what
+    /// [`Op::reach`] asks, clear outside what is given, and the node draws
+    /// the same. It is given at least this many clear pixels round what it
+    /// marks, where its extent has them. `None`: it is given all that is
+    /// asked.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        None
+    }
+
+    /// `true`: the colour its input has under a clear pixel is its own there,
+    /// for a reader that gives the pixel another alpha to show. Its inputs are
+    /// then given short only where its own readers take it short.
+    fn shows_hidden(&self) -> bool {
+        false
+    }
+
+    /// `Some`: what the payload and the inputs' own statements (`inputs`, one
+    /// for each of `cx.inputs`) prove of the picture ([`Stated`]); `cx.extent`
+    /// is the node's own. Never a guess, and only of a picture the node makes
+    /// without refusing: a node under an opaque one is not made.
+    fn states(&self, _cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        None
+    }
+
     /// `false`: the node measures what it sees, so a region render is not
     /// promised to equal the full render cut.
     fn exact(&self) -> bool {
@@ -293,6 +427,10 @@ pub struct PlanIn<'a> {
     /// Transform), and for every input once evaluation runs.
     pub value: Option<&'a Value>,
 }
+
+/// What a node has one of for each edge: most have three or fewer, which lie
+/// in place.
+pub(crate) type Few<T> = smallvec::SmallVec<[T; 3]>;
 
 /// The planning context of one node instance.
 pub struct PlanCx<'a> {
@@ -370,6 +508,8 @@ pub struct EvalCx<'a> {
     pub plan: PlanCx<'a>,
     /// The caller's cache, where a simulation keeps its states.
     pub(crate) cache: Option<&'a RenderCache>,
+    /// The first raster input's key, for a node that keeps values of its own.
+    pub(crate) under: Option<NodeKey>,
     pub(crate) checks: &'a Checks,
     /// One line the node may leave for its [`NodeReport`].
     pub detail: Option<String>,
@@ -566,12 +706,24 @@ macro_rules! node_kinds {
                 Ok((op.ports(), op.output()))
             }
 
+            /// The payload as its own op; none where the op is built of more
+            /// than the payload (a plug-in, a group that may hold one).
+            pub(crate) fn stated(&self) -> Option<&(dyn Op + 'static)> {
+                if matches!(self, NodeKind::Subgraph(_)) {
+                    return None;
+                }
+                match self {
+                    NodeKind::Plugin(_) => None,
+                    $(NodeKind::$variant(p) => Some(p),)*
+                }
+            }
+
             /// The op, built from this payload; a plug-in id with no plug-in
             /// in `plugins` is refused by `{field}.kind.Plugin.id`.
             pub(crate) fn op(
                 &self,
                 plugins: &HashMap<String, Arc<dyn PluginOp>>,
-                field: &str,
+                field: impl std::fmt::Display,
             ) -> Result<Arc<dyn Op>, PixlError> {
                 // Its output's type may be a plug-in's.
                 if let NodeKind::Subgraph(p) = self {
@@ -619,8 +771,8 @@ node_kinds! {
     Constant(nodes::constant::Constant),
     Math(nodes::math::Math),
     Solid(nodes::solid::Solid) => crate::gpu::kernels::solid,
-    Still(nodes::still::Still),
-    PixelSource(nodes::pixel_source::PixelSource),
+    Still(nodes::still::Still) => crate::gpu::kernels::still,
+    PixelSource(nodes::pixel_source::PixelSource) => crate::gpu::kernels::pixel_source,
     MemoryFrameRead(nodes::memory_frame::MemoryFrameRead),
     EncodeFrame(nodes::memory_frame::EncodeFrame),
     GradeOps(nodes::grade_ops::GradeOps) => crate::gpu::grading::grade_ops,
@@ -664,7 +816,7 @@ node_kinds! {
     InspectPlane(nodes::pipeline::inspect_plane::InspectPlane) => crate::gpu::master::inspect_plane,
     GradeProbe(nodes::pipeline::grade_probe::GradeProbe) => crate::gpu::grading::grade_probe,
     PlaneImage(nodes::pipeline::plane_image::PlaneImage) => crate::gpu::frame::plane_image,
-    FrameSourceRead(nodes::time::frame_source_read::FrameSourceRead),
+    FrameSourceRead(nodes::time::frame_source_read::FrameSourceRead) => crate::gpu::kernels::frame_source_read,
     Sequence(nodes::time::sequence::Sequence) => crate::gpu::kernels::sequence,
     FrameBlend(nodes::time::frame_blend::FrameBlend) => crate::gpu::kernels::frame_blend,
     ShutterIntegrate(nodes::time::shutter_integrate::ShutterIntegrate) => crate::gpu::kernels::shutter_integrate,
@@ -753,7 +905,7 @@ node_kinds! {
     PatternPaint(nodes::document::pattern_paint::PatternPaint) => crate::gpu::paint::pattern_paint,
     Smudge(nodes::document::smudge::Smudge) => crate::gpu::paint::smudge,
     Mixer(nodes::document::mixer::Mixer) => crate::gpu::paint::mixer,
-    RasterImage(nodes::document::raster_image::RasterImage),
+    RasterImage(nodes::document::raster_image::RasterImage) => crate::gpu::kernels::raster_image,
     TileImage(nodes::document::tile_image::TileImage) => crate::gpu::kernels::tile_image,
     Liquify(nodes::document::liquify::Liquify) => crate::gpu::kernels::liquify,
     WarpGrid(nodes::document::warp_grid::WarpGrid) => crate::gpu::kernels::warp_grid,

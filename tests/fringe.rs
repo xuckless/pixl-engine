@@ -582,7 +582,8 @@ fn lateral_ca_with(
                     colour,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -595,7 +596,8 @@ fn lateral_ca_with(
                         model,
                         planes,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -855,7 +857,8 @@ fn raw_lateral_ca(
                         space: ColourSpaceRef::Srgb,
                     },
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -885,7 +888,8 @@ fn raw_lateral_ca(
                         resolution: *resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -896,7 +900,8 @@ fn raw_lateral_ca(
                 kind: NodeKind::RawDevelop(RawDevelop {
                     mode: raw_develop_mode(mode),
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),
@@ -916,7 +921,8 @@ fn raw_lateral_ca(
                 model: LateralCaFit::Scale,
                 planes,
             },
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),
@@ -976,7 +982,8 @@ fn camera_lens_refusal() -> Result<(), PixlError> {
                     colour: SourceColour::Embedded,
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1005,7 +1012,8 @@ fn camera_lens_refusal() -> Result<(), PixlError> {
                         flat_field: None,
                     },
                     channels: 3,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "image".into(),
@@ -1162,7 +1170,8 @@ fn scene_camera_to_working(file: &str, resolution: RawResolution) -> [[f32; 3]; 
                         resolution,
                         upright: true,
                     },
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -1178,7 +1187,8 @@ fn scene_camera_to_working(file: &str, resolution: RawResolution) -> [[f32; 3]; 
                         demosaic: pixl_engine::SceneDemosaic::Classic,
                     },
                     colour: SourceColour::Embedded,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![Input {
                     port: "mosaic".into(),

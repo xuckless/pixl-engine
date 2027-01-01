@@ -67,7 +67,7 @@ fn add_node(nodes: &mut Vec<Node>, path: &str, kind: NodeKind, inputs: &[(&str, 
     nodes.push(Node {
         uid,
         name: path.into(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .iter()

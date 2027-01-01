@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, paint_image};
-use crate::document::{GradientStopPaint, ResolvedPaint, validate_stops};
+use crate::document::{GradientStopPaint, ResolvedPaint, VectorPaint, validate_stops};
 use crate::error::PixlError;
 use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -23,6 +23,16 @@ pub struct LinearGradientFill {
     pub start: [f32; 2],
     /// Position 1 of the ramp, in canvas pixels.
     pub end: [f32; 2],
+}
+
+impl LinearGradientFill {
+    pub(crate) fn vector_paint(&self) -> VectorPaint {
+        VectorPaint::LinearGradient {
+            stops: self.stops.clone(),
+            start: self.start,
+            end: self.end,
+        }
+    }
 }
 
 impl Op for LinearGradientFill {

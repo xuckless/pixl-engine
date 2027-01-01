@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Stated, Value,
+    ValueType,
 };
 
 /// The input's pixels inside `rect` (canvas pixels, may be anywhere; the part
@@ -34,6 +35,25 @@ impl Op for Crop {
     }
     fn reach(&self, out: Rect, _port: usize, cx: &PlanCx) -> Reach {
         Reach::Rect(out.intersect(self.rect.scaled(cx.scale)))
+    }
+    // What the cut keeps, it keeps as it is.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
+    }
+    // The cut pads with alpha 0, and keeps what lies inside it.
+    fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
+        let of = inputs.first().copied().flatten()?;
+        Some(Stated {
+            opaque: of.opaque.intersect(self.rect.scaled(cx.scale)),
+            ..of
+        })
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(img), Some(out)) = (inputs.image(0), cx.rect) else {

@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::{LineJoin, VectorPath};
 use crate::error::PixlError;
+use crate::graph::Geometry;
 
-/// `vector_ops::offset_path`: the outline moved by `distance` canvas pixels
+/// `vector_ops::offset_outline`: the outline moved by `distance` canvas pixels
 /// (positive grows the filled area, so holes shrink; the path's ops, fill
 /// rule and `inverted` are kept) with `join` at the vertices. **No self-intersection
 /// cleanup** (stated in `vector_ops`). Refused by `distance` when not finite.
@@ -23,10 +24,10 @@ pub struct PathOffset {
 impl PathStep for PathOffset {
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         _cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
-        crate::vector_ops::offset_path(p[0], self.distance, self.join)
+        crate::vector_ops::offset_outline(p[0], p[0].outline(), self.distance, self.join)
     }
 }
 

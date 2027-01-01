@@ -223,7 +223,8 @@ fn decode_linear_as(input: InputFormat, bytes: &[u8], colour: SourceColour) -> V
                 colour,
                 gain_map: None,
                 scale: DecodeScale::Full,
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],
@@ -454,7 +455,8 @@ fn sdr_reference_linear() -> Vec<f32> {
                     },
                     gain_map: None,
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -465,7 +467,8 @@ fn sdr_reference_linear() -> Vec<f32> {
                     width: 1200,
                     height: 523,
                     resampler: Resampler::Lanczos3,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![pixl_engine::graph::Input {
                     port: "image".into(),
@@ -730,10 +733,10 @@ fn linear_expansion_places_white_where_it_is_told() {
     let samples = [
         1.0f32, 1.0, 1.0, 0.5, 0.25, 0.0, 2.0, 2.0, 2.0, 10.0, 10.0, 10.0,
     ];
-    let node = |uid: u128, kind, from: Option<u128>| Node {
+    let node = |uid: u128, kind: NodeKind, from: Option<u128>| Node {
         uid: Uid(uid),
         name: format!("n{uid}"),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: from
             .map(|f| Input {
@@ -2959,10 +2962,10 @@ fn the_display_tone_map_is_bt2390_from_the_stated_peak() {
         (2.0, pq_eotf(shoulder * peak_code) / HDR_WHITE),
         (1000.0 / HDR_WHITE, 1.0),
     ];
-    let node = |uid: u128, kind, from: &[u128]| Node {
+    let node = |uid: u128, kind: NodeKind, from: &[u128]| Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: from
             .iter()

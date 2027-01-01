@@ -12,16 +12,106 @@
 // whole window. The CPU's own last step (an f64 product rounded to f32) is
 // the correctly rounded mean but within about 2^-29 of a tie.
 
-// `a + b`.
-fn i96_add(a: vec3<u32>, b: vec3<u32>) -> vec3<u32> {
-    let lo = a.x + b.x;
-    let c0 = u32(lo < a.x);
-    let mid = a.y + b.y;
-    let c1 = u32(mid < a.y);
-    let mid2 = mid + c0;
-    let c2 = u32(mid2 < mid);
-    return vec3<u32>(lo, mid2, a.z + b.z + c1 + c2);
+// ── The atmospheric light's candidates ───────────────────────────────────────
+//
+// `detail::atmospheric_light` up to the choosing, which the CPU does over what
+// is listed here. The dark channel and its patch minimum are exact minima by
+// key (`exact_min`), so no float arithmetic, flush or fast math touches a key
+// (item 83). No NaN reaches them: every written sample is a number.
+//
+// The u32 scratch: the cut's bucket at 0, how many pixels reach it at 1, the
+// list from 2 (five words a pixel: index, key, r, g, b), then the histograms.
+
+// `detail::order_key`, from the float's bits: a `u32` that orders like the
+// float, one key for both zeros.
+fn light_key(b: u32) -> u32 {
+    let z = select(b, 0u, b == 0x80000000u);
+    return select(z | 0x80000000u, ~z, (z & 0x80000000u) != 0u);
 }
+
+// The smaller of two samples by key: one of the two, bit for bit.
+fn exact_min(a: f32, b: f32) -> f32 {
+    return select(a, b, light_key(bitcast<u32>(b)) < light_key(bitcast<u32>(a)));
+}
+
+// Each pixel's smallest channel. p: [n, T].
+@compute @workgroup_size(256)
+fn light_dark(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let c = 3u * i;
+    planes[p[1] + i] = exact_min(exact_min(px[c], px[c + 1u]), px[c + 2u]);
+}
+
+// The patch minimum's keys counted by their top 8 and top 16 bits.
+// p: [n, T, heads, bins].
+@compute @workgroup_size(256)
+fn light_hist(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let key = light_key(bitcast<u32>(planes[p[1] + i]));
+    atomicAdd(&words[p[2] + (key >> 24u)], 1u);
+    atomicAdd(&words[p[3] + (key >> 16u)], 1u);
+}
+
+// The bucket of the top 16 bits the cut falls in: the highest from which
+// `take` pixels are at or above, found in its top 8 bits first.
+// p: [1, heads, bins, take].
+@compute @workgroup_size(256)
+fn light_cut(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    if (pixel_index(gid, groups) >= p[0]) {
+        return;
+    }
+    var above = 0u;
+    var head = 255u;
+    for (; head > 0u; head--) {
+        let n = atomicLoad(&words[p[1] + head]);
+        if (above + n >= p[3]) {
+            break;
+        }
+        above += n;
+    }
+    var bucket = head * 256u + 255u;
+    for (; bucket > head * 256u; bucket--) {
+        let n = atomicLoad(&words[p[2] + bucket]);
+        if (above + n >= p[3]) {
+            break;
+        }
+        above += n;
+    }
+    atomicStore(&words[0], bucket);
+}
+
+// Every pixel at or above the cut's bucket, counted and, while the list
+// holds, listed with its colour's bits, in whatever order the threads come.
+// p: [n, T, cap].
+@compute @workgroup_size(256)
+fn light_list(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let key = light_key(bitcast<u32>(planes[p[1] + i]));
+    if ((key >> 16u) < atomicLoad(&words[0])) {
+        return;
+    }
+    let place = atomicAdd(&words[1], 1u);
+    if (place >= p[2]) {
+        return;
+    }
+    let at = 2u + 5u * place;
+    atomicStore(&words[at], i);
+    atomicStore(&words[at + 1u], key);
+    for (var c = 0u; c < 3u; c++) {
+        atomicStore(&words[at + 2u + c], bitcast<u32>(px[3u * i + c]));
+    }
+}
+
+// ── The fixed-point sums ─────────────────────────────────────────────────────
 
 fn i96_neg(a: vec3<u32>) -> vec3<u32> {
     return i96_add(~a, vec3<u32>(1u, 0u, 0u));
@@ -177,68 +267,126 @@ fn fixed_mean(sum: vec3<u32>, a: u32, b: u32) -> f32 {
 // each step's words: T the transmission, L the luminance (later a channel's
 // plane), S a scratch plane, and the fast guided filter's coarse planes.
 
-// `box_line` along every line of a plane, in two kernels (Pass 116e2b):
-// `box_prefix`, one thread a line, writes each line's exact running sums
-// (96-bit, three limbs) into `words`; `box_div`, one thread a sample, takes
-// its window's sum as the difference of two of them and divides it there.
-// The same sums and the same division as one running sum, so the same
-// means, bit for bit; the divisions, the costly part, run in parallel.
-// A line's sums sit at `P + 3 (i · lines + l)` for `i` in `0..=len`, so
-// neighbouring threads (neighbouring lines) touch neighbouring words.
-// p: [lines, src, len, line_step, along, P].
+// `box_line` down every column of one or more planes: one thread takes a run
+// of samples of a column, adds its first window's taps in the exact 96-bit
+// sums, then slides (the entering tap added, the leaving one dropped) and
+// divides each window's sum. The same sums and the same division as one
+// running sum, so the same means, bit for bit. A run is at least a window
+// long, so a sample costs O(1), and neighbouring threads are neighbouring
+// columns. Windows are clipped to the line; the taps past its start (bit 0) or
+// end (bit 1) of `zeros` count as zeros. The planes stand one after another
+// from `src` and from `dst`, each of len × lines samples, and share the
+// dispatch.
+// p: [planes · lines · runs, src, dst, len, lines, line_step, along, r, zeros,
+// run].
 @compute @workgroup_size(256)
-fn box_prefix(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let l = pixel_index(gid, groups);
-    let lines = p[0];
-    if (l >= lines) {
-        return;
-    }
-    let src = p[1] + l * p[3];
-    let len = p[2];
-    let along = p[4];
-    var sum = vec3<u32>(0u, 0u, 0u);
-    var at = p[5] + 3u * l;
-    atomicStore(&words[at], 0u);
-    atomicStore(&words[at + 1u], 0u);
-    atomicStore(&words[at + 2u], 0u);
-    for (var i = 0u; i < len; i++) {
-        sum = i96_add(sum, box_fixed(planes[src + i * along]));
-        at = at + 3u * lines;
-        atomicStore(&words[at], sum.x);
-        atomicStore(&words[at + 1u], sum.y);
-        atomicStore(&words[at + 2u], sum.z);
-    }
-}
-
-fn prefix_at(at: u32) -> vec3<u32> {
-    return vec3<u32>(atomicLoad(&words[at]), atomicLoad(&words[at + 1u]), atomicLoad(&words[at + 2u]));
-}
-
-// Each sample's clipped window `[i − r, i + r]` from `box_prefix`'s sums; the
-// taps past the line's start (bit 0) or end (bit 1) of `zeros` count as zeros.
-// p: [lines · len, P, dst, len, lines, line_step, along, r, zeros].
-@compute @workgroup_size(256)
-fn box_div(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+fn box_runs(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let t = pixel_index(gid, groups);
     if (t >= p[0]) {
         return;
     }
     let len = p[3];
     let lines = p[4];
+    let runs = lines * ((len + p[9] - 1u) / p[9]);
+    let u = t % runs;
+    let base = (t / runs) * len * lines + (u % lines) * p[5];
+    let along = p[6];
+    let src = p[1] + base;
+    let dst = p[2] + base;
     let r = p[7];
-    let i = t / lines;
-    let l = t % lines;
-    let lo = select(0u, i - r, i >= r);
-    let hi = min(i + r, len - 1u);
-    let sum = i96_sub(prefix_at(p[1] + 3u * ((hi + 1u) * lines + l)), prefix_at(p[1] + 3u * (lo * lines + l)));
-    var taps = hi - lo + 1u;
+    let first = (u / lines) * p[9];
+    let end = min(first + p[9], len);
+    var sum = vec3<u32>(0u, 0u, 0u);
+    let lo = select(0u, first - r, first >= r);
+    let hi = min(first + r, len - 1u);
+    for (var i = lo; i <= hi; i++) {
+        sum = i96_add(sum, box_fixed(planes[src + i * along]));
+    }
+    for (var i = first; i < end; i++) {
+        if (i > first) {
+            // [i - 1 - r, i - 1 + r] becomes [i - r, i + r].
+            if (i + r < len) {
+                sum = i96_add(sum, box_fixed(planes[src + (i + r) * along]));
+            }
+            if (i > r) {
+                sum = i96_sub(sum, box_fixed(planes[src + (i - r - 1u) * along]));
+            }
+        }
+        planes[dst + i * along] = fixed_mean(sum, box_taps(i), 1u);
+    }
+}
+
+// The taps sample `i` of a line divides by, from `box_runs`' words.
+fn box_taps(i: u32) -> u32 {
+    let len = p[3];
+    let r = p[7];
+    var taps = min(i + r, len - 1u) - select(0u, i - r, i >= r) + 1u;
     if ((p[8] & 1u) == 1u && i < r) {
         taps += r - i;
     }
     if ((p[8] & 2u) == 2u && i + r > len - 1u) {
         taps += i + r - (len - 1u);
     }
-    planes[p[2] + l * p[5] + i * p[6]] = fixed_mean(sum, taps, 1u);
+    return taps;
+}
+
+// `box_runs` along the rows, with its words (`along` 1, `run` a multiple of
+// 256, p[0] 256 × planes × rows × runs): the same sums and divisions, but a
+// group takes one run of one row and sums 256 samples at a time by prefix,
+// so its threads read neighbours and not 256 rows (`feather.wgsl`'s
+// `pass_x` does the same, and says what else was weighed).
+@compute @workgroup_size(256)
+fn box_rows(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) j: u32,
+) {
+    let g = wg.x + wg.y * groups.x;
+    if (g >= p[0] / 256u) {
+        return;
+    }
+    let len = p[3];
+    let lines = p[4];
+    let runs = lines * ((len + p[9] - 1u) / p[9]);
+    let u = g % runs;
+    let base = (g / runs) * len * lines + (u % lines) * p[5];
+    let src = p[1] + base;
+    let dst = p[2] + base;
+    let r = p[7];
+    let first = (u / lines) * p[9];
+    let end = min(first + p[9], len);
+    // The run's first window, its taps split among the group.
+    let lo = select(0u, first - r, first >= r);
+    let hi = min(first + r, len - 1u);
+    var opening = vec3<u32>(0u, 0u, 0u);
+    for (var i = lo + j; i <= hi; i += 256u) {
+        opening = i96_add(opening, box_fixed(planes[src + i]));
+    }
+    stretch[j] = opening;
+    prefix_stretch(j);
+    var sum = stretch[255];
+    workgroupBarrier();
+    // `sum` is the window of the sample before the stretch (the run's first
+    // window at its start); each sample adds the step from its neighbour's.
+    for (var at = first; at < end; at += 256u) {
+        let i = at + j;
+        var delta = vec3<u32>(0u, 0u, 0u);
+        if (i > first && i < end) {
+            if (i + r < len) {
+                delta = box_fixed(planes[src + i + r]);
+            }
+            if (i > r) {
+                delta = i96_sub(delta, box_fixed(planes[src + i - r - 1u]));
+            }
+        }
+        stretch[j] = delta;
+        prefix_stretch(j);
+        if (i < end) {
+            planes[dst + i] = fixed_mean(i96_add(sum, stretch[j]), box_taps(i), 1u);
+        }
+        sum = i96_add(sum, stretch[255]);
+        workgroupBarrier();
+    }
 }
 
 // The raw transmission's dark channel: each pixel's smallest channel over
@@ -256,8 +404,11 @@ fn dehaze_dark(i: u32) {
 // spans at most two blocks: one, from its start, is `g` at its end; two
 // are `h` at its start with `g` at its end. A window the line clips is
 // shorter, inside one block, and starts at the block's start (the line's
-// first) or ends at its end (the line's last). Minima are exact in any
-// order, so the CPU's, bit for bit.
+// first) or ends at its end (the line's last). Minima by key (`exact_min`)
+// are exact in any order, so the CPU's, bit for bit (but for which zero).
+// Neighbouring threads lie along a row in both directions (`along` 1: along
+// one line; else across the columns), so a group reads memory that lies
+// together and not 256 rows.
 // p: [lines · blocks, src, g, h, len, lines, line_step, along, k].
 @compute @workgroup_size(256)
 fn min_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
@@ -268,21 +419,22 @@ fn min_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let len = p[4];
     let lines = p[5];
     let k = p[8];
-    let b = t / lines;
-    let base = (t % lines) * p[6];
     let along = p[7];
+    let blocks = (len + k - 1u) / k;
+    let b = select(t / lines, t % blocks, along == 1u);
+    let base = select(t % lines, t / blocks, along == 1u) * p[6];
     let first = b * k;
     let last = min(first + k, len) - 1u;
     var m = planes[p[1] + base + first * along];
     planes[p[2] + base + first * along] = m;
     for (var i = first + 1u; i <= last; i++) {
-        m = min(m, planes[p[1] + base + i * along]);
+        m = exact_min(m, planes[p[1] + base + i * along]);
         planes[p[2] + base + i * along] = m;
     }
     m = planes[p[1] + base + last * along];
     planes[p[3] + base + last * along] = m;
     for (var i = last; i > first; i--) {
-        m = min(m, planes[p[1] + base + (i - 1u) * along]);
+        m = exact_min(m, planes[p[1] + base + (i - 1u) * along]);
         planes[p[3] + base + (i - 1u) * along] = m;
     }
 }
@@ -298,14 +450,14 @@ fn min_out(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let lines = p[5];
     let r = p[8];
     let k = p[9];
-    let i = t / lines;
-    let base = (t % lines) * p[6];
     let along = p[7];
+    let i = select(t / lines, t % len, along == 1u);
+    let base = select(t % lines, t / len, along == 1u) * p[6];
     let a = select(0u, i - r, i >= r);
     let b = min(i + r, len - 1u);
     var m: f32;
     if (a / k != b / k) {
-        m = min(planes[p[2] + base + a * along], planes[p[1] + base + b * along]);
+        m = exact_min(planes[p[2] + base + a * along], planes[p[1] + base + b * along]);
     } else if (a % k == 0u) {
         m = planes[p[1] + base + b * along];
     } else {

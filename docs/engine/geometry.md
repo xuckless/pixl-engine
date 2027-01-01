@@ -248,12 +248,22 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   `.radius`, `.level`, `.feather.radius`. CLI `--catchlight
   cx,cy,r[,level,feather]` after a `--pet-eye`.
 - **Heal** (`retouch/heal.rs`): `r = source + m`, `m` harmonic on `w > 0`, `m =
-  dest − source` on the 4-adjacent ring, Neumann at the frame's edge; `f64`,
-  started from a row/column interpolation of the ring, then geometric multigrid
-  V(2,2) cycles (red-black Gauss–Seidel; a coarse cell is solved only when all
-  four of its cells are — item 34) to a largest `|r|/a` of 1e-11, at most 60
-  cycles (`HealReport { ring_pixels, cycles, residual, converged }`).
-  Thread-invariant by construction.
+  dest − source` on the 4-adjacent ring, Neumann at the frame's edge; started
+  from a row/column interpolation of the ring, then conjugate gradients in
+  `f64` (the flexible form, each channel its own α and β) preconditioned by one
+  geometric multigrid V(2,2) cycle in `f32`, its residual scaled by each
+  channel's largest (red-black Gauss–Seidel, mirrored after the correction; a
+  coarse cell is solved only when all four of its cells are — item 34; the
+  coarsest takes 32 sweeps), to a largest `|r|/a` of 1e-11, at most 60 cycles
+  (`HealReport { ring_pixels, cycles, residual, converged }`). Unbroken rows
+  are walked as slices. With a render cache the levels' shape is kept under
+  the spot's rasterised mask, its box and the frame's edges, so a spot moved
+  without changing them only solves; no solved value is kept, and the bits are
+  the same with or without it.
+  Thread-invariant: dot products are summed over fixed blocks. One set of scoped workers
+  (`par::with_team`) serves the whole solve, waiting between passes; a pass
+  under 4096 cells a worker stays on the calling thread. A caller's
+  `Threads::Pool` does not run it: a pool's job must not wait.
 - **Patch** (Photoshop's Patch, Normal mode; `Patch { spot, feather }`): the
   heal arm whole (same membrane, `HealReport`), the difference being
   destination feathering only — `feather` (0–0.5 of the shorter side) is added
@@ -303,6 +313,19 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   over that window, and cuts its output to the asked rectangle. An input that
   covers more (another reader of the same node widened it) is cut to that
   rectangle first. Steps a region does not need report `ran: false`.
+- **The kept picture** (with a `RenderCache`): a step reads the picture as the
+  steps before it left it, so the picture after `k` steps depends only on the
+  input, the space, those steps and the rectangle. A render keeps one: the one
+  before the first step that changed since the node's last render, keyed by
+  the input's key and those `k` steps, in the cache's budget. The next render
+  starts from the longest kept one that covers what it needs; the steps in it
+  report `ran: false` ("in the picture the cache kept"). It is kept only when
+  every step writing inside its rectangle ran, and is checked for numbers that
+  are not finite like an output. On a device it stays on the device. The first
+  render keeps none, so the second dab still runs every step; after that a
+  dab runs the last step and the new one. The input's key holds the input's
+  rectangle: a region whose needed rectangle grows starts from the input.
+  Without a cache nothing changes, and the samples never differ.
 - **Lasso and ring**: `suggest_heal_source` takes "inside" by the non-zero
   rule, as the spot is filled.
 - **Refused**: a key a step or a shape does not have; numbers by field (`retouch.steps`, `….shape.radius`,
@@ -324,8 +347,7 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   region = the full render cut with chained steps whose sources lie outside the
   context, through a lens too; 1 = 7 threads; a planted heal source found
   exactly; cancel between steps; a fill continues a periodic pattern exactly,
-  reproducibly per seed. 24 MP, 8 threads: a 320 px fill +0.89 s, a 400 px heal
-  +1.0 s (28 cycles; plain SOR took 2881 sweeps).
+  reproducibly per seed. 24 MP, 8 threads: a 320 px fill +0.89 s.
 
 ### Framing and regions
 

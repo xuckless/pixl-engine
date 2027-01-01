@@ -1,4 +1,5 @@
-//! Values of `TrimPath`, `MorphPath`, `PathPoint` and `RepeaterTransform`.
+//! Values of `TrimPath`, `MorphPath`, `PathPoint`, `RepeaterTransform` and
+//! `TextMetrics`.
 
 #[path = "common/font.rs"]
 mod font;
@@ -19,6 +20,7 @@ use pixl_engine::graph::nodes::anim::trim_path::TrimPath;
 use pixl_engine::graph::nodes::constant::Constant;
 use pixl_engine::graph::nodes::text::glyph_outlines::GlyphOutlines;
 use pixl_engine::graph::nodes::text::text_layout::{Frame, TextLayout};
+use pixl_engine::graph::nodes::text::text_metrics::TextMetrics;
 use pixl_engine::graph::nodes::text::text_shape::TextShape;
 use pixl_engine::graph::query::GraphView;
 use pixl_engine::graph::{Graph, Node, NodeKind, Op, Resources, Uid, Value};
@@ -365,6 +367,14 @@ fn a_track_and_its_bezier_curve_agree() {
 /// 10..90 px of it on the baseline), laid at (10, 20): nodes 1 to 3, the
 /// last the outlines; and the value of `more`, a node after them.
 fn lettered(text: &str, more: Node) -> Value {
+    let point = Frame::Point {
+        origin: [10.0, 20.0],
+    };
+    set(text, point, Overflow::Refuse, more).unwrap()
+}
+
+/// [`lettered`] in `frame`, what does not fit done as `overflow` states.
+fn set(text: &str, frame: Frame, overflow: Overflow, more: Node) -> Result<Value, PixlError> {
     let span = Span {
         text: text.into(),
         font: "made".into(),
@@ -382,9 +392,7 @@ fn lettered(text: &str, more: Node) -> Value {
         spans: vec![span],
     });
     let layout = NodeKind::TextLayout(TextLayout {
-        frame: Frame::Point {
-            origin: [10.0, 20.0],
-        },
+        frame,
         align: Alignment::Start,
         block_align: BlockAlign::Start,
         line_height: LineHeight::FromFontMetrics,
@@ -394,7 +402,7 @@ fn lettered(text: &str, more: Node) -> Value {
             stops: Vec::new(),
             interval: 400.0,
         },
-        overflow: Overflow::Refuse,
+        overflow,
     });
     let uid = more.uid;
     let graph = Graph {
@@ -413,7 +421,7 @@ fn lettered(text: &str, more: Node) -> Value {
     let mut res = Resources::empty();
     let made = FontData::parse(font::spaced_font(), FontFormat::OpenType, 0).unwrap();
     res.fonts.insert("made".into(), Arc::new(made));
-    GraphView::new(&graph, &res).value(uid, Time::ZERO).unwrap()
+    GraphView::new(&graph, &res).value(uid, Time::ZERO)
 }
 
 /// The outlines of `text` as they stand, and each contour's box.
@@ -527,6 +535,110 @@ fn a_text_animators_opacity_follows_the_selector_weights() {
         match refused.validate() {
             Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, want),
             other => panic!("{want}: {other:?}"),
+        }
+    }
+}
+
+// ── Text metrics ───────────────────────────────────────────────────────────
+
+/// The made font's ascender is 900 and its descender −200 of 1000 units to
+/// the em, with no line gap, and every glyph advances an em: at 100 px a line
+/// is 90 above its baseline and 20 below, 110 tall, and 100 wide a glyph.
+#[test]
+fn text_metrics_are_the_fonts_own_numbers() {
+    let measure = |glyphs| {
+        node(
+            4,
+            NodeKind::TextMetrics(TextMetrics {}),
+            &[("glyphs", glyphs)],
+        )
+    };
+    let point = || Frame::Point {
+        origin: [10.0, 20.0],
+    };
+    let one_line_box = Frame::Box {
+        origin: [10.0, 20.0],
+        width: 400.0,
+        height: BoxHeight::Fixed(110.0),
+    };
+    // Each line: its bytes (`None` is an empty line), its glyphs and its
+    // width. Lines stack 110 apart from y 20.
+    type Line = (Option<(usize, usize)>, (usize, usize), f32);
+    let cases: [(&str, Frame, &[Line], Option<(usize, usize)>); 5] = [
+        ("AA", point(), &[(Some((0, 2)), (0, 2), 200.0)], None),
+        // A trailing space is hung: not placed, not measured.
+        ("A ", point(), &[(Some((0, 1)), (0, 1), 100.0)], None),
+        (
+            "AA\nB",
+            point(),
+            &[(Some((0, 2)), (0, 2), 200.0), (Some((3, 4)), (2, 3), 100.0)],
+            None,
+        ),
+        (
+            "A\n\nB",
+            point(),
+            &[
+                (Some((0, 1)), (0, 1), 100.0),
+                (None, (1, 1), 0.0),
+                (Some((3, 4)), (1, 2), 100.0),
+            ],
+            None,
+        ),
+        // The second line is past the box: reported and laid all the same.
+        (
+            "A\nB",
+            one_line_box,
+            &[(Some((0, 1)), (0, 1), 100.0), (Some((2, 3)), (1, 2), 100.0)],
+            Some((2, 3)),
+        ),
+    ];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    for (text, frame, lines, overflow) in cases {
+        let Ok(Value::Measurement(m)) = set(text, frame, Overflow::Report, measure(2)) else {
+            panic!("{text:?}: no measurement");
+        };
+        let got = m.downcast_ref::<TextMetricsReport>().expect("metrics");
+        assert_eq!(got.lines.len(), lines.len(), "{text:?}");
+        let mut widest = 0.0f32;
+        for (i, (line, (bytes, placed, width))) in got.lines.iter().zip(lines).enumerate() {
+            let top = 20.0 + 110.0 * i as f32;
+            widest = widest.max(*width);
+            match bytes {
+                Some((from, to)) => assert_eq!(line.text, *from..*to, "{text:?} {i}"),
+                None => assert!(line.text.is_empty(), "{text:?} {i}"),
+            }
+            assert_eq!(line.placed, placed.0..placed.1, "{text:?} {i}");
+            assert_eq!((line.frame, line.rtl), (0, false), "{text:?} {i}");
+            let want = [10.0, top, 10.0 + width, top + 110.0];
+            assert!(
+                line.bounds.iter().zip(want).all(|(&a, b)| near(a, b)),
+                "{text:?} {i}: {:?}",
+                line.bounds
+            );
+            assert!(
+                matches!(line.baseline, Baseline::Horizontal(y) if near(y, top + 90.0)),
+                "{text:?} {i}: {:?}",
+                line.baseline
+            );
+            assert!(near(line.ascent, 90.0) && near(line.descent, 20.0));
+            assert!(near(line.width, *width), "{text:?} {i}: {}", line.width);
+        }
+        let union = [10.0, 20.0, 10.0 + widest, 20.0 + 110.0 * lines.len() as f32];
+        let bounds = got.bounds.expect("lines were laid");
+        assert!(
+            bounds.iter().zip(union).all(|(&a, b)| near(a, b)),
+            "{text:?}: {bounds:?}"
+        );
+        let want: Vec<_> = overflow.iter().map(|&(from, to)| from..to).collect();
+        assert_eq!(got.overflow, want, "{text:?}");
+    }
+    // Glyphs that are only shaped, and a text with no glyph to lay.
+    for (text, glyphs) in [("AA", 1), ("\n", 2)] {
+        match set(text, point(), Overflow::Report, measure(glyphs)) {
+            Err(PixlError::InvalidRequest { field, .. }) => {
+                assert!(field.ends_with("glyphs"), "{text:?}: {field}");
+            }
+            other => panic!("{text:?}: {other:?}"),
         }
     }
 }

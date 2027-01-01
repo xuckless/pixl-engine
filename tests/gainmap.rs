@@ -115,7 +115,8 @@ fn decode_base_pixels(input: InputFormat, bytes: &[u8]) -> Vec<u8> {
                 kind: NodeKind::SourceMetadata(SourceMetadata {
                     source: FileSource::Key("src".into()),
                     input,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -128,7 +129,8 @@ fn decode_base_pixels(input: InputFormat, bytes: &[u8]) -> Vec<u8> {
                     colour: SourceColour::Embedded,
                     gain_map: Some(SourceGainMap::Base),
                     scale: DecodeScale::Full,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: Vec::new(),
             },
@@ -156,7 +158,8 @@ fn decode_base_pixels(input: InputFormat, bytes: &[u8]) -> Vec<u8> {
                         iptc: false,
                     },
                     reset_exif_orientation: false,
-                }),
+                })
+                .into(),
                 curves: Vec::new(),
                 inputs: vec![
                     Input {
@@ -1222,10 +1225,10 @@ fn a_two_level_pictures_map_is_its_log_ratios() {
             samples: PixelSamples::F32(samples),
         })
     };
-    let node = |uid: u128, kind, inputs: &[(&str, u128)]| Node {
+    let node = |uid: u128, kind: NodeKind, inputs: &[(&str, u128)]| Node {
         uid: Uid(uid),
         name: String::new(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
         inputs: inputs
             .iter()

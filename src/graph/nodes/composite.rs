@@ -24,9 +24,10 @@ use super::grade_ops::hdr_scale;
 use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
 use crate::color::grade_run;
 use crate::error::PixlError;
+use crate::graph::value::copy_overlap;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
-    PortSpec, Reach, Rect, Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
+    PortSpec, Reach, Rect, Stated, Value, ValueType,
 };
 use crate::par;
 
@@ -41,9 +42,9 @@ pub struct Composite {
     pub opacity: f32,
 }
 
-const UNDER: usize = 0;
-const OVER: usize = 1;
-const MASK: usize = 2;
+pub(crate) const UNDER: usize = 0;
+pub(crate) const OVER: usize = 1;
+pub(crate) const MASK: usize = 2;
 
 fn check_opacity(opacity: f32) -> Result<(), PixlError> {
     if !(0.0..=1.0).contains(&opacity) {
@@ -93,6 +94,57 @@ pub(crate) fn joined_colour(
     })
 }
 
+impl Composite {
+    /// Laid plainly: Normal at opacity 1. Only such a one states anything, or
+    /// hides its `under`; neither with a mask.
+    pub(crate) fn plain(&self) -> bool {
+        self.blend.mode == BlendMode::Normal && self.opacity == 1.0
+    }
+
+    /// Of one laid plainly with no mask: what its `under`, if it has one, and
+    /// its `over` state, and the colour state they join in. `None` unless both
+    /// are stated, with one channel count and colours that join.
+    fn joined(
+        &self,
+        cx: &PlanCx,
+        inputs: &[Option<Stated>],
+    ) -> Option<(Option<Stated>, Stated, ColourState)> {
+        if !self.plain() {
+            return None;
+        }
+        let (mut under, mut over) = (None, None);
+        for (input, stated) in cx.inputs.iter().zip(inputs) {
+            match input.port {
+                UNDER => under = Some((*stated)?),
+                OVER => over = *stated,
+                _ => return None,
+            }
+        }
+        let over = over?;
+        if under.is_some_and(|u| u.channels != over.channels) {
+            return None;
+        }
+        let colour = joined_colour(under.map(|u| u.colour), over.colour).ok()?;
+        Some((under, over, colour))
+    }
+
+    /// Whether `over` hides all of `under` on `asked`, so that the composite
+    /// makes the same picture without reading `under`: laid plainly, `over`
+    /// opaque over all of it, `under`'s alpha 0 or 1 and its colour state
+    /// adding nothing to `over`'s. Then `s = 1` and `ab` is 0 or 1, so
+    /// `(1 − ab)·Cover + ab·Cover` is `Cover` and `αout` is 1, as with no
+    /// `under` (equal as numbers; a `-0.0` of `over` on a negative sample may
+    /// keep its sign only without it). At an `ab` between, the sum may round
+    /// away from `Cover`.
+    pub(crate) fn covers(&self, cx: &PlanCx, inputs: &[Option<Stated>], asked: Rect) -> bool {
+        matches!(
+            self.joined(cx, inputs),
+            Some((Some(_), over, colour))
+                if colour == over.colour && over.opaque.intersect(asked) == asked
+        )
+    }
+}
+
 impl Op for Composite {
     fn ports(&self) -> Vec<PortSpec> {
         vec![
@@ -125,11 +177,41 @@ impl Op for Composite {
         (self.opacity == 0.0).then_some(UNDER)
     }
 
+    // `s` and `ab` are each 0 or 1, and so is `αout`; it is 1 where either
+    // picture is opaque.
+    fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
+        let (under, over, colour) = self.joined(cx, inputs)?;
+        let opaque = [under.map(|u| u.opaque), Some(over.opaque)]
+            .into_iter()
+            .flatten()
+            .max_by_key(|r| r.pixels())?;
+        Some(Stated {
+            channels: over.channels,
+            colour,
+            opaque,
+        })
+    }
+
+    // Where neither picture lies, `s` is 0 and `under` is the zeros a cut
+    // pads with.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Laid)
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let (Some(over), Some(out)) = (inputs.image(OVER), cx.rect) else {
+        let (Some(over), Some(whole)) = (inputs.image(OVER), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no image over"));
         };
         let under = inputs.image(UNDER);
+        // Past the picture laid on it, `under` is kept as it is.
+        let out = match under {
+            Some(_) => whole.intersect(over.rect),
+            None => whole,
+        };
         // A grey `over` on a colour `under` is three equal channels; a
         // colour `over` on a grey `under` is refused. The output takes the
         // under's channels (the over's, with no under).
@@ -170,13 +252,13 @@ impl Op for Composite {
                 return Err(PixlError::invariant(&cx.field, "no frame to dissolve in"));
             };
             for (k, w) in weights.iter_mut().enumerate() {
-                let (x, y) = (
-                    k as u64 % u64::from(out.width),
-                    k as u64 / u64::from(out.width),
-                );
-                let at = (out.y - frame.y) as u64 + y;
-                let at = at * u64::from(frame.width) + (out.x - frame.x) as u64 + x;
+                // A fraction only where `over` is, inside the frame: a step of
+                // a stack is made past it, where `w` is 0.
                 if *w > 0.0 && *w < 1.0 {
+                    let x = (k as u64 % u64::from(out.width)) as i64;
+                    let y = (k as u64 / u64::from(out.width)) as i64;
+                    let at = (out.y + y - frame.y) as u64 * u64::from(frame.width);
+                    let at = at + (out.x + x - frame.x) as u64;
                     *w = if dissolve_fraction(at) < *w { 1.0 } else { 0.0 };
                 }
             }
@@ -226,8 +308,22 @@ impl Op for Composite {
         .into_iter()
         .flatten()
         .collect();
+        let (rgb, alpha) = match under {
+            Some(u) if out != whole => {
+                let u = ImageValue::cut(u, whole)?;
+                let mut all = u.rgb.cpu()?.to_vec();
+                copy_overlap(&rgb, out, &mut all, whole, ch_n);
+                let mut all_alpha = match &u.alpha {
+                    Some(a) => a.cpu()?.to_vec(),
+                    None => vec![1.0; whole.pixels()],
+                };
+                copy_overlap(&alpha, out, &mut all_alpha, whole, 1);
+                (all, all_alpha)
+            }
+            _ => (rgb, alpha),
+        };
         Ok(Value::Image(Arc::new(ImageValue::new(
-            out,
+            whole,
             ch,
             Pixels::Cpu(rgb),
             Some(Pixels::Cpu(alpha)),

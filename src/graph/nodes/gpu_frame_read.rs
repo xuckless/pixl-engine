@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Brings, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Stated, Value,
+    ValueType,
 };
 
 /// A frame the caller already holds on a GPU, read on that GPU only.
@@ -54,7 +55,19 @@ impl Op for GpuFrameRead {
         ))
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    /// Opaque when the frame was uploaded with no alpha.
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        if cx.resources.gpu_frames.get(&self.key)?.spec().alpha {
+            return None;
+        }
+        Some(Stated {
+            channels: 3,
+            colour: self.colour,
+            opaque: cx.extent?,
+        })
+    }
+
+    fn brings(&self) -> Brings {
+        Brings::Part
     }
 }

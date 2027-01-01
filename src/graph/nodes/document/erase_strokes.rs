@@ -9,7 +9,7 @@ use crate::color::mask::BrushStrokes;
 use crate::document::{round_coverage, validate_strokes};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
 
@@ -52,6 +52,17 @@ impl Op for EraseStrokes {
     }
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+    // The alpha is the backdrop's, lowered.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(back)) = (cx.rect, inputs.image(0)) else {

@@ -48,32 +48,8 @@ impl FrameProvider for Y4m {
         // clip's very end shows its last.
         let index = i128::from(at.ticks) * i128::from(FPS) / i128::from(at.timescale);
         let start = self.starts[(index as usize).min(self.starts.len() - 1)];
-        let (w, h) = (u64::from(WIDTH), u64::from(HEIGHT));
-        let (luma, chroma) = (w * h, (w / 2) * (h / 2));
-        let plane = |offset, stride| PlaneAt {
-            offset: start + offset,
-            stride,
-        };
         Ok(Frame::Memory {
-            frame: MemoryFrame {
-                width: WIDTH,
-                height: HEIGHT,
-                layout: FrameLayout::Yuv {
-                    planes: YuvPlanes::Planar {
-                        chroma: FrameChroma::Yuv420 {
-                            siting: FrameSiting::Centre,
-                        },
-                    },
-                    sample: FrameSample::U8,
-                    range: SignalRange::Limited,
-                    matrix: YuvMatrix::Bt709,
-                    alpha: PixelAlpha::None,
-                },
-                planes: vec![plane(0, w), plane(luma, w / 2), plane(luma + chroma, w / 2)],
-                colour: PixelColour::Space {
-                    space: ColourSpaceRef::Rec709,
-                },
-            },
+            frame: described(start),
             // The whole stream, shared: the plane offsets find the frame.
             bytes: self.bytes.clone(),
         })
@@ -88,6 +64,40 @@ impl FrameProvider for Y4m {
 
     fn size(&self) -> (u32, u32) {
         (WIDTH, HEIGHT)
+    }
+
+    // Every frame is the same but for where its planes lie.
+    fn describes(&self) -> Option<MemoryFrame> {
+        Some(described(0))
+    }
+}
+
+/// The frame whose samples start at `start` of the stream.
+fn described(start: u64) -> MemoryFrame {
+    let (w, h) = (u64::from(WIDTH), u64::from(HEIGHT));
+    let (luma, chroma) = (w * h, (w / 2) * (h / 2));
+    let plane = |offset, stride| PlaneAt {
+        offset: start + offset,
+        stride,
+    };
+    MemoryFrame {
+        width: WIDTH,
+        height: HEIGHT,
+        layout: FrameLayout::Yuv {
+            planes: YuvPlanes::Planar {
+                chroma: FrameChroma::Yuv420 {
+                    siting: FrameSiting::Centre,
+                },
+            },
+            sample: FrameSample::U8,
+            range: SignalRange::Limited,
+            matrix: YuvMatrix::Bt709,
+            alpha: PixelAlpha::None,
+        },
+        planes: vec![plane(0, w), plane(luma, w / 2), plane(luma + chroma, w / 2)],
+        colour: PixelColour::Space {
+            space: ColourSpaceRef::Rec709,
+        },
     }
 }
 
@@ -117,7 +127,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let read = Node {
         uid: Uid(1),
         name: String::new(),
-        kind: NodeKind::FrameSourceRead(FrameSourceRead { key: "clip".into() }),
+        kind: NodeKind::FrameSourceRead(FrameSourceRead { key: "clip".into() }).into(),
         curves: Vec::new(),
         inputs: Vec::new(),
     };
@@ -138,7 +148,8 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
                 gamut: GamutMap::Clip,
             }),
             dither: Dither::None,
-        }),
+        })
+        .into(),
         curves: Vec::new(),
         inputs: vec![Input {
             port: "image".into(),

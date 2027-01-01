@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{canvas_rect, check_canvas, image_of_rgba};
+use super::{canvas_rect, check_canvas, image_of_rgba, strokes_ink};
 use crate::color::mask::BrushStrokes;
 use crate::document::{
     PickupCanvas, PickupInit, pickup_sample_rect, stroke_pickup_content, validate_pickup,
 };
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 
 /// A pickup colour that starts at the `backdrop` under each stroke's first
@@ -82,6 +82,11 @@ impl Op for Smudge {
             self.canvas[0],
             self.canvas[1],
         ))
+    }
+    // The dragged paint lies under the strokes. The backdrop is read for its
+    // colour, clear or not, so it is not taken short.
+    fn ink(&self) -> Option<Ink> {
+        Some(strokes_ink(&self.strokes, self.canvas, [1.0, 0.0]))
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(back)) = (cx.rect, inputs.image(0)) else {

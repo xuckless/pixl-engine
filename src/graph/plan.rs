@@ -7,38 +7,64 @@
 //! still needs past the cache, with each value dropped after its last
 //! consumer.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Index;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::cache::{Said, Verdict};
 use super::curve::{self, Curve};
+use super::kind::Written;
+use super::nodes::composite;
+use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
+use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, EvalCx, Graph, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value,
-    ValueType, under,
+    Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
+    Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
+use crate::color::mask::MaskMode;
 use crate::error::PixlError;
-use crate::gpu::exec::{Exec, Slot, Transfer, validation_on};
-use crate::gpu::kernels::{GpuCx, GpuKernel, Layout, grades, refusal, resized};
-use crate::gpu::spec::ParityClass;
+use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
+use crate::gpu::kernels::{
+    Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
+    cut_layout, draws_path, grades, laid, refusal, resized,
+};
+use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
+use crate::par;
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
 use crate::sanity::Checks;
-use crate::time::Time;
+use crate::time::{Rational, Time};
+use crate::vector_tiles::Grid;
 
 type At = (Uid, Time);
 
+/// The most paints a group drawn by its reader holds, and the most clips one
+/// mask drawn so multiplies: each pixel walks them all, so past either the
+/// picture or plane is made.
+const RUN_LAYERS: usize = 8;
+
+/// The fewest knots of leaves' paths worth a thread of their own.
+const LEAF_KNOTS: usize = 64;
+
 /// A finished value (where it is: the CPU, the device, or both), its key,
-/// and whether it varies with time.
+/// whether it varies with time and with the render's scale, and what the cache
+/// keeps beside it.
 #[derive(Clone)]
 struct Done {
     slot: Slot,
     key: NodeKey,
     varies: bool,
+    scales: bool,
+    said: Said,
 }
 
 impl Done {
@@ -61,70 +87,168 @@ impl Done {
     }
 }
 
+/// An instance's op: the graph's own payload, or one built for the render.
+#[derive(Clone)]
+enum OpOf<'g> {
+    Stated(&'g (dyn Op + 'static)),
+    Built(Arc<dyn Op>),
+}
+
+impl std::ops::Deref for OpOf<'_> {
+    type Target = dyn Op;
+
+    fn deref(&self) -> &(dyn Op + 'static) {
+        match self {
+            OpOf::Stated(op) => *op,
+            OpOf::Built(op) => &**op,
+        }
+    }
+}
+
 /// Which payload an instance was built from: the graph's, or the one its
 /// curves resolved at its time.
+#[derive(Clone)]
 enum KindOf {
     Stated,
-    Resolved(Box<super::NodeKind>),
+    Resolved(Box<NodeKind>),
 }
 
 /// One edge of an instance: the op's port, the producing instance (after
-/// wires), and its value when it is a parameter (evaluated at plan).
+/// wires; its place in `Run::insts`), and its value when it is a parameter
+/// (evaluated at plan).
+#[derive(Clone)]
 struct Src {
     port: usize,
-    from: At,
+    from: usize,
     param: Option<Done>,
 }
 
 /// A node resolved at one time.
-struct Inst {
+#[derive(Clone)]
+struct Inst<'g> {
     at: At,
     node: usize,
-    op: Arc<dyn Op>,
-    payload: Arc<Vec<u8>>,
+    op: OpOf<'g>,
+    /// The digest of its payload, its curves' samples included.
+    payload: [u8; 32],
     kind: &'static str,
     srcs: Vec<Src>,
     kind_of: KindOf,
-    /// Set when the node is a wire at this time: the instance it passes on.
-    alias: Option<At>,
+    /// Set when the node is a wire at this time: the instance it passes on,
+    /// by its place in `Run::insts`.
+    alias: Option<usize>,
     /// Its own parameters or op vary with time.
     varies: bool,
+}
+
+/// An instance resolved as far as its edges, until what they read is built.
+struct Draft<'g> {
+    node: usize,
+    op: OpOf<'g>,
+    payload: [u8; 32],
+    kind_of: KindOf,
+    /// Each edge's port and what it reads.
+    edges: Vec<(usize, At)>,
+}
+
+/// What `Run::draft` came to.
+enum Drafted<'g> {
+    /// Its curves' drivers, to be built first.
+    Needs(Vec<At>),
+    Made(Draft<'g>),
+}
+
+/// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
+struct Rows<T> {
+    flat: Vec<T>,
+    ends: Vec<usize>,
+}
+
+impl<T> Rows<T> {
+    fn with_rows(n: usize) -> Rows<T> {
+        Rows {
+            flat: Vec::with_capacity(n),
+            ends: Vec::with_capacity(n),
+        }
+    }
+
+    /// Close the row of what was pushed on `flat` since the last one.
+    fn end(&mut self) {
+        self.ends.push(self.flat.len());
+    }
+}
+
+impl<T> Index<usize> for Rows<T> {
+    type Output = [T];
+
+    fn index(&self, n: usize) -> &[T] {
+        let from = n.checked_sub(1).map_or(0, |p| self.ends[p]);
+        &self.flat[from..self.ends[n]]
+    }
+}
+
+/// What the walks over the instances know of one (see `Run::extents`).
+#[derive(Clone, Copy)]
+enum Mark {
+    Unseen,
+    /// On a walk's path.
+    Open,
+    /// Walked once: how many values wait while it is made.
+    Waits(usize),
+    /// Walked twice: its place in the order.
+    Placed(usize),
 }
 
 /// The graph, checked once per render.
 struct Checked<'g> {
     graph: &'g Graph,
     index: HashMap<Uid, usize>,
-    /// Topological position of each node (producers first).
-    pos: Vec<usize>,
     /// Each node's op from its stated payload (its ports and output type).
-    base: Vec<Arc<dyn Op>>,
-    /// The serialised payload of a node with no curves.
-    json: Vec<Arc<Vec<u8>>>,
+    base: Vec<OpOf<'g>>,
+    /// Each node's stated payload as written (kept on the node itself).
+    written: Vec<Arc<Written>>,
     /// Each input's port index.
-    ports: Vec<Vec<usize>>,
+    ports: Rows<usize>,
 }
 
 /// The instances a set of targets reaches and their extents (see
 /// `Run::extents`).
-struct Extents {
-    wanted: Vec<At>,
-    order: Vec<Rc<Inst>>,
-    idx: BTreeMap<At, usize>,
+struct Extents<'g> {
+    /// The targets' places in `order`.
+    wanted: Vec<usize>,
+    order: Vec<Rc<Inst<'g>>>,
+    /// Of each node in `order`, the place of what each of its edges reads
+    /// (`None`: a parameter, a value already).
+    places: Rows<Option<usize>>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
-    /// to `ext` (`Op::brings_picture` at a proxy scale).
+    /// to `ext` (an `Op::brings` source at a proxy scale).
     brought: Vec<Option<Rect>>,
 }
 
-/// What planning decided for a set of targets (see `Run::plan`).
+/// The rectangles planning decided for the instances of [`Extents`] (see
+/// `Run::plan`).
 struct Planned {
-    wanted: Vec<At>,
-    order: Vec<Rc<Inst>>,
-    idx: BTreeMap<At, usize>,
-    ext: Vec<Option<Rect>>,
-    brought: Vec<Option<Rect>>,
     rect: Vec<Option<Rect>>,
+    /// Of a node made whole, what was asked of it when that is less: what each
+    /// reader and a wanted output is given.
+    part: Vec<Option<Rect>>,
+    /// A node made whole whatever part is asked, by the key it is kept under.
+    whole: Vec<Option<NodeKey>>,
+}
+
+/// What an instance's keys are made of, wherever it is asked for.
+struct Stands {
+    varies: bool,
+    /// Whether the render's scale is part of what it is. Not of an outline, a
+    /// glyph run or a parameter made of such values alone: those are in canvas
+    /// pixels or none, so a zoom finds them as they were.
+    scales: bool,
+    /// The device that makes it: 0 the CPU, else the session's number.
+    device_id: u64,
+    /// What its payload names outside itself (`RenderCache::outside`).
+    outside: Vec<u8>,
+    pinned: Option<(Value, NodeKey)>,
 }
 
 /// What planning alone says about one target: its extent and the rectangle
@@ -142,16 +266,17 @@ pub(crate) fn plan_only(
     roi: Option<Rect>,
 ) -> Result<PlanReport, PixlError> {
     let mut run = Run::new(req)?;
-    let p = run.plan(&[target], roi)?;
+    let e = run.extents(&[target])?;
+    let rect = run.plan(&e, roi, |_, _| None)?.rect;
     let mut rects: HashMap<Uid, Rect> = HashMap::new();
-    for (i, r) in p.order.iter().zip(&p.rect) {
+    for (i, r) in e.order.iter().zip(&rect) {
         if let Some(r) = r {
-            let e = rects.entry(i.at.0).or_insert(*r);
-            *e = e.union(*r);
+            let all = rects.entry(i.at.0).or_insert(*r);
+            *all = all.union(*r);
         }
     }
     Ok(PlanReport {
-        extent: p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]),
+        extent: e.ext[e.wanted[0]],
         rects,
     })
 }
@@ -160,7 +285,7 @@ pub(crate) fn plan_only(
 /// asking for its own extent costs one plan a level of nesting.
 pub(crate) fn plan_extent(req: &RenderRequest, target: At) -> Result<Option<Rect>, PixlError> {
     let p = Run::new(req)?.extents(&[target])?;
-    Ok(p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]))
+    Ok(p.ext[p.wanted[0]])
 }
 
 pub(crate) struct Run<'r> {
@@ -168,14 +293,23 @@ pub(crate) struct Run<'r> {
     g: Checked<'r>,
     cancel: Cancel<'r>,
     checks: Checks,
-    insts: BTreeMap<At, Rc<Inst>>,
-    params: BTreeMap<At, Done>,
+    /// Every instance built, each after what it reads; `ids` is where each
+    /// `(uid, time)` lies in it. Past the build an instance is its place.
+    insts: Vec<Rc<Inst<'r>>>,
+    ids: HashMap<At, usize>,
+    /// The walks' scratch, by instance; all `Unseen` between them.
+    marks: Vec<Mark>,
+    params: HashMap<usize, Done>,
     reports: Vec<NodeReport>,
     transfers: Vec<Transfer>,
 }
 
 fn node_field(uid: Uid) -> String {
-    format!("nodes[{uid}]")
+    use std::fmt::Write;
+    let mut field = String::with_capacity(39);
+    // Writing to a string cannot fail.
+    let _ = write!(field, "nodes[{uid}]");
+    field
 }
 
 /// Check the graph's structure: unique uids, edges to existing nodes on
@@ -193,35 +327,39 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         }
     }
     let mut base = Vec::with_capacity(graph.nodes.len());
-    let mut json = Vec::with_capacity(graph.nodes.len());
+    let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
-        let field = node_field(n.uid);
-        base.push(n.kind.op(&req.resources.plugins, &field)?);
-        json.push(Arc::new(
-            serde_json::to_vec(&n.kind).map_err(|e| PixlError::invalid(&field, e))?,
-        ));
+        let uid = n.uid;
+        base.push(match n.kind.stated() {
+            Some(op) => OpOf::Stated(op),
+            None => {
+                let field = format_args!("nodes[{uid}]");
+                OpOf::Built(n.kind.op(&req.resources.plugins, field)?)
+            }
+        });
+        written.push(
+            n.kind
+                .written()
+                .map_err(|e| PixlError::invalid(&node_field(uid), e))?,
+        );
     }
-    let find = |u: Uid, f: &str| {
-        index
-            .get(&u)
-            .copied()
-            .ok_or_else(|| PixlError::invalid(f, format!("no node has uid {u}")))
-    };
-    let mut ports = Vec::with_capacity(graph.nodes.len());
-    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
+    let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
+    let mut ports = Rows::with_rows(graph.nodes.len());
+    let mut deps = Rows::with_rows(graph.nodes.len());
+    // The edges on each port of the node in hand.
+    let mut count = Vec::new();
     for (ni, n) in graph.nodes.iter().enumerate() {
-        let field = node_field(n.uid);
-        let specs = base[ni].ports();
-        let mut count = vec![0usize; specs.len()];
-        let mut mine = Vec::with_capacity(n.inputs.len());
-        let mut dep = Vec::new();
+        let field = LazyCell::new(|| node_field(n.uid));
+        let specs = n.kind.ports(&*base[ni]);
+        count.clear();
+        count.resize(specs.len(), 0usize);
         for (k, input) in n.inputs.iter().enumerate() {
             let p = specs
                 .iter()
                 .position(|s| s.name == input.port)
                 .ok_or_else(|| {
                     PixlError::invalid(
-                        &format!("{field}.inputs[{k}].port"),
+                        &format!("{}.inputs[{k}].port", *field),
                         format!(
                             "{} has no port {:?}; its ports are {:?}",
                             n.kind.name(),
@@ -230,8 +368,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                         ),
                     )
                 })?;
-            let from_field = format!("{field}.inputs[{k}].from");
-            let from = find(input.from, &from_field)?;
+            let from_field = LazyCell::new(|| format!("{}.inputs[{k}].from", *field));
+            let from = index
+                .get(&input.from)
+                .copied()
+                .ok_or_else(|| missing(input.from, &from_field))?;
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
@@ -245,12 +386,12 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             count[p] += 1;
             if count[p] > 1 && specs[p].arity != Arity::Variadic {
                 return Err(PixlError::invalid(
-                    &format!("{field}.inputs[{k}].port"),
+                    &format!("{}.inputs[{k}].port", *field),
                     format!("port {:?} takes one edge", input.port),
                 ));
             }
-            mine.push(p);
-            dep.push(from);
+            ports.flat.push(p);
+            deps.flat.push(from);
         }
         if let Some(s) = specs
             .iter()
@@ -258,12 +399,12 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             .find(|(s, c)| s.arity == Arity::Required && **c == 0)
         {
             return Err(PixlError::invalid(
-                &format!("{field}.inputs"),
+                &format!("{}.inputs", *field),
                 format!("port {:?} is required", s.0.name),
             ));
         }
         for (i, c) in n.curves.iter().enumerate() {
-            let cf = format!("{field}.curves[{i}]");
+            let cf = format!("{}.curves[{i}]", *field);
             if n.curves[..i].iter().any(|o| o.path == c.path) {
                 return Err(PixlError::invalid(
                     &format!("{cf}.path"),
@@ -272,7 +413,10 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             }
             c.curve.validate(&format!("{cf}.curve"))?;
             for u in c.curve.refs() {
-                let d = find(u, &format!("{cf}.curve"))?;
+                let d = index
+                    .get(&u)
+                    .copied()
+                    .ok_or_else(|| missing(u, &format!("{cf}.curve")))?;
                 if base[d].output() != ValueType::Scalar {
                     return Err(PixlError::invalid(
                         &format!("{cf}.curve"),
@@ -282,14 +426,16 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                         ),
                     ));
                 }
-                dep.push(d);
+                deps.flat.push(d);
             }
         }
-        ports.push(mine);
-        deps.push(dep);
+        ports.end();
+        deps.end();
     }
     for (i, o) in graph.outputs.iter().enumerate() {
-        find(o.from, &format!("graph.outputs[{i}].from"))?;
+        if !index.contains_key(&o.from) {
+            return Err(missing(o.from, &format!("graph.outputs[{i}].from")));
+        }
         if graph.outputs[..i].iter().any(|p| p.name == o.name) {
             return Err(PixlError::invalid(
                 &format!("graph.outputs[{i}].name"),
@@ -297,7 +443,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             ));
         }
     }
-    let pos = topological(&deps).map_err(|cycle| {
+    acyclic(&deps).map_err(|cycle| {
         PixlError::invalid(
             "nodes",
             format!(
@@ -313,25 +459,23 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     Ok(Checked {
         graph,
         index,
-        pos,
         base,
-        json,
+        written,
         ports,
     })
 }
 
-/// Each node's position in an order with producers first, or the nodes of
-/// a cycle (iterative depth-first search).
-fn topological(deps: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
-    let n = deps.len();
+/// Refuses a cycle, by its nodes (iterative depth-first search).
+fn acyclic(deps: &Rows<usize>) -> Result<(), Vec<usize>> {
+    let n = deps.ends.len();
     let mut state = vec![0u8; n]; // 0 new, 1 on the path, 2 placed
-    let mut pos = vec![0usize; n];
-    let mut next = 0;
+    // Empty again after each root.
+    let mut path: Vec<(usize, usize)> = Vec::new();
     for root in 0..n {
         if state[root] != 0 {
             continue;
         }
-        let mut path: Vec<(usize, usize)> = vec![(root, 0)];
+        path.push((root, 0));
         state[root] = 1;
         while let Some(top) = path.last_mut() {
             let (v, k) = *top;
@@ -352,13 +496,11 @@ fn topological(deps: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
                 }
             } else {
                 state[v] = 2;
-                pos[v] = next;
-                next += 1;
                 path.pop();
             }
         }
     }
-    Ok(pos)
+    Ok(())
 }
 
 impl<'r> Run<'r> {
@@ -368,8 +510,10 @@ impl<'r> Run<'r> {
             g: check(req)?,
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
-            insts: BTreeMap::new(),
-            params: BTreeMap::new(),
+            insts: Vec::new(),
+            ids: HashMap::new(),
+            marks: Vec::new(),
+            params: HashMap::new(),
             reports: Vec::new(),
             transfers: Vec::new(),
         })
@@ -379,31 +523,41 @@ impl<'r> Run<'r> {
         (self.reports, self.checks.take(), self.transfers)
     }
 
-    fn output_of(&self, uid: Uid) -> ValueType {
-        self.g.base[self.g.index[&uid]].output()
+    /// `i`'s payload as it was built: the stated one, or its curves'
+    /// resolution.
+    fn kind<'a>(&'a self, i: &'a Inst<'r>) -> &'a NodeKind {
+        match &i.kind_of {
+            KindOf::Stated => &self.g.graph.nodes[i.node].kind,
+            KindOf::Resolved(k) => k,
+        }
     }
 
-    /// The instance `at` passes on (itself, or what its wire leads to).
-    fn target(&mut self, at: At) -> Result<At, PixlError> {
-        Ok(self.instance(at)?.alias.unwrap_or(at))
+    /// The instance `at` passes on (itself, or what its wire leads to), by
+    /// its place in `insts`.
+    fn target(&mut self, at: At) -> Result<usize, PixlError> {
+        let id = self.instance(at)?;
+        Ok(self.insts[id].alias.unwrap_or(id))
     }
 
-    /// A parameter value, evaluated by its own render (memoised).
-    fn param(&mut self, at: At) -> Result<Done, PixlError> {
-        if let Some(d) = self.params.get(&at) {
+    /// Instance `id`'s parameter value, evaluated by its own render
+    /// (memoised).
+    fn param(&mut self, id: usize) -> Result<Done, PixlError> {
+        if let Some(d) = self.params.get(&id) {
             return Ok(d.clone());
         }
+        let at = self.insts[id].at;
         let d = self
             .render_done(&[at], None, &[])?
             .pop()
             .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?;
-        self.params.insert(at, d.clone());
+        self.params.insert(id, d.clone());
         Ok(d)
     }
 
     fn scalar(&mut self, at: At) -> Result<f64, PixlError> {
-        let at = self.target(at)?;
-        match self.param(at)?.host() {
+        let id = self.target(at)?;
+        let at = self.insts[id].at;
+        match self.param(id)?.host() {
             Some(Value::Scalar(v)) => Ok(*v),
             Some(other) => Err(PixlError::invariant(
                 &node_field(at.0),
@@ -418,91 +572,130 @@ impl<'r> Run<'r> {
 
     /// Node `uid` resolved at `t`: curves sampled into its payload, the op
     /// built and validated, each edge's producer found (parameters
-    /// evaluated), the identity decided.
+    /// evaluated), the identity decided. Its place in `insts`.
     ///
     /// What it depends on is built first, off a work stack: a chain of nodes
-    /// is as long as the caller likes and must not grow the call stack.
-    fn instance(&mut self, at: At) -> Result<Rc<Inst>, PixlError> {
-        let mut stack = vec![at];
-        while let Some(&top) = stack.last() {
-            if !self.insts.contains_key(&top) {
-                let needs = self.build(top)?;
-                if !needs.is_empty() {
-                    stack.extend(needs.into_iter().rev());
-                    continue;
-                }
-            }
-            stack.pop();
+    /// is as long as the caller likes and must not grow the call stack. Each
+    /// is drafted once: its curves' drivers, then (its payload resolved) its
+    /// producers.
+    fn instance(&mut self, at: At) -> Result<usize, PixlError> {
+        if let Some(&id) = self.ids.get(&at) {
+            return Ok(id);
         }
-        self.insts
+        let mut stack: Vec<(At, Option<Draft<'r>>)> = vec![(at, None)];
+        while let Some((top, draft)) = stack.pop() {
+            if self.ids.contains_key(&top) {
+                continue;
+            }
+            let draft = match draft {
+                Some(d) => d,
+                None => match self.draft(top)? {
+                    Drafted::Made(d) => d,
+                    Drafted::Needs(needs) => {
+                        stack.push((top, None));
+                        stack.extend(needs.into_iter().rev().map(|n| (n, None)));
+                        continue;
+                    }
+                },
+            };
+            let needs = self.unbuilt(draft.edges.iter().map(|e| e.1));
+            if needs.is_empty() {
+                self.build(top, draft)?;
+            } else {
+                stack.push((top, Some(draft)));
+                stack.extend(needs.into_iter().rev().map(|n| (n, None)));
+            }
+        }
+        self.ids
             .get(&at)
-            .cloned()
+            .copied()
             .ok_or_else(|| PixlError::invariant(&node_field(at.0), "an instance was not built"))
     }
 
     /// Those of `deps` with no instance yet.
     fn unbuilt(&self, deps: impl Iterator<Item = At>) -> Vec<At> {
-        deps.filter(|d| !self.insts.contains_key(d)).collect()
+        deps.filter(|d| !self.ids.contains_key(d)).collect()
     }
 
-    /// Insert instance `at`, or name what must be built before it can be:
-    /// first its curves' drivers, then (its payload resolved) its producers.
-    fn build(&mut self, at: At) -> Result<Vec<At>, PixlError> {
+    /// Instance `at` up to its edges, or the drivers to be built before it
+    /// can be.
+    fn draft(&mut self, at: At) -> Result<Drafted<'r>, PixlError> {
         let (uid, t) = at;
         let graph = self.g.graph;
         let ni = self.g.index[&uid];
         let node = &graph.nodes[ni];
-        let field = node_field(uid);
+        let field = LazyCell::new(|| node_field(uid));
         let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
         let needs = self.unbuilt(drivers.map(|u| (u, t)));
         if !needs.is_empty() {
-            return Ok(needs);
+            return Ok(Drafted::Needs(needs));
         }
         let (mut op, payload, mut kind_of) = if node.curves.is_empty() {
             (
                 self.g.base[ni].clone(),
-                self.g.json[ni].clone(),
+                self.g.written[ni].digest,
                 KindOf::Stated,
             )
         } else {
             let mut values = Vec::with_capacity(node.curves.len());
             for (i, c) in node.curves.iter().enumerate() {
-                let cf = format!("{field}.curves[{i}].curve");
+                let cf = format!("{}.curves[{i}].curve", *field);
                 values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
-            let json = serde_json::to_vec(&kind).map_err(|e| PixlError::invalid(&field, e))?;
             (
-                kind.op(&self.req.resources.plugins, &field)?,
-                Arc::new(json),
+                OpOf::Built(kind.op(&self.req.resources.plugins, field.as_str())?),
+                self.g.written[ni].driven(&node.curves, &values),
                 KindOf::Resolved(Box::new(kind)),
             )
         };
-        op.validate().map_err(|e| under(e, &field))?;
+        match &kind_of {
+            KindOf::Stated => node.kind.validate(&*op),
+            KindOf::Resolved(_) => op.validate(),
+        }
+        .map_err(|e| under(e, &field))?;
         let scale = self.req.scale;
         if scale.num != scale.den
             && let Some(kind) = op.at_scale(scale)
         {
-            op = kind.op(&self.req.resources.plugins, &field)?;
+            op = OpOf::Built(kind.op(&self.req.resources.plugins, field.as_str())?);
             // A scale above 1 widens a length past what was just validated.
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
         }
-        let mut edges = Vec::new();
+        let mut edges = Vec::with_capacity(node.inputs.len());
         for (k, input) in node.inputs.iter().enumerate() {
             let port = self.g.ports[ni][k];
             for t2 in op.times(t, port, self.req.span) {
                 edges.push((port, (input.from, t2)));
             }
         }
-        let needs = self.unbuilt(edges.iter().map(|e| e.1));
-        if !needs.is_empty() {
-            return Ok(needs);
-        }
+        Ok(Drafted::Made(Draft {
+            node: ni,
+            op,
+            payload,
+            kind_of,
+            edges,
+        }))
+    }
+
+    /// Insert instance `at` from its `draft`, every producer built.
+    fn build(&mut self, at: At, draft: Draft<'r>) -> Result<(), PixlError> {
+        let (uid, t) = at;
+        let Draft {
+            node: ni,
+            op,
+            payload,
+            kind_of,
+            edges,
+        } = draft;
+        let graph = self.g.graph;
+        let node = &graph.nodes[ni];
+        let field = LazyCell::new(|| node_field(uid));
         let mut srcs = Vec::with_capacity(edges.len());
         for (port, edge) in edges {
             let from = self.target(edge)?;
-            let param = if self.output_of(from.0).is_parameter() {
+            let param = if self.g.base[self.insts[from].node].output().is_parameter() {
                 Some(self.param(from)?)
             } else {
                 None
@@ -530,7 +723,7 @@ impl<'r> Run<'r> {
                 let mut on = srcs.iter().filter(|s| s.port == p);
                 match (on.next(), on.next()) {
                     (Some(s), None) => {
-                        if self.output_of(s.from.0) != op.output() {
+                        if self.g.base[self.insts[s.from].node].output() != op.output() {
                             return Err(PixlError::invariant(
                                 &field,
                                 "an identity names a port of another type than the output",
@@ -558,8 +751,9 @@ impl<'r> Run<'r> {
             kind_of,
             alias,
         });
-        self.insts.insert(at, inst);
-        Ok(Vec::new())
+        self.ids.insert(at, self.insts.len());
+        self.insts.push(inst);
+        Ok(())
     }
 
     /// Plan and run `targets` with `roi` on their raster outputs; a target
@@ -583,32 +777,70 @@ impl<'r> Run<'r> {
 
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
-    fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
+    fn extents(&mut self, targets: &[At]) -> Result<Extents<'r>, PixlError> {
         let mut wanted = Vec::with_capacity(targets.len());
         for &t in targets {
             wanted.push(self.target(t)?);
         }
 
-        // Expand: every instance the targets reach through non-parameter
-        // edges (parameters are values already).
-        let mut set: BTreeMap<At, Rc<Inst>> = BTreeMap::new();
-        let mut stack: Vec<At> = wanted.clone();
-        while let Some(at) = stack.pop() {
-            if set.contains_key(&at) {
-                continue;
+        // Every instance the targets reach through non-parameter edges
+        // (parameters are values already), each just before what first reads
+        // it. Of a node's inputs, the one that has most values waiting while
+        // it is made goes first, so a stack of layers holds the picture so far
+        // and one layer, never all of them. The check has refused a cycle.
+        self.marks.resize(self.insts.len(), Mark::Unseen);
+        let waits = |m: Mark| match m {
+            Mark::Waits(w) => Some(w),
+            Mark::Unseen | Mark::Open | Mark::Placed(_) => None,
+        };
+        let mut of = Vec::new();
+        walk(
+            &self.insts,
+            &mut self.marks,
+            &wanted,
+            |m| matches!(m, Mark::Unseen),
+            |_, before, marks| {
+                of.clear();
+                of.extend(before.iter().filter_map(|&r| waits(marks[r])));
+                of.sort_unstable_by(|a, b| b.cmp(a));
+                let most = of.iter().enumerate().map(|(held, w)| held + w).max();
+                Mark::Waits(most.unwrap_or(0).max(1))
+            },
+        );
+        let mut ids = Vec::new();
+        walk(
+            &self.insts,
+            &mut self.marks,
+            &wanted,
+            |m| matches!(m, Mark::Waits(_)),
+            |id, _, _| {
+                ids.push(id);
+                Mark::Placed(ids.len() - 1)
+            },
+        );
+        // The order is final: each edge is resolved to its place in it, once.
+        let place = |id: usize| match self.marks[id] {
+            Mark::Placed(p) => Ok(p),
+            Mark::Unseen | Mark::Open | Mark::Waits(_) => Err(PixlError::invariant(
+                &node_field(self.insts[id].at.0),
+                "a node with no place in the order",
+            )),
+        };
+        let mut places = Rows::with_rows(ids.len());
+        for &id in &ids {
+            for s in &self.insts[id].srcs {
+                let at = s.param.is_none().then(|| place(s.from)).transpose()?;
+                places.flat.push(at);
             }
-            let inst = self.instance(at)?;
-            stack.extend(
-                inst.srcs
-                    .iter()
-                    .filter(|s| s.param.is_none())
-                    .map(|s| s.from),
-            );
-            set.insert(at, inst);
+            places.end();
         }
-        let mut order: Vec<Rc<Inst>> = set.into_values().collect();
-        order.sort_by_key(|i| (self.g.pos[i.node], i.at.1));
-        let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
+        for w in &mut wanted {
+            *w = place(*w)?;
+        }
+        for &id in &ids {
+            self.marks[id] = Mark::Unseen;
+        }
+        let order: Vec<Rc<Inst<'r>>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
@@ -619,7 +851,7 @@ impl<'r> Run<'r> {
             ext[n] =
                 i.op.extent(&plan_cx(
                     i,
-                    &idx,
+                    &places[n],
                     &ext,
                     None,
                     scale,
@@ -628,7 +860,7 @@ impl<'r> Run<'r> {
                     req.limits.as_ref(),
                 ))
                 .map_err(|e| under(e, &node_field(i.at.0)))?;
-            if i.op.brings_picture()
+            if i.op.brings() != Brings::Nothing
                 && let Some(own) = ext[n]
                 && own.scaled(scale) != own
             {
@@ -639,31 +871,85 @@ impl<'r> Run<'r> {
         Ok(Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
             brought,
         })
     }
 
-    /// Plan `targets` with `roi` on their raster outputs: [`Self::extents`],
-    /// then the rectangles they must make backward, checked against the
-    /// limits. Nothing is evaluated.
-    fn plan(&mut self, targets: &[At], roi: Option<Rect>) -> Result<Planned, PixlError> {
+    /// The rectangles `of`'s instances must make, backward from `roi` on the
+    /// wanted raster outputs, checked against the limits. Nothing is
+    /// evaluated. A node `whole_of` names a key for, given its place and what
+    /// is asked of it, is made over its extent, decided before its inputs'
+    /// rectangles are worked out.
+    fn plan(
+        &self,
+        of: &Extents<'r>,
+        roi: Option<Rect>,
+        whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
+    ) -> Result<Planned, PixlError> {
         let Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
-            brought,
-        } = self.extents(targets)?;
+            ..
+        } = of;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
 
+        // Forward, where each picture can be anything but clear (`Op::ink`),
+        // and whether a part of it is the whole's, cut, all the way down.
+        let cache = req.cache.as_deref();
+        let stated = |uid: Uid| cache.is_none_or(|c| c.pinned(uid).is_none());
+        let mut marked: Vec<Option<Rect>> = Vec::with_capacity(len);
+        let mut cuts: Vec<bool> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let read = || wired(i, &places[n]);
+            cuts.push(i.op.exact() && read().all(|(_, m)| cuts[m]));
+            let path = |how| -> Option<Rect> {
+                let from = &order[read().next()?.1];
+                let NodeKind::PathLiteral(p) = self.kind(from) else {
+                    return None;
+                };
+                let knots = p.path.subpaths.iter().flat_map(|s| &s.knots);
+                let points = knots.flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl]);
+                let boxes = points.map(|q| [q.map(f64::from); 2]);
+                path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
+            };
+            let on = |port: usize| -> Option<Rect> {
+                let edges = read().filter(|(s, _)| s.port == port);
+                edges
+                    .map(|(_, m)| marked[m])
+                    .reduce(|a, b| Some(a?.union(b?)))
+                    .flatten()
+            };
+            let ink = i.op.ink().filter(|_| stated(i.at.0));
+            let moved = |from| {
+                i.op.moved(
+                    from,
+                    &plan_cx(
+                        i,
+                        &places[n],
+                        ext,
+                        ext[n],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    ),
+                )
+            };
+            let mark = ink.and_then(|ink| lies(ink, path, on, moved));
+            marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
+        }
+
         // Rectangles, backward.
         let mut rect: Vec<Option<Rect>> = vec![None; len];
-        for w in &wanted {
-            let n = idx[w];
+        let mut part: Vec<Option<Rect>> = vec![None; len];
+        let mut whole: Vec<Option<NodeKey>> = vec![None; len];
+        for &n in wanted {
             if let Some(e) = ext[n] {
                 let r = roi.map_or(e, |r| r.intersect(e));
                 rect[n] = Some(rect[n].map_or(r, |d| d.union(r)));
@@ -671,53 +957,58 @@ impl<'r> Run<'r> {
         }
         for n in (0..len).rev() {
             let i = &order[n];
-            let own = ext[n].map(|e| rect[n].unwrap_or(e));
+            let mut own = ext[n].map(|e| rect[n].unwrap_or(e));
+            if let (Some(all), Some(asked)) = (ext[n], own)
+                && let Some(key) = whole_of(n, asked)
+            {
+                whole[n] = Some(key);
+                part[n] = Some(asked).filter(|a| *a != all);
+                own = Some(all);
+            }
             rect[n] = own;
             let c = plan_cx(
                 i,
-                &idx,
-                &ext,
+                &places[n],
+                ext,
                 ext[n],
                 scale,
                 req.span,
                 res,
                 req.limits.as_ref(),
             );
-            let asked: Vec<(usize, usize, Rect)> = i
-                .srcs
-                .iter()
-                .filter(|s| s.param.is_none())
-                .filter_map(|s| {
-                    let m = idx[&s.from];
-                    ext[m].map(|fe| (s.port, m, fe))
-                })
+            let asked: Vec<(usize, usize, Rect)> = wired(i, &places[n])
+                .filter_map(|(s, m)| ext[m].map(|fe| (s.port, m, fe)))
                 .collect();
             let ports: Vec<usize> = asked.iter().map(|a| a.0).collect();
             let reaches = own.map(|o| i.op.reaches(o, &ports, &c));
-            for (k, &(_, m, fe)) in asked.iter().enumerate() {
-                let need = match reaches.as_ref().and_then(|r| r.get(k)) {
+            // What a composite lays shows only where `over` and the mask can
+            // both mark.
+            let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
+            let shows = (i.op.ink() == Some(Ink::Laid) && lays().all(|a| cuts[a.1]))
+                .then(|| lays().filter_map(|a| marked[a.1]).reduce(Rect::intersect))
+                .flatten();
+            for (k, &(port, m, fe)) in asked.iter().enumerate() {
+                let mut need = match reaches.as_ref().and_then(|r| r.get(k)) {
                     Some(Reach::Rect(r)) => r.intersect(fe),
                     Some(Reach::Whole) | None => fe,
                 };
+                if let Some(shows) = shows.filter(|_| port != composite::UNDER) {
+                    need = part_or_pixel(shows, need);
+                }
                 rect[m] = Some(rect[m].map_or(need, |d| d.union(need)));
             }
         }
 
-        // Limits, before any buffer.
+        // Limits, before any buffer. A node is named only to refuse it.
         for (n, i) in order.iter().enumerate() {
             if let Some(r) = rect[n] {
-                let f = node_field(i.at.0);
-                Cap::new(req.limits.as_ref(), &f).check(u64::from(r.width), u64::from(r.height))?;
+                let (w, h) = (u64::from(r.width), u64::from(r.height));
+                if Cap::new(req.limits.as_ref(), "").check(w, h).is_err() {
+                    Cap::new(req.limits.as_ref(), &node_field(i.at.0)).check(w, h)?;
+                }
             }
         }
-        Ok(Planned {
-            wanted,
-            order,
-            idx,
-            ext,
-            brought,
-            rect,
-        })
+        Ok(Planned { rect, part, whole })
     }
 
     fn render_done(
@@ -726,75 +1017,439 @@ impl<'r> Run<'r> {
         roi: Option<Rect>,
         kept: &[bool],
     ) -> Result<Vec<Done>, PixlError> {
-        let Planned {
+        let e = self.extents(targets)?;
+        let Extents {
             wanted,
             order,
-            idx,
+            places,
             ext,
             brought,
-            rect,
-        } = self.plan(targets, roi)?;
+        } = &e;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
+        let on_gpu =
+            |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
+        let cache = req.cache.as_deref();
+        // A picture whose every reader takes one short of what it asks
+        // (`Op::takes_short`) is made only where it can be anything but clear
+        // (`Op::ink`), and as many clear pixels round that as one of them
+        // reads; an output is made as asked.
+        let stacks = |k: usize| order[k].kind == "Composite";
+        // A clear picture is not trimmed: a composite over it takes it whole.
+        let mut trim: Vec<Option<Ink>> = order
+            .iter()
+            .map(|i| i.op.ink().filter(|ink| *ink != Ink::Nowhere))
+            .collect();
+        let mut round = vec![0usize; len];
+        // Whether what lies under a node's clear pixels is never seen.
+        let mut unseen = vec![true; len];
+        for &n in wanted {
+            unseen[n] = false;
+        }
+        // Readers first.
+        for (n, r) in order.iter().enumerate().rev() {
+            let through = r.op.shows_hidden() && !unseen[n];
+            for (s, m) in wired(r, &places[n]) {
+                match r.op.takes_short(s.port).filter(|_| !through) {
+                    Some(clear) => round[m] = round[m].max(clear),
+                    None => unseen[m] = false,
+                }
+            }
+        }
+        for (ink, unseen) in trim.iter_mut().zip(&unseen) {
+            if !unseen {
+                *ink = None;
+            }
+        }
+        // Where a node's scene may hold its pictures on the device: it is no
+        // output, and every node that reads it takes them there.
+        let mut there = vec![target.is_some(); len];
+        for &n in wanted {
+            there[n] = false;
+        }
+        for (n, i) in order.iter().enumerate().rev() {
+            for (s, m) in wired(i, &places[n]) {
+                there[m] &= match i.op.pictures(s.port) {
+                    Pictures::Host => false,
+                    Pictures::Carried => there[n],
+                    Pictures::Kernel => on_gpu(n),
+                };
+            }
+        }
+        // Whether the input on `port` of node `n` is carried as it lies.
+        let carried =
+            |n: usize, port: usize| there[n] && order[n].op.pictures(port) == Pictures::Carried;
+        // Whether node `n`'s value may hold pictures on the device.
+        let holds: Vec<bool> = (0..len)
+            .map(|n| wired(&order[n], &places[n]).any(|(s, _)| carried(n, s.port)))
+            .collect();
+        // Whether the cache has room for a node's whole picture `all`
+        // (beside its upload, on a device), the device binds it and the
+        // caller's limits admit it.
+        let holds_whole = |all: Rect| {
+            cache.is_some_and(|c| {
+                let upload = usize::from(target.is_some());
+                all.pixels().saturating_mul(16 * (1 + upload)) <= c.budget()
+            }) && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
+                && Cap::new(req.limits.as_ref(), "")
+                    .check(u64::from(all.width), u64::from(all.height))
+                    .is_ok()
+        };
+        // Whether a source read on the CPU is brought to a proxy's scale on the
+        // device: where every reader takes it there and the device binds it. Not
+        // by what the cache has room for, which changes no sample.
+        let mut taken = vec![true; len];
+        for &n in wanted {
+            taken[n] = false;
+        }
+        for (n, i) in order.iter().enumerate() {
+            for (s, m) in wired(i, &places[n]) {
+                taken[m] &= on_gpu(n) || carried(n, s.port);
+            }
+        }
+        let lifted: Vec<bool> = (0..len)
+            .map(|n| {
+                !on_gpu(n)
+                    && taken[n]
+                    && order[n].op.brings() == Brings::Whole
+                    && target
+                        .zip(brought[n])
+                        .is_some_and(|(t, all)| t.session.binds(all.pixels() as u64 * 16))
+            })
+            .collect();
+        let mut stood: Vec<Stands> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let uid = i.at.0;
+            let varies = i.varies
+                || i.srcs
+                    .iter()
+                    .filter_map(|s| s.param.as_ref())
+                    .any(|d| d.varies)
+                || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
+            let out = i.op.output();
+            let pinned = cache.and_then(|c| c.pinned(uid));
+            // A plugin and a subgraph are told the scale.
+            let scales = !(out.is_parameter()
+                || matches!(out, ValueType::Geometry | ValueType::Glyphs))
+                || pinned.is_none()
+                    && (matches!(i.kind, "Plugin" | "Subgraph")
+                        || i.op.at_scale(scale).is_some()
+                        || i.srcs
+                            .iter()
+                            .filter_map(|s| s.param.as_ref())
+                            .any(|d| d.scales)
+                        || wired(i, &places[n]).any(|(_, m)| stood[m].scales));
+            let device_id = match (req.placement.of(uid, out), target) {
+                (NodeDevice::Gpu, Some(t)) => t.session.id,
+                // A scene that holds a device's pictures is that session's.
+                (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
+                (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
+            };
+            let outside = cache
+                .filter(|_| pinned.is_none())
+                .map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res));
+            stood.push(Stands {
+                varies,
+                scales,
+                device_id,
+                outside,
+                pinned,
+            });
+        }
+        // Node `n`'s inputs' keys by their ports, a node's being `of` it,
+        // into `read`.
+        let reads = |n: usize, of: &dyn Fn(usize) -> NodeKey, read: &mut Vec<(usize, NodeKey)>| {
+            read.clear();
+            let srcs = order[n].srcs.iter().zip(&places[n]);
+            read.extend(srcs.filter_map(|(s, m)| {
+                let key = match &s.param {
+                    Some(d) => d.key,
+                    None => of((*m)?),
+                };
+                Some((s.port, key))
+            }));
+        };
+        let mut read = Vec::new();
+        let key_on = |device_id: u64,
+                      i: &Inst,
+                      s: &Stands,
+                      read: &[(usize, NodeKey)],
+                      rect: Option<Rect>,
+                      scale: Rational,
+                      inked: Option<usize>| {
+            NodeKey::of(
+                i.kind,
+                &i.payload,
+                &s.outside,
+                read,
+                rect,
+                scale,
+                req.span,
+                s.varies.then_some(i.at.1),
+                device_id,
+                inked,
+            )
+        };
+        let key_of = |i: &Inst,
+                      s: &Stands,
+                      read: &[(usize, NodeKey)],
+                      rect: Option<Rect>,
+                      inked: Option<usize>| {
+            let scale = if s.scales { scale } else { Rational::raw(1, 1) };
+            key_on(s.device_id, i, s, read, rect, scale, inked)
+        };
+        // With a cache, what each node is wherever it is asked for, its still
+        // key: its key but for its rectangle and its inputs' (their still
+        // keys), a pinned one's being its pin's. A pan or a dab leaves it.
+        let mut stills: Vec<NodeKey> = Vec::new();
+        if cache.is_some() {
+            for (n, (i, s)) in order.iter().zip(&stood).enumerate() {
+                let still = match &s.pinned {
+                    Some((_, k)) => *k,
+                    None => {
+                        reads(n, &|m| stills[m], &mut read);
+                        key_of(i, s, &read, None, None)
+                    }
+                };
+                stills.push(still);
+            }
+        }
+        // The composites each node's picture lies under.
+        let mut lies_under: Vec<Vec<usize>> = vec![Vec::new(); len];
+        for (r, i) in order.iter().enumerate() {
+            if stacks(r) {
+                for (_, m) in wired(i, &places[r]).filter(|(s, _)| s.port == 0) {
+                    lies_under[m].push(r);
+                }
+            }
+        }
+        // Whether the cache's last render asked for node `n`. A render with
+        // nothing layered or placed (a driver's) leaves what was remembered.
+        let now: HashSet<NodeKey> = stills
+            .iter()
+            .enumerate()
+            .filter(|&(n, _)| stacks(n) || order[n].kind == "Place" || !lies_under[n].is_empty())
+            .map(|(_, k)| *k)
+            .collect();
+        let before = cache
+            .filter(|_| !now.is_empty())
+            .map_or_else(HashSet::new, |c| c.asked(now));
+        let asked_before = |n: usize| stills.get(n).is_some_and(|k| before.contains(k));
+        // A device output stays whole on the device, and a picture made there
+        // that the host reads would come back whole each time: both are made as
+        // asked.
+        let mut as_asked = vec![false; len];
+        for (k, &n) in wanted.iter().enumerate() {
+            as_asked[n] |= on_gpu(n) || kept.get(k).copied().unwrap_or(false);
+        }
+        for (k, i) in order.iter().enumerate().filter(|(k, _)| !on_gpu(*k)) {
+            for (_, n) in wired(i, &places[k]) {
+                as_asked[n] |= on_gpu(n) && k != n;
+            }
+        }
+        // A node is made whole, under a key no asked rectangle changes, where
+        // `holds_whole`, when it is a source that reads its whole picture
+        // anyway, or the picture under the first layer that changed since the
+        // cache's last render, and then for as long as the cache holds it.
+        let whole_of = |n: usize, asked: Rect| -> Option<NodeKey> {
+            let (i, s, c, all) = (&order[n], &stood[n], cache?, ext[n]?);
+            let source = i.op.brings() == Brings::Whole;
+            if !source && lies_under[n].is_empty()
+                || as_asked[n]
+                || s.pinned.is_some()
+                || !holds_whole(all)
+            {
+                return None;
+            }
+            let mut read = Vec::new();
+            reads(n, &|m| stills[m], &mut read);
+            let key = key_of(i, s, &read, Some(all), None);
+            let beneath = || {
+                c.get(&key).is_some()
+                    || asked != all
+                        && asked_before(n)
+                        && lies_under[n].iter().any(|&r| !asked_before(r))
+            };
+            (source || beneath()).then_some(key)
+        };
+        let Planned {
+            mut rect,
+            part,
+            whole,
+        } = self.plan(&e, roi, whole_of)?;
+        // A picture kept whole is not cut to its ink: its readers are given
+        // parts of it.
+        for (ink, key) in trim.iter_mut().zip(&whole) {
+            if key.is_some() {
+                *ink = None;
+            }
+        }
 
         // Every node's key, which follows from the graph alone, and what the
         // cache holds under it; then, from the wanted outputs back, the nodes
         // whose value something still has to read.
-        let cache = req.cache.as_deref();
-        let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
-        let mut hits: Vec<Option<Slot>> = Vec::with_capacity(len);
+        let mut keys: Vec<NodeKey> = Vec::with_capacity(len);
+        // At a proxy scale, the key of a source's picture at its own size:
+        // the one a full-size render gives it made whole.
+        let mut full_keys: Vec<Option<NodeKey>> = Vec::with_capacity(len);
+        let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
-            let (uid, t) = i.at;
-            let inputs: Vec<(usize, (NodeKey, bool))> = i
-                .srcs
-                .iter()
-                .map(|s| match &s.param {
-                    Some(d) => (s.port, (d.key, d.varies)),
-                    None => (s.port, keys[idx[&s.from]]),
+            let s = &stood[n];
+            reads(n, &|m| keys[m], &mut read);
+            let key = match (&s.pinned, whole[n]) {
+                (Some((_, k)), _) => *k,
+                (None, Some(k)) => k,
+                // With no rectangle, and inputs that are their still keys, the
+                // key is the still one: hashed once.
+                (None, None) => match stills.get(n) {
+                    Some(&still)
+                        if rect[n].is_none()
+                            && trim[n].is_none()
+                            && wired(i, &places[n]).all(|(_, m)| keys[m] == stills[m]) =>
+                    {
+                        still
+                    }
+                    Some(_) | None => key_of(i, s, &read, rect[n], trim[n].map(|_| round[n])),
+                },
+            };
+            let full = brought[n]
+                .filter(|&all| {
+                    s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(all)
                 })
-                .collect();
-            let varies = i.varies || inputs.iter().any(|(_, (_, v))| *v);
-            let device_id = match (req.placement.of(uid, i.op.output()), target) {
-                (NodeDevice::Gpu, Some(t)) => t.session.id,
-                (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
-            };
-            let pinned = cache.and_then(|c| c.pinned(uid));
-            let key = match &pinned {
-                Some((_, k)) => *k,
-                None => NodeKey::of(
-                    i.kind,
-                    &i.payload,
-                    &cache.map_or_else(Vec::new, |c| c.outside(&i.payload, res)),
-                    &inputs
-                        .iter()
-                        .map(|(p, (k, _))| (*p, *k))
-                        .collect::<Vec<_>>(),
-                    rect[n],
-                    scale,
-                    req.span,
-                    varies.then_some(t),
-                    device_id,
-                ),
-            };
+                .map(|all| {
+                    // At its own size a lifted one is the CPU's.
+                    let device = if lifted[n] { 0 } else { s.device_id };
+                    let full = Rational::raw(1, 1);
+                    key_on(device, i, s, &read, Some(all), full, None)
+                });
             hits.push(
                 cache
                     .and_then(|c| c.get(&key))
-                    .or(pinned.map(|(v, _)| Slot::Host(v))),
+                    .or(s.pinned.as_ref().map(|(v, _)| {
+                        let said = Said {
+                            detail: None,
+                            parity: ParityClass::Exact,
+                        };
+                        (Slot::Host(v.clone()), Verdict::Passed, said)
+                    })),
             );
-            keys.push((key, varies));
+            keys.push(key);
+            full_keys.push(full);
         }
+        // Whose value is still read, from the wanted outputs back. A composite
+        // that is made, and whose `over` hides its `under`
+        // (`Composite::covers`), does not read it: what lies only under it is
+        // not made. What each node states of its picture (`Op::states`) is
+        // asked for only here, for such a composite, once a node.
         let mut uses = vec![0usize; len];
-        for w in &wanted {
-            uses[idx[w]] += 1;
+        // Of those, the readers that take only where the picture lies.
+        let mut looks = vec![0usize; len];
+        // The same as (reader, its port).
+        let mut looking: HashSet<(usize, usize)> = HashSet::new();
+        for &n in wanted {
+            uses[n] += 1;
         }
         let mut reader = vec![None; len];
-        for (n, i) in order.iter().enumerate().rev() {
-            if uses[n] > 0 && hits[n].is_none() {
-                for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                    uses[idx[&s.from]] += 1;
-                    reader[idx[&s.from]] = Some(n);
+        let mut hides = vec![false; len];
+        // Each node as it is made, and the places it reads: a composite that
+        // hides its `under` is seen without it.
+        let mut seen: Vec<(Rc<Inst>, Cow<[Option<usize>]>)> = order
+            .iter()
+            .enumerate()
+            .map(|(n, i)| (i.clone(), Cow::Borrowed(&places[n])))
+            .collect();
+        let mut stated: Vec<Option<Option<Stated>>> = vec![None; len];
+        for n in (0..len).rev() {
+            if uses[n] == 0 || hits[n].is_some() {
+                continue;
+            }
+            let i = &order[n];
+            let port = |p: usize| wired(i, &places[n]).find(|(s, _)| s.port == p).map(|r| r.1);
+            if let NodeKind::Composite(c) = self.kind(i)
+                && c.plain()
+                && let (Some(asked), Some(under), Some(over), None) = (
+                    rect[n],
+                    port(composite::UNDER),
+                    port(composite::OVER),
+                    port(composite::MASK),
+                )
+            {
+                let cx_of = |m: usize| {
+                    plan_cx(
+                        &order[m],
+                        &places[m],
+                        ext,
+                        ext[m],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    )
+                };
+                // `over` first: unless it is opaque over all that is asked,
+                // nothing under it is asked what it states.
+                for root in [over, under] {
+                    // Inputs first, off a work stack: a chain of layers is as
+                    // long as the caller likes.
+                    let mut stack = vec![root];
+                    while let Some(&m) = stack.last() {
+                        let unasked: Vec<usize> = wired(&order[m], &places[m])
+                            .map(|r| r.1)
+                            .filter(|&k| stated[k].is_none())
+                            .collect();
+                        if stated[m].is_none() && !unasked.is_empty() {
+                            stack.extend(unasked);
+                            continue;
+                        }
+                        if stated[m].is_none() {
+                            let of: Vec<Option<Stated>> =
+                                places[m].iter().map(|k| stated[(*k)?].flatten()).collect();
+                            // A pinned value is the caller's, whatever the
+                            // node would state.
+                            stated[m] = Some(match stood[m].pinned {
+                                Some(_) => None,
+                                None => order[m].op.states(&cx_of(m), &of),
+                            });
+                        }
+                        stack.pop();
+                    }
+                    let opaque = stated[over].flatten().map(|o| o.opaque);
+                    if opaque.is_none_or(|o| o.intersect(asked) != asked) {
+                        break;
+                    }
+                }
+                let of: Vec<Option<Stated>> =
+                    places[n].iter().map(|k| stated[(*k)?].flatten()).collect();
+                hides[n] = c.covers(&cx_of(n), &of, asked);
+            }
+            if hides[n] {
+                let mut over = Inst::clone(i);
+                over.srcs.retain(|s| s.port != composite::UNDER);
+                let left = i.srcs.iter().zip(&places[n]);
+                let left = left.filter(|(s, _)| s.port != composite::UNDER);
+                seen[n] = (Rc::new(over), Cow::Owned(left.map(|r| *r.1).collect()));
+            }
+            let (i, of) = &seen[n];
+            let cx = plan_cx(
+                i,
+                of,
+                ext,
+                ext[n],
+                scale,
+                req.span,
+                res,
+                req.limits.as_ref(),
+            );
+            for (s, m) in wired(i, of) {
+                uses[m] += 1;
+                match i.op.reads_no_sample(s.port, &cx) {
+                    true => {
+                        looks[m] += 1;
+                        looking.insert((n, s.port));
+                    }
+                    false => reader[m] = Some(n),
                 }
             }
         }
@@ -807,83 +1462,480 @@ impl<'r> Run<'r> {
                         && req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
                 };
                 uses[n] == 1
+                    && whole[n].is_none()
                     && reader[n].is_some_and(|r| {
                         grades_here(n) && grades_here(r) && rect[n].is_some() && rect[n] == rect[r]
                     })
             })
             .collect();
-        // Which nodes' outputs are CHECKed on the device: every node when
-        // validation is on, or with a cache (a later render may ask for any
-        // of them, and a hit is not checked again); otherwise only a wanted
-        // output, or one a CPU node reads back (that node's `host` then runs the checks so far,
-        // and the render's end runs the wanted ones).
-        let checks: Vec<bool> = if validation_on() || cache.is_some() {
+        // A link of a stack: a composite whose samples one other alone reads,
+        // as what that one lies on, both made on one device. Its reader, by
+        // place. (A mask whose shape only stands on it reads none.)
+        let link: Vec<Option<usize>> = (0..len)
+            .map(|n| {
+                let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
+                reader[n].filter(|&r| {
+                    uses[n] == 1 + looks[n]
+                        && hits[n].is_none()
+                        && whole[n].is_none()
+                        && stacks(n)
+                        && lies_under[n].contains(&r)
+                        && on(n) == on(r)
+                })
+            })
+            .collect();
+        // A link is a step of a stack of layers, drawn over by the next. None
+        // is kept, but the one under the first layer that changed since the
+        // cache's last render (made whole above, where the cache has room).
+        let step_of_a_stack: Vec<bool> = (0..len)
+            .map(|n| link[n].is_some_and(|r| !asked_before(n) || asked_before(r)))
+            .collect();
+        // Which nodes' outputs are CHECKed on the device as they are made, with
+        // or without a cache: every node when validation is on; otherwise only a
+        // wanted output, or one a CPU node reads back (that node's `host` then
+        // runs the checks so far, and the render's end runs the wanted ones). A
+        // value kept unchecked is checked by the first render that reads it.
+        let checks: Vec<bool> = if validation_on() {
             vec![true; len]
         } else {
             let mut check = vec![false; len];
-            for w in &wanted {
-                check[idx[w]] = true;
+            for &n in wanted {
+                check[n] = true;
             }
-            for consumer in &order {
+            for (k, consumer) in order.iter().enumerate() {
                 if req.placement.of(consumer.at.0, consumer.op.output()) == NodeDevice::Cpu {
-                    for s in consumer.srcs.iter().filter(|s| s.param.is_none()) {
-                        check[idx[&s.from]] = true;
+                    for (_, n) in wired(consumer, &places[k]) {
+                        check[n] = true;
                     }
                 }
             }
             check
         };
-        // The device's executor, when the placement names one: its
+        // What a composite may draw from paths' words in place of a picture
+        // or a mask, by node (`Drawn::Paths`). `paints`: the paths a picture
+        // is, bottom first, each laid Normal at opacity 1 on the one before (a
+        // drawable node itself, or a group of them). `outlines`: the paths a
+        // coverage plane multiplies, in order (one path's alpha, and such
+        // planes intersected).
+        let port_of = |n: usize, p: usize| -> Option<usize> {
+            let (i, of) = &seen[n];
+            wired(i, of).find(|(s, _)| s.port == p).map(|r| r.1)
+        };
+        let drawable = |n: usize| hits[n].is_none() && on_gpu(n) && !validation_on();
+        let mut paints: Vec<Vec<usize>> = vec![Vec::new(); len];
+        let mut outlines: Vec<Vec<usize>> = vec![Vec::new(); len];
+        for n in 0..len {
+            if !drawable(n) {
+                continue;
+            }
+            let kind = self.kind(&seen[n].0);
+            if draws_path(kind) {
+                paints[n] = vec![n];
+            } else if let NodeKind::Composite(c) = kind {
+                if let (true, Some(under), Some(over), None) = (
+                    c.plain(),
+                    port_of(n, composite::UNDER),
+                    port_of(n, composite::OVER),
+                    port_of(n, composite::MASK),
+                ) && !paints[under].is_empty()
+                    && paints[over].len() == 1
+                    && paints[under].len() < RUN_LAYERS
+                    && uses[under] == 1
+                    && uses[over] == 1
+                {
+                    paints[n] = [&paints[under][..], &paints[over][..]].concat();
+                }
+            } else if let NodeKind::AlphaToPlane(_) = kind {
+                let Some(mut from) = port_of(n, 0) else {
+                    continue;
+                };
+                // A layer alone over nothing has its own alpha.
+                if let NodeKind::Composite(c) = self.kind(&seen[from].0)
+                    && c.plain()
+                    && drawable(from)
+                    && port_of(from, composite::MASK).is_none()
+                    && let Some(under) = port_of(from, composite::UNDER)
+                    && let NodeKind::Solid(nothing) = self.kind(&seen[under].0)
+                    && nothing.alpha == 0.0
+                    && let Some(over) = port_of(from, composite::OVER)
+                {
+                    from = over;
+                }
+                // A path's alpha is its coverage; a ramp's is its stops', and
+                // a gradient over the canvas has none.
+                if paints[from] == [from]
+                    && matches!(
+                        self.kind(&seen[from].0),
+                        NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
+                    )
+                {
+                    outlines[n] = vec![from];
+                }
+            } else if let NodeKind::PlaneCombine(c) = kind
+                && c.mode == MaskMode::Intersect
+                && let (Some(base), Some(layer)) = (port_of(n, 0), port_of(n, 1))
+                && !outlines[base].is_empty()
+                // Left-deep only: the order the plane multiplies in.
+                && outlines[layer].len() == 1
+                && outlines[base].len() < RUN_LAYERS
+            {
+                outlines[n] = [&outlines[base][..], &outlines[layer][..]].concat();
+            }
+        }
+        // A composite that draws its `over`, and what its mask lets through,
+        // from those words.
+        let absorbs: Vec<bool> = (0..len)
+            .map(|n| {
+                drawable(n)
+                    && matches!(self.kind(&seen[n].0), NodeKind::Composite(_))
+                    && port_of(n, composite::UNDER).is_some()
+                    && port_of(n, composite::OVER)
+                        .is_some_and(|o| uses[o] == 1 && !paints[o].is_empty())
+                    && port_of(n, composite::MASK).is_none_or(|m| !outlines[m].is_empty())
+            })
+            .collect();
+        // A raster no reader needs as a picture is not made, nor what only it
+        // reads.
+        let mut held = vec![false; len];
+        for &n in wanted {
+            held[n] = true;
+        }
+        let mut unmade = vec![false; len];
+        for n in (0..len).rev() {
+            if uses[n] == 0 || hits[n].is_some() {
+                continue;
+            }
+            let (i, of) = &seen[n];
+            let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
+            unmade[n] = !held[n] && raster && drawable(n);
+            for (s, m) in wired(i, of) {
+                let from_words =
+                    absorbs[n] && (s.port == composite::OVER || s.port == composite::MASK);
+                // On the device a shape needs only where its frame lies.
+                let stands = drawable(n) && looking.contains(&(n, s.port));
+                held[m] |= !(unmade[n] || from_words || stands);
+            }
+        }
+        // The paths whose words a composite that is made will draw from.
+        let mut leaf = vec![false; len];
+        for n in 0..len {
+            if !absorbs[n] || unmade[n] || uses[n] == 0 {
+                continue;
+            }
+            let over = port_of(n, composite::OVER).map(|o| &paints[o]);
+            let mask = port_of(n, composite::MASK).map(|m| &outlines[m]);
+            for &p in over.into_iter().chain(mask).flatten() {
+                leaf[p] = true;
+            }
+        }
+        // A `Place` that only a `Composite` reads, as what it lays on a
+        // picture, is not made by itself either: that composite draws it as it
+        // lays it (`gpu::kernels::laid`). Only where it moved: one the cache's
+        // last render asked for is made, and kept.
+        let mut stamps: Vec<Option<Stamp>> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let lays = |r: usize| {
+                let (i, of) = &seen[r];
+                let port = |p: usize| i.srcs.iter().zip(of.iter()).find(|(s, _)| s.port == p);
+                stacks(r) && port(0).is_some() && port(1).is_some_and(|(_, m)| *m == Some(n))
+            };
+            let alone = hits[n].is_none() && uses[n] == 1 && !validation_on();
+            let read = reader[n].filter(|&r| alone && on_gpu(n) && on_gpu(r) && lays(r));
+            let moved = !asked_before(n);
+            stamps.push(
+                if let (NodeKind::Place(p), Some(_), Some(rect), true) =
+                    (self.kind(i), read, rect[n], moved)
+                {
+                    let cx = plan_cx(
+                        i,
+                        &places[n],
+                        ext,
+                        ext[n],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    );
+                    let map = p.map(&cx).map_err(|e| under(e, &node_field(i.at.0)))?;
+                    (!map.is_identity() && inv3(&map.h).is_some()).then_some(Stamp {
+                        map,
+                        resampler: p.resampler,
+                        rect,
+                    })
+                } else {
+                    None
+                },
+            );
+        }
+        // Each leaf's words, once its turn has come.
+        let mut inks: Vec<Option<Inked>> = vec![None; len];
+        // Those words before that: filed, or found in the cache, side by side,
+        // with their refusals, for its turn to take; each under the key of its
+        // node at no scale or rectangle and of its tiles, so that a zoom
+        // inside an octave and a pan find them.
+        type Words = Result<(NodeKey, PathInk, Arc<Filed>), PixlError>;
+        let mut words: Vec<Option<Words>> = std::iter::repeat_with(|| None).take(len).collect();
+        let held_words =
+            |key: &NodeKey| -> Option<Arc<Filed>> { cache?.state(key)?.downcast::<Filed>().ok() };
+        // The device's executor, when the placement names one and a value read
+        // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
-        let mut exec = match target {
-            Some(t) => Some(Exec::new(&t.session, checks)?),
+        let there_now = |k: usize| {
+            on_gpu(k)
+                || match &hits[k] {
+                    Some((Slot::Device(_) | Slot::Both(..), ..)) => true,
+                    Some((Slot::Host(_), ..)) | None => false,
+                }
+        };
+        let mut exec = match target.filter(|_| (0..len).any(|k| uses[k] > 0 && there_now(k))) {
+            Some(t) => Some(Exec::new(&t.session, checks.clone(), req.cache.clone())?),
             None => None,
         };
         // Device values for the cache, held back until the checks and counts
         // that can refuse them have been read; only as many as its budget
         // keeps.
-        let mut unchecked: VecDeque<(NodeKey, Slot)> = VecDeque::new();
+        let mut unchecked: VecDeque<(NodeKey, Slot, Verdict, Said)> = VecDeque::new();
         let mut unchecked_bytes = 0;
+        // Cached device values checked in this render, marked once it passes.
+        let mut passing: Vec<(NodeKey, Resident)> = Vec::new();
         self.cancel.plan(len as u64);
         let threads = &req.threads;
         let mut vals: Vec<Option<Done>> = vec![None; len];
         // Each node's place in the reports, for the lines only the device's
         // counts can word (`Exec::details`).
         let mut reported: Vec<Option<usize>> = vec![None; len];
-        for n in 0..len {
-            let i = order[n].clone();
+        self.reports.reserve(len);
+        // The run's order: what makes an outline, and what only that needs,
+        // before any picture. None of it reads one, so the order stays
+        // topological, and every outline is there to lay the pictures by.
+        let mut plain: Vec<bool> = Vec::with_capacity(len);
+        for (i, of) in &seen {
+            let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
+            plain.push(!raster && wired(i, of).all(|(_, m)| plain[m]));
+        }
+        let mut early = vec![false; len];
+        for n in (0..len).rev() {
+            let (i, of) = &seen[n];
+            early[n] |= plain[n] && i.op.output() == ValueType::Geometry;
+            if early[n] {
+                for (_, m) in wired(i, of) {
+                    early[m] = true;
+                }
+            }
+        }
+        let mut visit: Vec<usize> = (0..len).collect();
+        visit.sort_by_key(|&n| !early[n]);
+        let first_picture = early.iter().filter(|e| **e).count();
+        for (turn, n) in visit.into_iter().enumerate() {
+            if turn == first_picture {
+                // The outlines the pictures are laid and drawn by, flattened
+                // side by side.
+                let paths: Vec<&Geometry> = (0..len)
+                    .filter(|&m| hits[m].is_none() && (trim[m].is_some() || leaf[m]))
+                    .filter_map(|m| {
+                        let (i, of) = &seen[m];
+                        let from = wired(i, of).next()?.1;
+                        match vals[from].as_ref()?.host() {
+                            Some(Value::Geometry(path)) => Some(&**path),
+                            Some(_) | None => None,
+                        }
+                    })
+                    .collect();
+                let knots = |path: &&Geometry| -> usize {
+                    path.subpaths.iter().map(|s| s.knots.len()).sum()
+                };
+                let work = paths.iter().map(knots).sum();
+                par::map_shared(&paths, work, LEAF_KNOTS, threads, |path, _: &mut (), _| {
+                    path.outline();
+                });
+                // Where every picture lies, forward, now its outlines are
+                // made: what `marked` is at plan time from the stated knots.
+                let mut lie: Vec<Option<Rect>> = Vec::with_capacity(len);
+                for (m, (i, of)) in seen.iter().enumerate() {
+                    if let Some((slot, ..)) = &hits[m] {
+                        lie.push(slot.rect());
+                        continue;
+                    }
+                    if let (Some(ink), Some(planned)) = (trim[m], rect[m]) {
+                        let read = || wired(i, of);
+                        let path = |how: ([u32; 2], f64, bool)| -> Option<Rect> {
+                            let from = read().next()?.1;
+                            match vals[from].as_ref()?.host() {
+                                Some(Value::Geometry(path)) => {
+                                    let boxes = path.outline().iter().map(|f| f.bounds);
+                                    path_ink(boxes, path.inverted, how, scale)
+                                }
+                                Some(_) | None => None,
+                            }
+                        };
+                        let on = |port: usize| -> Option<Rect> {
+                            let edges = read().filter(|(s, _)| s.port == port);
+                            edges
+                                // A stamp holds its source: it marks where it
+                                // is drawn.
+                                .map(|(_, k)| match &stamps[k] {
+                                    Some(s) => Some(s.rect),
+                                    None => lie[k],
+                                })
+                                .reduce(|a, b| Some(a?.union(b?)))
+                                .flatten()
+                        };
+                        let moved = |from| {
+                            i.op.moved(
+                                from,
+                                &plan_cx(
+                                    i,
+                                    of,
+                                    ext,
+                                    ext[m],
+                                    scale,
+                                    req.span,
+                                    res,
+                                    req.limits.as_ref(),
+                                ),
+                            )
+                        };
+                        let marked = lies(ink, path, on, moved);
+                        rect[m] = Some(
+                            marked.map_or(planned, |x| part_or_pixel(x.grow(round[m]), planned)),
+                        );
+                    }
+                    lie.push(rect[m]);
+                }
+                // On the device a stack's picture has from its first step the
+                // size it ends at: each step then draws on the one before,
+                // with no copy. The CPU makes each step anew, no larger than
+                // it must be.
+                for m in (0..len).rev() {
+                    if let Some(r) = link[m].filter(|_| on_gpu(m)) {
+                        rect[m] = rect[r];
+                    }
+                }
+                // Every leaf's words, now its rectangle and its outline are
+                // known: filed where the cache does not hold them, side by
+                // side, and each one's header.
+                let (mut of_job, mut jobs) = (Vec::new(), Vec::new());
+                for m in (0..len).filter(|&m| leaf[m] && uses[m] > 0) {
+                    let Some(out) = rect[m] else {
+                        continue;
+                    };
+                    let (i, of) = &seen[m];
+                    let mut pcx = plan_cx(
+                        i,
+                        of,
+                        ext,
+                        ext[m],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    );
+                    for (pi, from) in pcx.inputs.iter_mut().zip(of.iter()) {
+                        let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
+                        pi.value = value.or(pi.value);
+                    }
+                    reads(m, &|k| keys[k], &mut read);
+                    let (s, full) = (&stood[m], Rational::raw(1, 1));
+                    let path = key_on(s.device_id, i, s, &read, None, full, None);
+                    let job = InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0));
+                    match job.and_then(|job| Ok((Grid::key(path, job.grid()?), job))) {
+                        Ok((key, job)) => {
+                            of_job.push((m, key));
+                            jobs.push((job, held_words(&key)));
+                        }
+                        Err(e) => words[m] = Some(Err(e)),
+                    }
+                }
+                let work = jobs
+                    .iter()
+                    .filter(|(_, held)| held.is_none())
+                    .map(|(job, _)| job.knots())
+                    .sum();
+                let cancel = self.cancel;
+                let made = par::map_shared(
+                    &jobs,
+                    work,
+                    LEAF_KNOTS,
+                    threads,
+                    |(job, held), scratch, within| {
+                        let filed = match held {
+                            Some(filed) => filed.clone(),
+                            None => Arc::new(job.file(within, cancel, scratch)?),
+                        };
+                        Ok::<_, PixlError>((job.ink(&filed)?, filed))
+                    },
+                );
+                for ((m, key), made) in of_job.into_iter().zip(made) {
+                    words[m] = Some(made.map(|(ink, filed)| (key, ink, filed)));
+                }
+            }
+            let (i, of) = &seen[n];
             let (uid, t) = i.at;
-            let field = node_field(uid);
-            self.cancel.check(&field)?;
+            // Written only where something reads it.
+            let field = LazyCell::new(|| node_field(uid));
+            if self.cancel.requested() {
+                self.cancel.check(&field)?;
+            }
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
-            let (key, varies) = keys[n];
+            let (key, varies, scales) = (keys[n], stood[n].varies, stood[n].scales);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();
-            let mut detail = None;
+            let mut detail: Option<Cow<'static, str>> = None;
             let mut parity = ParityClass::Exact;
-            let slot = match (hit, uses[n]) {
+            // A source to be made at a proxy scale, whose picture at its own
+            // size is kept: only the resize runs.
+            let full = full_keys[n]
+                .filter(|_| hit.is_none() && uses[n] > 0)
+                .and_then(|k| Some((k, cache?.get(&k)?)));
+            // What is read from the cache, checked before its first reader's
+            // work is recorded: the node's own output, or that picture.
+            let read = match &hit {
+                Some(h) => (uses[n] > 0).then_some((key, h)),
+                None => full.as_ref().map(|(k, f)| (*k, f)),
+            };
+            if let Some((k, (slot, Verdict::Due, _))) = read {
+                let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (slot, exec.as_mut()) else {
+                    return Err(PixlError::invariant(
+                        &field,
+                        "an unchecked value with no device",
+                    ));
+                };
+                x.check((n, uid), r, &field)?;
+                let samples = r.shape.layout.samples(r.pixels());
+                self.checks.device(&field, samples as usize, started);
+                passing.push((k, r.clone()));
+            }
+            let (slot, said) = match (hit, uses[n]) {
                 // Nothing reads it: neither made nor, unless the cache has
                 // it, reported.
                 (None, 0) => {
                     self.cancel.step();
                     continue;
                 }
-                (Some(slot), _) => slot,
+                (Some((slot, _, said)), _) => {
+                    if trim[n].is_some() {
+                        rect[n] = slot.rect();
+                    }
+                    (slot, said)
+                }
                 (None, _) => {
                     // Each raster input moved to where this node runs (a
                     // transfer only for a value not there yet, kept beside
                     // the cached value so no later render repeats it).
-                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                        let Some(d) = vals[idx[&s.from]].as_mut() else {
+                    for (s, m) in wired(i, of) {
+                        let Some(d) = vals[m].as_mut() else {
                             return Err(PixlError::invariant(
                                 &field,
                                 "an input was dropped before its use",
                             ));
                         };
                         match (device, exec.as_mut()) {
+                            // A picture the node only carries stays where it
+                            // lies (`cuts`, below).
+                            (NodeDevice::Cpu, Some(_)) if carried(n, s.port) => {}
                             (NodeDevice::Cpu, Some(x)) => {
-                                x.host(s.from.0, &mut d.slot)?;
+                                x.host(order[m].at.0, &mut d.slot)?;
                             }
                             (NodeDevice::Gpu, Some(x)) => {
                                 // Only raster values have a device form; a
@@ -891,9 +1943,10 @@ impl<'r> Run<'r> {
                                 // CPU for the packer.
                                 if matches!(d.ty(), ValueType::Image | ValueType::Plane) {
                                     let moved = x.transfers.len();
-                                    x.resident(s.from.0, &mut d.slot)?;
+                                    x.resident(order[m].at.0, &mut d.slot)?;
                                     if let Some(c) = cache.filter(|_| x.transfers.len() > moved) {
-                                        c.put(d.key, &d.slot);
+                                        // Only a value from the host moves.
+                                        c.put(d.key, &d.slot, Verdict::Passed, d.said.clone());
                                     }
                                 }
                             }
@@ -906,36 +1959,71 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
-                    let mut ins: Vec<(usize, &Done)> = Vec::with_capacity(i.srcs.len());
-                    let mut spent = Vec::with_capacity(i.srcs.len());
-                    for s in &i.srcs {
-                        let (d, last) = match &s.param {
-                            Some(d) => (d, false),
-                            None => (
-                                vals[idx[&s.from]].as_ref().ok_or_else(|| {
+                    let mut ins: Few<(usize, &Done)> = Few::with_capacity(i.srcs.len());
+                    let mut spent: Few<bool> = Few::with_capacity(i.srcs.len());
+                    for (s, m) in i.srcs.iter().zip(of.iter()) {
+                        let (d, last) = match (&s.param, *m) {
+                            (Some(d), _) => (d, false),
+                            (None, Some(m)) => (
+                                vals[m].as_ref().ok_or_else(|| {
                                     PixlError::invariant(
                                         &field,
                                         "an input was dropped before its use",
                                     )
                                 })?,
-                                uses[idx[&s.from]] == 1,
+                                uses[m] == 1,
                             ),
+                            (None, None) => {
+                                return Err(PixlError::invariant(&field, "an input has no place"));
+                            }
                         };
                         ins.push((s.port, d));
                         spent.push(last);
                     }
+                    // A node made whole is read by its part: copied out here
+                    // for a CPU node, cut on the device below for a GPU one (a
+                    // grade measures, and a resize walks, all it is handed).
+                    // (One not made has nothing to cut.)
+                    let asked: Few<Option<Rect>> = of
+                        .iter()
+                        .map(|m| {
+                            let m = (*m)?;
+                            part[m].filter(|_| !unmade[m])
+                        })
+                        .collect();
+                    // What a CPU node is handed in place of an input's value
+                    // on the host.
+                    let mut cuts: Few<Option<Value>> = Few::with_capacity(ins.len());
+                    for (&to, &(port, d)) in asked.iter().zip(&ins) {
+                        cuts.push(match (to, device) {
+                            (Some(to), NodeDevice::Cpu) => {
+                                d.host().map(|v| part_of(v, to, &field)).transpose()?
+                            }
+                            (None, NodeDevice::Cpu) if carried(n, port) => {
+                                exec.as_ref().and_then(|x| x.lying(&d.slot))
+                            }
+                            (Some(_), NodeDevice::Gpu) | (None, _) => None,
+                        });
+                    }
+                    // The input this node draws itself, by place. A stamp's
+                    // source is held there.
+                    let drawn = wired(i, of).map(|r| r.1).find(|&m| stamps[m].is_some());
                     let mut pcx = plan_cx(
-                        &i,
-                        &idx,
-                        &ext,
+                        i,
+                        of,
+                        ext,
                         ext[n],
                         scale,
                         req.span,
                         res,
                         req.limits.as_ref(),
                     );
-                    // A step of a pass is no value to keep.
-                    let mut keep = true;
+                    let first = wired(i, of).next().map(|(_, m)| keys[m]);
+                    // A step of a pass is no value to keep, nor a stamp, nor
+                    // what is not made.
+                    let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
+                    // The source's picture at its own size, made here to keep.
+                    let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
                         (NodeDevice::Gpu, Some(x)) => {
                             let Some(out) = rect[n] else {
@@ -944,86 +2032,244 @@ impl<'r> Run<'r> {
                                     "a GPU node with no rectangle",
                                 ));
                             };
-                            let mut shapes = Vec::new();
-                            let mut residents = Vec::new();
-                            let mut last = Vec::new();
-                            // A packer reads its non-raster inputs (a
-                            // geometry, a scalar) as the CPU's eval does.
-                            for ((_, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
-                                if let Some(v) = d.host() {
-                                    pi.value = Some(v);
+                            let (mut r, class) = match &full {
+                                Some((_, (Slot::Device(r) | Slot::Both(_, r), _, said))) => {
+                                    (r.clone(), said.parity)
                                 }
-                            }
-                            for ((port, d), spent) in ins.iter().zip(&spent) {
-                                if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
-                                    && !d.ty().is_parameter()
-                                {
-                                    shapes.push((*port, r.shape));
-                                    residents.push(r);
-                                    last.push(*spent);
+                                Some((_, (Slot::Host(_), ..))) => {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a device's picture was kept on the host",
+                                    ));
                                 }
-                            }
-                            let kind = match &i.kind_of {
-                                KindOf::Stated => &self.g.graph.nodes[i.node].kind,
-                                KindOf::Resolved(k) => k,
-                            };
-                            let Some(t) = target else {
-                                return Err(PixlError::invariant(
-                                    &field,
-                                    "a GPU node with no device",
-                                ));
-                            };
-                            // A source brings its picture at its own size.
-                            pcx.extent = brought[n].or(ext[n]);
-                            let gcx = GpuCx {
-                                plan: pcx,
-                                field: &field,
-                                out: brought[n].unwrap_or(out),
-                                inputs: shapes,
-                                frames: &res.gpu_frames,
-                                session: &t.session,
-                                threads: threads.workers(),
-                                cancel: self.cancel,
-                            };
-                            let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
-                                GpuKernel::Work(w) => w,
-                                GpuKernel::None(why) => {
-                                    return Err(refusal(&field, i.kind, &why.0));
+                                None => {
+                                    let mut pieces: Few<_> = Few::with_capacity(ins.len());
+                                    let mut shapes = Few::new();
+                                    let mut residents: Few<&Resident> = Few::new();
+                                    let mut last: Few<bool> = Few::new();
+                                    // A packer reads its non-raster inputs (a
+                                    // geometry, a scalar) as the CPU's eval does.
+                                    for (((_, d), to), pi) in
+                                        ins.iter().zip(&asked).zip(pcx.inputs.iter_mut())
+                                    {
+                                        if to.is_none()
+                                            && let Some(v) = d.host()
+                                        {
+                                            pi.value = Some(v);
+                                        }
+                                    }
+                                    for (&to, &(port, d)) in asked.iter().zip(&ins) {
+                                        // A composite copies `under` to its
+                                        // own rectangle itself: no copy of the
+                                        // part first.
+                                        let to =
+                                            to.filter(|_| !(stacks(n) && port == composite::UNDER));
+                                        pieces.push(match (to, &d.slot) {
+                                            (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
+                                                let step = cut(Buf::Input(0), Buf::Output)?;
+                                                let work = GpuWork {
+                                                    steps: vec![Step::Kernel(step)],
+                                                    ..GpuWork::of(cut_layout(r.shape, to))
+                                                };
+                                                let (r, _) = x.run(
+                                                    n,
+                                                    uid,
+                                                    &field,
+                                                    to,
+                                                    work,
+                                                    &[r],
+                                                    &[false],
+                                                    self.cancel,
+                                                )?;
+                                                Some(r)
+                                            }
+                                            (Some(_), Slot::Host(_)) | (None, _) => None,
+                                        });
+                                    }
+                                    for (((port, d), spent), piece) in
+                                        ins.iter().zip(&spent).zip(&pieces)
+                                    {
+                                        if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
+                                            && !d.ty().is_parameter()
+                                        {
+                                            // A piece is this node's alone.
+                                            let (r, spent) =
+                                                piece.as_ref().map_or((r, *spent), |p| (p, true));
+                                            shapes.push((*port, r.shape));
+                                            residents.push(r);
+                                            last.push(spent);
+                                        }
+                                    }
+                                    if stamps[n].is_some() {
+                                        // Not run: its reader is handed its
+                                        // source, cut as it would have read it.
+                                        let &[source] = residents.as_slice() else {
+                                            return Err(PixlError::invariant(
+                                                &field,
+                                                "a stamp with no one picture",
+                                            ));
+                                        };
+                                        detail = Some("drawn with its reader".into());
+                                        (source.clone(), ParityClass::Warp)
+                                    } else {
+                                        let Some(t) = target else {
+                                            return Err(PixlError::invariant(
+                                                &field,
+                                                "a GPU node with no device",
+                                            ));
+                                        };
+                                        // A source brings its picture at its own size.
+                                        pcx.extent = brought[n].or(ext[n]);
+                                        let gcx = GpuCx {
+                                            plan: pcx,
+                                            field: &field,
+                                            out: brought[n].unwrap_or(out),
+                                            inputs: shapes,
+                                            frames: &res.gpu_frames,
+                                            session: &t.session,
+                                            threads: threads.workers(),
+                                            cancel: self.cancel,
+                                            // A source has no input: its
+                                            // own key at its own size, which
+                                            // no proxy's scale changes.
+                                            kept: cache.zip(first.or_else(|| {
+                                                (i.op.brings() == Brings::Whole).then(|| {
+                                                    let full = Rational::raw(1, 1);
+                                                    let s = &stood[n];
+                                                    key_on(s.device_id, i, s, &[], None, full, None)
+                                                })
+                                            })),
+                                            cache: req.cache.as_ref(),
+                                        };
+                                        let kind = self.kind(i);
+                                        if leaf[n] {
+                                            let (key, ink, filed) = words[n]
+                                                .take()
+                                                .ok_or_else(|| {
+                                                    PixlError::invariant(
+                                                        &field,
+                                                        "a path with no words",
+                                                    )
+                                                })?
+                                                .map_err(|e| under(e, &field))?;
+                                            // The cache's first: a path drawn
+                                            // twice shares one.
+                                            let ink = match held_words(&key) {
+                                                Some(first) => ink.sharing(&first),
+                                                None => {
+                                                    if let Some(c) = cache {
+                                                        let bytes = filed.bytes();
+                                                        c.put_state(key, filed, bytes);
+                                                    }
+                                                    ink
+                                                }
+                                            };
+                                            let ink = Arc::new(ink);
+                                            inks[n] = Some(Inked { ink, rect: out });
+                                        }
+                                        if unmade[n] {
+                                            // Not run: its readers draw from
+                                            // words.
+                                            detail = Some("drawn with its reader".into());
+                                            (x.unmade(out, i.op.output()), PATHS.parity)
+                                        } else {
+                                            let lay = match drawn {
+                                                Some(m) => stamps[m].take().map(Drawn::Stamp),
+                                                None if absorbs[n] => {
+                                                    let words =
+                                                        |of: Option<usize>, by: &[Vec<usize>]| {
+                                                            of.map_or(&[][..], |k| &by[k])
+                                                                .iter()
+                                                                .map(|&p| inks[p].clone())
+                                                                .collect::<Option<Vec<_>>>()
+                                                                .ok_or_else(|| {
+                                                                    PixlError::invariant(
+                                                                        &field,
+                                                                        "a path with no words",
+                                                                    )
+                                                                })
+                                                        };
+                                                    Some(Drawn::Paths {
+                                                        paints: words(
+                                                            port_of(n, composite::OVER),
+                                                            &paints,
+                                                        )?,
+                                                        clips: words(
+                                                            port_of(n, composite::MASK),
+                                                            &outlines,
+                                                        )?,
+                                                    })
+                                                }
+                                                None => None,
+                                            };
+                                            let packed = match lay {
+                                                None => kind.gpu(&gcx),
+                                                Some(lay) => {
+                                                    let NodeKind::Composite(c) = kind else {
+                                                        return Err(PixlError::invariant(
+                                                            &field,
+                                                            "a picture drawn by no composite",
+                                                        ));
+                                                    };
+                                                    laid(c, &gcx, Some(lay))
+                                                }
+                                            };
+                                            let work = match packed.map_err(|e| under(e, &field))? {
+                                                GpuKernel::Work(w) => w,
+                                                GpuKernel::None(why) => {
+                                                    return Err(refusal(&field, i.kind, &why.0));
+                                                }
+                                            };
+                                            keep &= !(passes[n] && work.one_pass());
+                                            let made = brought[n].unwrap_or(out);
+                                            let (r, class) = x.run(
+                                                n,
+                                                uid,
+                                                &field,
+                                                made,
+                                                work,
+                                                &residents,
+                                                &last,
+                                                self.cancel,
+                                            )?;
+                                            if let Some(k) = full_keys[n] {
+                                                let said = Said {
+                                                    detail: None,
+                                                    parity: class,
+                                                };
+                                                made_full =
+                                                    Some((k, Slot::Device(r.clone()), said));
+                                            }
+                                            (r, class)
+                                        }
+                                    }
                                 }
                             };
-                            keep = !(passes[n] && work.one_pass());
-                            let made = brought[n].unwrap_or(out);
-                            let (mut r, class) =
-                                x.run(n, uid, &field, made, work, &residents, &last, self.cancel)?;
                             parity = class;
                             if let (Some(own), Some(to)) = (brought[n], ext[n]) {
-                                let work = resized(
-                                    (0, r.shape),
-                                    (own.width, own.height),
-                                    (to.width, to.height),
-                                    out,
-                                    Resampler::Bilinear,
-                                    &field,
-                                )?;
+                                // A picture the cache keeps is not written over.
+                                let spent = full_keys[n].is_none();
+                                let at = (n, uid, field.as_str());
                                 let (small, class) =
-                                    x.run(n, uid, &field, out, work, &[&r], &[true], self.cancel)?;
+                                    to_scale(x, at, (own, to, out), (&r, spent), self.cancel)?;
                                 r = small;
                                 parity = parity.max(class);
                             }
-                            self.checks.device(
-                                &field,
-                                r.shape.layout.samples(out.pixels() as u64) as usize,
-                                started,
-                            );
+                            if checks[n] {
+                                let samples = r.shape.layout.samples(out.pixels() as u64);
+                                self.checks.device(&field, samples as usize, started);
+                            }
                             Slot::Device(r)
                         }
                         (NodeDevice::Gpu, None) => {
                             return Err(PixlError::invariant(&field, "a GPU node with no device"));
                         }
-                        (NodeDevice::Cpu, _) => {
+                        (NodeDevice::Cpu, x) => {
                             let mut items = Vec::with_capacity(ins.len());
-                            for ((p, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
-                                let v = d.host().ok_or_else(|| {
+                            for (((p, d), piece), pi) in
+                                ins.iter().zip(&cuts).zip(pcx.inputs.iter_mut())
+                            {
+                                let v = piece.as_ref().or_else(|| d.host()).ok_or_else(|| {
                                     PixlError::invariant(&field, "an input stayed on the device")
                                 })?;
                                 pi.value = Some(v);
@@ -1033,76 +2279,163 @@ impl<'r> Run<'r> {
                             pcx.extent = brought[n].or(ext[n]);
                             let mut ecx = EvalCx {
                                 uid,
-                                field: field.clone(),
+                                field: (*field).clone(),
                                 rect: brought[n].or(rect[n]),
                                 threads: threads.clone(),
                                 cancel: self.cancel,
                                 limits: req.limits.as_ref(),
                                 plan: pcx,
                                 cache,
+                                under: first,
                                 checks: &self.checks,
                                 detail: None,
                             };
                             let inputs = Inputs { items };
-                            let mut v =
-                                i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
-                            detail = ecx.detail.take();
-                            if let Some(own) = brought[n] {
-                                let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                            let mut v = match &full {
+                                Some((_, (Slot::Host(v) | Slot::Both(v, _), _, said))) => {
+                                    detail = said.detail.clone();
+                                    v.clone()
+                                }
+                                Some((_, (Slot::Device(_), ..))) => {
                                     return Err(PixlError::invariant(
                                         &field,
-                                        "a source made no picture",
+                                        "a CPU node's picture was kept on a device",
+                                    ));
+                                }
+                                None => {
+                                    let v =
+                                        i.op.eval(&mut ecx, &inputs)
+                                            .map_err(|e| under(e, &field))?;
+                                    detail = ecx.detail.take().map(Cow::Owned);
+                                    if let Some(k) = full_keys[n] {
+                                        sane(&self.checks, &field, &v, brought[n], threads)?;
+                                        let said = Said {
+                                            detail: detail.clone(),
+                                            parity,
+                                        };
+                                        made_full = Some((k, Slot::Host(v.clone()), said));
+                                    }
+                                    v
+                                }
+                            };
+                            if let (true, Some(own)) = (lifted[n], brought[n]) {
+                                let (Some(x), Some(to), Some(out)) = (x, ext[n], rect[n]) else {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a source to scale with no device or rectangle",
                                     ));
                                 };
-                                let alpha = match &img.alpha {
-                                    Some(a) => Some(a.cpu()?.to_vec()),
-                                    None => None,
+                                let mut whole = match &full {
+                                    Some((_, (slot, ..))) => slot.clone(),
+                                    None => Slot::Host(v),
                                 };
-                                let (rgb, alpha) = resize_f32_with_alpha(
-                                    img.rgb.cpu()?.to_vec(),
-                                    alpha,
-                                    (own.width, own.height),
-                                    img.channels,
-                                    (to.width, to.height),
-                                    ResizeWindow::whole(own.height, to.width),
-                                    Resampler::Bilinear,
-                                    threads.workers(),
-                                )?;
-                                ecx.rect = rect[n];
-                                let small = (rgb, alpha, to.width, to.height);
-                                v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                                let moved = x.transfers.len();
+                                let r = x.resident(uid, &mut whole)?.clone();
+                                if x.transfers.len() > moved {
+                                    // Kept with its upload.
+                                    made_full = full_keys[n].map(|k| {
+                                        let said = Said {
+                                            detail: detail.clone(),
+                                            parity,
+                                        };
+                                        (k, whole, said)
+                                    });
+                                }
+                                let at = (n, uid, field.as_str());
+                                let (small, class) =
+                                    to_scale(x, at, (own, to, out), (&r, false), self.cancel)?;
+                                parity = parity.max(class);
+                                if checks[n] {
+                                    let samples = small.shape.layout.samples(out.pixels() as u64);
+                                    self.checks.device(&field, samples as usize, started);
+                                }
+                                Slot::Device(small)
+                            } else {
+                                if let Some(own) = brought[n] {
+                                    let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                                        return Err(PixlError::invariant(
+                                            &field,
+                                            "a source made no picture",
+                                        ));
+                                    };
+                                    let alpha = match &img.alpha {
+                                        Some(a) => Some(a.cpu()?.to_vec()),
+                                        None => None,
+                                    };
+                                    let (rgb, alpha) = resize_f32_with_alpha(
+                                        img.rgb.cpu()?.to_vec(),
+                                        alpha,
+                                        (own.width, own.height),
+                                        img.channels,
+                                        (to.width, to.height),
+                                        ResizeWindow::whole(own.height, to.width),
+                                        Resampler::Bilinear,
+                                        threads.workers(),
+                                    )?;
+                                    ecx.rect = rect[n];
+                                    let small = (rgb, alpha, to.width, to.height);
+                                    v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                                }
+                                sane(&self.checks, &field, &v, rect[n], threads)?;
+                                Slot::Host(v)
                             }
-                            sane(&self.checks, &field, &v, rect[n], threads)?;
-                            Slot::Host(v)
                         }
                     };
-                    if let Some(c) = cache.filter(|_| keep) {
-                        match &slot {
-                            Slot::Device(_) if slot.bytes() <= c.budget() => {
-                                unchecked_bytes += slot.bytes();
-                                unchecked.push_back((key, slot.clone()));
-                                while unchecked_bytes > c.budget() {
-                                    let Some((_, old)) = unchecked.pop_front() else {
-                                        break;
+                    if hides[n] {
+                        detail = Some("covers what is under it".into());
+                    }
+                    let said = Said {
+                        detail: detail.clone(),
+                        parity,
+                    };
+                    if let Some(c) = cache {
+                        let own = keep.then(|| (key, slot.clone(), said.clone()));
+                        for (key, slot, said) in [made_full, own].into_iter().flatten() {
+                            // A device value, and a scene that holds one, is
+                            // kept once the render has passed.
+                            match holds[n] || matches!(slot, Slot::Device(_)) {
+                                true if slot.bytes() <= c.budget() => {
+                                    unchecked_bytes += slot.bytes();
+                                    // A host value passed `sane`.
+                                    let verdict = match &slot {
+                                        Slot::Device(_) if !checks[n] => Verdict::Due,
+                                        Slot::Device(_) | Slot::Host(_) | Slot::Both(..) => {
+                                            Verdict::Passed
+                                        }
                                     };
-                                    unchecked_bytes -= old.bytes();
+                                    unchecked.push_back((key, slot, verdict, said));
+                                    while unchecked_bytes > c.budget() {
+                                        let Some((_, old, ..)) = unchecked.pop_front() else {
+                                            break;
+                                        };
+                                        unchecked_bytes -= old.bytes();
+                                    }
+                                    // Both are in memory now, not one after
+                                    // the other.
+                                    c.room(unchecked_bytes);
                                 }
+                                true => {}
+                                false => c.put(key, &slot, Verdict::Passed, said),
                             }
-                            Slot::Device(_) => {}
-                            Slot::Host(_) | Slot::Both(..) => c.put(key, &slot),
                         }
                     }
-                    for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                        let m = idx[&s.from];
+                    drop(ins);
+                    for (_, m) in wired(i, of) {
                         uses[m] -= 1;
                         if uses[m] == 0 {
                             vals[m] = None;
                         }
                     }
-                    slot
+                    (slot, said)
                 }
             };
-            let made = Done { slot, key, varies };
+            let made = Done {
+                slot,
+                key,
+                varies,
+                scales,
+                said,
+            };
             if made.ty() != i.op.output() {
                 return Err(PixlError::invariant(
                     &field,
@@ -1122,7 +2455,7 @@ impl<'r> Run<'r> {
                 rect: rect[n],
                 cache_hit,
                 exact: i.op.exact(),
-                detail,
+                detail: detail.map(Cow::into_owned),
                 device,
                 parity,
             });
@@ -1132,25 +2465,33 @@ impl<'r> Run<'r> {
             self.cancel.step();
         }
         let mut out = Vec::with_capacity(wanted.len());
-        for (k, w) in wanted.iter().enumerate() {
-            let Some(mut d) = vals[idx[w]].clone() else {
+        for (k, &n) in wanted.iter().enumerate() {
+            let uid = order[n].at.0;
+            let Some(mut d) = vals[n].clone() else {
                 return Err(PixlError::invariant(
-                    &node_field(w.0),
+                    &node_field(uid),
                     "an output was dropped",
                 ));
             };
+            if let Some(to) = part[n] {
+                let field = node_field(uid);
+                let v = d.host().ok_or_else(|| {
+                    PixlError::invariant(&field, "a whole picture is not on the host")
+                })?;
+                d.slot = Slot::Host(part_of(v, to, &field)?);
+            }
             let keep = kept.get(k).copied().unwrap_or(false) && d.ty() == ValueType::Image;
             d.slot = match (d.slot, exec.as_mut(), keep) {
                 (Slot::Device(r) | Slot::Both(_, r), Some(_), true) => Slot::Device(r),
                 (slot @ Slot::Host(_), _, _) => slot,
                 (Slot::Both(v, _), _, false) => Slot::Host(v),
                 (mut slot @ Slot::Device(_), Some(x), false) => {
-                    let v = x.host(w.0, &mut slot)?.clone();
+                    let v = x.host(uid, &mut slot)?.clone();
                     Slot::Host(v)
                 }
                 (Slot::Device(_) | Slot::Both(..), None, _) => {
                     return Err(PixlError::invariant(
-                        &node_field(w.0),
+                        &node_field(uid),
                         "a device value with no device",
                     ));
                 }
@@ -1161,8 +2502,15 @@ impl<'r> Run<'r> {
             x.finish()?;
             // Everything is submitted and has passed: other renders may see it.
             if let Some(c) = cache {
-                for (key, slot) in unchecked {
-                    c.put(key, &slot);
+                for (key, of) in &passing {
+                    c.passed(key, of);
+                }
+                for (key, slot, verdict, said) in unchecked {
+                    c.put(key, &slot, verdict, said);
+                }
+                for (key, kept) in x.keeps.drain(..) {
+                    let bytes = kept.bytes();
+                    c.put_state(key, Arc::new(kept), bytes);
                 }
             }
             for (n, line) in x.details {
@@ -1179,11 +2527,61 @@ impl<'r> Run<'r> {
     }
 }
 
+/// Visit every instance `wanted` reaches that is `fresh`, once, after the
+/// inputs it reads (given beside it); of those, the one with most values
+/// waiting goes first, equals in port order. `close` marks what is left.
+fn walk(
+    insts: &[Rc<Inst>],
+    marks: &mut [Mark],
+    wanted: &[usize],
+    fresh: fn(Mark) -> bool,
+    mut close: impl FnMut(usize, &[usize], &[Mark]) -> Mark,
+) {
+    // What the open nodes read, end to end; each open node with where its own
+    // start and the next to take.
+    let mut reads: Vec<usize> = Vec::new();
+    let mut path: Vec<(usize, usize, usize)> = Vec::new();
+    for &root in wanted {
+        let mut enter = Some(root).filter(|&r| fresh(marks[r]));
+        loop {
+            if let Some(id) = enter.take() {
+                marks[id] = Mark::Open;
+                let start = reads.len();
+                let read = insts[id].srcs.iter().filter(|s| s.param.is_none());
+                reads.extend(read.map(|s| s.from));
+                reads[start..].sort_by_key(|&r| {
+                    Reverse(match marks[r] {
+                        Mark::Waits(w) => w,
+                        Mark::Unseen | Mark::Open | Mark::Placed(_) => 0,
+                    })
+                });
+                path.push((id, start, start));
+            }
+            let Some(top) = path.last_mut() else {
+                break;
+            };
+            match reads.get(top.2).copied() {
+                Some(from) => {
+                    top.2 += 1;
+                    enter = Some(from).filter(|&f| fresh(marks[f]));
+                }
+                None => {
+                    let (id, start, _) = *top;
+                    let mark = close(id, &reads[start..], marks);
+                    marks[id] = mark;
+                    reads.truncate(start);
+                    path.pop();
+                }
+            }
+        }
+    }
+}
+
 /// The planning context of `i` with the extents known so far.
 #[expect(clippy::too_many_arguments)]
 fn plan_cx<'a>(
     i: &'a Inst,
-    idx: &BTreeMap<At, usize>,
+    places: &[Option<usize>],
     ext: &[Option<Rect>],
     own: Option<Rect>,
     scale: crate::time::Rational,
@@ -1198,9 +2596,10 @@ fn plan_cx<'a>(
         inputs: i
             .srcs
             .iter()
-            .map(|s| PlanIn {
+            .zip(places)
+            .map(|(s, m)| PlanIn {
                 port: s.port,
-                extent: idx.get(&s.from).and_then(|&m| ext[m]),
+                extent: m.and_then(|m| ext[m]),
                 value: s.param.as_ref().and_then(Done::host),
             })
             .collect(),
@@ -1208,6 +2607,88 @@ fn plan_cx<'a>(
         resources: res,
         limits,
     }
+}
+
+/// The edges of `i` that read a node, each with its place (`places` being
+/// `i`'s own).
+fn wired<'a>(
+    i: &'a Inst,
+    places: &'a [Option<usize>],
+) -> impl Iterator<Item = (&'a Src, usize)> + 'a {
+    i.srcs
+        .iter()
+        .zip(places)
+        .filter_map(|(s, m)| Some((s, (*m)?)))
+}
+
+/// Where a node with this `ink` can mark, its raster inputs lying where `on`
+/// says (`None`: not connected), a drawn path where `path` does, a moved
+/// picture where `moved` takes it. `None`: anywhere.
+fn lies(
+    ink: Ink,
+    path: impl FnOnce(([u32; 2], f64, bool)) -> Option<Rect>,
+    on: impl Fn(usize) -> Option<Rect>,
+    moved: impl FnOnce(Rect) -> Option<Rect>,
+) -> Option<Rect> {
+    match ink {
+        Ink::Path {
+            canvas,
+            grow,
+            inverts,
+        } => path((canvas, grow, inverts)),
+        Ink::All(ports) => ports
+            .iter()
+            .map(|&p| on(p))
+            .reduce(|a, b| Some(a?.intersect(b?)))
+            .flatten(),
+        Ink::Any(ports) => ports.iter().filter_map(|&p| on(p)).reduce(Rect::union),
+        Ink::Within(r) => Some(r),
+        Ink::Laid => {
+            let over = on(composite::OVER)?;
+            let shown = on(composite::MASK).map_or(over, |m| over.intersect(m));
+            Some(on(composite::UNDER).map_or(shown, |u| u.union(shown)))
+        }
+        Ink::Moved(port) => moved(on(port)?),
+        Ink::Nowhere => Some(Rect::new(0, 0, 0, 0)),
+    }
+}
+
+/// The part of `planned` that `marked` covers, or one clear pixel where that is
+/// nothing (no rectangle is empty, which a device cannot hold).
+fn part_or_pixel(marked: Rect, planned: Rect) -> Rect {
+    let part = marked.intersect(planned);
+    if part.is_empty() {
+        Rect::new(
+            planned.x,
+            planned.y,
+            planned.width.min(1),
+            planned.height.min(1),
+        )
+    } else {
+        part
+    }
+}
+
+/// The asked part of a whole picture.
+fn part_of(v: &Value, part: Rect, field: &str) -> Result<Value, PixlError> {
+    let Value::Image(img) = v else {
+        return Err(PixlError::invariant(field, "a whole value is no picture"));
+    };
+    Ok(Value::Image(ImageValue::cut(img, part)?))
+}
+
+/// Node `n`'s picture `r` at its own size, `own`, brought to a proxy's, `to`,
+/// and made on `out`; written over where it is `spent`.
+fn to_scale(
+    x: &mut Exec,
+    (n, uid, field): (usize, Uid, &str),
+    (own, to, out): (Rect, Rect, Rect),
+    (r, spent): (&Resident, bool),
+    cancel: Cancel,
+) -> Result<(Resident, ParityClass), PixlError> {
+    let (from, size) = ((own.width, own.height), (to.width, to.height));
+    let work = resized((0, r.shape), from, size, out, Resampler::Bilinear, field)?;
+    x.run(n, uid, field, out, work, &[r], &[spent], cancel)
 }
 
 /// The checks after a node (Pass 98): a raster value covers exactly its

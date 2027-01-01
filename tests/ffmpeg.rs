@@ -59,7 +59,7 @@ fn graph(kinds: Vec<NodeKind>) -> Graph {
             })
             .into_iter()
             .collect(),
-        kind,
+        kind: kind.into(),
         curves: Vec::new(),
     });
     let nodes: Vec<Node> = nodes.collect();

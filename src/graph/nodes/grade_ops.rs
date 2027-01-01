@@ -12,7 +12,7 @@ use crate::color::master::{EFFECTS_PEAK_NITS, WHITE_NITS};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
     Value, ValueType,
 };
 use crate::limits::Cap;
@@ -119,6 +119,23 @@ impl Op for GradeOps {
             .iter()
             .all(|op| matches!(op, GradeOp::Sharpen(s) if s.amount == 0.0))
             .then_some(0)
+    }
+
+    // The alpha is the input's, whatever the ops.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    // Only ops that read their own pixel. A spatial op reaches by a fraction
+    // of the frame, so it is asked on the largest one.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        let side = u32::from(u16::MAX);
+        let reach = grade_run::grade_reach_held(&self.grade(), "grade", side, side, None);
+        (reach.pixels == 0 && reach.measured.is_empty()).then_some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
     }
 
     fn exact(&self) -> bool {

@@ -482,7 +482,8 @@ fn opcode_lines(data: &[u8], mode: &RawMode) -> Result<Vec<DngOpcodeLine>, PixlE
                     resolution,
                     upright: true,
                 },
-            }),
+            })
+            .into(),
             curves: Vec::new(),
             inputs: Vec::new(),
         }],

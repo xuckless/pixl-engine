@@ -16,9 +16,12 @@
 //! order, or kept in integers).
 
 use std::any::Any;
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::thread::Thread;
 use std::time::Duration;
 
 use crate::error::PixlError;
@@ -541,6 +544,228 @@ where
     }
 }
 
+/// `f` of every item, in the items' order: as many runs as `work` units make
+/// at least `min_units` long each, on `threads`, every run taking the next item
+/// none has taken, so that uneven items even out. `f` is given its run's own
+/// scratch and the threads it may use for itself: all of them where there is
+/// one run.
+pub(crate) fn map_shared<T, S, R>(
+    items: &[T],
+    work: usize,
+    min_units: usize,
+    threads: &Threads,
+    f: impl Fn(&T, &mut S, usize) -> R + Sync,
+) -> Vec<R>
+where
+    T: Sync,
+    S: Default,
+    R: Send + 'static,
+{
+    let runs = runs_min(work, threads.workers(), min_units).min(items.len());
+    let within = if runs > 1 { 1 } else { threads.workers() };
+    let next = AtomicUsize::new(0);
+    let done = map_ranges_min(runs, 1, threads, |_, _| {
+        let mut scratch = S::default();
+        std::iter::from_fn(|| {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            items
+                .get(at)
+                .map(|item| (at, f(item, &mut scratch, within)))
+        })
+        .collect::<Vec<_>>()
+    });
+    let mut done: Vec<(usize, R)> = done.into_iter().flatten().collect();
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// How often a waiting [`Team`] thread looks again before it parks.
+const SPINS: u32 = 1 << 11;
+
+/// Wait for `ready`: spin briefly, then park. Whoever makes it ready unparks
+/// this thread afterwards.
+fn wait_until(ready: impl Fn() -> bool) {
+    for _ in 0..SPINS {
+        if ready() {
+            return;
+        }
+        std::hint::spin_loop();
+    }
+    while !ready() {
+        std::thread::park();
+    }
+}
+
+/// A pass's work, called with the member's number.
+type Share<'a> = &'a (dyn Fn(usize) + Sync + 'a);
+
+/// What a [`Team`]'s lead and its workers both see.
+struct Muster {
+    /// The number of the pass last posted.
+    pass: AtomicUsize,
+    /// That pass's work, on the lead's stack while the pass runs.
+    share: AtomicPtr<Share<'static>>,
+    /// Workers still in the pass.
+    busy: AtomicUsize,
+    /// No further pass will be posted.
+    over: AtomicBool,
+    /// What a worker's share panicked with.
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+/// A worker's life: each pass posted, until the team is over.
+fn serve(muster: &Muster, member: usize, lead: Thread) {
+    let mut seen = 0;
+    loop {
+        wait_until(|| {
+            muster.pass.load(Ordering::Acquire) != seen || muster.over.load(Ordering::Acquire)
+        });
+        if muster.over.load(Ordering::Acquire) {
+            return;
+        }
+        seen = muster.pass.load(Ordering::Acquire);
+        // SAFETY: the pointer was stored before `pass` was raised, and the
+        // lead keeps what it points at, and everything that borrows, alive
+        // until `busy` is 0, which is after this share has returned.
+        let share = unsafe { *muster.share.load(Ordering::Acquire) };
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| share(member))) {
+            match muster.panic.lock() {
+                Ok(mut first) => *first = Some(payload),
+                Err(poisoned) => *poisoned.into_inner() = Some(payload),
+            }
+        }
+        if muster.busy.fetch_sub(1, Ordering::AcqRel) == 1 {
+            lead.unpark();
+        }
+    }
+}
+
+/// Holds the lead in a pass until every worker has left it, on return and
+/// through a panic alike.
+struct Settle<'a>(&'a AtomicUsize);
+
+impl Drop for Settle<'_> {
+    fn drop(&mut self) {
+        wait_until(|| self.0.load(Ordering::Acquire) == 0);
+    }
+}
+
+/// Scoped workers kept for many short passes over borrowed data, for work
+/// that would otherwise start threads at every pass. The thread that made
+/// the team leads: it posts each pass, takes the first share and returns
+/// when all are done. Made by [`with_team`].
+pub(crate) struct Team<'a> {
+    muster: &'a Muster,
+    workers: Vec<Thread>,
+    /// The lead is the thread the workers wake: the team never leaves it.
+    stays: PhantomData<*const ()>,
+}
+
+impl Team<'_> {
+    /// Cut `data` into a run a member, each at least `min_units` long, call
+    /// `f(first, run)` on each, and give the largest of what they returned
+    /// (none below 0). One run is the lead's alone and wakes nobody. A
+    /// panic in any run resumes on the lead once all are done.
+    pub(crate) fn max_over<T: Send>(
+        &mut self,
+        data: &mut [T],
+        min_units: usize,
+        f: impl Fn(usize, &mut [T]) -> f64 + Sync,
+    ) -> f64 {
+        let units = data.len();
+        let runs = runs_min(units, self.workers.len() + 1, min_units);
+        if runs <= 1 {
+            return f(0, data);
+        }
+        let per = units.div_ceil(runs);
+        let base = AtomicPtr::new(data.as_mut_ptr());
+        // The bits of 0.0; of numbers none below 0, the larger has the
+        // larger bits.
+        let worst = AtomicU64::new(0);
+        self.post(&|member| {
+            let first = member * per;
+            if first >= units {
+                return;
+            }
+            // SAFETY: `first..first + len` lies in `data`, no two members
+            // share an index, and `data` stays mutably borrowed until
+            // `post` returns, after every member has finished.
+            let run = unsafe {
+                std::slice::from_raw_parts_mut(
+                    base.load(Ordering::Relaxed).add(first),
+                    per.min(units - first),
+                )
+            };
+            worst.fetch_max(f(first, run).to_bits(), Ordering::Relaxed);
+        });
+        f64::from_bits(worst.load(Ordering::Relaxed))
+    }
+
+    /// One pass: `share` on every member, this thread as member 0.
+    fn post(&mut self, share: Share<'_>) {
+        let muster = self.muster;
+        muster.share.store(
+            std::ptr::from_ref(&share)
+                .cast::<Share<'static>>()
+                .cast_mut(),
+            Ordering::Release,
+        );
+        muster.busy.store(self.workers.len(), Ordering::Release);
+        muster.pass.fetch_add(1, Ordering::Release);
+        for worker in &self.workers {
+            worker.unpark();
+        }
+        let settle = Settle(&muster.busy);
+        share(0);
+        drop(settle);
+        let panic = match muster.panic.lock() {
+            Ok(mut first) => first.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(payload) = panic {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+impl Drop for Team<'_> {
+    /// Let every worker go, so the scope can join them.
+    fn drop(&mut self) {
+        self.muster.over.store(true, Ordering::Release);
+        for worker in &self.workers {
+            worker.unpark();
+        }
+    }
+}
+
+/// Lead `f` with a [`Team`] of `members` threads (this one and `members − 1`
+/// scoped ones, joined before the call returns). Never a caller's [`Pool`]:
+/// a worker here waits between passes, which a pool's job must not.
+pub(crate) fn with_team<R>(members: usize, f: impl FnOnce(&mut Team) -> R) -> R {
+    let muster = Muster {
+        pass: AtomicUsize::new(0),
+        share: AtomicPtr::new(std::ptr::null_mut()),
+        busy: AtomicUsize::new(0),
+        over: AtomicBool::new(false),
+        panic: Mutex::new(None),
+    };
+    std::thread::scope(|scope| {
+        let muster = &muster;
+        // Dropped on the way out, also through a panic of a later spawn.
+        let mut team = Team {
+            muster,
+            workers: Vec::new(),
+            stays: PhantomData,
+        };
+        for member in 1..members {
+            let lead = std::thread::current();
+            let worker = scope.spawn(move || serve(muster, member, lead));
+            team.workers.push(worker.thread().clone());
+        }
+        f(&mut team)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,5 +988,32 @@ mod tests {
         // The last drop closes the queue and joins the workers; reaching
         // here at all is the assertion (a hang would stall the suite).
         drop(pool);
+    }
+
+    #[test]
+    fn a_team_runs_every_index_once_a_pass_and_survives_a_panic() {
+        // The lead's share panics, then a worker's.
+        for panics_at in [0usize, 75] {
+            let mut data = vec![0u32; 100];
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                with_team(4, |team| {
+                    for _ in 0..200 {
+                        let most = team.max_over(&mut data, 1, |first, run| {
+                            for v in run.iter_mut() {
+                                *v += 1;
+                            }
+                            (first + run.len()) as f64
+                        });
+                        assert_eq!(most, 100.0);
+                    }
+                    team.max_over(&mut data, 1, |first, _| {
+                        assert!(first != panics_at, "as asked");
+                        0.0
+                    });
+                })
+            }));
+            assert!(caught.is_err(), "share at {panics_at}");
+            assert!(data.iter().all(|&v| v == 200), "share at {panics_at}");
+        }
     }
 }

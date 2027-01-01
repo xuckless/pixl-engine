@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
 use crate::document::VectorStroke as Stroke;
-use crate::document::{ResolvedPaint, flatten, stroke_coverage, stroke_runs, validate_stroke};
+use crate::document::{ResolvedPaint, validate_stroke};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
+use crate::vector_tiles;
 
 /// The path's stroke band (`stroke.align` against the flattened outline,
 /// `stroke.width` pixels, dashes in widths, caps, an optional variable-width
@@ -44,6 +47,15 @@ impl Op for VectorStroke {
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
     }
+    fn ink(&self) -> Option<Ink> {
+        // The widest width bounds every cap, join and aligned band
+        // (`vector_tiles::Stroke::new`'s reach), a pixel past it.
+        Some(Ink::Path {
+            canvas: self.canvas,
+            grow: vector_tiles::widest(&self.stroke) + 1.0,
+            inverts: false,
+        })
+    }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(rect), Some(Value::Geometry(path))) = (cx.rect, inputs.one(0)) else {
             return Err(PixlError::invariant(&cx.field, "no geometry to stroke"));
@@ -54,11 +66,18 @@ impl Op for VectorStroke {
             &run_ctx(cx, self.canvas),
         )?;
         let (opacity, s) = (self.stroke.opacity, &self.stroke);
-        let runs = stroke_runs(&flatten(path), s)?;
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
-        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
-            stroke_coverage(p, &runs, s) * opacity
-        });
+        let view = (rect, proxy.per_canvas);
+        let tiled = vector_tiles::Stroke::new(
+            path.outline(),
+            s,
+            view,
+            &cx.threads,
+            cx.cancel,
+            &cx.field,
+            &mut vector_tiles::Scratch::default(),
+        )?;
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| tiled.coverage(p) * opacity);
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
     }
 }

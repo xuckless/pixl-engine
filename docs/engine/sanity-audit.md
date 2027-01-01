@@ -26,8 +26,8 @@ of the rows marked ✓); its line numbers are 27df207's.
   `convert`): `stage` (the node field `nodes[<uid>]`, or `grade`), `op` (the
   grade field path above, `None` outside the grade), `samples`, `check_us`
   (microseconds, the one µs field in a report). On the GPU the check runs on
-  the device after each GPU node and its counters are read before any readback
-  and at the end.
+  the device ("On a GPU session", below) and its counters are read before any
+  readback and at the end.
 - **A check never changes a sample.** One read-only pass on `par`: each
   run ORs the samples' exponent test (it vectorises); only a run with a
   hit is searched for its first bad sample.
@@ -43,8 +43,10 @@ of the rows marked ✓); its line numbers are 27df207's.
   grade of cheap ops shows the same milliseconds as a larger share: S1's
   look 2.24%, `sanity_cost.rs`' six-op grade 1.64%. A grade of only cheap
   ops could come near the 3% bar.
-- **On a GPU session the check runs on the device after every node**
-  ([graph.md](graph.md), "The GPU executor"): one kernel reads the node's
+- **On a GPU session the check runs on the device** ([graph.md](graph.md),
+  "The GPU executor") on each wanted output and each value a CPU node reads
+  back (on every node when validation is on), and on a cached value not yet
+  checked, in the first render that reads it: one kernel reads the node's
   buffer for the first sample that isn't a number (its index by `atomicMin`,
   so the same on every run), and a failure is `Invariant` naming the node,
   the pixel and the channel. Inside a grade node the ops run back to back, so
