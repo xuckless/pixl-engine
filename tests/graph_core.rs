@@ -997,8 +997,8 @@ fn a_source_is_read_once_over_zooms() {
     }
 }
 
-/// An outline, a path's own or one made of paths, is the same value at every
-/// scale, so what it was flattened to is made once.
+/// An outline, a path's own or one made of paths that a transform moved, is the
+/// same value at every scale, so what it was flattened to is made once.
 #[test]
 fn an_outline_is_kept_over_zooms() {
     let knot = |x: f32, y: f32| Knot {
@@ -1018,8 +1018,14 @@ fn an_outline_is_kept_over_zooms() {
     let group = PathGroup {
         meeting: PathMeeting::AsStated,
     };
+    let moved = NodeKind::Transform3(pixl_engine::graph::nodes::transform3::Transform3 {
+        translate: [3.0, 4.0, 0.0],
+        rotate: [0.0; 3],
+        scale: [1.5, 1.5, 1.0],
+        anchor: [0.0; 3],
+    });
     let cache = RenderCache::new(1 << 20);
-    for out in [1, 2] {
+    for out in [1, 2, 4] {
         let outline = |num| {
             let nodes = vec![
                 node(
@@ -1028,6 +1034,12 @@ fn an_outline_is_kept_over_zooms() {
                     &[],
                 ),
                 node(2, NodeKind::PathGroup(group.clone()), &[("paths", 1)]),
+                node(3, moved.clone(), &[]),
+                node(
+                    4,
+                    NodeKind::PathGroup(group.clone()),
+                    &[("paths", 2), ("transform", 3)],
+                ),
             ];
             let mut req = request(graph(nodes, out), Resources::empty());
             req.scale = Rational { num, den: 1 };

@@ -56,12 +56,14 @@ const RUN_LAYERS: usize = 8;
 const LEAF_KNOTS: usize = 64;
 
 /// A finished value (where it is: the CPU, the device, or both), its key,
-/// whether it varies with time, and what the cache keeps beside it.
+/// whether it varies with time and with the render's scale, and what the cache
+/// keeps beside it.
 #[derive(Clone)]
 struct Done {
     slot: Slot,
     key: NodeKey,
     varies: bool,
+    scales: bool,
     said: Said,
 }
 
@@ -220,6 +222,10 @@ struct Planned {
 /// What an instance's keys are made of, wherever it is asked for.
 struct Stands {
     varies: bool,
+    /// Whether the render's scale is part of what it is. Not of an outline, a
+    /// glyph run or a parameter made of such values alone: those are in canvas
+    /// pixels or none, so a zoom finds them as they were.
+    scales: bool,
     /// The device that makes it: 0 the CPU, else the session's number.
     device_id: u64,
     /// What its payload names outside itself (`RenderCache::outside`).
@@ -1093,18 +1099,31 @@ impl<'r> Run<'r> {
                     .filter_map(|s| s.param.as_ref())
                     .any(|d| d.varies)
                 || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
-            let device_id = match (req.placement.of(uid, i.op.output()), target) {
+            let out = i.op.output();
+            let pinned = cache.and_then(|c| c.pinned(uid));
+            // A plugin and a subgraph are told the scale.
+            let scales = !(out.is_parameter()
+                || matches!(out, ValueType::Geometry | ValueType::Glyphs))
+                || pinned.is_none()
+                    && (matches!(i.kind, "Plugin" | "Subgraph")
+                        || i.op.at_scale(scale).is_some()
+                        || i.srcs
+                            .iter()
+                            .filter_map(|s| s.param.as_ref())
+                            .any(|d| d.scales)
+                        || wired(i, &places[n]).any(|(_, m)| stood[m].scales));
+            let device_id = match (req.placement.of(uid, out), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
                 // A scene that holds a device's pictures is that session's.
                 (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
-            let pinned = cache.and_then(|c| c.pinned(uid));
             let outside = cache
                 .filter(|_| pinned.is_none())
                 .map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res));
             stood.push(Stands {
                 varies,
+                scales,
                 device_id,
                 outside,
                 pinned,
@@ -1148,8 +1167,8 @@ impl<'r> Run<'r> {
                       s: &Stands,
                       read: &[(usize, NodeKey)],
                       rect: Option<Rect>,
-                      scale: Rational,
                       inked: Option<usize>| {
+            let scale = if s.scales { scale } else { Rational::raw(1, 1) };
             key_on(s.device_id, i, s, read, rect, scale, inked)
         };
         // With a cache, what each node is wherever it is asked for, its still
@@ -1162,7 +1181,7 @@ impl<'r> Run<'r> {
                     Some((_, k)) => *k,
                     None => {
                         reads(n, &|m| stills[m], &mut read);
-                        key_of(i, s, &read, None, scale, None)
+                        key_of(i, s, &read, None, None)
                     }
                 };
                 stills.push(still);
@@ -1217,7 +1236,7 @@ impl<'r> Run<'r> {
             }
             let mut read = Vec::new();
             reads(n, &|m| stills[m], &mut read);
-            let key = key_of(i, s, &read, Some(all), scale, None);
+            let key = key_of(i, s, &read, Some(all), None);
             let beneath = || {
                 c.get(&key).is_some()
                     || asked != all
@@ -1263,9 +1282,7 @@ impl<'r> Run<'r> {
                     {
                         still
                     }
-                    Some(_) | None => {
-                        key_of(i, s, &read, rect[n], scale, trim[n].map(|_| round[n]))
-                    }
+                    Some(_) | None => key_of(i, s, &read, rect[n], trim[n].map(|_| round[n])),
                 },
             };
             let full = brought[n]
@@ -1631,8 +1648,6 @@ impl<'r> Run<'r> {
         let mut words: Vec<Option<Words>> = std::iter::repeat_with(|| None).take(len).collect();
         let held_words =
             |key: &NodeKey| -> Option<Arc<Filed>> { cache?.state(key)?.downcast::<Filed>().ok() };
-        // At a proxy scale, each outline's and glyph run's key at 1/1.
-        let mut canvas_keys: Vec<Option<NodeKey>> = vec![None; len];
         // The device's executor, when the placement names one and a value read
         // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
@@ -1790,9 +1805,9 @@ impl<'r> Run<'r> {
                         let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
                         pi.value = value.or(pi.value);
                     }
-                    reads(m, &|k| canvas_keys[k].unwrap_or(keys[k]), &mut read);
-                    let full = Rational::raw(1, 1);
-                    let path = key_of(i, &stood[m], &read, None, full, None);
+                    reads(m, &|k| keys[k], &mut read);
+                    let (s, full) = (&stood[m], Rational::raw(1, 1));
+                    let path = key_on(s.device_id, i, s, &read, None, full, None);
                     let job = InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0));
                     match job.and_then(|job| Ok((Grid::key(path, job.grid()?), job))) {
                         Ok((key, job)) => {
@@ -1834,22 +1849,7 @@ impl<'r> Run<'r> {
             }
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
-            // An outline is in canvas pixels and a glyph run has no size of
-            // the render's: each is also kept under its key at 1/1, as a
-            // source's whole picture is, so a zoom does not make it again.
-            let canvas = |t: ValueType| matches!(t, ValueType::Geometry | ValueType::Glyphs);
-            if cache.is_some()
-                && scale.num != scale.den
-                && canvas(i.op.output())
-                && stood[n].pinned.is_none()
-                && wired(i, of).all(|(_, m)| canvas_keys[m].is_some())
-            {
-                reads(n, &|m| canvas_keys[m].unwrap_or(keys[m]), &mut read);
-                let full = Rational::raw(1, 1);
-                canvas_keys[n] = Some(key_of(i, &stood[n], &read, None, full, None));
-                full_keys[n] = canvas_keys[n];
-            }
-            let (key, varies) = (keys[n], stood[n].varies);
+            let (key, varies, scales) = (keys[n], stood[n].varies, stood[n].scales);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();
             let mut detail: Option<Cow<'static, str>> = None;
@@ -2106,7 +2106,8 @@ impl<'r> Run<'r> {
                                             kept: cache.zip(first.or_else(|| {
                                                 (i.op.brings() == Brings::Whole).then(|| {
                                                     let full = Rational::raw(1, 1);
-                                                    key_of(i, &stood[n], &[], None, full, None)
+                                                    let s = &stood[n];
+                                                    key_on(s.device_id, i, s, &[], None, full, None)
                                                 })
                                             })),
                                             cache: req.cache.as_ref(),
@@ -2402,6 +2403,7 @@ impl<'r> Run<'r> {
                 slot,
                 key,
                 varies,
+                scales,
                 said,
             };
             if made.ty() != i.op.output() {

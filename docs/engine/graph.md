@@ -415,9 +415,10 @@ by tiles, for both devices: a pixel reads its tile's list.
   `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
   immutable, so never stale. The cache charges the outline when the value is
   put in, made or not: its chord count is told from the knots alone.
-- An outline is in canvas pixels, so a zoom does not make it again: at a proxy
-  scale every `Geometry` (and `Glyphs`) value made of such values alone is also
-  kept under its key at 1/1, and found there at any other scale.
+- An outline is in canvas pixels, so a zoom does not make it again: the key of a
+  `Geometry`, `Glyphs` or parameter value made of such values alone names no
+  scale, and every scale finds it. One read off a picture, a plugin's and a
+  subgraph's do name it.
 - What a composite draws from words alone (a fill, a stroke, a ramp) is made
   before the first picture: the outlines are flattened, and then the words of
   the paths the cache does not hold are filed, side by side on the caller's
