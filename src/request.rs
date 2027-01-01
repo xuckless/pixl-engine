@@ -2390,11 +2390,8 @@ impl LightLevel {
     }
 }
 
-/// Where precision went. Every conversion has one; read it rather than assuming
-/// a path was lossless. Everything here is something the engine itself did —
-/// deliberately absent is any "you matched the source" flag, because `convert`
-/// never re-probes its own input and cannot know; that comparison belongs to
-/// the caller, with `suggest_encode`.
+/// Where precision went in a [`crate::transcode`]: the one thing it can do
+/// to a sample is round it (a DNG's `apply_scaling`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LossReport {
@@ -2403,42 +2400,8 @@ pub struct LossReport {
     /// Bits per sample written.
     pub output_bits: u8,
     /// Roundings to integer between decode and encode, not counting the
-    /// encoder's own. 1 is the floor for any path that touches pixels; 0 means
-    /// nothing was rounded (a bitstream copy, or a Preserve at the source depth).
+    /// encoder's own: 0 for a bitstream copy.
     pub quantisations: u32,
-    /// The noise added before rounding.
-    pub dither: Dither,
-    /// Whether every pixel operation happened inside one `f32` excursion, so
-    /// `quantisations` is 1 by construction.
-    pub single_float_pass: bool,
-    /// The picture was resized.
-    pub resampled: bool,
-    /// How many times the picture was resampled through a geometric map
-    /// between decode and the resize: a lens correction's warp and a
-    /// straighten each count one. Each is a resample, not a rounding — both
-    /// happen inside the one float pass.
-    pub warps: u32,
-    /// The output has a different channel count from the decoded picture.
-    pub channels_changed: bool,
-    /// The output holds fewer bits per sample than the source.
-    pub depth_narrowed: bool,
-    /// The pixels were converted to another colour space or rendering.
-    pub colour_transformed: bool,
-    /// A grade ran.
-    pub graded: bool,
-    /// The encoder discards information.
-    pub lossy_encoder: bool,
-    /// The encoder stores chroma below full resolution.
-    pub chroma_subsampled: bool,
-    /// Pixels were estimated beyond what the file determines: a
-    /// reconstruction chose among the images the file allows (any
-    /// `JpegReconstruct` with iterations above 0), a model made detail up, or
-    /// a content-aware fill (`RetouchStep::Fill`) rebuilt a hole. A clone, a
-    /// heal and the eye fixes are the caller's edits and do not set it.
-    /// Precision above `source_bits` is then an estimate, not a reading. The
-    /// exact float decode (`iterations: 0`) is not synthesised: its extra
-    /// bits are the file's own arithmetic, left unrounded.
-    pub synthesised: bool,
 }
 
 impl LossReport {
@@ -2448,17 +2411,6 @@ impl LossReport {
             source_bits: bits,
             output_bits: bits,
             quantisations: 0,
-            dither: Dither::None,
-            single_float_pass: false,
-            resampled: false,
-            warps: 0,
-            channels_changed: false,
-            depth_narrowed: false,
-            colour_transformed: false,
-            graded: false,
-            lossy_encoder: false,
-            chroma_subsampled: false,
-            synthesised: false,
         }
     }
 }

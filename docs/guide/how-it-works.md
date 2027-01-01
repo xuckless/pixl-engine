@@ -58,16 +58,9 @@ in the report, not a guess.
 
 ## Rounded once, and it says so
 
-Every `convert` returns a `LossReport`:
-
-```
-loss: 16→8 bits, 1 rounding, one float pass, dithered
-```
-
-Source bits, output bits, **how many times the pixels were quantised to
-integers**, whether that happened inside a single float pass, and whether the
-encoder itself is lossy or subsamples chroma. A 16-bit RAW graded through three
-stages and written as 8-bit JPEG rounds **once**. Read the report; never assume.
+A render rounds once, straight to the output depth. A byte-exact `transcode`
+reports it in a `LossReport`: source bits, output bits and how many times the
+samples were rounded to integers (0 for a bitstream copy).
 
 When one rounding still isn't enough — a shallow sky gradient, say — `Dither::TriangularNoise { seed }`
 adds reproducible triangular-PDF noise at that single rounding. On the test

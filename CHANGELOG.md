@@ -50,6 +50,10 @@
 * A `Framing` node states `exif_orientation_reset`, and `EncodeFile` states `direct`
   (`null` for none).
 * `GainMapSpec::hdr_capacity_max` is `MapRange::Stated`'s `hdr_capacity_max`.
+* `LossReport` is `source_bits`, `output_bits` and `quantisations`: `dither`,
+  `single_float_pass`, `resampled`, `warps`, `channels_changed`, `depth_narrowed`,
+  `colour_transformed`, `graded`, `lossy_encoder`, `chroma_subsampled` and
+  `synthesised` are removed (none was ever set).
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.

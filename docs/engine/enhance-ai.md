@@ -99,7 +99,7 @@ the whole chain and the plan cuts its output):
 - The `Enhance` node's `NodeReport.detail` carries a `ModelStepReport` per
   model step (`model: ModelRan`, space, tiles, timings, clips,
   strength, conditioning). A model step estimates detail beyond what the file
-  holds; the graph report has no `LossReport.synthesised` flag.
+  holds; the graph report has no flag for it.
 
 **A region with a chain** is the full render cut, byte for byte: the
 chain runs as the `Enhance` node with `Reach::Whole` (it makes the whole
@@ -191,7 +191,7 @@ it: the rebuilt frame is in the cache.
   0.8 dB on q75 texture. `iterations: 0` is the exact float decode (libjpeg's
   planes within ±1). A reconstruction with iterations > 0 estimates detail
   beyond what the file determines; the graph report has no
-  `LossReport.synthesised` flag.
+  flag for it.
   24 MP, 8 threads: 5.8 s for 40 iterations, 742 MB peak RSS.
 
 ## Models (`src/ai/`) and generative upscaling

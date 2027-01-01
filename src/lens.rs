@@ -16,7 +16,7 @@
 //! operations, framing's straighten and crop, a region — and the normalised
 //! coordinates all of them use are fractions of that frame. Straighten and
 //! crop still resample after the grade; a lens correction with a straighten
-//! is two resamples, and `LossReport::warps` counts them.
+//! is two resamples.
 //!
 //! # The geometry, exactly
 //!

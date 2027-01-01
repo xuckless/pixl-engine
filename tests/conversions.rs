@@ -2879,8 +2879,7 @@ fn lossless_identity_round_trips_byte_exact() {
     })
     .unwrap();
     assert!(written_len(&report) > 0);
-    // The Y/Cb/Cr matrix is stated in the file; the graph report no longer
-    // carries a `LossReport` boolean for the matrix rounding.
+    // The Y/Cb/Cr matrix is stated in the file.
     assert_eq!(
         probe(Source::Path(out601))
             .unwrap()
