@@ -457,6 +457,8 @@ request with its own test.
 | Merging | HDR merge and focus stack say how much of each frame they used |
 | Frames | Camera log curves by name (Apple Log, S-Log3, V-Log, LogC). Planar RGB; Y410, `r210`; interlaced fields |
 | Camera colour | A per-camera accuracy table |
+- An empty line of laid text says its text begins after its line break, not at it
+  (`text/layout.rs`, `LaidLine::text`), so a caret placed by it is one letter late.
 
 ## Never
 
