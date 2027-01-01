@@ -41,7 +41,6 @@ use pixl_engine::graph::render::{
 };
 use pixl_engine::graph::{Graph, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -52,21 +51,6 @@ fn written_bytes(report: &ConvertGraphReport) -> Vec<u8> {
     match &report.written {
         Written::Bytes(bytes) => bytes.clone(),
         Written::File { path, .. } => std::fs::read(path).unwrap(),
-    }
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -97,7 +81,7 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
                     direct: None,
                     encode: Encode::Jpeg {
                         quality,
-                        subsampling: Subsampling::Quarter,
+                        subsampling: Subsampling::Yuv420,
                         optimize: true,
                         gain_map: None,
                     },
@@ -125,7 +109,7 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
             from: sink_uid,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.pixels.insert(
         "pixels".into(),
         Arc::new(CallerPixels {

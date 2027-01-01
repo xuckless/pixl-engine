@@ -138,7 +138,7 @@ fn layers() -> Vec<(&'static str, Value)> {
     };
     let varied = |cap: &str, dashes: Value, align: Value| {
         with(
-            stroke("Center", dashes),
+            stroke("Centre", dashes),
             json!({"cap": cap, "align": align, "dash_offset": 0.6, "paint": {"Pattern": {"source": image, "scale": [1.0, 1.0]}},
                 "width_profile": {"points": [[0.1, 0.5], [0.5, 2.0], [0.9, 0.5]]}}),
         )
@@ -196,7 +196,7 @@ fn layers() -> Vec<(&'static str, Value)> {
             "vector",
             layer(
                 "vector",
-                json!({"Vector": {"path": blob, "stroke": stroke("Center", json!([])),
+                json!({"Vector": {"path": blob, "stroke": stroke("Centre", json!([])),
             "fill": {"LinearGradient": {"stops": stops, "start": [20.0, 12.0], "end": [70.0, 50.0]}}}}),
             ),
         ),
@@ -206,7 +206,7 @@ fn layers() -> Vec<(&'static str, Value)> {
                 "vector_stack",
                 json!({"VectorStack": {"path": blob,
             "fills": [{"Solid": [0.1, 0.4, 0.3]}, {"RadialGradient": {"stops": stops, "centre": [45.0, 30.0], "radius": 25.0}}],
-            "strokes": [stroke("Outside", json!([])), stroke("Center", json!([2.0, 1.3]))]}}),
+            "strokes": [stroke("Outside", json!([])), stroke("Centre", json!([2.0, 1.3]))]}}),
             ),
         ),
         (
@@ -214,8 +214,8 @@ fn layers() -> Vec<(&'static str, Value)> {
             layer(
                 "strokes_varied",
                 json!({"VectorStack": {"path": open, "fills": [{"Pattern": {"source": image, "scale": [0.4, 0.7]}}], "strokes": [
-                    varied("Butt", json!([]), json!("Center")),
-                    varied("Square", json!([3.0, 0.8, 0.5, 0.8]), json!("Center"))]}}),
+                    varied("Butt", json!([]), json!("Centre")),
+                    varied("Square", json!([3.0, 0.8, 0.5, 0.8]), json!("Centre"))]}}),
             ),
         ),
         (

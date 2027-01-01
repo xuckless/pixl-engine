@@ -169,7 +169,7 @@ fn vector_rect_is_a_shape_group_with_path_fill_and_stroke() {
         width: 2.0,
         paint: VectorPaint::Solid([0.0, 0.0, 1.0]),
         opacity: 0.5,
-        align: StrokeAlign::Center,
+        align: StrokeAlign::Centre,
         cap: LineCap::Round,
         join: LineJoin::Miter,
         miter_limit: 4.0,
@@ -432,7 +432,10 @@ fn adjustment_and_text_on_path_are_skipped_with_hidden_nulls() {
                 },
                 size_px: 12.0,
                 colour: [1.0, 0.0, 0.0],
-                font: TextFont::Builtin,
+                font: TextFont::Resource {
+                    key: "made".to_string(),
+                    fallback_fonts: Vec::new(),
+                },
                 start_offset: 0.0,
             },
         )),
@@ -470,7 +473,10 @@ fn text_layer_is_ty5_with_minimal_document() {
                 at: [4.0, 6.0],
                 size_px: 20.0,
                 colour: [1.0, 0.0, 0.0],
-                font: TextFont::Builtin,
+                font: TextFont::Resource {
+                    key: "made".to_string(),
+                    fallback_fonts: Vec::new(),
+                },
                 frames: Vec::new(),
             },
         )),
@@ -515,7 +521,10 @@ fn malformed_time_range_is_refused_by_end() {
 fn zero_fps_is_refused_by_fps() {
     let c = comp("Bad", 10, 10, vec![solid("a", [0.0, 0.0, 0.0])]);
     let mut req = request(c);
-    req.fps = FrameRate::new(0, 1);
+    // Not made by `FrameRate::new`, which refuses it.
+    req.fps = FrameRate {
+        fps: Rational { num: 0, den: 1 },
+    };
     match export_lottie(req) {
         Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "fps"),
         other => panic!("expected InvalidRequest(fps), got {other:?}"),

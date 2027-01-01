@@ -20,7 +20,6 @@ use pixl_engine::graph::{
     Uid, Value, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -215,21 +214,6 @@ fn write_png(name: &str, img: &Image) -> String {
     path
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
     let uid = Uid(1);
     let graph = Graph {
@@ -248,7 +232,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
         graph,
@@ -518,7 +502,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
         },
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         },
@@ -530,13 +514,13 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
     let tagged = scratch("framing_exif_tagged.jpg");
     std::fs::write(&tagged, &tagged_bytes).unwrap();
     let info = probe(Source::Path(tagged.clone())).unwrap();
-    assert_eq!(info.orientation, 6, "the test file must say Rotate90");
+    assert_eq!(info.orientation, Some(6), "the test file must say Rotate90");
 
     let jpeg_request = |sink: &str, framing: Option<Framing>| ConvertRequest {
         input: InputFormat::Jpeg,
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         },
@@ -553,7 +537,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
     let report = convert(jpeg_request(
         &upright,
         Some(framing(
-            Orientation::from_exif(info.orientation).unwrap(),
+            Orientation::from_exif(info.orientation.unwrap()).unwrap(),
             0.0,
             None,
         )),
@@ -566,7 +550,8 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
     );
     let out = probe(Source::Path(upright.clone())).unwrap();
     assert_eq!(
-        out.orientation, 1,
+        out.orientation,
+        Some(1),
         "the pixels are upright, so the tag must say so"
     );
     let out_bytes = std::fs::read(&upright).unwrap();
@@ -594,7 +579,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
         Some(framing(Orientation::Normal, 0.0, None)),
     ))
     .unwrap();
-    assert_eq!(probe(Source::Path(still)).unwrap().orientation, 1);
+    assert_eq!(probe(Source::Path(still)).unwrap().orientation, Some(1));
     let detail = framing_detail(&report).expect("framing reports");
     assert!(detail.contains("exif_orientation_reset: true"), "{detail}");
 
@@ -602,7 +587,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
     let untouched = scratch("framing_exif_untouched.jpg");
     let report = convert(jpeg_request(&untouched, None)).unwrap();
     assert!(framing_detail(&report).is_none());
-    assert_eq!(probe(Source::Path(untouched)).unwrap().orientation, 6);
+    assert_eq!(probe(Source::Path(untouched)).unwrap().orientation, Some(6));
 }
 
 // ── Crop ─────────────────────────────────────────────────────────────────────
@@ -1500,7 +1485,7 @@ fn framed_samples(
             limits: None,
             cancel: None,
             cache: None,
-            resources: empty_resources(),
+            resources: Resources::empty(),
         })
         .unwrap_or_else(|e| panic!("{e:?}"));
         let img = match &report.outputs[0].1 {

@@ -46,10 +46,10 @@ pub fn call(name: &str, request: Json, objects: &Objects) -> Result<Reply, PixlE
     let row = CALLS
         .iter()
         .find(|c| c.name == name)
-        .ok_or_else(|| PixlError::invalid_public("call", format!("there is no call {name:?}")))?;
+        .ok_or_else(|| PixlError::invalid("call", format!("there is no call {name:?}")))?;
     let takes = |given: &str| row.takes.iter().any(|group| named(group, given));
     if let Some(extra) = objects.names().find(|n| !takes(n)) {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             extra,
             format!("{name} takes no object of this name"),
         ));

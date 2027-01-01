@@ -174,21 +174,6 @@ struct Render {
     raw: RawReport,
 }
 
-fn resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn written_bytes(report: &ConvertGraphReport) -> Vec<u8> {
     match &report.written {
         Written::Bytes(bytes) => bytes.clone(),
@@ -252,7 +237,7 @@ fn raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, PixlError> {
         limits: request.limits,
         cancel: request.cancel.clone(),
         cache: None,
-        resources: resources(),
+        resources: Resources::empty(),
     })
     .map_err(bare)?;
     match &report.outputs[0].1 {
@@ -384,7 +369,7 @@ fn develop(r: ConvertRequest) -> Render {
         };
         let mut files = HashMap::new();
         files.insert("src".into(), Arc::new(bytes));
-        let mut res = resources();
+        let mut res = Resources::empty();
         res.files = files;
         let token = r.cancel.clone().unwrap_or_else(CancelToken::new);
         let roi = r

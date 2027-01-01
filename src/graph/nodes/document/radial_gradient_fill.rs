@@ -8,8 +8,8 @@ use crate::error::PixlError;
 use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
 /// A ramp through `stops` from `centre` out to `radius` canvas pixels
-/// (clamped past it), alpha 1, linear PixlRGB. A radius of 0 paints the
-/// first stop. Stops as on `LinearGradientFill`.
+/// (clamped past it), alpha 1, linear PixlRGB. Stops as on
+/// `LinearGradientFill`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -20,7 +20,7 @@ pub struct RadialGradientFill {
     pub stops: Vec<GradientStopPaint>,
     /// Position 0 of the ramp, in canvas pixels.
     pub centre: [f32; 2],
-    /// Pixels, finite and not negative.
+    /// Pixels, finite and above 0.
     pub radius: f32,
 }
 
@@ -33,11 +33,8 @@ impl Op for RadialGradientFill {
     }
     fn validate(&self) -> Result<(), PixlError> {
         check_canvas(self.canvas)?;
-        if !self.radius.is_finite() || self.radius < 0.0 {
-            return Err(PixlError::invalid(
-                "radius",
-                "must be finite and not negative",
-            ));
+        if !self.radius.is_finite() || self.radius <= 0.0 {
+            return Err(PixlError::invalid("radius", "must be finite and above 0"));
         }
         validate_stops(&self.stops, "stops")
     }

@@ -194,7 +194,7 @@ impl Maker for Holds {
     }
     fn accepts(&self, ask: &Ask) -> Result<(), PixlError> {
         if ask.words.is_empty() {
-            return Err(PixlError::invalid_public("words", "none"));
+            return Err(PixlError::invalid("words", "none"));
         }
         Ok(())
     }

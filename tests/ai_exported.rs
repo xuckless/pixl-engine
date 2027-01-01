@@ -193,7 +193,7 @@ fn jpeg_of(clean: &Image, quality: u8) -> Vec<u8> {
     let mut r = request(png_of(clean), InputFormat::Png);
     r.encode = Encode::Jpeg {
         quality,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     };

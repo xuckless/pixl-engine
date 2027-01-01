@@ -164,7 +164,7 @@ pub enum FrameSiting {
     /// On the upper left sample: HDR and UHD broadcast (H.273's 2).
     TopLeft,
     /// In the middle of the four: JPEG and MPEG-1 (H.273's 1).
-    Center,
+    Centre,
 }
 
 /// How far chroma is halved.
@@ -173,14 +173,14 @@ pub enum FrameSiting {
 #[serde(deny_unknown_fields)]
 pub enum FrameChroma {
     /// 4:4:4: a sample for every pixel.
-    Full,
+    Yuv444,
     /// 4:2:2: half as many across.
-    Half {
+    Yuv422 {
         /// Where each chroma sample sits across its row.
         siting: RowSiting,
     },
     /// 4:2:0: half as many across and down. An odd side rounds up.
-    Quarter {
+    Yuv420 {
         /// Where each chroma sample sits among its four luma samples.
         siting: FrameSiting,
     },
@@ -258,8 +258,8 @@ impl YuvPlanes {
             | YuvPlanes::CrCb { chroma } => chroma,
             YuvPlanes::Yuyv { siting }
             | YuvPlanes::Uyvy { siting }
-            | YuvPlanes::V210 { siting } => FrameChroma::Half { siting },
-            YuvPlanes::Uyva => FrameChroma::Full,
+            | YuvPlanes::V210 { siting } => FrameChroma::Yuv422 { siting },
+            YuvPlanes::Uyva => FrameChroma::Yuv444,
         }
     }
 }
@@ -556,21 +556,21 @@ impl FrameLayout {
 /// Chroma's columns and rows for a `w × h` picture.
 fn chroma_size(chroma: FrameChroma, w: u64, h: u64) -> (u64, u64) {
     match chroma {
-        FrameChroma::Full => (w, h),
-        FrameChroma::Half { .. } => (w.div_ceil(2), h),
-        FrameChroma::Quarter { .. } => (w.div_ceil(2), h.div_ceil(2)),
+        FrameChroma::Yuv444 => (w, h),
+        FrameChroma::Yuv422 { .. } => (w.div_ceil(2), h),
+        FrameChroma::Yuv420 { .. } => (w.div_ceil(2), h.div_ceil(2)),
     }
 }
 
 /// What a halved side does: whether the sample sits on the first of its two.
 fn halved(chroma: FrameChroma) -> [Option<bool>; 2] {
     match chroma {
-        FrameChroma::Full => [None, None],
-        FrameChroma::Half { siting } => [Some(siting == RowSiting::Left), None],
-        FrameChroma::Quarter { siting } => match siting {
+        FrameChroma::Yuv444 => [None, None],
+        FrameChroma::Yuv422 { siting } => [Some(siting == RowSiting::Left), None],
+        FrameChroma::Yuv420 { siting } => match siting {
             FrameSiting::Left => [Some(true), Some(false)],
             FrameSiting::TopLeft => [Some(true), Some(true)],
-            FrameSiting::Center => [Some(false), Some(false)],
+            FrameSiting::Centre => [Some(false), Some(false)],
         },
     }
 }
@@ -1017,7 +1017,7 @@ mod tests {
     use crate::color::ColorSpaceRef;
 
     const ONE: Threads = Threads::Scoped(1);
-    const LEFT: FrameChroma = FrameChroma::Quarter {
+    const LEFT: FrameChroma = FrameChroma::Yuv420 {
         siting: FrameSiting::Left,
     };
 
@@ -1093,7 +1093,7 @@ mod tests {
             (YuvMatrix::Bt601, [0.0, 0.0, 1.0], [41, 240, 110]),
         ];
         let full = YuvPlanes::Planar {
-            chroma: FrameChroma::Full,
+            chroma: FrameChroma::Yuv444,
         };
         for (matrix, rgb, codes) in rows {
             let layout = yuv(full, FrameSample::U8, SignalRange::Limited, matrix);
@@ -1120,14 +1120,14 @@ mod tests {
             .collect();
         let cb = |x: f32, y: f32| line(x, y) * (1.0 - kb) / (2.0 * (1.0 - kb));
         let _ = kr;
-        let half = |siting| FrameChroma::Half { siting };
-        let quarter = |siting| FrameChroma::Quarter { siting };
+        let half = |siting| FrameChroma::Yuv422 { siting };
+        let quarter = |siting| FrameChroma::Yuv420 { siting };
         for (chroma, dx, dy) in [
             (half(RowSiting::Left), 0.0, None),
             (half(RowSiting::Middle), 0.5, None),
             (quarter(FrameSiting::Left), 0.0, Some(0.5)),
             (quarter(FrameSiting::TopLeft), 0.0, Some(0.0)),
-            (quarter(FrameSiting::Center), 0.5, Some(0.5)),
+            (quarter(FrameSiting::Centre), 0.5, Some(0.5)),
         ] {
             let layout = yuv(
                 YuvPlanes::Planar { chroma },
@@ -1179,7 +1179,7 @@ mod tests {
         let ten = FrameSample::Low { bits: 10 };
         let p010 = FrameSample::High { bits: 10 };
         let siting = RowSiting::Left;
-        let half = FrameChroma::Half { siting };
+        let half = FrameChroma::Yuv422 { siting };
         let groups: [Vec<(YuvPlanes, FrameSample)>; 3] = [
             vec![
                 (YuvPlanes::Planar { chroma: LEFT }, ten),
@@ -1196,7 +1196,7 @@ mod tests {
             vec![
                 (
                     YuvPlanes::Planar {
-                        chroma: FrameChroma::Full,
+                        chroma: FrameChroma::Yuv444,
                     },
                     ten,
                 ),

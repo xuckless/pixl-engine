@@ -10,7 +10,6 @@ use pixl_engine::graph::render::{
 };
 use pixl_engine::graph::{Graph, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -248,7 +247,7 @@ fn png() -> Encode {
 fn jpeg(quality: u8) -> Encode {
     Encode::Jpeg {
         quality,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: None,
     }
@@ -259,7 +258,7 @@ fn avif(lossless: bool) -> Encode {
         quality: 90,
         lossless,
         bit_depth: 10,
-        chroma: Chroma::Full,
+        chroma: Chroma::Yuv444,
         speed: 9,
         matrix: if lossless {
             YCbCrMatrix::Identity
@@ -433,18 +432,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    };
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));
@@ -1126,7 +1114,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
         quality: 80,
         lossless: false,
         bit_depth: 10,
-        chroma: Chroma::Half,
+        chroma: Chroma::Yuv420,
         speed: 9,
         matrix: YCbCrMatrix::Bt709,
         gain_map: None,
@@ -1136,7 +1124,7 @@ fn a_rebuilt_lossy_file_never_passes_the_ceiling() {
     };
     let jpeg_q90 = Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: true,
         gain_map: None,
     };
@@ -1517,7 +1505,7 @@ fn the_master_refuses_by_name() {
     );
     let mapped = Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: Some(GainMapEncode {
             scale: 2,

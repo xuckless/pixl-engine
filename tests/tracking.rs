@@ -14,7 +14,9 @@ use pixl_engine::graph::nodes::motion::planar_track::PlanarTrack;
 use pixl_engine::graph::nodes::motion::stabilise::Stabilise;
 use pixl_engine::graph::nodes::time::frame_source_read::FrameSourceRead;
 use pixl_engine::graph::query::GraphView;
-use pixl_engine::graph::{Frame, FrameProvider, Graph, NodeKind, Op, Uid, Value};
+use pixl_engine::graph::{
+    Frame, FrameProvider, Graph, NodeKind, Op, Resources, Uid, Value,
+};
 use pixl_engine::{Cicp, Depth, Image, Meta, PixlError, Time};
 
 const SIDE_PX: u32 = 48;
@@ -82,7 +84,7 @@ fn stabilise_corrects_toward_the_moving_average_of_the_path() {
             nodes: vec![node(1, read, &[]), node(2, steady, &[("frames", 1)])],
             outputs: Vec::new(),
         };
-        let mut res = resources();
+        let mut res = Resources::empty();
         res.frame_sources
             .insert("f".into(), Arc::new(Shaken { shifts }));
         let at = Time {
@@ -118,7 +120,7 @@ fn a_transported_mask_moves_part_way_to_the_warped_one() {
         ],
         outputs: Vec::new(),
     };
-    let mut res = resources();
+    let mut res = Resources::empty();
     let shaken = Shaken { shifts: [0, 3, 3] };
     res.frame_sources.insert("f".into(), Arc::new(shaken));
     let view = GraphView::new(&graph, &res);

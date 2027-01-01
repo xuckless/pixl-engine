@@ -24,13 +24,8 @@ pub enum ProcessInk {
 
 /// The neutral density of each process ink at full coverage: the standard
 /// SWOP-era figures a trapping rule starts from (Y 0.16, M 0.40, C 0.61,
-/// K 1.70). Darker inks have the higher number.
-const PROCESS_DENSITY: [(ProcessInk, f32); 4] = [
-    (ProcessInk::Cyan, 0.61),
-    (ProcessInk::Magenta, 0.40),
-    (ProcessInk::Yellow, 0.16),
-    (ProcessInk::Black, 1.70),
-];
+/// K 1.70). Darker inks have the higher number. In [`ProcessInk`]'s order.
+const PROCESS_DENSITY: [f32; 4] = [0.61, 0.40, 0.16, 1.70];
 
 /// The most neutral density any ink is taken to have.
 const MAX_DENSITY: f32 = 2.0;
@@ -38,10 +33,7 @@ const MAX_DENSITY: f32 = 2.0;
 impl ProcessInk {
     /// The ink's neutral density at full coverage.
     pub fn density(self) -> f32 {
-        PROCESS_DENSITY
-            .iter()
-            .find(|(i, _)| *i == self)
-            .map_or(0.0, |(_, d)| *d)
+        PROCESS_DENSITY[self as usize]
     }
     /// The plate's letter: `C`, `M`, `Y` or `K`.
     pub fn name(self) -> &'static str {
@@ -123,8 +115,8 @@ impl SpotColour {
             }
             SpotAlternate::Cmyk(c) => PROCESS_DENSITY
                 .iter()
-                .zip([c[0], c[1], c[2], c[3]])
-                .map(|((_, nd), amount)| nd * amount)
+                .zip(c)
+                .map(|(nd, amount)| nd * amount)
                 .sum(),
         };
         d.clamp(0.0, MAX_DENSITY)

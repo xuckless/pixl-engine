@@ -154,9 +154,9 @@ pub(crate) struct Made {
     /// The decoder turned the frame upright (a HEIF's `irot`/`imir`), so a
     /// render resets the EXIF orientation as one from the original does.
     pub decoded_upright: bool,
-    /// The lens resampled the frame (`LossReport::warps`).
+    /// The lens resampled the frame.
     pub warped: bool,
-    /// The enhance chain made pixels up (`LossReport::synthesised`).
+    /// The enhance chain made pixels up.
     pub synthesised: bool,
     /// The frame's metadata at the seam: the original's blocks and
     /// description, its EXIF as decoded (a render resets the orientation

@@ -11,21 +11,6 @@ use pixl_engine::graph::render::Resources;
 use pixl_engine::graph::{Graph, Input, Node, NodeKind, Uid, Value};
 use pixl_engine::*;
 
-pub fn resources() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 /// A picture of `w × h` to measure: layout reads only its size.
 pub fn picture(w: u32, h: u32) -> Arc<Image> {
     Arc::new(Image {
@@ -60,7 +45,7 @@ pub fn value(nodes: Vec<Node>, uid: u128) -> Result<Value, PixlError> {
         nodes,
         outputs: Vec::new(),
     };
-    GraphView::new(&graph, &resources()).value(Uid(uid), Time::ZERO)
+    GraphView::new(&graph, &Resources::empty()).value(Uid(uid), Time::ZERO)
 }
 
 pub fn corner(x: f32, y: f32) -> Knot {

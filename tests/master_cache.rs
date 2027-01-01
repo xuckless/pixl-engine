@@ -59,21 +59,6 @@ fn detail_shape(detail: &str) -> (u32, u32, u8) {
     )
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 fn render_graph(
     graph: Graph,
     outputs: Vec<String>,
@@ -150,7 +135,7 @@ fn mc_encode_f32(
             from: sink_uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("original".into(), std::sync::Arc::new(Vec::new()));
@@ -194,7 +179,7 @@ fn mc_decode_f32(
             from: uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), std::sync::Arc::new(cache.to_vec()));
@@ -295,7 +280,7 @@ fn png() -> Encode {
 fn jpeg() -> Encode {
     Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: None,
     }
@@ -891,7 +876,7 @@ fn an_exif_orientation_survives_the_cache() {
     let (resumed, _) = written(from_cache(&base, &cache));
     assert_eq!(
         probe(Source::Bytes(original.clone())).unwrap().orientation,
-        6
+        Some(6)
     );
     assert!(original == resumed);
 }
@@ -1330,7 +1315,7 @@ fn preview_times_at_2048_measured() {
         quality,
         lossless: false,
         bit_depth: 10,
-        chroma: Chroma::Half,
+        chroma: Chroma::Yuv420,
         speed,
         matrix: YCbCrMatrix::Bt2020Ncl,
         gain_map: None,

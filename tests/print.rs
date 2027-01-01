@@ -10,14 +10,14 @@
 #[path = "common/graph.rs"]
 mod graph;
 
-use graph::{node, resources};
+use graph::node;
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::nodes::planes::mask_raster::MaskRaster;
 use pixl_engine::graph::nodes::print::cmyk_separations::CmykSeparations;
 use pixl_engine::graph::nodes::print::plates::{PlateInk, PlatesValue, SpotAlternate, SpotColour};
 use pixl_engine::graph::nodes::print::preflight::{Preflight, ResolutionCheck};
-use pixl_engine::graph::{Graph, Node, NodeKind, Uid, Value};
+use pixl_engine::graph::{Graph, Node, NodeKind, Resources, Uid, Value};
 use pixl_engine::*;
 use std::sync::Arc;
 
@@ -181,7 +181,7 @@ fn run(
     profile: Vec<u8>,
     threads: u32,
 ) -> Result<Value, PixlError> {
-    let mut res = resources();
+    let mut res = Resources::empty();
     for (key, bytes) in [("picture", picture), ("other", other), ("profile", profile)] {
         res.files.insert(key.to_string(), Arc::new(bytes));
     }
@@ -241,6 +241,8 @@ fn white_separates_to_no_ink_and_black_to_heavy_cmy() {
     let p = plates(rgb(&[255, 255, 255, 0, 0, 0]), 2);
     assert_eq!((p.rect.width, p.rect.height), (2, 1));
     let names: Vec<&str> = p.plates.iter().map(|p| p.ink.name()).collect();
+    let densities: Vec<f32> = p.plates.iter().map(|p| p.ink.density()).collect();
+    assert_eq!(densities, [0.61, 0.40, 0.16, 1.70]);
     assert_eq!(names, ["C", "M", "Y", "K"]);
     for plate in &p.plates {
         assert_eq!(plate.samples.len(), 2);

@@ -89,7 +89,7 @@ impl Maker for Squares {
                 ..
             }
         ) {
-            return Err(PixlError::invalid_public("task", "makes picture layers"));
+            return Err(PixlError::invalid("task", "makes picture layers"));
         }
         Ok(())
     }
@@ -187,18 +187,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
             value: serde_json::json!(0.5),
         }],
     )?;
-    let mut resources = Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    };
+    let mut resources = Resources::empty();
     placed.supply(&mut resources);
     let report = render(RenderRequest {
         graph: edited,

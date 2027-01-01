@@ -31,7 +31,7 @@
 //!   of the curves themselves (at their extrema, not their control points),
 //!   every subpath whatever its op, not clipped to the canvas. A stroke adds
 //!   its reach on every side: its widest width (`width` × the profile's
-//!   largest multiplier) times 0, ½ or 1 for an `Inside`, `Center` or
+//!   largest multiplier) times 0, ½ or 1 for an `Inside`, `Centre` or
 //!   `Outside` closed subpath, ½ for an open or dashed one (× √2 for an open
 //!   one with square caps); a mitre's point past that is not counted. A text
 //!   painter hugs its laid lines; an inverted fill, and any
@@ -523,7 +523,7 @@ fn shape_box(path: &VectorPath, stroke: Option<&VectorStroke>) -> Option<[f64; 4
             if !ends && s.dashes.is_empty() {
                 match s.align {
                     StrokeAlign::Inside => 0.0,
-                    StrokeAlign::Center => width / 2.0,
+                    StrokeAlign::Centre => width / 2.0,
                     StrokeAlign::Outside => width,
                 }
             } else {

@@ -1498,11 +1498,11 @@ mod tests {
     #[test]
     fn the_photoshop_ops_plan_as_their_kernels() {
         use crate::color::grade::{
-            GradientMap, GradientStop, Levels, MotionBlur, Posterize, SelectiveAdjustment,
-            SelectiveColor, SelectiveColour, Threshold,
+            ColourFamily, GradientMap, GradientStop, Levels, MotionBlur, Posterize,
+            SelectiveAdjustment, SelectiveColor, Threshold,
         };
         let adj = |cyan: f32| SelectiveAdjustment {
-            colour: SelectiveColour::Reds,
+            colour: ColourFamily::Reds,
             cyan,
             magenta: 0.0,
             yellow: 0.0,

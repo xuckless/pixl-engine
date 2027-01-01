@@ -15,9 +15,9 @@ pub(crate) fn header(data: &[u8], what: &str) -> Result<Header, PixlError> {
         height: header.height as u32,
         // 4:4:0, 4:1:1 and 4:4:1 decode fine but no `Encode::Jpeg` writes them.
         subsampling: match header.subsamp {
-            turbojpeg::Subsamp::None => Some(Subsampling::None),
-            turbojpeg::Subsamp::Sub2x1 => Some(Subsampling::Half),
-            turbojpeg::Subsamp::Sub2x2 => Some(Subsampling::Quarter),
+            turbojpeg::Subsamp::None => Some(Subsampling::Yuv444),
+            turbojpeg::Subsamp::Sub2x1 => Some(Subsampling::Yuv422),
+            turbojpeg::Subsamp::Sub2x2 => Some(Subsampling::Yuv420),
             turbojpeg::Subsamp::Gray => Some(Subsampling::Grey),
             _ => None,
         },
@@ -86,9 +86,9 @@ pub(crate) fn compress(
     compressor
         .set_subsamp(match (subsampling, channels) {
             (_, 1) | (Subsampling::Grey, _) => turbojpeg::Subsamp::Gray,
-            (Subsampling::None, _) => turbojpeg::Subsamp::None,
-            (Subsampling::Half, _) => turbojpeg::Subsamp::Sub2x1,
-            (Subsampling::Quarter, _) => turbojpeg::Subsamp::Sub2x2,
+            (Subsampling::Yuv444, _) => turbojpeg::Subsamp::None,
+            (Subsampling::Yuv422, _) => turbojpeg::Subsamp::Sub2x1,
+            (Subsampling::Yuv420, _) => turbojpeg::Subsamp::Sub2x2,
         })
         .map_err(failed)?;
     compressor.set_optimize(optimize).map_err(failed)?;

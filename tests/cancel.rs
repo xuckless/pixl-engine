@@ -231,21 +231,6 @@ fn measure_graph() -> Graph {
     }
 }
 
-fn resources() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 #[test]
 fn a_token_cancelled_before_the_call_stops_it_before_a_byte_is_read() {
     let token = CancelToken::new();
@@ -304,7 +289,7 @@ fn a_token_cancelled_before_the_call_stops_it_before_a_byte_is_read() {
         limits: None,
         cancel: Some(token),
         cache: None,
-        resources: resources(),
+        resources: Resources::empty(),
     });
     assert_eq!(cancelled_at(report), format!("nodes[{}]", Uid(1)));
 }

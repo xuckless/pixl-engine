@@ -44,7 +44,6 @@ use pixl_engine::graph::{
 };
 use pixl_engine::*;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -1069,18 +1068,7 @@ fn the_subject_model_at_1024() {
         limits: None,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        },
+        resources: Resources::empty(),
     })
     .expect("render");
     let s = match &report.outputs[0].1 {

@@ -228,13 +228,13 @@ impl GraphBuilder {
                 )
             }
             (Some(_), _) => {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     "raw",
                     format!("a RAW mode reads InputFormat::Raw, not {input:?}"),
                 ));
             }
             (None, InputFormat::Raw) => {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     "raw",
                     "a RAW source needs its mode",
                 ));
@@ -337,16 +337,10 @@ impl GraphBuilder {
             cancel: None,
             cache: None,
             resources: Resources {
-                stills: HashMap::new(),
                 plugins,
-                frame_sources: HashMap::new(),
-                audio_sources: HashMap::new(),
                 files: self.files,
                 model_sessions: sessions,
-                fonts: HashMap::new(),
-                gpu_frames: HashMap::new(),
-                meshes: HashMap::new(),
-                pixels: HashMap::new(),
+                ..Resources::empty()
             },
         })
     }
@@ -791,7 +785,7 @@ pixl convert <in> <out> --input <fmt> --encode <enc> [options]
 fn run_benchmark(args: &[String]) -> Result<(), PixlError> {
     let models: Vec<&String> = args.iter().take_while(|a| !a.starts_with("--")).collect();
     if models.is_empty() {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "model",
             "benchmark needs at least one model",
         ));
@@ -833,7 +827,7 @@ fn run_benchmark(args: &[String]) -> Result<(), PixlError> {
             };
             let value = ConditionValue::Stated {
                 value: value.parse().map_err(|_| {
-                    PixlError::invalid_public("--condition", format!("not a number: {spec}"))
+                    PixlError::invalid("--condition", format!("not a number: {spec}"))
                 })?,
             };
             conditioning.push(match name {
@@ -941,7 +935,7 @@ fn run_benchmark(args: &[String]) -> Result<(), PixlError> {
 fn run_suggest(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "suggest needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "suggest needs a file"))?;
     let threads: u32 = num(args, "--threads", 4);
     let info = probe(Source::Path(path.clone()))?;
     if let Some(j) = &info.jpeg {
@@ -996,7 +990,7 @@ fn run_suggest(args: &[String]) -> Result<(), PixlError> {
     }
     if let Some(d) = &info.dng {
         println!(
-            "dng         {} {}{}{}, baseline exposure {:+.3}, forward matrix {}, opcodes {:?} {:?} {:?}",
+            "dng         {} {}{}{}, baseline exposure {:+.3?}, forward matrix {}, opcodes {:?} {:?} {:?}",
             d.version,
             d.compression,
             if d.linear { ", linear" } else { "" },
@@ -1041,7 +1035,7 @@ fn run_suggest(args: &[String]) -> Result<(), PixlError> {
 fn run_analyze(args: &[String]) -> Result<(), PixlError> {
     for name in ["--focus", "--focus-mask", "--orientation-bins", "--phash"] {
         if present(args, name) || flag(args, name).is_some() {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 name,
                 "focus, perceptual hash and weights were deleted with analyze; the graph's Measure has no such node",
             ));
@@ -1049,7 +1043,7 @@ fn run_analyze(args: &[String]) -> Result<(), PixlError> {
     }
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "analyze needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "analyze needs a file"))?;
     // The CLI is the caller, so it may sniff; the engine still gets an explicit format.
     let info = probe(Source::Path(path.clone()))?;
     let raw = match (info.input, flag(args, "--raw")) {
@@ -1061,7 +1055,7 @@ fn run_analyze(args: &[String]) -> Result<(), PixlError> {
     if let Some(h) = &hdr
         && h.reference_white_nits != 203.0
     {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "--hdr-white",
             "the graph's 1.0 is 203 cd/m² — state 203",
         ));
@@ -1147,7 +1141,7 @@ fn flags<'a>(args: &'a [String], name: &str) -> Vec<&'a str> {
 fn run_measure_mask(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("mask", "measure-mask needs a 16-bit PNG"))?;
+        .ok_or_else(|| PixlError::invalid("mask", "measure-mask needs a 16-bit PNG"))?;
     let mask_info = probe(Source::Path(path.clone()))?;
     let (mw, mh) = (mask_info.width, mask_info.height);
     let threshold = num(args, "--threshold", 0.5f32);
@@ -1163,7 +1157,7 @@ fn run_measure_mask(args: &[String]) -> Result<(), PixlError> {
         };
         let info = probe(Source::Path(p.to_string()))?;
         if (info.width, info.height) != (mw, mh) {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 &format!("compare[{i}]"),
                 format!(
                     "{}x{} does not match the mask's {}x{}",
@@ -1177,7 +1171,7 @@ fn run_measure_mask(args: &[String]) -> Result<(), PixlError> {
         Some(p) => {
             let info = probe(Source::Path(p.to_string()))?;
             if (info.width, info.height) != (mw, mh) {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     "depth",
                     format!(
                         "{}x{} does not match the mask's {}x{}",
@@ -2177,7 +2171,7 @@ fn overlay_from_flags(args: &[String]) -> Result<Option<Vec<Overlay>>, PixlError
     };
     let parts: Vec<&str> = spec.split(',').collect();
     let [path, x, y, width, opacity] = parts.as_slice() else {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "--overlay",
             "expects <png>,<x>,<y>,<width>,<opacity>",
         ));
@@ -2324,17 +2318,17 @@ fn reconstruct_from_flags(args: &[String]) -> Result<Option<EnhanceStep>, PixlEr
     };
     let iterations = n
         .parse()
-        .map_err(|_| PixlError::invalid_public("--reconstruct", "expects a whole number"))?;
+        .map_err(|_| PixlError::invalid("--reconstruct", "expects a whole number"))?;
     let second_order = match flag(args, "--second-order") {
         Some(a) => a
             .parse()
-            .map_err(|_| PixlError::invalid_public("--second-order", "expects a number"))?,
+            .map_err(|_| PixlError::invalid("--second-order", "expects a number"))?,
         None => 0.5,
     };
     let fidelity = match flag(args, "--fidelity") {
         Some(m) => m
             .parse()
-            .map_err(|_| PixlError::invalid_public("--fidelity", "expects a number"))?,
+            .map_err(|_| PixlError::invalid("--fidelity", "expects a number"))?,
         None => 500.0,
     };
     let chroma = match flag(args, "--recon-chroma") {
@@ -2348,7 +2342,7 @@ fn reconstruct_from_flags(args: &[String]) -> Result<Option<EnhanceStep>, PixlEr
                     epsilon: e.parse().unwrap_or(f32::NAN),
                 }),
                 _ => {
-                    return Err(PixlError::invalid_public(
+                    return Err(PixlError::invalid(
                         "--recon-chroma",
                         "expects triangle or guided:<radius>:<epsilon>",
                     ));
@@ -2382,7 +2376,7 @@ fn limit_from_flags(args: &[String]) -> HdrLimit {
 
 fn print_profile(p: &CameraProfile) -> Result<(), PixlError> {
     let json = serde_json::to_string_pretty(p)
-        .map_err(|e| PixlError::invalid_public("--profile-json", e.to_string()))?;
+        .map_err(|e| PixlError::invalid("--profile-json", e.to_string()))?;
     println!("{json}");
     Ok(())
 }
@@ -2395,7 +2389,7 @@ fn pixl_colour(value: &str) -> Option<Result<CameraColour, PixlError>> {
             .parse()
             .map(|version| CameraColour::Pixl { version })
             .map_err(|_| {
-                PixlError::invalid_public(
+                PixlError::invalid(
                     "--raw-colour",
                     format!("pixl:{version}: the database version is a number"),
                 )
@@ -2413,23 +2407,23 @@ fn raw_colour(args: &[String]) -> Result<CameraColour, PixlError> {
         return pixl;
     }
     let text = std::fs::read_to_string(path)
-        .map_err(|e| PixlError::invalid_public("--raw-colour", format!("{path}: {e}")))?;
+        .map_err(|e| PixlError::invalid("--raw-colour", format!("{path}: {e}")))?;
     serde_json::from_str(&text)
         .map(CameraColour::Stated)
-        .map_err(|e| PixlError::invalid_public("--raw-colour", format!("{path}: {e}")))
+        .map_err(|e| PixlError::invalid("--raw-colour", format!("{path}: {e}")))
 }
 
 fn grade_preset(path: &str) -> Result<Grade, PixlError> {
     let text = std::fs::read_to_string(path)
-        .map_err(|e| PixlError::invalid_public("--grade", format!("{path}: {e}")))?;
+        .map_err(|e| PixlError::invalid("--grade", format!("{path}: {e}")))?;
     serde_json::from_str::<Grade>(&text)
-        .map_err(|e| PixlError::invalid_public("--grade", format!("{path}: {e}")))
+        .map_err(|e| PixlError::invalid("--grade", format!("{path}: {e}")))
 }
 
 fn run_probe(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "probe needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "probe needs a file"))?;
     let info = probe(Source::Path(path.clone()))?;
     println!("format      {} ({:?})", info.format, info.input);
     println!("size        {}x{}", info.width, info.height);
@@ -2449,13 +2443,12 @@ fn run_probe(args: &[String]) -> Result<(), PixlError> {
     if let Some(peak) = info.peak_nits {
         println!("peak        {peak} cd/m² (stated by the file)");
     }
-    if info.exif_orientation != 0 && info.exif_orientation != info.orientation {
-        println!(
-            "orientation {} (the file's EXIF tag says {}: the decoder applied it)",
-            info.orientation, info.exif_orientation
-        );
-    } else {
-        println!("orientation {}", info.orientation);
+    match (info.orientation, info.exif_orientation) {
+        (Some(left), Some(tag)) if left != tag => println!(
+            "orientation {left} (the file's EXIF tag says {tag}: the decoder applied it)"
+        ),
+        (Some(left), _) => println!("orientation {left}"),
+        (None, _) => println!("orientation not stated"),
     }
     if let Some(w) = &info.as_shot_white {
         println!(
@@ -2546,7 +2539,7 @@ fn input_from_flags(args: &[String]) -> Result<InputFormat, PixlError> {
         "raw" => InputFormat::Raw,
         "master-cache" => InputFormat::MasterCache,
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "--input",
                 format!("unknown format {other}"),
             ));
@@ -2583,7 +2576,7 @@ fn rgb_flag(args: &[String], name: &str) -> Result<Option<Rgb>, PixlError> {
     let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     match n[..] {
         [r, g, b] => Ok(Some(Rgb { r, g, b })),
-        _ => Err(PixlError::invalid_public(
+        _ => Err(PixlError::invalid(
             name,
             format!("expected r,g,b, got {v}"),
         )),
@@ -2791,7 +2784,7 @@ fn retouch_from_flags(args: &[String]) -> Result<Option<Retouch>, PixlError> {
 fn run_heal_source(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "heal-source needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "heal-source needs a file"))?;
     let input = input_from_flags(args)?;
     let spot = numbers::<f32>(args, "--spot", 3)?
         .ok_or_else(|| bad_flag("heal-source needs --spot <cx,cy,r>"))?;
@@ -2891,7 +2884,7 @@ fn dng_develop(args: &[String]) -> Result<RawMode, PixlError> {
 fn run_dng_lens(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "dng-lens needs a DNG"))?;
+        .ok_or_else(|| PixlError::invalid("path", "dng-lens needs a DNG"))?;
     let info = probe(Source::Path(path.clone()))?;
     let suggestion = dng_lens_correction(info, dng_develop(args)?)?;
     for line in &suggestion.lines {
@@ -2918,7 +2911,7 @@ fn run_dng_lens(args: &[String]) -> Result<(), PixlError> {
 fn run_lateral_ca(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "lateral-ca needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "lateral-ca needs a file"))?;
     let input = input_from_flags(args)?;
     let model = match flag(args, "--model").unwrap_or("scale") {
         "scale" => LateralCaFit::Scale,
@@ -3010,7 +3003,7 @@ fn run_lateral_ca(args: &[String]) -> Result<(), PixlError> {
 fn run_upright(args: &[String]) -> Result<(), PixlError> {
     let path = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("path", "upright needs a file"))?;
+        .ok_or_else(|| PixlError::invalid("path", "upright needs a file"))?;
     let input = input_from_flags(args)?;
     let mode = match flag(args, "--mode").unwrap_or("full") {
         "level" => UprightMode::Level,
@@ -3074,11 +3067,11 @@ fn run_upright(args: &[String]) -> Result<(), PixlError> {
 fn run_segment(args: &[String]) -> Result<(), PixlError> {
     let source = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("source", "segment needs an input path"))?;
+        .ok_or_else(|| PixlError::invalid("source", "segment needs an input path"))?;
     let prefix = args
         .get(1)
         .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| PixlError::invalid_public("out", "segment needs an output prefix"))?;
+        .ok_or_else(|| PixlError::invalid("out", "segment needs an output prefix"))?;
     let input = input_from_flags(args)?;
     let imagenet = !present(args, "--unit") && rgb_flag(args, "--mean")?.is_none();
     let (mean, std) = if imagenet || present(args, "--imagenet") {
@@ -3332,7 +3325,7 @@ fn run_segment(args: &[String]) -> Result<(), PixlError> {
 fn run_faces(args: &[String]) -> Result<(), PixlError> {
     let source = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("source", "faces needs an input path"))?;
+        .ok_or_else(|| PixlError::invalid("source", "faces needs an input path"))?;
     let input = input_from_flags(args)?;
     let model_ref = |path: &str| {
         ModelRef::Onnx(OnnxModel {
@@ -3560,11 +3553,11 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), PixlError> {
 fn run_embed(args: &[String]) -> Result<(), PixlError> {
     let source = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("source", "embed needs an input path"))?;
+        .ok_or_else(|| PixlError::invalid("source", "embed needs an input path"))?;
     let out = args
         .get(1)
         .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| PixlError::invalid_public("out", "embed needs an output path"))?;
+        .ok_or_else(|| PixlError::invalid("out", "embed needs an output path"))?;
     let input = input_from_flags(args)?;
     let (w, h) = flag(args, "--size")
         .unwrap_or("1024x1024")
@@ -3726,11 +3719,11 @@ fn segment_prompt_graph(
 fn run_prompt(args: &[String]) -> Result<(), PixlError> {
     let from = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("embedding", "prompt needs an embedding file"))?;
+        .ok_or_else(|| PixlError::invalid("embedding", "prompt needs an embedding file"))?;
     let prefix = args
         .get(1)
         .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| PixlError::invalid_public("out", "prompt needs an output prefix"))?;
+        .ok_or_else(|| PixlError::invalid("out", "prompt needs an output prefix"))?;
     let read = |path: &str| {
         std::fs::read(path).map_err(|e| PixlError::Io {
             path: path.to_string(),
@@ -3904,7 +3897,7 @@ fn limits_from_flags(args: &[String]) -> Result<Option<Limits>, PixlError> {
         return Ok(None);
     };
     let bad = || {
-        PixlError::invalid_public(
+        PixlError::invalid(
             "--limits",
             format!("expected <max pixels>,<max side>, got {v}"),
         )
@@ -4170,10 +4163,10 @@ fn threads(args: &[String]) -> u32 {
 fn run_convert(args: &[String]) -> Result<(), PixlError> {
     let source = args
         .first()
-        .ok_or_else(|| PixlError::invalid_public("source", "convert needs an input path"))?;
+        .ok_or_else(|| PixlError::invalid("source", "convert needs an input path"))?;
     let sink = args
         .get(1)
-        .ok_or_else(|| PixlError::invalid_public("sink", "convert needs an output path"))?;
+        .ok_or_else(|| PixlError::invalid("sink", "convert needs an output path"))?;
 
     let input = input_from_flags(args)?;
 
@@ -4184,9 +4177,9 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
     let lossless = present(args, "--lossless");
     let bit_depth: u8 = num(args, "--bit-depth", 8);
     let chroma = match flag(args, "--chroma").unwrap_or("420") {
-        "444" => Chroma::Full,
-        "422" => Chroma::Wide,
-        _ => Chroma::Half,
+        "444" => Chroma::Yuv444,
+        "422" => Chroma::Yuv422,
+        _ => Chroma::Yuv420,
     };
 
     let gain_map_out = gain_map_out_from_flags(args)?;
@@ -4206,9 +4199,9 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         "jpeg" => Encode::Jpeg {
             quality,
             subsampling: match flag(args, "--subsampling").unwrap_or("420") {
-                "444" => Subsampling::None,
-                "422" => Subsampling::Half,
-                "420" => Subsampling::Quarter,
+                "444" => Subsampling::Yuv444,
+                "422" => Subsampling::Yuv422,
+                "420" => Subsampling::Yuv420,
                 other => {
                     return Err(bad_flag(&format!(
                         "--subsampling: 444, 422 or 420, not `{other}`"
@@ -4303,7 +4296,7 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
             },
         },
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "--encode",
                 format!("unknown encoder {other}"),
             ));

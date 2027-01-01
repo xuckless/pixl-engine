@@ -203,7 +203,7 @@ struct DngSummary {
     white_level: Vec<f32>,
     matrices: Vec<String>,
     opcode_lists: u32,
-    baseline_exposure: f32,
+    baseline_exposure: Option<f32>,
     compression: String,
 }
 
@@ -218,7 +218,7 @@ impl DngSummary {
             white_level: w.white_level.clone(),
             matrices: w.matrices.clone(),
             opcode_lists: w.opcode_lists,
-            baseline_exposure: w.baseline_exposure,
+            baseline_exposure: Some(w.baseline_exposure),
             compression: w.compression.clone(),
         }
     }
@@ -737,13 +737,13 @@ fn a_dng_reports_what_it_is_without_decoding() {
     assert_eq!(dng.compression, "uncompressed");
     assert!(!dng.linear && !dng.floating_point);
     assert_eq!(dng.opcodes3, vec![1, 9]); // WarpRectilinear, GainMap
-    assert!((dng.baseline_exposure - 2.322_265_6).abs() < 1e-5);
+    assert!((dng.baseline_exposure.expect("stated") - 2.322_265_6).abs() < 1e-5);
     let info = probe(Source::Bytes(raws("iphone12pro_proraw.DNG"))).unwrap();
     let dng = info.dng.unwrap();
     assert!(dng.linear);
     assert_eq!(dng.compression, "lossless JPEG");
     assert_eq!(info.channels, 3);
-    assert_eq!((info.orientation, info.exif_orientation), (1, 6));
+    assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(6)));
     assert!(
         probe(Source::Bytes(images("raw_test.CR2")))
             .unwrap()
@@ -1734,7 +1734,7 @@ fn previews_and_the_thumbnail_are_upright_under_ifd0s_orientation() {
     assert_eq!(&private[..10], b"Adobe\0MakN");
     assert_eq!(&private[14..16], b"MM", "a Nikon's byte order");
     let info = probe(Source::Bytes(dng.clone())).unwrap();
-    assert_eq!((info.orientation, info.exif_orientation), (1, 6));
+    assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(6)));
     // Stored as the sensor lies; turned upright when read.
     let preview = convert(request(
         dng.clone(),
@@ -1969,7 +1969,7 @@ fn a_scene_frame_is_stored_exactly_with_its_headroom_in_the_baseline_exposure() 
         let info = probe(Source::Bytes(file)).unwrap();
         let dng = info.dng.unwrap();
         assert!(dng.linear && dng.floating_point);
-        assert_eq!(dng.baseline_exposure, k.max(0) as f32);
+        assert_eq!(dng.baseline_exposure, Some(k.max(0) as f32));
         assert!(info.lens.is_some(), "the camera's EXIF travels");
     }
 }

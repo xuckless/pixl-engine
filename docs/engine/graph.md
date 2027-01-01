@@ -575,7 +575,7 @@ whole sensor (LibRaw's unpack has no window).
 | `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
 | `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
 | `EncodeFile` | image, metadata? → Encoded | encode, signal (`Sdr(SdrSignal)` with `SdrSpace::Source` for Preserve, `Hdr { transfer, peak_nits, limit }`, `Linear { space }`), depth, dither, alpha, metadata, reset_exif_orientation | Whole | yes | the egress, depth stage and encoders |
-| `EncodeGainMapFile` | base, alternate, metadata? → Encoded | encode, base (`SdrSignal`), …, map (`GainMapSpec`, range `Stated { gains }` or `Fitted { ceiling_nits: Option }` — the stated ceiling, or the alternate's own headroom; capacity measured on the alternate, base alone above nothing), base_white_nits, alternate (`Pq`, `Hlg`) | Whole | yes | UltraHDR JPEG and AVIF `tmap` writing |
+| `EncodeGainMapFile` | base, alternate, metadata? → Encoded | encode, base (`SdrSignal`), …, map (`GainMapSpec`, range `Stated { gains, hdr_capacity_max }` or `Fitted { ceiling_nits: Option }` — the stated ceiling, or the alternate's own headroom; capacity measured on the alternate, base alone above nothing), base_white_nits, alternate (`Pq`, `Hlg`) | Whole | yes | UltraHDR JPEG and AVIF `tmap` writing |
 
 Output sharpening is a `GradeOps` with one `Sharpen`. `write_encoded_file`
 writes an `Encoded` atomically. The byte-exact transcodes stay outside the
@@ -741,11 +741,11 @@ enums are named.
 
 Text is shaped by real fonts the caller supplies (`Resources::fonts`,
 `crate::text::FontData::parse`, its format stated), through `Value::Glyphs`. The built-in
-single-stroke font and the caller `GlyphFont` path are gone from the graph;
+single-stroke font and the caller's glyph tables are gone;
 `TextOutline` and `TextOnPath` are replaced by the four kinds below. A
 document `Text` / `TextOnPath` layer lowers to `TextShape → TextLayout →
 GlyphOutlines → VectorFill` and must state `TextFont::Resource { key,
-fallback_fonts }` (Builtin and Caller are refused by `kind.font`).
+fallback_fonts }`.
 
 | Kind | Ports → out | Payload (short) | Reach | Replaces |
 |---|---|---|---|---|
@@ -754,7 +754,7 @@ fallback_fonts }` (Builtin and Caller are refused by `kind.font`).
 | `TextMetrics` | `glyphs` → Measurement (`TextMetricsReport`) | none | Whole | the 0.62 em hug measure in `layout.rs` |
 | `GlyphOutlines` | `glyphs` → Geometry | none | Whole | `TextOutline`, `TextOnPath` |
 | `GlyphColourLayers` | `glyphs` → Image | canvas, palette, foreground, resampler | Whole | — (COLR, SVG and bitmap glyphs, see [text.md](text.md)) |
-| `GlyphRun` | → Glyphs | `glyphs: [RunGlyph { font, glyph_id, origin, size_px, rotation }]` | Whole | — (PDF text at the file's own positions) |
+| `GlyphRun` | → Glyphs | `glyphs: [RunGlyph { font, glyph_id, origin, size_px, rotation_radians }]` | Whole | — (PDF text at the file's own positions) |
 | `TextAnimatorOpacity` | `path`, `glyphs` → Plane | canvas, range_start, range_end, feather, opacity | Whole | — (per-glyph opacity as a Composite `mask`) |
 
 A glyph's contours are one `Join` component (non-zero winding, the font's own

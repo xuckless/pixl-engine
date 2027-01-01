@@ -101,7 +101,7 @@ fn unsupported_detail(result: Result<Encode, PixlError>) -> String {
 fn a_jpeg_with_standard_tables_suggests_the_quality_that_made_it() {
     let encode = Encode::Jpeg {
         quality: 73,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: true,
         gain_map: None,
     };
@@ -110,7 +110,7 @@ fn a_jpeg_with_standard_tables_suggests_the_quality_that_made_it() {
 
     let jpeg = info.jpeg.clone().expect("probe fills the JPEG record");
     assert_eq!(jpeg.quality, Some(73));
-    assert_eq!(jpeg.subsampling, Some(Subsampling::Quarter));
+    assert_eq!(jpeg.subsampling, Some(Subsampling::Yuv420));
     assert_eq!(jpeg.components, 3);
     assert!(!jpeg.progressive);
     assert!(
@@ -138,7 +138,7 @@ fn a_jpeg_with_custom_quantisation_tables_refuses_to_name_a_quality() {
         "suggest_custom_dqt.jpg",
         Encode::Jpeg {
             quality: 73,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: true,
             gain_map: None,
         },

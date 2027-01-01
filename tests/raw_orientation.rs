@@ -339,7 +339,10 @@ fn a_portrait_raw_is_the_frame_convert_writes_in_every_call() {
     for (name, orientation) in PORTRAITS {
         let file = raws(name);
         let info = probe(Source::Path(file.clone())).unwrap();
-        assert_eq!((info.orientation, info.exif_orientation), (1, orientation));
+        assert_eq!(
+            (info.orientation, info.exif_orientation),
+            (Some(1), Some(orientation))
+        );
         let (png, w, h) = developed(&file);
         assert!(h > w, "{name}: {w}×{h} is upright");
         assert!(info.height > info.width, "{name}: probe reports it upright");

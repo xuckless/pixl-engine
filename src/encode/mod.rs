@@ -240,7 +240,7 @@ mod tests {
     fn an_encoder_left_out_is_refused_naming_its_feature() {
         let jpeg = Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: true,
             gain_map: None,
         };

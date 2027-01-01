@@ -32,7 +32,7 @@ impl<T> Taken<T> {
             Ok(held) => held,
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
             Err(TryLockError::WouldBlock) => {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     field,
                     "another call is using it; make this one when that one has answered",
                 ));
@@ -48,7 +48,7 @@ impl<T> Taken<T> {
 }
 
 pub(crate) fn gone(field: &str) -> PixlError {
-    PixlError::invalid_public(field, "it was already used up")
+    PixlError::invalid(field, "it was already used up")
 }
 
 macro_rules! objects {
@@ -146,7 +146,7 @@ impl Objects {
     /// The object `name`, refused by it when there is none.
     pub(crate) fn needed<T: Kind>(&self, name: &str) -> Result<T, PixlError> {
         self.given(name)?
-            .ok_or_else(|| PixlError::invalid_public(name, format!("needs {}", T::NAME)))
+            .ok_or_else(|| PixlError::invalid(name, format!("needs {}", T::NAME)))
     }
 
     /// Every object under `prefix`, by the rest of its name, in order.
@@ -164,6 +164,6 @@ impl Objects {
 
 fn typed<T: Kind>(name: &str, object: &Object) -> Result<T, PixlError> {
     T::of(object).ok_or_else(|| {
-        PixlError::invalid_public(name, format!("needs {}, got {}", T::NAME, object.kind()))
+        PixlError::invalid(name, format!("needs {}, got {}", T::NAME, object.kind()))
     })
 }

@@ -21,7 +21,6 @@ use pixl_engine::graph::{
     render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -245,18 +244,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    };
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));
@@ -551,7 +539,7 @@ fn a_portrait_raw_is_upright_in_every_mode_and_says_no_orientation() {
         // The camera's value beside it; nothing left to apply.
         assert_eq!(
             (info.orientation, info.exif_orientation),
-            (1, orientation),
+            (Some(1), Some(orientation)),
             "{name}"
         );
         // The landscape sensor, reported as the upright frame it develops to.

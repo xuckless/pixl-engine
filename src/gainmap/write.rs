@@ -346,7 +346,7 @@ pub(crate) fn jpeg(
         &made.samples,
         (made.width, made.height, made.channels),
         made.quality,
-        Subsampling::None,
+        Subsampling::Yuv444,
         optimize,
         "jpeg gain map",
     )?;

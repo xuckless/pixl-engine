@@ -34,21 +34,6 @@ pub fn output(name: &str, graph: Graph, resources: Resources, at: Time) -> Arc<I
     }
 }
 
-pub fn none() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 /// The alpha at `(x, y)`, y down.
 pub fn alpha(i: &ImageValue, x: usize, y: usize) -> f32 {
     i.alpha

@@ -162,12 +162,12 @@ fn spaces() -> [Space; 2] {
 
 /// FFmpeg's name for each format, with PIXL's.
 fn formats() -> Vec<(&'static str, YuvPlanes, FrameSample)> {
-    let quarter = FrameChroma::Quarter {
+    let quarter = FrameChroma::Yuv420 {
         siting: FrameSiting::Left,
     };
     let siting = RowSiting::Left;
-    let half = FrameChroma::Half { siting };
-    let full = FrameChroma::Full;
+    let half = FrameChroma::Yuv422 { siting };
+    let full = FrameChroma::Yuv444;
     let (ten, high) = (
         FrameSample::Low { bits: 10 },
         FrameSample::High { bits: 10 },

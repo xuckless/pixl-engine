@@ -18,7 +18,7 @@ use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::*;
 use pixl_engine::*;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -254,21 +254,6 @@ fn solid_frame(nodes: &mut Vec<Node>, next: &mut u128) -> Uid {
     uid
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn render_validation(
     graph: Graph,
     out: &str,
@@ -320,7 +305,7 @@ fn validate_analysis(analysis: ImageAnalysisKind, runtime: &str, id: &str) {
         }],
     };
     validates_runtime(
-        render_validation(graph, "analysis", empty_resources()),
+        render_validation(graph, "analysis", Resources::empty()),
         runtime,
         id,
     );
@@ -390,7 +375,7 @@ fn validate_prompt_segment(request: PromptSegmentRequest, runtime: &str, id: &st
             from: seg,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.plugins.insert(
         "embedding".into(),
         Arc::new(EmbeddingPlugin(embedding)) as Arc<dyn PluginOp>,

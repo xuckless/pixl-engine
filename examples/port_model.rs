@@ -41,7 +41,7 @@ impl ModelRuntime for Threshold {
     ) -> Result<Vec<Tensor<'static>>, PixlError> {
         // One input is declared, so one is fed: `[1, 3, SIDE, SIDE]`.
         let TensorData::F32(rgb) = &inputs[0].data else {
-            return Err(PixlError::invalid_public("image", "is not f32"));
+            return Err(PixlError::invalid("image", "is not f32"));
         };
         let pixels = SIDE * SIDE;
         let bright = (0..pixels)
@@ -175,15 +175,8 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
         cache: None,
         resources: Resources {
             stills: [("picture".to_string(), Arc::new(picture()))].into(),
-            plugins: Default::default(),
-            frame_sources: Default::default(),
-            audio_sources: Default::default(),
-            files: Default::default(),
             model_sessions: vec![session],
-            fonts: Default::default(),
-            gpu_frames: Default::default(),
-            meshes: Default::default(),
-            pixels: Default::default(),
+            ..Resources::empty()
         },
     })?;
     let Value::Measurement(measured) = &report.outputs[0].1 else {

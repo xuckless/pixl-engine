@@ -13,7 +13,6 @@ use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAn
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 fn scratch(name: &str) -> String {
@@ -90,21 +89,6 @@ fn photograph(t: &Transform, w: u32, h: u32, verticals: bool, horizontals: bool)
     encode_png(&img)
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 /// Strip the graph executor's `nodes[<uid>].` prefix from a field refusal.
 fn bare_error(e: PixlError) -> PixlError {
     match e {
@@ -128,7 +112,7 @@ fn suggest(
     limits: Option<Limits>,
 ) -> Result<UprightReport, PixlError> {
     let info = probe(source.clone())?;
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     let file = match source {
         Source::Path(p) => FileSource::Path(p),
         Source::Bytes(bytes) => {

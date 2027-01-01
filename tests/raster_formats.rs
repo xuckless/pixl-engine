@@ -20,7 +20,6 @@ use pixl_engine::graph::{
     Value, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 const W: u32 = 96;
@@ -78,21 +77,6 @@ fn image(
         depth,
         data,
         meta: Meta::default(),
-    }
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -199,7 +183,7 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
             from: sink,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "p".into(),
         Arc::new(CallerPixels {
@@ -344,7 +328,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));
@@ -1124,8 +1108,8 @@ fn every_format_and_orientation_renders_upright() {
             let source = make(orientation);
             let info = probe(Source::Bytes(source.clone())).unwrap();
             let left = if turned { 1 } else { orientation };
-            assert_eq!(info.orientation, left, "{case}");
-            assert_eq!(info.exif_orientation, orientation, "{case}");
+            assert_eq!(info.orientation, Some(left), "{case}");
+            assert_eq!(info.exif_orientation, Some(orientation), "{case}");
             let size = if turned || orientation < 5 {
                 (OW, OH)
             } else {
@@ -1136,7 +1120,7 @@ fn every_format_and_orientation_renders_upright() {
             // A host applies framing; a turned source needs none.
             let framings = [
                 Some(Framing {
-                    orientation: Orientation::from_exif(info.orientation).unwrap(),
+                    orientation: Orientation::from_exif(info.orientation.unwrap()).unwrap(),
                     rotate_degrees: 0.0,
                     rotate_resampler: Resampler::Lanczos3,
                     crop: None,
@@ -1152,7 +1136,7 @@ fn every_format_and_orientation_renders_upright() {
                 req.color = UNTAGGED;
                 let out = rendered(&case, req);
                 let tag = probe(Source::Bytes(out.clone())).unwrap().exif_orientation;
-                assert_eq!(tag, 1, "{case}");
+                assert_eq!(tag, Some(1), "{case}");
                 let mut reader = png::Decoder::new(std::io::Cursor::new(out))
                     .read_info()
                     .unwrap();

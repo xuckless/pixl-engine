@@ -533,7 +533,7 @@ pub(crate) fn write(
             let jpeg = crate::encode::jpeg::encode(
                 &img,
                 PREVIEW_QUALITY,
-                Subsampling::Quarter,
+                Subsampling::Yuv420,
                 true,
                 &Meta::default(),
             )?;

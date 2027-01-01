@@ -984,7 +984,7 @@ fn outline_core(
         if closed && pts.len() >= 3 {
             // The band as two rings in one component: the outer ring, then
             // the inner one reversed and `Join`ed to it, which `NonZero`
-            // makes a hole in this band only. Inside/Center/Outside are the band fractions stated here.
+            // makes a hole in this band only. Inside/Centre/Outside are the band fractions stated here.
             // "Inside" is toward the loop's interior, found by the
             // probe in [`inward`] (signed-area-equivalent for a
             // simple loop; a self-intersecting loop uses its first
@@ -992,7 +992,7 @@ fn outline_core(
             let sig_in = inward(&pts).0;
             let (out_frac, in_frac) = match stroke.align {
                 StrokeAlign::Inside => (0.0, 1.0),
-                StrokeAlign::Center => (0.5, 0.5),
+                StrokeAlign::Centre => (0.5, 0.5),
                 StrokeAlign::Outside => (1.0, 0.0),
             };
             let mag_out: Vec<f64> = (0..pts.len()).map(|i| width_at(i) * out_frac).collect();

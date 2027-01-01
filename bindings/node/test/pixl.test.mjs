@@ -182,7 +182,7 @@ const STRIDE = 16;
 const layout = (planes, sample) => ({
   Yuv: { planes, sample, range: "Limited", matrix: "Bt709", alpha: "None" },
 });
-const QUARTER = { CbCr: { chroma: { Quarter: { siting: "Left" } } } };
+const QUARTER = { CbCr: { chroma: { Yuv420: { siting: "Left" } } } };
 const SPEC = {
   width: W,
   height: H,

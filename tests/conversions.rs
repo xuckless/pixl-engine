@@ -16,7 +16,6 @@ use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour}
 use pixl_engine::graph::render::{Placement, RenderRequest, RenderSpan, Resources, render};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 // ── Graph-era report helpers ─────────────────────────────────────────────────
@@ -525,7 +524,7 @@ fn probe_reports_what_each_fixture_actually_is() {
     assert_eq!((jpeg.width, jpeg.height, jpeg.channels), (6000, 4000, 3));
     assert_eq!(jpeg.depth, Depth::Eight);
     assert!(jpeg.has_exif && jpeg.has_icc && jpeg.has_xmp);
-    assert_eq!(jpeg.orientation, 1);
+    assert_eq!(jpeg.orientation, Some(1));
     assert!(!jpeg.is_raw_mosaic);
 
     let png = probe(Source::Path(fixture(PNG_16BIT))).unwrap();
@@ -652,7 +651,7 @@ fn metadata_survives_the_jpeg_sink_byte_for_byte() {
         &out,
         Encode::Jpeg {
             quality: 88,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: true,
             gain_map: None,
         },
@@ -712,7 +711,7 @@ fn metadata_survives_the_avif_sink_byte_for_byte() {
                 quality: 80,
                 lossless: false,
                 bit_depth: 8,
-                chroma: Chroma::Half,
+                chroma: Chroma::Yuv420,
                 speed: 8,
                 matrix: YCbCrMatrix::Bt601,
                 gain_map: None,
@@ -743,7 +742,7 @@ fn strip_policy_leaves_nothing_behind() {
             &out,
             Encode::Jpeg {
                 quality: 88,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: false,
                 gain_map: None,
             },
@@ -831,7 +830,7 @@ fn pixel_spec_drops_the_alpha_channel_a_jpeg_cannot_hold() {
     let out = scratch("rgba_to.jpg");
     let encode = Encode::Jpeg {
         quality: 85,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     };
@@ -1213,7 +1212,7 @@ fn png_encode() -> Encode {
 fn jpeg_encode() -> Encode {
     Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     }
@@ -1224,7 +1223,7 @@ fn avif_encode() -> Encode {
         quality: 70,
         lossless: false,
         bit_depth: 8,
-        chroma: Chroma::Half,
+        chroma: Chroma::Yuv420,
         speed: 8,
         matrix: YCbCrMatrix::Bt601,
         gain_map: None,
@@ -1798,18 +1797,7 @@ fn sdr_reference_linear() -> Vec<f32> {
         limits: None,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        },
+        resources: Resources::empty(),
     })
     .unwrap();
     match &report.outputs[0].1 {
@@ -2214,7 +2202,7 @@ fn an_hdr_source_stays_hdr_through_the_sinks_that_can_carry_it() {
                 quality: 90,
                 lossless: false,
                 bit_depth: 10,
-                chroma: Chroma::Full,
+                chroma: Chroma::Yuv444,
                 speed: 8,
                 matrix: YCbCrMatrix::Bt601,
                 gain_map: None,
@@ -2300,7 +2288,7 @@ fn an_iphone_heic_turned_by_its_irot_is_written_upright_under_orientation_1() {
         info.width < info.height,
         "the decoded frame is the portrait"
     );
-    assert_eq!((info.orientation, info.exif_orientation), (1, 6));
+    assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(6)));
 
     for (name, encode) in [
         ("jpg", jpeg_encode()),
@@ -2323,7 +2311,7 @@ fn an_iphone_heic_turned_by_its_irot_is_written_upright_under_orientation_1() {
         );
         assert_eq!(
             (back.orientation, back.exif_orientation),
-            (1, 1),
+            (Some(1), Some(1)),
             "{name}: the tag agrees with the pixels"
         );
     }
@@ -2626,7 +2614,7 @@ fn avif_q100_444() -> Encode {
         quality: 100,
         lossless: false,
         bit_depth: 8,
-        chroma: Chroma::Full,
+        chroma: Chroma::Yuv444,
         speed: 8,
         matrix: YCbCrMatrix::Bt601,
         gain_map: None,
@@ -2745,10 +2733,10 @@ fn the_nclx_box_states_the_matrix_the_caller_named() {
     });
     for matrix in MATRICES {
         for (chroma, bit_depth, depth) in [
-            (Chroma::Half, 8u8, Depth::Eight),
-            (Chroma::Full, 8, Depth::Eight),
-            (Chroma::Half, 10, Depth::Sixteen),
-            (Chroma::Full, 10, Depth::Sixteen),
+            (Chroma::Yuv420, 8u8, Depth::Eight),
+            (Chroma::Yuv444, 8, Depth::Eight),
+            (Chroma::Yuv420, 10, Depth::Sixteen),
+            (Chroma::Yuv444, 10, Depth::Sixteen),
         ] {
             let name = format!("{matrix:?} {chroma:?} {bit_depth}-bit");
             let encode = avif(matrix, chroma, bit_depth, false);
@@ -2756,7 +2744,7 @@ fn the_nclx_box_states_the_matrix_the_caller_named() {
                 depth: Some(depth),
                 channels: Some(3),
             };
-            if matrix == YCbCrMatrix::Identity && chroma != Chroma::Full {
+            if matrix == YCbCrMatrix::Identity && chroma != Chroma::Yuv444 {
                 // A subsampled plane would be a subsampled primary.
                 let err = convert(ConvertRequest {
                     pixel,
@@ -2864,7 +2852,7 @@ fn lossless_identity_round_trips_byte_exact() {
                 InputFormat::Png,
                 src,
                 &out,
-                avif(YCbCrMatrix::Identity, Chroma::Full, bit_depth, true),
+                avif(YCbCrMatrix::Identity, Chroma::Yuv444, bit_depth, true),
             )
         })
         .unwrap_or_else(|e| panic!("{codec} {bit_depth}: {e:?}"));
@@ -2885,13 +2873,12 @@ fn lossless_identity_round_trips_byte_exact() {
             InputFormat::Png,
             &eight,
             &out601,
-            avif(YCbCrMatrix::Bt601, Chroma::Full, 8, true),
+            avif(YCbCrMatrix::Bt601, Chroma::Yuv444, 8, true),
         )
     })
     .unwrap();
     assert!(written_len(&report) > 0);
-    // The Y/Cb/Cr matrix is stated in the file; the graph report no longer
-    // carries a `LossReport` boolean for the matrix rounding.
+    // The Y/Cb/Cr matrix is stated in the file.
     assert_eq!(
         probe(Source::Path(out601))
             .unwrap()
@@ -2924,7 +2911,7 @@ fn heif_writes_clli_from_the_measured_light_level() {
             InputFormat::Png,
             &src,
             &out,
-            avif(YCbCrMatrix::Bt2020Ncl, Chroma::Full, 10, false),
+            avif(YCbCrMatrix::Bt2020Ncl, Chroma::Yuv444, 10, false),
         )
     })
     .unwrap();
@@ -2958,7 +2945,7 @@ fn heif_carries_icc_and_nclx_together() {
             InputFormat::Jpeg,
             &fixture(JPEG),
             &out,
-            avif(YCbCrMatrix::Bt709, Chroma::Half, 8, false),
+            avif(YCbCrMatrix::Bt709, Chroma::Yuv420, 8, false),
         )
     })
     .unwrap();
@@ -3021,7 +3008,7 @@ fn a_developed_raw_keeps_its_colour_through_the_avif_sink() {
                 quality: 90,
                 lossless: false,
                 bit_depth: 8,
-                chroma: Chroma::Full,
+                chroma: Chroma::Yuv444,
                 speed: 9,
                 matrix: YCbCrMatrix::Bt601,
                 gain_map: None,

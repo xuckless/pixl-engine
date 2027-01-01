@@ -4,7 +4,7 @@
 #[path = "common/import.rs"]
 mod import;
 
-use import::{alpha, none, picture};
+use import::{alpha, picture};
 use pixl_engine::graph::lower::pdf::{
     DeviceCmyk, PageBox, PageSelection, PdfImportReport, PdfImportRequest, PdfOverprint,
     graph_from_pdf,
@@ -62,7 +62,7 @@ fn rendered(report: PdfImportReport) -> Arc<ImageValue> {
     let resources = Resources {
         stills: report.stills.into_iter().collect(),
         fonts: report.fonts.into_iter().collect(),
-        ..none()
+        ..Resources::empty()
     };
     picture(report.pages[0].graph.clone(), resources, Time::ZERO)
 }

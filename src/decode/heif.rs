@@ -789,7 +789,7 @@ mod tests {
             heif_info(&heic).unwrap(),
             Some(HeifInfo {
                 codec: HeifCodec::Hevc,
-                chroma: Some(Chroma::Half),
+                chroma: Some(Chroma::Yuv420),
                 bit_depth: 10,
                 matrix: None,
                 grid: None,
@@ -814,7 +814,7 @@ mod tests {
             heif_info(&avif).unwrap(),
             Some(HeifInfo {
                 codec: HeifCodec::Av1,
-                chroma: Some(Chroma::Wide),
+                chroma: Some(Chroma::Yuv422),
                 bit_depth: 10,
                 matrix: None,
                 grid: None,

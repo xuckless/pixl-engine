@@ -25,27 +25,11 @@ use pixl_engine::graph::nodes::pipeline::resample::Resample;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 
 fn main() {
     if let Err(e) = run() {
         eprintln!("error: {e}");
         std::process::exit(1);
-    }
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -59,7 +43,7 @@ fn run() -> Result<(), PixlError> {
         "pq" => (HdrTransfer::Pq, 10_000.0f32),
         "hlg" => (HdrTransfer::Hlg, 1000.0f32),
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "transfer",
                 format!("{other} is not pq or hlg"),
             ));
@@ -67,10 +51,10 @@ fn run() -> Result<(), PixlError> {
     };
     let width: u32 = width
         .parse()
-        .map_err(|_| PixlError::invalid_public("width", "must be a pixel count"))?;
+        .map_err(|_| PixlError::invalid("width", "must be a pixel count"))?;
     let white: f32 = white
         .parse()
-        .map_err(|_| PixlError::invalid_public("white", "must be a luminance in cd/m²"))?;
+        .map_err(|_| PixlError::invalid("white", "must be a luminance in cd/m²"))?;
 
     let info = probe(Source::Path(input.clone()))?;
     let height = (((info.height as f64) * width as f64 / info.width as f64).round() as u32).max(1);
@@ -156,12 +140,12 @@ fn run() -> Result<(), PixlError> {
         limits: None,
         cancel: None,
         cache: None,
-        resources: empty_resources(),
+        resources: Resources::empty(),
     })?;
     let bytes = match &report.outputs[0].1 {
         Value::Encoded(b) => b.as_ref().clone(),
         other => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "out",
                 format!("the encoder made {:?}", other.ty()),
             ));

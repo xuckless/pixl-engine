@@ -38,11 +38,13 @@ impl Op for SeamCarve {
         ValueType::Image
     }
     fn validate(&self) -> Result<(), PixlError> {
-        if self.target_width == 0 || self.target_height == 0 {
-            return Err(PixlError::invalid(
-                "target_width",
-                "targets must be at least 1",
-            ));
+        for (field, target) in [
+            ("target_width", self.target_width),
+            ("target_height", self.target_height),
+        ] {
+            if target == 0 {
+                return Err(PixlError::invalid(field, "must be at least 1"));
+            }
         }
         Ok(())
     }

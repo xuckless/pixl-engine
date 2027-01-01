@@ -130,7 +130,7 @@ fn a_refused_request_leaves_the_old_file_whole() {
     let mut r = request(to(&target));
     r.encode = Encode::Jpeg {
         quality: 0,
-        subsampling: Subsampling::Half,
+        subsampling: Subsampling::Yuv422,
         optimize: false,
         gain_map: None,
     };

@@ -31,14 +31,14 @@
 //! - A CMYK *file* sink: plates come back as samples in memory, as
 //!   [`SeparationsReport`] states them. Writing a CMYK TIFF/JPEG is a
 //!   `convert` encoder question, not this module's.
-//! - Alpha: a source with alpha is **refused by `source`**. Compositing
+//! - Alpha: a source with alpha is **refused by `image`**. Compositing
 //!   transparent art over something printable is a decision (over white?
 //!   over the page colour?) that belongs to the caller; PIXL will not make
 //!   it silently. Send an opaque picture.
 //! - A gain-map source is separated as its decoded base rendition (the SDR
 //!   base `decode_capped` hands back); the HDR rendition is not applied.
-//! - RAW sources: there is no `raw` field (by design, as specified), and a
-//!   RAW request is refused by `input` — develop first, then separate.
+//! - RAW sources: there is no `raw` field (by design, as specified). The
+//!   nodes take a picture (`image`): develop first, then separate.
 //!
 //! Determinism: the Little CMS transform is per pixel (`NO_CACHE`, so the
 //! transform is `Sync` and shared across the caller's threads), and the
@@ -115,7 +115,7 @@ pub struct PreflightReport {
     pub pixels_over_limit: u64,
     /// Ink samples (summed over the four plates — one pixel can contribute
     /// up to four) strictly between 0 and `min_dot`.
-    pub pixels_under_min_dot_nonzero: u64,
+    pub samples_under_min_dot: u64,
     /// `effective_ppi >= ppi_minimum` when both are stated; `None` when
     /// `effective_ppi` was not stated.
     pub effective_ppi_ok: Option<bool>,
@@ -128,7 +128,7 @@ pub struct PreflightReport {
 /// resolution below the stated minimum; a warning is any under-minimum-dot
 /// ink. Failures take precedence — when both occur the verdict is
 /// `Failures` (failures only) and the under-dot count remains in
-/// [`PreflightReport::pixels_under_min_dot_nonzero`].
+/// [`PreflightReport::samples_under_min_dot`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreflightVerdict {

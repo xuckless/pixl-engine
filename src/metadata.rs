@@ -240,16 +240,16 @@ pub fn looks_like_tiff(data: &[u8]) -> bool {
 }
 
 /// Read EXIF orientation (IFD0 tag 0x0112) out of a TIFF blob.
-/// Returns 0 when absent or unparseable — this is a convenience for the caller,
+/// `None` when absent, unparseable or not 1–8 — this is a convenience for the caller,
 /// not something PIXL acts on.
-pub fn orientation(tiff: &[u8]) -> u16 {
+pub fn orientation(tiff: &[u8]) -> Option<u16> {
     if tiff.len() < 8 {
-        return 0;
+        return None;
     }
     let big_endian = match &tiff[..2] {
         b"MM" => true,
         b"II" => false,
-        _ => return 0,
+        _ => return None,
     };
     let u16_at = |o: usize| -> Option<u16> {
         let b = tiff.get(o..o + 2)?;
@@ -268,28 +268,20 @@ pub fn orientation(tiff: &[u8]) -> u16 {
         })
     };
 
-    let Some(ifd0) = u32_at(4).map(|v| v as usize) else {
-        return 0;
-    };
-    let Some(count) = u16_at(ifd0) else { return 0 };
-    for i in 0..count as usize {
+    let ifd0 = u32_at(4)? as usize;
+    for i in 0..u16_at(ifd0)? as usize {
         let entry = ifd0 + 2 + i * 12;
-        match u16_at(entry) {
-            // Type-aware: the spec says SHORT, but a LONG-stored value
-            // reads 0 in big-endian under a SHORT read (00 00 00 06).
-            Some(0x0112) => {
-                return match u16_at(entry + 2) {
-                    Some(4) => u32_at(entry + 8)
-                        .and_then(|v| u16::try_from(v).ok())
-                        .unwrap_or(0),
-                    _ => u16_at(entry + 8).unwrap_or(0),
-                };
-            }
-            Some(_) => continue,
-            None => return 0,
+        // Type-aware: the spec says SHORT, but a LONG-stored value
+        // reads 0 in big-endian under a SHORT read (00 00 00 06).
+        if u16_at(entry)? == 0x0112 {
+            let value = match u16_at(entry + 2) {
+                Some(4) => u32_at(entry + 8).and_then(|v| u16::try_from(v).ok()),
+                _ => u16_at(entry + 8),
+            };
+            return value.filter(|v| (1..=8).contains(v));
         }
     }
-    0
+    None
 }
 
 /// Rewrite IFD0's orientation tag (0x0112) to 1, in place, when it says
@@ -424,15 +416,15 @@ mod tests {
     fn orientation_is_read_from_ifd0_in_both_byte_orders() {
         // II, IFD0 at 8, one entry: tag 0x0112, type SHORT, count 1, value 6.
         let le = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
-        assert_eq!(orientation(le), 6);
+        assert_eq!(orientation(le), Some(6));
         let be = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x08\x00\x00\x00\x00\x00\x00";
-        assert_eq!(orientation(be), 8);
-        assert_eq!(orientation(b"not tiff"), 0);
+        assert_eq!(orientation(be), Some(8));
+        assert_eq!(orientation(b"not tiff"), None);
         // LONG-stored (type 4), both byte orders: big-endian used to read 0.
         let be_long = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x04\x00\x00\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00";
-        assert_eq!(orientation(be_long), 6);
+        assert_eq!(orientation(be_long), Some(6));
         let le_long = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x04\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
-        assert_eq!(orientation(le_long), 6);
+        assert_eq!(orientation(le_long), Some(6));
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::layout::{
-    Alignment, BlockAlign, BoxHeight, FlowFrame, LayoutSpec, LineHeight, Overflow, Polyline,
-    TabStops, TextBox, lay_out_flow, lay_out_on_path,
+    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops,
+    TextBox, TextLayoutSpec, lay_out_flow, lay_out_on_path,
 };
 use super::outline::placed_paths;
 use super::shape::{Combine, Direction, Language, ScriptChoice, Span, VerticalForm, shape};
@@ -244,8 +244,8 @@ fn shaped(text: &str, direction: Direction) -> GlyphsValue {
     shape(&[span], direction, &fonts(font())).unwrap()
 }
 
-fn spec(align: Alignment) -> LayoutSpec {
-    LayoutSpec {
+fn spec(align: Alignment) -> TextLayoutSpec {
+    TextLayoutSpec {
         align,
         block_align: BlockAlign::Start,
         line_height: LineHeight::Pixels(20.0),
@@ -341,7 +341,7 @@ fn lines_take_bidi_order_tabs_boxes_and_justification() {
         &'a str,
         Direction,
         FlowFrame,
-        &'a LayoutSpec,
+        &'a TextLayoutSpec,
         &'a [&'a [(u16, f32)]],
     );
     let ltr = Direction::LeftToRight;
@@ -436,7 +436,7 @@ fn a_mixed_column_turns_latin_and_not_han() {
     };
     assert_eq!(l.placed[0].origin.map(near), [-13.0, 0.0]);
     assert_eq!(
-        [l.placed[0].rotation, l.placed[1].rotation],
+        [l.placed[0].rotation_radians, l.placed[1].rotation_radians],
         [std::f32::consts::FRAC_PI_2, 0.0]
     );
 }
@@ -475,7 +475,7 @@ fn a_path_turns_its_glyphs() {
     };
     let third = l.placed[2];
     assert_eq!(third.origin.map(near), [10.0, 0.0]);
-    assert_eq!(near(third.rotation), near(std::f32::consts::FRAC_PI_2));
+    assert_eq!(near(third.rotation_radians), near(std::f32::consts::FRAC_PI_2));
 }
 
 /// Line lays at baseline 13: 5 of half-leading and 8 of ascent. A quadratic

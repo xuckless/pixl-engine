@@ -56,11 +56,11 @@ the file was made in the first place, so you can compare like with like:
 
 ```
 $ pixl suggest photo.jpg
-jpeg        quality=None subsampling=Quarter progressive=false dri=375 components=3
+jpeg        quality=None subsampling=Yuv420 progressive=false dri=375 components=3
 suggest     unsupported: suggest_encode — this JPEG's quantisation tables are not a
             scaling of the Annex K standard tables, so no libjpeg quality reproduces
             them. Set encode.quality yourself in Encode::Jpeg { quality: <yours>,
-            subsampling: Subsampling::Quarter, optimize: true }
+            subsampling: Subsampling::Yuv420, optimize: true }
 ```
 
 Even the refusal is useful: it tells you everything the file *does* say and hands

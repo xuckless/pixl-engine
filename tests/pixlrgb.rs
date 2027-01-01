@@ -9,7 +9,6 @@ use pixl_engine::graph::nodes::pipeline::source_metadata::SourceMetadata;
 use pixl_engine::graph::render::{Placement, RenderRequest, RenderSpan, Resources, render};
 use pixl_engine::graph::{Graph, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -114,7 +113,7 @@ fn avif(bit_depth: u8, lossless: bool, matrix: YCbCrMatrix) -> Encode {
         quality: 90,
         lossless,
         bit_depth,
-        chroma: Chroma::Full,
+        chroma: Chroma::Yuv444,
         speed: 9,
         matrix,
         gain_map: None,
@@ -158,18 +157,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    };
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));

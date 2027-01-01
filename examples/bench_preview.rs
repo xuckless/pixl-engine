@@ -73,7 +73,7 @@ fn proxy(raw: &str, threads: u32) -> Result<Vec<u8>, PixlError> {
     })?;
     match report.written {
         Written::Bytes(b) => Ok(b),
-        Written::File { path, .. } => Err(PixlError::invalid_public(
+        Written::File { path, .. } => Err(PixlError::invalid(
             "proxy",
             format!("unexpected file sink {path}"),
         )),
@@ -154,7 +154,7 @@ fn preview(tiff: &[u8], threads: u32) -> Result<Preview, PixlError> {
         },
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: false,
             gain_map: None,
         },
@@ -190,7 +190,7 @@ fn preview(tiff: &[u8], threads: u32) -> Result<Preview, PixlError> {
     let bytes = match &report.written {
         Written::Bytes(b) => b.clone(),
         Written::File { path, .. } => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "preview",
                 format!("unexpected file sink {path}"),
             ));

@@ -2131,7 +2131,7 @@ fn vector(
                 s.opacity,
                 match s.align {
                     StrokeAlign::Inside => 0,
-                    StrokeAlign::Center => 1,
+                    StrokeAlign::Centre => 1,
                     StrokeAlign::Outside => 2,
                 },
                 s.width_profile.as_ref().map_or(&[][..], |p| &p.points),

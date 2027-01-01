@@ -213,13 +213,13 @@ pub use anim::{BezierCurve, BezierKey};
 pub use cancel::Cancel;
 pub use color::grade::{
     AddColor, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
-    ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, Curve, CurvePoint, CurveReach,
-    CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill, FringeBand,
+    ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, ColourFamily, Curve, CurvePoint,
+    CurveReach, CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill, FringeBand,
     GainBalance, GaussianBlur, Grade, GradeLayer, GradeLayerReport, GradeOp, GradeReport,
     GradeSpace, GradeStage, GradeStageReport, GradientMap, GradientStop, Grain, GrainResponse,
     GuidedBase, Halation, HighPass, HslBands, HslKey, KeyBand, Levels, LocalContrast,
     LocalLaplacianBase, LogWheels, LumaPrimary, LutRef, MotionBlur, OutOfDomain, OutputSharpen,
-    ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor, SelectiveColour,
+    ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor,
     Sharpen, Threshold, Tone, ToneBase, Vibrance, Vignette, VignetteStyle, Wheel, WhiteBalance,
 };
 pub use color::mask::{
@@ -245,7 +245,7 @@ pub use design::{
     TokenSet, TokenUsage, TokenUse, TokenValue, Variable, VectorNetwork,
 };
 pub use document::{
-    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GlyphDef, GlyphFont, GradientStopPaint,
+    BitmapTip, Document, DocumentLayer, DocumentLayerKind, GradientStopPaint,
     GroupIsolation, Knot, LayerStyle, LayerTransform, LineCap, LineJoin, LiquifyDab, LiquifyStroke,
     LiveShape, PaintDynamics, PaintTip, PathOp, Pen, PenResponse, PenState, StrokeAlign, Subpath,
     TextAlign, TextFont, TextFrame, TipGrain, TipInk, TipTurn, VectorPaint, VectorPath,
@@ -390,7 +390,7 @@ struct Probed {
     has_exif: bool,
     /// The orientation still to apply to the decoded frame (see
     /// `SourceInfo::orientation`).
-    orientation: u16,
+    orientation: Option<u16>,
     /// A RAW's orientation as the camera states it (LibRaw's reading of its
     /// tag or maker note); `None` for the formats whose EXIF blob says it.
     stated_orientation: Option<u16>,
@@ -490,7 +490,7 @@ pub fn probe(source: Source) -> Result<SourceInfo, PixlError> {
         // in a blob PIXL hands back.
         exif_orientation: probed
             .stated_orientation
-            .unwrap_or_else(|| orientation_of(&probed.meta)),
+            .or_else(|| orientation_of(&probed.meta)),
         is_raw_mosaic: probed.is_raw_mosaic,
         raw_cfa: probed.raw_cfa,
         jpeg: probed.encoding.jpeg,
@@ -613,8 +613,8 @@ pub(crate) fn apply_gain_map(
     }
 }
 
-fn orientation_of(meta: &Meta) -> u16 {
-    meta.exif.as_deref().map(metadata::orientation).unwrap_or(0)
+fn orientation_of(meta: &Meta) -> Option<u16> {
+    meta.exif.as_deref().and_then(metadata::orientation)
 }
 
 fn probe_jpeg(data: &[u8]) -> Result<Probed, PixlError> {
@@ -699,7 +699,7 @@ fn probe_heif(data: &[u8]) -> Result<Probed, PixlError> {
     // `imir` (and `width`/`height` are of that frame), so nothing is left to
     // apply: the file's own EXIF tag stays visible as `exif_orientation`.
     let orientation = if decode::heif::decode_turns_the_frame(data) {
-        1
+        Some(1)
     } else {
         orientation_of(&meta)
     };
@@ -754,7 +754,7 @@ fn probe_jxl(data: &[u8]) -> Result<Probed, PixlError> {
         // A turned codestream follows HEIF's rule: the decode is upright,
         // and the Exif tag stays visible as `exif_orientation`.
         orientation: if info.turned {
-            1
+            Some(1)
         } else {
             orientation_of(&info.meta)
         },
@@ -896,7 +896,7 @@ fn probe_raw(data: &[u8]) -> Result<Probed, PixlError> {
         // The camera's EXIF, as LibRaw's parser met it; a developed frame
         // carries it as a blob (`raw::exif`).
         has_exif: raw.has_metadata,
-        orientation: 1,
+        orientation: Some(1),
         meta: Meta::default(),
         is_raw_mosaic: true,
         raw_cfa: raw.cfa,

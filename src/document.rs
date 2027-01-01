@@ -260,10 +260,10 @@ pub struct LiquifyDab {
 /// Application order (stated): the under styles — `DropShadow`,
 /// `OuterGlow` and an `Outside` `Stroke` — composite under the content in
 /// listed order (each over the previous underlay); then the content; then
-/// the over styles — an `Inside`/`Center` `Stroke`, `InnerGlow`, `Bevel`
+/// the over styles — an `Inside`/`Centre` `Stroke`, `InnerGlow`, `Bevel`
 /// and `OverlayFill` — over the content in listed order. A `Stroke` is
 /// therefore painted under the content for `Outside` and over it for
-/// `Inside`/`Center`.
+/// `Inside`/`Centre`.
 ///
 /// Blurs are a separable Gaussian with σ = the style's `radius` in layer
 /// pixels (kernel `exp(−j²/2σ²)` for `|j| ≤ ⌈3σ⌉`, normalised, zero
@@ -310,7 +310,7 @@ pub enum LayerStyle {
     /// painted with `paint`. The band is read from a signed distance to
     /// the edge (negative inside), computed by a two-pass chamfer
     /// (Manhattan) distance transform of the `alpha > 0.5` mask at content
-    /// resolution: `Center` is `|d| ≤ width/2`, `Outside` is
+    /// resolution: `Centre` is `|d| ≤ width/2`, `Outside` is
     /// `0 < d ≤ width`, `Inside` is `−width ≤ d < 0`, with half-pixel
     /// coverage at the band's edges. The paint's alpha (1 for a solid or
     /// gradient, a pattern texel's own for a pattern) multiplies the band.
@@ -426,12 +426,10 @@ pub enum DocumentLayerKind {
         /// Strokes, over the fills, bottom first.
         strokes: Vec<VectorStroke>,
     },
-    /// Text in a single-stroke font (see [`TextFont`]), `at` the top-left
-    /// of the first glyph's em box, in layer-space pixels. Only the font's
-    /// character set is accepted; anything else is refused by `kind.text`
-    /// rather than guessed at. `'\n'` is structural: it breaks the line
-    /// (lines stack at `size_px × 1.25`, the stated line height) and needs
-    /// no glyph. With no `frames` the text is one unwrapped run — lines
+    /// Text in the caller's font (see [`TextFont`]), `at` the top-left of
+    /// the first line, in layer-space pixels. `'\n'` breaks the line (lines
+    /// stack at `size_px × 1.25`, the stated line height). With no `frames`
+    /// the text is one unwrapped run — lines
     /// only at `'\n'`, overflow past any edge allowed, as it always was.
     ///
     /// With `frames`, the text wraps word-wise through the frames in
@@ -442,7 +440,7 @@ pub enum DocumentLayerKind {
     /// because a second, disagreeing origin would be a silent choice,
     /// and PIXL makes none. Text still unplaced after the last frame is
     /// clipped (stated; Illustrator shows a red overflow mark instead).
-    /// See [`TextFrame`] and the crate-private `layout_text`.
+    /// See [`TextFrame`].
     Text {
         /// The characters; `\n` breaks the line.
         text: String,
@@ -452,7 +450,7 @@ pub enum DocumentLayerKind {
         size_px: f32,
         /// Linear PixlRGB.
         colour: [f32; 3],
-        /// The font, which must be a `Resource`.
+        /// The font.
         font: TextFont,
         /// The boxes the text flows through, or empty for one unwrapped run.
         frames: Vec<TextFrame>,
@@ -477,7 +475,7 @@ pub enum DocumentLayerKind {
         size_px: f32,
         /// Linear PixlRGB.
         colour: [f32; 3],
-        /// The font, which must be a `Resource`.
+        /// The font.
         font: TextFont,
         /// Pixels along the path where the first glyph sits.
         start_offset: f32,
@@ -1013,7 +1011,7 @@ pub enum StrokeAlign {
     /// The band lies inside a closed subpath.
     Inside,
     /// The band is centred on the path.
-    Center,
+    Centre,
     /// The band lies outside a closed subpath.
     Outside,
 }
@@ -1279,18 +1277,11 @@ fn clamp_radii(w: f32, h: f32, radii: [f32; 4]) -> [f32; 4] {
 }
 
 /// The font of a `Text`/`TextOnPath` layer. A document is rendered by the
-/// graph, which shapes real fonts: state [`TextFont::Resource`]. `Builtin`
-/// and `Caller` (the single-stroke glyph tables of the old rasteriser) are
-/// refused by `kind.font`.
+/// graph, which shapes real fonts.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum TextFont {
-    /// The old rasteriser's built-in single-stroke face. Refused by
-    /// `kind.font`.
-    Builtin,
-    /// A caller-supplied single-stroke face. Refused by `kind.font`.
-    Caller(GlyphFont),
     /// A real font the caller supplies as bytes in `Resources::fonts` under
     /// `key` (shaped and laid out by the graph's text nodes, filled rather
     /// than stroked), with further keys tried per character in order.
@@ -1300,43 +1291,6 @@ pub enum TextFont {
         /// Keys tried in order for characters the font lacks.
         fallback_fonts: Vec<String>,
     },
-}
-
-/// A caller-supplied single-stroke font: glyphs as data, no font file
-/// and no shaping behind them (see [`TextFont`]). Coordinates are
-/// already em fractions — `1.0` is `size_px` in layer pixels — so there
-/// is no `units_per_em` to convert by; a face designed at 1000 or 2048
-/// units is scaled into fractions by whoever supplies it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct GlyphFont {
-    /// At least one glyph; `ch` values unique (a duplicate refuses by
-    /// `kind.font.glyphs[i].ch`).
-    pub glyphs: Vec<GlyphDef>,
-}
-
-/// One glyph of a [`GlyphFont`].
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct GlyphDef {
-    /// The character the glyph draws.
-    pub ch: char,
-    /// Advance in em fractions, finite and `> 0`. The space glyph (empty
-    /// `strokes`) carries the word-separation advance the wrap measures
-    /// with; text containing a space needs one.
-    pub advance: f32,
-    /// Stroke polylines in the em box: **x right, y DOWN from the top of
-    /// the em box**, both in em fractions (`1.0` = `size_px`) — the same
-    /// box the builtin font uses (its glyphs sit inside `0.05..=0.95`).
-    /// Glyphs may be taller than 1.0 or start above 0; nothing is
-    /// clamped to the box. A conventional face puts cap height near
-    /// `0.7` with the baseline near `0.95` (the builtin's proportions),
-    /// but that is the supplier's choice, stated here only as the
-    /// builtin's example. Each polyline needs at least one point; a
-    /// one-point polyline paints a dot of the stroke width.
-    pub strokes: Vec<Vec<[f32; 2]>>,
 }
 
 /// One frame of a framed `Text` layer (see [`DocumentLayerKind::Text`]):
@@ -2947,7 +2901,7 @@ pub(crate) fn stroke_coverage(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke)
             let w = run.width_at(s, arc);
             let (lo, hi) = match s.align {
                 StrokeAlign::Inside => (-w, 0.0),
-                StrokeAlign::Center => (-(w / 2.0), w / 2.0),
+                StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
                 StrokeAlign::Outside => (0.0, w),
             };
             // Negative inside the band, as `open_excess` is.
@@ -3098,10 +3052,6 @@ pub(crate) fn gradient_at(stops: &[GradientStopPaint], t: f64) -> [f32; 3] {
 }
 
 // ── Text ─────────────────────────────────────────────────────────────────────
-
-impl TextFont {}
-
-impl GlyphFont {}
 
 // ── Compositing ──────────────────────────────────────────────────────────────
 

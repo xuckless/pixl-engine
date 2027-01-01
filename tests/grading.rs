@@ -1040,7 +1040,7 @@ fn the_loss_report_says_what_each_path_actually_cost() {
             &scratch("loss_c.jpg"),
             Encode::Jpeg {
                 quality: 80,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },
@@ -1074,17 +1074,6 @@ fn the_loss_report_says_what_each_path_actually_cost() {
             source_bits: 8,
             output_bits: 8,
             quantisations: 0,
-            dither: Dither::None,
-            single_float_pass: false,
-            resampled: false,
-            warps: 0,
-            channels_changed: false,
-            depth_narrowed: false,
-            colour_transformed: false,
-            graded: false,
-            lossy_encoder: false,
-            chroma_subsampled: false,
-            synthesised: false,
         }
     );
 
@@ -1450,7 +1439,7 @@ fn a_full_consumer_look_runs_every_operation_and_reports_each_line() {
             &out,
             Encode::Jpeg {
                 quality: 92,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },

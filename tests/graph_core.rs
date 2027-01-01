@@ -111,25 +111,10 @@ fn pixels(w: u32, h: u32, scale: f32) -> Arc<CallerPixels> {
     })
 }
 
-fn empty() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn with_pixels(p: Arc<CallerPixels>) -> Resources {
     Resources {
         pixels: HashMap::from([("frame".to_string(), p)]),
-        ..empty()
+        ..Resources::empty()
     }
 }
 
@@ -162,6 +147,25 @@ fn a_new_resource_under_a_key_is_not_served_from_the_cache() {
     assert!(!second.1, "another resource under the key");
     let doubled: Vec<f32> = first.0.iter().map(|v| v * 2.0).collect();
     assert_eq!(second.0, doubled);
+}
+
+#[test]
+fn a_caller_buffer_that_disagrees_with_itself_is_named() {
+    let of = |channels, count| {
+        with_pixels(Arc::new(CallerPixels {
+            width: 2,
+            height: 2,
+            channels,
+            samples: PixelSamples::F32(vec![0.0; count]),
+        }))
+    };
+    for (res, field) in [
+        (of(5, 20), "pixels/frame.channels"),
+        (of(3, 11), "pixels/frame.samples"),
+    ] {
+        let got = refused_by(graph(vec![node(1, source(), &[])], 1), res);
+        assert!(got.0.ends_with(field), "{field}: {got:?}");
+    }
 }
 
 // ── Subgraphs ───────────────────────────────────────────────────────────────
@@ -351,7 +355,7 @@ fn subgraph_refusals_name_the_field() {
         ],
         5,
     );
-    let (field, detail) = refused_by(outer, empty());
+    let (field, detail) = refused_by(outer, Resources::empty());
     assert!(field.ends_with("graph"), "{field}");
     assert!(detail.contains("feeds a parameter"), "{detail}");
 }
@@ -438,7 +442,7 @@ fn a_subgraph_of_a_plugin_has_the_plugins_output_type() {
     );
     let res = Resources {
         plugins: HashMap::from([("ones".to_string(), Arc::new(Ones) as Arc<dyn PluginOp>)]),
-        ..empty()
+        ..Resources::empty()
     };
     assert_eq!(samples(&only(request(g, res)).unwrap()), vec![0.0; 4]);
 }
@@ -497,10 +501,10 @@ fn a_long_chain_does_not_grow_the_stack() {
     std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(move || {
-            let v = only(request(graph(curves, LEN), empty())).unwrap();
+            let v = only(request(graph(curves, LEN), Resources::empty())).unwrap();
             assert!(matches!(v, Value::Scalar(x) if x == 1.5), "{v:?}");
             // An even number of inversions of black.
-            let v = only(request(graph(edges, LEN), empty())).unwrap();
+            let v = only(request(graph(edges, LEN), Resources::empty())).unwrap();
             assert_eq!(samples(&v), [0.0]);
         })
         .unwrap()
@@ -656,7 +660,7 @@ fn bounds_hits_and_snapping() {
         vec![node(1, solid(0, 1.0), &[]), node(2, solid(5, 0.0), &[])],
         1,
     );
-    let view = GraphView::new(&g, &empty());
+    let view = GraphView::new(&g, &Resources::empty());
     let layers = [Uid(1), Uid(2)];
     let at = Time::ZERO;
     assert_eq!(view.bounds(Uid(2), at).unwrap(), Rect::new(5, 0, 10, 10));

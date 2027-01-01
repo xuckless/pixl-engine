@@ -18,7 +18,6 @@ use pixl_engine::graph::nodes::pipeline::measure::Measure as MeasureNode;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -214,21 +213,6 @@ fn working(domain: AnalysisDomain) -> Measure {
     }
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn bare_error(e: PixlError) -> PixlError {
     match e {
         PixlError::InvalidRequest { field, detail } => {
@@ -251,7 +235,7 @@ fn measure_source(
     threads: u32,
 ) -> Result<ImageStats, PixlError> {
     let info = probe(source.clone())?;
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     let file = match source {
         Source::Path(p) => FileSource::Path(p),
         Source::Bytes(bytes) => {

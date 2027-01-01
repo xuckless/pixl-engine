@@ -92,12 +92,12 @@ pub struct PixlNamed {
 /// `name` is null or a C string.
 unsafe fn text<'a>(name: *const c_char, field: &str) -> Result<&'a str, PixlError> {
     if name.is_null() {
-        return Err(PixlError::invalid_public(field, "is null"));
+        return Err(PixlError::invalid(field, "is null"));
     }
     // SAFETY: not null, and the caller vouches for a C string.
     unsafe { CStr::from_ptr(name) }
         .to_str()
-        .map_err(|_| PixlError::invalid_public(field, "is not UTF-8"))
+        .map_err(|_| PixlError::invalid(field, "is not UTF-8"))
 }
 
 /// Make call `name` with the JSON `request` and `count` objects, on this
@@ -125,12 +125,12 @@ pub unsafe extern "C" fn pixl_call(
             )
         };
         let request: Value = serde_json::from_slice(request)
-            .map_err(|e| PixlError::invalid_public("request", format!("is not JSON: {e}")))?;
+            .map_err(|e| PixlError::invalid("request", format!("is not JSON: {e}")))?;
         let mut all = Objects::new();
         for entry in objects {
             // SAFETY: as above, for each entry's name and object.
             let (name, object) = unsafe { (text(entry.name, "objects")?, entry.object.as_ref()) };
-            let object = object.ok_or_else(|| PixlError::invalid_public(name, "is null"))?;
+            let object = object.ok_or_else(|| PixlError::invalid(name, "is null"))?;
             all.set(name, object.0.clone());
         }
         pixl_host::call(name, request, &all)
@@ -519,9 +519,9 @@ pub unsafe extern "C" fn pixl_frame_source(
     let made = || -> Result<Reply, PixlError> {
         // SAFETY: the caller's promise; `size` is the first field.
         let stated = unsafe { source.cast::<usize>().as_ref() }
-            .ok_or_else(|| PixlError::invalid_public("source", "is null"))?;
+            .ok_or_else(|| PixlError::invalid("source", "is null"))?;
         if *stated != std::mem::size_of::<PixlFrameSource>() {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "source.size",
                 format!(
                     "is {stated}, and this library's PixlFrameSource is {}: build against its own pixl.h",
@@ -539,9 +539,9 @@ pub unsafe extern "C" fn pixl_frame_source(
             }
             e
         };
-        let spec = spec.map_err(|e| release(PixlError::invalid_public("spec", e.to_string())))?;
+        let spec = spec.map_err(|e| release(PixlError::invalid("spec", e.to_string())))?;
         if source.frame.is_none() {
-            return Err(release(PixlError::invalid_public(
+            return Err(release(PixlError::invalid(
                 "source.frame",
                 "is null",
             )));
@@ -594,12 +594,12 @@ pub unsafe extern "C" fn pixl_texture_from_metal(
         // SAFETY: the caller's promise.
         let (gpu, spec) = unsafe { (gpu.as_ref(), slice(spec, spec_len)) };
         let Some(PixlObject(Object::Gpu(session))) = gpu else {
-            return Err(PixlError::invalid_public("gpu", "needs a GPU session"));
+            return Err(PixlError::invalid("gpu", "needs a GPU session"));
         };
         let spec = serde_json::from_slice(spec)
-            .map_err(|e| PixlError::invalid_public("spec", e.to_string()))?;
+            .map_err(|e| PixlError::invalid("spec", e.to_string()))?;
         let texture =
-            NonNull::new(texture).ok_or_else(|| PixlError::invalid_public("texture", "is null"))?;
+            NonNull::new(texture).ok_or_else(|| PixlError::invalid("texture", "is null"))?;
         // SAFETY: the caller's promise is this function's own.
         let texture =
             unsafe { pixl_engine::GpuTexture::from_metal(Arc::clone(session), texture, spec) }?;

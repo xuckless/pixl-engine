@@ -25,7 +25,6 @@ pub struct Framing {
     pub framing: crate::framing::Framing,
     /// The sink rewrites the output's EXIF orientation tag to 1 (the
     /// source stated one this framing consumed): what the report states.
-    #[serde(default)]
     pub exif_orientation_reset: bool,
 }
 

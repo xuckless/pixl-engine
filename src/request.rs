@@ -1081,11 +1081,11 @@ pub enum ProfileLight {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Subsampling {
     /// 4:4:4 — no chroma subsampling.
-    None,
+    Yuv444,
     /// 4:2:2
-    Half,
+    Yuv422,
     /// 4:2:0
-    Quarter,
+    Yuv420,
     /// Greyscale — chroma discarded.
     Grey,
 }
@@ -1187,19 +1187,19 @@ pub enum AvifTiling {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Chroma {
     /// 4:2:0 — smallest, and what most HEIC/AVIF files use.
-    Half,
+    Yuv420,
     /// 4:2:2
-    Wide,
+    Yuv422,
     /// 4:4:4 — full chroma resolution. Required for lossless.
-    Full,
+    Yuv444,
 }
 
 impl Chroma {
     pub(crate) fn as_param(self) -> &'static str {
         match self {
-            Chroma::Half => "420",
-            Chroma::Wide => "422",
-            Chroma::Full => "444",
+            Chroma::Yuv420 => "420",
+            Chroma::Yuv422 => "422",
+            Chroma::Yuv444 => "444",
         }
     }
 }
@@ -1225,7 +1225,7 @@ pub enum YCbCrMatrix {
     /// Rec.2100 primaries, sparing wide-gamut chroma a BT.601 round trip.
     Bt2020Ncl,
     /// Identity / GBR (code 0): no matrix at all — the codec's three planes
-    /// hold G, B and R. Needs `Chroma::Full` (a subsampled plane would be a
+    /// hold G, B and R. Needs `Chroma::Yuv444` (a subsampled plane would be a
     /// subsampled primary). With `lossless` it is the one lossless HEIF of the
     /// decoded pixels: nothing is converted, so the round trip is exact.
     Identity,
@@ -1477,7 +1477,7 @@ pub enum Encode {
         crop: DngCrop,
         /// Scale black/white levels to the full range of the sample type.
         apply_scaling: bool,
-        /// Lossless JPEG predictor, 1–7. 1 is the safe default for Bayer data.
+        /// Lossless JPEG predictor, 1–7 (ITU-T T.81 Table H.1).
         predictor: u8,
         /// Which image inside the RAW container to convert (0 = primary).
         index: u32,
@@ -2390,11 +2390,8 @@ impl LightLevel {
     }
 }
 
-/// Where precision went. Every conversion has one; read it rather than assuming
-/// a path was lossless. Everything here is something the engine itself did —
-/// deliberately absent is any "you matched the source" flag, because `convert`
-/// never re-probes its own input and cannot know; that comparison belongs to
-/// the caller, with `suggest_encode`.
+/// Where precision went in a [`crate::transcode`]: the one thing it can do
+/// to a sample is round it (a DNG's `apply_scaling`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LossReport {
@@ -2403,42 +2400,8 @@ pub struct LossReport {
     /// Bits per sample written.
     pub output_bits: u8,
     /// Roundings to integer between decode and encode, not counting the
-    /// encoder's own. 1 is the floor for any path that touches pixels; 0 means
-    /// nothing was rounded (a bitstream copy, or a Preserve at the source depth).
+    /// encoder's own: 0 for a bitstream copy.
     pub quantisations: u32,
-    /// The noise added before rounding.
-    pub dither: Dither,
-    /// Whether every pixel operation happened inside one `f32` excursion, so
-    /// `quantisations` is 1 by construction.
-    pub single_float_pass: bool,
-    /// The picture was resized.
-    pub resampled: bool,
-    /// How many times the picture was resampled through a geometric map
-    /// between decode and the resize: a lens correction's warp and a
-    /// straighten each count one. Each is a resample, not a rounding — both
-    /// happen inside the one float pass.
-    pub warps: u32,
-    /// The output has a different channel count from the decoded picture.
-    pub channels_changed: bool,
-    /// The output holds fewer bits per sample than the source.
-    pub depth_narrowed: bool,
-    /// The pixels were converted to another colour space or rendering.
-    pub colour_transformed: bool,
-    /// A grade ran.
-    pub graded: bool,
-    /// The encoder discards information.
-    pub lossy_encoder: bool,
-    /// The encoder stores chroma below full resolution.
-    pub chroma_subsampled: bool,
-    /// Pixels were estimated beyond what the file determines: a
-    /// reconstruction chose among the images the file allows (any
-    /// `JpegReconstruct` with iterations above 0), a model made detail up, or
-    /// a content-aware fill (`RetouchStep::Fill`) rebuilt a hole. A clone, a
-    /// heal and the eye fixes are the caller's edits and do not set it.
-    /// Precision above `source_bits` is then an estimate, not a reading. The
-    /// exact float decode (`iterations: 0`) is not synthesised: its extra
-    /// bits are the file's own arithmetic, left unrounded.
-    pub synthesised: bool,
 }
 
 impl LossReport {
@@ -2448,17 +2411,6 @@ impl LossReport {
             source_bits: bits,
             output_bits: bits,
             quantisations: 0,
-            dither: Dither::None,
-            single_float_pass: false,
-            resampled: false,
-            warps: 0,
-            channels_changed: false,
-            depth_narrowed: false,
-            colour_transformed: false,
-            graded: false,
-            lossy_encoder: false,
-            chroma_subsampled: false,
-            synthesised: false,
         }
     }
 }
@@ -2742,9 +2694,9 @@ pub struct SourceInfo {
     pub peak_nits: Option<f32>,
     /// The orientation (EXIF values, 1–8) still to apply to the frame
     /// `convert` decodes — what `Framing::orientation` should state to show
-    /// it upright. 0 when the file states none or it is unreadable. It is
-    /// the EXIF tag, except where the decode turns the frame itself, which
-    /// leaves nothing to apply, so this is 1 and the file's own value is
+    /// it upright. `None` when the file states none or it is unreadable. It
+    /// is the EXIF tag, except where the decode turns the frame itself,
+    /// which leaves nothing to apply, so this is 1 and the file's own value is
     /// `exif_orientation`:
     /// - a HEIF whose `irot`/`imir` libheif applies (`width`/`height` are the
     ///   upright frame's);
@@ -2753,11 +2705,11 @@ pub struct SourceInfo {
     /// - a RAW, which every call develops upright (`width`/`height` are the
     ///   stored sensor's, turned: the sides swapped for EXIF 5–8; the
     ///   developed frame is its active area or crop of that).
-    pub orientation: u16,
+    pub orientation: Option<u16>,
     /// The EXIF Orientation tag as the file states it (1–8; a RAW's is the
-    /// camera's, as LibRaw or PIXL's DNG reader reads it). 0 when absent or
-    /// unreadable. Informational: `orientation` is the one to act on.
-    pub exif_orientation: u16,
+    /// camera's, as LibRaw or PIXL's DNG reader reads it). `None` when absent
+    /// or unreadable. Informational: `orientation` is the one to act on.
+    pub exif_orientation: Option<u16>,
     /// True when the pixels are an undemosaiced sensor mosaic.
     pub is_raw_mosaic: bool,
     /// A RAW's colour filter array, when PIXL demosaics it: which learned
@@ -2842,10 +2794,10 @@ fn check_effort(effort: u8) -> Result<(), PixlError> {
 /// The identity matrix stores G, B and R in the codec's three planes; a
 /// subsampled plane would be a subsampled primary.
 fn check_matrix(matrix: YCbCrMatrix, chroma: Chroma) -> Result<(), PixlError> {
-    if matrix == YCbCrMatrix::Identity && chroma != Chroma::Full {
+    if matrix == YCbCrMatrix::Identity && chroma != Chroma::Yuv444 {
         return Err(PixlError::invalid(
             "encode.matrix",
-            "the identity matrix puts G, B and R in the codec's planes, and subsampling one would subsample a primary — set encode.chroma to Chroma::Full, or name a Y/Cb/Cr matrix",
+            "the identity matrix puts G, B and R in the codec's planes, and subsampling one would subsample a primary — set encode.chroma to Chroma::Yuv444, or name a Y/Cb/Cr matrix",
         ));
     }
     Ok(())
@@ -2911,13 +2863,13 @@ pub(crate) fn check_avif_tiling(
                     ),
                 ));
             }
-            let odd_width = chroma != Chroma::Full && !width.is_multiple_of(2);
-            let odd_height = chroma == Chroma::Half && !height.is_multiple_of(2);
+            let odd_width = chroma != Chroma::Yuv444 && !width.is_multiple_of(2);
+            let odd_height = chroma == Chroma::Yuv420 && !height.is_multiple_of(2);
             if odd_width || odd_height {
                 return Err(PixlError::invalid(
                     "encode.tiling",
                     format!(
-                        "a grid of {chroma:?}-chroma tiles needs an even {} (MIAF), and the picture is {width}x{height} — crop or resize it by a pixel, set encode.chroma to Chroma::Full, or set encode.tiling to AvifTiling::Single",
+                        "a grid of {chroma:?} tiles needs an even {} (MIAF), and the picture is {width}x{height} — crop or resize it by a pixel, set encode.chroma to Chroma::Yuv444, or set encode.tiling to AvifTiling::Single",
                         match (odd_width, odd_height) {
                             (true, true) => "width and height",
                             (true, false) => "width",
@@ -4381,11 +4333,11 @@ impl ConvertRequest {
                 check_matrix(*matrix, *chroma)?;
                 if let AvifTiling::Grid { tile } = *tiling {
                     check_range("encode.tiling.tile", tile as u64, 64, AVIF_TILE_MAX as u64)?;
-                    if *chroma != Chroma::Full && !tile.is_multiple_of(2) {
+                    if *chroma != Chroma::Yuv444 && !tile.is_multiple_of(2) {
                         return Err(PixlError::invalid(
                             "encode.tiling.tile",
                             format!(
-                                "a tile of {tile} pixels cannot hold subsampled chroma: MIAF requires an even tile size at {chroma:?} chroma — name an even one, or set encode.chroma to Chroma::Full"
+                                "a tile of {tile} pixels cannot hold subsampled chroma: MIAF requires an even tile size at {chroma:?} chroma — name an even one, or set encode.chroma to Chroma::Yuv444"
                             ),
                         ));
                     }
@@ -5118,7 +5070,7 @@ mod tests {
             InputFormat::Png,
             Encode::Jpeg {
                 quality: 90,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },
@@ -5157,7 +5109,7 @@ mod tests {
                 quality: 80,
                 lossless: false,
                 bit_depth: 11,
-                chroma: Chroma::Half,
+                chroma: Chroma::Yuv420,
                 speed: 6,
                 matrix: YCbCrMatrix::Bt709,
                 gain_map: None,

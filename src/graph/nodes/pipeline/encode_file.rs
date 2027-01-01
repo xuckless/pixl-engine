@@ -798,8 +798,9 @@ pub struct EncodeFile {
     /// The colour the samples are written in.
     pub signal: OutputSignal,
     /// The untouched source behind this sink, for the direct move
-    /// ([`DirectSource`]); `None` in every hand-built graph.
-    #[serde(default)]
+    /// ([`DirectSource`]); `None` in every hand-built graph. Stated, `null`
+    /// for none.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub direct: Option<DirectSource>,
     /// The output's sample depth; every path rounds straight to it.
     pub depth: Depth,

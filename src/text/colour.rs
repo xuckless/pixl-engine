@@ -529,7 +529,7 @@ impl<'f> colr::Painter<'f> for Steps<'_, 'f> {
 /// From font units (up) to layout space (down).
 fn place_of(style: &GlyphStyle, placed: &PlacedGlyph, face: &ttf_parser::Face<'_>) -> Affine {
     let k = f64::from(style.size_px) / f64::from(face.units_per_em());
-    let (sin, cos) = f64::from(placed.rotation).sin_cos();
+    let (sin, cos) = f64::from(placed.rotation_radians).sin_cos();
     let [x, y] = placed.origin.map(f64::from);
     [k * cos, k * sin, k * sin, -k * cos, x, y]
 }

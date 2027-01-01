@@ -19,7 +19,8 @@ use crate::graph::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeadroomCeiling {
-    /// Where the roll-off starts from.
+    /// The picture's highlight peak, measured here or stated: the light the
+    /// roll-off brings down to the ceiling.
     pub peak: MasterPeak,
     /// The light level the picture is held to.
     pub ceiling: Ceiling,

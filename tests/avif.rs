@@ -198,7 +198,7 @@ const LOSSY: Avif = Avif {
     quality: 70,
     lossless: false,
     bit_depth: 8,
-    chroma: Chroma::Half,
+    chroma: Chroma::Yuv420,
     speed: 6,
     matrix: YCbCrMatrix::Bt601,
     threads: 4,
@@ -311,7 +311,7 @@ fn the_thread_count_changes_no_byte_from_two_up() {
             Avif {
                 threads,
                 bit_depth: 10,
-                chroma: Chroma::Full,
+                chroma: Chroma::Yuv444,
                 matrix: YCbCrMatrix::Bt2020Ncl,
                 ..LOSSY
             }
@@ -443,7 +443,7 @@ fn what_the_encoder_does_not_take_is_refused_by_its_field() {
 const LOSSLESS: Avif = Avif {
     quality: 100,
     lossless: true,
-    chroma: Chroma::Full,
+    chroma: Chroma::Yuv444,
     matrix: YCbCrMatrix::Identity,
     speed: 9,
     ..LOSSY
@@ -477,7 +477,7 @@ fn a_lossless_grid_is_the_picture_exactly() {
         .heif
         .expect("probe reads a grid's record through its first tile");
     assert_eq!(heif.codec, HeifCodec::Av1);
-    assert_eq!(heif.chroma, Some(Chroma::Full));
+    assert_eq!(heif.chroma, Some(Chroma::Yuv444));
     assert_eq!(heif.bit_depth, 8);
     assert_eq!(heif.matrix, Some(YCbCrMatrix::Identity));
     assert_eq!(
@@ -542,7 +542,7 @@ fn probe_reads_a_grid_another_writer_made() {
         .heif
         .expect("the record is read through the first tile");
     assert_eq!(heif.codec, HeifCodec::Hevc);
-    assert_eq!(heif.chroma, Some(Chroma::Half));
+    assert_eq!(heif.chroma, Some(Chroma::Yuv420));
     assert_eq!(heif.bit_depth, 8);
     assert_eq!(
         heif.grid,
@@ -600,7 +600,7 @@ fn a_grid_carries_what_the_single_image_carries() {
             Source::Path(fixture(PQ)),
             Avif {
                 bit_depth: 10,
-                chroma: Chroma::Full,
+                chroma: Chroma::Yuv444,
                 matrix: YCbCrMatrix::Bt2020Ncl,
                 quality: 90,
                 tiling,
@@ -853,7 +853,7 @@ fn a_layout_the_picture_cannot_take_is_refused_by_its_field() {
     assert_eq!(refused(sized(grid(256, LOSSY), 1201, 800)), "encode.tiling");
     assert_eq!(refused(sized(grid(256, LOSSY), 1200, 801)), "encode.tiling");
     let wide = Avif {
-        chroma: Chroma::Wide,
+        chroma: Chroma::Yuv422,
         ..LOSSY
     };
     assert!(convert(sized(grid(256, wide), 1200, 801)).is_ok());
@@ -962,7 +962,7 @@ fn a_102_megapixel_frame_goes_out_as_a_grid_and_comes_back() {
     }
     let written = develop(
         Avif {
-            chroma: Chroma::Full,
+            chroma: Chroma::Yuv444,
             ..tiled
         }
         .encode(),

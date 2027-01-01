@@ -1452,7 +1452,7 @@ fn a_reconstruction_can_lead_a_model_step() {
     });
     crop.encode = Encode::Jpeg {
         quality: 70,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     };

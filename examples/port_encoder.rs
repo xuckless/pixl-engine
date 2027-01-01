@@ -76,7 +76,7 @@ fn graph() -> Graph {
     let frame = NodeKind::EncodeFrame(EncodeFrame {
         layout: FrameLayout::Yuv {
             planes: YuvPlanes::Planar {
-                chroma: FrameChroma::Quarter {
+                chroma: FrameChroma::Yuv420 {
                     siting: FrameSiting::Left,
                 },
             },
@@ -188,16 +188,8 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
             cancel: None,
             cache: None,
             resources: Resources {
-                stills: Default::default(),
-                plugins: Default::default(),
-                frame_sources: Default::default(),
                 audio_sources: [("tone".to_string(), tone.clone())].into(),
-                files: Default::default(),
-                model_sessions: Vec::new(),
-                fonts: Default::default(),
-                gpu_frames: Default::default(),
-                meshes: Default::default(),
-                pixels: Default::default(),
+                ..Resources::empty()
             },
         })?;
         let (Value::Encoded(frame), Value::Audio(sound)) =

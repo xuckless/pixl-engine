@@ -2366,7 +2366,7 @@ pub struct GradientMap {
 /// One of Photoshop's nine Selective Color families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum SelectiveColour {
+pub enum ColourFamily {
     /// The red hue family.
     Reds,
     /// The yellow hue family.
@@ -2387,19 +2387,19 @@ pub enum SelectiveColour {
     Blacks,
 }
 
-impl SelectiveColour {
+impl ColourFamily {
     /// The family's name in a report line.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            SelectiveColour::Reds => "Reds",
-            SelectiveColour::Yellows => "Yellows",
-            SelectiveColour::Greens => "Greens",
-            SelectiveColour::Cyans => "Cyans",
-            SelectiveColour::Blues => "Blues",
-            SelectiveColour::Magentas => "Magentas",
-            SelectiveColour::Whites => "Whites",
-            SelectiveColour::Neutrals => "Neutrals",
-            SelectiveColour::Blacks => "Blacks",
+            ColourFamily::Reds => "Reds",
+            ColourFamily::Yellows => "Yellows",
+            ColourFamily::Greens => "Greens",
+            ColourFamily::Cyans => "Cyans",
+            ColourFamily::Blues => "Blues",
+            ColourFamily::Magentas => "Magentas",
+            ColourFamily::Whites => "Whites",
+            ColourFamily::Neutrals => "Neutrals",
+            ColourFamily::Blacks => "Blacks",
         }
     }
 
@@ -2407,15 +2407,15 @@ impl SelectiveColour {
     /// index there (Reds 0 … Blacks 8).
     pub(crate) fn index(self) -> usize {
         match self {
-            SelectiveColour::Reds => 0,
-            SelectiveColour::Yellows => 1,
-            SelectiveColour::Greens => 2,
-            SelectiveColour::Cyans => 3,
-            SelectiveColour::Blues => 4,
-            SelectiveColour::Magentas => 5,
-            SelectiveColour::Whites => 6,
-            SelectiveColour::Neutrals => 7,
-            SelectiveColour::Blacks => 8,
+            ColourFamily::Reds => 0,
+            ColourFamily::Yellows => 1,
+            ColourFamily::Greens => 2,
+            ColourFamily::Cyans => 3,
+            ColourFamily::Blues => 4,
+            ColourFamily::Magentas => 5,
+            ColourFamily::Whites => 6,
+            ColourFamily::Neutrals => 7,
+            ColourFamily::Blacks => 8,
         }
     }
 }
@@ -2427,7 +2427,7 @@ impl SelectiveColour {
 #[serde(deny_unknown_fields)]
 pub struct SelectiveAdjustment {
     /// Which family the deltas apply to.
-    pub colour: SelectiveColour,
+    pub colour: ColourFamily,
     /// `-1.0..=1.0` on the cyan channel.
     pub cyan: f32,
     /// `-1.0..=1.0` on the magenta channel.

@@ -523,7 +523,10 @@ fn every_corpus_file_is_what_its_manifest_says() {
         assert_eq!((info.width, info.height), (f.width, f.height), "{}", f.name);
         assert_eq!(
             (info.orientation, info.exif_orientation),
-            (if f.exif == 0 { 0 } else { 1 }, f.exif),
+            (
+                (f.exif != 0).then_some(1),
+                (f.exif != 0).then_some(f.exif)
+            ),
             "{}: the decoder applies the turn; nothing is left to apply",
             f.name
         );
@@ -614,7 +617,7 @@ fn a_turned_corpus_file_is_written_upright_under_orientation_1() {
         assert_eq!((back.width, back.height), (f.width, f.height), "{}", f.name);
         assert_eq!(
             (back.orientation, back.exif_orientation),
-            (1, 1),
+            (Some(1), Some(1)),
             "{}",
             f.name
         );

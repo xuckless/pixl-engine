@@ -205,7 +205,7 @@ macro_rules! asks {
 
 fn read<T: DeserializeOwned>(request: Json) -> Result<T, PixlError> {
     serde_json::from_value(request)
-        .map_err(|e| PixlError::invalid_public("request", format!("not this call's: {e}")))
+        .map_err(|e| PixlError::invalid("request", format!("not this call's: {e}")))
 }
 
 /// A request with a `source`, in the object at JSON pointer `at`: the JSON's,
@@ -222,7 +222,7 @@ fn read_sourced<T: DeserializeOwned>(
     if let Some(fields) = request.pointer_mut(at).and_then(Json::as_object_mut) {
         let stated = fields.insert("source".to_string(), json!({ "Bytes": [] }));
         if stated.is_some() {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "source",
                 "is both in the request and attached; give one",
             ));
@@ -285,7 +285,7 @@ impl Workers {
             Workers::Pool => Ok(Threads::Pool(objects.needed("pool")?)),
             Workers::Scoped(n) => {
                 if objects.given::<Arc<Pool>>("pool")?.is_some() {
-                    return Err(PixlError::invalid_public(
+                    return Err(PixlError::invalid(
                         "pool",
                         "is attached, but `threads` is not Pool",
                     ));
@@ -502,7 +502,7 @@ fn render_request(
 ) -> Result<(RenderRequest, HashMap<String, Arc<GpuTexture>>), PixlError> {
     let textures: HashMap<String, Arc<GpuTexture>> = o.group("textures/")?;
     if let Some(name) = textures.keys().find(|n| !r.outputs.contains(n)) {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             &format!("textures/{name}"),
             "is no output this render makes",
         ));
@@ -516,7 +516,7 @@ fn render_request(
     let placement = match r.placement {
         Place::Cpu => {
             if o.given::<Arc<GpuSession>>("gpu")?.is_some() || !textures.is_empty() {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     "placement",
                     "is Cpu, but a gpu or a texture is attached",
                 ));
@@ -550,7 +550,7 @@ fn render_call(request: Json, o: &Objects) -> Answer {
     let r: RenderAsk = read(request)?;
     let keep = r.keep.clone();
     if let Some(name) = keep.iter().find(|n| !r.outputs.contains(n)) {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "keep",
             format!("{name:?} is no output this render makes"),
         ));
@@ -563,7 +563,7 @@ fn render_call(request: Json, o: &Objects) -> Answer {
             continue;
         };
         let Value::Image(image) = &done.outputs[i].1 else {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 &format!("textures/{name}"),
                 "this output is not a picture",
             ));
@@ -586,7 +586,7 @@ fn render_call(request: Json, o: &Objects) -> Answer {
 fn parity_call(request: Json, o: &Objects) -> Answer {
     let r: RenderAsk = read(request)?;
     if !r.keep.is_empty() {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "keep",
             "must be empty: parity hands no output back",
         ));
@@ -947,7 +947,7 @@ fn from_gltf_call(request: Json, o: &Objects) -> Answer {
         },
         GltfContainer::Binary => {
             if let Some(uri) = external.keys().next() {
-                return Err(PixlError::invalid_public(
+                return Err(PixlError::invalid(
                     &format!("external/{uri}"),
                     "a Binary file holds its own buffers",
                 ));
@@ -1014,7 +1014,7 @@ fn samples_of(
         .and_then(|n| n.checked_mul(u64::from(channels)))
         .and_then(|n| n.checked_mul(bytes_each as u64));
     if needed != Some(samples.len() as u64) || samples.is_empty() {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "samples",
             format!(
                 "holds {} bytes, not {width} x {height} x {channels} samples of {bytes_each}",
@@ -1031,13 +1031,13 @@ fn still_call(request: Json, o: &Objects) -> Answer {
     let r: StillAsk = read(request)?;
     let icc: Option<Arc<Vec<u8>>> = o.given("icc")?;
     if icc.is_some() == r.cicp.is_some() {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "cicp",
             "state the still's colour once: cicp, or an attached icc",
         ));
     }
     if !(1..=4).contains(&r.channels) {
-        return Err(PixlError::invalid_public("channels", "must be 1-4"));
+        return Err(PixlError::invalid("channels", "must be 1-4"));
     }
     let bytes_each = match r.depth {
         Depth::Eight => 1,
@@ -1273,7 +1273,7 @@ asks! {
 fn backdrop_of(o: &Objects) -> Result<Arc<ImageValue>, PixlError> {
     match o.needed::<Value>("backdrop")? {
         Value::Image(image) => Ok(image),
-        other => Err(PixlError::invalid_public(
+        other => Err(PixlError::invalid(
             "backdrop",
             format!("must be a kept picture, got {:?}", other.ty()),
         )),
@@ -1286,14 +1286,14 @@ fn stroke_begin_call(request: Json, o: &Objects) -> Answer {
         None => None,
         Some(Value::Plane(plane)) => Some(plane),
         Some(other) => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "mask",
                 format!("must be a kept plane, got {:?}", other.ty()),
             ));
         }
     };
     let unread = |name: &str| {
-        PixlError::invalid_public(name, "is attached, but this brush does not read it")
+        PixlError::invalid(name, "is attached, but this brush does not read it")
     };
     if mask.is_some() && !matches!(r.brush, StrokeBrush::Erase(_)) {
         return Err(unread("mask"));
@@ -1323,7 +1323,7 @@ fn stroke_begin_call(request: Json, o: &Objects) -> Answer {
     let on = match (r.device, o.given::<Arc<GpuSession>>("gpu")?) {
         (StrokeDevice::Cpu, None) => LiveDevice::Cpu,
         (StrokeDevice::Cpu, Some(_)) => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "device",
                 "is Cpu, but a gpu is attached",
             ));
@@ -1392,19 +1392,19 @@ fn sound_call(request: Json, o: &Objects) -> Answer {
     let r: SoundAsk = read(request)?;
     let samples: Arc<Vec<f32>> = o.needed("samples")?;
     if r.rate == 0 || r.channels == 0 {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             if r.rate == 0 { "rate" } else { "channels" },
             "must be at least 1",
         ));
     }
     if Time::new(r.start.ticks, r.start.timescale).is_none() {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "start",
             "timescale must be at least 1",
         ));
     }
     if !samples.len().is_multiple_of(usize::from(r.channels)) {
-        return Err(PixlError::invalid_public(
+        return Err(PixlError::invalid(
             "samples",
             "is not a whole number of frames",
         ));
@@ -1501,7 +1501,7 @@ fn compile_audio_call(request: Json, o: &Objects) -> Answer {
 
 fn audio_error(e: AudioError) -> PixlError {
     match e {
-        AudioError::Invalid { field, detail } => PixlError::invalid_public(&field, detail),
+        AudioError::Invalid { field, detail } => PixlError::invalid(&field, detail),
         AudioError::Format { format, detail } => PixlError::Unsupported {
             operation: format.to_string(),
             detail,
@@ -1527,7 +1527,7 @@ fn bounce_call(request: Json, o: &Objects) -> Answer {
         stage: "bounce".to_string(),
     })?;
     let start = Time::new(r.from, pcm.rate)
-        .ok_or_else(|| PixlError::invalid_public("from", "is past what a Time holds"))?;
+        .ok_or_else(|| PixlError::invalid("from", "is past what a Time holds"))?;
     made(
         "sound",
         Object::Sound(Arc::new(AudioValue {

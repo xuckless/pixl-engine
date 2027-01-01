@@ -172,8 +172,7 @@ the text nodes. Layout's text hug reads `TextMetrics` bounds through
 ## Lowering of a document `Text` layer
 
 `DocumentLayerKind::Text` / `TextOnPath` lower to the nodes above with
-`TextFont::Resource { key, fallback_fonts }` (the only font kind the graph
-shapes; `Builtin` and `Caller` are refused by `kind.font`). The old fields
+`TextFont::Resource { key, fallback_fonts }`. The old fields
 map: `text`, `size_px` into one span (direction `FromText`), `at` or `frames`
 into a `Point` or a `Chain` (overflow `Clip`), the frames' alignment (all
 frames must state the same) into `align`, lines `Multiple(1.25)`, tabs every

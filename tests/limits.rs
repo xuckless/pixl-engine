@@ -16,7 +16,6 @@ use pixl_engine::graph::{
     Resources, Uid, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -196,21 +195,6 @@ fn encoded(png: &[u8], encode: Encode) -> Vec<u8> {
     };
     let report = convert(req).unwrap();
     written(report)
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
 }
 
 fn measure_knobs() -> Measure {
@@ -425,7 +409,7 @@ fn measure_source(
             src,
         ),
         _ => {
-            return Err(PixlError::invalid_public(
+            return Err(PixlError::invalid(
                 "raw",
                 "unsupported raw mode for measure",
             ));
@@ -462,7 +446,7 @@ fn finish_measure(
     bytes: Vec<u8>,
     limits: Option<Limits>,
 ) -> Result<RenderReport, PixlError> {
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
         graph: Graph {
@@ -501,7 +485,7 @@ fn decode_only(
     limits: Option<Limits>,
 ) -> Result<RenderReport, PixlError> {
     let uid = Uid(1);
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
         graph: Graph {
@@ -609,7 +593,7 @@ fn forged_jpeg(w: u16, h: u16) -> Vec<u8> {
         &png(16, 16, 3),
         Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         },
@@ -652,7 +636,7 @@ fn forged_avif(w: u32, h: u32) -> Vec<u8> {
             quality: 60,
             lossless: false,
             bit_depth: 8,
-            chroma: Chroma::Full,
+            chroma: Chroma::Yuv444,
             speed: 9,
             matrix: YCbCrMatrix::Bt709,
             gain_map: None,
@@ -901,7 +885,7 @@ fn the_cap_at_exactly_the_size_passes_and_one_past_it_does_not() {
                 &source,
                 Encode::Jpeg {
                     quality: 90,
-                    subsampling: Subsampling::None,
+                    subsampling: Subsampling::Yuv444,
                     optimize: false,
                     gain_map: None,
                 },
@@ -928,7 +912,7 @@ fn the_cap_at_exactly_the_size_passes_and_one_past_it_does_not() {
                     quality: 60,
                     lossless: false,
                     bit_depth: 8,
-                    chroma: Chroma::Full,
+                    chroma: Chroma::Yuv444,
                     speed: 9,
                     matrix: YCbCrMatrix::Bt709,
                     gain_map: None,
@@ -1102,7 +1086,7 @@ fn the_bitstream_copies_and_a_reconstruction_are_held_to_the_cap() {
         &source,
         Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: false,
             gain_map: None,
         },
@@ -1364,7 +1348,7 @@ mod models {
     ) -> Result<RenderReport, PixlError> {
         let src = Uid(1);
         let analysis_uid = Uid(2);
-        let mut resources = empty_resources();
+        let mut resources = Resources::empty();
         resources.files.insert("src".into(), Arc::new(bytes));
         render(RenderRequest {
             graph: Graph {

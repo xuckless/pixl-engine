@@ -576,7 +576,7 @@ mod tests {
             Exif::find(&back.root, 0x0100).is_none(),
             "image-structure tags stay with the file"
         );
-        assert_eq!(crate::metadata::orientation(&lifted), 6);
+        assert_eq!(crate::metadata::orientation(&lifted), Some(6));
         // Every value means what it meant, entry for entry (the pointer is
         // where the rewritten Exif IFD now sits, so it is left out).
         let source = read(&blob).unwrap();

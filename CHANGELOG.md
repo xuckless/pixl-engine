@@ -20,6 +20,7 @@
   not published.
 * **Codecs and camera RAW are Cargo features**, with a named set for each platform. A
   format left out of a build is refused by the feature that reads it.
+* **`Resources::empty()`**: resources with nothing under any key.
 * **An example for every port** that runs: a decoder, an encoder, an effect, a model
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.
@@ -38,6 +39,31 @@
 * `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
   sampler states `coordinates`, and a mesh `second_uvs`.
 * Two variables of one name in a set of tokens are refused.
+* `Subsampling::None`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `Chroma::Full`, `Wide`, `Half` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `FrameChroma::Full`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `PixlError::invalid_public` is `PixlError::invalid`.
+* `Rational::from_fraction` is `Rational::new`.
+* `FrameRate::new` returns an `Option`, reduced; `FrameRate::FPS_60000_1001` is `FPS_5994`.
+* `SourceInfo::orientation` and `exif_orientation` are `Option`: `None`, not 0, when
+  the file states none. `DngInfo::baseline_exposure` too.
+* A `Framing` node states `exif_orientation_reset`, and `EncodeFile` states `direct`
+  (`null` for none).
+* `GainMapSpec::hdr_capacity_max` is `MapRange::Stated`'s `hdr_capacity_max`.
+* `LossReport` is `source_bits`, `output_bits` and `quantisations`: `dither`,
+  `single_float_pass`, `resampled`, `warps`, `channels_changed`, `depth_narrowed`,
+  `colour_transformed`, `graded`, `lossy_encoder`, `chroma_subsampled` and
+  `synthesised` are removed (none was ever set).
+* Glyph `rotation` (radians) is `rotation_radians`.
+* `Cloth::stretch` and `bend` are `stretch_compliance` and `bend_compliance`.
+* The text `LayoutSpec` is `TextLayoutSpec`; `SelectiveColour` is `ColourFamily`.
+* `pixels_under_min_dot_nonzero` is `samples_under_min_dot`.
+* `StrokeAlign::Center` and `FrameSiting::Center` are `Centre`.
+* `TextFont::Builtin` and `Caller`, `GlyphFont` and `GlyphDef` are removed: they were
+  always refused. State `TextFont::Resource`.
+* `RadialGradientFill` refuses a `radius` of 0.
+* Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
+  angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.
 
 ## 0.23.0 (2026-12-30)
 

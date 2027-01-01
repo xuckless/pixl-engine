@@ -51,11 +51,6 @@ pub struct Rational {
 impl Rational {
     /// `num/den`, reduced; `None` exactly when `den == 0`.
     pub fn new(num: i64, den: i64) -> Option<Rational> {
-        Self::from_fraction(num, den)
-    }
-
-    /// `num/den`, reduced; `None` exactly when `den == 0`.
-    pub fn from_fraction(num: i64, den: i64) -> Option<Rational> {
         if den == 0 {
             return None;
         }
@@ -531,28 +526,32 @@ pub struct FrameRate {
 }
 
 impl FrameRate {
-    /// `num / den` frames per second, stored as given: neither reduced nor
-    /// checked.
-    pub const fn new(num: i64, den: i64) -> FrameRate {
+    /// `num / den` frames per second, reduced; `None` when `den == 0` or
+    /// the rate is not above 0.
+    pub fn new(num: i64, den: i64) -> Option<FrameRate> {
+        let fps = Rational::new(num, den)?;
+        (fps.num > 0).then_some(FrameRate { fps })
+    }
+
+    /// A rate that is already reduced and above 0, for the constants.
+    const fn raw(num: i64, den: i64) -> FrameRate {
         FrameRate {
             fps: Rational::raw(num, den),
         }
     }
 
     /// 24 frames per second.
-    pub const FPS_24: FrameRate = FrameRate::new(24, 1);
+    pub const FPS_24: FrameRate = FrameRate::raw(24, 1);
     /// 25 frames per second.
-    pub const FPS_25: FrameRate = FrameRate::new(25, 1);
+    pub const FPS_25: FrameRate = FrameRate::raw(25, 1);
     /// 30 frames per second.
-    pub const FPS_30: FrameRate = FrameRate::new(30, 1);
+    pub const FPS_30: FrameRate = FrameRate::raw(30, 1);
     /// 60 frames per second.
-    pub const FPS_60: FrameRate = FrameRate::new(60, 1);
+    pub const FPS_60: FrameRate = FrameRate::raw(60, 1);
     /// 29.97: `30000/1001`, the drop-frame rate.
-    pub const FPS_30000_1001: FrameRate = FrameRate::new(30000, 1001);
+    pub const FPS_30000_1001: FrameRate = FrameRate::raw(30000, 1001);
     /// 59.94: `60000/1001`, the drop-frame rate.
-    pub const FPS_5994: FrameRate = FrameRate::new(60000, 1001);
-    /// The same rate as `FPS_5994`, `60000/1001`.
-    pub const FPS_60000_1001: FrameRate = FrameRate::FPS_5994;
+    pub const FPS_5994: FrameRate = FrameRate::raw(60000, 1001);
 
     /// The nominal (labelled) rate: the fps rounded to an integer —
     /// 30 for 29.97, 60 for 59.94, itself for whole rates.

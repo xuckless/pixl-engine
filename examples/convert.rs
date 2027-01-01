@@ -21,7 +21,7 @@ fn main() -> Result<(), PixlError> {
         },
         encode: Encode::Jpeg {
             quality: 92,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: true,
             gain_map: None,
         },

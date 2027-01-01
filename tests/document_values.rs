@@ -455,7 +455,7 @@ fn plane_blur_offset_and_band_are_their_formulas() {
     for (align, width, want) in [
         ("Outside", 2.0, [1.0, 1.0, 0.0, 0.0, 0.0]),
         ("Inside", 2.0, [0.0, 0.0, 1.0, 1.0, 0.0]),
-        ("Center", 2.0, [0.0, 1.0, 1.0, 0.0, 0.0]),
+        ("Centre", 2.0, [0.0, 1.0, 1.0, 0.0, 0.0]),
     ] {
         let p = plane_of(
             21,
@@ -543,7 +543,12 @@ fn seam_carve_takes_the_flat_column_and_a_region_is_the_cut() {
     for x in 0..5 {
         assert_eq!(px(&same, x, 2), px(&whole, x, 2), "column {x}");
     }
-    for (w, h, field) in [(6, 4, "target_width"), (5, 5, "target_height")] {
+    for (w, h, field) in [
+        (6, 4, "target_width"),
+        (5, 5, "target_height"),
+        (0, 4, "target_width"),
+        (5, 0, "target_height"),
+    ] {
         match sized(w, h) {
             Err(PixlError::InvalidRequest { field: f, .. }) => {
                 assert!(f.ends_with(field), "{field}: {f}")
@@ -607,7 +612,7 @@ fn outlines_corners_and_offsets_cover_their_areas() {
         "knots": [corner(10.0, 25.0), corner(30.0, 25.0)]}],
         "fill_rule": "NonZero", "inverted": false}}});
     let stroke = json!({"width": 4.0, "paint": {"Solid": [1.0, 1.0, 1.0]}, "opacity": 1.0,
-        "align": "Center", "cap": "Butt", "join": "Miter", "miter_limit": 4.0, "dashes": [],
+        "align": "Centre", "cap": "Butt", "join": "Miter", "miter_limit": 4.0, "dashes": [],
         "dash_offset": 0.0, "width_profile": null});
     // A 20 px square at 15..35, and the line 20 × 4.
     for (name, source, op, want) in [
@@ -817,7 +822,7 @@ fn a_colour_glyph_is_its_layers_in_the_palettes_linear_colours() {
     };
     // At 100 px to the 1000-unit em, from (10, 90) on the baseline.
     let run_of = json!({"GlyphRun": {"glyphs": [{"font": "colour", "glyph_id": 3,
-        "origin": [10.0, 90.0], "size_px": 100.0, "rotation": 0.0}]}});
+        "origin": [10.0, 90.0], "size_px": 100.0, "rotation_radians": 0.0}]}});
     let paint = json!({"GlyphColourLayers": {"canvas": [110, 110], "palette": 0,
         "foreground": [0.0, 0.0, 0.0], "resampler": "Bilinear"}});
     let g = graph(&[("run", run_of, &[]), ("paint", paint, &[("glyphs", "run")])]);
@@ -878,7 +883,7 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
             "sigma",
             vec![
                 source.clone(),
-                plane,
+                plane.clone(),
                 (
                     "b",
                     json!({"PlaneBlur": {"sigma": 1e9}}),
@@ -889,7 +894,7 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
         (
             "radius",
             vec![
-                source,
+                source.clone(),
                 (
                     "g",
                     json!({"Glow": {"radius": 1e9, "strength": 1.0, "colour": null}}),
@@ -902,6 +907,29 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
             vec![("s", shape(u32::MAX), &[] as &[_])],
         ),
         ("shape.Polygon.sides", vec![("s", shape(2), &[] as &[_])]),
+        (
+            "radius",
+            vec![(
+                "g",
+                json!({"RadialGradientFill": {"canvas": [4, 4], "centre": [2.0, 2.0],
+                    "radius": 0.0, "stops": [{"position": 0.0, "colour": [0.0, 0.0, 0.0]}]}}),
+                &[] as &[_],
+            )],
+        ),
+        (
+            "angle_degrees",
+            vec![
+                source.clone(),
+                plane.clone(),
+                (
+                    "bevel",
+                    // Past `f32`'s range: infinite once read.
+                    json!({"PlaneBevel": {"size": 2.0, "angle_degrees": 1e39,
+                        "side": "Shadow"}}),
+                    &[("plane", "plane"), ("blurred", "plane")] as &[_],
+                ),
+            ],
+        ),
     ] {
         let err = run(graph(&nodes), None).expect_err(field).to_string();
         assert!(err.contains(field), "{field}: {err}");
@@ -999,7 +1027,7 @@ fn layers_composite_to_their_values() {
     let isolated = json!({"Group": {"isolation": "Isolated", "children": [solid(RED, json!({}))]}});
     let line = json!({"subpaths": [{"closed": false, "op": "Combine",
         "knots": [corner(2.0, 8.0), corner(14.0, 8.0)]}], "fill_rule": "NonZero", "inverted": false});
-    let stroke = json!({"width": 3.0, "paint": {"Solid": RED}, "opacity": 1.0, "align": "Center",
+    let stroke = json!({"width": 3.0, "paint": {"Solid": RED}, "opacity": 1.0, "align": "Centre",
         "cap": "Round", "join": "Round", "miter_limit": 10.0, "dashes": [], "dash_offset": 0.0,
         "width_profile": null});
     let stroked = layer(
@@ -1482,11 +1510,6 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
             "strokes": dab(), "scale": 0.0}}),
         json!({}),
     );
-    let builtin = layer(
-        json!({"Text": {"text": "A", "at": [0.0, 0.0], "size_px": 8.0, "colour": RED,
-            "font": "Builtin", "frames": []}}),
-        json!({}),
-    );
     let ring = path_of(vec![loop_of([2.0, 2.0, 20.0, 20.0], "Combine")], "NonZero");
     let closed = layer(
         json!({"TextOnPath": {"text": "A", "path": ring, "size_px": 8.0, "colour": RED,
@@ -1512,7 +1535,7 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
             "a stroke of no width",
             vec![styled(
                 json!({"Stroke": {"width": 0.0, "paint": {"Solid": BLUE},
-                "align": "Center"}}),
+                "align": "Centre"}}),
             )],
             "width",
         ),
@@ -1536,7 +1559,6 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
             "layers[1].transform",
         ),
         ("a pattern at scale 0", vec![pattern], "scale"),
-        ("a built-in font", vec![builtin], "layers[0].kind.font"),
         ("text along a closed path", vec![closed], "path"),
     ] {
         refused(name, lower([32, 32], layers), field);

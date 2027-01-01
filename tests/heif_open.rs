@@ -68,7 +68,7 @@ fn twenty_avif_exports_in_a_row_each_succeed() {
         quality: 50,
         lossless: false,
         bit_depth: 8,
-        chroma: Chroma::Half,
+        chroma: Chroma::Yuv420,
         speed: 9,
         matrix: YCbCrMatrix::Bt709,
         gain_map: None,

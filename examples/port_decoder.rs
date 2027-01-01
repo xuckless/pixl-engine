@@ -60,8 +60,8 @@ impl FrameProvider for Y4m {
                 height: HEIGHT,
                 layout: FrameLayout::Yuv {
                     planes: YuvPlanes::Planar {
-                        chroma: FrameChroma::Quarter {
-                            siting: FrameSiting::Center,
+                        chroma: FrameChroma::Yuv420 {
+                            siting: FrameSiting::Centre,
                         },
                     },
                     sample: FrameSample::U8,
@@ -172,16 +172,8 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
             cancel: None,
             cache: None,
             resources: Resources {
-                stills: Default::default(),
-                plugins: Default::default(),
                 frame_sources: [("clip".to_string(), source.clone())].into(),
-                audio_sources: Default::default(),
-                files: Default::default(),
-                model_sessions: Vec::new(),
-                fonts: Default::default(),
-                gpu_frames: Default::default(),
-                meshes: Default::default(),
-                pixels: Default::default(),
+                ..Resources::empty()
             },
         })?;
         let Value::Encoded(rgb) = &report.outputs[0].1 else {

@@ -19,7 +19,6 @@ use pixl_engine::graph::nodes::pixel_source::{
 use pixl_engine::graph::render::{Placement, RenderRequest, RenderSpan, Resources, render};
 use pixl_engine::graph::{Graph, Input, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -155,21 +154,6 @@ fn encode_png(img: &Image) -> Vec<u8> {
     out
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 /// Run one grade stage over caller-supplied encoded f32 samples, returning the
 /// encoded f32 samples (the old executor tests' shape).
 fn render_encoded_f32(
@@ -240,7 +224,7 @@ fn render_encoded_f32(
             from: sink_uid,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.pixels.insert(
         "pixels".into(),
         Arc::new(CallerPixels {

@@ -114,6 +114,8 @@ pub enum PixelAlpha {
 #[serde(deny_unknown_fields)]
 pub struct PixelSource {
     /// The samples' key in `Resources::pixels`; refused by `key` when absent.
+    /// A channel count outside 1–4 or a sample count that does not match
+    /// is refused by `pixels/<key>.channels` or `pixels/<key>.samples`.
     pub key: String,
     /// What the samples' colour is.
     pub colour: PixelColour,
@@ -139,7 +141,7 @@ impl PixelSource {
         let ch = usize::from(p.channels);
         if !(1..=4).contains(&ch) {
             return Err(PixlError::invalid(
-                "key",
+                &format!("pixels/{}.channels", self.key),
                 format!("the pixels hold {ch} channels; 1 to 4"),
             ));
         }
@@ -166,7 +168,7 @@ impl PixelSource {
         };
         if len != n {
             return Err(PixlError::invalid(
-                "key",
+                &format!("pixels/{}.samples", self.key),
                 format!(
                     "the pixels hold {len} samples; {}×{}×{ch} is {n}",
                     p.width, p.height

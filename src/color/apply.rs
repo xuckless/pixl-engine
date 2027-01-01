@@ -152,8 +152,8 @@ pub struct FloatFrame {
     pub colour: Vec<f32>,
     /// Straight alpha in `0..=1`, when there is any.
     pub alpha: Option<Vec<f32>>,
-    /// The depth of the samples the frame was made from (what `LossReport`
-    /// calls the source's bits, and what an unstated `pixel.depth` keeps).
+    /// The depth of the samples the frame was made from (what an unstated
+    /// `pixel.depth` keeps).
     pub source_depth: Depth,
     pub meta: Meta,
 }

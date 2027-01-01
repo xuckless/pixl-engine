@@ -1224,7 +1224,7 @@ impl<'a> Exporter<'a> {
         field: &str,
         st: &VectorStroke,
     ) -> Result<Option<Value>, PixlError> {
-        if st.align != StrokeAlign::Center {
+        if st.align != StrokeAlign::Centre {
             self.note(format!(
                 "{}: stroke alignment {:?} is not exported (Lottie strokes are centred)",
                 layer.name, st.align

@@ -77,7 +77,7 @@ box a decoder converts back with, so they cannot disagree. It states the
 output's CICP primaries and transfer, or 2/2 where an ICC profile in its own
 `colr` box is the description (the decoder does not read a 2/2 `nclx` as a
 description; `HeifInfo::matrix` reports the box). `Identity` needs
-`Chroma::Full` (`encode.matrix`); with `lossless` it is the one lossless HEIF
+`Chroma::Yuv444` (`encode.matrix`); with `lossless` it is the one lossless HEIF
 of the decoded pixels (`lossless_identity_round_trips_byte_exact`, 8 and 10
 bits); any other matrix rounds RGB → Y/Cb/Cr before the codec. A mismatched box turns
 a neutral frame magenta (`the_nclx_box_states_the_matrix_the_caller_named`).

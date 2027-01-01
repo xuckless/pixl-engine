@@ -160,7 +160,7 @@ pub struct TabStops {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct LayoutSpec {
+pub struct TextLayoutSpec {
     pub align: Alignment,
     /// `Centre` and `End` need a box bounded that way.
     pub block_align: BlockAlign,
@@ -173,7 +173,7 @@ pub struct LayoutSpec {
     pub overflow: Overflow,
 }
 
-impl LayoutSpec {
+impl TextLayoutSpec {
     /// Refusals name the field relative to the spec.
     pub fn validate(&self) -> Result<(), PixlError> {
         let bad = |f: &str, d: &str| Err(PixlError::invalid(f, d));
@@ -224,7 +224,7 @@ pub struct PlacedGlyph {
     /// Where the outline's origin goes, pixels, `y` down.
     pub origin: [f32; 2],
     /// Radians clockwise (y down) about `origin`; 0 off a path.
-    pub rotation: f32,
+    pub rotation_radians: f32,
 }
 
 /// One laid line (a column when vertical; the one run of a path).
@@ -322,11 +322,11 @@ struct Shaped<'a> {
     brk: Vec<Brk>,
     mandatory: Vec<usize>,
     kind: Vec<Kind>,
-    spec: &'a LayoutSpec,
+    spec: &'a TextLayoutSpec,
 }
 
 impl<'a> Shaped<'a> {
-    fn new(g: &'a GlyphsValue, spec: &'a LayoutSpec) -> Result<Shaped<'a>, PixlError> {
+    fn new(g: &'a GlyphsValue, spec: &'a TextLayoutSpec) -> Result<Shaped<'a>, PixlError> {
         spec.validate()?;
         if matches!(g.stage, Stage::Laid(_)) {
             return Err(PixlError::invalid(
@@ -619,7 +619,7 @@ impl Axes {
 pub fn lay_out_flow(
     g: &GlyphsValue,
     frame: &FlowFrame,
-    spec: &LayoutSpec,
+    spec: &TextLayoutSpec,
 ) -> Result<GlyphsValue, PixlError> {
     let s = Shaped::new(g, spec)?;
     let vertical = g.flow == Flow::Vertical;
@@ -871,7 +871,7 @@ pub fn lay_out_flow(
                 super::GlyphTurn::Upright => PlacedGlyph {
                     glyph: i,
                     origin: [p[0] + ox, p[1] + oy],
-                    rotation: 0.0,
+                    rotation_radians: 0.0,
                 },
                 // Its middle, half-way between ascent and descent, on the
                 // column's axis.
@@ -881,7 +881,7 @@ pub fn lay_out_flow(
                     PlacedGlyph {
                         glyph: i,
                         origin: [p[0] - middle - oy, p[1] + ox],
-                        rotation: std::f32::consts::FRAC_PI_2,
+                        rotation_radians: std::f32::consts::FRAC_PI_2,
                     }
                 }
             });
@@ -1053,7 +1053,7 @@ pub fn lay_out_on_path(
     g: &GlyphsValue,
     path: &Polyline,
     start_offset: f32,
-    spec: &LayoutSpec,
+    spec: &TextLayoutSpec,
 ) -> Result<GlyphsValue, PixlError> {
     let s = Shaped::new(g, spec)?;
     if g.flow == Flow::Vertical {
@@ -1144,7 +1144,7 @@ pub fn lay_out_on_path(
                 p[0] as f32 - c * half as f32 + o_[0],
                 p[1] as f32 - sn * half as f32 + o_[1],
             ],
-            rotation: sn.atan2(c),
+            rotation_radians: sn.atan2(c),
         });
     }
     let mut lines = Vec::new();
@@ -1215,8 +1215,8 @@ mod tests {
         }
     }
 
-    fn spec(align: Alignment, block_align: BlockAlign) -> LayoutSpec {
-        LayoutSpec {
+    fn spec(align: Alignment, block_align: BlockAlign) -> TextLayoutSpec {
+        TextLayoutSpec {
             align,
             block_align,
             line_height: LineHeight::Pixels(20.0),

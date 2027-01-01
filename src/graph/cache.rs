@@ -362,18 +362,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pixl-cache-key-{}", std::process::id()));
         let payload =
             serde_json::to_vec(&serde_json::json!({ "source": { "Path": &path } })).expect("json");
-        let res = Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        };
+        let res = Resources::empty();
         let key = || cache.outside(&payload, &res);
         std::fs::write(&path, b"one").expect("written");
         let one = key();
