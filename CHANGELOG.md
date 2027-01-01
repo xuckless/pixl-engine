@@ -32,12 +32,14 @@
 * **Fast paths, each one stated:** `GpuTarget::fast` names the quicker ways a render may
   take to nearly the same picture, for a view while it moves; the graph does not change,
   and the report says what ran. The first is `FastPath::HardwareEdges`: a 3D scene takes the
-  graphics card's own edges, a third less time a frame.
+  graphics card's own edges, and a frame of it takes up to a quarter less time.
 
 ### Faster: the same picture
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
   frame of many triangles in less time.
+* **A timeline track's first clip** on the GPU is drawn straight onto nothing, not onto a
+  clear picture made for it.
 * **Straight edges:** a path's straight side is one edge however long, not a piece every
   two pixels, so shapes, letters and extruded text have far fewer to walk.
 * **Zooming a drawing:** a gradient is painted only where its shape can show, not

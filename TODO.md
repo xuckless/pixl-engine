@@ -199,28 +199,28 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 
 | Session | Budget | On the GPU, median (99 in 100), 2027-01-01 |
 |---|---|---|
-| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.0 ms (2.6), clarity 8.0 (9.1) |
-| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 13.1 ms (16.1); **missed** at full, 39 (44): 24 million pixels at full precision through 89 passes, which fast path P1 is for |
-| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.6 ms (1.9) |
-| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 4.9 ms (7.1) and 7.9 (10.8) |
-| Masks, clone | 8.3 ms (120 a second) | **Met**: 1.5 ms (2.9), 2.4 (4.8) |
-| Heal | 8.3 ms (120 a second) | On the edge: 8.3 ms; **missed** (16.1) where a spot is set down and the next begun, two solves in one frame |
-| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 7.4 ms (8.9); P010 11.1 (13.2) |
-| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 23.3 ms (25.9) |
-| The same at 1080p | 16.7 ms (60 a second) | **Met**: 11.7 ms (13.0) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**, just: 28.2 ms (32.4) |
-| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 22.5 ms (24.8) |
-| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.9 ms (3.6), 8.5 (10.7), 12.1 (14.0) |
-| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 3.4 ms (5.5), 10.5 (13.0) |
-| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 4.1 ms (6.6); at 1,000 the rate holds, 13.7 ms, but 99 in 100 come in 19.4: **missed** by a little, where a zoom doubles and every path is filed again |
-| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 5 to 8 ms (7 to 10), with shadows 7 to 9 (9 to 11) |
-| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 10.0 ms (11.4), 9.7 (11.0); one added each frame, from 50 meshes to some 350, 16.3 (26.7): **missed** once the scene is large |
-| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 5.1 ms (7.2), sorted by depth 11.4 (12.9); with lit meshes 10.1 (12.2) |
-| The same at 4K | 33.3 ms (30 a second) | **Met**: 13.7 ms (18.0); with lit meshes the rate holds at 29.8 but 99 in 100 come in 36.2, **missed** by a little; **missed** sorted by depth, 42.6 (47.5) |
-| A PDF and an SVG page, first shown | 200 ms | **Met**: 136 ms (148), 25 (30); they were over 10 s |
-| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 9.6 ms (11.8), 11.4 (13.8) |
-| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 2.8 ms (5.6) |
-| 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.16 ms, 0.31 at worst, of 1.33 |
+| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.2 ms (2.6), clarity 7.4 (9.7) |
+| A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 12.5 ms (16.1); **missed** at full, 38 (41): 24 million pixels at full precision through 89 passes |
+| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.7 ms (2.0) |
+| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 3.7 ms (6.3) and 6.7 (10.2) |
+| Masks, clone | 8.3 ms (120 a second) | **Met**: 1.6 ms (3.2), 2.5 (4.9) |
+| Heal | 8.3 ms (120 a second) | **Missed** by a little, 8.7 ms; 99 in 100 come in 16.6, where a spot is set down and the next begun, two solves in one frame |
+| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 6.8 ms (8.5); P010 11.0 (12.7) |
+| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 19.4 ms (21.6) |
+| The same at 1080p | 16.7 ms (60 a second) | **Met**: 8.4 ms (9.4) |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**: 20.9 ms (26.3) |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 11.6 ms (14.1) |
+| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.7 ms (3.2), 5.9 (7.7), 13.3 (16.5) |
+| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 4.3 ms (5.7), 10.3 (12.7) |
+| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 5.0 ms (7.6); at 1,000 the rate holds, 13.9 ms, but 99 in 100 come in 17.5: **missed** by a little, where a zoom doubles and every path is filed again |
+| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 3.7 to 5.6 ms (5.0 to 7.1), with shadows 5.2 to 6.4 (7.0 to 8.1); with the hardware's edges (P8) 4.0 to 4.7 (5.6 to 6.4), with shadows 4.5 to 5.3 (6.6 to 6.9) |
+| A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 7.7 ms (13.1), 7.6 (9.5); one added each frame, from 50 meshes to some 350, 13.4 (20.3): **missed** once the scene is large |
+| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 3.2 ms (5.0), sorted by depth 6.4 (8.1); with lit meshes 6.9 (8.8) |
+| The same at 4K | 33.3 ms (30 a second) | **Met**: 11.4 ms (15.0), sorted by depth 24.1 (27.1); with lit meshes the rate holds at 32.1 but 99 in 100 come in 35.6, **missed** by a little |
+| A PDF and an SVG page, first shown | 200 ms | **Met**: 135 ms (142), 25 (29); they were over 10 s |
+| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 9.9 ms (12.1), 11.8 (14.3) |
+| A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 3.0 ms (5.9) |
+| 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.17 ms, 0.63 at worst, of 1.33 |
 
 The card was not free: the desktop and a terminal took 35 to 45 % of it while these were
 taken, so they read high. Two builds are compared turn about, never run after run.
@@ -229,26 +229,27 @@ A picture passes when the rate holds over the whole run **and** 99 frames in 100
 inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
 late one is a click.
 
-**On an M2 Pro** (Metal, 16 GB, 2027-01-01; all 55 GPU tests pass on it). Median, and 99 in 100, in ms:
+**On an M2 Pro** (Metal, 16 GB, 2027-01-01; all 56 GPU tests pass on it). Median, and 99 in 100, in ms:
 
 | Session | Budget | M2 Pro | |
 |---|---|---|---|
 | A PDF page and an SVG page, first shown | 200 | 150 (151), 37 (39) | **Met** |
-| The same, panned and zoomed | 16.7 | 18.3 (24.5), 21.7 (27.1) | **Missed** by a little |
+| The same, panned and zoomed | 16.7 | 18.3 (22.9), 21.6 (28.1) | **Missed** by a little |
 | A page of text, scrolled | 16.7 | 4.6 (10.6) | **Met** |
-| Vector paths, a point dragged: 200, 1,000 | 16.7 | 6.3 (26.4), 15.3 (36.6) | The rate holds, 99 in 100 **missed** |
-| The same, panned and zoomed | 16.7 | 8.8 (20.1), 21.8 (28.8) | **Missed** |
+| Vector paths, a point dragged: 200, 1,000 | 16.7 | 6.4 (26.9), 15.3 (36.2) | The rate holds, 99 in 100 **missed** |
+| The same, panned and zoomed | 16.7 | 8.8 (23.3), 22.1 (37.3) | **Missed** |
 | Brush, mask, liquify, clone, smudge, type | 8.3 | 0.8 (1.5), 5.0 (6.2), 3.5 (6.2), 3.2 (5.7), 0.5 (3.9), 2.5 (4.8) | **Met** |
 | Heal | 8.3 | 7.1 (14.0) | 99 in 100 **missed**, as on the RTX 5060 |
-| A layer moved, of 10 and of 50 | 16.7 | 9.1 (17.7), 23.2 (31.8) | **Missed** |
-| One 4K clip, NV12 and P010 | 33.3 | 20.6 (21.8), 31.8 (33.6) | **Met**; P010 on the edge |
-| Three graded tracks, 1080p and 4K | 16.7, 33.3 | 18.3 (19.2), 58.6 (61.3) | **Missed** |
-| A 4K timeline; a ten-layer 4K comp | 33.3 | 68.0 (83.1), 44.3 (49.8) | **Missed** |
-| 100, 500 and 1,000 sprites | 16.7 | 3.4 (5.7), 11.5 (17.0), 22.6 (29.1) | **Met** at 100 |
-| A 3D scene turned | 16.7 | 13.5 to 24.5 (15.2 to 30) | **Missed**, but for meshes around the camera |
-| A 3D scene built | 16.7 | 27 to 33 (29 to 41) | **Missed** |
-| 3D in a 1080p comp: plain, lit, sorted by depth | 33.3 | 8.9 (11.1), 22.9 (26.9), 33.7 (35.9) | **Met** but the last, by a little |
-| The same at 4K | 33.3 | 40, 95, 132 | **Missed** |
+| A layer moved, of 10 and of 50 | 16.7 | 8.9 (16.8), 23.0 (31.9) | **Missed**, by a hair at 10 |
+| One 4K clip, NV12 and P010 | 33.3 | 19.3 (20.9), 30.3 (38.7) | **Met**; P010 99 in 100 **missed** |
+| Three graded tracks, 1080p and 4K | 16.7, 33.3 | 17.4 (18.5), 55.9 (58.7) | **Missed** |
+| A 4K timeline; a ten-layer 4K comp | 33.3 | 60.2 (74.9), 43.0 (48.5) | **Missed** |
+| 100, 500 and 1,000 sprites | 16.7 | 3.2 (5.2), 10.9 (17.9), 21.6 (26.8) | **Met** at 100 |
+| A 3D scene turned | 16.7 | 11.1 to 20.0 (12.7 to 25.3) | **Missed**, but for ten meshes and for meshes around the camera |
+| The same with the hardware's edges (P8) | 16.7 | 10.1 to 15.8 (12.0 to 16.9) | **Met**, but for 100 meshes with shadows, by a hair |
+| A 3D scene built | 16.7 | 19.7 to 36.6 (23.5 to 49.2) | **Missed** |
+| 3D in a 1080p comp: plain, lit, sorted by depth | 33.3 | 8.9 (11.5), 20.2 (23.9), 29.0 (30.6) | **Met** |
+| The same at 4K | 33.3 | 40, 85, 115 | **Missed** |
 | A 24 MP photo, twelve ops, full and half | 16.7 | 122 (126), 35 (54) | **Missed** |
 
 Opening the GPU takes 13 to 80 ms there and every kernel compiles in 0.7 s. In a 3D scene and a
@@ -373,14 +374,14 @@ one that gains under a fifth is not built.
 
 | # | Where | The exact path now | The fast path | What is given up |
 |---|---|---|---|---|
-| P1 | Every picture on the GPU | 32-bit float, 16 bytes a pixel | 16-bit float for what is between nodes: half the memory to move, which is what a long photo or 4K chain waits for | About 11 bits a sample: clean at 8 and most 10-bit output; long sums and deep shadows may band |
+| P1 | Every picture on the GPU | 32-bit float, 16 bytes a pixel | 16-bit float for what is between nodes: half the memory to move, which is what a long photo or 4K chain waits for | About 11 bits a sample: clean at 8 and most 10-bit output; long sums and deep shadows may band. **Tried and not built:** halving the memory gained nothing in layers on an RTX 5060 and 6 % of a frame on an M2 Pro; a photo might gain a quarter at best |
 | P2 | Photo, RAW, video while a control moves | The whole chain at the size shown | The chain at half or quarter size, settling to full when the hand stops | Fine detail while dragging; effects with a radius look a little different |
 | P3 | Clarity, dehaze, glow, blurs, denoise | Every pixel of every pass | The wide part worked out at a quarter size and laid back along edges | Slight halos at hard edges |
 | P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
 | P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | The last picture stretched, redrawn sharp when it stops | Soft while zooming |
 | P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
-| P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | The hardware's answer as it is | A hair's width at edges |
+| P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | **Built** (`FastPath::HardwareEdges`): the hardware's answer as it is. A frame takes 15 to 27 % less on an RTX 5060 and 8 to 27 % on an M2 Pro, least where the meshes are all around the camera | A hair's width at edges: under 1 pixel in 1,000 off by more than 1/64 |
 | P9 | 3D: smooth edges | Every sample shaded | Smoothed from the frames before. **Tried and not built:** a triangle shaded once for four samples (branch `swarm/shade-four`), on the CPU and the GPU alike, gained nothing with 100,000 triangles or 4,000: light is a fifth of the kernel, and with mirrors 32 pixels wait for the slowest of them | Trails on fast motion |
 | P10 | 3D: shadows, reflections | Kept maps, traced rays | Lower-size shadows; reflections from what is on screen | Softer shadows; what is off screen is not mirrored |
 | P11 | 3D: far and tiny meshes | Every triangle | Simpler meshes by size on screen | Small pops |
@@ -394,9 +395,8 @@ one that gains under a fifth is not built.
 | P19 | First use | Every shader before the first picture | The ones asked for, the rest as they come | A hitch the first time a tool is used |
 | P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
 
-Order: P1 first (it helps all of them, and needs the card's 16-bit shader support to be
-asked, not assumed), then what pages need, P5, P6 and P19 (documents, drawings, text, a fast
-first picture), P2 (photos and video), P8 and P9 (games), P7, P18, P13.
+Order: P8 is built, P1 and P9 were tried and are not. Next what pages need, P5, P6 and P19
+(documents, drawings, text, a fast first picture), then P2 (photos and video), P7, P18, P13.
 
 ### What is still missing
 
