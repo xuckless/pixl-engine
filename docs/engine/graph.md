@@ -1110,8 +1110,10 @@ counters come back with whatever is read next, never on their own.
     picture never does: its alpha is a sum of weights that need not come to 1.
   - Where `under` is not the picture drawn on, the run starts from it (slot
     0) and lays every tile, in place of a copy before it.
-  - Any other dispatch, a write of a buffer it draws or reads, a readback or a
-    submit ends the run.
+  - A dispatch that neither binds the run's picture nor writes one it reads (a
+    mask made between two layers) is queued ahead of it and does not end it.
+    Any other dispatch, a write of a buffer it draws or reads, a readback or a
+    submit does.
   - With a cache only a layer that moved is stamped: a `Place` whose still key
     ("The picture under a change.") the render before also asked for is made,
     and kept.

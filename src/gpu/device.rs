@@ -837,6 +837,21 @@ impl Run {
             RunOf::Paths { .. } => &[],
         }
     }
+
+    /// Whether `d` must wait for this run: it binds the picture drawn on, or
+    /// may write one the run reads.
+    fn held_by(&self, d: &Dispatch<'_>) -> bool {
+        let written = [d.dst.buffer(), &d.tmp.buffer, &d.flags.buffer];
+        d.sources
+            .iter()
+            .flatten()
+            .map(Bound::buffer)
+            .chain(written)
+            .any(|b| *b == self.on.buffer)
+            || written
+                .iter()
+                .any(|w| self.sources().iter().any(|s| s.0.buffer == **w))
+    }
 }
 
 /// What still takes work before it is queued.
@@ -1340,7 +1355,12 @@ impl Recorder {
     /// dispatch's writes are visible to the next). A source a kernel does
     /// not read is bound to the session's stand-in (its descriptor says so).
     pub(crate) fn dispatch(&mut self, d: &Dispatch<'_>) -> Result<(), PixlError> {
-        self.close()?;
+        // A run still open takes records after this dispatch, and is queued
+        // after it: only where neither can see that (a mask made between two
+        // layers).
+        if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
+            self.close()?;
+        }
         let pipeline = self.graph_pipeline(d.spec, d.entry)?;
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
