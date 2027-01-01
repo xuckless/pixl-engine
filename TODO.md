@@ -229,6 +229,35 @@ A picture passes when the rate holds over the whole run **and** 99 frames in 100
 inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
 late one is a click.
 
+**On an M2 Pro** (Metal, 16 GB, 2027-01-01; all 55 GPU tests pass on it). Median, and 99 in 100, in ms:
+
+| Session | Budget | M2 Pro | |
+|---|---|---|---|
+| A PDF page and an SVG page, first shown | 200 | 150 (151), 37 (39) | **Met** |
+| The same, panned and zoomed | 16.7 | 18.3 (24.5), 21.7 (27.1) | **Missed** by a little |
+| A page of text, scrolled | 16.7 | 4.6 (10.6) | **Met** |
+| Vector paths, a point dragged: 200, 1,000 | 16.7 | 6.3 (26.4), 15.3 (36.6) | The rate holds, 99 in 100 **missed** |
+| The same, panned and zoomed | 16.7 | 8.8 (20.1), 21.8 (28.8) | **Missed** |
+| Brush, mask, liquify, clone, smudge, type | 8.3 | 0.8 (1.5), 5.0 (6.2), 3.5 (6.2), 3.2 (5.7), 0.5 (3.9), 2.5 (4.8) | **Met** |
+| Heal | 8.3 | 7.1 (14.0) | 99 in 100 **missed**, as on the RTX 5060 |
+| A layer moved, of 10 and of 50 | 16.7 | 9.1 (17.7), 23.2 (31.8) | **Missed** |
+| One 4K clip, NV12 and P010 | 33.3 | 20.6 (21.8), 31.8 (33.6) | **Met**; P010 on the edge |
+| Three graded tracks, 1080p and 4K | 16.7, 33.3 | 18.3 (19.2), 58.6 (61.3) | **Missed** |
+| A 4K timeline; a ten-layer 4K comp | 33.3 | 68.0 (83.1), 44.3 (49.8) | **Missed** |
+| 100, 500 and 1,000 sprites | 16.7 | 3.4 (5.7), 11.5 (17.0), 22.6 (29.1) | **Met** at 100 |
+| A 3D scene turned | 16.7 | 13.5 to 24.5 (15.2 to 30) | **Missed**, but for meshes around the camera |
+| A 3D scene built | 16.7 | 27 to 33 (29 to 41) | **Missed** |
+| 3D in a 1080p comp: plain, lit, sorted by depth | 33.3 | 8.9 (11.1), 22.9 (26.9), 33.7 (35.9) | **Met** but the last, by a little |
+| The same at 4K | 33.3 | 40, 95, 132 | **Missed** |
+| A 24 MP photo, twelve ops, full and half | 16.7 | 122 (126), 35 (54) | **Missed** |
+
+Opening the GPU takes 13 to 80 ms there and every kernel compiles in 0.7 s. In a 3D scene and a
+panned page each kernel takes about 4.3 times an RTX 5060's time, near what the hardware is worth: no
+kernel found yet that suits Metal badly. 72 % of 3D's time is shading every sample (P9), 70 % of a
+panned page's is drawing paths: half of that the edges, strokes and fills alike. Tried there and
+worth nothing: one square root a path instead of one a segment, and leaving a path before its
+header is read.
+
 1. Each session is a script. It reports time a frame, peak memory and every node
    that ran on the CPU.
 2. What misses is fixed, in the order below, and timed again. None is started before
