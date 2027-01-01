@@ -66,8 +66,9 @@ use pixl_engine::graph::nodes::{
 };
 use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::{
-    ColourState, Frame, FrameProvider, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output, Pixels, Placement,
-    Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
+    ColourState, Frame, FrameProvider, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output,
+    Pixels, Placement, Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid,
+    Value,
 };
 use pixl_engine::parity;
 use pixl_engine::*;
@@ -5429,17 +5430,35 @@ fn frame_source_reads_hold_parity() {
     let mut cases = vec![
         (
             "nv12_left_limited",
-            yuv(nv12(FrameSiting::Left), u8s, Limited, YuvMatrix::Bt709, Opaque),
+            yuv(
+                nv12(FrameSiting::Left),
+                u8s,
+                Limited,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
             video(),
         ),
         (
             "nv12_centre_full",
-            yuv(nv12(FrameSiting::Centre), u8s, Full, YuvMatrix::Bt601, Opaque),
+            yuv(
+                nv12(FrameSiting::Centre),
+                u8s,
+                Full,
+                YuvMatrix::Bt601,
+                Opaque,
+            ),
             space(ColourSpaceRef::Srgb),
         ),
         (
             "nv12_top_left",
-            yuv(nv12(FrameSiting::TopLeft), u8s, Limited, YuvMatrix::Bt2020, Opaque),
+            yuv(
+                nv12(FrameSiting::TopLeft),
+                u8s,
+                Limited,
+                YuvMatrix::Bt2020,
+                Opaque,
+            ),
             space(ColourSpaceRef::Rec2020),
         ),
         (
@@ -5459,24 +5478,48 @@ fn frame_source_reads_hold_parity() {
         ),
         (
             "p010_pq",
-            yuv(nv12(FrameSiting::TopLeft), high10, Limited, YuvMatrix::Bt2020, Opaque),
+            yuv(
+                nv12(FrameSiting::TopLeft),
+                high10,
+                Limited,
+                YuvMatrix::Bt2020,
+                Opaque,
+            ),
             space(ColourSpaceRef::Rec2100Pq),
         ),
         (
             "p010_hlg",
-            yuv(nv12(FrameSiting::Left), high10, Full, YuvMatrix::Bt2020, Opaque),
+            yuv(
+                nv12(FrameSiting::Left),
+                high10,
+                Full,
+                YuvMatrix::Bt2020,
+                Opaque,
+            ),
             PixelColour::Hlg {
                 display_peak_nits: 1000.0,
             },
         ),
         (
             "planar_422_left",
-            yuv(planar(Yuv422 { siting: left }), low10, Limited, YuvMatrix::Bt709, Opaque),
+            yuv(
+                planar(Yuv422 { siting: left }),
+                low10,
+                Limited,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
             video(),
         ),
         (
             "planar_422_middle",
-            yuv(planar(Yuv422 { siting: middle }), u8s, Full, YuvMatrix::Bt709, Opaque),
+            yuv(
+                planar(Yuv422 { siting: middle }),
+                u8s,
+                Full,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
             video(),
         ),
         (
@@ -5504,17 +5547,35 @@ fn frame_source_reads_hold_parity() {
         ),
         (
             "yuyv",
-            yuv(YuvPlanes::Yuyv { siting: middle }, u8s, Limited, YuvMatrix::Bt601, Opaque),
+            yuv(
+                YuvPlanes::Yuyv { siting: middle },
+                u8s,
+                Limited,
+                YuvMatrix::Bt601,
+                Opaque,
+            ),
             video(),
         ),
         (
             "uyvy",
-            yuv(YuvPlanes::Uyvy { siting: left }, u8s, Full, YuvMatrix::Bt709, Opaque),
+            yuv(
+                YuvPlanes::Uyvy { siting: left },
+                u8s,
+                Full,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
             video(),
         ),
         (
             "v210",
-            yuv(YuvPlanes::V210 { siting: left }, low10, Limited, YuvMatrix::Bt709, Opaque),
+            yuv(
+                YuvPlanes::V210 { siting: left },
+                low10,
+                Limited,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
             video(),
         ),
         (
@@ -5545,7 +5606,12 @@ fn frame_source_reads_hold_parity() {
         ),
         (
             "argb16",
-            rgb(RgbOrder::Argb, FrameSample::High { bits: 16 }, Full, Straight),
+            rgb(
+                RgbOrder::Argb,
+                FrameSample::High { bits: 16 },
+                Full,
+                Straight,
+            ),
             space(ColourSpaceRef::AdobeRgb),
         ),
         (
@@ -5594,7 +5660,13 @@ fn frame_source_reads_hold_parity() {
         (name.to_string(), frame_request(frame, on(&s)))
     })
     .collect::<Vec<_>>();
-    let layout = yuv(nv12(FrameSiting::Left), u8s, Limited, YuvMatrix::Bt709, Opaque);
+    let layout = yuv(
+        nv12(FrameSiting::Left),
+        u8s,
+        Limited,
+        YuvMatrix::Bt709,
+        Opaque,
+    );
     let mut region = frame_request(memory_frame((17, 11), layout, video()), on(&s));
     region.roi = Some(Rect::new(3, 2, 7, 5));
     cases.push(("nv12_region".into(), region));

@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use super::spec::{
     BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
-    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA, PLANE_OFFSET,
-    POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler, TILE_IMAGE, TO_PLANE,
-    TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
+    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA,
+    PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler,
+    TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
@@ -1589,8 +1589,7 @@ pub(crate) fn frame_source_read(
         },
         basis: Basis {
             planes: ImagePlanes::Frame,
-            primaries: source_primaries(known, &resolved)
-                .map_or(Basis::WORKING.primaries, carried),
+            primaries: source_primaries(known, &resolved).map_or(Basis::WORKING.primaries, carried),
         },
     };
     let [kind, shift, mask] = u.sample;
