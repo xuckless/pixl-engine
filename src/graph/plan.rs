@@ -1037,18 +1037,20 @@ impl<'r> Run<'r> {
             };
             let full = brought[n]
                 .filter(|&all| {
-                    s.pinned.is_none()
-                        && i.op.brings() == Brings::Whole
-                        && holds_whole(i.at.0, all)
+                    s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(i.at.0, all)
                 })
                 .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), false));
-            hits.push(cache.and_then(|c| c.get(&key)).or(s.pinned.as_ref().map(|(v, _)| {
-                let said = Said {
-                    detail: None,
-                    parity: ParityClass::Exact,
-                };
-                (Slot::Host(v.clone()), Verdict::Passed, said)
-            })));
+            hits.push(
+                cache
+                    .and_then(|c| c.get(&key))
+                    .or(s.pinned.as_ref().map(|(v, _)| {
+                        let said = Said {
+                            detail: None,
+                            parity: ParityClass::Exact,
+                        };
+                        (Slot::Host(v.clone()), Verdict::Passed, said)
+                    })),
+            );
             keys.push(key);
             full_keys.push(full);
         }

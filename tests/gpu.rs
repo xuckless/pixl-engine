@@ -80,11 +80,11 @@ mod dng;
 mod documents;
 #[path = "common/font.rs"]
 mod font;
-#[path = "common/under.rs"]
-mod under;
 #[cfg(feature = "enhance")]
 #[path = "common/models.rs"]
 mod models;
+#[path = "common/under.rs"]
+mod under;
 
 const W: u32 = 16;
 const H: u32 = 12;
@@ -3233,8 +3233,12 @@ fn stamped_layers_are_the_placed_ones() {
     let layers: Vec<Sprite> = (0..30u32)
         .map(|k| Sprite {
             source: u64::from(1 + k / 3 % 2),
-            at: [f64::from(k * 29 % PW) + 0.25, f64::from(k * 17 % PH) + 0.5],
-            turn: f64::from(k * 37 % 360),
+            // Off every tie: at one, `Nearest`'s pixel is the rounding's.
+            at: [
+                f64::from(k * 29 % PW) + 0.2718,
+                f64::from(k * 17 % PH) + 0.4142,
+            ],
+            turn: f64::from(k * 37 % 360) + 0.137,
             scale: 0.3 + 0.15 * f64::from(k % 7),
             mode: [BlendMode::Normal, BlendMode::Multiply, BlendMode::Dissolve][(k / 10) as usize],
         })
