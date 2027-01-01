@@ -50,6 +50,8 @@
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
   triangle off the picture is not uploaded.
 * **A run of moved layers is drawn by one GPU command.**
+* **A moved or scaled picture is sampled for less on the GPU:** each texel is looked up
+  once, and Bilinear has no tables.
 * **Paths laid one over another are drawn by one command,** and with a render cache one
   that stands still is not worked out again.
 * **A stack of layers is drawn on one picture on the GPU,** made at its final size, not copied

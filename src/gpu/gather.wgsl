@@ -2,23 +2,28 @@
 // template and the stamps: both state the gather's fields (`gather_kernel()`,
 // the box, `alpha_in`).
 
-// The source's alpha at a canvas pixel as the warp's source holds it: its
-// plane when `alpha_in`, 1 otherwise (premultiplying by 1 is exact).
-fn gather_src_alpha(x: i32, y: i32) -> f32 {
-    if (gather_alpha_in() == 1u) {
-        return src_alpha(0u, x, y);
+// The source (`d`, its descriptor, read once for all the taps) at a canvas
+// pixel as the warp's source holds it: channels c0..c1 premultiplied, and its
+// alpha, its plane's when `alpha_in`, 1 otherwise (premultiplying by 1 is
+// exact). Outside it all is 0, but for an alpha that is not read.
+fn gather_texel(d: Desc, x: i32, y: i32, c0: u32, c1: u32) -> vec4<f32> {
+    if (!inside(d, x, y)) {
+        return vec4<f32>(0.0, 0.0, 0.0, select(1.0, 0.0, gather_alpha_in() == 1u));
     }
-    return 1.0;
-}
-
-// One tap of a line, `w` its weight across: the source premultiplied into
-// `line`, its alpha into `line_a`.
-fn gather_tap(ix: i32, iy: i32, w: f32, c0: u32, c1: u32, line: ptr<function, vec3<f32>>, line_a: ptr<function, f32>) {
-    let a = gather_src_alpha(ix, iy);
+    let i = pixel_of(d, x, y);
+    var a = 1.0;
+    if (gather_alpha_in() == 1u && d.alpha == 1u) {
+        a = src_value(0u, d.w * d.h * d.ch + i);
+    }
+    let o = i * max(d.ch, 1u);
+    if (c1 - c0 == 3u) {
+        return vec4<f32>(vec3<f32>(src_value(0u, o), src_value(0u, o + 1u), src_value(0u, o + 2u)) * a, a);
+    }
+    var v = vec4<f32>(0.0, 0.0, 0.0, a);
     for (var c = c0; c < c1; c++) {
-        (*line)[c] += w * (src_sample(0u, ix, iy, c) * a);
+        v[c] = src_value(0u, o + c) * a;
     }
-    *line_a += w * a;
+    return v;
 }
 
 // What a group's taps gathered, into `out`, and its alpha.
@@ -61,22 +66,18 @@ fn gather_unit_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
     var wy: array<f32, 6>;
     let ax = gather_unit_axis(gather_kernel(), m.x - 0.5, &wx);
     let ay = gather_unit_axis(gather_kernel(), m.y - 0.5, &wy);
-    var acc = vec3<f32>(0.0, 0.0, 0.0);
-    var alpha_acc = 0.0;
+    let d = src_desc(0u);
+    var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var ty = 0; ty < ay.n; ty++) {
         let iy = clamp(ay.first + ty, gather_lo_y(), gather_hi_y());
-        var line = vec3<f32>(0.0, 0.0, 0.0);
-        var line_a = 0.0;
+        var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         for (var tx = 0; tx < ax.n; tx++) {
             let ix = clamp(ax.first + tx, gather_lo_x(), gather_hi_x());
-            gather_tap(ix, iy, wx[tx], c0, c1, &line, &line_a);
+            line += wx[tx] * gather_texel(d, ix, iy, c0, c1);
         }
-        for (var c = c0; c < c1; c++) {
-            acc[c] += wy[ty] * line[c];
-        }
-        alpha_acc += wy[ty] * line_a;
+        acc += wy[ty] * line;
     }
-    return gather_finish(acc, alpha_acc, c0, c1, out);
+    return gather_finish(acc.xyz, acc.w, c0, c1, out);
 }
 
 fn gather_wide_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -> f32 {
@@ -84,28 +85,65 @@ fn gather_wide_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
     var wy: array<f32, 48>;
     let ax = gather_axis(gather_kernel(), m.x - 0.5, m.z, &wx);
     let ay = gather_axis(gather_kernel(), m.y - 0.5, m.w, &wy);
-    var acc = vec3<f32>(0.0, 0.0, 0.0);
-    var alpha_acc = 0.0;
+    let d = src_desc(0u);
+    var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var ty = 0; ty < ay.n; ty++) {
         let iy = clamp(ay.first + ty, gather_lo_y(), gather_hi_y());
-        var line = vec3<f32>(0.0, 0.0, 0.0);
-        var line_a = 0.0;
+        var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         for (var tx = 0; tx < ax.n; tx++) {
             let ix = clamp(ax.first + tx, gather_lo_x(), gather_hi_x());
-            gather_tap(ix, iy, wx[tx], c0, c1, &line, &line_a);
+            line += wx[tx] * gather_texel(d, ix, iy, c0, c1);
         }
-        for (var c = c0; c < c1; c++) {
-            acc[c] += wy[ty] * line[c];
-        }
-        alpha_acc += wy[ty] * line_a;
+        acc += wy[ty] * line;
     }
-    return gather_finish(acc, alpha_acc, c0, c1, out);
+    return gather_finish(acc.xyz, acc.w, c0, c1, out);
+}
+
+// What Bilinear's weights on one axis sum to before they are normalised.
+fn gather_tent_sum(s: f32, first: i32, n: i32, f: f32) -> f32 {
+    var sum = 0.0;
+    for (var t = 0; t < n; t++) {
+        sum += gather_weight(1u, (s - f32(first + t)) / f);
+    }
+    return sum;
+}
+
+// Bilinear's group at any scale: the sums of `gather_wide_group`, each weight
+// worked out where it is used, which costs less than an array to keep it in.
+fn gather_tent_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -> f32 {
+    let d = src_desc(0u);
+    let f = vec2<f32>(gather_widening(m.z), gather_widening(m.w));
+    let reach = vec2<i32>(gather_reach(1u, m.z), gather_reach(1u, m.w));
+    let s = m.xy - vec2<f32>(0.5, 0.5);
+    let first = vec2<i32>(floor(s)) - reach + 1;
+    let n = 2 * reach;
+    let across = gather_tent_sum(s.x, first.x, n.x, f.x);
+    let down = gather_tent_sum(s.y, first.y, n.y, f.y);
+    // Only of a point that is nowhere: a tap of any other lies under a pixel off.
+    if (!(across > 0.0 && down > 0.0)) {
+        return 0.0;
+    }
+    var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    for (var ty = 0; ty < n.y; ty++) {
+        let iy = clamp(first.y + ty, gather_lo_y(), gather_hi_y());
+        var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        for (var tx = 0; tx < n.x; tx++) {
+            let ix = clamp(first.x + tx, gather_lo_x(), gather_hi_x());
+            let w = gather_weight(1u, (s.x - f32(first.x + tx)) / f.x) / across;
+            line += w * gather_texel(d, ix, iy, c0, c1);
+        }
+        acc += gather_weight(1u, (s.y - f32(first.y + ty)) / f.y) / down * line;
+    }
+    return gather_finish(acc.xyz, acc.w, c0, c1, out);
 }
 
 // `out` starts as zeros, which a clear point leaves.
 fn gather_kernel_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -> f32 {
     if (gather_clear(m)) {
         return 0.0;
+    }
+    if (gather_kernel() == 1u) {
+        return gather_tent_group(m, c0, c1, out);
     }
     if (all(m.zw <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE))) {
         return gather_unit_group(m, c0, c1, out);
@@ -126,13 +164,9 @@ fn gather_point(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -
     }
     let ix = clamp(i32(floor(m.x)), gather_lo_x(), gather_hi_x());
     let iy = clamp(i32(floor(m.y)), gather_lo_y(), gather_hi_y());
-    let a = gather_src_alpha(ix, iy);
+    let v = gather_texel(src_desc(0u), ix, iy, c0, c1);
     for (var c = c0; c < c1; c++) {
-        var v = src_sample(0u, ix, iy, c) * a;
-        if (gather_alpha_in() == 1u && a > GATHER_EPSILON) {
-            v = v / a;
-        }
-        (*out)[c] = v;
+        (*out)[c] = select(v[c], v[c] / v.w, gather_alpha_in() == 1u && v.w > GATHER_EPSILON);
     }
-    return a;
+    return v.w;
 }
