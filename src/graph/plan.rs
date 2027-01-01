@@ -977,9 +977,17 @@ impl<'r> Run<'r> {
             }
             check
         };
-        // The device's executor, when the placement names one: its
+        // The device's executor, when the placement names one and a value read
+        // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
-        let mut exec = match target {
+        let there_now = |k: usize| {
+            on_gpu(k)
+                || match &hits[k] {
+                    Some((Slot::Device(_) | Slot::Both(..), _)) => true,
+                    Some((Slot::Host(_), _)) | None => false,
+                }
+        };
+        let mut exec = match target.filter(|_| (0..len).any(|k| uses[k] > 0 && there_now(k))) {
             Some(t) => Some(Exec::new(&t.session, checks.clone())?),
             None => None,
         };
