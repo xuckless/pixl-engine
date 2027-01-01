@@ -2547,11 +2547,20 @@ const SESSIONS: [(&str, Session); 33] = [
     ("text_page", pages::text_page),
 ];
 
+/// When the GPU's kernels are compiled: all before the first session, on a
+/// thread beside it, or each by the first frame that needs it.
+#[derive(Debug, Clone, Copy)]
+enum Kernels {
+    Ahead,
+    Beside,
+    Asked,
+}
+
 fn main() -> Res<()> {
     let mut chosen: Vec<Session> = Vec::new();
     let mut device = if cfg!(feature = "gpu") { "both" } else { "cpu" }.to_string();
     let mut json_path = None;
-    let mut ahead = true;
+    let mut kernels = Kernels::Ahead;
     let mut args = std::env::args().skip(1);
     let refuse = |field: &str, why: String| PixlError::invalid(field, why);
     while let Some(arg) = args.next() {
@@ -2562,8 +2571,13 @@ fn main() -> Res<()> {
         match arg.as_str() {
             "--device" => device = value()?,
             "--json" => json_path = Some(value()?),
-            // Leaves each kernel to the first frame that needs it.
-            "--cold" => ahead = false,
+            "--kernels" => {
+                let when = value()?;
+                kernels = [Kernels::Ahead, Kernels::Beside, Kernels::Asked]
+                    .into_iter()
+                    .find(|k| format!("{k:?}").to_lowercase() == when)
+                    .ok_or_else(|| refuse("--kernels", "is ahead, beside or asked".into()))?;
+            }
             name => {
                 let session = SESSIONS
                     .iter()
@@ -2597,10 +2611,19 @@ fn main() -> Res<()> {
             session.adapter(),
             session.open_ms()
         );
-        if ahead {
-            let started = Instant::now();
-            session.prepare(&Threads::Scoped(threads))?;
-            println!("# every kernel compiled in {:.0} ms", elapsed_ms(started));
+        let prepare = {
+            let session = session.clone();
+            move || -> Res<()> {
+                let started = Instant::now();
+                session.prepare(&Threads::Scoped(threads))?;
+                println!("# every kernel compiled in {:.0} ms", elapsed_ms(started));
+                Ok(())
+            }
+        };
+        match kernels {
+            Kernels::Ahead => prepare()?,
+            Kernels::Beside => drop(std::thread::spawn(prepare)),
+            Kernels::Asked => {}
         }
         Some(session)
     } else {

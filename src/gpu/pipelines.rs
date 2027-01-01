@@ -205,7 +205,9 @@ impl Pipelines {
         })
     }
 
-    /// Every pipeline nothing has asked for yet, each thread taking the next.
+    /// Every pipeline nothing has asked for yet, each thread taking the next:
+    /// the longest sources first, which take the driver longest, so a render
+    /// beside this waits for its slowest kernel and not for a queue.
     pub(super) fn all(&self, threads: &Threads) -> Result<(), PixlError> {
         #[derive(Clone, Copy)]
         enum Each {
@@ -214,9 +216,11 @@ impl Pipelines {
             Spec(usize),
             Card,
         }
+        let mut specs: Vec<usize> = (0..self.graph.len()).collect();
+        specs.sort_by_cached_key(|&n| std::cmp::Reverse(spec::graph_module(GRAPH_SPECS[n]).len()));
         let each: Vec<Each> = [Each::Chain, Each::Card]
             .into_iter()
-            .chain((0..self.graph.len()).map(Each::Spec))
+            .chain(specs.into_iter().map(Each::Spec))
             .chain(self.grids.iter().map(|(k, _)| Each::Grid(*k)))
             .collect();
         par::map_shared(
