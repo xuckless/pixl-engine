@@ -31,7 +31,7 @@ use pixl_engine::graph::nodes::comp::{
 use pixl_engine::graph::nodes::document::{
     erase_strokes, linear_gradient_fill, liquify, mixer, paint_fill, paint_strokes, path_literal,
     pattern_paint, plane_bevel, plane_blur, plane_offset, plane_stroke_band, radial_gradient_fill,
-    ramp_fill, raster_image, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
+    ramp_fill, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
 };
 use pixl_engine::graph::nodes::effects::{
     displacement, fractal_noise, glitch, glow, lens_flare, light_rays, mesh_warp,
@@ -3414,7 +3414,7 @@ fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
             (BlendMode::Dissolve, GradeSpace::LinearWorking),
             (BlendMode::SoftLight, enc_srgb()),
             (BlendMode::Screen, enc_srgb()),
-            (BlendMode::Color, enc_srgb()),
+            (BlendMode::Colour, enc_srgb()),
         ][(k % 7 % 6) as usize]
             .clone();
         let (path, drawn, laid) = (u64::from(100 + k), u64::from(200 + k), u64::from(300 + k));
