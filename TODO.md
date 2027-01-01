@@ -334,6 +334,8 @@ So that an app can put a picture on screen without copying it:
 2. A `GpuSession` on a device the host already owns.
 3. A finished picture in the display's own primaries, alpha premultiplied.
 4. Only the rectangle that changed is drawn and shown.
+5. Over C, a frame source that says what its frames are, as `FrameProvider::describes`
+   does in Rust: without it a clip under an opaque one is still decoded.
 
 *Done when* an example in this repository renders on a device it was handed.
 
