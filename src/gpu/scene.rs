@@ -22,8 +22,8 @@ use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::environment::RECORD;
 use crate::graph::nodes::scene::raster::{
-    CARD_WORDS, DeviceCard, DeviceMaterials, DeviceScene, DeviceView, Held, INDEX_WORDS, Output,
-    POINT_WORDS, SamplePattern, TILE, Tree, VERTEX_WORDS, device,
+    CARD_WORDS, DeviceCard, DeviceMaterials, DeviceScene, DeviceView, Held, Output, POINT_WORDS,
+    SamplePattern, TILE, Tree, VERTEX_WORDS, device,
 };
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
@@ -354,7 +354,7 @@ fn laid(
 /// and what it does not is kept there. Returns the scene, where its materials
 /// and its faces' table are, each view's buffer, and the card's meshes where a
 /// view has it draw.
-#[expect(clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 fn readied(
     cx: &GpuCx,
     work: &mut GpuWork,
