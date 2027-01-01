@@ -1654,7 +1654,15 @@ impl<'r> Run<'r> {
                                             session: &t.session,
                                             threads: threads.workers(),
                                             cancel: self.cancel,
-                                            kept: cache.zip(first),
+                                            // A source has no input: its
+                                            // own key at its own size, which
+                                            // no proxy's scale changes.
+                                            kept: cache.zip(first.or_else(|| {
+                                                (i.op.brings() == Brings::Whole).then(|| {
+                                                    let full = Rational::raw(1, 1);
+                                                    key_of(i, &stood[n], &[], None, full, false)
+                                                })
+                                            })),
                                         };
                                         let kind = self.kind(i);
                                         if stamps[n].is_some() {

@@ -1060,9 +1060,20 @@ packer's own, or a caller's as they stand (a decoder's bytes, a host picture
 or plane). The host copies none of the second kind: the queue's one copy into
 its staging memory (`write_buffer`, on the render's thread) is the only one.
 Bytes go as they lie, little-endian, a tail short of a word padded with zeros.
-Only `FrameSourceRead` unpacks on the device; `PixelSource`, `Still`,
-`MemoryFrameRead` and `RasterImage` are the host's, and what reaches the
-device is their working-space `f32` picture.
+`FrameSourceRead`, `PixelSource`, `Still` and `RasterImage` unpack on the
+device (`frame_unpack`); `MemoryFrameRead` is the host's, and what reaches the
+device is its working-space `f32` picture.
+
+**A source's samples.** Placed on the device, `PixelSource`, `Still` and
+`RasterImage` upload their samples once, as stored (8- or 16-bit integers,
+half or `f32`), and the cache keeps them under the node's key at its own size
+and the session, with what reads them. Where the picture itself is not kept
+(no room to keep it whole), another scale or rectangle decodes no file and
+uploads nothing: the kernel reads the kept samples, and a proxy's resize
+follows on the device. A node named in `cpu_nodes` is made on the CPU as
+before. One with no kernel is refused like any other: samples or a file in an
+ICC profile, a colour whose move is Little CMS's, an applied gain map, and a
+source larger than one binding.
 
 **Batching.** A render is one recording (`device::Recorder`), submitted
 only when something must come back (a wanted output, a CPU node's input, a
@@ -1198,6 +1209,7 @@ case of theirs has run.
 | Smudge, Mixer | `paint`: the colour each segment lays down on one thread, then the segments laid on all | Spatial |
 | GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
 | GpuFrameRead | `frame_ingest` | Exact |
+| PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
 | SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into triangle numbers a sample, which the kernel tests at each pixel and its eight neighbours ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
@@ -1216,8 +1228,8 @@ SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
 SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
-OpticalFlow); sources and sinks (Still, PixelSource, MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
-EncodeFile, EncodeGainMapFile, EncodePlates, RasterImage);
+OpticalFlow); sources and sinks (MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
+EncodeFile, EncodeGainMapFile, EncodePlates);
 models (Enhance, PromptSegment, MosaicDenoise); CmykSeparations (Little
 CMS); GlyphRun (glyphs) and PlateTrap and PlateOverprint (ink plates), which make no raster;
 PlateProof (its plates are CPU values and its colour is the press's ICC profile,

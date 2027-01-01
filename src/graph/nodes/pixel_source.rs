@@ -16,6 +16,10 @@
 //! 8- and 16-bit paths exactly); a limited range or premultiplied alpha is
 //! undone in `f32` first, so nothing rounds before the one rounding a sink
 //! makes. `f16` widens to `f32` exactly.
+//!
+//! On a GPU the samples are uploaded as they are stored, and the same steps
+//! run there (`frame_unpack`); samples stated in an ICC profile have no
+//! kernel.
 
 use std::sync::Arc;
 
@@ -127,7 +131,10 @@ pub struct PixelSource {
 }
 
 impl PixelSource {
-    fn pixels<'a>(&self, res: &'a Resources) -> Result<&'a Arc<CallerPixels>, PixlError> {
+    pub(crate) fn pixels<'a>(
+        &self,
+        res: &'a Resources,
+    ) -> Result<&'a Arc<CallerPixels>, PixlError> {
         res.pixels.get(&self.key).ok_or_else(|| {
             PixlError::invalid(
                 "key",
@@ -138,7 +145,7 @@ impl PixelSource {
 
     /// The channel count and whether the range is limited, refused unless the
     /// samples are what the payload describes.
-    fn shape(&self, p: &CallerPixels) -> Result<(usize, bool), PixlError> {
+    pub(crate) fn shape(&self, p: &CallerPixels) -> Result<(usize, bool), PixlError> {
         let ch = usize::from(p.channels);
         if !(1..=4).contains(&ch) {
             return Err(PixlError::invalid(

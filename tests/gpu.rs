@@ -31,7 +31,7 @@ use pixl_engine::graph::nodes::comp::{
 use pixl_engine::graph::nodes::document::{
     erase_strokes, linear_gradient_fill, liquify, mixer, paint_fill, paint_strokes, path_literal,
     pattern_paint, plane_bevel, plane_blur, plane_offset, plane_stroke_band, radial_gradient_fill,
-    ramp_fill, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
+    ramp_fill, raster_image, smudge, tile_image, vector_fill, vector_stroke, warp_grid,
 };
 use pixl_engine::graph::nodes::effects::{
     displacement, fractal_noise, glitch, glow, lens_flare, light_rays, mesh_warp,
@@ -63,7 +63,8 @@ use pixl_engine::graph::nodes::time::{
     time_remap,
 };
 use pixl_engine::graph::nodes::{
-    composite, crop as crop_node, gpu_frame_read, grade_ops, mix, place, retime, solid, transform3,
+    composite, crop as crop_node, gpu_frame_read, grade_ops, mix, place, retime, solid, still,
+    transform3,
 };
 use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::{
@@ -7474,4 +7475,283 @@ fn a_frame_the_device_cannot_read_is_refused_not_run_elsewhere() {
             pixl_engine::graph::render(frame_request(frame, on(&s))).expect_err("refused");
         assert!(refused.to_string().contains("cpu_nodes"), "{refused}");
     }
+}
+
+// ── Picture sources ─────────────────────────────────────────────────────────
+
+/// A `PW × PH` picture of `channels` samples a pixel in `0..=1`
+/// ([`picture`]'s colour and alpha disc, held to range).
+fn codes(channels: u8) -> Vec<f32> {
+    let PixelSamples::F32(v) = &picture(channels, 0.3).samples else {
+        panic!("picture() is f32");
+    };
+    v.iter().map(|s| s.clamp(0.0, 1.0)).collect()
+}
+
+fn eight(channels: u8) -> Vec<u8> {
+    let full = codes(channels).into_iter();
+    full.map(|s| (s * 255.0).round() as u8).collect()
+}
+
+fn sixteen(channels: u8) -> Vec<u16> {
+    let full = codes(channels).into_iter();
+    full.map(|s| (s * 65535.0).round() as u16).collect()
+}
+
+fn caller(channels: u8, samples: PixelSamples) -> Arc<CallerPixels> {
+    Arc::new(CallerPixels {
+        width: PW,
+        height: PH,
+        channels,
+        samples,
+    })
+}
+
+fn png_of(colour: png::ColorType, depth: png::BitDepth, data: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut e = png::Encoder::new(&mut bytes, PW, PH);
+    e.set_color(colour);
+    e.set_depth(depth);
+    let mut writer = e.write_header().expect("a PNG header");
+    writer.write_image_data(data).expect("a PNG's samples");
+    writer.finish().expect("a PNG's end");
+    bytes
+}
+
+/// Each picture source with what it reads, by name; a name ending `_8` holds
+/// 8-bit samples.
+fn source_cases() -> Vec<(&'static str, NodeKind, Resources)> {
+    let pixels = |name, colour, range, alpha, held: Arc<CallerPixels>| {
+        let mut res = Resources::empty();
+        res.pixels.insert("p".into(), held);
+        let kind = NodeKind::PixelSource(PixelSource {
+            key: "p".into(),
+            colour,
+            range,
+            alpha,
+        });
+        (name, kind, res)
+    };
+    let space = |space| PixelColour::Space { space };
+    let still = |name, channels: u8, depth, data: Vec<u8>, primaries, transfer| {
+        let mut res = Resources::empty();
+        let image = Image {
+            width: PW,
+            height: PH,
+            channels,
+            depth,
+            data,
+            meta: Meta {
+                cicp: Some(Cicp {
+                    primaries,
+                    transfer,
+                    ..Cicp::SRGB
+                }),
+                ..Meta::default()
+            },
+        };
+        res.stills.insert("s".into(), Arc::new(image));
+        let kind = NodeKind::Still(still::Still { key: "s".into() });
+        (name, kind, res)
+    };
+    let raster = |name, bytes: Vec<u8>| {
+        let kind = NodeKind::RasterImage(raster_image::RasterImage {
+            source: RasterRef::PngBytes(bytes),
+            size: [PW, PH],
+        });
+        (name, kind, Resources::empty())
+    };
+    let words = |v: Vec<u16>| {
+        v.into_iter()
+            .flat_map(u16::to_ne_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let big = |v: Vec<u16>| {
+        v.into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let opaque = eight(3)
+        .chunks_exact(3)
+        .flat_map(|p| [p[0], p[1], p[2], 255])
+        .collect::<Vec<u8>>();
+    let premultiplied = eight(4)
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
+            [by(p[0]), by(p[1]), by(p[2]), p[3]]
+        })
+        .collect::<Vec<u8>>();
+    vec![
+        pixels(
+            "pixels_srgb_8",
+            space(ColourSpaceRef::Srgb),
+            SignalRange::Full,
+            PixelAlpha::None,
+            caller(3, PixelSamples::U8(eight(3))),
+        ),
+        pixels(
+            "pixels_limited_8",
+            space(ColourSpaceRef::Srgb),
+            SignalRange::Limited,
+            PixelAlpha::None,
+            caller(3, PixelSamples::U8(eight(3))),
+        ),
+        pixels(
+            "pixels_premultiplied_8",
+            space(ColourSpaceRef::Srgb),
+            SignalRange::Full,
+            PixelAlpha::Premultiplied,
+            caller(4, PixelSamples::U8(premultiplied)),
+        ),
+        pixels(
+            "pixels_p3_16_alpha",
+            space(ColourSpaceRef::DisplayP3),
+            SignalRange::Full,
+            PixelAlpha::Straight,
+            caller(4, PixelSamples::U16(sixteen(4))),
+        ),
+        pixels(
+            "pixels_linear_f32",
+            PixelColour::WorkingLinear { peak_nits: 1000.0 },
+            SignalRange::Full,
+            PixelAlpha::None,
+            picture(3, 0.3),
+        ),
+        still("still_srgb_8", 3, Depth::Eight, eight(3), 1, 13),
+        still(
+            "still_p3_16_alpha",
+            4,
+            Depth::Sixteen,
+            words(sixteen(4)),
+            12,
+            13,
+        ),
+        still(
+            "still_linear_f32",
+            3,
+            Depth::F32,
+            codes(3).into_iter().flat_map(f32::to_ne_bytes).collect(),
+            1,
+            8,
+        ),
+        raster(
+            "raster_rgb_8",
+            png_of(png::ColorType::Rgb, png::BitDepth::Eight, &eight(3)),
+        ),
+        raster(
+            "raster_grey_8",
+            png_of(png::ColorType::Grayscale, png::BitDepth::Eight, &eight(1)),
+        ),
+        raster(
+            "raster_opaque_8",
+            png_of(png::ColorType::Rgba, png::BitDepth::Eight, &opaque),
+        ),
+        raster(
+            "raster_alpha_16",
+            png_of(
+                png::ColorType::Rgba,
+                png::BitDepth::Sixteen,
+                &big(sixteen(4)),
+            ),
+        ),
+    ]
+}
+
+/// A source's kernel holds parity with the CPU at its own size, shrunk, grown
+/// and over a region.
+#[test]
+fn picture_sources_hold_parity() {
+    let Some(s) = open() else { return };
+    let views = [
+        ("", (1, 1), None),
+        ("_half", (1, 2), None),
+        ("_up", (3, 2), None),
+        ("_region", (1, 1), Some(Rect::new(31, 14, 40, 29))),
+    ];
+    let mut cases = Vec::new();
+    for (name, kind, resources) in source_cases() {
+        for (view, (num, den), roi) in views {
+            let source = graph(vec![node(1, kind.clone(), &[])], 1);
+            let mut req = request_at(source, on(&s), Time::ZERO);
+            req.scale = Rational { num, den };
+            req.roi = roi;
+            req.resources = resources.clone();
+            cases.push((format!("{name}{view}"), req));
+        }
+    }
+    check_requests(cases);
+}
+
+/// A source's samples go up once, as they are stored: with no room to keep its
+/// picture whole, another scale still uploads nothing, and makes the same
+/// samples as a render with no cache.
+#[test]
+fn a_source_s_samples_are_uploaded_once() {
+    let Some(s) = open() else { return };
+    let bytes_of = [
+        ("pixels_srgb_8", 3),
+        ("still_srgb_8", 3),
+        ("raster_rgb_8", 3),
+    ];
+    let cases = source_cases();
+    for (name, channels) in bytes_of {
+        let (_, kind, resources) = cases
+            .iter()
+            .find(|c| c.0 == name)
+            .expect("a source case of that name");
+        // Under the 32 bytes a pixel that would keep the picture whole.
+        let cache = RenderCache::new((PW * PH * 30) as usize);
+        let run = |den: i64, cache: Option<&Arc<RenderCache>>| {
+            let source = graph(vec![node(1, kind.clone(), &[])], 1);
+            let mut req = request_at(source, on(&s), Time::ZERO);
+            req.scale = Rational { num: 1, den };
+            req.cache = cache.cloned();
+            req.resources = resources.clone();
+            pixl_engine::graph::render(req).expect("renders")
+        };
+        let uploads = |r: &pixl_engine::graph::RenderReport| -> Vec<u64> {
+            r.transfers
+                .iter()
+                .filter(|t| t.direction == TransferDirection::Upload)
+                .map(|t| t.bytes)
+                .collect()
+        };
+        let stored = u64::from((PW * PH * channels).div_ceil(4) * 4);
+        assert_eq!(uploads(&run(1, Some(&cache))), [stored], "{name}");
+        let zoomed = run(2, Some(&cache));
+        assert!(uploads(&zoomed).is_empty(), "{name}: {:?}", zoomed.transfers);
+        let samples = |r: &pixl_engine::graph::RenderReport| {
+            let Value::Image(i) = &r.outputs[0].1 else {
+                panic!("a picture");
+            };
+            i.rgb.cpu().expect("on the host").to_vec()
+        };
+        assert_eq!(samples(&zoomed), samples(&run(2, None)), "{name}");
+    }
+}
+
+/// A profile's move is Little CMS's: a still that carries one has no kernel,
+/// and says so by its node.
+#[test]
+fn a_source_with_an_icc_profile_has_no_kernel() {
+    let Some(s) = open() else { return };
+    let mut res = Resources::empty();
+    let image = Image {
+        width: 1,
+        height: 1,
+        channels: 3,
+        depth: Depth::Eight,
+        data: vec![0; 3],
+        meta: Meta {
+            icc: Some(vec![0]),
+            ..Meta::default()
+        },
+    };
+    res.stills.insert("s".into(), Arc::new(image));
+    let kind = NodeKind::Still(still::Still { key: "s".into() });
+    let mut req = request_at(graph(vec![node(1, kind, &[])], 1), on(&s), Time::ZERO);
+    req.resources = res;
+    let refused = pixl_engine::graph::render(req).expect_err("refused");
+    assert!(refused.to_string().contains("ICC"), "{refused}");
 }

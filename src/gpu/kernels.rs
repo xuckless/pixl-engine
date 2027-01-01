@@ -20,26 +20,37 @@ use super::spec::{
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
-use crate::color::ColourSpaceRef;
 use crate::color::cms::{self, AnalyticParts};
 use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
 use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::color::master::WHITE_NITS;
+use crate::document::layer_picture;
 use crate::error::PixlError;
+use crate::frame::{FrameSample, Unpacking};
+use crate::graph::nodes::document::DOCUMENT_COLOUR;
 use crate::graph::nodes::document::liquify::warp_box;
-use crate::graph::nodes::pipeline::{carried, entered, source_primaries};
-use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour, raise};
+use crate::graph::nodes::document::raster_image::RasterImage;
+use crate::graph::nodes::pipeline::{
+    SourceColour, carried, entered, entered_planes, source_primaries,
+};
+use crate::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelSamples, PixelSource, SignalRange, raise,
+};
 use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::planes::{Generator, one_shape};
+use crate::graph::nodes::still::Still;
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
     ColourState, Frame, ImagePlanes, ImageValue, NodeKey, NodeKind, PlanCx, PlaneRole, PlaneValue,
     Rect, RenderCache,
 };
+use crate::image::Image;
 use crate::limits::Cap;
 use crate::metadata::Meta;
+use crate::request::Depth;
+use crate::time::Rational;
 
 /// Whether a node runs on the GPU, and how.
 #[allow(clippy::large_enum_variant)]
@@ -206,8 +217,9 @@ pub struct GpuCx<'a> {
     pub threads: usize,
     pub cancel: Cancel<'a>,
     /// The caller's cache and the key of the first input that is no
-    /// parameter, for a node that keeps values of its own (a retouch, a
-    /// scene's tables).
+    /// parameter, or of a source with none its own key at its own size, for
+    /// a node that keeps values of its own (a retouch, a scene's tables, a
+    /// source's samples).
     pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
 }
 
@@ -284,6 +296,10 @@ pub enum Words {
     Bytes(Arc<Vec<u8>>),
     /// A picture's samples on the host: colour, then alpha.
     Image(Arc<ImageValue>),
+    /// A caller's still, its samples as stored.
+    Still(Arc<Image>),
+    /// A caller's decoded samples as stored.
+    Pixels(Arc<CallerPixels>),
     /// A plane's samples.
     Plane(Arc<PlaneValue>),
 }
@@ -305,6 +321,15 @@ impl Words {
                 },
             ],
             Words::Plane(p) => [bytemuck::cast_slice(&p.data), none],
+            Words::Still(img) => [img.data.as_slice(), none],
+            Words::Pixels(p) => [
+                match &p.samples {
+                    PixelSamples::U8(v) => v.as_slice(),
+                    PixelSamples::U16(v) | PixelSamples::F16(v) => bytemuck::cast_slice(v),
+                    PixelSamples::F32(v) => bytemuck::cast_slice(v),
+                },
+                none,
+            ],
         })
     }
 }
@@ -441,6 +466,9 @@ pub enum Step {
     /// The buffer as it stands is checked, and kept in the caller's cache
     /// under the key once the render has passed. Nothing writes it after.
     Keep(Buf, NodeKey),
+    /// A caller's samples as they stand, kept likewise but not checked: their
+    /// words need not be numbers.
+    Stow(Buf, NodeKey),
 }
 
 /// A render pass over a scene's triangles (`card.rs`), its numbers copied into
@@ -568,7 +596,8 @@ impl GpuWork {
             | Step::Host(_)
             | Step::Line(_)
             | Step::Write(..)
-            | Step::Keep(..) => false,
+            | Step::Keep(..)
+            | Step::Stow(..) => false,
         })
     }
 
@@ -1781,90 +1810,336 @@ pub(crate) fn frame_source_read(
     frame.colour.validate("frame.colour")?;
     frame.validate("frame", Some(bytes.len() as u64))?;
     Cap::new(cx.plan.limits, cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
-    if let PixelColour::Space {
-        space: ColourSpaceRef::Icc(_),
-    } = frame.colour
-    {
-        return Ok(GpuKernel::none("an ICC profile's move is Little CMS's"));
-    }
     let u = frame.unpacking();
-    // `pipeline::ingest`, decided here and run per pixel there.
     let (source, headroom) = frame.colour.entry();
-    let resolved = source.resolve(&Meta::default(), "colour")?;
-    let grey = u.channels == 1;
-    let known = resolved.space.as_ref();
-    let (mut colour, hdr) = entered(&resolved, &source, None, !u.integers, cx.field)?;
-    raise(&mut colour, headroom);
-    let parts = match hdr {
-        Some((cicp, peak)) => {
-            let [_, leave] = AnalyticParts::signal(cicp.transfer, WHITE_NITS, peak)
-                .ok_or_else(|| PixlError::invariant(cx.field, "an HDR signal without a curve"))?;
-            AnalyticParts {
-                matrix: leave.matrix.filter(|_| !grey),
-                ..leave
-            }
-        }
-        None => {
-            let into = cms::Entry::of(&resolved, known, u.channels)?.float_move(u.channels)?;
-            let Some(parts) = into.ingest_parts() else {
-                return Ok(GpuKernel::none("a Little CMS move runs on the CPU"));
-            };
-            parts
-        }
+    let mut way = match way_in(&source, &Meta::default(), u.channels, !u.integers, "colour")? {
+        Ok(way) => way,
+        Err(why) => return Ok(GpuKernel::none(why)),
     };
-    let alpha = frame.layout.alpha();
-    let output = Layout::Image {
-        channels: u.channels,
-        alpha: alpha != PixelAlpha::None,
-        colour,
-        basis: Basis {
-            planes: ImagePlanes::Frame,
-            primaries: source_primaries(known, &resolved).map_or(Basis::WORKING.primaries, carried),
-        },
-    };
-    let [kind, shift, mask] = u.sample;
-    let [chroma_w, chroma_h] = u.chroma_size;
-    let [across, down] = u.sides;
-    let fields = FRAME_UNPACK
-        .pack()
-        .u("kind", kind)
-        .u("shift", shift)
-        .u("mask", mask)
-        .u("v210", u32::from(u.v210))
-        .u("channels", u32::from(u.channels))
-        .u(
-            "alpha_mode",
-            match alpha {
-                PixelAlpha::None => 0,
-                PixelAlpha::Straight => 1,
-                PixelAlpha::Premultiplied => 2,
-            },
-        )
-        .bits("planes", &u.planes)
-        .u("yuv", u32::from(u.weights.is_some()))
-        .v2("weights", u.weights.unwrap_or_default())
-        .v2("luma", u.luma)
-        .v2("chroma", u.chroma)
-        .v2("alpha", u.alpha)
-        .u("chroma_w", chroma_w)
-        .u("chroma_h", chroma_h)
-        .u("across", across)
-        .u("down", down)
-        .moved("move", &parts);
+    raise(&mut way.colour, headroom);
+    let read = Unpack::of(&u, u.channels, frame.layout.alpha(), way)?;
     Ok(GpuKernel::Work(GpuWork {
         // The provider's bytes as they stand.
         uploads: vec![Upload {
             shape: words(bytes.len().div_ceil(4), 1),
             words: Words::Bytes(bytes),
         }],
-        steps: vec![Step::Kernel(step(
-            &FRAME_UNPACK,
-            Buf::Output,
-            [Some(Buf::Upload(0)), None, None],
-            fields,
-        )?)],
-        ..GpuWork::of(output)
+        steps: vec![unpack_step(Buf::Upload(0), read.fields)],
+        ..GpuWork::of(read.output)
     }))
+}
+
+// ── Picture sources ─────────────────────────────────────────────────────────
+
+const ICC_MOVE: &str = "an ICC profile's move is Little CMS's";
+const LCMS_MOVE: &str = "a Little CMS move runs on the CPU";
+
+/// `pipeline::ingest`'s decisions for a source's pixels on the device, which
+/// `frame_unpack` then runs per pixel: what their numbers mean in working
+/// light, and the move there.
+struct WayIn {
+    colour: ColourState,
+    basis: Basis,
+    parts: AnalyticParts,
+}
+
+/// The way in for `channels` (1 or 3) colour samples a pixel described by
+/// `source` and `meta`, `float` when they enter as `f32`; refused by `field`
+/// as the ingest refuses it. The inner `Err` says why the device has none.
+fn way_in(
+    source: &SourceColour,
+    meta: &Meta,
+    channels: u8,
+    float: bool,
+    field: &str,
+) -> Result<Result<WayIn, &'static str>, PixlError> {
+    let resolved = source.resolve(meta, field)?;
+    if resolved.icc.is_some() {
+        return Ok(Err(ICC_MOVE));
+    }
+    if meta.linear_hdr {
+        return Ok(Err("an applied gain map enters on the CPU"));
+    }
+    let known = resolved.space.as_ref();
+    let (colour, hdr) = entered(&resolved, source, meta.peak_nits, float, field)?;
+    let primaries = source_primaries(known, &resolved);
+    let (parts, planes) = match hdr {
+        Some((cicp, peak)) => {
+            let [_, leave] = AnalyticParts::signal(cicp.transfer, WHITE_NITS, peak)
+                .ok_or_else(|| PixlError::invariant(field, "an HDR signal without a curve"))?;
+            let matrix = leave.matrix.filter(|_| channels != 1);
+            (AnalyticParts { matrix, ..leave }, ImagePlanes::Frame)
+        }
+        None => {
+            cms::check_embedded(
+                &resolved,
+                channels,
+                field,
+                "state what the pixels are with SourceColour::Stated",
+            )?;
+            let into = cms::Entry::of(&resolved, known, channels)?.float_move(channels)?;
+            let Some(parts) = into.ingest_parts() else {
+                return Ok(Err(LCMS_MOVE));
+            };
+            (parts, entered_planes(meta, primaries))
+        }
+    };
+    Ok(Ok(WayIn {
+        colour,
+        basis: Basis {
+            planes,
+            primaries: primaries.map_or(Basis::WORKING.primaries, carried),
+        },
+        parts,
+    }))
+}
+
+/// What reads a source's stored samples: `frame_unpack`'s words, and the
+/// picture they make.
+struct Unpack {
+    fields: Vec<u32>,
+    output: Layout,
+}
+
+impl Unpack {
+    /// Samples laid out as `u` into `channels` colour samples a pixel (a grey
+    /// source's three times where `channels` is 3), with an alpha plane
+    /// unless `alpha` is `None`.
+    fn of(
+        u: &Unpacking,
+        channels: u8,
+        alpha: PixelAlpha,
+        way: WayIn,
+    ) -> Result<Unpack, PixlError> {
+        let [kind, shift, mask] = u.sample;
+        let [chroma_w, chroma_h] = u.chroma_size;
+        let [across, down] = u.sides;
+        let fields = FRAME_UNPACK
+            .pack()
+            .u("kind", kind)
+            .u("shift", shift)
+            .u("mask", mask)
+            .u("v210", u32::from(u.v210))
+            .u("channels", u32::from(u.channels))
+            .u(
+                "alpha_mode",
+                match alpha {
+                    PixelAlpha::None => 0,
+                    PixelAlpha::Straight => 1,
+                    PixelAlpha::Premultiplied => 2,
+                },
+            )
+            .bits("planes", &u.planes)
+            .u("yuv", u32::from(u.weights.is_some()))
+            .v2("weights", u.weights.unwrap_or_default())
+            .v2("luma", u.luma)
+            .v2("chroma", u.chroma)
+            .v2("alpha", u.alpha)
+            .u("chroma_w", chroma_w)
+            .u("chroma_h", chroma_h)
+            .u("across", across)
+            .u("down", down)
+            .moved("move", &way.parts)
+            .done()?;
+        Ok(Unpack {
+            fields,
+            output: Layout::Image {
+                channels,
+                alpha: alpha != PixelAlpha::None,
+                colour: way.colour,
+                basis: way.basis,
+            },
+        })
+    }
+}
+
+/// `frame_unpack` of `from` into the output.
+fn unpack_step(from: Buf, fields: Vec<u32>) -> Step {
+    Step::Kernel(KernelStep {
+        spec: &FRAME_UNPACK,
+        entry: "main",
+        threads: Threads::Destination,
+        dst: Buf::Output,
+        sources: [Some(from), None, None],
+        fields,
+    })
+}
+
+/// A picture source's node. Its samples go up once, as stored, and are held in
+/// the caller's cache under the node's key and the session, with what reads
+/// them; while both are held `read` is not called and nothing is uploaded.
+/// `read` gives the samples and their reading, or why there is no kernel.
+fn sourced(
+    cx: &GpuCx,
+    read: impl FnOnce() -> Result<Result<(Words, Unpack), &'static str>, PixlError>,
+) -> Result<GpuKernel, PixlError> {
+    let key = |kind: &str| {
+        cx.kept.map(|(cache, node)| {
+            let under = [(0, node)];
+            let full = Rational::raw(1, 1);
+            let (span, device) = (cx.plan.span, cx.session.id);
+            let key = NodeKey::of(
+                kind,
+                &[],
+                &[],
+                &under,
+                None,
+                full,
+                span,
+                None,
+                device,
+                false,
+            );
+            (cache, key)
+        })
+    };
+    let (samples_key, reading_key) = (key("Source.samples"), key("Source.reading"));
+    let samples =
+        samples_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Resident>().ok());
+    let reading =
+        reading_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Unpack>().ok());
+    if let (Some(samples), Some(reading)) = (samples, reading) {
+        return Ok(GpuKernel::Work(GpuWork {
+            steps: vec![unpack_step(Buf::Held(samples), reading.fields.clone())],
+            ..GpuWork::of(reading.output)
+        }));
+    }
+    let (source, reading) = match read()? {
+        Ok(read) => read,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    let [first, second] = source.runs()?;
+    let bytes = first.len() + second.len();
+    let made = reading.output.samples(cx.out.pixels() as u64) * 4;
+    if !cx.session.binds(made.max(bytes as u64)) {
+        return Ok(GpuKernel::none(
+            "the source is larger than the device's largest binding",
+        ));
+    }
+    let mut work = GpuWork {
+        uploads: vec![Upload {
+            shape: words(bytes.div_ceil(4), 1),
+            words: source,
+        }],
+        steps: vec![unpack_step(Buf::Upload(0), reading.fields.clone())],
+        ..GpuWork::of(reading.output)
+    };
+    if let (Some((_, samples)), Some((cache, key))) = (samples_key, reading_key) {
+        work.steps.push(Step::Stow(Buf::Upload(0), samples));
+        let bytes = 4 * reading.fields.len();
+        cache.put_state(key, Arc::new(reading), bytes);
+    }
+    Ok(GpuKernel::Work(work))
+}
+
+/// The sample type of a picture's `depth`.
+fn sample_of(depth: Depth) -> FrameSample {
+    match depth {
+        Depth::Eight => FrameSample::U8,
+        Depth::Sixteen => FrameSample::Low { bits: 16 },
+        Depth::F32 => FrameSample::F32,
+    }
+}
+
+pub(crate) fn pixel_source(s: &PixelSource, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    sourced(cx, || {
+        let p = s.pixels(cx.plan.resources)?;
+        s.shape(p)?;
+        Cap::new(cx.plan.limits, cx.field).check(p.width.into(), p.height.into())?;
+        let sample = match p.samples {
+            PixelSamples::U8(_) => FrameSample::U8,
+            PixelSamples::U16(_) => FrameSample::Low { bits: 16 },
+            PixelSamples::F16(_) => FrameSample::F16,
+            PixelSamples::F32(_) => FrameSample::F32,
+        };
+        let u = Unpacking::interleaved((p.width, p.height), p.channels, sample, s.range);
+        // What `PixelSource` undoes, it hands the ingest in `f32`.
+        let float = !u.integers || s.alpha == PixelAlpha::Premultiplied;
+        let (source, headroom) = s.colour.entry();
+        let mut way = match way_in(&source, &Meta::default(), u.channels, float, "colour")? {
+            Ok(way) => way,
+            Err(why) => return Ok(Err(why)),
+        };
+        raise(&mut way.colour, headroom);
+        let read = Unpack::of(&u, u.channels, s.alpha, way)?;
+        Ok(Ok((Words::Pixels(p.clone()), read)))
+    })
+}
+
+pub(crate) fn still(s: &Still, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    sourced(cx, || {
+        let img = s.image(cx.plan.resources)?;
+        Cap::new(cx.plan.limits, cx.field).check(img.width.into(), img.height.into())?;
+        if !(1..=4).contains(&img.channels) || img.data.len() != img.expected_len() {
+            return Err(PixlError::invalid(
+                "key",
+                format!(
+                    "the still holds {} bytes for {}×{} of {} channels",
+                    img.data.len(),
+                    img.width,
+                    img.height,
+                    img.channels
+                ),
+            ));
+        }
+        let u = Unpacking::interleaved(
+            (img.width, img.height),
+            img.channels,
+            sample_of(img.depth),
+            SignalRange::Full,
+        );
+        let alpha = match crate::resize::has_alpha(img.channels) {
+            true => PixelAlpha::Straight,
+            false => PixelAlpha::None,
+        };
+        let float = img.depth == Depth::F32;
+        let way = match way_in(&SourceColour::Embedded, &img.meta, u.channels, float, "key")? {
+            Ok(way) => way,
+            Err(why) => return Ok(Err(why)),
+        };
+        let read = Unpack::of(&u, u.channels, alpha, way)?;
+        Ok(Ok((Words::Still(img.clone()), read)))
+    })
+}
+
+pub(crate) fn raster_image(r: &RasterImage, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    sourced(cx, || {
+        let cap = Cap::new(cx.plan.limits, cx.field);
+        let (img, resolved) = layer_picture(&r.source, "source", cap)?;
+        r.check_size(img.width, img.height)?;
+        if resolved.icc.is_some() {
+            return Ok(Err(ICC_MOVE));
+        }
+        let u = Unpacking::interleaved(
+            (img.width, img.height),
+            img.channels,
+            sample_of(img.depth),
+            SignalRange::Full,
+        );
+        let into = cms::Entry::of(&resolved, resolved.space.as_ref(), u.channels)?;
+        let Some(parts) = into.float_move(u.channels)?.ingest_parts() else {
+            return Ok(Err(LCMS_MOVE));
+        };
+        // A layer's picture keeps no alpha plane when every alpha is 1: the
+        // last sample of each pixel, all its bits set.
+        let pixel = usize::from(img.channels) * img.depth.bytes();
+        let opaque = !crate::resize::has_alpha(img.channels)
+            || img
+                .data
+                .chunks_exact(pixel)
+                .all(|px| px[pixel - img.depth.bytes()..].iter().all(|&b| b == 0xff));
+        let alpha = match opaque {
+            true => PixelAlpha::None,
+            false => PixelAlpha::Straight,
+        };
+        let way = WayIn {
+            colour: DOCUMENT_COLOUR,
+            basis: Basis::WORKING,
+            parts,
+        };
+        let read = Unpack::of(&u, 3, alpha, way)?;
+        Ok(Ok((Words::Bytes(Arc::new(img.data)), read)))
+    })
 }
 
 // ── The gather template's kinds (wave 2, item 1) ────────────────────────────

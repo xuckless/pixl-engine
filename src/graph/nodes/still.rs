@@ -6,6 +6,9 @@
 //! comes in with its headroom, an HLG one is refused (its OOTF needs a
 //! display peak — hand its samples to a `PixelSource` with
 //! `PixelColour::Hlg`).
+//!
+//! On a GPU the picture's samples are uploaded as they are stored and read
+//! there (`frame_unpack`); one with an ICC profile has no kernel.
 
 use std::sync::Arc;
 
@@ -29,7 +32,7 @@ pub struct Still {
 }
 
 impl Still {
-    fn image<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Image>, PixlError> {
+    pub(crate) fn image<'a>(&self, res: &'a Resources) -> Result<&'a Arc<Image>, PixlError> {
         res.stills.get(&self.key).ok_or_else(|| {
             PixlError::invalid(
                 "key",

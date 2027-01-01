@@ -95,7 +95,7 @@ use crate::color::mask_run;
 use crate::color::mask_stroke::{
     self, Brush, Grain, Placed, Segment, Stamp, StrokePlan, Texture, Turns,
 };
-use crate::color::{ColourSpaceRef, cms};
+use crate::color::{ColourSpaceRef, Resolved, cms};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::Rect as GraphRect;
@@ -1741,15 +1741,16 @@ impl Content {
     }
 }
 
-/// An image layer's content: the picture read, resolved and linearised
-/// exactly as an overlay's is (see `overlay::plan_one`), at its own size.
-pub(crate) fn image_content(
+/// An image layer's picture as its file holds it, and what describes it: its
+/// own description, else sRGB. An HDR picture is refused, and so is a profile
+/// that is not of the pixels' colour model.
+pub(crate) fn layer_picture(
     source: &RasterRef,
     field: &str,
-    ctx: &RunCtx<'_>,
-) -> Result<Content, PixlError> {
+    cap: Cap<'_>,
+) -> Result<(Image, Resolved), PixlError> {
     let at = format!("{field}.kind.source");
-    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, ctx.cap)?;
+    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, cap)?;
     let format = source.format_name();
     let resolved =
         crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColourSpaceRef::Srgb);
@@ -1770,6 +1771,17 @@ pub(crate) fn image_content(
             "an image layer takes no colour override — re-tag the {format} with convert's colour: ColourPolicy::Assign {{ to }} and send that"
         ),
     )?;
+    Ok((img, resolved))
+}
+
+/// An image layer's content: the picture read, resolved and linearised
+/// exactly as an overlay's is (see `overlay::plan_one`), at its own size.
+pub(crate) fn image_content(
+    source: &RasterRef,
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Content, PixlError> {
+    let (img, resolved) = layer_picture(source, field, ctx.cap)?;
     let own = resize::colour_channels(img.channels);
     let threads = ctx.threads;
     let (colour_bytes, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);

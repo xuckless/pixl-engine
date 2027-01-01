@@ -224,6 +224,23 @@ pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
     pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32))
 }
 
+/// A developed RAW's camera → frame matrix, moved on to PixlRGB through the
+/// frame's primaries `p`; a frame whose space names none keeps no planes.
+pub(crate) fn entered_planes(
+    meta: &crate::metadata::Meta,
+    p: Option<[[f64; 2]; 3]>,
+) -> ImagePlanes {
+    match (meta.camera_planes, p) {
+        (Some(c), Some(p)) => ImagePlanes::Camera(crate::metadata::CameraPlanes {
+            to_frame: c
+                .to_working(pixlrgb::from_primaries(p))
+                .map(|r| r.map(|v| v as f32)),
+            clipped_pixels: c.clipped_pixels,
+        }),
+        (Some(_), None) | (None, _) => ImagePlanes::Frame,
+    }
+}
+
 /// The colour state [`ingest`] gives a signal described by `resolved` and
 /// entered as `colour` says, `float` when its samples are `f32`, `peak_nits`
 /// the file's own MaxCLL; of an HDR signal, also its CICP and the peak it is
@@ -373,17 +390,7 @@ pub(crate) fn ingest(
     };
     let primaries = source_primaries(known.as_ref(), &resolved);
     let frame_primaries = primaries.map(carried);
-    // A developed RAW's camera → frame matrix, moved on to PixlRGB through
-    // the frame's primaries; a frame whose space names none keeps no planes.
-    let planes = match (meta.camera_planes, primaries) {
-        (Some(c), Some(p)) => ImagePlanes::Camera(crate::metadata::CameraPlanes {
-            to_frame: c
-                .to_working(pixlrgb::from_primaries(p))
-                .map(|r| r.map(|v| v as f32)),
-            clipped_pixels: c.clipped_pixels,
-        }),
-        (Some(_), None) | (None, _) => ImagePlanes::Frame,
-    };
+    let planes = entered_planes(&meta, primaries);
     let float = match &decoded {
         Decoded::Image(img) => img.depth == Depth::F32,
         Decoded::Float(f) => f.source_depth == Depth::F32,

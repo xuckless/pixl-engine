@@ -886,7 +886,8 @@ mod tests {
                     | Step::Grade(_)
                     | Step::Host(_)
                     | Step::Line(_)
-                    | Step::Keep(..) => panic!("{}: a step no view takes", case.name),
+                    | Step::Keep(..)
+                    | Step::Stow(..) => panic!("{}: a step no view takes", case.name),
                 }
             }
             let len = u64::from(work.buffers[out].rect.width);

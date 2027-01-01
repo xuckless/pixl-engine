@@ -13,7 +13,9 @@ use crate::graph::{Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Va
 /// own pixels with its top-left at the canvas origin. `size` is the
 /// picture's pixel size, stated because the plan needs the extent before the
 /// file is read; a file of another size is refused by `size`. The file is
-/// read when the node is evaluated.
+/// read when the node is evaluated. On a GPU its samples are uploaded as
+/// stored and read there (`frame_unpack`); a file with an ICC profile has no
+/// kernel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -22,6 +24,22 @@ pub struct RasterImage {
     pub source: RasterRef,
     /// `[width, height]` of the picture.
     pub size: [u32; 2],
+}
+
+impl RasterImage {
+    /// Refused by `size` unless the file's picture is the stated size.
+    pub(crate) fn check_size(&self, width: u32, height: u32) -> Result<(), PixlError> {
+        if [width, height] != self.size {
+            return Err(PixlError::invalid(
+                "size",
+                format!(
+                    "the picture is {width}x{height}, not the stated {}x{}",
+                    self.size[0], self.size[1]
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Op for RasterImage {
@@ -48,15 +66,7 @@ impl Op for RasterImage {
             .rect
             .ok_or_else(|| PixlError::invariant(&cx.field, "no rectangle"))?;
         let content = image_content(&self.source, "source", &run_ctx(cx, self.size))?;
-        if [content.width, content.height] != self.size {
-            return Err(PixlError::invalid(
-                "size",
-                format!(
-                    "the picture is {}x{}, not the stated {}x{}",
-                    content.width, content.height, self.size[0], self.size[1]
-                ),
-            ));
-        }
+        self.check_size(content.width, content.height)?;
         Ok(image_of_content(&content, rect))
     }
 
