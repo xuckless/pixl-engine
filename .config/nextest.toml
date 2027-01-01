@@ -1,0 +1,9 @@
+# `cargo nextest run`: a test that develops RAW frames or runs a model holds
+# gigabytes, so it takes more than its own place among the running ones.
+[[profile.default.overrides]]
+filter = 'binary(/^(raw|dng|libraw|master|profile_ingest|conversions|avif|mosaic)/) or test(/^(raw|dng)::/)'
+threads-required = 2
+
+[[profile.default.overrides]]
+filter = 'binary(/^(ai|segment|roster|named|model|session_dim|faces|raw_memory)/)'
+threads-required = 4

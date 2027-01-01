@@ -1,0 +1,726 @@
+{
+  "calls": [
+    {
+      "makes": [],
+      "name": "probe",
+      "takes": [
+        "source"
+      ]
+    },
+    {
+      "makes": [
+        "file",
+        "outputs/"
+      ],
+      "name": "convert",
+      "takes": [
+        "source",
+        "models/",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "file"
+      ],
+      "name": "transcode",
+      "takes": [
+        "source",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "suggest_encode",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "read_camera_profile",
+      "takes": [
+        "bytes"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "dng_lens_correction",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "lens_frame",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "framing_crop",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "upright_from_lines",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "white_balance_from_pixel",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "graph",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "graph_json",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "node_ports",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "apply_edits",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [
+        "outputs/"
+      ],
+      "name": "render",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/",
+        "textures/",
+        "gpu",
+        "pool",
+        "cache",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "parity",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/",
+        "gpu",
+        "pool",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "extent",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "hit_test_bounds",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "hit_test_exact",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "snap_candidates",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "snap_point",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "layout",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "layout_edits",
+      "takes": [
+        "graph",
+        "stills/",
+        "pixels/",
+        "files/",
+        "frame_sources/",
+        "audio_sources/",
+        "fonts/",
+        "meshes/",
+        "models/",
+        "gpu_frames/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "expand_canvas_edits",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "token_edits",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "token_usage",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "aspect_margins",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "network_edits",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "instantiate_component",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "reset_overrides",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "push_overrides_to_main",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "detach_instance",
+      "takes": [
+        "graph"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "files/",
+        "stills/"
+      ],
+      "name": "graph_from_convert",
+      "takes": [
+        "source",
+        "models/"
+      ]
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "graph_from_document",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "graph_from_comp",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "graph_from_timeline",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "export_manifest",
+      "takes": []
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/"
+      ],
+      "name": "graph_from_psd",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/"
+      ],
+      "name": "graph_from_gif",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/"
+      ],
+      "name": "graph_from_tiff",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/"
+      ],
+      "name": "graph_from_eps",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "pages/",
+        "stills/",
+        "fonts/"
+      ],
+      "name": "graph_from_pdf",
+      "takes": [
+        "source",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "pages/",
+        "stills/",
+        "fonts/"
+      ],
+      "name": "graph_from_ai",
+      "takes": [
+        "source",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "graph"
+      ],
+      "name": "graph_from_svg",
+      "takes": [
+        "source",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/"
+      ],
+      "name": "graph_from_lottie",
+      "takes": [
+        "source",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "graph",
+        "stills/",
+        "meshes/"
+      ],
+      "name": "graph_from_gltf",
+      "takes": [
+        "file",
+        "external/"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "export_lottie",
+      "takes": [
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "still"
+      ],
+      "name": "still",
+      "takes": [
+        "samples",
+        "icc"
+      ]
+    },
+    {
+      "makes": [
+        "pixels"
+      ],
+      "name": "pixels",
+      "takes": [
+        "samples"
+      ]
+    },
+    {
+      "makes": [
+        "font"
+      ],
+      "name": "font",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "cancel"
+      ],
+      "name": "cancel",
+      "takes": []
+    },
+    {
+      "makes": [
+        "pool"
+      ],
+      "name": "pool",
+      "takes": []
+    },
+    {
+      "makes": [
+        "cache"
+      ],
+      "name": "cache",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "cache_used",
+      "takes": [
+        "cache"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "cache_clear",
+      "takes": [
+        "cache"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "cache_pin",
+      "takes": [
+        "cache",
+        "value"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "cache_unpin",
+      "takes": [
+        "cache"
+      ]
+    },
+    {
+      "makes": [
+        "gpu"
+      ],
+      "name": "gpu",
+      "takes": []
+    },
+    {
+      "makes": [
+        "frame"
+      ],
+      "name": "gpu_frame",
+      "takes": [
+        "gpu",
+        "samples"
+      ]
+    },
+    {
+      "makes": [
+        "frame"
+      ],
+      "name": "texture_frame",
+      "takes": [
+        "texture"
+      ]
+    },
+    {
+      "makes": [
+        "model"
+      ],
+      "name": "model",
+      "takes": [
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "embedding"
+      ],
+      "name": "embedding",
+      "takes": [
+        "bytes"
+      ]
+    },
+    {
+      "makes": [
+        "bytes"
+      ],
+      "name": "embedding_bytes",
+      "takes": [
+        "embedding"
+      ]
+    },
+    {
+      "makes": [
+        "planes/"
+      ],
+      "name": "segment_prompt",
+      "takes": [
+        "embedding",
+        "mask_input",
+        "models/",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "instances/"
+      ],
+      "name": "segment_concept",
+      "takes": [
+        "embedding",
+        "models/",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "benchmark",
+      "takes": [
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "stroke"
+      ],
+      "name": "stroke_begin",
+      "takes": [
+        "backdrop",
+        "mask",
+        "pool",
+        "gpu"
+      ]
+    },
+    {
+      "makes": [
+        "image/"
+      ],
+      "name": "stroke_stamp",
+      "takes": [
+        "stroke",
+        "pool",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "image/"
+      ],
+      "name": "stroke_image",
+      "takes": [
+        "stroke",
+        "pool"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "stroke_finish",
+      "takes": [
+        "stroke"
+      ]
+    },
+    {
+      "makes": [
+        "sound"
+      ],
+      "name": "sound",
+      "takes": [
+        "samples"
+      ]
+    },
+    {
+      "makes": [
+        "samples"
+      ],
+      "name": "sound_samples",
+      "takes": [
+        "sound"
+      ]
+    },
+    {
+      "makes": [
+        "sound"
+      ],
+      "name": "sound_from_pcm",
+      "takes": [
+        "samples"
+      ]
+    },
+    {
+      "makes": [
+        "samples"
+      ],
+      "name": "pcm_from_sound",
+      "takes": [
+        "sound"
+      ]
+    },
+    {
+      "makes": [],
+      "name": "frame_planes",
+      "takes": []
+    },
+    {
+      "makes": [
+        "sound"
+      ],
+      "name": "read_flac",
+      "takes": [
+        "file"
+      ]
+    },
+    {
+      "makes": [
+        "file"
+      ],
+      "name": "write_flac",
+      "takes": [
+        "sound"
+      ]
+    },
+    {
+      "makes": [
+        "program"
+      ],
+      "name": "compile_audio",
+      "takes": [
+        "graph",
+        "audio_sources/",
+        "cancel"
+      ]
+    },
+    {
+      "makes": [
+        "sound"
+      ],
+      "name": "bounce",
+      "takes": [
+        "program",
+        "cancel"
+      ]
+    }
+  ]
+}

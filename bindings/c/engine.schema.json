@@ -233,7 +233,7 @@
       "description": "Search `max_shift` pixels either way for the translation with the best\nnormalised cross-correlation between the two luma planes (coarse at most\n256 px on the long side, refined over ±2 at each doubling up to full\nsize). The output is a\n`Measurement` holding an [`AlignReport`]: `shift_px` is the shift `s` with\n`reference(p) ≈ moving(p − s)`, so placing `moving` at `+s` registers it.\nReads both pictures whole; refused by `moving` when the aspects differ by\nmore than 1%.",
       "properties": {
         "max_shift": {
-          "description": "Per-axis search bound in pixels at full resolution, `[x, y]`.\n`[0, 0]` scores only the identity.",
+          "description": "Per-axis search bound in canvas pixels, `[x, y]`; the report's shift is\nin the pixels of the pictures searched.\n`[0, 0]` scores only the identity.",
           "items": {
             "format": "uint32",
             "minimum": 0,
@@ -4688,6 +4688,14 @@
       ],
       "type": "object"
     },
+    "CoordinateSet": {
+      "description": "A mesh's sets of texture coordinates: `uvs` and `second_uvs`.",
+      "enum": [
+        "First",
+        "Second"
+      ],
+      "type": "string"
+    },
     "CoreMlCache": {
       "additionalProperties": false,
       "description": "A CoreML compile cache the caller owns (OBS-4).\n\nThe engine never picks the directory and never clears it. Each load uses\nits own subdirectory of `dir`, named by [`CoreMlCacheUse::key`]: the\nmodel file's SHA-256 (`sha256`, verified against the file's bytes at every\nload), then a digest of everything else that changes what CoreML compiles\n— the ONNX Runtime version, `units`, `format`, `static_shapes`,\n`low_precision_gpu`, the graph optimisation and `session.dimensions`. So\na model whose weights changed while its graph did not (a retrained PIXL\nmodel) never meets a compile of the old weights, which ONNX Runtime's own\ncache key (the graph's structure and metadata) would allow. The digest\ncovers `model_path`'s bytes only: a graph that keeps its weights in ONNX\nexternal-data files beside it is not covered (no roster model does).\nClearing the directory is the host's (on a roster update, say); a stale\nentry is never read, only left.",
@@ -4805,7 +4813,7 @@
     },
     "Crop": {
       "additionalProperties": false,
-      "description": "The input's pixels inside `rect` (canvas pixels, may be anywhere; the part\noutside the input is not made). Extent is `rect` intersected with the\ninput's; a rectangle with no area is an empty picture. The cut is exact:\na region of a crop reads exactly that region of the input.",
+      "description": "The input's pixels inside `rect` (canvas pixels, may be anywhere; the part\noutside the input is not made). At a proxy `scale` the rectangle scales as\na `Solid`'s does: each edge rounded, a side with pixels keeping one. Extent\nis that rectangle intersected with the input's; a rectangle with no area is\nan empty picture. The cut is exact:\na region of a crop reads exactly that region of the input.",
       "properties": {
         "rect": {
           "$ref": "#/$defs/Rect"
@@ -9809,6 +9817,21 @@
       ],
       "type": "object"
     },
+    "EnvironmentBackground": {
+      "description": "Whether an environment's panorama is seen.",
+      "oneOf": [
+        {
+          "const": "Hidden",
+          "description": "It only lights the scene.",
+          "type": "string"
+        },
+        {
+          "const": "Shown",
+          "description": "It also lies behind everything, alpha 1: every coverage sample reads\nthe panorama along its own ray. Several shown ones add, as their light\ndoes.",
+          "type": "string"
+        }
+      ]
+    },
     "EqBand": {
       "description": "One section: corner or centre `fc_hz` in `(0, rate / 2)`, `q` and the\nshelf slope `s` above 0 (RBJ's `S`: 1 is the steepest with no overshoot;\none too steep for `gain_db` is refused), `gain_db` finite.",
       "oneOf": [
@@ -12305,7 +12328,7 @@
           ]
         },
         "radius": {
-          "description": "σ in pixels, `0..=1000`.",
+          "description": "σ in pixels, `0..=1000`, before and after the render's scale.",
           "format": "float",
           "type": "number"
         },
@@ -16368,7 +16391,7 @@
           "type": "array"
         },
         "length": {
-          "description": "Streak length in pixels, `0..=4096`.",
+          "description": "Streak length in pixels, `0..=4096`, before and after the render's\nscale.",
           "format": "float",
           "type": "number"
         },
@@ -16590,7 +16613,7 @@
     },
     "Liquify": {
       "additionalProperties": false,
-      "description": "Each output pixel reads the input at `p − field(p)`, the dabs' summed\ndisplacement field (smoothstep falloff, `push` in canvas pixels, dab\npositions and radii as fractions of the input's extent, total clamped to\nits diagonal), through `crate::warp` — the sampler `Place` uses. Output\nextent is the input's grown by the largest possible push. Apply it after\n`WarpGrid` and before the layer's `Place`, as the document samples.",
+      "description": "Each output pixel reads the input at `p − field(p)`, the dabs' summed\ndisplacement field (smoothstep falloff, `push` in canvas pixels, dab\npositions and radii as fractions of the box, total clamped to its\ndiagonal), through `crate::warp` — the sampler `Place` uses. The box is\nthe input's extent, or within it the geometry's on `box`. Output\nextent is the input's grown by the largest possible push. Apply it after\n`WarpGrid` and before the layer's `Place`, as the document samples.",
       "properties": {
         "resampler": {
           "$ref": "#/$defs/Resampler",
@@ -24582,9 +24605,12 @@
       "description": "A node whose op comes from `Resources::plugins[id]`.",
       "properties": {
         "id": {
+          "description": "The plug-in's key in `Resources::plugins`.",
           "type": "string"
         },
-        "params": true
+        "params": {
+          "description": "The plug-in's own parameters; a curve's path reaches them as\n`/params/...`."
+        }
       },
       "required": [
         "id",
@@ -26823,6 +26849,53 @@
         }
       ]
     },
+    "Reflections": {
+      "description": "Whether surfaces mirror the scene.",
+      "oneOf": [
+        {
+          "const": "None",
+          "description": "A surface mirrors the environments' blurred maps only.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `MetallicRoughness` surface no rougher than `max_roughness` mirrors\nwhat rays from it meet: the scene's surfaces, each shaded with its\nlights, shadows and environments, and past them the environments'\nsharp maps. One bounce: what a ray meets mirrors only the\nenvironments.",
+          "properties": {
+            "Traced": {
+              "additionalProperties": false,
+              "properties": {
+                "bias": {
+                  "description": "World units a ray starts off the surface along its normal, at\nleast 0: more if a surface mirrors itself in specks, less if a\nreflection leaves its object.",
+                  "format": "double",
+                  "type": "number"
+                },
+                "max_roughness": {
+                  "description": "The roughest surface that is traced, `0..=1`.",
+                  "format": "float",
+                  "type": "number"
+                },
+                "samples": {
+                  "description": "Rays a lit coverage sample, `1..=256` (a perfect mirror casts\none).",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "samples",
+                "max_roughness",
+                "bias"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Traced"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Region": {
       "additionalProperties": false,
       "description": "A rectangle of the oriented frame, in its pixels, to output instead of the\nwhole picture: a preview of that part at 1:1 (or resized). `margin` more\npixels on every side the frame has are decoded and graded as context and\nthen discarded.\n\n**The margin is the caller's context, and spatial work sees exactly the\nregion and its margin.** A mask's feather, a qualifier's blur, sharpening\nand noise reduction read neighbours; inside a region the neighbours are\nthe ones in the context rectangle and no others. Where the context stops\nshort of the frame's edge a feather averages the taps it has (the frame's\nown edges keep the feather's `FeatherEdge`). A margin of at least an\noperation's reach — three times a feather's pixel radius, three times a\nqualifier's `blur_radius` — gives the output rectangle exactly the pixels\nthe full render has, because the feather sums exactly. An operation that\n*measures* what it is shown (noise reduction's noise estimate) can differ\nat any margin. Pointwise work needs no margin at all.\n\n**The engine states the reach** (Pass 129): `RegionReport::reach` is how\nfar the request's grade and masks read past a pixel, and\n[`region_reach`] says the same from the request before it renders. A\nmargin below it is not refused; `RegionReport::short_by` says by how\nmuch it fell short. Retouching, a lens, framing's warp and the model\nchain need no margin: each decodes what it reads itself. Output\nsharpening is refused in a region. The SDR rendition's look (`sdr.grade`)\nneeds no margin either (Pass 131): the engine renders the look's reach\n(`Reach::sdr_edge`) of the output around the region itself, and the look\nreads it.\n\nMask reports speak in frame pixels (`MaskReport::bounds`, `ran_over`);\ntheir coverage fractions are of the context rectangle that was evaluated.\n\n**On a framed photo** (a straighten, a transform or a crop) the rectangle\nis of the **framed output** — the kept crop's own pixels, before any\nresize — which is what a host's 1:1 view shows. Framing's warp reads some\npart of the frame for it (`FramingPlan::source_rect`, every tap of every\noutput pixel), and `margin` is context in frame pixels around that part:\nthe grade, masks and every spatial operation work in frame coordinates\nas before, and the warp is the full render's, so the region is the full\nframed render cut, byte for byte, for every kernel and `Outside` mode.\n`RegionReport::output` is then in the framed output's pixels, `context`\nin the frame's.",
@@ -27521,13 +27594,17 @@
         "antialiasing": {
           "$ref": "#/$defs/SamplePattern"
         },
+        "reflections": {
+          "$ref": "#/$defs/Reflections"
+        },
         "shadows": {
           "$ref": "#/$defs/Shadows"
         }
       },
       "required": [
         "antialiasing",
-        "shadows"
+        "shadows",
+        "reflections"
       ],
       "type": "object"
     },
@@ -27576,8 +27653,11 @@
     },
     "SceneEnvironment": {
       "additionalProperties": false,
-      "description": "Ports `image` (an equirectangular panorama of light, linear PixlRGB: its\nmiddle toward −Z, its top +Y), `transform` (optional: only its turn\ncounts). It lights `MetallicRoughness` surfaces, diffuse and mirrored; it\nthrows no shadow and is not drawn: composite the background under the\nrender.",
+      "description": "Ports `image` (an equirectangular panorama of light, linear PixlRGB: its\nmiddle toward −Z, its top +Y), `transform` (optional: only its turn\ncounts). It lights `MetallicRoughness` surfaces, diffuse and mirrored; it\nthrows no shadow. `background` states whether it is drawn too\n(`SceneDepth` sees nothing of it).",
       "properties": {
+        "background": {
+          "$ref": "#/$defs/EnvironmentBackground"
+        },
         "brightness": {
           "description": "Multiplies the picture's light, at least 0: at 1 a white patch of it\nshines like SDR white.",
           "format": "float",
@@ -27585,7 +27665,8 @@
         }
       },
       "required": [
-        "brightness"
+        "brightness",
+        "background"
       ],
       "type": "object"
     },
@@ -27729,6 +27810,9 @@
           "format": "double",
           "type": "number"
         },
+        "reflections": {
+          "$ref": "#/$defs/Reflections"
+        },
         "shadows": {
           "$ref": "#/$defs/Shadows"
         }
@@ -27736,6 +27820,7 @@
       "required": [
         "antialiasing",
         "shadows",
+        "reflections",
         "exposure_stops",
         "colour"
       ],
@@ -30596,6 +30681,48 @@
       ],
       "type": "object"
     },
+    "TextureCoordinates": {
+      "additionalProperties": false,
+      "description": "Which of a mesh's texture coordinates a texture is read at, and how they\nare moved first: scaled, turned about `(0, 0)`, then moved\n(`KHR_texture_transform`'s order), and wrapped after.",
+      "properties": {
+        "offset": {
+          "description": "In textures: 1 is the whole width or height. Finite.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "rotate_degrees": {
+          "description": "Counter-clockwise as seen on the picture (`v` runs down). Finite.",
+          "format": "float",
+          "type": "number"
+        },
+        "scale": {
+          "description": "Finite; negative mirrors.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "set": {
+          "$ref": "#/$defs/CoordinateSet",
+          "description": "`Second` is refused, by the texture's field, on a mesh without one."
+        }
+      },
+      "required": [
+        "set",
+        "offset",
+        "rotate_degrees",
+        "scale"
+      ],
+      "type": "object"
+    },
     "TextureInput": {
       "description": "Where a material's texture comes from.",
       "oneOf": [
@@ -30632,6 +30759,9 @@
       "additionalProperties": false,
       "description": "How a texture is read: the engine's one sampler (`crate::warp`) with\n`resampler`, the coordinate wrapped per axis first (taps then clamp at\nthe texture's edge, so a repeating texture's seam filters as clamped).",
       "properties": {
+        "coordinates": {
+          "$ref": "#/$defs/TextureCoordinates"
+        },
         "resampler": {
           "$ref": "#/$defs/Resampler",
           "description": "Nearest, Bilinear, CatmullRom or Lanczos3 (`Ai` is refused)."
@@ -30648,7 +30778,8 @@
       },
       "required": [
         "resampler",
-        "wrap"
+        "wrap",
+        "coordinates"
       ],
       "type": "object"
     },
@@ -33191,7 +33322,7 @@
     },
     "WarpGrid2": {
       "additionalProperties": false,
-      "description": "Each output pixel reads the input at `p − d(p)`, `d` the bilinear\ninterpolation of `grid.offsets` (canvas pixels; `cols × rows` nodes\nspanning the input's extent, clamped at its edges), through\n`crate::warp`. Refused by `grid` as the document model refuses a layer's\nwarp (at least 2 × 2, exactly `cols × rows` finite offsets).",
+      "description": "Each output pixel reads the input at `p − d(p)`, `d` the bilinear\ninterpolation of `grid.offsets` (canvas pixels; `cols × rows` nodes\nspanning the input's extent, or within it the geometry's box on `box`,\nclamped at the edges), through `crate::warp`. Refused by `grid` as the\ndocument model refuses a layer's warp (at least 2 × 2, exactly `cols × rows` finite offsets).",
       "properties": {
         "grid": {
           "$ref": "#/$defs/WarpGrid"

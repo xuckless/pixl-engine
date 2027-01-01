@@ -346,5 +346,20 @@ pub fn styles_to_nodes(
             | LayerStyle::Stroke { .. } => out,
         };
     }
-    Ok((out, covers.grow(reach)))
+    // A shadow is the silhouette moved.
+    let near = covers.grow(reach);
+    let styled = styles.iter().fold(near, |all, style| match style {
+        LayerStyle::DropShadow { offset, .. } => all.union(Rect::around(
+            near.x as f64 + f64::from(offset[0]),
+            near.y as f64 + f64::from(offset[1]),
+            near.right() as f64 + f64::from(offset[0]),
+            near.bottom() as f64 + f64::from(offset[1]),
+        )),
+        LayerStyle::OuterGlow { .. }
+        | LayerStyle::InnerGlow { .. }
+        | LayerStyle::Stroke { .. }
+        | LayerStyle::Bevel { .. }
+        | LayerStyle::OverlayFill { .. } => all,
+    });
+    Ok((out, styled))
 }

@@ -66,7 +66,8 @@ fn svg(body: &str) -> Arc<ImageValue> {
 /// Every `(x, y)` of `rows` has its alpha.
 fn assert_alpha(i: &ImageValue, rows: &[(usize, usize, f32)], of: &str) {
     for &(x, y, want) in rows {
-        assert!((alpha(i, x, y) - want).abs() < 1e-3, "({x}, {y}) of {of}");
+        let got = alpha(i, x, y);
+        assert!((got - want).abs() < 1e-3, "({x}, {y}) of {of}: {got}");
     }
 }
 

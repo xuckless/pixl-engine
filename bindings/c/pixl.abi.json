@@ -1,78 +1,679 @@
 {
   "abi_version": 1,
   "functions": [
-    {"name": "pixl_abi_version", "returns": "uint32_t", "params": [], "platform": null},
-    {"name": "pixl_version", "returns": "const char *", "params": [], "platform": null},
-    {"name": "pixl_call", "returns": "PixlReply *", "params": [{"name": "name", "type": "const char *"}, {"name": "request", "type": "const uint8_t *"}, {"name": "request_len", "type": "size_t"}, {"name": "objects", "type": "const PixlNamed *"}, {"name": "count", "type": "size_t"}], "platform": null},
-    {"name": "pixl_call_cancels", "returns": "bool", "params": [{"name": "name", "type": "const char *"}], "platform": null},
-    {"name": "pixl_reply_ok", "returns": "bool", "params": [{"name": "reply", "type": "const PixlReply *"}], "platform": null},
-    {"name": "pixl_reply_json", "returns": "const uint8_t *", "params": [{"name": "reply", "type": "const PixlReply *"}, {"name": "len", "type": "size_t *"}], "platform": null},
-    {"name": "pixl_reply_count", "returns": "size_t", "params": [{"name": "reply", "type": "const PixlReply *"}], "platform": null},
-    {"name": "pixl_reply_name", "returns": "const uint8_t *", "params": [{"name": "reply", "type": "const PixlReply *"}, {"name": "i", "type": "size_t"}, {"name": "len", "type": "size_t *"}], "platform": null},
-    {"name": "pixl_reply_object", "returns": "PixlObject *", "params": [{"name": "reply", "type": "const PixlReply *"}, {"name": "i", "type": "size_t"}], "platform": null},
-    {"name": "pixl_reply_free", "returns": "void", "params": [{"name": "reply", "type": "PixlReply *"}], "platform": null},
-    {"name": "pixl_object_from_bytes", "returns": "PixlObject *", "params": [{"name": "data", "type": "const uint8_t *"}, {"name": "len", "type": "size_t"}], "platform": null},
-    {"name": "pixl_object_from_floats", "returns": "PixlObject *", "params": [{"name": "data", "type": "const float *"}, {"name": "len", "type": "size_t"}], "platform": null},
-    {"name": "pixl_object_bytes", "returns": "const uint8_t *", "params": [{"name": "object", "type": "const PixlObject *"}, {"name": "len", "type": "size_t *"}], "platform": null},
-    {"name": "pixl_object_floats", "returns": "const float *", "params": [{"name": "object", "type": "const PixlObject *"}, {"name": "len", "type": "size_t *"}], "platform": null},
-    {"name": "pixl_object_free", "returns": "void", "params": [{"name": "object", "type": "PixlObject *"}], "platform": null},
-    {"name": "pixl_cancel", "returns": "bool", "params": [{"name": "token", "type": "const PixlObject *"}], "platform": null},
-    {"name": "pixl_progress", "returns": "bool", "params": [{"name": "token", "type": "const PixlObject *"}, {"name": "done", "type": "uint64_t *"}, {"name": "total", "type": "uint64_t *"}], "platform": null},
-    {"name": "pixl_frame_source", "returns": "PixlReply *", "params": [{"name": "source", "type": "const PixlFrameSource *"}, {"name": "spec", "type": "const uint8_t *"}, {"name": "spec_len", "type": "size_t"}], "platform": null},
-    {"name": "pixl_gpu_metal_device", "returns": "void *", "params": [{"name": "gpu", "type": "const PixlObject *"}], "platform": "apple"},
-    {"name": "pixl_texture_from_metal", "returns": "PixlReply *", "params": [{"name": "gpu", "type": "const PixlObject *"}, {"name": "texture", "type": "void *"}, {"name": "spec", "type": "const uint8_t *"}, {"name": "spec_len", "type": "size_t"}], "platform": "apple"},
-    {"name": "pixl_program_take", "returns": "PixlProgram *", "params": [{"name": "object", "type": "const PixlObject *"}], "platform": null},
-    {"name": "pixl_program_free", "returns": "void", "params": [{"name": "program", "type": "PixlProgram *"}], "platform": null},
-    {"name": "pixl_player_new", "returns": "PixlPlayer *", "params": [{"name": "program", "type": "PixlProgram *"}], "platform": null},
-    {"name": "pixl_player_free", "returns": "void", "params": [{"name": "player", "type": "PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_play", "returns": "void", "params": [{"name": "player", "type": "PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_stop", "returns": "void", "params": [{"name": "player", "type": "PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_seek", "returns": "void", "params": [{"name": "player", "type": "PixlPlayer *"}, {"name": "at", "type": "int64_t"}], "platform": null},
-    {"name": "pixl_player_loop", "returns": "bool", "params": [{"name": "player", "type": "PixlPlayer *"}, {"name": "start", "type": "int64_t"}, {"name": "end", "type": "int64_t"}], "platform": null},
-    {"name": "pixl_player_clear_loop", "returns": "void", "params": [{"name": "player", "type": "PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_position", "returns": "int64_t", "params": [{"name": "player", "type": "const PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_latency", "returns": "size_t", "params": [{"name": "player", "type": "const PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_channels", "returns": "uint16_t", "params": [{"name": "player", "type": "const PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_swap", "returns": "PixlProgram *", "params": [{"name": "player", "type": "PixlPlayer *"}, {"name": "program", "type": "PixlProgram *"}, {"name": "fade", "type": "uint32_t"}], "platform": null},
-    {"name": "pixl_player_retired", "returns": "PixlProgram *", "params": [{"name": "player", "type": "PixlPlayer *"}], "platform": null},
-    {"name": "pixl_player_process", "returns": "bool", "params": [{"name": "player", "type": "PixlPlayer *"}, {"name": "input", "type": "const float *"}, {"name": "input_channels", "type": "uint16_t"}, {"name": "events", "type": "const PixlEvent *"}, {"name": "event_count", "type": "size_t"}, {"name": "output", "type": "float *"}, {"name": "frames", "type": "size_t"}], "platform": null}
+    {
+      "name": "pixl_abi_version",
+      "returns": "uint32_t",
+      "params": [],
+      "platform": null
+    },
+    {
+      "name": "pixl_version",
+      "returns": "const char *",
+      "params": [],
+      "platform": null
+    },
+    {
+      "name": "pixl_call",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *"
+        },
+        {
+          "name": "request",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "request_len",
+          "type": "size_t"
+        },
+        {
+          "name": "objects",
+          "type": "const PixlNamed *"
+        },
+        {
+          "name": "count",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_call_cancels",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_ok",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "reply",
+          "type": "const PixlReply *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_json",
+      "returns": "const uint8_t *",
+      "params": [
+        {
+          "name": "reply",
+          "type": "const PixlReply *"
+        },
+        {
+          "name": "len",
+          "type": "size_t *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_count",
+      "returns": "size_t",
+      "params": [
+        {
+          "name": "reply",
+          "type": "const PixlReply *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_name",
+      "returns": "const uint8_t *",
+      "params": [
+        {
+          "name": "reply",
+          "type": "const PixlReply *"
+        },
+        {
+          "name": "i",
+          "type": "size_t"
+        },
+        {
+          "name": "len",
+          "type": "size_t *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_object",
+      "returns": "PixlObject *",
+      "params": [
+        {
+          "name": "reply",
+          "type": "const PixlReply *"
+        },
+        {
+          "name": "i",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_reply_free",
+      "returns": "void",
+      "params": [
+        {
+          "name": "reply",
+          "type": "PixlReply *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_object_from_bytes",
+      "returns": "PixlObject *",
+      "params": [
+        {
+          "name": "data",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "len",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_object_from_floats",
+      "returns": "PixlObject *",
+      "params": [
+        {
+          "name": "data",
+          "type": "const float *"
+        },
+        {
+          "name": "len",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_object_bytes",
+      "returns": "const uint8_t *",
+      "params": [
+        {
+          "name": "object",
+          "type": "const PixlObject *"
+        },
+        {
+          "name": "len",
+          "type": "size_t *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_object_floats",
+      "returns": "const float *",
+      "params": [
+        {
+          "name": "object",
+          "type": "const PixlObject *"
+        },
+        {
+          "name": "len",
+          "type": "size_t *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_object_free",
+      "returns": "void",
+      "params": [
+        {
+          "name": "object",
+          "type": "PixlObject *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_cancel",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "token",
+          "type": "const PixlObject *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_progress",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "token",
+          "type": "const PixlObject *"
+        },
+        {
+          "name": "done",
+          "type": "uint64_t *"
+        },
+        {
+          "name": "total",
+          "type": "uint64_t *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_frame_source",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "source",
+          "type": "const PixlFrameSource *"
+        },
+        {
+          "name": "spec",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "spec_len",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_gpu_metal_device",
+      "returns": "void *",
+      "params": [
+        {
+          "name": "gpu",
+          "type": "const PixlObject *"
+        }
+      ],
+      "platform": "apple"
+    },
+    {
+      "name": "pixl_texture_from_metal",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "gpu",
+          "type": "const PixlObject *"
+        },
+        {
+          "name": "texture",
+          "type": "void *"
+        },
+        {
+          "name": "spec",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "spec_len",
+          "type": "size_t"
+        }
+      ],
+      "platform": "apple"
+    },
+    {
+      "name": "pixl_program_take",
+      "returns": "PixlProgram *",
+      "params": [
+        {
+          "name": "object",
+          "type": "const PixlObject *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_program_free",
+      "returns": "void",
+      "params": [
+        {
+          "name": "program",
+          "type": "PixlProgram *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_new",
+      "returns": "PixlPlayer *",
+      "params": [
+        {
+          "name": "program",
+          "type": "PixlProgram *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_free",
+      "returns": "void",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_play",
+      "returns": "void",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_stop",
+      "returns": "void",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_seek",
+      "returns": "void",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        },
+        {
+          "name": "at",
+          "type": "int64_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_loop",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        },
+        {
+          "name": "start",
+          "type": "int64_t"
+        },
+        {
+          "name": "end",
+          "type": "int64_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_clear_loop",
+      "returns": "void",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_position",
+      "returns": "int64_t",
+      "params": [
+        {
+          "name": "player",
+          "type": "const PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_latency",
+      "returns": "size_t",
+      "params": [
+        {
+          "name": "player",
+          "type": "const PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_channels",
+      "returns": "uint16_t",
+      "params": [
+        {
+          "name": "player",
+          "type": "const PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_swap",
+      "returns": "PixlProgram *",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        },
+        {
+          "name": "program",
+          "type": "PixlProgram *"
+        },
+        {
+          "name": "fade",
+          "type": "uint32_t"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_retired",
+      "returns": "PixlProgram *",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        }
+      ],
+      "platform": null
+    },
+    {
+      "name": "pixl_player_process",
+      "returns": "bool",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        },
+        {
+          "name": "input",
+          "type": "const float *"
+        },
+        {
+          "name": "input_channels",
+          "type": "uint16_t"
+        },
+        {
+          "name": "events",
+          "type": "const PixlEvent *"
+        },
+        {
+          "name": "event_count",
+          "type": "size_t"
+        },
+        {
+          "name": "output",
+          "type": "float *"
+        },
+        {
+          "name": "frames",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    }
   ],
   "structs": [
-    {"name": "PixlObject", "opaque": true, "size": null, "align": null, "fields": []},
-    {"name": "PixlReply", "opaque": true, "size": null, "align": null, "fields": []},
-    {"name": "PixlProgram", "opaque": true, "size": null, "align": null, "fields": []},
-    {"name": "PixlPlayer", "opaque": true, "size": null, "align": null, "fields": []},
-    {"name": "PixlNamed", "opaque": false, "size": 16, "align": 8, "fields": [
-      {"name": "name", "type": "const char *", "offset": 0, "size": 8},
-      {"name": "object", "type": "const PixlObject *", "offset": 8, "size": 8}
-    ]},
-    {"name": "PixlFrameMemory", "opaque": false, "size": 72, "align": 8, "fields": [
-      {"name": "planes", "type": "const uint8_t *[4]", "offset": 0, "size": 32},
-      {"name": "strides", "type": "size_t [4]", "offset": 32, "size": 32},
-      {"name": "held", "type": "void *", "offset": 64, "size": 8}
-    ]},
-    {"name": "PixlFrameSource", "opaque": false, "size": 40, "align": 8, "fields": [
-      {"name": "size", "type": "size_t", "offset": 0, "size": 8},
-      {"name": "user", "type": "void *", "offset": 8, "size": 8},
-      {"name": "frame", "type": "bool (*)(void *, int64_t, uint32_t, PixlFrameMemory *, char *, size_t)", "offset": 16, "size": 8},
-      {"name": "done", "type": "void (*)(void *, PixlFrameMemory *)", "offset": 24, "size": 8},
-      {"name": "release", "type": "void (*)(void *)", "offset": 32, "size": 8}
-    ]},
-    {"name": "PixlEvent", "opaque": false, "size": 16, "align": 4, "fields": [
-      {"name": "at", "type": "uint32_t", "offset": 0, "size": 4},
-      {"name": "kind", "type": "uint32_t", "offset": 4, "size": 4},
-      {"name": "value", "type": "float", "offset": 8, "size": 4},
-      {"name": "channel", "type": "uint8_t", "offset": 12, "size": 1},
-      {"name": "key", "type": "uint8_t", "offset": 13, "size": 1}
-    ]}
+    {
+      "name": "PixlObject",
+      "opaque": true,
+      "size": null,
+      "align": null,
+      "fields": []
+    },
+    {
+      "name": "PixlReply",
+      "opaque": true,
+      "size": null,
+      "align": null,
+      "fields": []
+    },
+    {
+      "name": "PixlProgram",
+      "opaque": true,
+      "size": null,
+      "align": null,
+      "fields": []
+    },
+    {
+      "name": "PixlPlayer",
+      "opaque": true,
+      "size": null,
+      "align": null,
+      "fields": []
+    },
+    {
+      "name": "PixlNamed",
+      "opaque": false,
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "offset": 0,
+          "size": 8
+        },
+        {
+          "name": "object",
+          "type": "const PixlObject *",
+          "offset": 8,
+          "size": 8
+        }
+      ]
+    },
+    {
+      "name": "PixlFrameMemory",
+      "opaque": false,
+      "size": 72,
+      "align": 8,
+      "fields": [
+        {
+          "name": "planes",
+          "type": "const uint8_t *[4]",
+          "offset": 0,
+          "size": 32
+        },
+        {
+          "name": "strides",
+          "type": "size_t [4]",
+          "offset": 32,
+          "size": 32
+        },
+        {
+          "name": "held",
+          "type": "void *",
+          "offset": 64,
+          "size": 8
+        }
+      ]
+    },
+    {
+      "name": "PixlFrameSource",
+      "opaque": false,
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "size",
+          "type": "size_t",
+          "offset": 0,
+          "size": 8
+        },
+        {
+          "name": "user",
+          "type": "void *",
+          "offset": 8,
+          "size": 8
+        },
+        {
+          "name": "frame",
+          "type": "bool (*)(void *, int64_t, uint32_t, PixlFrameMemory *, char *, size_t)",
+          "offset": 16,
+          "size": 8
+        },
+        {
+          "name": "done",
+          "type": "void (*)(void *, PixlFrameMemory *)",
+          "offset": 24,
+          "size": 8
+        },
+        {
+          "name": "release",
+          "type": "void (*)(void *)",
+          "offset": 32,
+          "size": 8
+        }
+      ]
+    },
+    {
+      "name": "PixlEvent",
+      "opaque": false,
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "at",
+          "type": "uint32_t",
+          "offset": 0,
+          "size": 4
+        },
+        {
+          "name": "kind",
+          "type": "uint32_t",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "value",
+          "type": "float",
+          "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "channel",
+          "type": "uint8_t",
+          "offset": 12,
+          "size": 1
+        },
+        {
+          "name": "key",
+          "type": "uint8_t",
+          "offset": 13,
+          "size": 1
+        }
+      ]
+    }
   ],
   "enums": [
-    {"name": "PixlEventKind", "values": [
-      {"name": "PixlEventNoteOn", "value": 0},
-      {"name": "PixlEventNoteOff", "value": 1},
-      {"name": "PixlEventBend", "value": 2},
-      {"name": "PixlEventAllOff", "value": 3}
-    ]}
+    {
+      "name": "PixlEventKind",
+      "values": [
+        {
+          "name": "PixlEventNoteOn",
+          "value": 0
+        },
+        {
+          "name": "PixlEventNoteOff",
+          "value": 1
+        },
+        {
+          "name": "PixlEventBend",
+          "value": 2
+        },
+        {
+          "name": "PixlEventAllOff",
+          "value": 3
+        }
+      ]
+    }
   ],
-  "macros": {"PIXL_MAX_PLANES": 4, "PIXL_MAX_EVENTS": 1024}
+  "macros": {
+    "PIXL_MAX_PLANES": 4,
+    "PIXL_MAX_EVENTS": 1024
+  }
 }

@@ -1279,7 +1279,7 @@ fn a_scene_at_a_proxy_scale_is_its_cameras_smaller_frame() {
                 pose(2, [-1.5, -1.0, 0.0], [0.0; 3]),
                 node(
                     3,
-                    json!({"Solid": {"rgb": [0.9, 0.3, 0.1], "alpha": 1.0,
+                    json!({"Solid": {"rgb": [0.9, 0.3, 0.1], "alpha": 1.0, "colour": colour(),
                         "rect": {"x": 0, "y": 0, "width": 2, "height": 2}}}),
                     &[],
                 ),
