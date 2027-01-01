@@ -195,20 +195,22 @@ successors (harfrust and skrifa are the candidates), glyph for glyph.
 
 ### Fast enough
 
-Numbers in place of hopes. None of these has ever been measured.
+Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 
-| Session | Budget |
-|---|---|
-| A 45 MP RAW, a slider dragged | 16.7 ms (60 a second) at screen size |
-| A 50-layer document, a brush | 8.3 ms (120 Hz) |
-| A ten-layer 4K comp, played | 33.3 ms (30 a second) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart |
-| The same at 1080p, under a grade | 16.7 ms (60 a second) |
-| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) |
-| 3D layers, lights and a camera in a played 1080p comp | 33.3 ms (30 a second) |
-| A PDF or design page, first shown | 200 ms |
-| The same page, scrolled and zoomed | 16.7 ms (60 a second) |
-| 32 voices with effects, live | under half of a 128-frame block |
+| Session | Budget | On the GPU, 2026-12-31 |
+|---|---|---|
+| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met** for exposure, 1.5 ms. Clarity is on the edge, 11 to 15 ms |
+| A 50-layer document, a brush | 8.3 ms (120 a second) | **Missed**: out of memory (fix 7) |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) | To be timed |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart | **Missed**: 426 ms (fix 8) |
+| The same at 1080p, under a grade | 16.7 ms (60 a second) | To be timed |
+| 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Missed**: 674 ms (fix 1) |
+| 200 vector paths, a point dragged | 16.7 ms (60 a second) | **Missed**: 2.75 s (fix 2) |
+| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Missed**: 86 to 152 ms (fix 3) |
+| 3D layers, lights and a camera in a played 1080p comp | 33.3 ms (30 a second) | To be timed |
+| A PDF or design page, first shown | 200 ms | To be timed |
+| The same page, scrolled and zoomed | 16.7 ms (60 a second) | To be timed |
+| 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.16 ms, 0.31 at worst, of 1.33 |
 
 A picture passes when the rate holds over the whole run **and** 99 frames in 100 come
 inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
@@ -216,9 +218,8 @@ late one is a click.
 
 1. Each session is a script. It reports time a frame, peak memory and every node
    that ran on the CPU.
-2. The worst three are fixed, then all five are run again. Likely: decoded frames
-   taken on the GPU without a copy (NV12, P010), GPU textures, narrow SIMD. None
-   is started before a number asks for it (D14, D22).
+2. What misses is fixed, in the order below, and timed again. None is started before
+   a number asks for it (D14, D22).
 
 #### Fixes the timings ask for
 
@@ -241,21 +242,15 @@ where it says "known".
 | 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
 | 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
 
-**Not timed yet**, to be added to `examples/sessions.rs` once this run is over:
+**Written, not timed yet:** Photoshop's gestures (a mask painted, a layer moved, faded
+and reblended, liquify, heal, clone, smudge, type); video scrubbed, played under a
+grade and with a decode; a 3D scene built; 3D in a comp; a PDF, an SVG, a PSD and a
+page of text.
 
-- Photoshop's gestures: a mask painted live over a grade; a layer dragged, and its
-  opacity or blend changed, in a 50-layer document; a liquify push; a heal or clone
-  brushed; text typed.
-- A selection by a model: the wait for the mask, then the edit through it.
-- Video: a scrub to a random frame, and a grade dragged while it plays; the host's
-  decode and the engine together.
-- Any use held for ten minutes, for heat and memory.
-- Each use's processor load, graphics load, graphics memory, power and heat, beside
-  its speed: sampled from outside once a second, from `vector_live` on.
-- The start: from opening the engine to the first picture.
-- An M2 Pro, then a phone.
-- 3D inside a comp, a PDF, an SVG, a PSD and a page of text: sessions being written.
-- A scene built by hand: a mesh added, moved and given another material.
+**No session yet:** a selection by a model, the wait for its mask and the edit through
+it; any use held for ten minutes, for heat and memory; the start, from opening the
+engine to the first picture; an M2 Pro, then a phone. Processor and graphics load,
+graphics memory, power and heat are sampled beside each session, from outside.
 
 Not speed, found on the way: `roster_golden` uses a picture that states no colour and
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
