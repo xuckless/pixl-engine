@@ -33,6 +33,7 @@ impl NodeKey {
         span: RenderSpan,
         at: Option<Time>,
         device: u64,
+        inked: bool,
     ) -> NodeKey {
         let mut h = Sha256::new();
         let mut put = |b: &[u8]| {
@@ -71,6 +72,8 @@ impl NodeKey {
             Some(t) => put(&[t.num.to_le_bytes(), t.den.to_le_bytes()].concat()),
             None => put(b"any time"),
         }
+        // Made on its ink alone (`Op::ink`): smaller than `rect`.
+        put(&[u8::from(inked)]);
         NodeKey(h.finalize().into())
     }
 

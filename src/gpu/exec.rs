@@ -409,6 +409,14 @@ impl Slot {
             Slot::Both(v, r) => v.bytes() + r.bytes(),
         }
     }
+
+    /// The pixels a raster value covers; `None` for any other.
+    pub(crate) fn rect(&self) -> Option<Rect> {
+        match self {
+            Slot::Host(v) | Slot::Both(v, _) => v.rect(),
+            Slot::Device(r) => Some(r.shape.rect),
+        }
+    }
 }
 
 /// Which way a [`Transfer`] went.
