@@ -483,11 +483,9 @@ impl GpuWork {
                         .iter()
                         .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
             }
-            Step::Kernel(_)
-            | Step::Host(_)
-            | Step::Line(_)
-            | Step::Write(..)
-            | Step::Keep(..) => false,
+            Step::Kernel(_) | Step::Host(_) | Step::Line(_) | Step::Write(..) | Step::Keep(..) => {
+                false
+            }
         })
     }
 
