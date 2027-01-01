@@ -67,13 +67,7 @@ impl Op for PaintStrokes {
     // Where the dabs lie once the pen and the dynamics have moved them.
     fn ink(&self) -> Option<Ink> {
         let [w, h] = self.canvas;
-        let (dabs, _) = paint_dabs(
-            &self.strokes,
-            &self.pen,
-            &self.dynamics,
-            &self.tip,
-            (w, h),
-        );
+        let (dabs, _) = paint_dabs(&self.strokes, &self.pen, &self.dynamics, &self.tip, (w, h));
         let stamp = match self.tip {
             PaintTip::Round => Stamp::Round,
             // A turned square's corner, and a bitmap's, is past its radius.
