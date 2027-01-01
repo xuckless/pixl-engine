@@ -769,6 +769,23 @@ GPU render is held to a stated tolerance against it. Backends: Metal
 kernels bind 7 storage buffers a dispatch and the grade family's 8. There
 is no web build yet, so `GpuBackend::WebGpu` is refused by `gpu.backend`.
 
+**The WebGPU mirror** (`webgpu-mirror`, `src/gpu/mirror.rs`) is a test
+instrument, not a backend: it holds the kernels to Chrome's WebGPU (Dawn)
+with no wasm build. With `PIXL_WEBGPU_MIRROR` naming
+`tools/webgpu/mirror.mjs` and `PIXL_DAWN` the directory of the `webgpu`
+npm package (0.6.2), each session starts that program and gives it every
+module, buffer, write and dispatch; every readback is Dawn's, so the parity
+suite judges Dawn. The device has no features and WebGPU's default limits
+(`PIXL_WEBGPU_LIMITS=max`: the adapter's), and the session refuses what
+they cannot bind by the field it always does. The native work still runs,
+for the caller's textures, which cross to Dawn as their bytes.
+
+```sh
+PIXL_GPU_REQUIRED=1 PIXL_DAWN=/path/to/node_modules/webgpu \
+PIXL_WEBGPU_MIRROR=$PWD/tools/webgpu/mirror.mjs \
+cargo test --profile ci --features webgpu-mirror --test gpu -- --test-threads=4
+```
+
 **Placement** (`render.rs`), one enum, caller-stated, no fallback:
 `Cpu`; `Gpu(GpuTarget { session, device_outputs })`; `PerNode { gpu,
 cpu_nodes: Vec<Uid> }`. It governs nodes whose output is an Image or a

@@ -33,6 +33,8 @@ pub(crate) mod lens;
 pub(crate) mod live;
 pub(crate) mod mask;
 pub(crate) mod master;
+#[cfg(feature = "gpu")]
+mod mirror;
 pub(crate) mod paint;
 pub mod parity;
 mod plan;
@@ -1257,6 +1259,14 @@ fn upload_frame(
     Err(PixlError::NotImplemented {
         feature: "GpuFrame (this build lacks the `gpu` feature)".into(),
     })
+}
+
+/// A dropped frame's buffer is freed: the WebGPU mirror lets go of its own.
+#[cfg(feature = "gpu")]
+impl Drop for GpuFrame {
+    fn drop(&mut self) {
+        self.session.dev.forget(&self.buffer);
+    }
 }
 
 /// Two frames are equal only when they are the same frame.

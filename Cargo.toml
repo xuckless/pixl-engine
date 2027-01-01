@@ -143,6 +143,10 @@ enhance = ["ort", "ort/coreml", "ort/cuda", "ort/directml", "ort/half", "dep:lib
 schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/c/engine.schema.json; in no default, binding or release feature set
 vendored-jxl = ["jxl", "dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
 gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default; the platform sets below ship it
+# A test instrument, in no set and no default: with PIXL_WEBGPU_MIRROR naming
+# tools/webgpu/mirror.mjs, a GpuSession repeats its work on Dawn (Chrome's
+# WebGPU) and reads back Dawn's bytes (src/gpu/mirror.rs).
+webgpu-mirror = ["gpu"]
 # The platform sets: what each binding and ci/package.sh ships. Each is only a
 # list of features, the same for every native platform today. libheif is in none
 # (D45), schema in none.
