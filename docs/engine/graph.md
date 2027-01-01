@@ -1099,6 +1099,8 @@ counters come back with whatever is read next, never on their own.
   `vector`'s and `composite`'s own, so the bits are theirs. A pattern, a path
   under a composite with a mask (a clip, a soft mask) or read twice, and a
   picture that is no path's are made as before.
+  With a cache a path's words (its tile lists and its paint) are kept under its
+  key, so one that stands still is only laid.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;
@@ -1195,7 +1197,7 @@ case of theirs has run.
 | GpuFrameRead | `frame_ingest` | Exact |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
-| SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it farthest first, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; an edge's constant is made for its tile in f64, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
+| SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
 
 **CPU-only by nature** (no raster output, or the work is a codec, a

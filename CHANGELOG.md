@@ -50,7 +50,8 @@
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
   triangle off the picture is not uploaded.
 * **A run of moved layers is drawn by one GPU command.**
-* **Paths laid one over another are drawn by one command.**
+* **Paths laid one over another are drawn by one command,** and with a render cache one
+  that stands still is not worked out again.
 * **A stack of layers is drawn on one picture on the GPU,** made at its final size, not copied
   larger step by step.
 * **A picture wholly under an opaque one is not made:** a layer or a track laid plainly

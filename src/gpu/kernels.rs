@@ -368,7 +368,7 @@ pub(crate) enum Drawn {
     /// A document path ([`draws_path`]) before its turn in the plan,
     Path,
     /// and after it: its words ([`ink_path`]).
-    Inked(PathInk),
+    Inked(Arc<PathInk>),
 }
 
 /// What a document path's coverage and paint are read from
@@ -377,9 +377,16 @@ pub(crate) struct PathInk {
     /// The header (`load_ink`).
     shape: [u32; PATH_SHAPE_WORDS as usize],
     /// The paint's stops, then a stroke's width profile.
-    data: Vec<u32>,
+    pub(super) data: Vec<u32>,
     /// `vector_tiles`' upload; none without a path.
-    lists: Vec<u32>,
+    pub(super) lists: Vec<u32>,
+}
+
+impl PathInk {
+    /// What the caller's cache is charged for it.
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<PathInk>() + 4 * (self.data.len() + self.lists.len())
+    }
 }
 
 /// One document path laid on the output by the `paths` kernel; a run of these
@@ -388,8 +395,7 @@ pub struct PathStep {
     /// This one's record (`tpl_paths.wgsl`), but for where its lists and data
     /// lie in the run's table, which the recorder states.
     pub record: Vec<u32>,
-    pub lists: Vec<u32>,
-    pub data: Vec<u32>,
+    pub(crate) ink: Arc<PathInk>,
     /// What it may touch, on the canvas: inside the output.
     pub area: Rect,
 }
@@ -894,8 +900,7 @@ pub(crate) fn laid(
             record.extend(words);
             Step::Path(PathStep {
                 record,
-                lists: ink.lists,
-                data: ink.data,
+                ink,
                 area,
             })
         }
@@ -2626,8 +2631,17 @@ pub(crate) fn draws_path(kind: &NodeKind) -> bool {
     }
 }
 
-/// The words of a path a composite draws ([`draws_path`]), on `cx.out`.
-pub(crate) fn ink_path(kind: &NodeKind, cx: &GpuCx) -> Result<Drawn, PixlError> {
+/// The words of a path a composite draws ([`draws_path`]), on `cx.out`: those
+/// `kept` under the node's own key, else made and kept there.
+pub(crate) fn ink_path(
+    kind: &NodeKind,
+    cx: &GpuCx,
+    kept: Option<(&RenderCache, NodeKey)>,
+) -> Result<Arc<PathInk>, PixlError> {
+    let held = kept.and_then(|(cache, key)| cache.state(&key)?.downcast::<PathInk>().ok());
+    if let Some(ink) = held {
+        return Ok(ink);
+    }
     let (ink, _) = if let NodeKind::VectorFill(n) = kind {
         ink_of(cx, n.canvas, &n.paint, "paint", Cover::Fill)?
     } else if let NodeKind::VectorStroke(n) = kind {
@@ -2636,7 +2650,11 @@ pub(crate) fn ink_path(kind: &NodeKind, cx: &GpuCx) -> Result<Drawn, PixlError> 
     } else {
         return Err(PixlError::invariant(cx.field, "no path to draw"));
     };
-    Ok(Drawn::Inked(ink))
+    let ink = Arc::new(ink);
+    if let Some((cache, key)) = kept {
+        cache.put_state(key, ink.clone(), ink.bytes());
+    }
+    Ok(ink)
 }
 
 pub(crate) fn vector_fill(

@@ -1654,8 +1654,9 @@ impl<'r> Run<'r> {
                                         if stamps[n].is_some() {
                                             // A path, not run either: its
                                             // reader is handed its words.
-                                            let words = ink_path(kind, &gcx);
-                                            stamps[n] = Some(words.map_err(|e| under(e, &field))?);
+                                            let ink = ink_path(kind, &gcx, cache.zip(Some(keys[n])))
+                                                .map_err(|e| under(e, &field))?;
+                                            stamps[n] = Some(Drawn::Inked(ink));
                                             detail = Some("drawn with its reader".to_string());
                                             (x.unmade(out), PATHS.parity)
                                         } else {

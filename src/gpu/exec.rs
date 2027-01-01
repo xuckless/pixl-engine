@@ -883,7 +883,7 @@ impl Exec {
                     self.transfers.push(Transfer {
                         uid,
                         direction: TransferDirection::Upload,
-                        bytes: (s.lists.len() + s.data.len()) as u64 * 4,
+                        bytes: (s.ink.lists.len() + s.ink.data.len()) as u64 * 4,
                     });
                     self.rec.path(&dst.buffer, head, s, area)?;
                 }

@@ -1014,7 +1014,8 @@ impl Recorder {
         step: PathStep,
         area: [u32; 4],
     ) -> Result<(), PixlError> {
-        let more = step.lists.len() + step.data.len();
+        let ink = step.ink;
+        let more = ink.lists.len() + ink.data.len();
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
         let mut run = self.run_on(
             on,
@@ -1035,9 +1036,9 @@ impl Recorder {
             // after its header.
             let at = PATH_SHAPE_WORDS as usize;
             record[at] = table.len() as u32;
-            table.extend(step.lists);
+            table.extend_from_slice(&ink.lists);
             record[at + 1] = table.len() as u32;
-            table.extend(step.data);
+            table.extend_from_slice(&ink.data);
         }
         self.join(run, &record, area);
         Ok(())
