@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 use super::card::{self, Targets};
-use super::kernels::{Layer, PathInk, PathStep, PathWords, Source};
+use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, stamps_build};
 use super::mirror::{self, Pipe};
 use super::pipelines::{Layouts, Pipelines};
-use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
+use super::spec::{
+    self, Build, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
+};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
@@ -1404,7 +1406,7 @@ impl Recorder {
         let mut words = vec![0];
         // Whether every tile is laid: the picture holds nothing yet.
         let mut every = false;
-        let (spec, family, fields, sources) = match run.of {
+        let (spec, build, family, fields, sources) = match run.of {
             RunOf::Stamps {
                 head,
                 sources,
@@ -1420,7 +1422,8 @@ impl Recorder {
                     fields.extend(sources.get(k).map_or([0; 7], |s| s.1));
                 }
                 let sources: Vec<Arc<GpuBuffer>> = sources.into_iter().map(|s| s.0).collect();
-                (&STAMPS, Family::Tiles, fields, sources)
+                let build = stamps_build(&run.records);
+                (&STAMPS, build, Family::Tiles, fields, sources)
             }
             RunOf::Paths { head, from } => {
                 words.extend(head);
@@ -1438,7 +1441,7 @@ impl Recorder {
                         from
                     }
                 };
-                (&PATHS, Family::Graph, Vec::new(), vec![from])
+                (&PATHS, Build::Whole, Family::Graph, Vec::new(), vec![from])
             }
         };
         debug_assert_eq!(words.len(), HEADER);
@@ -1504,7 +1507,12 @@ impl Recorder {
                 binds.extend(self.scratch[..2].iter().map(|b| b.buffer.clone()));
             }
         }
-        let pipeline = self.session.dev.pipelines.graph(spec, "main")?.clone();
+        let pipeline = self
+            .session
+            .dev
+            .pipelines
+            .graph(spec, build, "main")?
+            .clone();
         self.queue(
             family,
             pipeline,
@@ -1524,7 +1532,12 @@ impl Recorder {
         if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
             self.close()?;
         }
-        let pipeline = self.session.dev.pipelines.graph(d.spec, d.entry)?.clone();
+        let pipeline = self
+            .session
+            .dev
+            .pipelines
+            .graph(d.spec, d.spec.build(&d.words[HEADER..]), d.entry)?
+            .clone();
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
                 Bound::Value(b) => self.hold(b),
@@ -2109,7 +2122,8 @@ pub(crate) mod tests {
         .chain(
             crate::gpu::spec::GRAPH_SPECS
                 .iter()
-                .map(|s| (s.name.to_string(), super::spec::graph_module(s))),
+                .flat_map(|s| s.builds().iter().map(move |b| (s, *b)))
+                .map(|(s, b)| (format!("{} {b:?}", s.name), super::spec::graph_module(s, b))),
         );
         for (name, source) in modules {
             let module = naga::front::wgsl::parse_str(&source)

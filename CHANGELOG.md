@@ -73,6 +73,9 @@
   (`gpu_prepare` in C) compiles the rest on threads the caller gives.
 * **Bringing a picture back to the CPU** costs less than half: the buffers it lands in are kept
   between renders, and it is copied out on the caller's threads.
+* **Layers and 3D on the GPU** no longer pay for what they do not use: the wide filters that shrink
+  a picture, and a scene's rays, are left out of the kernel where none is needed. A ten-layer 4K
+  comp takes 12 ms a frame in place of 23 on an RTX 5060.
 * **Reflections on the GPU** trace in about six tenths of the time: the tree of triangles is split
   where its boxes come out smallest, and a ray walks the nearer one first. A 3D triangle's depth
   is made only where something is compared with it.

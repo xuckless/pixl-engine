@@ -1546,6 +1546,8 @@ pub(crate) struct DeviceScene {
     pub offsets: Vec<[f64; 2]>,
     /// What the card draws from; none where no view has it draw.
     pub meshes: Option<DeviceMeshes>,
+    /// Whether a texture is read by a filter wider than bilinear.
+    pub wide: bool,
 }
 
 /// Every draw of an `Opaque` material as the card's passes read it
@@ -1882,6 +1884,12 @@ pub(crate) fn device(
         maps,
         faces,
         meshes,
+        wide: mats.iter().flat_map(|m| &m.textures).any(|(_, s)| {
+            !matches!(
+                s.resampler,
+                crate::request::Resampler::Nearest | crate::request::Resampler::Bilinear
+            )
+        }),
         offsets: match output {
             Output::Colour => pattern.offsets(),
             Output::Depth { .. } => SamplePattern::Centre.offsets(),

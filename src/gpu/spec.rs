@@ -444,7 +444,62 @@ impl PartialEq for OpSpec {
     }
 }
 
+/// A kernel's two builds from one source. Code a dispatch never reaches still
+/// costs it: a table too large for the registers sends the rest to memory too.
+/// So what is large and rarely needed is left out of the lean one, by the
+/// constant `WHOLE`, and the words say which a dispatch takes. The picture is
+/// the same by either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Build {
+    Whole,
+    /// Without the filters that are wider than bilinear and make a picture
+    /// smaller, and in a scene without the rays.
+    Lean,
+}
+
 impl OpSpec {
+    /// The builds there are.
+    pub(crate) fn builds(&self) -> &'static [Build] {
+        match self.template {
+            Template::Gather | Template::Stamps => &[Build::Whole, Build::Lean],
+            Template::Pointwise if std::ptr::eq(self, &SCENE) => &[Build::Whole, Build::Lean],
+            Template::Grade
+            | Template::Pointwise
+            | Template::Composite
+            | Template::Separable
+            | Template::Runs
+            | Template::Reduce
+            | Template::Paths
+            | Template::Resize
+            | Template::Mosaic => &[Build::Whole],
+        }
+    }
+
+    /// The build a dispatch of these fields' words takes.
+    pub(crate) fn build(&self, fields: &[u32]) -> Build {
+        let word = |name: &str| {
+            let mut all = self.template.fields().iter().chain(self.fields);
+            let mut at = 0;
+            all.find(|f| {
+                let found = f.name == name;
+                at += if found { 0 } else { f.kind.words() as usize };
+                found
+            })
+            .and_then(|_| fields.get(at))
+        };
+        let lean = match self.builds() {
+            [Build::Whole] => false,
+            _ => match self.template {
+                // The narrow kernels' words.
+                Template::Gather => word("kernel").is_some_and(|k| *k < 2),
+                // A run's records say it (`kernels::stamps_build`).
+                Template::Stamps => false,
+                _ => word("samples") == Some(&0) && word("wide") == Some(&0),
+            },
+        };
+        if lean { Build::Lean } else { Build::Whole }
+    }
+
     /// The header words this spec's family puts before its fields.
     fn header(&self) -> u32 {
         match self.template {
@@ -2383,6 +2438,9 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("leaves", FieldKind::U32),
         field("rays", FieldKind::U32),
         field("taps", FieldKind::U32),
+        // Whether a picture is read by a filter wider than bilinear: for
+        // `OpSpec::build`.
+        field("wide", FieldKind::U32),
         field("card", FieldKind::U32),
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
@@ -2654,8 +2712,9 @@ pub(crate) fn grade_module() -> String {
 /// One graph spec's module: the prelude, the shared helpers, the graph
 /// family's bindings and accessors (`graph.wgsl`), the spec's field
 /// accessors, its body, then its template's entry points.
-pub(crate) fn graph_module(spec: &OpSpec) -> String {
-    let mut s = String::from(include_str!("prelude.wgsl"));
+pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
+    let mut s = format!("const WHOLE: bool = {};\n", build == Build::Whole);
+    s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
     s.push_str(include_str!("graph.wgsl"));
     s.push_str(&spec.accessors());

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::card::{self, Card};
 use super::mirror::Pipe;
-use super::spec::{self, GRAPH_SPECS, OpSpec, Template};
+use super::spec::{self, Build, GRAPH_SPECS, OpSpec, Template};
 use super::{Kernel, Way};
 use crate::error::PixlError;
 use crate::par::{self, Threads};
@@ -33,8 +33,9 @@ pub(super) struct Pipelines {
     grade: OnceLock<wgpu::ShaderModule>,
     chain: Slot<wgpu::ComputePipeline>,
     grids: Vec<(Kernel, Slot<wgpu::ComputePipeline>)>,
-    /// Each graph spec's entry points, in [`GRAPH_SPECS`]' order.
-    graph: Vec<Slot<Vec<wgpu::ComputePipeline>>>,
+    /// Each build of each graph spec, its entry points, in [`GRAPH_SPECS`]'
+    /// order.
+    graph: Vec<Vec<(Build, Slot<Vec<wgpu::ComputePipeline>>)>>,
     card: Slot<Card>,
     /// The WebGPU test instrument's child, which makes each one too.
     mirror: Option<Arc<Mutex<Pipe>>>,
@@ -59,7 +60,10 @@ impl Pipelines {
                 .filter(|k| k.way() == Way::Grid)
                 .map(|k| (k, OnceLock::new()))
                 .collect(),
-            graph: GRAPH_SPECS.iter().map(|_| OnceLock::new()).collect(),
+            graph: GRAPH_SPECS
+                .iter()
+                .map(|s| s.builds().iter().map(|b| (*b, OnceLock::new())).collect())
+                .collect(),
             card: OnceLock::new(),
             mirror,
         }
@@ -164,14 +168,15 @@ impl Pipelines {
         self.of_grade(slot, kernel.name())
     }
 
-    fn of_spec(&self, n: usize) -> Result<&Vec<wgpu::ComputePipeline>, PixlError> {
+    fn of_spec(&self, n: usize, k: usize) -> Result<&Vec<wgpu::ComputePipeline>, PixlError> {
         let s = GRAPH_SPECS[n];
-        self.built(&self.graph[n], || {
+        let (build, slot) = &self.graph[n][k];
+        self.built(slot, || {
             let layout = match matches!(s.template, Template::Stamps) {
                 true => &self.layouts.tiles,
                 false => &self.layouts.graph,
             };
-            let source = spec::graph_module(s);
+            let source = spec::graph_module(s, *build);
             let module = self.module(&source, s.name);
             self.entries(layout, (&module, &source, s.name), s.template.entries())
         })
@@ -180,6 +185,7 @@ impl Pipelines {
     pub(super) fn graph(
         &self,
         spec: &OpSpec,
+        build: Build,
         entry: &str,
     ) -> Result<&wgpu::ComputePipeline, PixlError> {
         let missing = || PixlError::invariant("gpu", format!("no pipeline {}::{entry}", spec.name));
@@ -188,7 +194,8 @@ impl Pipelines {
             .position(|s| std::ptr::eq(*s, spec))
             .ok_or_else(missing)?;
         let at = spec.template.entries().iter().position(|e| *e == entry);
-        self.of_spec(n)?
+        let k = self.graph[n].iter().position(|(b, _)| *b == build);
+        self.of_spec(n, k.ok_or_else(missing)?)?
             .get(at.ok_or_else(missing)?)
             .ok_or_else(missing)
     }
@@ -213,14 +220,18 @@ impl Pipelines {
         enum Each {
             Chain,
             Grid(Kernel),
-            Spec(usize),
+            Spec(usize, usize),
             Card,
         }
-        let mut specs: Vec<usize> = (0..self.graph.len()).collect();
-        specs.sort_by_cached_key(|&n| std::cmp::Reverse(spec::graph_module(GRAPH_SPECS[n]).len()));
+        let mut specs: Vec<(usize, usize)> = (0..self.graph.len())
+            .flat_map(|n| (0..self.graph[n].len()).map(move |k| (n, k)))
+            .collect();
+        specs.sort_by_cached_key(|&(n, k)| {
+            std::cmp::Reverse(spec::graph_module(GRAPH_SPECS[n], self.graph[n][k].0).len())
+        });
         let each: Vec<Each> = [Each::Chain, Each::Card]
             .into_iter()
-            .chain(specs.into_iter().map(Each::Spec))
+            .chain(specs.into_iter().map(|(n, k)| Each::Spec(n, k)))
             .chain(self.grids.iter().map(|(k, _)| Each::Grid(*k)))
             .collect();
         par::map_shared(
@@ -231,7 +242,7 @@ impl Pipelines {
             |each, (): &mut (), _| match *each {
                 Each::Chain => self.chain().map(drop),
                 Each::Grid(k) => self.grid(k).map(drop),
-                Each::Spec(n) => self.of_spec(n).map(drop),
+                Each::Spec(n, k) => self.of_spec(n, k).map(drop),
                 Each::Card => self.card().map(drop),
             },
         )
