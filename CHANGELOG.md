@@ -54,6 +54,9 @@
   picture; with a render cache a dragged strength reads nothing back.
 * **`PixelSource`, `Still` and `RasterImage` run on the GPU** where placed there; their
   samples go up once, so a zoom uploads nothing. An ICC profile keeps them on the CPU.
+* **Grades on the GPU take fewer passes:** a picture's three channels are blurred together,
+  and ops that touch different planes share a pass. With a render cache a drag starts
+  again from the picture before the op dragged, and Dehaze keeps the light it found.
 * **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
   camera no longer makes the host project and bin them.
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
