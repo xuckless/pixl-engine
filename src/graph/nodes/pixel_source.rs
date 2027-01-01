@@ -25,7 +25,7 @@ use super::pipeline::{Decoded, SourceColour, ingest, source_value};
 use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::{
-    EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
 };
 use crate::image::Image;
 use crate::request::Depth;
@@ -297,8 +297,8 @@ impl Op for PixelSource {
         self.enter(p, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }
 

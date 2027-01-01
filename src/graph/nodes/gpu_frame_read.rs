@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Brings, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 
 /// A frame the caller already holds on a GPU, read on that GPU only.
@@ -54,7 +54,7 @@ impl Op for GpuFrameRead {
         ))
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Part
     }
 }

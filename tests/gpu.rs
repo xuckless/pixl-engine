@@ -2331,6 +2331,63 @@ fn samples_of(req: RenderRequest) -> (Vec<f32>, Vec<bool>) {
     )
 }
 
+/// A source kept whole on the CPU is uploaded once, and a GPU node reads the
+/// part each render asks, as it would with no cache.
+#[test]
+fn a_source_kept_whole_is_uploaded_once() {
+    let Some(s) = open() else { return };
+    let pixels = Arc::new(CallerPixels {
+        width: W,
+        height: H,
+        channels: 3,
+        samples: PixelSamples::F32(
+            (0..W * H * 3)
+                .map(|i| i as f32 / (W * H * 3) as f32)
+                .collect(),
+        ),
+    });
+    let cache = RenderCache::new(1 << 20);
+    let rois = [Rect::new(3, 2, 5, 4), Rect::new(0, 0, 2, 2)];
+    for (k, roi) in rois.into_iter().enumerate() {
+        let run = |cache: Option<Arc<RenderCache>>| {
+            let source = NodeKind::PixelSource(PixelSource {
+                key: "frame".into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            });
+            let luma = NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {});
+            let g = graph(
+                vec![node(1, source, &[]), node(2, luma, &[("image", 1)])],
+                2,
+            );
+            let place = Placement::PerNode {
+                gpu: GpuTarget {
+                    session: s.clone(),
+                    device_outputs: Vec::new(),
+                },
+                cpu_nodes: vec![Uid(1)],
+            };
+            let mut req = request_at(g, place, Time::ZERO);
+            req.roi = Some(roi);
+            req.cache = cache;
+            req.resources.pixels.insert("frame".into(), pixels.clone());
+            let report = pixl_engine::graph::render(req).expect("renders");
+            let Value::Plane(p) = &report.outputs[0].1 else {
+                panic!("a plane");
+            };
+            let uploaded = report
+                .transfers
+                .iter()
+                .any(|t| t.uid == Uid(1) && t.direction == TransferDirection::Upload);
+            (p.data.to_vec(), report.nodes[0].cache_hit, uploaded)
+        };
+        let (kept, hit, uploaded) = run(Some(cache.clone()));
+        assert_eq!(kept, run(None).0, "{roi:?}");
+        assert_eq!((hit, uploaded), (k > 0, k == 0), "{roi:?}");
+    }
+}
+
 /// A cache holds what an uncached render makes, and another frame under the
 /// same key is another picture.
 #[test]

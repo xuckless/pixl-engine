@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::pipeline::{Decoded, SourceColour, ingest, source_value};
 use crate::error::PixlError;
 use crate::graph::{
-    EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
 };
 use crate::image::Image;
 
@@ -67,7 +67,7 @@ impl Op for Still {
         source_value(value, cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }

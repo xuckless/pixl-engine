@@ -6,7 +6,7 @@ use super::{image_of_content, run_ctx};
 use crate::color::mask::RasterRef;
 use crate::document::image_content;
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
 /// A PNG, TIFF or JPEG XL (8/16-bit integer) read, its colour resolved and
 /// linearised exactly as an overlay's is (an HDR picture is refused), at its
@@ -60,7 +60,7 @@ impl Op for RasterImage {
         Ok(image_of_content(&content, rect))
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }

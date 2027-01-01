@@ -202,6 +202,23 @@ pub enum Reach {
     Whole,
 }
 
+/// Whether a node brings a picture in from outside the graph, and how much
+/// of it a render has it make. One that does is planned and evaluated at the
+/// source's own size, and the plan resamples what it makes to the render's
+/// scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brings {
+    /// Not a source.
+    Nothing,
+    /// A source that reads its whole picture whatever part is asked: with a
+    /// cache that has room for it, the whole is made once and kept, and each
+    /// reader is given the part it asks.
+    Whole,
+    /// A source that does only the asked part's work, or takes only its
+    /// whole frame: made on the rectangle asked.
+    Part,
+}
+
 /// A node kind's behaviour. Implemented by each payload type (and by what a
 /// [`PluginOp`] builds). Ports are indexed in [`Op::ports`]'s order; every
 /// method sees the payload *resolved at the render's time* (its curves
@@ -218,11 +235,9 @@ pub trait Op: Send + Sync {
         None
     }
 
-    /// Whether the node brings a picture in from outside the graph. It is
-    /// planned and evaluated at the source's own size, and the plan resamples
-    /// what it makes to the render's scale.
-    fn brings_picture(&self) -> bool {
-        false
+    /// Whether the node brings a picture in from outside the graph.
+    fn brings(&self) -> Brings {
+        Brings::Nothing
     }
 
     /// The one output's type.

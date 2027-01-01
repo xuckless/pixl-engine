@@ -715,3 +715,78 @@ fn bounds_hits_and_snapping() {
         assert!(artboard_roi(canvas, bad).is_err(), "{bad:?}");
     }
 }
+
+// ── A source kept whole ─────────────────────────────────────────────────────
+
+/// With a cache that holds it, a source is read once whatever rectangles are
+/// asked of it, and each of them is what a render with no cache makes, by
+/// itself and through a reader; a cache too small for the whole keeps the
+/// rectangle in the key.
+#[test]
+fn a_cached_source_is_read_once_and_cut_to_what_is_asked() {
+    const W: u32 = 16;
+    const H: u32 = 12;
+    let frame = pixels(W, H, 0.75);
+    let read = || graph(vec![node(1, source(), &[])], 1);
+    let through = || {
+        let luma = node(2, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]);
+        graph(vec![node(1, source(), &[]), luma], 2)
+    };
+    // The proxy's denominator and three rectangles of its canvas.
+    let scales = [
+        (
+            1,
+            [
+                Rect::new(3, 2, 5, 4),
+                Rect::new(0, 0, 2, 2),
+                Rect::new(9, 7, 7, 5),
+            ],
+        ),
+        (
+            2,
+            [
+                Rect::new(1, 1, 3, 2),
+                Rect::new(0, 0, 2, 2),
+                Rect::new(4, 3, 4, 3),
+            ],
+        ),
+    ];
+    // The budget, and whether the whole picture (3072 bytes at 16 a pixel,
+    // 768 at half scale) fits it.
+    for (budget, fits) in [(1 << 20, true), (700, false)] {
+        for (den, rois) in scales {
+            for (name, graph_of) in [
+                ("the source", &read as &dyn Fn() -> Graph),
+                ("its reader", &through),
+            ] {
+                let cache = RenderCache::new(budget);
+                for (k, roi) in rois.into_iter().enumerate() {
+                    let run = |cache: Option<Arc<RenderCache>>| {
+                        let mut req = request(graph_of(), with_pixels(frame.clone()));
+                        req.roi = Some(roi);
+                        req.scale = Rational { num: 1, den };
+                        req.cache = cache;
+                        let report = render(req).unwrap();
+                        (samples(&report.outputs[0].1), report.nodes[0].cache_hit)
+                    };
+                    let (kept, hit) = run(Some(cache.clone()));
+                    let what = format!("{name}, 1/{den}, budget {budget}, {roi:?}");
+                    assert_eq!(kept, run(None).0, "{what}");
+                    assert_eq!(hit, fits && k > 0, "{what}");
+                    if name == "the source" && den == 1 {
+                        // The ramp of `pixels`, cut.
+                        let n = (W * H * 3) as usize;
+                        let want: Vec<f32> = (roi.y..roi.y + i64::from(roi.height))
+                            .flat_map(|y| {
+                                let row = (y * i64::from(W) + roi.x) as usize * 3;
+                                row..row + roi.width as usize * 3
+                            })
+                            .map(|i| 0.75 * i as f32 / n as f32)
+                            .collect();
+                        assert_eq!(kept, want, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}

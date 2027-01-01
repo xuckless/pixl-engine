@@ -167,7 +167,26 @@ anything upstream varies. A resource key is hashed, not what it holds: a
 changed still, file or picture needs a new key. A GPU frame is the
 exception, known by itself, so one key may name each video frame in turn.
 A value made on a GPU is kept only once the whole render's checks and
-counts have passed. `pin(uid, value)` / `unpin(uid)`: a pinned value
+counts have passed.
+
+A source that reads its whole picture whatever part is asked (`Op::brings` =
+`Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
+`FrameSourceRead`, `DecodeFile`, `JpegReconstruct`, `RawEmbeddedPreview`,
+`MasterCacheSource`, `RasterImage`) makes it whole in a render with a cache,
+so its key does not change with the rectangle: it is read once, and uploaded
+once. Each reader is handed the rectangle it asked, copied out on the CPU or
+cut by a kernel on the device (a grade there measures, and a resize walks,
+all it is handed), so no sample differs from a render without the cache. Its
+`NodeReport::rect` is the whole. It is made as asked, as without a cache,
+when the whole at 16 bytes a pixel (32 on a GPU placement: the value and its
+upload) is past the budget or past `limits`, when it is pinned, when it is a
+device output, and when it is made on a GPU and read by the host (an output,
+or a CPU node). `RawDevelop` develops only the part asked and `GpuFrameRead`
+takes its frame whole or not at all (`Brings::Part`): both are keyed by the
+rectangle. Every other node is too, and is not served by cutting a value kept
+for a larger rectangle.
+
+`pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
 changes its key, so everything downstream recomputes.
 
@@ -298,7 +317,7 @@ styled layer's box is grown by its styles' reach (text's stays its letters).
   mosaic's first picture: photosites are not resized) is evaluated at its own
   size, and the plan resamples what it made to that size scaled (`Rect::scaled`:
   edges rounded, a side keeping a pixel) with the `Bilinear` kernel, widened by
-  the scale, on the CPU or the device (`Op::brings_picture`). At 1/1 nothing is
+  the scale, on the CPU or the device (`Op::brings`). At 1/1 nothing is
   touched. A mosaic itself keeps its photosites.
 - Pixel lengths a payload states are rescaled once, when the node is planned
   (`Op::at_scale`): `Glow.radius`, `LightRays.length`, `FractalNoise.scale`,

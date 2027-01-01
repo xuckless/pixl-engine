@@ -18,8 +18,8 @@ use crate::error::PixlError;
 use crate::graph::nodes::memory_frame::memory_value;
 use crate::graph::nodes::pipeline::{Decoded, SourceColour, ingest, source_value};
 use crate::graph::{
-    EvalCx, Frame, FrameProvider, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value,
-    ValueType,
+    Brings, EvalCx, Frame, FrameProvider, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources,
+    Value, ValueType,
 };
 use crate::time::Time;
 
@@ -111,7 +111,7 @@ impl Op for FrameSourceRead {
         }
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }

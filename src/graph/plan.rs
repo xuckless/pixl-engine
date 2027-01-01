@@ -16,13 +16,15 @@ use super::curve::{self, Curve};
 use super::nodes::pipeline::reframed;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, EvalCx, Graph, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value,
-    ValueType, under,
+    Arity, Brings, EvalCx, Graph, ImageValue, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole,
+    Reach, Rect, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Slot, Transfer, validation_on};
-use crate::gpu::kernels::{GpuCx, GpuKernel, Layout, grades, refusal, resized};
+use crate::gpu::kernels::{
+    Buf, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, grades, refusal, resized,
+};
 use crate::gpu::spec::ParityClass;
 use crate::limits::{Cap, Limits};
 use crate::request::{CheckReport, Resampler};
@@ -111,7 +113,7 @@ struct Extents {
     idx: BTreeMap<At, usize>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
-    /// to `ext` (`Op::brings_picture` at a proxy scale).
+    /// to `ext` (an `Op::brings` source at a proxy scale).
     brought: Vec<Option<Rect>>,
 }
 
@@ -625,7 +627,7 @@ impl<'r> Run<'r> {
                     req.limits.as_ref(),
                 ))
                 .map_err(|e| under(e, &node_field(i.at.0)))?;
-            if i.op.brings_picture()
+            if i.op.brings() != Brings::Nothing
                 && let Some(own) = ext[n]
                 && own.scaled(scale) != own
             {
@@ -729,12 +731,18 @@ impl<'r> Run<'r> {
             idx,
             ext,
             brought,
-            rect,
+            mut rect,
         } = self.plan(targets, roi)?;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
+        let on_gpu = |k: usize| {
+            req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
+        };
+        // A source kept whole (below) makes more than was asked: this is what
+        // was, which each reader and a wanted output is given.
+        let mut part: Vec<Option<Rect>> = vec![None; len];
 
         // Every node's key, which follows from the graph alone, and what the
         // cache holds under it; then, from the wanted outputs back, the nodes
@@ -758,6 +766,34 @@ impl<'r> Run<'r> {
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
+            // A source that reads its whole picture anyway makes it whole,
+            // under a key no asked rectangle changes: where the cache has room
+            // for it (beside its upload, on a device) and the caller's limits
+            // admit it.
+            if i.op.brings() == Brings::Whole
+                && pinned.is_none()
+                && let (Some(c), Some(all), Some(asked)) = (cache, ext[n], rect[n])
+                && all.pixels().saturating_mul(16 * (1 + usize::from(target.is_some())))
+                    <= c.budget()
+                && Cap::new(req.limits.as_ref(), &node_field(uid))
+                    .check(u64::from(all.width), u64::from(all.height))
+                    .is_ok()
+            {
+                // A device output stays whole on the device, and a picture
+                // made there that the host reads would come back whole each
+                // time: both are made as asked.
+                let output = wanted.iter().enumerate().any(|(k, w)| {
+                    *w == i.at && (on_gpu(n) || kept.get(k).copied().unwrap_or(false))
+                });
+                let read_back = on_gpu(n)
+                    && order.iter().enumerate().any(|(k, r)| {
+                        !on_gpu(k) && r.srcs.iter().any(|s| s.param.is_none() && s.from == i.at)
+                    });
+                if !output && !read_back {
+                    part[n] = Some(asked).filter(|a| *a != all);
+                    rect[n] = Some(all);
+                }
+            }
             let key = match &pinned {
                 Some((_, k)) => *k,
                 None => NodeKey::of(
@@ -945,6 +981,26 @@ impl<'r> Run<'r> {
                         ins.push((s.port, d));
                         spent.push(last);
                     }
+                    // A source kept whole is read by its part: copied out here
+                    // for a CPU node, cut on the device below for a GPU one (a
+                    // grade measures, and a resize walks, all it is handed).
+                    let asked: Vec<Option<Rect>> = i
+                        .srcs
+                        .iter()
+                        .map(|s| match s.param {
+                            Some(_) => None,
+                            None => part[idx[&s.from]],
+                        })
+                        .collect();
+                    let mut cuts: Vec<Option<Value>> = Vec::with_capacity(ins.len());
+                    for (&to, (_, d)) in asked.iter().zip(&ins) {
+                        cuts.push(match (to, device) {
+                            (Some(to), NodeDevice::Cpu) => {
+                                d.host().map(|v| part_of(v, to, &field)).transpose()?
+                            }
+                            (Some(_), NodeDevice::Gpu) | (None, _) => None,
+                        });
+                    }
                     let mut pcx = plan_cx(
                         &i,
                         &idx,
@@ -970,18 +1026,51 @@ impl<'r> Run<'r> {
                             let mut last = Vec::new();
                             // A packer reads its non-raster inputs (a
                             // geometry, a scalar) as the CPU's eval does.
-                            for ((_, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
-                                if let Some(v) = d.host() {
+                            for (((_, d), to), pi) in
+                                ins.iter().zip(&asked).zip(pcx.inputs.iter_mut())
+                            {
+                                if to.is_none()
+                                    && let Some(v) = d.host()
+                                {
                                     pi.value = Some(v);
                                 }
                             }
-                            for ((port, d), spent) in ins.iter().zip(&spent) {
+                            let mut pieces = Vec::with_capacity(ins.len());
+                            for (&to, (_, d)) in asked.iter().zip(&ins) {
+                                pieces.push(match (to, &d.slot) {
+                                    (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
+                                        let step = cut(Buf::Input(0), Buf::Output)?;
+                                        let work = GpuWork {
+                                            steps: vec![Step::Kernel(step)],
+                                            ..GpuWork::of(cut_layout(r.shape, to))
+                                        };
+                                        let (r, _) = x.run(
+                                            n,
+                                            uid,
+                                            &field,
+                                            to,
+                                            work,
+                                            &[r],
+                                            &[false],
+                                            self.cancel,
+                                        )?;
+                                        Some(r)
+                                    }
+                                    (Some(_), Slot::Host(_)) | (None, _) => None,
+                                });
+                            }
+                            for (((port, d), spent), piece) in
+                                ins.iter().zip(&spent).zip(&pieces)
+                            {
                                 if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
                                     && !d.ty().is_parameter()
                                 {
+                                    // A piece is this node's alone.
+                                    let (r, spent) =
+                                        piece.as_ref().map_or((r, *spent), |p| (p, true));
                                     shapes.push((*port, r.shape));
                                     residents.push(r);
-                                    last.push(*spent);
+                                    last.push(spent);
                                 }
                             }
                             let kind = match &i.kind_of {
@@ -1043,8 +1132,10 @@ impl<'r> Run<'r> {
                         }
                         (NodeDevice::Cpu, _) => {
                             let mut items = Vec::with_capacity(ins.len());
-                            for ((p, d), pi) in ins.iter().zip(pcx.inputs.iter_mut()) {
-                                let v = d.host().ok_or_else(|| {
+                            for (((p, d), piece), pi) in
+                                ins.iter().zip(&cuts).zip(pcx.inputs.iter_mut())
+                            {
+                                let v = piece.as_ref().or_else(|| d.host()).ok_or_else(|| {
                                     PixlError::invariant(&field, "an input stayed on the device")
                                 })?;
                                 pi.value = Some(v);
@@ -1162,6 +1253,13 @@ impl<'r> Run<'r> {
                     "an output was dropped",
                 ));
             };
+            if let Some(to) = part[idx[w]] {
+                let field = node_field(w.0);
+                let v = d.host().ok_or_else(|| {
+                    PixlError::invariant(&field, "a source's picture is not on the host")
+                })?;
+                d.slot = Slot::Host(part_of(v, to, &field)?);
+            }
             let keep = kept.get(k).copied().unwrap_or(false) && d.ty() == ValueType::Image;
             d.slot = match (d.slot, exec.as_mut(), keep) {
                 (Slot::Device(r) | Slot::Both(_, r), Some(_), true) => Slot::Device(r),
@@ -1231,6 +1329,14 @@ fn plan_cx<'a>(
         resources: res,
         limits,
     }
+}
+
+/// The asked part of a source's whole picture.
+fn part_of(v: &Value, part: Rect, field: &str) -> Result<Value, PixlError> {
+    let Value::Image(img) = v else {
+        return Err(PixlError::invariant(field, "a source made no picture"));
+    };
+    Ok(Value::Image(ImageValue::cut(img, part)?))
 }
 
 /// The checks after a node (Pass 98): a raster value covers exactly its

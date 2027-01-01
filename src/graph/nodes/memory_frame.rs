@@ -12,7 +12,7 @@ use super::pixel_source::PixelSource;
 use crate::error::PixlError;
 use crate::frame::{Encoded, FrameLayout, MemoryFrame};
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Arity, Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
 };
 use crate::limits::Cap;
 use crate::request::{Depth, Dither};
@@ -86,8 +86,8 @@ impl Op for MemoryFrameRead {
         memory_value(&self.frame, bytes, "frame", cx)
     }
 
-    fn brings_picture(&self) -> bool {
-        true
+    fn brings(&self) -> Brings {
+        Brings::Whole
     }
 }
 
