@@ -4353,6 +4353,130 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
     .collect()
 }
 
+/// Layers made on the device stand in a depth-sorted scene where they lie:
+/// nothing is read back, the picture is the CPU's within its budget, a second
+/// frame takes the scene and its texels from the cache, and a `SceneRender` on
+/// the CPU still gets host pixels, from the same cache.
+#[test]
+fn layers_on_the_device_stay_there_in_a_scene() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        let kind = json!({"Transform3": {"translate": translate, "rotate": rotate,
+            "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}});
+        node(id, of(kind), &[])
+    };
+    let plane = |id, image: u64, at: u64, shading: Json| {
+        let kind = json!({"SceneImagePlane": {"resampler": "Bilinear", "opacity": 0.8,
+            "shading": shading}});
+        node(id, of(kind), &[("image", image), ("transform", at)])
+    };
+    let lit = json!({"MetallicRoughness": {"metallic": 0.0, "roughness": 0.9,
+        "emissive": [0.2, 0.2, 0.2]}});
+    // `x`: where the camera stands, so a second frame differs by it alone.
+    let scene = |x: f64| {
+        let camera = json!({"Camera": {
+            "projection": {"Orthographic": {"height": H, "depth": "Unclipped"}},
+            "depth_of_field": "Off",
+            "frame": {"x": 0, "y": 0, "width": W, "height": H}}});
+        let render = json!({"SceneRender": {"antialiasing": "RotatedGrid4",
+            "shadows": "None", "reflections": "None", "exposure_stops": 0.0,
+            "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}});
+        let nodes = vec![
+            gradient_node(1),
+            solid_node(2, [0.9, 0.2, 0.1], 0.5, sdr()),
+            pose(20, [0.0, 0.0, 4.0], [0.0, 0.0, 0.0]),
+            pose(21, [3.0, 2.0, 1.0], [0.0, 25.0, 10.0]),
+            pose(22, [-4.0, 1.0, 2.0], [0.0, 0.0, -15.0]),
+            pose(23, [0.5, 0.25, 0.0], [0.0, 0.0, 3.0]),
+            plane(30, 1, 20, json!("Unlit")),
+            plane(31, 2, 21, json!("Unlit")),
+            plane(32, 1, 22, lit.clone()),
+            node(
+                50,
+                of(json!({"SceneMerge": {}})),
+                &[30, 31, 32].map(|k| ("scenes", k)),
+            ),
+            node(
+                51,
+                of(json!({"SceneTransform": {}})),
+                &[("scene", 50), ("transform", 23)],
+            ),
+            pose(
+                60,
+                [f64::from(W) / 2.0 + x, -f64::from(H) / 2.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            node(61, of(camera), &[("transform", 60)]),
+            node(70, of(render), &[("scene", 51), ("camera", 61)]),
+        ];
+        graph(nodes, 70)
+    };
+    let gpu = |device_outputs: Vec<String>| GpuTarget {
+        session: s.clone(),
+        device_outputs,
+    };
+    let on_host = || Placement::PerNode {
+        gpu: gpu(Vec::new()),
+        cpu_nodes: vec![Uid(70)],
+    };
+    let run = |x: f64, placement: Placement, cache: Option<&Arc<RenderCache>>| {
+        let mut request = request_at(scene(x), placement, Time::ZERO);
+        request.cache = cache.cloned();
+        pixl_engine::graph::render(request).expect("renders")
+    };
+    let samples = |r: &pixl_engine::graph::RenderReport| {
+        let Value::Image(i) = &r.outputs[0].1 else {
+            panic!("a picture");
+        };
+        i.rgb.cpu().expect("on the host").to_vec()
+    };
+    let read_back = |r: &pixl_engine::graph::RenderReport| -> Vec<Uid> {
+        r.transfers
+            .iter()
+            .filter(|t| t.direction == TransferDirection::Readback)
+            .map(|t| t.uid)
+            .collect()
+    };
+
+    check_requests(vec![
+        (
+            "layers_in_a_scene".into(),
+            request_at(scene(0.0), on(&s), Time::ZERO),
+        ),
+        (
+            "layers_in_a_host_scene".into(),
+            request_at(scene(0.0), on_host(), Time::ZERO),
+        ),
+    ]);
+
+    // Left on the device, nothing at all comes back.
+    let cache = RenderCache::new(1 << 24);
+    let stays = || Placement::Gpu(gpu(vec!["out".into()]));
+    let first = run(0.0, stays(), Some(&cache));
+    assert_eq!(read_back(&first), []);
+    let uploaded = |r: &pixl_engine::graph::RenderReport| -> u64 {
+        r.transfers.iter().map(|t| t.bytes).sum()
+    };
+    let second = run(1.5, on(&s), Some(&cache));
+    assert_eq!(read_back(&second), [Uid(70)]);
+    let scene_hit = second.nodes.iter().any(|n| n.uid == Uid(51) && n.cache_hit);
+    assert!(scene_hit, "the scene is the camera's no more than before");
+    // Its texels are not copied or uploaded again.
+    assert!(uploaded(&first) > uploaded(&run(1.5, stays(), Some(&cache))));
+    assert_eq!(samples(&second), samples(&run(1.5, on(&s), None)));
+
+    // The same cache, read on the host: the layers come back for it, and no
+    // scene that holds them on the device is handed over.
+    let host = run(0.0, on_host(), Some(&cache));
+    let back = read_back(&host);
+    assert!(back.contains(&Uid(1)) && back.contains(&Uid(2)), "{back:?}");
+    assert_eq!(samples(&host), samples(&run(0.0, on_host(), None)));
+}
+
 /// Each retouch step, alone and one after another; the last over a grey
 /// picture, whose steps are all the host's.
 fn cases_retouch(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {

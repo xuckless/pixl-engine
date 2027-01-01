@@ -2301,6 +2301,17 @@ pub(crate) static SCENE: OpSpec = OpSpec {
     parity: ParityClass::Vote,
 };
 
+/// A picture's texels copied into a scene's materials from word `at`, as
+/// `raster::device_materials` lays the host's; `data`: read as numbers.
+/// `SceneRender`, `SceneDepth`.
+pub(crate) static SCENE_TEXELS: OpSpec = OpSpec {
+    name: "scene_texels",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_texels.wgsl"),
+    fields: &[field("at", FieldKind::U32), field("data", FieldKind::U32)],
+    parity: ParityClass::Pointwise,
+};
+
 /// A drawn scene as an image: divided by its alpha when premultiplied, times
 /// the exposure, its peak counted. `SceneRender`.
 pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
@@ -2316,7 +2327,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 73] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 74] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2390,6 +2401,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 73] = [
     &LAY,
     &SCENE,
     &SCENE_RESOLVE,
+    &SCENE_TEXELS,
 ];
 
 /// The words before a chain's records: the pixel count, the records, 1 when

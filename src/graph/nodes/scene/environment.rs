@@ -255,6 +255,12 @@ impl Environment {
         })
     }
 
+    /// The words its maps add to `words`' `texels`.
+    pub(crate) fn texel_words(&self) -> usize {
+        let maps = std::iter::once(&self.sharp).chain(&self.blurred);
+        maps.map(|m| m.rgb.len() * 3).sum()
+    }
+
     /// As `ops/scene.wgsl` reads it: the way `into` its frame by rows, the
     /// nine numbers, then where the sharp map lies and its size, and the same
     /// for the first blurred one, the rest after it, then 1 where it is drawn

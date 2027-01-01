@@ -11,7 +11,9 @@ use super::super::transform3::{IDENTITY, mul};
 use super::{one_node, validate_resampler, validate_shading};
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, ImagePlane, SceneContent, Shading};
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, Op, Pictures, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::request::Resampler;
 
 /// Ports: `image`, `transform` (the layer's pose in the canvas frame).
@@ -38,6 +40,13 @@ impl Op for SceneImagePlane {
             PortSpec::new("image", ValueType::Image, Arity::Required),
             PortSpec::new("transform", ValueType::Transform, Arity::Required),
         ]
+    }
+
+    fn pictures(&self, port: usize) -> Pictures {
+        match port {
+            IMAGE => Pictures::Carried,
+            _ => Pictures::Host,
+        }
     }
 
     fn output(&self) -> ValueType {

@@ -228,7 +228,7 @@ impl Resident {
 
     /// An image value whose samples are already in one device buffer in
     /// this layout (an output of an earlier render): no transfer.
-    fn of_value(v: &Value) -> Option<Resident> {
+    pub(crate) fn of_value(v: &Value) -> Option<Resident> {
         let Value::Image(img) = v else { return None };
         let Pixels::Gpu(rgb) = &img.rgb else {
             return None;
@@ -573,6 +573,17 @@ impl Exec {
         }
     }
 
+    /// The picture in `slot` as it lies on this render's device, its samples
+    /// left there; none where it is not one there.
+    pub(crate) fn lying(&self, slot: &Slot) -> Option<Value> {
+        match slot {
+            Slot::Device(r) | Slot::Both(_, r) if Arc::ptr_eq(&r.buffer.session, &self.session) => {
+                r.as_value()
+            }
+            Slot::Device(_) | Slot::Both(..) | Slot::Host(_) => None,
+        }
+    }
+
     fn upload(&mut self, uid: Uid, v: &Value) -> Result<Resident, PixlError> {
         let (shape, rgb, alpha): (Shape, &[f32], Option<&[f32]>) = match v {
             Value::Image(img) => (
@@ -869,6 +880,14 @@ impl Exec {
                     self.details.push((n, line));
                 }
                 Step::Line(line) => self.details.push((n, line)),
+                Step::Write(to, at, words) => {
+                    self.rec.write(pick(&to)?.0, at, &words)?;
+                    self.transfers.push(Transfer {
+                        uid,
+                        direction: TransferDirection::Upload,
+                        bytes: words.len() as u64 * 4,
+                    });
+                }
                 Step::Keep(b, key) => {
                     let (buffer, shape) = pick(&b)?;
                     let kept = Resident {

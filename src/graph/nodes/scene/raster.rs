@@ -37,7 +37,9 @@ use super::deform;
 use super::environment;
 use super::reflections::{self, Bvh, Ray, Reflections};
 use super::scene_environment::EnvironmentBackground;
-use super::shade::{self, Lighting, Surface, V3, WorldLight, direction, dot, point, sub, unit};
+use super::shade::{
+    self, Around, Lighting, Surface, V3, WorldLight, direction, dot, point, sub, unit,
+};
 use super::shadow::{self, Shadow, ShadowView, Shadows};
 use crate::error::PixlError;
 use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
@@ -45,7 +47,7 @@ use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, MeshGeometry, SceneContent, SceneMaterial,
     SceneTexture, SceneValue, Shading, TextureCoordinates, TextureSampler, TextureWrap,
 };
-use crate::graph::{ImageValue, Rect};
+use crate::graph::{ImageValue, Pixels, Rect};
 use crate::limits::{Cap, Limits};
 use crate::par;
 use crate::warp::{PointSampler, Sample};
@@ -132,11 +134,12 @@ pub(crate) enum Output {
     Depth { empty: f32 },
 }
 
-/// A material as the rasteriser reads it.
-struct Mat<'a> {
+/// A material as the rasteriser reads it, its textures as `T` has them: the
+/// CPU's texels, or the device's [`Picture`]s.
+struct Mat<'a, T = Arc<Texels>> {
     base: [f32; 3],
     alpha: f32,
-    textures: Vec<(Arc<Texels>, TextureSampler)>,
+    textures: Vec<(T, TextureSampler)>,
     /// Which of them is the base colour's, and the maps'.
     base_texture: Option<usize>,
     maps: Maps,
@@ -275,26 +278,50 @@ fn plane_quad(rect: Rect) -> MeshGeometry {
 /// mesh as `(world, geometry, material, node)`.
 type Draw = ([f64; 16], Arc<MeshGeometry>, usize, usize);
 
-/// Each picture's texels, held once however many materials read it: by the
-/// picture and whether it is read as numbers.
-type Pool = HashMap<(usize, bool), Arc<Texels>>;
+/// A picture a material reads, and whether as numbers: what the device's
+/// materials are made from, none of its samples read.
+type Picture<'a> = (&'a Arc<ImageValue>, bool);
 
-fn pooled(pool: &mut Pool, image: &Arc<ImageValue>, data: bool) -> Result<Arc<Texels>, PixlError> {
-    let key = (Arc::as_ptr(image) as usize, data);
+/// What identifies one: a picture read the same way by two materials is held
+/// once.
+fn picture_key((image, data): Picture) -> (usize, bool) {
+    (Arc::as_ptr(image) as usize, data)
+}
+
+/// The CPU's texels of a picture.
+fn texels(image: &Arc<ImageValue>, data: bool) -> Result<Arc<Texels>, PixlError> {
+    let read = if data { Texels::data } else { Texels::of };
+    read(image).map(Arc::new)
+}
+
+/// What `read` made of each picture.
+type Pool<T> = HashMap<(usize, bool), T>;
+
+fn pooled<'a, T: Clone>(
+    pool: &mut Pool<T>,
+    image: &'a Arc<ImageValue>,
+    data: bool,
+    read: &impl Fn(&'a Arc<ImageValue>, bool) -> Result<T, PixlError>,
+) -> Result<T, PixlError> {
+    let key = picture_key((image, data));
     if let Some(t) = pool.get(&key) {
         return Ok(t.clone());
     }
-    let read = if data { Texels::data } else { Texels::of };
-    let texels = Arc::new(read(image)?);
-    pool.insert(key, texels.clone());
-    Ok(texels)
+    let texture = read(image, data)?;
+    pool.insert(key, texture.clone());
+    Ok(texture)
 }
 
-fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
+/// The scene's materials, each picture made into a texture by `read`, and
+/// its draws.
+fn gather<'a, T: Clone>(
+    scene: &'a SceneValue,
+    read: impl Fn(&'a Arc<ImageValue>, bool) -> Result<T, PixlError>,
+) -> Result<(Vec<Mat<'a, T>>, Vec<Draw>), PixlError> {
     let mut pool = Pool::new();
     let mut mats = Vec::with_capacity(scene.materials.len());
     for m in &scene.materials {
-        mats.push(material(m, &mut pool)?);
+        mats.push(material(m, &mut pool, &read)?);
     }
     let mut draws = Vec::new();
     for (i, n) in scene.nodes.iter().enumerate() {
@@ -313,7 +340,7 @@ fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
                     base: [1.0; 3],
                     alpha: p.opacity,
                     textures: vec![(
-                        pooled(&mut pool, &p.image, false)?,
+                        pooled(&mut pool, &p.image, false, &read)?,
                         TextureSampler {
                             resampler: p.resampler,
                             wrap: [TextureWrap::ClampToEdge; 2],
@@ -351,13 +378,17 @@ fn gather(scene: &SceneValue) -> Result<(Vec<Mat<'_>>, Vec<Draw>), PixlError> {
     Ok((mats, draws))
 }
 
-fn material<'a>(m: &'a SceneMaterial, pool: &mut Pool) -> Result<Mat<'a>, PixlError> {
+fn material<'a, T: Clone>(
+    m: &'a SceneMaterial,
+    pool: &mut Pool<T>,
+    read: &impl Fn(&'a Arc<ImageValue>, bool) -> Result<T, PixlError>,
+) -> Result<Mat<'a, T>, PixlError> {
     let mut textures = Vec::new();
-    let mut place = |t: &SceneTexture, data: bool| {
+    let mut place = |t: &'a SceneTexture, data: bool| {
         Ok::<_, PixlError>(match t {
             SceneTexture::Untextured => None,
             SceneTexture::Image { image, sampler } => {
-                textures.push((pooled(pool, image, data)?, *sampler));
+                textures.push((pooled(pool, image, data, read)?, *sampler));
                 Some(textures.len() - 1)
             }
         })
@@ -525,7 +556,12 @@ enum Eye {
 }
 
 /// Every triangle of `draws` seen through `p`, clipped, culled, projected.
-fn triangles(draws: &[Draw], mats: &[Mat], p: &Projector, threads: &par::Threads) -> Vec<Tri> {
+fn triangles<T: Sync>(
+    draws: &[Draw],
+    mats: &[Mat<T>],
+    p: &Projector,
+    threads: &par::Threads,
+) -> Vec<Tri> {
     let inside = |v: &Vert| {
         let d = -v.view[2];
         (!p.near.is_finite() || d - p.near >= 0.0) && (!p.far.is_finite() || p.far - d >= 0.0)
@@ -759,9 +795,9 @@ struct Pending {
 /// Refused by `{field}.scene` past [`MAX_BIN_ENTRIES`], or where a tile's
 /// blended boxes cover more than [`MAX_TILE_BLENDED`] of its `samples` a
 /// pixel (0: none is kept waiting).
-fn binned(
+fn binned<T: Sync>(
     tris: &[Tri],
-    mats: &[Mat],
+    mats: &[Mat<T>],
     rect: Rect,
     samples: usize,
     threads: &par::Threads,
@@ -859,7 +895,7 @@ pub(crate) fn render(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
-    let (mats, draws) = gather(scene)?;
+    let (mats, draws) = gather(scene, texels)?;
     let lighting = lit(
         scene,
         (&mats, &draws),
@@ -1045,7 +1081,7 @@ pub(crate) fn deep(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeepSamples, PixlError> {
-    let (mats, draws) = gather(scene)?;
+    let (mats, draws) = gather(scene, texels)?;
     let lighting = lit(
         scene,
         (&mats, &draws),
@@ -1126,6 +1162,8 @@ pub(crate) fn deep(
 
 /// What of a scene is held already, and so is not made again.
 pub(crate) struct Held {
+    /// The materials are on the device, in this many words.
+    pub materials: Option<usize>,
     /// The faces' table is on the device.
     pub faces: bool,
     /// So are the shadow maps.
@@ -1136,11 +1174,9 @@ pub(crate) struct Held {
 
 /// A scene as the device draws it (`ops/scene.wgsl`).
 pub(crate) struct DeviceScene {
-    /// A material in [`MATERIAL_WORDS`], then their texels, premultiplied,
-    /// alpha beside its colour; then an environment in
-    /// [`environment::RECORD`] words, then their texels; then, where
-    /// reflections are traced, the tree's boxes and its triangles.
-    pub materials: Vec<u32>,
+    /// The materials' buffer; none where it is held. Where reflections are
+    /// traced, the mirror's words follow it.
+    pub materials: Option<DeviceMaterials>,
     /// Where the environments begin, and how many they are.
     pub around: [u32; 2],
     pub mirror: Option<DeviceMirror>,
@@ -1158,17 +1194,42 @@ pub(crate) struct DeviceScene {
     pub offsets: Vec<[f64; 2]>,
 }
 
+/// What of the materials' buffer no camera is in, so the caller's cache keeps
+/// it while the scene stands.
+pub(crate) struct DeviceMaterials {
+    /// A material in [`MATERIAL_WORDS`] each; an environment in
+    /// [`environment::RECORD`] words each; the texels of the host's pictures,
+    /// premultiplied, alpha beside its colour; the environments' texels.
+    pub words: Vec<u32>,
+    /// The pictures that lie on the device: their texels come after `words`,
+    /// copied there.
+    pub copies: Vec<Copied>,
+    /// The words of both, at least one.
+    pub len: usize,
+}
+
+/// A device picture's texels in the materials' buffer.
+pub(crate) struct Copied {
+    pub image: Arc<ImageValue>,
+    /// Their first word.
+    pub at: u32,
+    /// Read as numbers: no alpha.
+    pub data: bool,
+}
+
 /// A traced reflection as the device draws it.
 pub(crate) struct DeviceMirror {
     pub samples: u32,
     pub max_roughness: f32,
     pub bias: f32,
-    /// Where the boxes begin in `materials`, 8 words each, the root
-    /// first.
+    /// Where the boxes begin in the materials' buffer, 8 words each, the
+    /// root first: its end, where `words` are written.
     pub tree: u32,
     /// Where the leaves' triangles begin, 33 words each; `tree` where
     /// there is nothing to meet.
     pub leaves: u32,
+    /// The boxes, then the triangles, as the eye has them.
+    pub words: Vec<u32>,
     /// What the boxes and triangles were written from, for the caller's cache.
     pub of: Arc<Tree>,
 }
@@ -1235,7 +1296,7 @@ pub(crate) fn device(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeviceScene, PixlError> {
-    let (mats, draws) = gather(scene)?;
+    let (mats, draws) = gather(scene, |image, data| Ok((image, data)))?;
     let lighting = Lighting::of(scene);
     let lights = &lighting.lights;
     let thrown: Vec<Vec<Projector>> = match shadows {
@@ -1281,64 +1342,68 @@ pub(crate) fn device(
         Shadows::None => rect,
         Shadows::Maps { size, .. } => Rect::new(0, 0, size, size),
     };
-    let mut materials = device_materials(&mats);
-    let around = [materials.len() as u32, lighting.around.len() as u32];
-    // Every record, then the texels, written where they stay.
-    let records = materials.len();
-    materials.resize(records + lighting.around.len() * environment::RECORD, 0);
-    for (k, a) in lighting.around.iter().enumerate() {
-        let at = materials.len();
-        let shown = a.background == EnvironmentBackground::Shown;
-        let record = a.light.words(&a.into, shown, at, &mut materials);
-        materials[records + k * environment::RECORD..][..environment::RECORD]
-            .copy_from_slice(&record);
-    }
-    let traced = mirror(reflections, &draws, held.tree.clone(), threads).map(|m| {
-        let tree = materials.len();
-        for b in &m.tree.bvh.boxes {
-            materials.extend(floats(sub(b.low, origin)));
-            materials.push(b.first);
-            materials.extend(floats(sub(b.high, origin)));
-            materials.push(b.count);
+    let around = [
+        (mats.len() * MATERIAL_WORDS) as u32,
+        lighting.around.len() as u32,
+    ];
+    let (materials, len) = match held.materials {
+        Some(len) => (None, len),
+        None => {
+            let made = device_materials(&mats, &lighting.around, threads, most, field)?;
+            let len = made.len;
+            (Some(made), len)
         }
-        let leaves = materials.len();
-        let order = &m.tree.bvh.order;
-        materials.resize(leaves + order.len() * LEAF_WORDS, 0);
-        par::for_each_run_min(
-            &mut materials[leaves..],
-            LEAF_WORDS,
-            par::MIN_UNITS_PER_RUN,
-            threads,
-            |first, run| {
-                let leaves = run.as_chunks_mut::<LEAF_WORDS>().0;
-                for (&i, to) in order[first..].iter().zip(leaves) {
-                    let f = &m.tree.faces[i as usize];
-                    let front = u32::from(mats[f.mat].faces == Faces::Front);
-                    let leaf = [(f.mat * MATERIAL_WORDS) as u32, i, front]
-                        .into_iter()
-                        .chain(floats(corner_offsets(f, origin)))
-                        .chain(surface_words(f));
-                    for (to, word) in to.iter_mut().zip(leaf) {
-                        *to = word;
+    };
+    let traced = mirror(reflections, &draws, held.tree.clone(), threads)
+        .map(|m| {
+            let boxes = m.tree.bvh.boxes.len() * 8;
+            let order = &m.tree.bvh.order;
+            let all = boxes + order.len() * LEAF_WORDS;
+            if len + all > most {
+                return Err(PixlError::invalid(
+                    &format!("{field}.reflections"),
+                    "the scene's materials and triangles are more than one GPU buffer binds",
+                ));
+            }
+            let mut words = Vec::with_capacity(all);
+            for b in &m.tree.bvh.boxes {
+                words.extend(floats(sub(b.low, origin)));
+                words.push(b.first);
+                words.extend(floats(sub(b.high, origin)));
+                words.push(b.count);
+            }
+            words.resize(all, 0);
+            par::for_each_run_min(
+                &mut words[boxes..],
+                LEAF_WORDS,
+                par::MIN_UNITS_PER_RUN,
+                threads,
+                |first, run| {
+                    let leaves = run.as_chunks_mut::<LEAF_WORDS>().0;
+                    for (&i, to) in order[first..].iter().zip(leaves) {
+                        let f = &m.tree.faces[i as usize];
+                        let front = u32::from(mats[f.mat].faces == Faces::Front);
+                        let leaf = [(f.mat * MATERIAL_WORDS) as u32, i, front]
+                            .into_iter()
+                            .chain(floats(corner_offsets(f, origin)))
+                            .chain(surface_words(f));
+                        for (to, word) in to.iter_mut().zip(leaf) {
+                            *to = word;
+                        }
                     }
-                }
-            },
-        );
-        DeviceMirror {
-            samples: m.samples,
-            max_roughness: m.max_roughness as f32,
-            bias: m.bias as f32,
-            tree: tree as u32,
-            leaves: leaves as u32,
-            of: m.tree,
-        }
-    });
-    if traced.is_some() && u32::try_from(materials.len()).is_err() {
-        return Err(PixlError::invalid(
-            &format!("{field}.reflections"),
-            "the scene's triangles are more than a GPU word counts",
-        ));
-    }
+                },
+            );
+            Ok(DeviceMirror {
+                samples: m.samples,
+                max_roughness: m.max_roughness as f32,
+                bias: m.bias as f32,
+                tree: len as u32,
+                leaves: (len + boxes) as u32,
+                words,
+                of: m.tree,
+            })
+        })
+        .transpose()?;
     let maps = thrown.iter().map(Vec::len).sum();
     let thrown = thrown
         .iter()
@@ -1389,11 +1454,103 @@ pub(crate) fn device(
     })
 }
 
-fn device_materials(mats: &[Mat]) -> Vec<u32> {
-    // The records, then the pictures as they are first met.
-    let mut words = vec![0; mats.len() * MATERIAL_WORDS];
-    // Where each pooled picture was written.
-    let mut written: HashMap<*const Texels, usize> = HashMap::new();
+/// The materials' buffer of `mats` and the environments `around` them: its
+/// layout first, refused past `most` words before any of it is made, then the
+/// host's texels written on `threads`.
+fn device_materials(
+    mats: &[Mat<Picture>],
+    around: &[Around],
+    threads: &par::Threads,
+    most: usize,
+    field: &str,
+) -> Result<DeviceMaterials, PixlError> {
+    // Each picture once, as it is first met.
+    let mut pictures: Vec<Picture> = Vec::new();
+    let mut numbers = HashMap::new();
+    for &(picture, _) in mats.iter().flat_map(|m| &m.textures) {
+        numbers.entry(picture_key(picture)).or_insert_with(|| {
+            pictures.push(picture);
+            pictures.len() - 1
+        });
+    }
+    // A texel's words: its colour, and its alpha where it is read.
+    let stride = |(image, data): Picture| {
+        usize::from(image.channels) + usize::from(image.alpha.is_some() && !data)
+    };
+    let size = |p: Picture| p.0.rect.pixels() * stride(p);
+    let on_host = |p: Picture| matches!(p.0.rgb, Pixels::Cpu(_));
+    let records = mats.len() * MATERIAL_WORDS + around.len() * environment::RECORD;
+    let (mut host, mut copied) = (0, 0);
+    for &p in &pictures {
+        *if on_host(p) { &mut host } else { &mut copied } += size(p);
+    }
+    let lit: usize = around.iter().map(|a| a.light.texel_words()).sum();
+    let len = (records + host + lit + copied).max(1);
+    if len > most {
+        return Err(PixlError::invalid(
+            &format!("{field}.scene"),
+            format!("its materials and textures are {len} words, and one GPU buffer binds {most}"),
+        ));
+    }
+    // The host's after the records, the device's after all that is written.
+    let (mut next_host, mut next_device) = (records, records + host + lit);
+    let at: Vec<usize> = pictures
+        .iter()
+        .map(|&p| {
+            let next = match on_host(p) {
+                true => &mut next_host,
+                false => &mut next_device,
+            };
+            let at = *next;
+            *next += size(p);
+            at
+        })
+        .collect();
+    let mut words = vec![0; (records + host).max(1)];
+    words.reserve(lit);
+    let mut copies = Vec::new();
+    for (&p, &at) in pictures.iter().zip(&at) {
+        let (image, data) = p;
+        if !on_host(p) {
+            copies.push(Copied {
+                image: image.clone(),
+                at: at as u32,
+                data,
+            });
+            continue;
+        }
+        let rgb = image.rgb.cpu()?;
+        let alpha = match &image.alpha {
+            Some(a) if !data => Some(a.cpu()?),
+            Some(_) | None => None,
+        };
+        let (ch, stride) = (usize::from(image.channels), stride(p));
+        par::for_each_run_min(
+            &mut words[at..at + size(p)],
+            stride,
+            par::MIN_UNITS_PER_RUN,
+            threads,
+            |first, run| {
+                for (k, to) in (first..).zip(run.chunks_exact_mut(stride)) {
+                    // `Texels::of`: colour premultiplied by alpha.
+                    let by = alpha.map_or(1.0, |a| a[k]);
+                    for (to, v) in to.iter_mut().zip(&rgb[k * ch..][..ch]) {
+                        *to = (v * by).to_bits();
+                    }
+                    if let Some(a) = alpha {
+                        to[ch] = a[k].to_bits();
+                    }
+                }
+            },
+        );
+    }
+    for (k, a) in around.iter().enumerate() {
+        let first = words.len();
+        let shown = a.background == EnvironmentBackground::Shown;
+        let record = a.light.words(&a.into, shown, first, &mut words);
+        words[mats.len() * MATERIAL_WORDS + k * environment::RECORD..][..environment::RECORD]
+            .copy_from_slice(&record);
+    }
     for (number, m) in mats.iter().enumerate() {
         let (mode, cutoff) = match m.alpha_mode {
             AlphaMode::Opaque => (0, 0.0),
@@ -1425,30 +1582,26 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
                 .into_iter()
                 .flat_map(|k| match k.map(|k| &m.textures[k]) {
                     None => [0; TEXTURE_WORDS],
-                    Some((t, s)) => {
-                        let at = *written.entry(Arc::as_ptr(t)).or_insert_with(|| {
-                            let at = words.len();
-                            for (k, px) in t.colour.chunks_exact(t.ch).enumerate() {
-                                words.extend(px.iter().map(|v| v.to_bits()));
-                                words.extend(t.alpha.iter().map(|a| a[k].to_bits()));
-                            }
-                            at
-                        });
+                    Some(&(picture, s)) => {
+                        let at = at[numbers[&picture_key(picture)]];
+                        let (image, _) = picture;
+                        let alpha = stride(picture) > usize::from(image.channels);
                         let mode = |w: TextureWrap| match w {
                             TextureWrap::ClampToEdge => 0,
                             TextureWrap::Repeat => 1,
                             TextureWrap::MirroredRepeat => 2,
                         };
                         // Coordinates to texels: a row for each axis.
-                        let size = [t.width, t.height].map(f64::from);
+                        let (width, height) = (image.rect.width, image.rect.height);
+                        let size = [width, height].map(f64::from);
                         let rows = s.coordinates.rows();
                         let mut words = [0; TEXTURE_WORDS];
                         words[..8].copy_from_slice(&[
                             at as u32,
-                            t.width,
-                            t.height,
-                            (t.ch + usize::from(t.alpha.is_some())) as u32,
-                            u32::from(t.alpha.is_some()),
+                            width,
+                            height,
+                            stride(picture) as u32,
+                            u32::from(alpha),
                             crate::warp::support_of(s.resampler).unwrap_or(0) as u32,
                             mode(s.wrap[0]),
                             mode(s.wrap[1]),
@@ -1466,7 +1619,7 @@ fn device_materials(mats: &[Mat]) -> Vec<u32> {
         record.extend([by(m.maps.normal), by(m.maps.occlusion)]);
         words[number * MATERIAL_WORDS..][..MATERIAL_WORDS].copy_from_slice(&record);
     }
-    words
+    Ok(DeviceMaterials { words, copies, len })
 }
 
 /// A face's corners as `ops/scene.wgsl` reads them: places from `origin`.
@@ -1481,9 +1634,9 @@ fn surface_words(f: &Face) -> impl Iterator<Item = u32> {
 }
 
 #[expect(clippy::too_many_arguments)]
-fn device_view(
+fn device_view<T: Sync>(
     draws: &[Draw],
-    mats: &[Mat],
+    mats: &[Mat<T>],
     (lights, thrown): (&[WorldLight], &[Vec<Projector>]),
     p: &Projector,
     origin: V3,
@@ -2207,6 +2360,7 @@ mod tests {
             Reflections::None,
             Output::Colour,
             &Held {
+                materials: None,
                 faces: held,
                 maps: false,
                 tree: None,
@@ -2249,7 +2403,7 @@ mod tests {
                 .unwrap();
             assert!(end > 0, "{name}");
             // Records, then the clipped ones' own surfaces, up to the lists.
-            let mats = gather(&scene).unwrap();
+            let mats = gather(&scene, texels).unwrap();
             let p = camera(0.0, far).projector([0.0, 0.0]).unwrap();
             let tris = triangles(&mats.1, &mats.0, &p, &Threads::Scoped(1));
             let clipped = tris
@@ -2407,11 +2561,16 @@ mod tests {
             materials: vec![material(), material()],
             nodes: Vec::new(),
         };
-        let (mats, _) = gather(&scene).unwrap();
+        let (mats, _) = gather(&scene, texels).unwrap();
         for k in 0..2 {
             assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
         }
-        assert_eq!(device_materials(&mats).len(), 2 * MATERIAL_WORDS + 2 * 12);
+        let (mats, _) = gather(&scene, |image, data| Ok((image, data))).unwrap();
+        let made = device_materials(&mats, &[], &Threads::Scoped(2), usize::MAX, "n").unwrap();
+        assert_eq!(
+            (made.len, made.words.len()),
+            (2 * MATERIAL_WORDS + 2 * 12, made.len)
+        );
     }
 
     /// Every built-in mesh is counter-clockwise from the side its normals

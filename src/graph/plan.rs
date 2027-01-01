@@ -18,8 +18,8 @@ use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole,
-    Reach, Rect, Uid, Value, ValueType, under,
+    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, Op, Pictures, PlanCx, PlanIn,
+    PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
@@ -806,6 +806,31 @@ impl<'r> Run<'r> {
         for w in &wanted {
             trim[idx[w]] = None;
         }
+        // Where a node's scene may hold its pictures on the device: it is no
+        // output, and every node that reads it takes them there.
+        let mut there = vec![target.is_some(); len];
+        for w in &wanted {
+            there[idx[w]] = false;
+        }
+        for (n, i) in order.iter().enumerate().rev() {
+            for s in i.srcs.iter().filter(|s| s.param.is_none()) {
+                there[idx[&s.from]] &= match i.op.pictures(s.port) {
+                    Pictures::Host => false,
+                    Pictures::Carried => there[n],
+                    Pictures::Kernel => on_gpu(n),
+                };
+            }
+        }
+        // Whether the input on `port` of node `n` is carried as it lies.
+        let carried =
+            |n: usize, port: usize| there[n] && order[n].op.pictures(port) == Pictures::Carried;
+        // Whether node `n`'s value may hold pictures on the device.
+        let holds: Vec<bool> = (0..len)
+            .map(|n| {
+                let mut read = order[n].srcs.iter().filter(|s| s.param.is_none());
+                read.any(|s| carried(n, s.port))
+            })
+            .collect();
         let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
         let mut hits: Vec<Option<Slot>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
@@ -821,6 +846,8 @@ impl<'r> Run<'r> {
             let varies = i.varies || inputs.iter().any(|(_, (_, v))| *v);
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
+                // A scene that holds a device's pictures is that session's.
+                (NodeDevice::Cpu, Some(t)) if holds[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
@@ -1005,6 +1032,9 @@ impl<'r> Run<'r> {
                             ));
                         };
                         match (device, exec.as_mut()) {
+                            // A picture the node only carries stays where it
+                            // lies (`cuts`, below).
+                            (NodeDevice::Cpu, Some(_)) if carried(n, s.port) => {}
                             (NodeDevice::Cpu, Some(x)) => {
                                 x.host(s.from.0, &mut d.slot)?;
                             }
@@ -1058,11 +1088,16 @@ impl<'r> Run<'r> {
                             None => part[idx[&s.from]],
                         })
                         .collect();
+                    // What a CPU node is handed in place of an input's value
+                    // on the host.
                     let mut cuts: Vec<Option<Value>> = Vec::with_capacity(ins.len());
-                    for (&to, (_, d)) in asked.iter().zip(&ins) {
+                    for (&to, &(port, d)) in asked.iter().zip(&ins) {
                         cuts.push(match (to, device) {
                             (Some(to), NodeDevice::Cpu) => {
                                 d.host().map(|v| part_of(v, to, &field)).transpose()?
+                            }
+                            (None, NodeDevice::Cpu) if carried(n, port) => {
+                                exec.as_ref().and_then(|x| x.lying(&d.slot))
                             }
                             (Some(_), NodeDevice::Gpu) | (None, _) => None,
                         });
@@ -1260,8 +1295,10 @@ impl<'r> Run<'r> {
                         }
                     };
                     if let Some(c) = cache.filter(|_| keep) {
-                        match &slot {
-                            Slot::Device(_) if slot.bytes() <= c.budget() => {
+                        // A device value, and a scene that holds one, is kept
+                        // once the render has passed.
+                        match holds[n] || matches!(slot, Slot::Device(_)) {
+                            true if slot.bytes() <= c.budget() => {
                                 unchecked_bytes += slot.bytes();
                                 unchecked.push_back((key, slot.clone()));
                                 while unchecked_bytes > c.budget() {
@@ -1273,8 +1310,8 @@ impl<'r> Run<'r> {
                                 // Both are in memory now, not one after the other.
                                 c.room(unchecked_bytes);
                             }
-                            Slot::Device(_) => {}
-                            Slot::Host(_) | Slot::Both(..) => c.put(key, &slot),
+                            true => {}
+                            false => c.put(key, &slot),
                         }
                     }
                     for s in i.srcs.iter().filter(|s| s.param.is_none()) {

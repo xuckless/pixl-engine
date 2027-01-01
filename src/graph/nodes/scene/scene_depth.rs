@@ -15,8 +15,8 @@ use super::shadow::Shadows;
 use super::{camera_at, scene_on};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
-    ValueType,
+    Arity, EvalCx, Inputs, Op, Pictures, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
+    Value, ValueType,
 };
 
 /// Ports `scene`, `camera`. Its extent is the camera's `frame`.
@@ -38,6 +38,13 @@ impl Op for SceneDepth {
             PortSpec::new("scene", ValueType::Scene, Arity::Required),
             PortSpec::new("camera", ValueType::Camera, Arity::Required),
         ]
+    }
+
+    fn pictures(&self, port: usize) -> Pictures {
+        match port {
+            SCENE => Pictures::Kernel,
+            _ => Pictures::Host,
+        }
     }
 
     fn output(&self) -> ValueType {

@@ -26,8 +26,8 @@ use crate::graph::value::{
     CameraValue, DepthOfField, ImagePlane, SceneContent, SceneValue, Shading,
 };
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pictures, Pixels, PlanCx, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 use crate::par;
 
@@ -144,6 +144,13 @@ impl Op for SceneRender {
             PortSpec::new("scene", ValueType::Scene, Arity::Required),
             PortSpec::new("camera", ValueType::Camera, Arity::Required),
         ]
+    }
+
+    fn pictures(&self, port: usize) -> Pictures {
+        match port {
+            SCENE => Pictures::Kernel,
+            _ => Pictures::Host,
+        }
     }
 
     fn output(&self) -> ValueType {

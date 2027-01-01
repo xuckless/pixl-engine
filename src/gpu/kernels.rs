@@ -332,6 +332,9 @@ pub enum Step {
     Host(HostStep),
     /// A line of the node's report, known when planned.
     Line(String),
+    /// These words written into the buffer from that word on (an upload into
+    /// part of a buffer that steps fill the rest of).
+    Write(Buf, u64, Vec<u32>),
     /// The buffer as it stands is checked, and kept in the caller's cache
     /// under the key once the render has passed. Nothing writes it after.
     Keep(Buf, NodeKey),
@@ -440,7 +443,11 @@ impl GpuWork {
                         .iter()
                         .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
             }
-            Step::Kernel(_) | Step::Host(_) | Step::Line(_) | Step::Keep(..) => false,
+            Step::Kernel(_)
+            | Step::Host(_)
+            | Step::Line(_)
+            | Step::Write(..)
+            | Step::Keep(..) => false,
         })
     }
 

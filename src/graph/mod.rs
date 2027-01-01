@@ -240,6 +240,18 @@ pub enum Brings {
     Part,
 }
 
+/// What a node does with the samples of a picture that reaches it on a port:
+/// the picture itself, or one a scene there holds ([`Op::pictures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pictures {
+    /// Reads them on the host: one on a device is read back first.
+    Host,
+    /// Reads none: its output holds the picture as it is, wherever it lies.
+    Carried,
+    /// Its GPU kernel reads them where they lie; on the CPU, as [`Self::Host`].
+    Kernel,
+}
+
 /// A node kind's behaviour. Implemented by each payload type (and by what a
 /// [`PluginOp`] builds). Ports are indexed in [`Op::ports`]'s order; every
 /// method sees the payload *resolved at the render's time* (its curves
@@ -259,6 +271,13 @@ pub trait Op: Send + Sync {
     /// Whether the node brings a picture in from outside the graph.
     fn brings(&self) -> Brings {
         Brings::Nothing
+    }
+
+    /// What the node does with the samples of the pictures on `port`. The
+    /// plan leaves a picture on the device only where every node that gets it
+    /// takes it there, and no output holds it.
+    fn pictures(&self, _port: usize) -> Pictures {
+        Pictures::Host
     }
 
     /// The one output's type.

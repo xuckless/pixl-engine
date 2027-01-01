@@ -488,6 +488,7 @@ impl<'a> Grading<'a, '_> {
                     ..h
                 }),
                 Step::Line(line) => Step::Line(line),
+                Step::Write(b, at, words) => Step::Write(here(b), at, words),
                 Step::Keep(b, key) => Step::Keep(here(b), key),
             }));
         Ok((out, shape))

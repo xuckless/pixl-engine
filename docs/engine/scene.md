@@ -186,7 +186,22 @@ is blended. With a `RenderCache`, three things are kept under the scene input's
 key (and the scale, span and session), so a camera that moves does not make
 them again: the table and the shadow maps on the device, and the reflections'
 tree on the host (its words are written relative to the view's origin every
-frame). Any change upstream of the scene, a light's too, makes all three anew.
+frame). Without traced reflections the materials' buffer (records, every
+texture's texels, the environments') is kept on the device the same way, so a
+moving camera writes no texel again; with them the tree follows it in the one
+buffer, which is then made each frame. Any change upstream of the scene, a
+light's too, makes them all anew.
+
+**Pictures made on the device stay there.** A picture that reaches a
+`SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,
+`SceneMerge` and `SceneTransform` is not read back: the scene holds it where it
+lies and a kernel (`scene_texels`) copies its texels into the materials' buffer,
+premultiplied as the host's are. It is decided when the render is planned
+(`Op::pictures`): a scene that is an output, or that any other node reads (a
+`SceneRender` on the CPU, `SceneDeep`), holds host pixels, and its cache key is
+apart from the one that holds the device's. A mesh's textures and a panorama are
+read on the host. The materials' buffer is refused by `scene` before it is made
+where it is more than one GPU buffer binds.
 
 **Working memory** is bounded, refused by the node's `scene`: at most 2^24
 triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples

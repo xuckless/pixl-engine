@@ -364,7 +364,14 @@ fn measurement_bytes(m: &(dyn Any + Send + Sync)) -> usize {
 
 impl ImageValue {
     fn bytes(&self) -> usize {
-        (self.rgb.len() + self.alpha.as_ref().map_or(0, Pixels::len)) * std::mem::size_of::<f32>()
+        match &self.rgb {
+            // The one device buffer holds the alpha too (`Resident::as_image`).
+            Pixels::Gpu(g) => g.buffer().held_bytes() as usize,
+            Pixels::Cpu(_) => {
+                let samples = self.rgb.len() + self.alpha.as_ref().map_or(0, Pixels::len);
+                samples * std::mem::size_of::<f32>()
+            }
+        }
     }
 }
 

@@ -9,7 +9,9 @@ use super::super::transform3::{IDENTITY, mul};
 use super::scene_on;
 use crate::error::PixlError;
 use crate::graph::value::{SceneNode, SceneValue};
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Inputs, Op, Pictures, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 
 /// Ports `scene`, `transform`. No parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +28,13 @@ impl Op for SceneTransform {
             PortSpec::new("scene", ValueType::Scene, Arity::Required),
             PortSpec::new("transform", ValueType::Transform, Arity::Required),
         ]
+    }
+
+    fn pictures(&self, port: usize) -> Pictures {
+        match port {
+            SCENE => Pictures::Carried,
+            _ => Pictures::Host,
+        }
     }
 
     fn output(&self) -> ValueType {
