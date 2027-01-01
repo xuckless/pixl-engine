@@ -118,6 +118,25 @@ pub struct Resources {
     pub pixels: HashMap<String, Arc<crate::graph::nodes::pixel_source::CallerPixels>>,
 }
 
+impl Resources {
+    /// Nothing under any key and no model sessions. A caller states what its
+    /// graph names and takes the rest from here (`..Resources::empty()`).
+    pub fn empty() -> Resources {
+        Resources {
+            stills: HashMap::new(),
+            plugins: HashMap::new(),
+            frame_sources: HashMap::new(),
+            audio_sources: HashMap::new(),
+            files: HashMap::new(),
+            model_sessions: Vec::new(),
+            fonts: HashMap::new(),
+            gpu_frames: HashMap::new(),
+            meshes: HashMap::new(),
+            pixels: HashMap::new(),
+        }
+    }
+}
+
 /// One decoded frame of a moving clip.
 #[derive(Debug, Clone)]
 pub enum Frame {
@@ -433,21 +452,6 @@ mod tests {
             }
         }
 
-        fn resources() -> Resources {
-            Resources {
-                stills: HashMap::new(),
-                plugins: HashMap::new(),
-                frame_sources: HashMap::new(),
-                audio_sources: HashMap::new(),
-                files: HashMap::new(),
-                model_sessions: Vec::new(),
-                fonts: HashMap::new(),
-                gpu_frames: HashMap::new(),
-                meshes: HashMap::new(),
-                pixels: HashMap::new(),
-            }
-        }
-
         fn plane_bits(threads: Threads) -> Vec<u32> {
             let report = render(RenderRequest {
                 graph: graph(),
@@ -461,7 +465,7 @@ mod tests {
                 limits: None,
                 cancel: None,
                 cache: None,
-                resources: resources(),
+                resources: Resources::empty(),
             })
             .unwrap();
             match &report.outputs[0].1 {

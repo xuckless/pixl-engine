@@ -25,27 +25,11 @@ use pixl_engine::graph::nodes::pipeline::resample::Resample;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 
 fn main() {
     if let Err(e) = run() {
         eprintln!("error: {e}");
         std::process::exit(1);
-    }
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -156,7 +140,7 @@ fn run() -> Result<(), PixlError> {
         limits: None,
         cancel: None,
         cache: None,
-        resources: empty_resources(),
+        resources: Resources::empty(),
     })?;
     let bytes = match &report.outputs[0].1 {
         Value::Encoded(b) => b.as_ref().clone(),

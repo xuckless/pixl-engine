@@ -21,7 +21,7 @@ use pixl_engine::graph::nodes::text::glyph_outlines::GlyphOutlines;
 use pixl_engine::graph::nodes::text::text_layout::{Frame, TextLayout};
 use pixl_engine::graph::nodes::text::text_shape::TextShape;
 use pixl_engine::graph::query::GraphView;
-use pixl_engine::graph::{Graph, Node, NodeKind, Op, Uid, Value};
+use pixl_engine::graph::{Graph, Node, NodeKind, Op, Resources, Uid, Value};
 use pixl_engine::*;
 
 fn square(side: f32) -> VectorPath {
@@ -245,7 +245,7 @@ fn lowered(curve: &BezierCurve, at: Time) -> f64 {
         nodes: vec![constant],
         outputs: Vec::new(),
     };
-    match GraphView::new(&graph, &resources())
+    match GraphView::new(&graph, &Resources::empty())
         .value(Uid(1), at)
         .unwrap()
     {
@@ -410,7 +410,7 @@ fn lettered(text: &str, more: Node) -> Value {
         ],
         outputs: Vec::new(),
     };
-    let mut res = resources();
+    let mut res = Resources::empty();
     let made = FontData::parse(font::spaced_font(), FontFormat::OpenType, 0).unwrap();
     res.fonts.insert("made".into(), Arc::new(made));
     GraphView::new(&graph, &res).value(uid, Time::ZERO).unwrap()

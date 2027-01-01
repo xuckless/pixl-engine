@@ -19,7 +19,9 @@ use pixl_engine::graph::query::{
     GraphView, HitRender, RectF, SnapLine, artboard_roi, hit_test_bounds, hit_test_exact,
     snap_point,
 };
-use pixl_engine::graph::{Edit, Graph, NodeKind, Output, Rect, Uid, Value, ValueType, apply_edits};
+use pixl_engine::graph::{
+    Edit, Graph, NodeKind, Output, Rect, Resources, Uid, Value, ValueType, apply_edits,
+};
 use pixl_engine::*;
 use serde_json::json;
 
@@ -155,7 +157,7 @@ fn a_network_strokes_its_segments_and_discs_its_junctions() {
 #[test]
 fn an_exact_hit_misses_where_bounds_hit() {
     let graph = fill_graph();
-    let view = GraphView::new(&graph, &resources());
+    let view = GraphView::new(&graph, &Resources::empty());
     let with = HitRender {
         threads: 1,
         limits: None,
@@ -418,7 +420,7 @@ fn an_alias_cycle_is_named_and_a_scope_is_held() {
 
 /// The picture of output 0 of `graph`, with the made font.
 fn rendered(graph: Graph) -> Arc<pixl_engine::graph::ImageValue> {
-    let mut res = resources();
+    let mut res = Resources::empty();
     let font = FontData::parse(font::colour_font(), FontFormat::OpenType, 0).unwrap();
     res.fonts.insert("made".to_string(), Arc::new(font));
     let from = graph.outputs[0].from;

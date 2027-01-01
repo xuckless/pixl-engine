@@ -518,21 +518,6 @@ pub fn parse_retouch(detail: &str, steps: usize) -> RetouchReport {
     RetouchReport { steps: out }
 }
 
-pub fn harness_resources() -> Resources {
-    Resources {
-        stills: std::collections::HashMap::new(),
-        plugins: std::collections::HashMap::new(),
-        frame_sources: std::collections::HashMap::new(),
-        audio_sources: std::collections::HashMap::new(),
-        files: std::collections::HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: std::collections::HashMap::new(),
-        gpu_frames: std::collections::HashMap::new(),
-        meshes: std::collections::HashMap::new(),
-        pixels: std::collections::HashMap::new(),
-    }
-}
-
 pub fn harness_raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, PixlError> {
     use pixl_engine::graph::nodes::pipeline::raw_noise::RawNoise as RawNoiseNode;
     let uid = Uid(1);
@@ -566,7 +551,7 @@ pub fn harness_raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, Pix
         limits,
         cancel,
         cache: None,
-        resources: harness_resources(),
+        resources: Resources::empty(),
     })
     .map_err(|mut e| {
         if let PixlError::InvalidRequest { field, .. } = &mut e

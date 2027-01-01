@@ -13,7 +13,6 @@ use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAn
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1946,18 +1945,7 @@ fn planted(lift: u8) -> Vec<u8> {
 }
 
 fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceReport {
-    let mut resources = Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    };
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(png));
     let decode = Uid(1);
     let analysis = Uid(2);
@@ -2755,18 +2743,7 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
                 })
                 .collect(),
         };
-        let mut resources = Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        };
+        let mut resources = Resources::empty();
         resources
             .files
             .insert("src".into(), Arc::new(textured(300, 200)));

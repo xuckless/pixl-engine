@@ -54,7 +54,7 @@
 #[path = "../tests/common/font.rs"]
 mod font;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -752,16 +752,8 @@ fn grade(ops: Json) -> Res<Graph> {
 fn resources() -> Res<Resources> {
     let font = FontData::parse(font::spaced_font(), FontFormat::OpenType, 0)?;
     Ok(Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
         fonts: [(FONT.to_string(), Arc::new(font))].into(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
+        ..Resources::empty()
     })
 }
 

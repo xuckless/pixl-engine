@@ -59,21 +59,6 @@ fn detail_shape(detail: &str) -> (u32, u32, u8) {
     )
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 fn render_graph(
     graph: Graph,
     outputs: Vec<String>,
@@ -150,7 +135,7 @@ fn mc_encode_f32(
             from: sink_uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("original".into(), std::sync::Arc::new(Vec::new()));
@@ -194,7 +179,7 @@ fn mc_decode_f32(
             from: uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), std::sync::Arc::new(cache.to_vec()));

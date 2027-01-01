@@ -7,8 +7,6 @@
 //! count. The backdrop is a gradient fill, so a pickup sample taken at
 //! the wrong place is a wrong colour, not a silent pass.
 
-use std::collections::HashMap;
-
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::nodes::document::erase_strokes::EraseStrokes;
 use pixl_engine::graph::nodes::document::linear_gradient_fill::LinearGradientFill;
@@ -233,18 +231,7 @@ fn try_render(g: &Graph, roi: Option<Rect>, threads: Threads) -> Result<RenderRe
         limits: None,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        },
+        resources: Resources::empty(),
     })
 }
 

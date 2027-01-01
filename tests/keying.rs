@@ -14,7 +14,7 @@ use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
 use pixl_engine::graph::query::GraphView;
-use pixl_engine::graph::{Graph, NodeKind, Op, Uid, Value};
+use pixl_engine::graph::{Graph, NodeKind, Op, Resources, Uid, Value};
 use pixl_engine::{PixlError, Time};
 
 /// The matte and the colour `kind` makes of one row of linear pixels.
@@ -29,7 +29,7 @@ fn keyed(kind: NodeKind, row: &[[f32; 3]]) -> (Vec<f32>, Vec<f32>) {
         nodes: vec![node(1, source, &[]), node(2, kind, &[("image", 1)])],
         outputs: Vec::new(),
     };
-    let mut res = resources();
+    let mut res = Resources::empty();
     let pixels = CallerPixels {
         width: row.len() as u32,
         height: 1,

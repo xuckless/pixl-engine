@@ -31,7 +31,6 @@ use pixl_engine::graph::render::{
 };
 use pixl_engine::graph::{Graph, Input, Node, NodeKind, Output, Rect, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 const W: usize = 640;
@@ -72,21 +71,6 @@ fn level(x: usize, y: usize, w: usize, h: usize) -> f32 {
         0.6
     } else {
         0.8
-    }
-}
-
-fn resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -150,7 +134,7 @@ fn display_p3_icc() -> &'static [u8] {
                 from: enc,
             }],
         };
-        let mut res = resources();
+        let mut res = Resources::empty();
         res.pixels.insert(
             "px".into(),
             Arc::new(CallerPixels {
@@ -202,7 +186,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut res = resources();
+    let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render_graph(RenderRequest {
         graph,
@@ -408,7 +392,7 @@ fn try_render(
             from: last,
         }],
     };
-    let mut res = resources();
+    let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(tiff.to_vec()));
     let roi = region.map(|r| Rect::new(i64::from(r.x), i64::from(r.y), r.width, r.height));
     let report = render_graph(RenderRequest {

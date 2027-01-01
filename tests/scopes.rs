@@ -37,21 +37,6 @@ fn fixture(name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn measure(at: MeasureAt, domain: AnalysisDomain, scopes: Option<ScopeSpec>) -> Measure {
     Measure {
         at,
@@ -171,7 +156,7 @@ fn pixels(width: u32, height: u32, channels: u8, data: Vec<u8>) -> (Node, Resour
         curves: Vec::new(),
         inputs: Vec::new(),
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "px".into(),
         Arc::new(CallerPixels {
@@ -241,7 +226,7 @@ fn scopes_of_file(
         threads,
         None,
         None,
-        empty_resources(),
+        Resources::empty(),
     )
     .map_err(bare_error)?;
     Ok(stats.scopes.expect("scopes asked for"))
@@ -743,7 +728,7 @@ fn scopes_through_lens(
 ) -> Result<(RenderReport, ImageStats), PixlError> {
     let mut files = HashMap::new();
     files.insert("src".to_string(), Arc::new(png_bytes));
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files = files;
     let decode = Uid(1);
     let lens = Uid(2);

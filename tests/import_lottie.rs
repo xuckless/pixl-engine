@@ -7,7 +7,7 @@ mod import;
 #[path = "common/font.rs"]
 mod font;
 
-use import::{alpha, none, output, picture};
+use import::{alpha, output, picture};
 use pixl_engine::graph::lower::comp::graph_from_comp;
 use pixl_engine::graph::lower::lottie::{
     LottieFont, LottieFonts, LottieImportReport, LottieImportRequest, graph_from_lottie,
@@ -69,7 +69,7 @@ fn a_lottie_repeats_remaps_and_fades() {
             {"ty":"gf","t":1,"o":{"k":100},"s":{"k":[0,0]},"e":{"k":[20,0]},
              "g":{"p":1,"k":{"k":[0,1,1,1,0,0,1,1]}}}]}]}"##,
     );
-    let i = picture(report.graph, none(), Time::ZERO);
+    let i = picture(report.graph, Resources::empty(), Time::ZERO);
     for (x, y, want) in [
         (2, 5, 1.0),
         (8, 5, 2.0 / 3.0),
@@ -99,7 +99,7 @@ fn a_lottie_layer_moves_and_ends() {
     let report = lottie(json);
     let at = |frame: i64| {
         let t = Time::new(frame, 10).unwrap();
-        picture(report.graph.clone(), none(), t)
+        picture(report.graph.clone(), Resources::empty(), t)
     };
     let half = at(5);
     for (x, y, want) in [
@@ -323,7 +323,7 @@ fn a_lottie_draws_what_its_geometry_says() {
     ];
     for (name, layers, frame, probes) in cases {
         let report = lottie(&animation("", &layers));
-        let i = picture(report.graph, none(), Time::new(frame, 10).unwrap());
+        let i = picture(report.graph, Resources::empty(), Time::new(frame, 10).unwrap());
         for (x, y, want) in probes {
             let got = alpha(&i, x, y);
             assert!((got - want).abs() < 2e-3, "{name} ({x}, {y}): {got}");
@@ -340,7 +340,7 @@ fn a_lottie_radial_gradient_starts_at_its_highlight() {
     let fill = r#"{"ty":"gf","t":2,"s":{"k":[10.5,10.5]},"e":{"k":[18.5,10.5]},"h":{"k":50},"g":{"p":2,"k":{"k":[0,0,0,0,1,1,1,1]}}}"#;
     let items = format!("{},{fill}", rect([10, 10], [20, 20], 0));
     let report = lottie(&animation("", &shape("", &items)));
-    let i = picture(report.graph, none(), Time::ZERO);
+    let i = picture(report.graph, Resources::empty(), Time::ZERO);
     let light = |code: f32| ((code + 0.055) / 1.055).powf(2.4);
     let (below, above) = (light(5.0 / 16.0), light(6.0 / 16.0));
     for (x, want) in [(14, 0.0), (10, below + (above - below) / 3.0)] {
@@ -364,7 +364,7 @@ fn a_lottie_text_stands_on_its_baseline() {
     let made = FontData::parse(font::colour_font(), FontFormat::OpenType, 0).unwrap();
     let resources = Resources {
         fonts: [("made".to_string(), Arc::new(made))].into(),
-        ..none()
+        ..Resources::empty()
     };
     let i = picture(report.graph, resources, Time::ZERO);
     for (x, y, want) in [
@@ -390,7 +390,7 @@ fn a_lottie_precomposition_starts_late_and_stretched() {
     let report = lottie(&animation(inner, layer));
     for (frame, want) in [(8, 0.0), (9, 1.0), (12, 1.0), (13, 0.0)] {
         let at = Time::new(frame, 10).unwrap();
-        let i = picture(report.graph.clone(), none(), at);
+        let i = picture(report.graph.clone(), Resources::empty(), at);
         assert_eq!(alpha(&i, 10, 10), want, "frame {frame}");
     }
 }
@@ -645,10 +645,10 @@ fn a_lottie_export_draws_as_its_comp_does() {
     let drawn = output(
         "image",
         graph_from_comp(&comp, &library, Uid(1)).unwrap(),
-        none(),
+        Resources::empty(),
         at,
     );
-    let back = picture(lottie(&exported.json).graph, none(), at);
+    let back = picture(lottie(&exported.json).graph, Resources::empty(), at);
     for (x, y, want) in [
         (18, 10, 0.2),
         (6, 6, 0.5),

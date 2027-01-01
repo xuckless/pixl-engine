@@ -18,7 +18,6 @@ use pixl_engine::graph::{
     render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -344,21 +343,6 @@ fn png_with_icc(
     tagged
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn decode_graph(
     source: FileSource,
     input: InputFormat,
@@ -397,7 +381,7 @@ fn decode_graph(
         limits: None,
         cancel: None,
         cache: None,
-        resources: empty_resources(),
+        resources: Resources::empty(),
     })?;
     match &report.outputs[0].1 {
         Value::Image(img) => Ok(img.clone()),
@@ -406,7 +390,7 @@ fn decode_graph(
 }
 
 fn decode_png_embedded(png: &[u8], threads: u32) -> Result<Vec<f32>, PixlError> {
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(png.to_vec()));
     let src = Uid(1);
     let report = render(RenderRequest {
@@ -660,7 +644,7 @@ fn meta_of_path(path: &str, input: InputFormat) -> Result<Meta, PixlError> {
         limits: None,
         cancel: None,
         cache: None,
-        resources: empty_resources(),
+        resources: Resources::empty(),
     })?;
     match &report.outputs[0].1 {
         Value::Measurement(m) => Ok((**m).downcast_ref::<Meta>().unwrap().clone()),

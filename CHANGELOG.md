@@ -20,6 +20,7 @@
   not published.
 * **Codecs and camera RAW are Cargo features**, with a named set for each platform. A
   format left out of a build is refused by the feature that reads it.
+* **`Resources::empty()`**: resources with nothing under any key.
 * **An example for every port** that runs: a decoder, an encoder, an effect, a model
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.

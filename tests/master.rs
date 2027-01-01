@@ -10,7 +10,6 @@ use pixl_engine::graph::render::{
 };
 use pixl_engine::graph::{Graph, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -433,18 +432,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    };
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));

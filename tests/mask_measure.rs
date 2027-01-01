@@ -13,7 +13,6 @@ use pixl_engine::graph::nodes::planes::mask_raster::MaskRaster;
 use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 
 const W: u32 = 64;
 const H: u32 = 48;
@@ -258,18 +257,7 @@ fn measure_raw(
         limits,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        },
+        resources: Resources::empty(),
     })
     .map_err(bare_error)?;
     match &report.outputs[0].1 {

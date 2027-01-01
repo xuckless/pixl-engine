@@ -20,7 +20,6 @@ use pixl_engine::graph::{
     Value, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 const W: u32 = 96;
@@ -78,21 +77,6 @@ fn image(
         depth,
         data,
         meta: Meta::default(),
-    }
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
     }
 }
 
@@ -199,7 +183,7 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
             from: sink,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "p".into(),
         Arc::new(CallerPixels {
@@ -344,7 +328,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));

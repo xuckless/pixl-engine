@@ -7,8 +7,8 @@ mod import;
 #[path = "common/font.rs"]
 mod font;
 
-use import::{alpha, none, picture};
-use pixl_engine::graph::{ImageValue, NodeKind, Uid};
+use import::{alpha, picture};
+use pixl_engine::graph::{ImageValue, NodeKind, Resources, Uid};
 use pixl_engine::{
     FontData, FontFormat, Limits, PixlError, Resampler, Source, SvgFontFamily, SvgFonts,
     SvgImportReport, SvgImportRequest, SvgSlant, SvgWeightAxis, Time, UnknownFamily, import_svg,
@@ -46,7 +46,7 @@ fn request(source: &str) -> SvgImportRequest {
 
 /// What an import draws.
 fn drawn_svg(report: SvgImportReport) -> Arc<ImageValue> {
-    let mut resources = none();
+    let mut resources = Resources::empty();
     let made = FontData::parse(font::spaced_font(), FontFormat::OpenType, 0).unwrap();
     resources.fonts.insert("f".into(), Arc::new(made));
     picture(report.graph, resources, Time::ZERO)

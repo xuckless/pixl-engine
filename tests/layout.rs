@@ -14,7 +14,7 @@ use pixl_engine::graph::nodes::place::Place;
 use pixl_engine::graph::nodes::still::Still;
 use pixl_engine::graph::nodes::transform3::Transform3;
 use pixl_engine::graph::query::{GraphView, RectF};
-use pixl_engine::graph::{Graph, NodeKind, Rect, Uid, apply_edits};
+use pixl_engine::graph::{Graph, NodeKind, Rect, Resources, Uid, apply_edits};
 use pixl_engine::*;
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ const CROP: Uid = Uid(9000);
 /// One leaf per `(width, height, translate, scale)`, numbered from 1.
 fn scene(pictures: &[(u32, u32, [f64; 2], [f64; 2])]) -> Scene {
     let mut nodes = Vec::new();
-    let mut res = resources();
+    let mut res = Resources::empty();
     for (i, &(w, h, t, s)) in pictures.iter().enumerate() {
         let n = i as u128 + 1;
         let key = n.to_string();
@@ -528,7 +528,7 @@ fn a_text_hugs_its_laid_line() {
         .find(|n| matches!(n.kind, NodeKind::Place(_)))
         .unwrap()
         .uid;
-    let mut res = resources();
+    let mut res = Resources::empty();
     let font = FontData::parse(font::colour_font(), FontFormat::OpenType, 0).unwrap();
     res.fonts.insert("made".to_string(), Arc::new(font));
     let s = Scene {
@@ -774,7 +774,7 @@ fn a_vector_layer_hugs_its_shape_and_lands_in_its_box() {
                 nodes,
                 outputs: Vec::new(),
             },
-            resources: resources(),
+            resources: Resources::empty(),
         };
         let root = frame(
             "f",

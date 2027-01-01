@@ -50,21 +50,6 @@ fn detail_dims(detail: &str) -> (u32, u32, u8) {
     )
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: Default::default(),
-        plugins: Default::default(),
-        frame_sources: Default::default(),
-        audio_sources: Default::default(),
-        files: Default::default(),
-        model_sessions: Vec::new(),
-        fonts: Default::default(),
-        gpu_frames: Default::default(),
-        meshes: Default::default(),
-        pixels: Default::default(),
-    }
-}
-
 fn render_one(graph: Graph, outputs: Vec<String>, resources: Resources) -> RenderReport {
     render(RenderRequest {
         graph,
@@ -101,7 +86,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".to_string(), std::sync::Arc::new(bytes.to_vec()));
@@ -187,7 +172,7 @@ fn decode_any(input: InputFormat, bytes: &[u8]) -> Result<Image, PixlError> {
             from: enc_uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources
         .files
         .insert("src".to_string(), std::sync::Arc::new(bytes.to_vec()));
@@ -305,7 +290,7 @@ fn pixl_icc(space: ColorSpaceRef, channels: u8) -> Vec<u8> {
             from: enc_uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "px".into(),
         std::sync::Arc::new(CallerPixels {
@@ -377,7 +362,7 @@ fn linear_pixlrgb_icc() -> Vec<u8> {
             from: enc_uid,
         }],
     };
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "px".into(),
         std::sync::Arc::new(CallerPixels {

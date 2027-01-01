@@ -19,7 +19,6 @@ use pixl_engine::graph::{
     render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 const RGB_GREY_ICC: &str = "rgb_grey_icc.jpg"; // 48x32 RGB, the Gray profile 'gray built-in'
@@ -140,21 +139,6 @@ fn convert_source_field() -> String {
     format!("nodes[{}].colour", Uid::derive(namespace, "source"))
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 /// A `DecodeFile` of `path` (node uid 1), then one node on its image.
 fn decode_then(
     path: &str,
@@ -206,7 +190,7 @@ fn decode_then(
         limits: None,
         cancel: None,
         cache: None,
-        resources: empty_resources(),
+        resources: Resources::empty(),
     })
 }
 

@@ -14,7 +14,6 @@ use pixl_engine::graph::nodes::pixel_source::{
 use pixl_engine::graph::render::{Placement, RenderRequest, RenderSpan, Resources, render};
 use pixl_engine::graph::{Graph, Input, Node, NodeKind, Output, Uid, Value};
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -212,21 +211,6 @@ fn pq_inverse_eotf(nits: f32) -> f32 {
     ((PQ_C1 + PQ_C2 * y) / (1.0 + PQ_C3 * y)).powf(PQ_M2)
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn decode_linear_as(input: InputFormat, bytes: &[u8], colour: SourceColour) -> Vec<f32> {
     let uid = Uid(1);
     let graph = Graph {
@@ -248,7 +232,7 @@ fn decode_linear_as(input: InputFormat, bytes: &[u8], colour: SourceColour) -> V
             from: uid,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.files.insert("source".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
         graph,
@@ -506,18 +490,7 @@ fn sdr_reference_linear() -> Vec<f32> {
         limits: None,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        },
+        resources: Resources::empty(),
     })
     .unwrap();
     match &report.outputs[0].1 {
@@ -811,18 +784,7 @@ fn linear_expansion_places_white_where_it_is_told() {
                 },
             ],
         };
-        let mut resources = Resources {
-            stills: HashMap::new(),
-            plugins: HashMap::new(),
-            frame_sources: HashMap::new(),
-            audio_sources: HashMap::new(),
-            files: HashMap::new(),
-            model_sessions: Vec::new(),
-            fonts: HashMap::new(),
-            gpu_frames: HashMap::new(),
-            meshes: HashMap::new(),
-            pixels: HashMap::new(),
-        };
+        let mut resources = Resources::empty();
         resources.pixels.insert(
             "px".into(),
             Arc::new(CallerPixels {
@@ -3019,7 +2981,7 @@ fn the_display_tone_map_is_bt2390_from_the_stated_peak() {
     let map = NodeKind::DisplayToneMap(display_tone_map::DisplayToneMap {
         peak: MasterPeak::Nits(1000.0),
     });
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "px".into(),
         Arc::new(CallerPixels {

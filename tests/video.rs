@@ -117,18 +117,7 @@ fn value(nodes: Vec<Node>, at: Time, roi: Rect, threads: u32) -> Value {
         limits: None,
         cancel: None,
         cache: None,
-        resources: Resources {
-            stills: Default::default(),
-            plugins: Default::default(),
-            frame_sources: Default::default(),
-            audio_sources: Default::default(),
-            files: Default::default(),
-            model_sessions: Vec::new(),
-            fonts: Default::default(),
-            gpu_frames: Default::default(),
-            meshes: Default::default(),
-            pixels: Default::default(),
-        },
+        resources: Resources::empty(),
     })
     .unwrap();
     report.outputs[0].1.clone()
@@ -941,7 +930,7 @@ fn a_source_read_through_a_time_map_shows_that_frames_colour() {
         let mut nodes = vec![node(1, read, &[], Vec::new())];
         nodes.extend(map.map(|kind| node(2, kind, &[("source", 1)], curves)));
         let last = nodes[nodes.len() - 1].uid;
-        let mut res = graph::resources();
+        let mut res = Resources::empty();
         res.frame_sources.insert("f".into(), provider.clone());
         let graph = Graph {
             nodes,

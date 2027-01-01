@@ -4,7 +4,7 @@
 #[path = "common/import.rs"]
 mod import;
 
-use import::{alpha, none, output};
+use import::{alpha, output};
 use pixl_engine::graph::lower::convert::Written;
 use pixl_engine::graph::lower::layered_files::{
     LayeredGraph, graph_from_gif, graph_from_psd, graph_from_tiff,
@@ -247,7 +247,7 @@ fn layered(file: &[u8], limits: Option<Limits>) -> Result<LayeredGraph, PixlErro
 fn rendered(read: LayeredGraph) -> Arc<ImageValue> {
     let resources = Resources {
         stills: read.stills.into_iter().collect(),
-        ..none()
+        ..Resources::empty()
     };
     output("image", read.graph, resources, Time::ZERO)
 }
@@ -1010,7 +1010,7 @@ fn a_gif_plays_its_frames() {
     assert_eq!(read.content.notes.len(), 1);
     let resources = Resources {
         stills: read.content.stills.into_iter().collect(),
-        ..none()
+        ..Resources::empty()
     };
     // The middle of each clip, and the codes at (3, 0), (3, 3), (12, 12) and
     // (17, 12); a cleared pixel is `None`.

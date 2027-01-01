@@ -16,7 +16,6 @@ use pixl_engine::graph::{
     Resources, Uid, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -196,21 +195,6 @@ fn encoded(png: &[u8], encode: Encode) -> Vec<u8> {
     };
     let report = convert(req).unwrap();
     written(report)
-}
-
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
 }
 
 fn measure_knobs() -> Measure {
@@ -462,7 +446,7 @@ fn finish_measure(
     bytes: Vec<u8>,
     limits: Option<Limits>,
 ) -> Result<RenderReport, PixlError> {
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
         graph: Graph {
@@ -501,7 +485,7 @@ fn decode_only(
     limits: Option<Limits>,
 ) -> Result<RenderReport, PixlError> {
     let uid = Uid(1);
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
         graph: Graph {
@@ -1364,7 +1348,7 @@ mod models {
     ) -> Result<RenderReport, PixlError> {
         let src = Uid(1);
         let analysis_uid = Uid(2);
-        let mut resources = empty_resources();
+        let mut resources = Resources::empty();
         resources.files.insert("src".into(), Arc::new(bytes));
         render(RenderRequest {
             graph: Graph {

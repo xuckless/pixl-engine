@@ -81,18 +81,7 @@ fn asked(
         limits: None,
         cancel: None,
         cache,
-        resources: Resources {
-            stills: Default::default(),
-            plugins: Default::default(),
-            frame_sources: Default::default(),
-            audio_sources: Default::default(),
-            files: Default::default(),
-            model_sessions: Vec::new(),
-            fonts: Default::default(),
-            gpu_frames: Default::default(),
-            meshes: Default::default(),
-            pixels: Default::default(),
-        },
+        resources: Resources::empty(),
     })?;
     match &report.outputs[0].1 {
         Value::Scene(s) => Ok(s.clone()),

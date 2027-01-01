@@ -203,16 +203,9 @@ fn picture(roi: Option<Rect>) -> Result<Arc<ImageValue>, Box<dyn Error>> {
         cancel: None,
         cache: None,
         resources: Resources {
-            stills: Default::default(),
             plugins: [("fringe".to_string(), fringe)].into(),
-            frame_sources: Default::default(),
-            audio_sources: Default::default(),
-            files: Default::default(),
-            model_sessions: Vec::new(),
-            fonts: Default::default(),
-            gpu_frames: Default::default(),
-            meshes: Default::default(),
             pixels: [("ramp".to_string(), Arc::new(ramp))].into(),
+            ..Resources::empty()
         },
     })?;
     let Value::Image(image) = &report.outputs[0].1 else {

@@ -15,7 +15,6 @@
 
 #![cfg(feature = "gpu")]
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use pixl_engine::Curve as ToneCurve;
@@ -81,21 +80,6 @@ mod models;
 const W: u32 = 16;
 const H: u32 = 12;
 
-fn resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn node(id: u64, kind: NodeKind, inputs: &[(&str, u64)]) -> Node {
     node_curves(id, kind, inputs, Vec::new())
 }
@@ -139,7 +123,7 @@ fn request_at(graph: Graph, placement: Placement, at: Time) -> RenderRequest {
         limits: None,
         cancel: None,
         cache: None,
-        resources: resources(),
+        resources: Resources::empty(),
     }
 }
 

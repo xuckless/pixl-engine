@@ -20,7 +20,6 @@ use pixl_engine::graph::{
     Uid, Value, render,
 };
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -215,21 +214,6 @@ fn write_png(name: &str, img: &Image) -> String {
     path
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
     let uid = Uid(1);
     let graph = Graph {
@@ -248,7 +232,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
             from: uid,
         }],
     };
-    let mut res = empty_resources();
+    let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
         graph,
@@ -1500,7 +1484,7 @@ fn framed_samples(
             limits: None,
             cancel: None,
             cache: None,
-            resources: empty_resources(),
+            resources: Resources::empty(),
         })
         .unwrap_or_else(|e| panic!("{e:?}"));
         let img = match &report.outputs[0].1 {

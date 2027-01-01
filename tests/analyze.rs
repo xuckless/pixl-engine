@@ -27,7 +27,6 @@ use pixl_engine::graph::nodes::pixel_source::{
 };
 use pixl_engine::graph::*;
 use pixl_engine::*;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -126,21 +125,6 @@ fn sum(h: &Histogram) -> u64 {
     h.counts.iter().sum()
 }
 
-fn empty_resources() -> Resources {
-    Resources {
-        stills: HashMap::new(),
-        plugins: HashMap::new(),
-        frame_sources: HashMap::new(),
-        audio_sources: HashMap::new(),
-        files: HashMap::new(),
-        model_sessions: Vec::new(),
-        fonts: HashMap::new(),
-        gpu_frames: HashMap::new(),
-        meshes: HashMap::new(),
-        pixels: HashMap::new(),
-    }
-}
-
 fn bare_error(e: PixlError) -> PixlError {
     match e {
         PixlError::InvalidRequest { field, detail } => {
@@ -208,7 +192,7 @@ fn raw_develop_mode(mode: &RawMode) -> RawDevelopMode {
 
 /// Run `req` as a graph pipeline and return its report and `ImageStats`.
 fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), PixlError> {
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     let mut nodes = Vec::new();
     let mut next = 1u128;
     let mut uid = || {
@@ -919,7 +903,7 @@ fn measure_samples(
     samples: Vec<u16>,
     noise: bool,
 ) -> Result<ImageStats, PixlError> {
-    let mut resources = empty_resources();
+    let mut resources = Resources::empty();
     resources.pixels.insert(
         "px".into(),
         Arc::new(CallerPixels {

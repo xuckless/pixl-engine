@@ -14,7 +14,7 @@ use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
 use pixl_engine::graph::{
-    Graph, NodeKind, Output, Placement, RenderRequest, RenderSpan, Uid, Value, render,
+    Graph, NodeKind, Output, Placement, RenderRequest, RenderSpan, Resources, Uid, Value, render,
 };
 use pixl_engine::{AlignReport, PixlError, Rational, Threads, Time};
 
@@ -44,7 +44,7 @@ fn made(
     frames: &[Arc<CallerPixels>],
     threads: u32,
 ) -> Result<Value, PixlError> {
-    let mut res = resources();
+    let mut res = Resources::empty();
     let mut nodes = Vec::new();
     for (i, frame) in frames.iter().enumerate() {
         let source = NodeKind::PixelSource(PixelSource {

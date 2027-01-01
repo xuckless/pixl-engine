@@ -10,14 +10,14 @@
 #[path = "common/graph.rs"]
 mod graph;
 
-use graph::{node, resources};
+use graph::node;
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
 use pixl_engine::graph::nodes::planes::mask_raster::MaskRaster;
 use pixl_engine::graph::nodes::print::cmyk_separations::CmykSeparations;
 use pixl_engine::graph::nodes::print::plates::{PlateInk, PlatesValue, SpotAlternate, SpotColour};
 use pixl_engine::graph::nodes::print::preflight::{Preflight, ResolutionCheck};
-use pixl_engine::graph::{Graph, Node, NodeKind, Uid, Value};
+use pixl_engine::graph::{Graph, Node, NodeKind, Resources, Uid, Value};
 use pixl_engine::*;
 use std::sync::Arc;
 
@@ -181,7 +181,7 @@ fn run(
     profile: Vec<u8>,
     threads: u32,
 ) -> Result<Value, PixlError> {
-    let mut res = resources();
+    let mut res = Resources::empty();
     for (key, bytes) in [("picture", picture), ("other", other), ("profile", profile)] {
         res.files.insert(key.to_string(), Arc::new(bytes));
     }

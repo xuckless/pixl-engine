@@ -337,16 +337,10 @@ impl GraphBuilder {
             cancel: None,
             cache: None,
             resources: Resources {
-                stills: HashMap::new(),
                 plugins,
-                frame_sources: HashMap::new(),
-                audio_sources: HashMap::new(),
                 files: self.files,
                 model_sessions: sessions,
-                fonts: HashMap::new(),
-                gpu_frames: HashMap::new(),
-                meshes: HashMap::new(),
-                pixels: HashMap::new(),
+                ..Resources::empty()
             },
         })
     }
