@@ -243,6 +243,9 @@ where it says "known".
 | 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
 | 10 | Simulations at 1080p | Particles 53 ms, fluid 483 ms | Not known | Profile |
 | 11 | Files, 24 MP, on the CPU | WebP written in 3.3 s, read in 0.5 s; the others 0.1 to 0.4 s | libwebp's own effort, stated by the caller | Time it at other efforts before anything else |
+| 12 | Heal and clone brushes | 91 ms and 12.5 ms, more with each spot | Known: every spot is done again each frame | Keep the picture under the spot being moved |
+| 13 | A brush over a photo (`smudge`) | 105 ms | Known: the 24 MP source is read again for each new rectangle; the dab is under 2 ms | Read a source once |
+| 14 | A live grade of twelve ops (`photo_live`) | 114 ms at 2160x1440, 26 at half | Not known; half of it is outside the nodes | Profile |
 
 **Written, not timed yet:** Photoshop's gestures (a mask painted, a layer moved, faded
 and reblended, liquify, heal, clone, smudge, type); video scrubbed, played under a
