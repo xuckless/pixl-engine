@@ -2140,8 +2140,8 @@ mod tests {
         // 72 × 72 × 2 a sheet: past one thread's run.
         let scene = two_sheets(&grid(72, 3.0, -5.0, 1.0));
         let all = 2 * 2 * 72 * 72;
-        // Nothing is clipped at a far of 9; 4.5 cuts the solid sheet.
-        for (name, far) in [("whole", 9.0), ("clipped", 4.5)] {
+        // Nothing is clipped at a far of 9; 4.49 cuts the solid sheet between corners.
+        for (name, far) in [("whole", 9.0), ("clipped", 4.49)] {
             let one = on_device(&scene, &camera(0.0, far), 1, false);
             let eight = on_device(&scene, &camera(0.0, far), 8, false);
             assert!(one.views[0].words == eight.views[0].words, "{name}");

@@ -2808,6 +2808,13 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
             [0, 1, 2].map(|c| (0.2 + 0.6 * noise(x, y, c)) as f32)
         })
         .collect();
+    // One picture: another of the same samples is another input.
+    let pixels = Arc::new(CallerPixels {
+        width: w,
+        height: h,
+        channels: 3,
+        samples: PixelSamples::F32(samples),
+    });
     // Each step copies from where the next one writes, so order shows; the
     // second solves a membrane.
     let step = |k: usize| {
@@ -2847,12 +2854,7 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
         let mut resources = Resources::empty();
         resources.pixels.insert(
             "px".into(),
-            Arc::new(CallerPixels {
-                width: w,
-                height: h,
-                channels: 3,
-                samples: PixelSamples::F32(samples.clone()),
-            }),
+            Arc::clone(&pixels),
         );
         let report = pixl_engine::graph::render(RenderRequest {
             graph: Graph {
