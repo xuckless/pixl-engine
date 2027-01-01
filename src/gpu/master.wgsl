@@ -396,7 +396,8 @@ fn ic_reach(at: u32, v: vec3<f32>, floor: f32) -> f32 {
 // luminance, so the device's check refuses it as the CPU's does.
 fn ic_colour(c: vec4<f32>) -> vec3<f32> {
     if (c.w == 0.0) {
-        let inf = bitcast<f32>(0x7f800000u);
+        // No constant: WGSL refuses an infinity it can see.
+        let inf = opaque(3.4e38) * 2.0;
         return vec3<f32>(inf, inf, inf);
     }
     return c.xyz;
