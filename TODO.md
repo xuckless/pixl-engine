@@ -222,6 +222,8 @@ where it says "known".
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
 | 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
+| 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
+| 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
@@ -382,6 +384,7 @@ Locked 2026-12-14 and 15:
 | D39 | **Formulas follow their proofs.** A change to a proved formula changes the proof with it, and a new one is proved |
 | D40 | **After going public: the GPU tested, 0.23.0, then music, vector export and the host's own effects, then 1.0. Apps are built in their own projects** (2026-12-30). This ends "no new features until the release" of 2026-12-27 |
 | D46 | **The order is M1, 0.24.0, the 2D and 3D gaps, then M5's sessions timed on the development PC; M4 after them. No song, illustration or effect is made to try the engine out: that comes later** (the owner, 2026-12-31). Replaces D40's order |
+| D47 | **What M5 finds slow is fixed for quality and speed together, then timed again.** Where speed would cost quality, the graph gets a fast path beside the exact one (the owner, 2026-12-31) | The caller states which it wants and the report says which ran: never a silent fallback. The exact path stays the oracle |
 | D41 | **A release is the source and one C library for each platform**, on GitHub (the owner, 2026-12-30) |
 | D42 | **Rust and C are what PIXL supplies** (the owner, 2026-12-30). A Node wrapper over C comes later |
 | D43 | **CI is the minimum** (the owner, 2026-12-30): one Linux check on a pull request, the wiki, and the libraries by hand for a release. Nothing is added without the owner |

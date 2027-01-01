@@ -1104,9 +1104,9 @@ fn comp() -> Res<Graph> {
         json!({"Vector": {"path": path(vec![blob(x, y, 500.0)]), "fill": {"Solid": colour},
             "stroke": stroke(20.0)}})
     };
-    let soft = json!({"Adjustment": {"layer": {"name": "blur", "enabled": true, "mask": radial_mask(),
-        "opacity": 1.0, "blend": {"mode": "Normal", "space": "LinearWorking"},
-        "stages": [{"space": "LinearWorking", "ops": [{"GaussianBlur": {"sigma": 12.0}}]}]}}});
+    let haze = json!({"Gradient": {"from": [0.8, 0.8, 0.9], "to": [0.2, 0.2, 0.3],
+        "start": [0.0, 1.0], "end": [0.0, 0.0]}});
+    let veil = json!({"mask": radial_mask(), "opacity": 0.3});
     let gradient = json!({"Gradient": {"from": [0.1, 0.1, 0.2], "to": [0.4, 0.3, 0.2],
         "start": [0.0, 0.0], "end": [1.0, 1.0]}});
     let at_rest = |name: &str, layer: Json| of(name, layer, Json::Null, Json::Null);
@@ -1144,7 +1144,7 @@ fn comp() -> Res<Graph> {
             12.0,
         ),
         move_of("inset", layer(picture, inset), [0.0, 0.0], [-200.0, -300.0]),
-        at_rest("blur", layer(soft, json!({}))),
+        at_rest("haze", layer(haze, veil)),
         at_rest("spot", layer(warm, spot)),
         spin("front", front, [-300.0, 0.0], [300.0, 0.0], 45.0),
         move_of("title", layer(title, json!({})), [0.0, 0.0], [0.0, 900.0]),
@@ -1841,7 +1841,7 @@ fn photo_frames(mut host: Host, scale: Rational) -> Res<Ready> {
             {"Sharpen": {"amount": 0.8, "radius": 1.0, "detail": 0.5, "masking": 0.3}},
             {"Grain": {"amount": 0.2, "size": 0.001, "roughness": 0.5, "seed": 7,
                 "response": "Midtones", "chroma": {"amount": 0.2, "size": 2.0}}},
-            masked(json!({"GaussianBlur": {"sigma": 4.0}})),
+            masked(json!({"GaussianBlur": {"sigma": 3.0}})),
             masked(json!({"LocalContrast": {"amount": 0.4, "radius": 0.005, "midtones": 0.0}}))]}},
             [["image", FIRST + 2]]],
     ]))?;
