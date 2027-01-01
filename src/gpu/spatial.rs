@@ -489,13 +489,12 @@ impl Planner<'_> {
             self.edge_ramp(smooth, tmp, ramp);
         }
         self.push(
-            Kernel::SharpenPlane,
+            Kernel::SharpenAdd,
             words(
-                &[self.pixels, l, blurred, tmp, u32::from(masked), blurred],
+                &[self.pixels, l, blurred, tmp, u32::from(masked)],
                 bits(&[s.amount, limit]),
             ),
         );
-        self.mix(blurred, EVERY, [1.0, 1.0, 0.0]);
         Ok(detail::sharpen_line(s))
     }
 

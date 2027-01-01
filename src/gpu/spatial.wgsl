@@ -88,19 +88,15 @@ fn plane_mix(i: u32) {
     }
 }
 
-// Sharpen's change: the detail above the blur under the halo limiter, times
-// the edge mask when there is one. p: [n, L, blurred, mask, masked, dst,
-// amount, limit].
-@compute @workgroup_size(256)
-fn sharpen_plane(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = pixel_index(gid, groups);
-    if (i >= p[0]) {
-        return;
-    }
-    let hp = planes[p[1] + i] - planes[p[2] + i];
-    let x = hp / word(7u);
-    let m = select(1.0, planes[p[3] + i], p[4] == 1u);
-    planes[p[5] + i] = word(6u) * m * hp / sqrt(1.0 + x * x);
+// Sharpen's change added to every channel: the detail above the blur under
+// the halo limiter, times the edge mask when there is one.
+// p: [n, L, blurred, mask, masked, amount, limit].
+fn sharpen_add(i: u32) {
+    let hp = planes[p[op_at + 1u] + i] - planes[p[op_at + 2u] + i];
+    let x = hp / word(op_at + 6u);
+    let m = select(1.0, planes[p[op_at + 3u] + i], p[op_at + 4u] == 1u);
+    let d = word(op_at + 5u) * m * hp / sqrt(1.0 + x * x);
+    pixel = fx_add(pixel, vec3<f32>(d, d, d));
 }
 
 // LocalContrast on the guided filter's box-averaged coefficients.

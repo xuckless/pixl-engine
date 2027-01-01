@@ -1085,7 +1085,11 @@ counters come back with whatever is read next, never on their own.
   is made on that input's own buffer. Its pointwise kernels are functions
   of one pixel, and neighbouring ones are run by the generated `chain`
   entry: one dispatch, a record an op, whichever node each came from. A
-  kernel that reads its neighbours ends the chain.
+  kernel that reads its neighbours ends the chain. Records that use the
+  scratch share a pass where each meets only its own pixel's element of
+  the planes it names, and what one writes no other thread of the pass
+  reads or writes (`Touch`): a plane at the same offset, or a picture's
+  pixels or more apart.
 - *One dispatch for a run of moved layers.* A `Place` read only by a
   `Composite` as its `over`, laid on a picture with no mask, both on the
   device, is a *stamp* where validation is off: it is not made by itself

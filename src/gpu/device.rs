@@ -15,7 +15,7 @@ use super::mirror::{self, Pipe};
 use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
-    Graded, Kernel, Program, Scratchpad, Step, Then, Touch, Way, grid, reword,
+    Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
@@ -748,7 +748,8 @@ struct Chain {
     /// `None` works in place.
     from: Option<(Arc<GpuBuffer>, bool)>,
     pixels: u32,
-    touch: Touch,
+    /// What its records touch of the scratch.
+    spans: Vec<Span>,
     names: Vec<&'static str>,
     words: Vec<u32>,
 }
@@ -1338,11 +1339,14 @@ impl Recorder {
                         format!("{} is not over its picture's pixels", step.kernel.name()),
                     ));
                 }
+                let spans = touch.spans(&step.words);
                 let mut chain = match self.open.take() {
                     Some(Open::Chain(c))
                         if Arc::ptr_eq(&c.on, on)
                             && c.pixels == pixels
-                            && touch.follows(c.touch) =>
+                            && !spans
+                                .iter()
+                                .any(|s| c.spans.iter().any(|p| s.clashes(*p, pixels))) =>
                     {
                         c
                     }
@@ -1353,13 +1357,13 @@ impl Recorder {
                             on: on.clone(),
                             from: None,
                             pixels,
-                            touch: Touch::Nothing,
+                            spans: Vec::new(),
                             names: Vec::new(),
                             words: Vec::new(),
                         }
                     }
                 };
-                chain.touch = chain.touch.and(touch);
+                chain.spans.extend(spans);
                 chain.names.push(step.kernel.name());
                 let record = [
                     step.kernel.index() as u32,
@@ -1439,7 +1443,7 @@ impl Recorder {
                 on: on.clone(),
                 from: Some((source.clone(), alpha)),
                 pixels,
-                touch: Touch::Nothing,
+                spans: Vec::new(),
                 names: Vec::new(),
                 words: Vec::new(),
             }));
