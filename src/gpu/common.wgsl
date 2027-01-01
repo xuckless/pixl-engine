@@ -355,3 +355,44 @@ fn add64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
     let lo = a.x + b.x;
     return vec2<u32>(lo, a.y + b.y + select(0u, 1u, lo < a.x));
 }
+
+// `a + b` of 96-bit two's complement, low limb first.
+fn i96_add(a: vec3<u32>, b: vec3<u32>) -> vec3<u32> {
+    let lo = a.x + b.x;
+    let c0 = u32(lo < a.x);
+    let mid = a.y + b.y;
+    let c1 = u32(mid < a.y);
+    let mid2 = mid + c0;
+    let c2 = u32(mid2 < mid);
+    return vec3<u32>(lo, mid2, a.z + b.z + c1 + c2);
+}
+
+// A stretch of a running sum along a row, one sample a thread of a group
+// (`feather.wgsl`'s `pass_x`, `dehaze.wgsl`'s `box_rows`): the threads are
+// neighbouring samples, so what they read and write lies together. A 64-bit
+// sum is the low two limbs of a 96-bit one.
+var<workgroup> stretch: array<vec3<u32>, 256>;
+
+// `stretch[j]` becomes the sum of `stretch[0..=j]`, by sixteens: sixteen
+// threads sum a block each, one sums the blocks' totals, then each thread
+// adds the total of the blocks before its own. Every thread of the group
+// calls it, and may read the whole of `stretch` when it returns.
+fn prefix_stretch(j: u32) {
+    if (j < 16u) {
+        for (var k = 16u * j + 1u; k < 16u * j + 16u; k++) {
+            stretch[k] = i96_add(stretch[k - 1u], stretch[k]);
+        }
+    }
+    workgroupBarrier();
+    if (j == 0u) {
+        for (var k = 31u; k < 256u; k += 16u) {
+            stretch[k] = i96_add(stretch[k - 16u], stretch[k]);
+        }
+    }
+    workgroupBarrier();
+    // A block's last sample holds its total already, and is only read here.
+    if (j >= 16u && j % 16u != 15u) {
+        stretch[j] = i96_add(stretch[(j & 0xf0u) - 1u], stretch[j]);
+    }
+    workgroupBarrier();
+}
