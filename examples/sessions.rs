@@ -1527,7 +1527,8 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
     let mut retired = Vec::with_capacity(turns);
     let step: Step = Box::new(move |i| {
         retired.extend(runtime.retired());
-        if i > 0 && i % per_second == 0
+        if i > 0
+            && i % per_second == 0
             && let Some(program) = next.next()
         {
             runtime
