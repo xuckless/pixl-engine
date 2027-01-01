@@ -1571,16 +1571,28 @@ pub(crate) struct DeviceMirror {
     pub of: Arc<Tree>,
 }
 
-/// The scene from one lens point: its lights, its triangles
-/// ([`TRIANGLE_WORDS`] each), the normals and texture points of the clipped
-/// ones, then for each tile where its solid entries start and where its blended
-/// ones do (and the last tile's end), the entries' boxes (a word each) and the
-/// entries ([`ENTRY_WORDS`] each); then, where shadows are thrown,
-/// each light's first map and how many it has, and each map's view
+/// The scene from one lens point, as one buffer of `len` words: its lights,
+/// its triangles ([`TRIANGLE_WORDS`] each), the normals and texture points of
+/// the clipped ones, then for each tile where its solid entries start and where
+/// its blended ones do (and the last tile's end), the entries' boxes (a word
+/// each) and the entries ([`ENTRY_WORDS`] each); then, where shadows are
+/// thrown, each light's first map and how many it has, and each map's view
 /// ([`shadow::view_words`]); last, the world way through the rectangle's
-/// corner and what it gains a pixel right and a pixel down.
+/// corner and what it gains a pixel right and a pixel down. The host writes
+/// `head` and `tail`; the boxes and entries between them are made on the device
+/// from `made`, `starts` and `listed` (`ops/scene_expand.wgsl`).
 pub(crate) struct DeviceView {
-    pub words: Vec<u32>,
+    /// The buffer's words up to its boxes.
+    pub head: Vec<u32>,
+    /// Its words past its entries.
+    pub tail: Vec<u32>,
+    /// Each triangle's [`MADE_WORDS`].
+    pub made: Vec<u32>,
+    /// `head`'s tile starts, and the end.
+    pub starts: Vec<u32>,
+    /// The triangle of each entry.
+    pub listed: Vec<u32>,
+    pub len: usize,
     pub lights: u32,
     pub lists: u32,
     pub boxes: u32,
@@ -1605,6 +1617,12 @@ const TRIANGLE_WORDS: usize = 18;
 /// then their slopes. Its box of pixels in the tile and which edges it owns lie
 /// apart, so a walk reads only those until a pixel is in one.
 const ENTRY_WORDS: usize = 10;
+/// What a triangle's boxes and entries are made from (`ops/scene_expand.wgsl`):
+/// the edges it owns (bits 0 to 2) and whether its back is seen (bit 3); the
+/// first and last pixel of its box across, then down, from the view
+/// rectangle's corner and kept to its tiles; its screen corners from that
+/// corner, x then y, each a double-single.
+pub(crate) const MADE_WORDS: usize = 17;
 /// A traced triangle: its material, its number, whether only its front is met,
 /// its corners and [`SURFACE_WORDS`].
 const LEAF_WORDS: usize = 12 + SURFACE_WORDS;
@@ -2016,15 +2034,12 @@ fn device_view<T: Sync>(
             "its triangles and tile lists are more than the device binds; render a smaller region or on the CPU",
         ));
     }
-    let mut words = vec![0u32; end + tail.len()];
-    let (head, rest) = words.split_at_mut(surfaces);
-    let (to_lights, records) = head.split_at_mut(lamps.len());
+    let mut head = vec![0u32; boxes];
+    let (to_records, starts) = head.split_at_mut(lists);
+    starts.copy_from_slice(&bins.starts);
+    let (to_records, own) = to_records.split_at_mut(surfaces);
+    let (to_lights, records) = to_records.split_at_mut(lamps.len());
     to_lights.copy_from_slice(&lamps);
-    let (own, rest) = rest.split_at_mut(lists - surfaces);
-    let (starts, rest) = rest.split_at_mut(boxes - lists);
-    let (boxed, rest) = rest.split_at_mut(entries - boxes);
-    let (listing, to_tail) = rest.split_at_mut(end - entries);
-    to_tail.copy_from_slice(&tail);
 
     par::for_each_run_min(
         records,
@@ -2068,57 +2083,45 @@ fn device_view<T: Sync>(
             *to = word;
         }
     }
-    starts.copy_from_slice(&bins.starts);
     let across = rect.width.div_ceil(TILE);
-    // `write` with the triangle of each entry of `n` on and its tile's corner.
-    let starts = bins.starts.as_chunks::<2>().0;
-    let each = |n: usize, count: usize, write: &mut dyn FnMut(usize, u32, [f64; 2])| {
-        // The tile the run begins in: the last that starts by its first entry.
-        let mut k = starts.partition_point(|t| t[0] as usize <= n) - 1;
-        for (to, n) in (n..n + count).enumerate() {
-            while n >= bins.starts[2 * k + 2] as usize {
-                k += 1;
-            }
-            let corner = [
-                (rect.x + i64::from(k as u32 % across * TILE)) as f64,
-                (rect.y + i64::from(k as u32 / across * TILE)) as f64,
-            ];
-            write(to, bins.listed[n], corner);
-        }
-    };
-    par::for_each_run_min(boxed, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-        each(first, run.len(), &mut |to, i, tile| {
-            let t = &tris[i as usize];
-            let owns = (0..3).fold(0, |bits, k| {
-                bits | u32::from(Edge::of(t, EDGES[k]).owns()) << k
-            });
-            // The pixels `TileCx::seen` walks for it, kept to the tile.
-            let [x0, y0, x1, y1] = t.bounds();
-            let inside = |v: f64, from: f64| (v - from).clamp(0.0, f64::from(TILE - 1)) as u32;
-            run[to] = inside(x0.floor(), tile[0])
-                | inside(x1.ceil() - 1.0, tile[0]) << 4
-                | inside(y0.floor(), tile[1]) << 8
-                | inside(y1.ceil() - 1.0, tile[1]) << 12
-                | owns << 16;
-        });
-    });
+    // The last pixel of the tiles, across and down.
+    let last = [across, rect.height.div_ceil(TILE)].map(|n| f64::from(n * TILE - 1));
+    let mut made = vec![0u32; tris.len * MADE_WORDS];
     par::for_each_run_min(
-        listing,
-        ENTRY_WORDS,
+        &mut made,
+        MADE_WORDS,
         par::MIN_UNITS_PER_RUN,
         threads,
         |first, run| {
-            let places = run.as_chunks_mut::<ENTRY_WORDS>().0;
-            each(first, places.len(), &mut |to, i, tile| {
-                let edges = EDGES.map(|e| Edge::of(&tris[i as usize], e));
-                let entry = [i]
+            let places = run.as_chunks_mut::<MADE_WORDS>().0;
+            for (to, t) in places.iter_mut().zip(tris.onward(first)) {
+                let owns = (0..3).fold(0, |bits, k| {
+                    bits | u32::from(Edge::of(t, EDGES[k]).owns()) << k
+                });
+                // The pixels `TileCx::seen` walks for it.
+                let [x0, y0, x1, y1] = t.bounds();
+                let pixel = |v: f64, from: i64, last: f64| {
+                    (v - from as f64).clamp(0.0, last) as u32
+                };
+                let held = [
+                    owns | u32::from(t.area > 0.0) << 3,
+                    pixel(x0.floor(), rect.x, last[0]),
+                    pixel(x1.ceil() - 1.0, rect.x, last[0]),
+                    pixel(y0.floor(), rect.y, last[1]),
+                    pixel(y1.ceil() - 1.0, rect.y, last[1]),
+                ];
+                let corners = t
+                    .xy
                     .into_iter()
-                    .chain(floats(edges.iter().map(|e| e.at(tile))))
-                    .chain(floats(edges.iter().flat_map(|e| [e.x, e.y])));
-                for (to, word) in places[to].iter_mut().zip(entry) {
+                    .flat_map(|[x, y]| [x - rect.x as f64, y - rect.y as f64])
+                    .flat_map(|v| {
+                        let hi = v as f32;
+                        [hi.to_bits(), ((v - f64::from(hi)) as f32).to_bits()]
+                    });
+                for (to, word) in to.iter_mut().zip(held.into_iter().chain(corners)) {
                     *to = word;
                 }
-            });
+            }
         },
     );
     let shadows = match thrown.is_empty() {
@@ -2126,16 +2129,19 @@ fn device_view<T: Sync>(
         false => end as u32,
     };
     let rays = (end + ways) as u32;
-    let lists = lists as u32;
-    let (boxes, entries) = (boxes as u32, entries as u32);
     Ok(DeviceView {
-        words,
+        len: end + tail.len(),
+        head,
+        tail,
+        made,
+        starts: bins.starts,
+        listed: bins.listed,
         shadows,
         rays,
         lights: lights.len() as u32,
-        lists,
-        boxes,
-        entries,
+        lists: lists as u32,
+        boxes: boxes as u32,
+        entries: entries as u32,
         across,
         perspective: p.perspective,
         to_eye: match p.perspective {
@@ -2543,8 +2549,9 @@ impl TileCx<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::gpu::ds;
     use crate::graph::nodes::scene::primitives::Primitive;
     use crate::graph::value::{
         DepthOfField, FarPlane, FieldOfView, OrthographicDepth, Projection, Referred, SceneMaps,
@@ -2759,13 +2766,14 @@ mod tests {
     fn on_device(
         scene: &SceneValue,
         camera: &CameraValue,
+        rect: Rect,
         threads: u32,
         held: bool,
     ) -> DeviceScene {
         device(
             scene,
             camera,
-            camera.frame,
+            rect,
             SamplePattern::Centre,
             Shadows::None,
             Reflections::None,
@@ -2796,24 +2804,24 @@ mod tests {
         let scene = two_sheets(&mesh);
         let all = 2 * 2 * 72 * 72;
         // Nothing is clipped at a far of 9; 4.49 cuts the solid sheet between corners.
+        let frame = camera(0.0, 9.0).frame;
         for (name, far) in [("whole", 9.0), ("clipped", 4.49)] {
-            let one = on_device(&scene, &camera(0.0, far), 1, false);
-            let eight = on_device(&scene, &camera(0.0, far), 8, false);
-            assert!(one.views[0].words == eight.views[0].words, "{name}");
+            let one = on_device(&scene, &camera(0.0, far), frame, 1, false);
+            let eight = on_device(&scene, &camera(0.0, far), frame, 8, false);
+            let [a, b] = [&one.views[0], &eight.views[0]]
+                .map(|v| [&v.head, &v.tail, &v.made, &v.starts, &v.listed]);
+            assert!(a == b, "{name}");
             assert!(one.faces == eight.faces, "{name}");
             assert_eq!(one.faces.len(), all * SURFACE_WORDS, "{name}");
-            let moved = on_device(&scene, &camera(0.25, far), 8, false);
+            let moved = on_device(&scene, &camera(0.25, far), frame, 8, false);
             assert!(moved.faces == one.faces, "{name}: moved");
             assert!(
-                on_device(&scene, &camera(0.25, far), 8, true)
+                on_device(&scene, &camera(0.25, far), frame, 8, true)
                     .faces
                     .is_empty()
             );
-            let words = &one.views[0].words;
-            let end = words[one.views[0].lists as usize..one.views[0].entries as usize]
-                .last()
-                .copied()
-                .unwrap();
+            let words = &one.views[0].head;
+            let end = one.views[0].starts.last().copied().unwrap();
             assert!(end > 0, "{name}");
             // Records, then the clipped ones' own surfaces, up to the lists.
             let three = Threads::Scoped(3);
@@ -3036,9 +3044,9 @@ mod tests {
             };
             let mut scene = two_sheets(&mesh);
             scene.nodes.truncate(1);
-            let on = on_device(&scene, &camera, 1, false);
+            let on = on_device(&scene, &camera, camera.frame, 1, false);
             let view = &on.views[0];
-            let words = &view.words;
+            let words = expanded(view);
             let float = |at: usize| f32::from_bits(words[at]);
             for (y, x) in (0..48u32).flat_map(|y| (0..48u32).map(move |x| (y, x))) {
                 let list = view.lists as usize + 2 * (y / 16 * view.across + x / 16) as usize;
@@ -3069,6 +3077,244 @@ mod tests {
                     assert_eq!(covered, inside, "{name}: {q:?}");
                 }
             }
+        }
+    }
+
+    /// `ops/scene_expand.wgsl` in Rust f32: a view's whole buffer.
+    fn expanded(view: &DeviceView) -> Vec<u32> {
+        let mut words = view.head.clone();
+        words.resize(view.len - view.tail.len(), 0);
+        words.extend(&view.tail);
+        let tiles = view.starts.len() / 2;
+        let float = |at: usize| f32::from_bits(view.made[at]);
+        for (n, &tri) in view.listed.iter().enumerate() {
+            let k = (0..tiles)
+                .rfind(|&k| view.starts[2 * k] as usize <= n)
+                .unwrap();
+            let tile = [k as u32 % view.across, k as u32 / view.across].map(|t| t * TILE);
+            let made = MADE_WORDS * tri as usize;
+            let flags = view.made[made];
+            words[view.boxes as usize + n] = (0..4).fold((flags & 7) << 16, |held, i| {
+                let pixel = view.made[made + 1 + i] as i32 - tile[i / 2] as i32;
+                held | (pixel.clamp(0, 15) as u32) << (4 * i)
+            });
+            let entry = view.entries as usize + ENTRY_WORDS * n;
+            words[entry] = tri;
+            let s = if flags & 8 == 0 { -1.0f32 } else { 1.0 };
+            let [qx, qy] = tile.map(|v| [v as f32, 0.0]);
+            let neg = |a: [f32; 2]| a.map(|v| -v);
+            for e in 0..3 {
+                let [a, b] = [1, 2].map(|k| {
+                    let at = made + 5 + 4 * ((e + k) % 3);
+                    [0, 2].map(|c| [float(at + c), float(at + c + 1)])
+                });
+                let x = ds::add(b[1], neg(a[1])).map(|v| v * -s);
+                let y = ds::add(b[0], neg(a[0])).map(|v| v * s);
+                let dx = ds::add(qx, neg(a[0]));
+                let dy = ds::add(qy, neg(a[1]));
+                words[entry + 1 + e] = ds::add(ds::mul(y, dy), ds::mul(x, dx))[0].to_bits();
+                words[entry + 4 + 2 * e] = x[0].to_bits();
+                words[entry + 5 + 2 * e] = y[0].to_bits();
+            }
+        }
+        words
+    }
+
+    /// A view made to try the entries' arithmetic, and what the CPU's f64
+    /// makes of it.
+    pub(crate) struct EntryCase {
+        pub name: &'static str,
+        pub view: DeviceView,
+        /// Corners at integer and half pixels: every word is the CPU's.
+        exact: bool,
+        /// Each entry's box word, triangle, and nine values as f64 has them,
+        /// each with the size of the terms it is summed from.
+        want: Vec<(u32, u32, [[f64; 2]; 9])>,
+    }
+
+    impl EntryCase {
+        /// `words`, the view's buffer after its entries are made, against
+        /// `Edge::of`'s: each value the CPU's f32, one ulp off it, or within
+        /// 1e-13 of its terms.
+        pub(crate) fn check(&self, words: &[u32]) {
+            let name = self.name;
+            for (n, (held, tri, values)) in self.want.iter().enumerate() {
+                let at = self.view.entries as usize + ENTRY_WORDS * n;
+                assert_eq!(
+                    (words[self.view.boxes as usize + n], words[at]),
+                    (*held, *tri),
+                    "{name}: entry {n}"
+                );
+                for (k, &[v, size]) in values.iter().enumerate() {
+                    let (got, want) = (f32::from_bits(words[at + 1 + k]), v as f32);
+                    let near = !self.exact
+                        && (got.next_up() == want
+                            || got.next_down() == want
+                            || (f64::from(got) - v).abs() <= 1e-13 * size);
+                    assert!(got == want || near, "{name}: entry {n}.{k}: {got} for {v}");
+                }
+            }
+        }
+    }
+
+    /// Scattered, tiny, huge and sliver triangles, and two that share an edge
+    /// through pixel centres, seen flat.
+    pub(crate) fn entry_cases() -> Vec<EntryCase> {
+        let mut seed = 1u32;
+        // In `-1..1`, of all of f32's bits.
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 7) as f32 / (1u32 << 24) as f32 - 1.0
+        };
+        let mut many = |n: usize, shape: &dyn Fn([f32; 6]) -> [[f32; 2]; 3]| {
+            (0..n)
+                .map(|_| shape(std::array::from_fn(|_| noise())))
+                .collect::<Vec<_>>()
+        };
+        // Corners on screen, in world units from the frame's middle.
+        let scattered = many(300, &|r| {
+            [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]]].map(|[x, y]| [60.0 * x, 45.0 * y])
+        });
+        let tiny = many(300, &|r| {
+            let at = [40.0 * r[0], 25.0 * r[1]];
+            [[0.0, 0.0], [r[2], r[3]], [r[4], r[5]]]
+                .map(|[x, y]| [at[0] + 1e-3 * x, at[1] + 1e-3 * y])
+        });
+        let huge = many(40, &|r| {
+            [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]]]
+                .map(|[x, y]| [16_000.0 * x, 16_000.0 * y])
+        });
+        let slivers = many(100, &|r| {
+            let a = [50.0 * r[0], 35.0 * r[1]];
+            let b = [50.0 * r[2], 35.0 * r[3]];
+            let c = [0, 1].map(|i| (a[i] + b[i]) / 2.0 + 1e-3 * r[4 + i]);
+            [a, b, c]
+        });
+        // A unit a pixel, so halves stay halves; the first two share the
+        // diagonal of a square.
+        let mut halves = vec![
+            [[-40.0, -24.0], [-8.0, 8.0], [-40.0, 8.0]],
+            [[-40.0, -24.0], [-8.0, -24.0], [-8.0, 8.0]],
+        ];
+        halves.extend(many(100, &|r| {
+            [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]]]
+                .map(|[x, y]| [(90.0 * x).round() / 2.0, (60.0 * y).round() / 2.0])
+        }));
+        let frame = Rect::new(0, 0, 96, 64);
+        // A height that is no binary fraction gives coordinates every bit.
+        let odd = 61.3;
+        [
+            ("scattered", scattered.clone(), odd, frame, false),
+            ("a region", scattered, odd, Rect::new(5, 7, 50, 40), false),
+            ("tiny", tiny, odd, frame, false),
+            ("huge", huge, odd, frame, false),
+            ("slivers", slivers, odd, frame, false),
+            ("halves", halves, 64.0, frame, true),
+        ]
+        .into_iter()
+        .map(|(name, corners, height, rect, exact)| {
+            let positions: Vec<[f32; 3]> = corners
+                .iter()
+                .flatten()
+                .map(|&[x, y]| [x, y, -5.0])
+                .collect();
+            let mesh = MeshGeometry {
+                normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+                uvs: vec![[0.0; 2]; positions.len()],
+                second_uvs: Vec::new(),
+                indices: (0..positions.len() as u32).collect(),
+                positions,
+                skin: Vec::new(),
+                targets: Vec::new(),
+            };
+            let mut scene = two_sheets(&mesh);
+            scene.nodes.truncate(1);
+            let mut camera = camera(0.0, 9.0);
+            camera.frame = frame;
+            camera.projection = Projection::Orthographic {
+                height,
+                depth: OrthographicDepth::Unclipped,
+            };
+            let mut on = on_device(&scene, &camera, rect, 3, false);
+            let view = on.views.remove(0);
+            let three = Threads::Scoped(3);
+            let (mats, draws) = gather(&scene, &three, texels).unwrap();
+            let p = camera.projector([0.0, 0.0]).unwrap();
+            let tris = triangles(&draws, &mats, &p, rect, &three);
+            let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
+            assert!(view.listed == bins.listed && !bins.listed.is_empty(), "{name}");
+            let from = [rect.x as f64, rect.y as f64];
+            let want = (0..tile_count(rect))
+                .flat_map(|k| bins.tile(k).iter().map(move |&i| (k, i)))
+                .map(|(k, i)| {
+                    let r = tile_rect(rect, k);
+                    let corner = [r.x as f64, r.y as f64];
+                    let t = &tris[i as usize];
+                    let edges = EDGES.map(|e| Edge::of(t, e));
+                    let [x0, y0, x1, y1] = t.bounds();
+                    let inside =
+                        |v: f64, from: f64| (v - from).clamp(0.0, f64::from(TILE - 1)) as u32;
+                    let held = inside(x0.floor(), corner[0])
+                        | inside(x1.ceil() - 1.0, corner[0]) << 4
+                        | inside(y0.floor(), corner[1]) << 8
+                        | inside(y1.ceil() - 1.0, corner[1]) << 12
+                        | (0..3).fold(0, |bits, k| bits | u32::from(edges[k].owns()) << (16 + k));
+                    // What each is summed from, as the device has it: from the
+                    // view rectangle's corner.
+                    let at = |p: [f64; 2]| [0, 1].map(|c| (p[c] - from[c]).abs());
+                    let mut values = [[0.0; 2]; 9];
+                    for (k, (e, ends)) in edges.iter().zip(EDGES).enumerate() {
+                        let (a, b) = (at(t.xy[ends.0]), at(t.xy[ends.1]));
+                        let q = at(corner);
+                        let size = e.x.abs() * (q[0] + a[0]) + e.y.abs() * (q[1] + a[1]);
+                        values[k] = [e.at(corner), size];
+                        values[3 + 2 * k] = [e.x, a[1] + b[1]];
+                        values[4 + 2 * k] = [e.y, a[0] + b[0]];
+                    }
+                    (held, i, values)
+                })
+                .collect();
+            EntryCase {
+                name,
+                view,
+                exact,
+                want,
+            }
+        })
+        .collect()
+    }
+
+    /// The device's boxes and entries, in Rust f32, are `Edge::of`'s; and on
+    /// an edge two triangles share, both give exactly 0 at a pixel's centre.
+    #[test]
+    fn the_entries_made_in_f32_are_the_cpus() {
+        for case in entry_cases() {
+            let words = expanded(&case.view);
+            case.check(&words);
+            if case.name != "halves" {
+                continue;
+            }
+            // The shared diagonal runs through the centre of pixel
+            // `(8 + k, 55 - k)`, `k` under 32.
+            let mut on_edge = 0;
+            for k in 0..32 {
+                let (x, y) = (8 + k, 55 - k);
+                let list = (y / TILE * case.view.across + x / TILE) as usize;
+                let (from, to) = (case.view.starts[2 * list], case.view.starts[2 * list + 2]);
+                let d = [x % TILE, y % TILE].map(|v| v as f32 + 0.5);
+                for n in from as usize..to as usize {
+                    let at = case.view.entries as usize + ENTRY_WORDS * n;
+                    let float = |k: usize| f32::from_bits(words[at + k]);
+                    if words[at] < 2 {
+                        let zero = (0..3).any(|e| {
+                            float(4 + 2 * e) * d[0] + float(5 + 2 * e) * d[1] + float(1 + e) == 0.0
+                        });
+                        assert!(zero, "pixel {x}, {y}: triangle {}", words[at]);
+                        on_edge += 1;
+                    }
+                }
+            }
+            assert_eq!(on_edge, 64);
         }
     }
 

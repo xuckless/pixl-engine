@@ -7,9 +7,9 @@
 // `colour || was`.
 //
 // The decision (colour or not) runs in double-single when p[1] is 1: each
-// value an f32 pair `hi + lo`, about 48 bits, so it is the CPU's f64
-// decision except within about 1e-14 of the tolerance line (Metal has no
-// f64). p[1] = 0 decides in plain f32, for counting what f32 alone would
+// value an f32 pair `hi + lo` (`ds.wgsl`'s sums), about 48 bits, so it is the
+// CPU's f64 decision except within about 1e-14 of the tolerance line (Metal
+// has no f64). p[1] = 0 decides in plain f32, for counting what f32 alone would
 // flip. The pull is f32 either way. The edges are lines `(e_x, e_y, c)`:
 // a point is on the inner side when `e_x·Y − e_y·X − c·S ≥ 0`, the CPU's
 // `cross / len ≥ −tolerance` multiplied out, so nothing divides.
@@ -31,36 +31,6 @@ const G_INNER: u32 = 52u;
 // decided 116 hard cases apart; the same code in IEEE f32 decides none).
 fn opaque(x: f32) -> f32 {
     return bitcast<f32>(bitcast<u32>(x) ^ p[op_at + 4u]);
-}
-
-// `a + b` as hi and its rounding error (Knuth).
-fn two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = opaque(a + b);
-    let bb = opaque(s - a);
-    let av = opaque(s - bb);
-    let ea = opaque(a - av);
-    let eb = opaque(b - bb);
-    return vec2<f32>(s, ea + eb);
-}
-
-// `a + b` when |a| ≥ |b|.
-fn quick_two_sum(a: f32, b: f32) -> vec2<f32> {
-    let s = opaque(a + b);
-    let t = opaque(s - a);
-    return vec2<f32>(s, b - t);
-}
-
-fn ds_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let s = two_sum(a.x, b.x);
-    let t = two_sum(a.y, b.y);
-    let u = quick_two_sum(s.x, s.y + t.x);
-    return quick_two_sum(u.x, u.y + t.y);
-}
-
-fn ds_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let hi = opaque(a.x * b.x);
-    let err = fma(a.x, b.x, -hi);
-    return quick_two_sum(hi, err + (a.x * b.y + a.y * b.x));
 }
 
 fn ds_word(i: u32) -> vec2<f32> {

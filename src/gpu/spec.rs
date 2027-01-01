@@ -2369,6 +2369,25 @@ pub(crate) static SCENE: OpSpec = OpSpec {
     parity: ParityClass::Vote,
 };
 
+/// The boxes and entries of one view's tile lists (`raster::DeviceView`),
+/// written into the view's buffer, a thread an entry: source 0 each
+/// triangle's `raster::MADE_WORDS`, then from `starts` the tiles' starts and
+/// from `listed` the listed triangles. `SceneRender`, `SceneDepth`.
+pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
+    name: "scene_expand",
+    template: Template::Pointwise,
+    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_expand.wgsl")),
+    fields: &[
+        field("tiles", FieldKind::U32),
+        field("across", FieldKind::U32),
+        field("starts", FieldKind::U32),
+        field("listed", FieldKind::U32),
+        field("boxes", FieldKind::U32),
+        field("entries", FieldKind::U32),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
 /// A picture's texels copied into a scene's materials from word `at`, as
 /// `raster::device_materials` lays the host's; `data`: read as numbers.
 /// `SceneRender`, `SceneDepth`.
@@ -2395,7 +2414,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 76] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 77] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2470,6 +2489,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 76] = [
     &RETOUCH,
     &LAY,
     &SCENE,
+    &SCENE_EXPAND,
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
 ];
@@ -2539,6 +2559,7 @@ pub(crate) fn grade_module() -> String {
         s.push_str(&spec.accessors());
         s.push_str(spec.body);
     }
+    s.push_str(include_str!("ds.wgsl"));
     s.push_str(include_str!("guard.wgsl"));
     s.push_str(include_str!("master.wgsl"));
     s.push_str(include_str!("effects.wgsl"));

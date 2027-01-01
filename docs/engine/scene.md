@@ -196,7 +196,15 @@ words: the triangle; its box of pixels in the tile, so a pixel outside it reads
 no more, and which edges it owns; its edges' values at the tile's corner and
 their slopes, so coverage is settled before the record is read. The box was
 chosen over smaller tiles: one word, and the tiles, the CPU's samples and the
-refusals stay as they were. One device dispatch takes all of a lens point's
+refusals stay as they were. **The device makes the entries**
+(`ops/scene_expand.wgsl`, one thread an entry, which finds its tile by a binary
+search of the starts): the host writes the view's buffer but for them, and
+beside it 17 words a triangle (its owned edges and side, decided in f64; its
+pixel box; its screen corners from the view rectangle's corner as
+double-singles), the starts and the listed triangle numbers. A value at a
+tile's corner is within 1e-13 of the size of its terms of f64's, so its f32 word
+is the CPU's or one ulp off, and a corner at an integer or half pixel gives the
+CPU's words exactly. One device dispatch takes all of a lens point's
 coverage samples. Corners stay with each view, relative to its origin: f32
 holds what is near the eye, which one fixed origin would not do for a camera
 far from it. A tile's solid triangles are listed apart from its blended ones,

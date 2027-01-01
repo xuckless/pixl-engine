@@ -4884,6 +4884,61 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ]);
         over_pictures(session, "deep_flatten", nodes)
     };
+    // Triangles with corners at integer and half pixels, seen through: a pixel
+    // centre on a shared edge is one triangle's.
+    let halves = {
+        let nodes = vec![
+            mesh(
+                38,
+                json!({"Resource": {"key": "halves"}}),
+                plain.clone(),
+                json!("Unlit"),
+                json!("Blend"),
+                0.5,
+                &[],
+            ),
+            pose(
+                60,
+                [f64::from(PW) / 2.0, -f64::from(PH) / 2.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            camera(
+                61,
+                json!({"Orthographic": {"height": PH, "depth": "Unclipped"}}),
+                json!("Off"),
+                60,
+            ),
+            node(
+                70,
+                render(json!("Centre")),
+                &[("scene", 38), ("camera", 61)],
+            ),
+        ];
+        // Two squares split along a diagonal, the second half a pixel over.
+        let positions: Vec<[f32; 3]> = [[8.0, 8.0], [48.5, 8.5]]
+            .into_iter()
+            .flat_map(|[u, v]: [f32; 2]| {
+                [[u, v], [u + 32.0, v], [u + 32.0, v + 32.0], [u, v + 32.0]]
+            })
+            .map(|[u, v]| [u, -v, -5.0])
+            .collect();
+        let mesh = Arc::new(MeshGeometry {
+            normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+            uvs: vec![[0.0; 2]; positions.len()],
+            second_uvs: Vec::new(),
+            indices: [0, 4]
+                .into_iter()
+                .flat_map(|a| [a, a + 1, a + 2, a, a + 2, a + 3])
+                .collect(),
+            positions,
+            skin: Vec::new(),
+            targets: Vec::new(),
+        });
+        over_pictures(session, "scene_halves", nodes).map(|(name, mut request)| {
+            request.resources.meshes.insert("halves".into(), mesh.clone());
+            (name, request)
+        })
+    };
     // Only solid surfaces: every tile's blended list is empty.
     let solid = |name: &str| {
         let mut nodes = room.clone();
@@ -4905,6 +4960,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
     let cut = json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 4.4, "far": {"At": {"distance": 5.4}}}});
     [
         moved,
+        halves,
         flattened,
         solid("solid_only"),
         seen("clipped", &cut, json!("Off"), render(json!("RotatedGrid4"))),
