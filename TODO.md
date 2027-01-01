@@ -234,7 +234,7 @@ late one is a click.
 | Session | Budget | M2 Pro | |
 |---|---|---|---|
 | A PDF page and an SVG page, first shown | 200 | 150 (151), 37 (39) | **Met** |
-| The same, panned and zoomed | 16.7 | 18.3 (22.9), 21.6 (28.1) | **Missed** by a little |
+| The same, panned and zoomed | 16.7 | 18.3 (22.9), 21.6 (28.1); the kept picture stretched, 2.3 (5.3) | **Missed** by a little drawn sharp each frame, **met** stretched (P5) |
 | A page of text, scrolled | 16.7 | 4.6 (10.6) | **Met** |
 | Vector paths, a point dragged: 200, 1,000 | 16.7 | 6.4 (26.9), 15.3 (36.2) | The rate holds, 99 in 100 **missed** |
 | The same, panned and zoomed | 16.7 | 8.8 (23.3), 22.1 (37.3) | **Missed** |
@@ -378,7 +378,7 @@ one that gains under a fifth is not built.
 | P2 | Photo, RAW, video while a control moves | The whole chain at the size shown | The chain at half or quarter size, settling to full when the hand stops | Fine detail while dragging; effects with a radius look a little different |
 | P3 | Clarity, dehaze, glow, blurs, denoise | Every pixel of every pass | The wide part worked out at a quarter size and laid back along edges | Slight halos at hard edges |
 | P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
-| P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | **Done, and no path of its own:** the last picture left on the device, pinned and stretched (graph.md, "A page that stays smooth"). A PDF or an SVG page takes 0.9 ms a frame on an RTX 5060 where drawing it takes 10 to 12 | Soft while zooming, clear past the picture's edge |
+| P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | **Done, and no path of its own:** the last picture left on the device, pinned and stretched (graph.md, "A page that stays smooth"). A PDF or an SVG page takes 0.9 ms a frame on an RTX 5060 where drawing it takes 10 to 12, and 2.3 (5.3) on an M2 Pro where it takes 20 to 24 | Soft while zooming, clear past the picture's edge |
 | P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
 | P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | **Built** (`FastPath::HardwareEdges`): the hardware's answer as it is. A frame takes 15 to 27 % less on an RTX 5060 and 8 to 27 % on an M2 Pro, least where the meshes are all around the camera | A hair's width at edges: under 1 pixel in 1,000 off by more than 1/64 |
