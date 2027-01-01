@@ -14,10 +14,12 @@
 // is a run (a loop, the caps at its start and end (0 Butt, 1 Round, 2
 // Square), the arc length where it begins and its subpath's whole), its
 // segment two points, the arc length where it begins, flags (1 first, 2
-// last, 4 a run of one point, 8 joined) and the segment it joins.
+// last, 4 a run of one point, 8 joined), the segment it joins and the way
+// from its first point to its second: a dash shorter than a pixel has lost its
+// direction in the two points.
 const FILL_SEGMENT: u32 = 4u;
 const STROKE_RUN: u32 = 5u;
-const STROKE_SEGMENT: u32 = 7u;
+const STROKE_SEGMENT: u32 = 9u;
 const DOWN: u32 = 0x80000000u;
 
 fn flat_data(i: u32) -> f32 {
@@ -106,7 +108,7 @@ fn width_at(run: u32, arc: f32) -> f32 {
 // How far along the segment at `s` `p` lies.
 fn along(p: vec2<f32>, s: u32) -> f32 {
     let a = flat_point(s);
-    let d = flat_point(s + 2u) - a;
+    let d = flat_point(s + 7u);
     return ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / (d.x * d.x + d.y * d.y);
 }
 
@@ -125,7 +127,7 @@ fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
             m = min(m, length(p - a) - width_at(run, 0.0) / 2.0);
             continue;
         }
-        let d = b - a;
+        let d = flat_point(s + 7u);
         let dd = d.x * d.x + d.y * d.y;
         if (dd <= 0.0) {
             continue;

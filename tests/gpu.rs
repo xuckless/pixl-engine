@@ -1032,7 +1032,8 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
     );
 
     // A pentagram over many tiles: filled even-odd, and stroked wide, dashed
-    // and not.
+    // and not. No edge lies half a pixel from a row of pixel centres: coverage
+    // 0 there is black, and the device's least coverage above 0 is the paint.
     let star = || {
         let knot = |p: [f32; 2]| Knot {
             anchor: p,
@@ -1048,8 +1049,8 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
                         knots: [
                             [48.0, 4.0],
                             [72.0, 76.0],
-                            [6.0, 30.0],
-                            [90.0, 30.0],
+                            [6.0, 30.3],
+                            [90.0, 30.3],
                             [24.0, 76.0],
                         ]
                         .map(knot)
@@ -5865,9 +5866,8 @@ fn a_frame_the_device_cannot_read_is_refused_not_run_elsewhere() {
         },
     );
     for frame in [picture, stated] {
-        let refused = pixl_engine::graph::render(frame_request(frame, on(&s)))
-            .err()
-            .expect("refused");
+        let refused =
+            pixl_engine::graph::render(frame_request(frame, on(&s))).expect_err("refused");
         assert!(refused.to_string().contains("cpu_nodes"), "{refused}");
     }
 }

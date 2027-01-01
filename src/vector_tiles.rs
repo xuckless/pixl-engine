@@ -729,8 +729,8 @@ impl<'a> Stroke<'a> {
 
     /// The upload: a group is its run (closed, the two caps, where it begins
     /// along its subpath and that subpath's length), a segment its two
-    /// points, its arc, its flags (1 first, 2 last, 4 dot, 8 joined) and the
-    /// segment it joins.
+    /// points, its arc, its flags (1 first, 2 last, 4 dot, 8 joined), the
+    /// segment it joins and the way from one point to the other.
     pub(crate) fn packed(self, field: &str) -> Result<Packed, PixlError> {
         let cap = |c| match c {
             LineCap::Butt => 0.0f32,
@@ -752,11 +752,12 @@ impl<'a> Stroke<'a> {
                 | u32::from(a.last) << 1
                 | u32::from(a.dot) << 2
                 | u32::from(a.prev.is_some()) << 3;
-            e.pts.into_iter().flat_map(point_words).chain([
-                (a.arc as f32).to_bits(),
-                flags,
-                a.prev.unwrap_or(0),
-            ])
+            let [from, to] = e.pts;
+            e.pts
+                .into_iter()
+                .flat_map(point_words)
+                .chain([(a.arc as f32).to_bits(), flags, a.prev.unwrap_or(0)])
+                .chain(point_words([to[0] - from[0], to[1] - from[1]]))
         });
         self.tiles.packed(runs, segments, field)
     }
@@ -889,18 +890,29 @@ mod tests {
         vec![
             (
                 "sides on tile edges and pixel centres",
-                vec![square(Combine, [16.0, 32.0], 32.0), square(Combine, [15.5, 0.5], 16.0)],
+                vec![
+                    square(Combine, [16.0, 32.0], 32.0),
+                    square(Combine, [15.5, 0.5], 16.0),
+                ],
             ),
             (
                 "long sides across many tiles",
-                vec![poly(true, Combine, &[[1.0, 2.0], [95.0, 47.3], [3.0, 78.0]])],
+                vec![poly(
+                    true,
+                    Combine,
+                    &[[1.0, 2.0], [95.0, 47.3], [3.0, 78.0]],
+                )],
             ),
             ("self crossing", vec![poly(true, Combine, &star)]),
             (
                 "every op, a hole and a far intersection",
                 vec![
                     square(Combine, [4.0, 4.0], 60.0),
-                    poly(true, Join, &[[20.0, 20.0], [20.0, 40.0], [40.0, 40.0], [40.0, 20.0]]),
+                    poly(
+                        true,
+                        Join,
+                        &[[20.0, 20.0], [20.0, 40.0], [40.0, 40.0], [40.0, 20.0]],
+                    ),
                     square(Subtract, [50.0, 10.0], 30.0),
                     square(Exclude, [30.0, 50.0], 40.0),
                     square(Intersect, [2.0, 2.0], 70.0),
@@ -908,7 +920,10 @@ mod tests {
             ),
             (
                 "an intersection away from all of it",
-                vec![square(Combine, [2.0, 2.0], 20.0), square(Intersect, [70.0, 60.0], 10.0)],
+                vec![
+                    square(Combine, [2.0, 2.0], 20.0),
+                    square(Intersect, [70.0, 60.0], 10.0),
+                ],
             ),
             (
                 "off the canvas",
@@ -924,7 +939,13 @@ mod tests {
                     poly(
                         false,
                         Combine,
-                        &[[8.0, 8.0], [40.0, 12.0], [40.0, 12.0], [12.0, 40.0], [70.0, 70.0]],
+                        &[
+                            [8.0, 8.0],
+                            [40.0, 12.0],
+                            [40.0, 12.0],
+                            [12.0, 40.0],
+                            [70.0, 70.0],
+                        ],
                     ),
                     poly(true, Combine, &[[80.0, 20.0]]),
                     poly(false, Combine, &[[33.0, 64.0], [33.5, 64.0]]),
@@ -961,8 +982,8 @@ mod tests {
         let ([x, y], [w, h], per) = view;
         for (rule, inverted) in [(FillRule::NonZero, false), (FillRule::EvenOdd, true)] {
             let rect = Rect::new(x, y, w, h);
-            let tiled = Fill::new(flats, rule, inverted, (rect, per), Cancel::NONE, "fill")
-                .expect("lists");
+            let tiled =
+                Fill::new(flats, rule, inverted, (rect, per), Cancel::NONE, "fill").expect("lists");
             for p in centres(view) {
                 assert_eq!(
                     tiled.coverage(p).to_bits(),
@@ -1057,8 +1078,8 @@ mod tests {
                     let ([x, y], [w, h], per) = view;
                     let own = stroke_runs(&flats, &s).expect("runs");
                     let rect = Rect::new(x, y, w, h);
-                    let tiled = Stroke::new(own, &s, (rect, per), Cancel::NONE, "stroke")
-                        .expect("lists");
+                    let tiled =
+                        Stroke::new(own, &s, (rect, per), Cancel::NONE, "stroke").expect("lists");
                     for p in centres(view) {
                         assert_eq!(
                             tiled.coverage(p).to_bits(),
@@ -1079,8 +1100,8 @@ mod tests {
             square(PathOp::Combine, [200.0, 200.0], 10.0),
         ]);
         let view = (Rect::new(0, 0, 256, 256), [1.0, 1.0]);
-        let tiled = Fill::new(&flats, FillRule::NonZero, false, view, Cancel::NONE, "fill")
-            .expect("lists");
+        let tiled =
+            Fill::new(&flats, FillRule::NonZero, false, view, Cancel::NONE, "fill").expect("lists");
         assert_eq!(tiled.tiles.at([0.5, 0.5]).count(), 0);
         assert_eq!(tiled.tiles.at([205.5, 7.5]).count(), 1);
     }
