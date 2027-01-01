@@ -203,8 +203,7 @@ macro_rules! shaper_op {
                 super::Shaper::is_identity(self).then_some(super::PLANE)
             }
             fn ink(&self) -> Option<crate::graph::Ink> {
-                super::Shaper::keeps_clear(self)
-                    .then_some(crate::graph::Ink::All(&[super::PLANE]))
+                super::Shaper::keeps_clear(self).then_some(crate::graph::Ink::All(&[super::PLANE]))
             }
             fn takes_short(&self, _port: usize) -> Option<usize> {
                 super::Shaper::keeps_clear(self).then_some(0)

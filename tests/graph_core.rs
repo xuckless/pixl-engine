@@ -1328,11 +1328,7 @@ fn a_plane_is_made_where_its_shape_has_paint() {
             paint: VectorPaint::Solid(rgb),
         };
         [
-            node(
-                uid - 1,
-                NodeKind::PathLiteral(PathLiteral { path }),
-                &[],
-            ),
+            node(uid - 1, NodeKind::PathLiteral(PathLiteral { path }), &[]),
             node(uid, NodeKind::VectorFill(fill), &[("geometry", uid - 1)]),
         ]
     };

@@ -465,7 +465,10 @@ fn a_matrix_places_a_point_under_its_parent() {
 
 /// A node from its JSON, and its edges.
 fn node(uid: u64, kind: Json, edges: &[(&str, u64)]) -> Node {
-    let edges: Vec<(&str, u128)> = edges.iter().map(|&(port, from)| (port, from.into())).collect();
+    let edges: Vec<(&str, u128)> = edges
+        .iter()
+        .map(|&(port, from)| (port, from.into()))
+        .collect();
     let kind: NodeKind =
         serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
     graph::node(uid.into(), kind, &edges)
@@ -521,7 +524,11 @@ fn a_picture_is_made_where_it_has_paint() {
     // What the page is composited from is node 10; `listed` are the nodes that
     // are made small.
     let cases: Vec<(&str, Vec<Node>, Vec<u64>)> = vec![
-        ("round paint", vec![paint(10, 0.5, json!("Round"))], vec![10]),
+        (
+            "round paint",
+            vec![paint(10, 0.5, json!("Round"))],
+            vec![10],
+        ),
         (
             "square paint",
             vec![paint(10, 0.5, json!({"Square": {"angle_degrees": 45.0}}))],

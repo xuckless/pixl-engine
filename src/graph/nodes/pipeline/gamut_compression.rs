@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, recoloured};
 use crate::color::master::{self, GamutTarget, MasterReach, WHITE_NITS};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 
 /// The gamut eased into.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

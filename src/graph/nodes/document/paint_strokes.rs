@@ -8,7 +8,9 @@ use super::{DOCUMENT_COLOUR, canvas_rect, check_canvas, run_ctx, strokes_ink};
 use crate::color::mask::BrushStrokes;
 use crate::color::mask_stroke::Stamp;
 use crate::document::{PaintDynamics, PaintTip, Pen};
-use crate::document::{paint_coverage, validate_dynamics, validate_pen, validate_strokes, validate_tip};
+use crate::document::{
+    paint_coverage, validate_dynamics, validate_pen, validate_strokes, validate_tip,
+};
 use crate::error::PixlError;
 use crate::graph::{
     EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,

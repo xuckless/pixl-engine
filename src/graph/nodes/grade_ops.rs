@@ -12,8 +12,8 @@ use crate::color::master::{EFFECTS_PEAK_NITS, WHITE_NITS};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach,
-    Rect, Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
+    Value, ValueType,
 };
 use crate::limits::Cap;
 
