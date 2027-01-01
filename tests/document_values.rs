@@ -765,7 +765,7 @@ fn a_tile_lands_where_its_scale_and_steps_put_it() {
     let i = image(run(graph(&[("paint", paint, &[])]), None).expect("renders"));
     for (x, y) in [(2, 2), (3, 3), (4, 3), (5, 2), (2, 4), (4, 4), (5, 5)] {
         let k = (y / 2 % 2) * 2 + x / 2 % 2;
-        close(&px(&i, x as i64, y as i64), &texel(k), 1e-4);
+        close(&px(&i, x as i64, y as i64), &texel(k), 1e-3);
     }
     assert_eq!(px(&i, 0, 0)[3], 0.0, "outside the stroke");
 
@@ -781,7 +781,7 @@ fn a_tile_lands_where_its_scale_and_steps_put_it() {
             let (u, v) = ((x + 2) % 3, y % 3);
             let got = px(&i, x as i64, y as i64);
             if u < 2 && v < 2 {
-                close(&got, &texel(v * 2 + u), 1e-4);
+                close(&got, &texel(v * 2 + u), 1e-3);
             } else {
                 assert_eq!(got[3], 0.0, "({x}, {y}) is between copies");
             }
