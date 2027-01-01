@@ -68,6 +68,9 @@
   paths' words stay on the GPU, and only new ones go up.
 * **Pictures on a zoomed page** that are read on the CPU (an ICC profile's) go to the GPU once
   and are resized there, not resized on the CPU and uploaded at every step.
+* **Opening the GPU** compiles nothing, 0.2 s in place of 14 with an empty driver cache (RTX
+  5060): a render compiles the kernels it is the first to need, and `GpuSession::prepare`
+  (`gpu_prepare` in C) compiles the rest on threads the caller gives.
 * **Large graphs:** a render borrows each node's payload, no longer copying it, asks a node's
   ports and validity once, and writes a field's name only to refuse it. A value a zoom cannot
   change (an outline, laid out text, a transform) is found again at every scale.
