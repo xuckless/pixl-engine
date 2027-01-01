@@ -1586,7 +1586,8 @@ impl<'r> Run<'r> {
                                                     detail: None,
                                                     parity: class,
                                                 };
-                                                made_full = Some((k, Slot::Device(r.clone()), said));
+                                                made_full =
+                                                    Some((k, Slot::Device(r.clone()), said));
                                             }
                                             (r, class)
                                         }
