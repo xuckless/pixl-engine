@@ -42,7 +42,9 @@ pub(crate) fn clamp_i64(v: i128) -> i64 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Rational {
+    /// Numerator.
     pub num: i64,
+    /// Denominator, above 0 once normalised.
     pub den: i64,
 }
 
@@ -81,6 +83,7 @@ impl Rational {
         }
     }
 
+    /// The fraction as a float, rounded to `f64`.
     pub fn to_f64(self) -> f64 {
         self.num as f64 / self.den as f64
     }
@@ -201,7 +204,9 @@ impl Div for Rational {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Time {
+    /// Ticks, negative before zero.
     pub ticks: i64,
+    /// Ticks per second, above 0.
     pub timescale: u32,
 }
 
@@ -215,6 +220,7 @@ impl Time {
         }
     }
 
+    /// Time zero, at a timescale of 1.
     pub const ZERO: Time = Time {
         ticks: 0,
         timescale: 1,
@@ -257,6 +263,7 @@ impl Time {
         Rational::reduced(i128::from(self.ticks), i128::from(self.timescale.max(1)))
     }
 
+    /// The time in seconds; a zero timescale is read as 1.
     pub fn to_f64(self) -> f64 {
         self.ticks as f64 / f64::from(self.timescale.max(1))
     }
@@ -347,6 +354,7 @@ pub(crate) fn scaled(t: Time, by: Rational) -> Time {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Speed {
+    /// One speed throughout.
     Constant(Rational),
     /// By a line from key to key, held before the first and after the last;
     /// at least one, their times strictly rising.
@@ -357,7 +365,9 @@ pub enum Speed {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SpeedKey {
+    /// Where on the clip's timeline this speed applies.
     pub at: Time,
+    /// Source seconds per output second.
     pub speed: Rational,
 }
 
@@ -515,24 +525,32 @@ impl Speed {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FrameRate {
+    /// Frames per second.
     pub fps: Rational,
 }
 
 impl FrameRate {
+    /// `num / den` frames per second, stored as given: neither reduced nor
+    /// checked.
     pub const fn new(num: i64, den: i64) -> FrameRate {
         FrameRate {
             fps: Rational::raw(num, den),
         }
     }
 
+    /// 24 frames per second.
     pub const FPS_24: FrameRate = FrameRate::new(24, 1);
+    /// 25 frames per second.
     pub const FPS_25: FrameRate = FrameRate::new(25, 1);
+    /// 30 frames per second.
     pub const FPS_30: FrameRate = FrameRate::new(30, 1);
+    /// 60 frames per second.
     pub const FPS_60: FrameRate = FrameRate::new(60, 1);
     /// 29.97: `30000/1001`, the drop-frame rate.
     pub const FPS_30000_1001: FrameRate = FrameRate::new(30000, 1001);
     /// 59.94: `60000/1001`, the drop-frame rate.
     pub const FPS_5994: FrameRate = FrameRate::new(60000, 1001);
+    /// The same rate as `FPS_5994`, `60000/1001`.
     pub const FPS_60000_1001: FrameRate = FrameRate::FPS_5994;
 
     /// The nominal (labelled) rate: the fps rounded to an integer —
@@ -559,6 +577,8 @@ impl FrameRate {
         }
     }
 
+    /// Whether timecode at this rate drops frame numbers (29.97 and 59.94
+    /// only).
     pub fn is_drop_frame_rate(self) -> bool {
         self.drop_frame().is_some()
     }

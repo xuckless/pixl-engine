@@ -26,7 +26,9 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    /// The most pixels (`width × height`) allowed, at least 1.
     pub max_pixels: u64,
+    /// The longest side allowed, in pixels, at least 1.
     pub max_side: u32,
 }
 
