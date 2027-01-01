@@ -226,6 +226,17 @@ where it says "known".
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
 
+**Not timed yet**, to be added to `examples/sessions.rs` once this run is over:
+
+- Photoshop's gestures: a mask painted live over a grade; a layer dragged, and its
+  opacity or blend changed, in a 50-layer document; a liquify push; a heal or clone
+  brushed; text typed.
+- A selection by a model: the wait for the mask, then the edit through it.
+- Video: a scrub to a random frame, and a grade dragged while it plays; the host's
+  decode and the engine together.
+- Any use held for ten minutes, for heat and memory.
+- An M2 Pro, then a phone.
+
 Not speed, found on the way: `roster_golden` uses a picture that states no colour and
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
 clean).
