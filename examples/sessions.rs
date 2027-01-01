@@ -1742,7 +1742,7 @@ fn spot(k: u32, count: u32) -> [f32; 3] {
 fn viewport(i: usize) -> (Rational, Rect) {
     // Odd over 64: a reduced fraction.
     let num = 33 + 2 * (i % 16) as i64;
-    let drift = (i % 7) as i64 * 4;
+    let drift = (i % 7) as i64 * 3;
     let [x, y] = [(BOARD[0], 2560), (BOARD[1], 1440)]
         .map(|(board, screen)| (i64::from(board) * num / 64 - screen) / 2 + drift);
     (Rational { num, den: 64 }, Rect::new(x, y, 2560, 1440))
