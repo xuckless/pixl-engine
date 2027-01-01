@@ -12,7 +12,8 @@
 // of two as near: the draws are in scene order and the test is strict.
 //
 // `p`: the records' first word; the sample's offset, x and y; the target's
-// width and height; the depth's two (`DeviceCard::z`); 0 (`opaque`).
+// width and height; the depth's two (`DeviceCard::z`); 0 (`opaque`); the nearest
+// depth there is, 0 in a flat view (`DeviceCard::near`).
 
 @group(0) @binding(0) var<storage, read> p: array<u32>;
 @group(0) @binding(1) var<storage, read> words: array<u32>;
@@ -78,6 +79,12 @@ fn around(q: array<vec2<f32>, 3>, c: u32, reach: f32) -> vec2<f32> {
     return at[long] + s.x * along + s.y * across;
 }
 
+// The target's pixel (x, y) where the hardware wants it.
+fn placed(at: vec2<f32>) -> vec2<f32> {
+    let size = vec2<f32>(bitcast<f32>(p[3]), bitcast<f32>(p[4]));
+    return vec2<f32>(2.0, -2.0) * (at / size) + vec2<f32>(-1.0, 1.0);
+}
+
 @vertex
 fn corner(@builtin(vertex_index) v: u32) -> Corner {
     let n = v / 3u;
@@ -98,9 +105,32 @@ fn corner(@builtin(vertex_index) v: u32) -> Corner {
     // The sample on the pixel's centre.
     let inside = vec2<f32>(bitcast<f32>(p[1]), bitcast<f32>(p[2]));
     let at = around(q, v % 3u, reach) - inside + 0.5;
-    let size = vec2<f32>(bitcast<f32>(p[3]), bitcast<f32>(p[4]));
-    let ndc = vec2<f32>(2.0, -2.0) * (at / size) + vec2<f32>(-1.0, 1.0);
-    return Corner(vec4<f32>(ndc, 0.5, 1.0), n);
+    return Corner(vec4<f32>(placed(at), 0.5, 1.0), n);
+}
+
+// The same with the hardware's own edges and depth (`FastPath::HardwareEdges`):
+// each triangle as it is, its depth by what runs straight across the picture, the
+// depth itself in a flat view and what goes as one over it in any other.
+@vertex
+fn corner_as_is(@builtin(vertex_index) v: u32) -> Corner {
+    let n = v / 3u;
+    let r = p[0] + SCENE_CARD_RECORD * n;
+    if ((words[r + 1u] & 4u) != 0u) {
+        return Corner(vec4<f32>(0.0, 0.0, 0.0, 1.0), 0u);
+    }
+    let k = r + SCENE_TRIANGLE + 4u * (v % 3u);
+    let inside = vec2<f32>(bitcast<f32>(p[1]), bitcast<f32>(p[2]));
+    let at = vec2<f32>(scene_v(k), scene_v(k + 2u)) - inside + 0.5;
+    let depth = scene_v(r + 5u + v % 3u);
+    let near = bitcast<f32>(p[8]);
+    let flat_depth = (depth - bitcast<f32>(p[5])) * bitcast<f32>(p[6]);
+    let z = select(flat_depth, 1.0 - near / depth, near > 0.0);
+    return Corner(vec4<f32>(placed(at), clamp(z, 0.0, 1.0), 1.0), n);
+}
+
+@fragment
+fn nearest_as_is(in: Corner) -> @location(0) u32 {
+    return SCENE_ID + in.record;
 }
 
 struct Seen {

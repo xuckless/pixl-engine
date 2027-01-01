@@ -19,7 +19,7 @@ final class PixlTests: XCTestCase {
         return try Pixl.call("graph", ["graph": graph]).objects["graph"]!
     }
 
-    private func render(_ placement: String) -> [String: Any] {
+    private func render(_ placement: Any) -> [String: Any] {
         [
             "outputs": ["picture"], "keep": [String](), "at": ["ticks": 0, "timescale": 1],
             "span": "Instant", "roi": NSNull(), "scale": ["num": 1, "den": 1],
@@ -34,7 +34,7 @@ final class PixlTests: XCTestCase {
     }
 
     func testARefusalNamesItsField() throws {
-        XCTAssertThrowsError(try Pixl.call("render", render("Gpu"), ["graph": try solid([0, 0, 0])])) {
+        XCTAssertThrowsError(try Pixl.call("render", render(["Gpu": ["fast": [String]()]]), ["graph": try solid([0, 0, 0])])) {
             XCTAssertEqual(($0 as? PixlError)?.field, "gpu")
         }
     }
@@ -57,7 +57,7 @@ final class PixlTests: XCTestCase {
         wanted.storageMode = .shared
         wanted.usage = [.shaderRead, .shaderWrite]
         let texture = gpu.metalDevice!.makeTexture(descriptor: wanted)!
-        _ = try Pixl.call("render", render("Gpu"), [
+        _ = try Pixl.call("render", render(["Gpu": ["fast": [String]()]]), [
             "graph": try solid([0.25, 0.5, 0.75]), "gpu": gpu, "textures/picture": try Pixl.texture(texture, on: gpu),
         ])
         var pixel = [Float](repeating: 0, count: 4)

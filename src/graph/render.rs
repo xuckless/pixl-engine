@@ -47,6 +47,32 @@ pub struct GpuTarget {
     /// Outputs (by name) left on the device as `Pixels::Gpu` images; every
     /// other output is read back. A plane output is always read back.
     pub device_outputs: Vec<String>,
+    /// The fast paths a node may take here, in place of its exact one; empty
+    /// for none. An export states none.
+    pub fast: Vec<FastPath>,
+}
+
+/// A quicker way to nearly the same picture, taken only where the caller states
+/// it: for a view while it moves. A node that took one says so in its report's
+/// line, and a cache never hands its picture to a render that did not state it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum FastPath {
+    /// `SceneRender`: an opaque triangle covers what the graphics card says it
+    /// covers, and hides what the card says it hides. The card moves corners onto
+    /// a grid of 1/256 pixel, so a sample that close to an edge may go to the
+    /// triangle beside it, and two surfaces almost as far may change places; the
+    /// light on them is worked out as ever.
+    HardwareEdges,
+}
+
+impl FastPath {
+    /// Whether a node of this kind has it.
+    pub(crate) fn of(self, kind: &super::NodeKind) -> bool {
+        match self {
+            FastPath::HardwareEdges => matches!(kind, super::NodeKind::SceneRender(_)),
+        }
+    }
 }
 
 /// Where one node runs.

@@ -914,6 +914,7 @@ impl Exec {
                         words: &d.words,
                         view,
                         size: d.size,
+                        edges: d.edges,
                         vertices: d.vertices,
                         into: &tmp,
                         at: d.at,

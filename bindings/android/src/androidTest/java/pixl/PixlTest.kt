@@ -21,7 +21,7 @@ class PixlTest {
 
     private fun render(placement: String) = JSONObject(
         """{"outputs": ["picture"], "keep": [], "at": {"ticks": 0, "timescale": 1}, "span": "Instant",
-            "roi": null, "scale": {"num": 1, "den": 1}, "placement": "$placement",
+            "roi": null, "scale": {"num": 1, "den": 1}, "placement": $placement,
             "threads": {"Scoped": 2}, "limits": null}""",
     )
 
@@ -35,18 +35,18 @@ class PixlTest {
     }
 
     @Test
-    fun aRenderComesBackAsFloats() = drawsItsColour("Cpu", emptyMap())
+    fun aRenderComesBackAsFloats() = drawsItsColour("\"Cpu\"", emptyMap())
 
     @Test
     fun aRenderRunsOnVulkan() {
         val spec = JSONObject("""{"spec": {"backend": "Vulkan", "adapter": "HighPerformance"}}""")
-        Pixl.call("gpu", spec).use { drawsItsColour("Gpu", it.objects) }
+        Pixl.call("gpu", spec).use { drawsItsColour("""{"Gpu": {"fast": []}}""", it.objects) }
     }
 
     @Test
     fun aRefusalNamesItsField() {
         val refused = assertThrows(PixlException::class.java) {
-            Pixl.call("render", render("Gpu"), mapOf("graph" to solid(listOf(0.0, 0.0, 0.0))))
+            Pixl.call("render", render("""{"Gpu": {"fast": []}}"""), mapOf("graph" to solid(listOf(0.0, 0.0, 0.0))))
         }
         assertEquals("gpu", refused.field)
     }

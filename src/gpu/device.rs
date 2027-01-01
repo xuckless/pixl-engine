@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
-use super::card::{self, Targets};
+use super::card::{self, Edges, Targets};
 use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, stamps_build};
 use super::mirror::{self, Pipe};
 use super::pipelines::{Layouts, Pipelines};
@@ -695,6 +695,7 @@ pub(super) enum Pass {
     },
     /// [`card::pass`].
     Card {
+        edges: Edges,
         targets: Box<Targets>,
         vertices: u32,
         into: wgpu::Buffer,
@@ -710,6 +711,7 @@ pub(crate) struct Draw<'a> {
     pub words: &'a [u32],
     pub view: &'a Arc<GpuBuffer>,
     pub size: [u32; 2],
+    pub edges: Edges,
     pub vertices: u32,
     pub into: &'a Arc<GpuBuffer>,
     pub at: u64,
@@ -1570,6 +1572,7 @@ impl Recorder {
         self.hold(d.view);
         self.hold(d.into);
         let pass = Pass::Card {
+            edges: d.edges,
             targets,
             vertices: d.vertices,
             into: d.into.buffer.clone(),
@@ -1884,6 +1887,7 @@ impl Recorder {
                             pass.dispatch_workgroups(groups[0], groups[1], 1);
                         }
                         Pass::Card {
+                            edges,
                             targets,
                             vertices,
                             into,
@@ -1896,7 +1900,7 @@ impl Recorder {
                             let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
-                                card,
+                                (card, *edges),
                                 &group,
                                 q.at as u32,
                                 targets,

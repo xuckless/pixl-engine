@@ -14,11 +14,31 @@ pub(super) const WGSL: &str = concat!(
 const NUMBERS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// The pipeline: binding 0 a pass's words (a dynamic offset into a batch's),
+/// Who decides what a triangle covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edges {
+    /// The kernel's own test of each sample.
+    Tested,
+    /// The hardware (`FastPath::HardwareEdges`).
+    Hardware,
+}
+
+impl Edges {
+    /// The module's entry points, the vertices' and the fragments'.
+    fn entries(self) -> [&'static str; 2] {
+        match self {
+            Edges::Tested => ["corner", "nearest"],
+            Edges::Hardware => ["corner_as_is", "nearest_as_is"],
+        }
+    }
+}
+
+/// The pipelines: binding 0 a pass's words (a dynamic offset into a batch's),
 /// binding 1 the view's buffer, both read by both stages.
 pub(super) struct Card {
     pub layout: wgpu::BindGroupLayout,
-    pub pipeline: wgpu::RenderPipeline,
+    tested: wgpu::RenderPipeline,
+    hardware: wgpu::RenderPipeline,
 }
 
 impl Card {
@@ -47,37 +67,44 @@ impl Card {
             label: Some("pixl card"),
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pixl card"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("corner"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            // No face is culled: the records' pass has left out what is not
-            // drawn.
-            primitive: wgpu::PrimitiveState::default(),
-            // Strictly less: of equal depths the earlier triangle stays.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("nearest"),
-                compilation_options: Default::default(),
-                targets: &[Some(NUMBERS.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Card { layout, pipeline }
+        let pipeline = |edges: Edges| {
+            let [corner, nearest] = edges.entries();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("pixl card"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(corner),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                // No face is culled: the records' pass has left out what is not
+                // drawn.
+                primitive: wgpu::PrimitiveState::default(),
+                // Strictly less: of equal depths the earlier triangle stays.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(nearest),
+                    compilation_options: Default::default(),
+                    targets: &[Some(NUMBERS.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Card {
+            tested: pipeline(Edges::Tested),
+            hardware: pipeline(Edges::Hardware),
+            layout,
+        }
     }
 }
 
@@ -133,7 +160,7 @@ impl Targets {
 /// `into` from word `at`, `stride` words a row.
 pub(super) fn pass(
     encoder: &mut wgpu::CommandEncoder,
-    card: &Card,
+    (card, edges): (&Card, Edges),
     group: &wgpu::BindGroup,
     offset: u32,
     targets: &Targets,
@@ -164,7 +191,10 @@ pub(super) fn pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&card.pipeline);
+        pass.set_pipeline(match edges {
+            Edges::Tested => &card.tested,
+            Edges::Hardware => &card.hardware,
+        });
         pass.set_bind_group(0, group, &[offset]);
         pass.draw(0..vertices, 0..1);
     }

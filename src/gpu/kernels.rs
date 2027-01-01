@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use super::card::Edges;
 use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
@@ -214,6 +215,8 @@ pub struct GpuCx<'a> {
     pub frames: &'a std::collections::HashMap<String, Arc<GpuFrame>>,
     /// The session the node runs on.
     pub session: &'a Arc<super::GpuSession>,
+    /// The fast paths the caller states.
+    pub fast: &'a [crate::graph::FastPath],
     /// The caller's CPU threads and cancel, for the part of a node that
     /// runs on the host (a learned demosaic).
     pub threads: usize,
@@ -557,6 +560,7 @@ pub struct DrawStep {
     pub words: Vec<u32>,
     /// The targets' width and height.
     pub size: [u32; 2],
+    pub edges: Edges,
     pub vertices: u32,
     /// The scratch word the numbers start at, and the words a row.
     pub at: u64,
@@ -1206,33 +1210,32 @@ pub(crate) fn sequence(
         colour: s.colour,
         basis: Basis::WORKING,
     };
-    let over = |opacity: f32, src: Option<Buf>, rgb: [f32; 3]| -> Result<Step, PixlError> {
-        let fields = match blend_fields(COMPOSITE.pack(), &normal, false, s.colour, opacity)? {
-            Ok(p) => p,
-            Err(why) => return Err(PixlError::invariant(cx.field, why)),
+    // The first layer is laid on nothing, over all of the output; each after it
+    // on what is there.
+    let over =
+        |first: bool, opacity: f32, src: Option<Buf>, rgb: [f32; 3]| -> Result<Step, PixlError> {
+            let fields = match blend_fields(COMPOSITE.pack(), &normal, false, s.colour, opacity)? {
+                Ok(p) => p,
+                Err(why) => return Err(PixlError::invariant(cx.field, why)),
+            };
+            let solid = src.is_none();
+            let fields = fields
+                .u("under_in_place", u32::from(!first))
+                .u("over_solid", u32::from(solid))
+                .v3("over_rgb", rgb)
+                .v3("area", corner(cx.out))
+                // `Sequence`'s layers are Normal.
+                .u("dissolve", 0)
+                .v3("frame", [0.0; 3]);
+            Ok(Step::Kernel(step(
+                &COMPOSITE,
+                Buf::Output,
+                [None, src, None],
+                fields,
+            )?))
         };
-        let solid = src.is_none();
-        let fields = fields
-            .u("under_in_place", 1)
-            .u("over_solid", u32::from(solid))
-            .v3("over_rgb", rgb)
-            .v3("area", corner(cx.out))
-            // `Sequence`'s layers are Normal.
-            .u("dissolve", 0)
-            .v3("frame", [0.0; 3]);
-        Ok(Step::Kernel(step(
-            &COMPOSITE,
-            Buf::Output,
-            [None, src, None],
-            fields,
-        )?))
-    };
-    let mut steps = vec![Step::Kernel(step(
-        &SOLID,
-        Buf::Output,
-        [None, None, None],
-        SOLID.pack().v3("rgb", [0.0; 3]).f("alpha", 0.0),
-    )?)];
+    let mut steps = Vec::new();
+    let mut first = true;
     let mut buffers: Vec<Shape> = Vec::new();
     let mut ports: Vec<(usize, usize)> = cx
         .inputs
@@ -1247,7 +1250,7 @@ pub(crate) fn sequence(
         };
         let (fade, dip) = c.at(cx.plan.at);
         if let Some((colour, weight)) = dip {
-            steps.push(over(weight, None, colour)?);
+            steps.push(over(std::mem::take(&mut first), weight, None, colour)?);
         }
         let (mut from, mut shape) = (Buf::Input(k), cx.inputs[k].1);
         for motion in c.moves(cx.plan.at, s.canvas) {
@@ -1257,7 +1260,21 @@ pub(crate) fn sequence(
             buffers.push(moved);
             (from, shape) = (to, moved);
         }
-        steps.push(over(c.opacity * fade, Some(from), [0.0; 3])?);
+        let opacity = c.opacity * fade;
+        steps.push(over(
+            std::mem::take(&mut first),
+            opacity,
+            Some(from),
+            [0.0; 3],
+        )?);
+    }
+    if first {
+        steps.push(Step::Kernel(step(
+            &SOLID,
+            Buf::Output,
+            [None, None, None],
+            SOLID.pack().v3("rgb", [0.0; 3]).f("alpha", 0.0),
+        )?));
     }
     Ok(GpuKernel::Work(GpuWork {
         buffers,
