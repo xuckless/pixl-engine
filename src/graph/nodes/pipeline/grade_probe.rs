@@ -30,9 +30,15 @@ use crate::request::MaskProbe;
 #[serde(deny_unknown_fields)]
 pub enum LayerPlane {
     /// The `group`-th masked group's coverage (a `Coverage` plane).
-    Group { group: u32 },
+    Group {
+        /// Counts masked groups from 0, in evaluation order.
+        group: u32,
+    },
     /// The `qualifier`-th qualifier's key (a `Key` plane).
-    Qualifier { qualifier: u32 },
+    Qualifier {
+        /// Counts qualifiers from 0, in evaluation order.
+        qualifier: u32,
+    },
 }
 
 /// A grade layer's `stages` run on the input until `plane` is found.
@@ -40,7 +46,9 @@ pub enum LayerPlane {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GradeProbe {
+    /// The layer's stages, run on the input up to the plane.
     pub stages: Vec<GradeStage>,
+    /// Which group's coverage or qualifier's key is output.
     pub plane: LayerPlane,
 }
 

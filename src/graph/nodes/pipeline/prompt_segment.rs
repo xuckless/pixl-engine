@@ -21,6 +21,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptSegment {
+    /// The prompts and the segmenter that decodes them.
     pub request: crate::ai::prompt::PromptSegmentRequest,
 }
 

@@ -17,7 +17,9 @@ use crate::request::{Depth, InputFormat};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct JpegReconstruct {
+    /// The JPEG file.
     pub source: FileSource,
+    /// What the decoded pixels are.
     pub colour: SourceColour,
     /// The solve: its iterations and fidelity, as the enhance step states.
     pub step: crate::request::JpegReconstruct,

@@ -32,6 +32,7 @@ const IMAGE: usize = 1;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlaneRefine {
+    /// Which refine method runs, with its settings.
     pub refine: Refine,
     /// Where the picture is read for the guide.
     pub space: GradeSpace,

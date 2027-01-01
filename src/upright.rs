@@ -67,7 +67,9 @@ pub enum UprightMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GuideLine {
+    /// One end of the line, as fractions of the frame.
     pub from: Point,
+    /// The other end, as fractions of the frame.
     pub to: Point,
 }
 
@@ -81,14 +83,18 @@ pub struct UprightReport {
     pub transform: Transform,
     /// The frame the lines are fractions of (oriented, lens-corrected).
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
     /// Every segment the detector kept, before any was classified.
     pub segments_found: u32,
     /// The lines the answer was solved from (the inliers of each vanishing
     /// point, or the lines `Level` used), for a host to draw.
     pub vertical: Vec<GuideLine>,
+    /// The same for the horizontal vanishing point.
     pub horizontal: Vec<GuideLine>,
+    /// Wall-clock time spent decoding, in milliseconds.
     pub decode_ms: u64,
+    /// Wall-clock time spent finding and solving the lines, in milliseconds.
     pub detect_ms: u64,
 }
 

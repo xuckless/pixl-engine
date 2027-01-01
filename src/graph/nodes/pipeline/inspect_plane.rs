@@ -24,13 +24,20 @@ use crate::graph::{
 #[serde(deny_unknown_fields)]
 pub enum InspectKind {
     /// The image's light above SDR white, 1.0 at `stops` above it (> 0).
-    Headroom { stops: f32 },
+    Headroom {
+        /// How many stops above SDR white read as 1.0; above 0.
+        stops: f32,
+    },
     /// ΔE2000 from `to`'s gamut through `intent`, 1.0 at `scale` (> 0). An
     /// image with headroom is refused: proof an SDR image.
     GamutWarning {
+        /// The output space proofed against.
         to: ColorSpaceRef,
+        /// The intent of the proof.
         intent: RenderingIntent,
+        /// Map black to black in the proof.
         black_point_compensation: bool,
+        /// The ΔE2000 that reads as 1.0; above 0.
         scale: f32,
     },
 }
@@ -40,6 +47,7 @@ pub enum InspectKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InspectPlane {
+    /// What the grey plane shows.
     pub inspect: InspectKind,
 }
 

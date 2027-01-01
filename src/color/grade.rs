@@ -86,6 +86,7 @@ pub struct GradeLayer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Blend {
+    /// Which formula combines the layer's result with its input.
     pub mode: BlendMode,
     /// The space the formula is evaluated in — the same choice a
     /// [`GradeStage`] makes, for the same reason. A blend mode is defined on
@@ -178,34 +179,60 @@ impl Blend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BlendMode {
+    /// The layer's result, unchanged.
     Normal,
+    /// The result at a hashed fraction of pixels, set by the weight.
     Dissolve,
+    /// The lesser of the two, per channel.
     Darken,
+    /// The product: darkens at and below white.
     Multiply,
+    /// Darkens by dividing the inverse; values in `0..=1`.
     ColorBurn,
+    /// `a + b − 1`, held at 0 from below.
     LinearBurn,
+    /// Whichever whole colour is darker.
     DarkerColor,
+    /// The greater of the two, per channel.
     Lighten,
+    /// The inverse of the product of the inverses; values in `0..=1`.
     Screen,
+    /// Brightens by dividing by the inverse; values in `0..=1`.
     ColorDodge,
     /// Linear Dodge (Add): `a + b`, unbounded above 1 like [`BlendMode::Multiply`]'s
     /// partner modes — defined at any range, never clamped by the formula.
     Add,
+    /// Whichever whole colour is lighter.
     LighterColor,
+    /// Multiply or screen, chosen by the input; values in `0..=1`.
     Overlay,
+    /// The W3C soft light; values in `0..=1`.
     SoftLight,
+    /// Overlay with input and result swapped; values in `0..=1`.
     HardLight,
+    /// Colour burn or dodge, chosen by the result; values in `0..=1`.
     VividLight,
+    /// `a + 2b − 1`, clamped to `0..=1`.
     LinearLight,
+    /// Darken or lighten, chosen by the result; values in `0..=1`.
     PinLight,
+    /// Each channel to 0 or 1; values in `0..=1`.
     HardMix,
+    /// The absolute difference.
     Difference,
+    /// Difference with lower contrast; values in `0..=1`.
     Exclusion,
+    /// Input less result, held at 0 from below.
     Subtract,
+    /// Input over result, at most 1.
     Divide,
+    /// The result's hue on the input's saturation and luminance.
     Hue,
+    /// The result's saturation on the input's hue and luminance.
     Saturation,
+    /// The result's hue and saturation on the input's luminance.
     Color,
+    /// The result's luminance on the input's hue and saturation.
     Luminosity,
 }
 
@@ -588,6 +615,7 @@ fn soft_light(a: f32, b: f32) -> f32 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GradeStage {
+    /// Where the operations run and in which encoding.
     pub space: GradeSpace,
     /// Run in order. Order is not commutative: a LUT after a curve is not a
     /// curve after a LUT.
@@ -628,13 +656,17 @@ pub enum GradeSpace {
     /// parametric curve, a paint-overlay vignette, the display-range blend
     /// modes).
     Encoded {
+        /// The colour space the stage's values are encoded in.
         space: ColorSpaceRef,
+        /// How the stage is entered and left; no effect on a log space.
         intent: RenderingIntent,
+        /// Black point compensation on entry and exit; no effect on a log space.
         black_point_compensation: bool,
     },
 }
 
 impl GradeSpace {
+    /// The space in words, as reports and errors state it.
     pub fn name(&self) -> String {
         match self {
             GradeSpace::LinearWorking => "linear PixlRGB (working space)".to_string(),
@@ -734,8 +766,11 @@ impl GradeSpace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum OutOfDomain {
+    /// Hold the input to the domain; every clamp is counted.
     Clamp,
+    /// Scale the pixel into the domain, look up, and scale back.
     ScaleHeadroom,
+    /// Continue the slope of the table's edge cell.
     ExtendSlope,
 }
 
@@ -762,8 +797,11 @@ pub enum GradeOp {
     /// values above 1 in a linear stage and in an HDR pipeline's headroom,
     /// and no one answer is right for every table.
     Lut {
+        /// The table, read at plan time.
         lut: LutRef,
+        /// The blend with the input, `0.0..=1.0`; refused outside it.
         amount: f32,
+        /// What an input outside the table's domain gets.
         out_of_domain: OutOfDomain,
     },
     /// A primary correction over the whole frame.
@@ -788,7 +826,9 @@ pub enum GradeOp {
     /// `qualifier_coverage` reports what the key found, so a sampled colour
     /// that selected nothing can be told from one that worked.
     Qualifier {
+        /// Which pixels the correction applies to.
         key: HslKey,
+        /// The correction applied through the key's mask.
         correction: Primary,
         /// Pass 94a: the correction smoothed where the picture is flat;
         /// `None` is the op as it always ran.
@@ -920,6 +960,7 @@ pub enum GradeOp {
     /// that bound is what keeps the executor to one scratch buffer, and it is
     /// refused by name.
     Masked {
+        /// Where `ops` apply, and how strongly.
         mask: Mask,
         /// `0.0..=1.0`. `0.0` is the identity and `ops` are not run.
         opacity: f32,
@@ -973,8 +1014,11 @@ pub enum GradeOp {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AddColor {
+    /// The light's colour, as stated in `space`; each component finite, at least 0.
     pub color: Rgb,
+    /// The colour space `color` is stated in.
     pub space: crate::color::ColorSpaceRef,
+    /// Linear multiplier on `color`, finite and at least 0; 0 adds nothing.
     pub amount: f32,
 }
 
@@ -990,7 +1034,9 @@ pub struct AddColor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fill {
+    /// The colour written, as stated in `space`; each component finite, at least 0.
     pub color: Rgb,
+    /// The colour space `color` is stated in.
     pub space: crate::color::ColorSpaceRef,
 }
 
@@ -1020,8 +1066,11 @@ pub struct Fill {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Defringe {
+    /// The purple fringe's hues and how much chroma goes.
     pub purple: FringeBand,
+    /// The green fringe's hues and how much chroma goes.
     pub green: FringeBand,
+    /// Which edges count: a fringe is only taken out along them.
     pub edges: crate::color::mask::EdgeKey,
 }
 
@@ -1059,17 +1108,22 @@ pub enum LutRef {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Rgb {
+    /// The red channel; unit and range are those of the field holding the triple.
     pub r: f32,
+    /// The green channel, in the same unit as `r`.
     pub g: f32,
+    /// The blue channel, in the same unit as `r`.
     pub b: f32,
 }
 
 impl Rgb {
+    /// All three channels 0.
     pub const ZERO: Rgb = Rgb {
         r: 0.0,
         g: 0.0,
         b: 0.0,
     };
+    /// All three channels 1.
     pub const ONE: Rgb = Rgb {
         r: 1.0,
         g: 1.0,
@@ -1221,8 +1275,13 @@ impl Primary {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KeyBand {
+    /// Middle of the band: degrees for hue (any finite value, wrapping),
+    /// otherwise `0.0..=1.0`.
     pub centre: f32,
+    /// Full-weight span around `centre`: `0.0..=360.0` degrees for hue,
+    /// otherwise `0.0..=1.0`.
     pub width: f32,
+    /// Ramp beyond each side of the width, in the same unit and range as `width`.
     pub softness: f32,
 }
 
@@ -1244,12 +1303,16 @@ pub struct KeyBand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HslKey {
+    /// HSV hue band in degrees; `None` does not constrain hue.
     pub hue: Option<KeyBand>,
+    /// HSV saturation band, `0.0..=1.0`; `None` does not constrain it.
     pub saturation: Option<KeyBand>,
+    /// Band on the stage's luminance, `0.0..=1.0`; `None` does not constrain it.
     pub luma: Option<KeyBand>,
     /// In pixels. 0 is no blur. Must not exceed half the frame's shorter side
     /// (the frame's, whatever part of it a region renders).
     pub blur_radius: u32,
+    /// Select what the bands leave out instead.
     pub invert: bool,
 }
 
@@ -1286,9 +1349,13 @@ pub struct HslKey {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Tone {
+    /// `-1.0..=1.0`, 0 the identity: raises or lowers tones from 0.35 up.
     pub highlights: f32,
+    /// `-1.0..=1.0`, 0 the identity: raises or lowers tones below 0.65.
     pub shadows: f32,
+    /// `-1.0..=1.0`, 0 the identity: raises or lowers tones from 0.70 up.
     pub whites: f32,
+    /// `-1.0..=1.0`, 0 the identity: raises or lowers tones below 0.30.
     pub blacks: f32,
     /// Pass 94a: the op's adjustment smoothed where the picture is flat
     /// ([`AdjustmentSmoothing`]); `None` is the op as it always ran.
@@ -1344,7 +1411,9 @@ impl ToneBase {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GuidedBase {
+    /// `0.001..=0.1` of the frame's shorter side: the filter's window.
     pub radius: f32,
+    /// `1e-4..=1.0`, in luma units squared: variance above it is kept as edge.
     pub epsilon: f32,
 }
 
@@ -1386,8 +1455,11 @@ impl GuidedBase {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LocalLaplacianBase {
+    /// `0.001..=0.1` of the frame's shorter side: the coarsest scale.
     pub radius: f32,
+    /// `0.01..=1.0`, in the stage's luma: detail smaller than it is not an edge.
     pub sigma: f32,
+    /// `sigma / 8..=sigma`, in the stage's luma: the gap between intensity levels.
     pub spacing: f32,
 }
 
@@ -1583,12 +1655,19 @@ impl Vibrance {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Curves {
+    /// Applied to all three channels, first; `x` and `y` in the stage's values.
     pub master: Option<Curve>,
+    /// Applied to red after `master`.
     pub red: Option<Curve>,
+    /// Applied to green after `master`.
     pub green: Option<Curve>,
+    /// Applied to blue after `master`.
     pub blue: Option<Curve>,
+    /// Luma to a saturation multiplier (1 the identity).
     pub luma_vs_saturation: Option<Curve>,
+    /// Hue / 360 to a saturation multiplier (1 the identity).
     pub hue_vs_saturation: Option<Curve>,
+    /// Hue / 360 to a hue offset in degrees (0 the identity).
     pub hue_vs_hue: Option<Curve>,
     /// 0.21.0 (E71): hue/360 → a luminance move in stops, periodic; see
     /// above. A finite `y` so large that `2^y` overflows makes an infinite
@@ -1663,9 +1742,13 @@ pub struct Curves {
 pub struct ParametricCurve {
     /// `-1.0..=1.0` each; `0.0` is the identity.
     pub shadows: f32,
+    /// `-1.0..=1.0`: the region between the `low` and `mid` splits.
     pub darks: f32,
+    /// `-1.0..=1.0`: the region between the `mid` and `high` splits.
     pub lights: f32,
+    /// `-1.0..=1.0`: the region above the `high` split.
     pub highlights: f32,
+    /// Where the four regions the sliders move meet.
     pub splits: CurveSplits,
     /// How far a slider at ±1 moves its region (0.21.0, E19, required).
     pub reach: CurveReach,
@@ -1693,8 +1776,11 @@ pub const CURVE_DX_MIN: f32 = 1e-6;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CurveSplits {
+    /// Where shadows end and darks begin.
     pub low: f32,
+    /// Where darks end and lights begin.
     pub mid: f32,
+    /// Where lights end and highlights begin.
     pub high: f32,
 }
 
@@ -1742,14 +1828,18 @@ impl ParametricCurve {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Curve {
+    /// At least two, in order of strictly increasing `x`.
     pub points: Vec<CurvePoint>,
 }
 
+/// One control point of a [`Curve`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CurvePoint {
+    /// The input, in the unit the curve's field states; finite.
     pub x: f32,
+    /// The output at `x`, in the unit the curve's field states; finite.
     pub y: f32,
 }
 
@@ -1768,13 +1858,21 @@ pub struct CurvePoint {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HslBands {
+    /// The band at 0°.
     pub red: BandAdjust,
+    /// The band at 30°.
     pub orange: BandAdjust,
+    /// The band at 60°.
     pub yellow: BandAdjust,
+    /// The band at 120°.
     pub green: BandAdjust,
+    /// The band at 180°.
     pub aqua: BandAdjust,
+    /// The band at 240°.
     pub blue: BandAdjust,
+    /// The band at 275°.
     pub purple: BandAdjust,
+    /// The band at 315°.
     pub magenta: BandAdjust,
     /// Pass 94a: the op's adjustment smoothed where the picture is flat
     /// ([`AdjustmentSmoothing`]); `None` is the op as it always ran.
@@ -1787,12 +1885,16 @@ pub struct HslBands {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BandAdjust {
+    /// Hue shift in degrees, `-180.0..=180.0`.
     pub hue: f32,
+    /// `-1.0..=1.0`: saturation is scaled by `1 + saturation`.
     pub saturation: f32,
+    /// `-1.0..=1.0`: luminance move; the op scales it into stops.
     pub luminance: f32,
 }
 
 impl BandAdjust {
+    /// No change to hue, saturation or luminance.
     pub const IDENTITY: BandAdjust = BandAdjust {
         hue: 0.0,
         saturation: 0.0,
@@ -2087,7 +2189,9 @@ pub struct Sharpen {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OutputSharpen {
+    /// The space the sharpening runs in.
     pub space: GradeSpace,
+    /// The sharpening; its `radius` is in output pixels.
     pub sharpen: Sharpen,
 }
 
@@ -2263,14 +2367,23 @@ pub struct GradientMap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SelectiveColour {
+    /// The red hue family.
     Reds,
+    /// The yellow hue family.
     Yellows,
+    /// The green hue family.
     Greens,
+    /// The cyan hue family.
     Cyans,
+    /// The blue hue family.
     Blues,
+    /// The magenta hue family.
     Magentas,
+    /// The light achromatic share of a pixel.
     Whites,
+    /// The middle achromatic share of a pixel.
     Neutrals,
+    /// The dark achromatic share of a pixel.
     Blacks,
 }
 
@@ -2313,6 +2426,7 @@ impl SelectiveColour {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SelectiveAdjustment {
+    /// Which family the deltas apply to.
     pub colour: SelectiveColour,
     /// `-1.0..=1.0` on the cyan channel.
     pub cyan: f32,
@@ -2622,7 +2736,10 @@ pub enum VignetteStyle {
     /// `0.0..=1.0`, spares bright values from a darkening vignette:
     /// `e × (1 − highlights × smoothstep(0.5, 1, l))`. A lightening is the
     /// plain gain, so a bright colour's largest channel may pass white.
-    Exposure { highlights: f32 },
+    Exposure {
+        /// `0.0..=1.0`: how much a darkening vignette spares bright values.
+        highlights: f32,
+    },
     /// Colour Priority (E24, 0.21.0): the same gain with no protection, and
     /// a lightening held per pixel so the largest channel stops at white,
     /// `m = min(2^e, max(1, 1 / max_c v_c))` (a pixel with no positive
@@ -2851,7 +2968,12 @@ pub enum BloomSource {
     /// The highlights only, added back (a glow). `threshold` and
     /// `softness`, each `0.0..=1.0` on `l`, place the knee as
     /// [`Halation`]'s do.
-    Highlights { threshold: f32, softness: f32 },
+    Highlights {
+        /// `0.0..=1.0` on the tone `l`: where the highlights begin.
+        threshold: f32,
+        /// `0.0..=1.0` on the tone `l`: the width of the knee above `threshold`.
+        softness: f32,
+    },
 }
 
 /// E42: bloom or diffusion, on [`Halation`]'s kernel.
@@ -2880,6 +3002,7 @@ pub struct Bloom {
     /// `0.001..=0.1` of the frame's shorter side: the blur's standard
     /// deviation.
     pub radius: f32,
+    /// What is blurred, and whether it is mixed or added back.
     pub source: BloomSource,
     /// The tint the blurred light comes back in, each component ≥ 0;
     /// white for none.
@@ -2933,13 +3056,21 @@ pub struct Density {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DensityBands {
+    /// Weight of the red band, `-1.0..=1.0`.
     pub red: f32,
+    /// Weight of the orange band, `-1.0..=1.0`.
     pub orange: f32,
+    /// Weight of the yellow band, `-1.0..=1.0`.
     pub yellow: f32,
+    /// Weight of the green band, `-1.0..=1.0`.
     pub green: f32,
+    /// Weight of the aqua band, `-1.0..=1.0`.
     pub aqua: f32,
+    /// Weight of the blue band, `-1.0..=1.0`.
     pub blue: f32,
+    /// Weight of the purple band, `-1.0..=1.0`.
     pub purple: f32,
+    /// Weight of the magenta band, `-1.0..=1.0`.
     pub magenta: f32,
 }
 
@@ -2992,6 +3123,7 @@ pub struct Wheel {
 }
 
 impl Wheel {
+    /// No tint and no luminance change.
     pub const IDENTITY: Wheel = Wheel {
         hue: 0.0,
         saturation: 0.0,
@@ -3027,9 +3159,13 @@ impl Wheel {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ColorGrade {
+    /// Tint and luminance weighted toward the darks.
     pub shadows: Wheel,
+    /// Tint and luminance weighted toward the middle.
     pub midtones: Wheel,
+    /// Tint and luminance weighted toward the lights.
     pub highlights: Wheel,
+    /// Tint and luminance over every tone.
     pub global: Wheel,
     /// `0.0..=1.0`: overlap between the three ranges.
     pub blending: f32,
@@ -3136,12 +3272,16 @@ impl LogWheels {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ChannelMixer {
+    /// The red output's weights on the input's red, green and blue.
     pub red: Rgb,
+    /// The green output's weights on the input's red, green and blue.
     pub green: Rgb,
+    /// The blue output's weights on the input's red, green and blue.
     pub blue: Rgb,
 }
 
 impl ChannelMixer {
+    /// Each output is its own input channel.
     pub const IDENTITY: ChannelMixer = ChannelMixer {
         red: Rgb {
             r: 1.0,
@@ -3198,6 +3338,7 @@ pub struct GradeReport {
     /// a masked layer counts over its `MaskReport::ran_over`; the step after
     /// its composite, over the whole buffer.
     pub guarded_pixels: Option<u64>,
+    /// Wall-clock time of the whole grade, in milliseconds.
     pub grade_ms: u64,
 }
 
@@ -3226,6 +3367,7 @@ pub struct GradeLayerReport {
     /// mask selected nothing: the stages did not run and `stages` is empty.
     /// The pixels are bit-identical to what the layer was given.
     pub applied: bool,
+    /// The layer's opacity as the request stated it, `0.0..=1.0`.
     pub opacity: f32,
     /// The blend, as words: `"normal"`, `"multiply in sRGB"`.
     pub blend: String,
@@ -3234,14 +3376,18 @@ pub struct GradeLayerReport {
     /// One entry per `GradeOp::Masked` inside this layer, in the order they
     /// were evaluated.
     pub masks: Vec<MaskReport>,
+    /// One entry per stage that ran, in order.
     pub stages: Vec<GradeStageReport>,
+    /// Wall-clock time of the layer, in milliseconds.
     pub layer_ms: u64,
 }
 
+/// What one stage of a layer did.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GradeStageReport {
+    /// The stage's space in words, noting where its luma weights were assumed.
     pub space: String,
     /// One line per operation, in order, e.g.
     /// `"3D LUT film_look.cube (size 33, tetrahedral, amount 1.00)"`.

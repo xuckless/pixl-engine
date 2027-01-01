@@ -21,6 +21,7 @@ use crate::graph::{
 pub struct HeadroomCeiling {
     /// Where the roll-off starts from.
     pub peak: MasterPeak,
+    /// The light level the picture is held to.
     pub ceiling: Ceiling,
 }
 

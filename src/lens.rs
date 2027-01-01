@@ -67,8 +67,11 @@ use crate::warp::{self, Sample, WarpSource};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LensCorrection {
+    /// The geometric distortion to correct.
     pub distortion: Option<Distortion>,
+    /// The red and blue shift to correct.
     pub lateral_ca: Option<LateralCa>,
+    /// The radial light falloff to correct.
     pub vignetting: Option<Vignetting>,
     /// What happens to pixels whose picture point lies outside the picture.
     /// Required exactly when `distortion` or `lateral_ca` is stated (the
@@ -110,6 +113,7 @@ pub struct FlatField {
     pub plane: crate::color::mask::RasterRef,
     /// How the plane reaches the canvas's size. `Resampler::Ai` is refused.
     pub resampler: Resampler,
+    /// Whether the plane is divided out or multiplied in.
     pub apply: VignettingApply,
     /// What the plane's largest code stands for, `(0, 64]`: 1 for a falloff,
     /// a gain grid's largest gain for `Multiply`.
@@ -133,6 +137,7 @@ pub struct LensGeometry {
     /// The optical centre, as fractions of the canvas (`0..=1` each; the
     /// canvas centre is `(0.5, 0.5)`, stated like any other point).
     pub centre: Point,
+    /// The length that stands for `r = 1`.
     pub unit: RadiusUnit,
 }
 
@@ -153,7 +158,12 @@ pub enum RadiusUnit {
     /// Adobe camera model's focal lengths, `FocalLengthX`/`FocalLengthY`
     /// (which LCPs state in units of the longer side). `u = (qx − Cx) / (x ×
     /// longer side)` and likewise `v` with `y`.
-    Focal { x: f32, y: f32 },
+    Focal {
+        /// Horizontal focal length as a fraction of the canvas's longer side.
+        x: f32,
+        /// Vertical focal length as a fraction of the canvas's longer side.
+        y: f32,
+    },
 }
 
 /// Geometric distortion: a model, where it sits, and how much of it to
@@ -162,7 +172,9 @@ pub enum RadiusUnit {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Distortion {
+    /// The polynomial or projection that maps corrected to distorted.
     pub model: DistortionModel,
+    /// The centre and radius unit the model's coefficients are stated in.
     pub geometry: LensGeometry,
     /// `0.0..=2.0`, the displacement scaled: 1 is the model as stated, 0 no
     /// correction (Lightroom's distortion slider, 0–200).
@@ -184,12 +196,27 @@ pub struct Distortion {
 #[serde(deny_unknown_fields)]
 pub enum DistortionModel {
     /// Lensfun `poly3`: `r_d = r (1 − k1 + k1 r²)`. Identity at `k1 = 0`.
-    Poly3 { k1: f32 },
+    Poly3 {
+        /// The `k1` coefficient of the formula above, dimensionless.
+        k1: f32,
+    },
     /// Lensfun `poly5`: `r_d = r (1 + k1 r² + k2 r⁴)`. Identity at 0, 0.
-    Poly5 { k1: f32, k2: f32 },
+    Poly5 {
+        /// The `k1` coefficient of the formula above, dimensionless.
+        k1: f32,
+        /// The `k2` coefficient of the formula above, dimensionless.
+        k2: f32,
+    },
     /// Lensfun `ptlens`: `r_d = r (a r³ + b r² + c r + 1 − a − b − c)`.
     /// Identity at 0, 0, 0.
-    PtLens { a: f32, b: f32, c: f32 },
+    PtLens {
+        /// The `a` coefficient of the formula above, dimensionless.
+        a: f32,
+        /// The `b` coefficient of the formula above, dimensionless.
+        b: f32,
+        /// The `c` coefficient of the formula above, dimensionless.
+        c: f32,
+    },
     /// DNG `WarpRectilinear` (one plane for all channels), radial and
     /// tangential — see [`WarpRectilinear`].
     Rectilinear(WarpRectilinear),
@@ -200,8 +227,11 @@ pub enum DistortionModel {
     /// (DNG's: the opcode acts on the camera's colour planes), and the
     /// source's own linear primaries for any other picture.
     RectilinearPlanes {
+        /// The red channel's own warp.
         red: WarpRectilinear,
+        /// The green channel's own warp.
         green: WarpRectilinear,
+        /// The blue channel's own warp.
         blue: WarpRectilinear,
     },
     /// A fisheye, made rectilinear — see [`Fisheye`].
@@ -215,8 +245,11 @@ pub enum DistortionModel {
     /// `lateral_ca` must then be `None`. Refused on a single-channel image.
     /// Placed in the planes `RectilinearPlanes` is.
     WarpFisheyePlanes {
+        /// The red channel's own warp.
         red: WarpFisheye,
+        /// The green channel's own warp.
         green: WarpFisheye,
+        /// The blue channel's own warp.
         blue: WarpFisheye,
     },
 }
@@ -240,6 +273,7 @@ pub enum DistortionModel {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fisheye {
+    /// The projection the lens was made with.
     pub projection: FisheyeProjection,
     /// `f`, in the geometry's unit, `> 0`: with `RadiusUnit::Focal` it is 1;
     /// with Lensfun's normalisation, Lensfun's own normalised focal length.
@@ -263,7 +297,12 @@ pub enum FisheyeProjection {
     /// `2 tan(θ/2)`.
     Stereographic,
     /// Thoby's `k1 sin(k2 θ)` (Lensfun's `fisheye_thoby`: 1.47, 0.713).
-    Thoby { k1: f32, k2: f32 },
+    Thoby {
+        /// The scale on the sine, dimensionless.
+        k1: f32,
+        /// The scale on the angle `θ`, dimensionless.
+        k2: f32,
+    },
 }
 
 /// Lensfun's radial polynomials, on a fisheye's own radius.
@@ -272,11 +311,26 @@ pub enum FisheyeProjection {
 #[serde(deny_unknown_fields)]
 pub enum FisheyePolynomial {
     /// `r_d = r (1 − k1 + k1 r²)`.
-    Poly3 { k1: f32 },
+    Poly3 {
+        /// The `k1` coefficient of the formula above, dimensionless.
+        k1: f32,
+    },
     /// `r_d = r (1 + k1 r² + k2 r⁴)`.
-    Poly5 { k1: f32, k2: f32 },
+    Poly5 {
+        /// The `k1` coefficient of the formula above, dimensionless.
+        k1: f32,
+        /// The `k2` coefficient of the formula above, dimensionless.
+        k2: f32,
+    },
     /// `r_d = r (a r³ + b r² + c r + 1 − a − b − c)`.
-    PtLens { a: f32, b: f32, c: f32 },
+    PtLens {
+        /// The `a` coefficient of the formula above, dimensionless.
+        a: f32,
+        /// The `b` coefficient of the formula above, dimensionless.
+        b: f32,
+        /// The `c` coefficient of the formula above, dimensionless.
+        c: f32,
+    },
 }
 
 /// DNG 1.7 `WarpRectilinear`, one plane: with `r² = u² + v²`,
@@ -297,11 +351,17 @@ pub enum FisheyePolynomial {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WarpRectilinear {
+    /// Radial scale at the centre; 1 in the identity.
     pub k0: f32,
+    /// The `r²` radial coefficient.
     pub k1: f32,
+    /// The `r⁴` radial coefficient.
     pub k2: f32,
+    /// The `r⁶` radial coefficient.
     pub k3: f32,
+    /// First tangential coefficient (the opcode's `kt0`).
     pub p1: f32,
+    /// Second tangential coefficient (the opcode's `kt1`).
     pub p2: f32,
 }
 
@@ -330,9 +390,13 @@ pub struct WarpRectilinear {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WarpFisheye {
+    /// The coefficient of `θ`.
     pub kr0: f32,
+    /// The coefficient of `θ³`.
     pub kr1: f32,
+    /// The coefficient of `θ⁵`.
     pub kr2: f32,
+    /// The coefficient of `θ⁷`.
     pub kr3: f32,
 }
 
@@ -356,7 +420,9 @@ impl WarpRectilinear {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LateralCa {
+    /// How red and blue sit relative to green.
     pub model: LateralCaModel,
+    /// The centre and radius unit the model's coefficients are stated in.
     pub geometry: LensGeometry,
     /// `0.0..=2.0`, the shift scaled; 1 is the model as stated.
     pub amount: f32,
@@ -394,13 +460,25 @@ pub enum ChannelPlanes {
 pub enum LateralCaModel {
     /// A radial scale per channel, `(u, v) → k (u, v)` — the manual CA
     /// slider, Lensfun's `linear` TCA. Identity at 1, 1.
-    Scale { red: f32, blue: f32 },
+    Scale {
+        /// Red's radius over green's; 1 is no shift.
+        red: f32,
+        /// Blue's radius over green's; 1 is no shift.
+        blue: f32,
+    },
     /// Lensfun's `poly3` TCA per channel: `r' = r (v + c r + b r²)`.
     /// Identity at `v = 1`, `c = b = 0`.
-    Poly3 { red: TcaPoly3, blue: TcaPoly3 },
+    Poly3 {
+        /// Red's coefficients.
+        red: TcaPoly3,
+        /// Blue's coefficients.
+        blue: TcaPoly3,
+    },
     /// A [`WarpRectilinear`] per channel, applied to green's position.
     Rectilinear {
+        /// The red channel's own warp.
         red: WarpRectilinear,
+        /// The blue channel's own warp.
         blue: WarpRectilinear,
     },
 }
@@ -410,8 +488,11 @@ pub enum LateralCaModel {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TcaPoly3 {
+    /// The constant term of the radius ratio; 1 in the identity.
     pub v: f32,
+    /// The linear term, on `r`.
     pub c: f32,
+    /// The quadratic term, on `r²`.
     pub b: f32,
 }
 
@@ -425,8 +506,11 @@ pub struct TcaPoly3 {
 pub struct Vignetting {
     /// `k[i]` multiplies `r^(2i + 2)`: 1–5 coefficients.
     pub k: Vec<f32>,
+    /// Whether the polynomial is divided out or multiplied in.
     pub apply: VignettingApply,
+    /// Whether the gain is evaluated before or after the warp.
     pub at: VignettingAt,
+    /// The centre and radius unit `r` is measured in.
     pub geometry: LensGeometry,
     /// `0.0..=2.0`; 1 is the model as stated.
     pub amount: f32,
@@ -463,11 +547,13 @@ pub enum VignettingAt {
 pub struct LensReport {
     /// The oriented frame the correction read.
     pub canvas_width: u32,
+    /// The height of the oriented frame the correction read, in pixels.
     pub canvas_height: u32,
     /// The corrected frame, in canvas pixels: the whole canvas, or the
     /// rectangle `Outside::Crop` kept. What `frame_width`/`frame_height`
     /// and every normalised coordinate after the lens refer to.
     pub frame: MaskBounds,
+    /// What the request said to do with outside pixels.
     pub outside: Option<Outside>,
     /// Pixels of the frame whose picture point lies outside the picture (0
     /// under `Crop` and `Refuse`; made transparent under `Transparent`).
@@ -478,6 +564,7 @@ pub struct LensReport {
     /// The smallest and largest gain the vignetting correction applied over
     /// the frame (after `apply`), when there is one.
     pub gain_min: Option<f32>,
+    /// The largest vignetting gain applied over the frame, as a linear factor.
     pub gain_max: Option<f32>,
     /// The largest local minification of the warp, which widens its kernel
     /// (1 where the picture is only moved or enlarged).

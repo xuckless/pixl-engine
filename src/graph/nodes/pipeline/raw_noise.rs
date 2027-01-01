@@ -16,6 +16,7 @@ use crate::limits::Limits;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RawNoise {
+    /// What is measured and where.
     pub request: crate::raw_noise::RawNoiseRequest,
 }
 

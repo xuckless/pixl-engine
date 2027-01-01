@@ -10,6 +10,7 @@ use crate::color::mask::{MaskShape, RadialGradient};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskRadialGradient {
+    /// The ellipse and its falloff.
     pub gradient: RadialGradient,
 }
 

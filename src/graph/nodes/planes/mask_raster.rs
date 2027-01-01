@@ -13,6 +13,7 @@ use crate::color::mask::{MaskShape, RasterMask};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MaskRaster {
+    /// The plane's file and resampler.
     pub raster: RasterMask,
 }
 
