@@ -2333,12 +2333,20 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// entries, `rays` the background's ways, source 2 the faces' table (or, copied
 /// into the scratch, held shadow maps); `samples` is 0 where nothing is
 /// traced; `taps` samples at `offsets` (x then y each) inside the pixel.
+/// `card` triangles are the card's, their records from `records` in source 1
+/// and, in the scratch from `ids`, a plane of `stride` × `tall` words a sample
+/// of which it left where.
 /// `weight` of each is added to the output in turn, or the depth of the one
 /// written. `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
     name: "scene",
     template: Template::Pointwise,
-    body: concat!(include_str!("sampler.wgsl"), include_str!("ops/scene.wgsl")),
+    body: concat!(
+        include_str!("sampler.wgsl"),
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_edge.wgsl"),
+        include_str!("ops/scene.wgsl")
+    ),
     fields: &[
         field("mode", FieldKind::U32),
         field("weight", FieldKind::F32),
@@ -2364,6 +2372,11 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("leaves", FieldKind::U32),
         field("rays", FieldKind::U32),
         field("taps", FieldKind::U32),
+        field("card", FieldKind::U32),
+        field("records", FieldKind::U32),
+        field("ids", FieldKind::U32),
+        field("stride", FieldKind::U32),
+        field("tall", FieldKind::U32),
         field("offsets", FieldKind::Tail),
     ],
     parity: ParityClass::Vote,
@@ -2376,7 +2389,11 @@ pub(crate) static SCENE: OpSpec = OpSpec {
 pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
     name: "scene_expand",
     template: Template::Pointwise,
-    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_expand.wgsl")),
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_edge.wgsl"),
+        include_str!("ops/scene_expand.wgsl")
+    ),
     fields: &[
         field("tiles", FieldKind::U32),
         field("across", FieldKind::U32),
@@ -2384,6 +2401,39 @@ pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
         field("listed", FieldKind::U32),
         field("boxes", FieldKind::U32),
         field("entries", FieldKind::U32),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
+/// The card's meshes (`raster::DeviceMeshes`, source 0) projected into
+/// `raster::POINT_WORDS` a vertex, a thread each: source 1 the view's table of
+/// draws; `x`, `y` the frame's centre and `k` the focal length, each a
+/// double-single. `SceneRender`.
+pub(crate) static SCENE_POINTS: OpSpec = OpSpec {
+    name: "scene_points",
+    template: Template::Pointwise,
+    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_points.wgsl")),
+    fields: &[
+        field("perspective", FieldKind::U32),
+        field("x", FieldKind::Vec2),
+        field("y", FieldKind::Vec2),
+        field("k", FieldKind::Vec2),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
+/// The record of every triangle of the card's meshes written into a view's
+/// buffer from word `records`, a thread each: source 0 the meshes, its
+/// triangles from `indices`; source 1 the view's table of draws; source 2 the
+/// projected vertices. `SceneRender`.
+pub(crate) static SCENE_RECORDS: OpSpec = OpSpec {
+    name: "scene_records",
+    template: Template::Pointwise,
+    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_records.wgsl")),
+    fields: &[
+        field("indices", FieldKind::U32),
+        field("records", FieldKind::U32),
+        field("perspective", FieldKind::U32),
     ],
     parity: ParityClass::Pointwise,
 };
@@ -2414,7 +2464,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 77] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 79] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2490,6 +2540,8 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 77] = [
     &LAY,
     &SCENE,
     &SCENE_EXPAND,
+    &SCENE_POINTS,
+    &SCENE_RECORDS,
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
 ];

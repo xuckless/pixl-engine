@@ -174,8 +174,9 @@ enum Part {
     /// All of the scene's triangle of this number, in scene order: its normals
     /// and texture points are that triangle's.
     Whole(u32),
-    /// What the near or far plane left of one: its own surface.
-    Clipped(Box<Face>),
+    /// What the near or far plane left of the scene's triangle of this
+    /// number: its own surface.
+    Clipped(u32, Box<Face>),
 }
 
 /// A projected triangle.
@@ -213,7 +214,7 @@ impl Tri {
     fn face<'a>(&'a self, faces: &'a [Face]) -> &'a Face {
         match &self.part {
             Part::Whole(number) => &faces[*number as usize],
-            Part::Clipped(own) => own,
+            Part::Clipped(_, own) => own,
         }
     }
 }
@@ -692,13 +693,18 @@ thread_local! {
 /// The triangles of `draws` seen through `p` that meet a tile of `rect`,
 /// clipped, culled by their faces, projected, on the caller's threads, in
 /// scene order. Each keeps its number among all of the scene's.
+///
+/// With `card`, a draw of an `Opaque` material whose box lies wholly between
+/// the near and far planes is left to the card's rasteriser; the second list
+/// says of each draw whether it is.
 fn triangles<T: Sync>(
     draws: &[Draw],
     mats: &[Mat<T>],
     p: &Projector,
     rect: Rect,
     threads: &par::Threads,
-) -> Tris {
+    card: bool,
+) -> (Tris, Vec<bool>) {
     #[cfg(test)]
     let cull = !UNCULLED.get();
     #[cfg(not(test))]
@@ -718,10 +724,12 @@ fn triangles<T: Sync>(
         (1, 1.0, rect.y as f64 - 1.0),
         (1, -1.0, (rect.y + high) as f64 + 1.0),
     ];
-    let seen: Vec<bool> = draws
+    // Of each draw: whether the CPU walks its triangles, and whether the card
+    // draws them instead.
+    let (walks, carded): (Vec<bool>, Vec<bool>) = draws
         .iter()
         .zip(&to_view)
-        .map(|((.., [low, top]), m)| {
+        .map(|((_, _, mat, _, [low, top]), m)| {
             let corners: [V3; 8] = std::array::from_fn(|k| {
                 let at = [0, 1, 2].map(|c| if k >> c & 1 == 0 { low[c] } else { top[c] });
                 point(m, at)
@@ -751,9 +759,14 @@ fn triangles<T: Sync>(
                         side * (scale * v[axis] - off * w) < -margin
                     })
                 });
-            !cull || !(before || beyond || beside)
+            let seen = !cull || !(before || beyond || beside);
+            let between = corners
+                .iter()
+                .all(|v| -v[2] - p.near >= slack[2] && p.far + v[2] >= slack[2]);
+            let by_card = card && seen && between && mats[*mat].alpha_mode == AlphaMode::Opaque;
+            (seen && !by_card, by_card)
         })
-        .collect();
+        .unzip();
     let corner = |d: usize, i: usize| {
         let (world, g, ..) = &draws[d];
         let pos = g.positions[i].map(f64::from);
@@ -769,15 +782,15 @@ fn triangles<T: Sync>(
     // places than its triangles have corners, so that their cap bounds it too: a
     // vertex past them (a mesh with more vertices than corners) is worked out
     // where it is read.
-    // Of each draw: its places in the table (none for one unseen) and its first
-    // triangle's number in the scene.
+    // Of each draw: its places in the table (none for one not walked) and its
+    // first triangle's number in the scene.
     let (mut end, mut number) = (0, 0);
     let held: Vec<(Range<usize>, usize)> = draws
         .iter()
-        .zip(&seen)
-        .map(|(d, &seen)| {
+        .zip(&walks)
+        .map(|(d, &walks)| {
             let (first, from) = (end, number);
-            if seen {
+            if walks {
                 end += d.1.positions.len().min(d.1.indices.len());
             }
             number += triangle_count(d);
@@ -812,7 +825,7 @@ fn triangles<T: Sync>(
     };
     // The triangles walked of each draw.
     let walked = |d: usize| {
-        if seen[d] {
+        if walks[d] {
             triangle_count(&draws[d])
         } else {
             0
@@ -885,13 +898,13 @@ fn triangles<T: Sync>(
                             depth,
                         }
                     });
-                    put(shot, Part::Clipped(Box::new(face(v, *mat))));
+                    put(shot, Part::Clipped(number, Box::new(face(v, *mat))));
                 }
             }
         }
         tris
     });
-    Tris::of(runs)
+    (Tris::of(runs), carded)
 }
 
 /// The edge opposite each vertex, by its ends.
@@ -1251,7 +1264,7 @@ pub(crate) fn render(
     for l in &lens {
         cancel.check(field)?;
         let p = camera.projector(*l)?;
-        let tris = triangles(&draws, &mats, &p, rect, threads);
+        let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
         let samples = match output {
             Output::Colour => offsets.len(),
             Output::Depth { .. } => 0,
@@ -1355,7 +1368,7 @@ fn lit<'a>(
         for camera in shadow::cameras(&throw, ball, size) {
             cancel.check(field)?;
             let projector = camera.projector([0.0, 0.0])?;
-            let tris = triangles(draws, mats, &projector, rect, threads);
+            let tris = triangles(draws, mats, &projector, rect, threads, false).0;
             let bins = binned(&tris, mats, rect, 0, threads, field)?;
             let ctx = TileCx {
                 tris: &tris,
@@ -1431,7 +1444,7 @@ pub(crate) fn deep(
     let offsets = pattern.offsets();
     DeepSamples::holds(rect, offsets.len(), field)?;
     let p = camera.projector([0.0, 0.0])?;
-    let tris = triangles(&draws, &mats, &p, rect, threads);
+    let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
     let bins = binned(&tris, &mats, rect, offsets.len(), threads, field)?;
     let ctx = TileCx {
         tris: &tris,
@@ -1505,6 +1518,8 @@ pub(crate) struct Held {
     pub faces: bool,
     /// So are the shadow maps.
     pub maps: bool,
+    /// So are the card's meshes.
+    pub meshes: bool,
     /// The reflections' tree, on the host.
     pub tree: Option<Arc<Tree>>,
 }
@@ -1529,6 +1544,35 @@ pub(crate) struct DeviceScene {
     pub faces: Vec<u32>,
     /// The coverage samples inside a pixel.
     pub offsets: Vec<[f64; 2]>,
+    /// What the card draws from; none where no view has it draw.
+    pub meshes: Option<DeviceMeshes>,
+}
+
+/// Every draw of an `Opaque` material as the card's passes read it
+/// (`ops/scene_points.wgsl`), whatever the camera: each vertex ([`VERTEX_WORDS`]:
+/// its position as the mesh has it, its draw), then each triangle
+/// ([`INDEX_WORDS`]: its vertices, wound as the world has it, its draw, its
+/// number in the scene), in scene order. Draws are numbered among these.
+pub(crate) struct DeviceMeshes {
+    /// Empty where they are held.
+    pub words: Vec<u32>,
+    pub vertices: u32,
+    pub triangles: u32,
+}
+
+/// What a view's card passes take beside the meshes.
+pub(crate) struct DeviceCard {
+    /// A draw of the meshes, [`DRAW_WORDS`] each: bit 0 the card draws it in
+    /// this view, bit 1 only its front is drawn; its material; world → view,
+    /// three rows of four double-singles; world less the origin, the same.
+    pub table: Vec<u32>,
+    /// The frame's centre from the view rectangle's corner, in pixels.
+    pub centre: [f64; 2],
+    /// Pixels a view unit ([`Projector::k`]).
+    pub k: f64,
+    /// The card's depth of a view depth `d`: `z[0] + z[1] · d`, over `d` in
+    /// perspective. Greater is nearer.
+    pub z: [f32; 2],
 }
 
 /// What of the materials' buffer no camera is in, so the caller's cache keeps
@@ -1604,6 +1648,12 @@ pub(crate) struct DeviceView {
     pub across: u32,
     pub perspective: bool,
     pub to_eye: [f32; 3],
+    /// Where the card draws part of it: its records follow the `len` words,
+    /// [`CARD_WORDS`] a triangle of the meshes.
+    pub card: Option<DeviceCard>,
+    /// How many of the scene's triangles the card draws, and how many records
+    /// the CPU made.
+    pub counts: [u32; 2],
 }
 
 /// A texture's words in a material (`ops/scene.wgsl`).
@@ -1611,8 +1661,8 @@ const TEXTURE_WORDS: usize = 15;
 const MATERIAL_WORDS: usize = 14 + 5 * TEXTURE_WORDS;
 /// A triangle's words in a view (`ops/scene.wgsl`): its material, whether its
 /// back is seen and whether it is clipped; 1 / w, depths and corners; where its
-/// normals and texture points are.
-const TRIANGLE_WORDS: usize = 18;
+/// normals and texture points are; its number in the scene.
+const TRIANGLE_WORDS: usize = 19;
 /// A tile list's entry: the triangle; its edges' values at the tile's corner,
 /// then their slopes. Its box of pixels in the tile and which edges it owns lie
 /// apart, so a walk reads only those until a pixel is in one.
@@ -1623,6 +1673,18 @@ const ENTRY_WORDS: usize = 10;
 /// rectangle's corner and kept to its tiles; its screen corners from that
 /// corner, x then y, each a double-single.
 pub(crate) const MADE_WORDS: usize = 17;
+/// A card mesh's vertex, and its triangle ([`DeviceMeshes`]).
+pub(crate) const VERTEX_WORDS: usize = 4;
+pub(crate) const INDEX_WORDS: usize = 5;
+/// A draw's words in a view's table ([`DeviceCard::table`]).
+pub(crate) const DRAW_WORDS: usize = 50;
+/// A projected vertex (`ops/scene_points.wgsl`): x and y from the view
+/// rectangle's corner and the view depth, double-singles; its world point from
+/// the origin.
+pub(crate) const POINT_WORDS: usize = 9;
+/// A card triangle's record (`ops/scene_records.wgsl`): a view's
+/// [`TRIANGLE_WORDS`], then its screen corners as [`MADE_WORDS`] has them.
+pub(crate) const CARD_WORDS: usize = TRIANGLE_WORDS + 12;
 /// A traced triangle: its material, its number, whether only its front is met,
 /// its corners and [`SURFACE_WORDS`].
 const LEAF_WORDS: usize = 12 + SURFACE_WORDS;
@@ -1631,6 +1693,12 @@ const SURFACE_WORDS: usize = 21;
 
 fn floats(v: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u32> {
     v.into_iter().map(|v| (v as f32).to_bits())
+}
+
+/// `v` as a double-single's words, high then low.
+fn pair(v: f64) -> [u32; 2] {
+    let hi = v as f32;
+    [hi.to_bits(), ((v - f64::from(hi)) as f32).to_bits()]
 }
 
 /// `scene` through `camera` onto `rect`, clipped, culled and binned by the
@@ -1691,9 +1759,17 @@ pub(crate) fn device(
             cancel.check(field)?;
             let p = camera.projector(l)?;
             let seen = (lights.as_slice(), thrown.as_slice());
-            device_view(&draws, &mats, seen, &p, origin, rect, threads, most, field)
+            let card = matches!(output, Output::Colour);
+            device_view(
+                &draws, &mats, seen, &p, origin, rect, card, threads, most, field,
+            )
         })
-        .collect::<Result<_, PixlError>>()?;
+        .collect::<Result<Vec<DeviceView>, PixlError>>()?;
+    let meshes = views
+        .iter()
+        .any(|v| v.card.is_some())
+        .then(|| device_meshes(&draws, &mats, held.meshes, most, field))
+        .transpose()?;
     let square = match shadows {
         Shadows::None => rect,
         Shadows::Maps { size, .. } => Rect::new(0, 0, size, size),
@@ -1775,6 +1851,7 @@ pub(crate) fn device(
                 p,
                 origin,
                 square,
+                false,
                 threads,
                 most,
                 field,
@@ -1801,11 +1878,120 @@ pub(crate) fn device(
         thrown,
         maps,
         faces,
+        meshes,
         offsets: match output {
             Output::Colour => pattern.offsets(),
             Output::Depth { .. } => SamplePattern::Centre.offsets(),
         },
     })
+}
+
+/// The card's meshes of `draws` ([`DeviceMeshes`]), their words unless `held`.
+fn device_meshes<T>(
+    draws: &[Draw],
+    mats: &[Mat<T>],
+    held: bool,
+    most: usize,
+    field: &str,
+) -> Result<DeviceMeshes, PixlError> {
+    // Each opaque draw with its first triangle's number in the scene.
+    let mut number = 0;
+    let solid: Vec<(&Draw, usize)> = draws
+        .iter()
+        .filter_map(|d| {
+            let first = number;
+            number += triangle_count(d);
+            (mats[d.2].alpha_mode == AlphaMode::Opaque).then_some((d, first))
+        })
+        .collect();
+    let vertices: usize = solid.iter().map(|(d, _)| d.1.positions.len()).sum();
+    let triangles: usize = solid.iter().map(|(d, _)| triangle_count(d)).sum();
+    let len = vertices * VERTEX_WORDS + triangles * INDEX_WORDS;
+    // A projected vertex is the larger of the two a vertex becomes.
+    if len.max(vertices * POINT_WORDS) > most {
+        return Err(PixlError::invalid(
+            &format!("{field}.scene"),
+            "its meshes are more than one GPU buffer binds",
+        ));
+    }
+    let mut words = Vec::new();
+    if !held {
+        words.reserve(len);
+        for (draw, ((_, g, ..), _)) in (0u32..).zip(&solid) {
+            for [x, y, z] in &g.positions {
+                words.extend([x.to_bits(), y.to_bits(), z.to_bits(), draw]);
+            }
+        }
+        // Each fits a word: `most` bounds the vertices, `MAX_TRIANGLES` the
+        // triangles.
+        let mut base = 0u32;
+        for (draw, ((world, g, ..), first)) in (0u32..).zip(&solid) {
+            let ids = wound(world, g);
+            for k in 0..g.indices.len() / 3 {
+                words.extend(ids(k).map(|i| base + i));
+                words.extend([draw, (first + k) as u32]);
+            }
+            base += g.positions.len() as u32;
+        }
+    }
+    Ok(DeviceMeshes {
+        words,
+        vertices: vertices as u32,
+        triangles: triangles as u32,
+    })
+}
+
+/// The card's part of a view through `p` of `rect`, where `carded` says which
+/// of `draws` it draws.
+fn device_card<T>(
+    draws: &[Draw],
+    mats: &[Mat<T>],
+    carded: &[bool],
+    p: &Projector,
+    origin: V3,
+    rect: Rect,
+) -> DeviceCard {
+    let mut table = Vec::new();
+    // The nearest and farthest view depth of the boxes drawn.
+    let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
+    for ((world, _, mat, _, [low, top]), &by_card) in draws.iter().zip(carded) {
+        if mats[*mat].alpha_mode != AlphaMode::Opaque {
+            continue;
+        }
+        let to_view = mul(&p.view, world);
+        if by_card {
+            for k in 0..8 {
+                let at = [0, 1, 2].map(|c| if k >> c & 1 == 0 { low[c] } else { top[c] });
+                let depth = -point(&to_view, at)[2];
+                (near, far) = (near.min(depth), far.max(depth));
+            }
+        }
+        let front = u32::from(mats[*mat].faces == Faces::Front);
+        table.extend([
+            u32::from(by_card) | front << 1,
+            (mat * MATERIAL_WORDS) as u32,
+        ]);
+        let rows = |m: [f64; 16], from: V3| {
+            (0..3).flat_map(move |r| [m[r], m[4 + r], m[8 + r], m[12 + r] - from[r]])
+        };
+        let both = rows(to_view, [0.0; 3]).chain(rows(*world, origin));
+        table.extend(both.flat_map(pair));
+    }
+    let z = match p.perspective {
+        // Half the near plane over the depth: inside (0, 0.5] whatever rounds.
+        true => [(p.near / 2.0) as f32, 0.0],
+        // Linear, in [0.25, 0.75].
+        false => {
+            let (mid, half) = ((near + far) / 2.0, ((far - near) / 2.0).max(1.0));
+            [(0.5 + mid / (4.0 * half)) as f32, (-0.25 / half) as f32]
+        }
+    };
+    DeviceCard {
+        table,
+        centre: [p.centre[0] - rect.x as f64, p.centre[1] - rect.y as f64],
+        k: p.k,
+        z,
+    }
 }
 
 /// The materials' buffer of `mats` and the environments `around` them: its
@@ -1995,11 +2181,12 @@ fn device_view<T: Sync>(
     p: &Projector,
     origin: V3,
     rect: Rect,
+    card: bool,
     threads: &par::Threads,
     most: usize,
     field: &str,
 ) -> Result<DeviceView, PixlError> {
-    let tris = triangles(draws, mats, p, rect, threads);
+    let (tris, carded) = triangles(draws, mats, p, rect, threads, card);
     let bins = binned(&tris, mats, rect, 0, threads, field)?;
     let mut tail = Vec::new();
     let mut first = 0;
@@ -2021,14 +2208,28 @@ fn device_view<T: Sync>(
     let lamps: Vec<u32> = lights.iter().flat_map(|l| l.words(origin)).collect();
     let clipped = tris
         .onward(0)
-        .filter(|t| matches!(t.part, Part::Clipped(_)))
+        .filter(|t| matches!(t.part, Part::Clipped(..)))
         .count();
     let surfaces = lamps.len() + tris.len * TRIANGLE_WORDS;
     let lists = surfaces + clipped * SURFACE_WORDS;
     let boxes = lists + bins.starts.len();
     let entries = boxes + bins.listed.len();
     let end = entries + bins.listed.len() * ENTRY_WORDS;
-    if end + tail.len() > most {
+    let card = carded
+        .iter()
+        .any(|&c| c)
+        .then(|| device_card(draws, mats, &carded, p, origin, rect));
+    // The card's records are one a triangle of every opaque draw.
+    let (mut records_held, mut by_card) = (0, 0);
+    for (d, &c) in draws.iter().zip(&carded) {
+        if card.is_some() && mats[d.2].alpha_mode == AlphaMode::Opaque {
+            records_held += triangle_count(d) * CARD_WORDS;
+        }
+        if c {
+            by_card += triangle_count(d);
+        }
+    }
+    if end + tail.len() + records_held > most {
         return Err(PixlError::invalid(
             &format!("{field}.scene"),
             "its triangles and tile lists are more than the device binds; render a smaller region or on the CPU",
@@ -2051,9 +2252,9 @@ fn device_view<T: Sync>(
             for (to, t) in places.iter_mut().zip(tris.onward(first)) {
                 let back = u32::from(t.area > 0.0);
                 // A clipped triangle's own surface is placed after the records.
-                let (cut, surface) = match t.part {
-                    Part::Whole(number) => (0, number * SURFACE_WORDS as u32),
-                    Part::Clipped(_) => (1 << 1, 0),
+                let (cut, surface, number) = match t.part {
+                    Part::Whole(number) => (0, number * SURFACE_WORDS as u32, number),
+                    Part::Clipped(number, _) => (1 << 1, 0, number),
                 };
                 // The weights are a ratio, so any one scale of 1 / w serves.
                 let most = t.inv_w.iter().fold(0f64, |m, v| m.max(v.abs()));
@@ -2062,7 +2263,7 @@ fn device_view<T: Sync>(
                     .chain(floats(t.inv_w.map(|v| v / most)))
                     .chain(floats(t.depth))
                     .chain(floats(corner_offsets(t.world, origin)))
-                    .chain([surface]);
+                    .chain([surface, number]);
                 for (to, word) in to.iter_mut().zip(record) {
                     *to = word;
                 }
@@ -2073,12 +2274,12 @@ fn device_view<T: Sync>(
         .onward(0)
         .enumerate()
         .filter_map(|(i, t)| match &t.part {
-            Part::Clipped(own) => Some((i, own)),
+            Part::Clipped(_, own) => Some((i, own)),
             Part::Whole(_) => None,
         });
     let places = own.as_chunks_mut::<SURFACE_WORDS>().0;
     for (k, ((i, face), to)) in cut.zip(places).enumerate() {
-        records[(i + 1) * TRIANGLE_WORDS - 1] = (surfaces + k * SURFACE_WORDS) as u32;
+        records[i * TRIANGLE_WORDS + 17] = (surfaces + k * SURFACE_WORDS) as u32;
         for (to, word) in to.iter_mut().zip(surface_words(face)) {
             *to = word;
         }
@@ -2114,10 +2315,7 @@ fn device_view<T: Sync>(
                     .xy
                     .into_iter()
                     .flat_map(|[x, y]| [x - rect.x as f64, y - rect.y as f64])
-                    .flat_map(|v| {
-                        let hi = v as f32;
-                        [hi.to_bits(), ((v - f64::from(hi)) as f32).to_bits()]
-                    });
+                    .flat_map(pair);
                 for (to, word) in to.iter_mut().zip(held.into_iter().chain(corners)) {
                     *to = word;
                 }
@@ -2143,6 +2341,9 @@ fn device_view<T: Sync>(
         boxes: boxes as u32,
         entries: entries as u32,
         across,
+        card,
+        // At most `MAX_TRIANGLES`, clipped into a few each.
+        counts: [by_card as u32, tris.len as u32],
         perspective: p.perspective,
         to_eye: match p.perspective {
             true => sub(p.eye, origin).map(|v| v as f32),
@@ -2782,6 +2983,7 @@ pub(crate) mod tests {
                 materials: None,
                 faces: held,
                 maps: false,
+                meshes: false,
                 tree: None,
             },
             &Threads::Scoped(threads),
@@ -2828,14 +3030,30 @@ pub(crate) mod tests {
             let mats = gather(&scene, &three, texels).unwrap();
             let view = camera(0.0, far);
             let p = view.projector([0.0, 0.0]).unwrap();
-            let tris = triangles(&mats.1, &mats.0, &p, view.frame, &three);
+            let (tris, carded) = triangles(&mats.1, &mats.0, &p, view.frame, &three, true);
             let clipped = tris
                 .onward(0)
-                .filter(|t| matches!(t.part, Part::Clipped(_)))
+                .filter(|t| matches!(t.part, Part::Clipped(..)))
                 .count();
             assert_eq!(clipped > 0, far < 9.0, "{name}");
+            // The solid sheet is the card's while the far plane leaves it whole.
+            assert_eq!(carded, [far == 9.0, false], "{name}");
+            let held = u32::from(far == 9.0) * (all / 2) as u32;
+            assert_eq!(one.views[0].counts, [held, tris.len as u32], "{name}");
+            assert_eq!(one.views[0].card.is_some(), far == 9.0, "{name}");
             if far == 9.0 {
-                assert_eq!(tris.len, all, "{name}");
+                assert_eq!(tris.len, all / 2, "{name}");
+                // Both sheets' draws are one mesh; the solid one alone is held.
+                let meshes = one.meshes.as_ref().unwrap();
+                let (vertices, triangles) = (mesh.positions.len(), all / 2);
+                assert_eq!(
+                    meshes.words.len(),
+                    vertices * VERTEX_WORDS + triangles * INDEX_WORDS,
+                    "{name}"
+                );
+                let [a, b, c] = mesh.indices.as_chunks::<3>().0[1];
+                let at = vertices * VERTEX_WORDS + INDEX_WORDS;
+                assert_eq!(meshes.words[at..at + INDEX_WORDS], [a, b, c, 0, 1], "{name}");
             }
             assert_eq!(
                 one.views[0].lists as usize,
@@ -2847,7 +3065,7 @@ pub(crate) mod tests {
             for (i, (t, record)) in tris.onward(0).zip(records).enumerate() {
                 let (cut, surface) = match t.part {
                     Part::Whole(number) => (0, number as usize * SURFACE_WORDS),
-                    Part::Clipped(_) => {
+                    Part::Clipped(..) => {
                         own += SURFACE_WORDS;
                         (2, own - SURFACE_WORDS)
                     }
@@ -2859,12 +3077,14 @@ pub(crate) mod tests {
                     "{name}: {i}"
                 );
             }
-            // Every triangle is whole here, so record `i` is the scene's
-            // triangle `i`: its corners from the mesh, each sheet's transform
-            // and the eye at the origin, a mirrored one's wound the other way.
+            // The blended sheet is whole here, so record `i` is the scene's
+            // triangle `all / 2 + i`: its corners from the mesh, the sheet's
+            // transform and the eye at the origin, mirrored, so wound the
+            // other way.
             if far == 9.0 {
-                for (i, record) in records[..all].iter().enumerate() {
-                    let (sheet, k) = (i / (all / 2), i % (all / 2));
+                for (i, record) in records[..all / 2].iter().enumerate() {
+                    assert_eq!(record[18] as usize, all / 2 + i, "{name}");
+                    let (sheet, k) = (1, i);
                     let [a, b, c] = mesh.indices.as_chunks::<3>().0[k];
                     let ids = if sheet == 1 { [a, c, b] } else { [a, b, c] };
                     let want: Vec<u32> = ids
@@ -2964,7 +3184,7 @@ pub(crate) mod tests {
         let (mats, draws) = gather(&scene, &three, texels).unwrap();
         for (name, view) in [("perspective", camera(0.0, 9.0)), ("flat", flat)] {
             let p = view.projector([0.0, 0.0]).unwrap();
-            let kept = triangles(&draws, &mats, &p, view.frame, &three);
+            let kept = triangles(&draws, &mats, &p, view.frame, &three, false).0;
             for (node, &(case, .., seen)) in cases.iter().enumerate() {
                 let any = kept.onward(0).any(|t| t.order == node);
                 assert_eq!(any, seen, "{name}: {case}");
@@ -3044,6 +3264,8 @@ pub(crate) mod tests {
             };
             let mut scene = two_sheets(&mesh);
             scene.nodes.truncate(1);
+            // A `Mask` is listed by the CPU, as a solid.
+            scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
             let on = on_device(&scene, &camera, camera.frame, 1, false);
             let view = &on.views[0];
             let words = expanded(view);
@@ -3229,6 +3451,8 @@ pub(crate) mod tests {
             };
             let mut scene = two_sheets(&mesh);
             scene.nodes.truncate(1);
+            // A `Mask` is listed by the CPU, as a solid.
+            scene.materials[0].alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
             let mut camera = camera(0.0, 9.0);
             camera.frame = frame;
             camera.projection = Projection::Orthographic {
@@ -3240,7 +3464,7 @@ pub(crate) mod tests {
             let three = Threads::Scoped(3);
             let (mats, draws) = gather(&scene, &three, texels).unwrap();
             let p = camera.projector([0.0, 0.0]).unwrap();
-            let tris = triangles(&draws, &mats, &p, rect, &three);
+            let tris = triangles(&draws, &mats, &p, rect, &three, true).0;
             let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
             assert!(view.listed == bins.listed && !bins.listed.is_empty(), "{name}");
             let from = [rect.x as f64, rect.y as f64];

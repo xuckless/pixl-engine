@@ -20,8 +20,8 @@
 
 const SCENE_MADE: u32 = 17u;
 
-fn scene_pair(i: u32) -> vec2<f32> {
-    return vec2<f32>(bitcast<f32>(src0[i]), bitcast<f32>(src0[i + 1u]));
+fn scene_corner_at(i: u32) -> vec4<f32> {
+    return vec4<f32>(bitcast<f32>(src0[i]), bitcast<f32>(src0[i + 1u]), bitcast<f32>(src0[i + 2u]), bitcast<f32>(src0[i + 3u]));
 }
 
 fn body(n: u32, _x: i32, _y: i32) {
@@ -60,14 +60,9 @@ fn body(n: u32, _x: i32, _y: i32) {
         // The edge opposite corner `e`.
         let a = made + 5u + 4u * ((e + 1u) % 3u);
         let b = made + 5u + 4u * ((e + 2u) % 3u);
-        let ax = scene_pair(a);
-        let ay = scene_pair(a + 2u);
-        let x = ds_add(scene_pair(b + 2u), -ay) * -s;
-        let y = ds_add(scene_pair(b), -ax) * s;
-        let dx = ds_add(vec2<f32>(q.x, 0.0), -ax);
-        let dy = ds_add(vec2<f32>(q.y, 0.0), -ay);
-        dst[at + 1u + e] = ds_add(ds_mul(y, dy), ds_mul(x, dx)).x;
-        dst[at + 4u + 2u * e] = x.x;
-        dst[at + 5u + 2u * e] = y.x;
+        let edge = scene_edge(scene_corner_at(a), scene_corner_at(b), q, s);
+        dst[at + 1u + e] = edge.x;
+        dst[at + 4u + 2u * e] = edge.y;
+        dst[at + 5u + 2u * e] = edge.z;
     }
 }

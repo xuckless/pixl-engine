@@ -9,17 +9,21 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words, blend_words,
-    over, painted, placed, step, table, words,
+    Basis, Buf, Count, DrawStep, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words,
+    blend_words, over, painted, placed, step, table, words,
 };
-use super::spec::{DEEP_FLATTEN, Pack, SCENE, SCENE_EXPAND, SCENE_RESOLVE, SCENE_TEXELS};
+use super::spec::{
+    DEEP_FLATTEN, Pack, SCENE, SCENE_EXPAND, SCENE_POINTS, SCENE_RECORDS, SCENE_RESOLVE,
+    SCENE_TEXELS,
+};
 use crate::error::PixlError;
 use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::environment::RECORD;
 use crate::graph::nodes::scene::raster::{
-    DeviceMaterials, DeviceScene, DeviceView, Held, Output, SamplePattern, TILE, Tree, device,
+    CARD_WORDS, DeviceCard, DeviceMaterials, DeviceScene, DeviceView, Held, INDEX_WORDS, Output,
+    POINT_WORDS, SamplePattern, TILE, Tree, VERTEX_WORDS, device,
 };
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
@@ -30,6 +34,10 @@ use crate::graph::{ColourState, ImageValue, Pixels, PlaneRole, Value};
 
 const SCENE_PORT: usize = 0;
 const CAMERA_PORT: usize = 1;
+
+/// The most samples one dispatch takes where the card draws, and so the planes
+/// of numbers the scratch holds: the kernel takes its samples four at a time.
+const CARD_TAPS: usize = 4;
 
 fn scene_of<'a>(cx: &GpuCx<'a>) -> Result<&'a SceneValue, PixlError> {
     match cx.plan.value(SCENE_PORT) {
@@ -66,8 +74,9 @@ fn upload(list: Vec<u32>) -> Upload {
 }
 
 /// `view`'s buffer into `work`: the host's words written where they lie, and
-/// its boxes and entries made between them on the device.
-fn lay_view(work: &mut GpuWork, view: &mut DeviceView) -> Result<Buf, PixlError> {
+/// its boxes and entries made between them on the device; room for the card's
+/// records of `carded` triangles after them.
+fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Buf, PixlError> {
     let made = std::mem::take(&mut view.made);
     let starts = std::mem::take(&mut view.starts);
     let listed = std::mem::take(&mut view.listed);
@@ -75,7 +84,8 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView) -> Result<Buf, PixlError>
     let from = Buf::Work(work.buffers.len());
     work.buffers.push(words(at_listed + listed.len(), 1));
     let to = Buf::Work(work.buffers.len());
-    work.buffers.push(words(view.len, 1));
+    let records = view.card.as_ref().map_or(0, |_| carded as usize * CARD_WORDS);
+    work.buffers.push(words(view.len + records, 1));
     let entries = listed.len();
     let tiles = starts.len() / 2;
     let tail = std::mem::take(&mut view.tail);
@@ -102,7 +112,17 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView) -> Result<Buf, PixlError>
     Ok(to)
 }
 
-/// `SCENE`'s words for view `view` of `scene`.
+/// Where the card's numbers lie in the scratch: from word `first`, a plane a
+/// sample of `stride` × `tall` words.
+#[derive(Clone, Copy)]
+struct Planes {
+    first: u32,
+    stride: u32,
+    tall: u32,
+}
+
+/// `SCENE`'s words for view `view` of `scene`; `card` says where its numbers
+/// lie, where the card draws part of it.
 fn fields(
     scene: &DeviceScene,
     view: &DeviceView,
@@ -110,6 +130,7 @@ fn fields(
     how: Write,
     weight: f32,
     shadows: Shadows,
+    card: Option<Planes>,
 ) -> Pack {
     let (mode, empty, first) = match how {
         Write::Add => (0, 0.0, 0),
@@ -132,6 +153,18 @@ fn fields(
         scene.mirror.as_ref().map_or((0, 0.0, 0.0, 0, 0), |m| {
             (m.samples, m.max_roughness, m.bias, m.tree, m.leaves)
         });
+    let (count, records, planes) = match (card, &scene.meshes) {
+        // A view's records follow its words, which fit a u32.
+        (Some(planes), Some(meshes)) => (meshes.triangles, view.len as u32, planes),
+        (Some(_), None) | (None, _) => {
+            let none = Planes {
+                first: 0,
+                stride: 0,
+                tall: 0,
+            };
+            (0, 0, none)
+        }
+    };
     SCENE
         .pack()
         .u("mode", mode)
@@ -158,6 +191,11 @@ fn fields(
         .u("leaves", leaves)
         .u("rays", view.rays)
         .u("taps", taps.len() as u32)
+        .u("card", count)
+        .u("records", records)
+        .u("ids", planes.first)
+        .u("stride", planes.stride)
+        .u("tall", planes.tall)
         .array(
             "offsets",
             &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
@@ -208,7 +246,10 @@ fn maps(
     }
     work.scratch = whole;
     // A copy reads no view, but takes a view's fields.
-    let copy = |how| fields(scene, &scene.views[0], &[[0.5; 2]], how, 1.0, shadows);
+    let copy = |how| {
+        let view = &scene.views[0];
+        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None)
+    };
     if let Some(held) = held {
         let from = [None, None, Some(Buf::Held(held))];
         let load = over(
@@ -228,7 +269,15 @@ fn maps(
             &SCENE,
             drawn.clone(),
             sources(buf, tables),
-            fields(scene, view, &[[0.5; 2]], Write::Map { first }, 1.0, shadows),
+            fields(
+                scene,
+                view,
+                &[[0.5; 2]],
+                Write::Map { first },
+                1.0,
+                shadows,
+                None,
+            ),
         )?);
     }
     if let Some(key) = key {
@@ -303,14 +352,16 @@ fn laid(
 /// the steps that make its materials and its views' buffers and put its shadow
 /// maps in the scratch. What the caller's cache holds of it is not made again,
 /// and what it does not is kept there. Returns the scene, where its materials
-/// and its faces' table are, and each view's buffer.
+/// and its faces' table are, each view's buffer, and the card's meshes where a
+/// view has it draw.
+#[expect(clippy::type_complexity)]
 fn readied(
     cx: &GpuCx,
     work: &mut GpuWork,
     camera: &CameraValue,
     (pattern, shadows, reflections, output): (SamplePattern, Shadows, Reflections, Output),
     drawn: &Buf,
-) -> Result<(DeviceScene, [Buf; 2], Vec<Buf>), PixlError> {
+) -> Result<(DeviceScene, [Buf; 2], Vec<Buf>, Option<Buf>), PixlError> {
     let size = match shadows {
         Shadows::None => 0,
         Shadows::Maps { size, .. } => size,
@@ -340,6 +391,7 @@ fn readied(
     let table_key = key("Scene.faces", &[], cx.session.id);
     let maps_key = key("Scene.maps", &size.to_le_bytes(), cx.session.id);
     let tree_key = key("Scene.tree", &[], 0);
+    let meshes_key = key("Scene.meshes", &[], cx.session.id);
     // The materials hold no camera, but for a traced tree after them: such a
     // buffer is made every time.
     let materials_key = match reflections {
@@ -351,11 +403,13 @@ fn readied(
     };
     let stood = resident(materials_key);
     let (table, drawn_maps) = (resident(table_key), resident(maps_key));
+    let meshes = resident(meshes_key);
     let tree = tree_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
     let held = Held {
         materials: stood.as_ref().map(|r| r.shape.rect.width as usize),
         faces: table.is_some(),
         maps: drawn_maps.is_some(),
+        meshes: meshes.is_some(),
         tree,
     };
     // The caller's count of threads; `GpuCx` carries no pool.
@@ -381,11 +435,12 @@ fn readied(
     {
         cache.put_state(key, mirror.of.clone(), mirror.of.bytes());
     }
+    let carded = on.meshes.as_ref().map_or(0, |m| m.triangles);
     let mut bufs = on
         .views
         .iter_mut()
         .chain(&mut on.thrown)
-        .map(|v| lay_view(work, v))
+        .map(|v| lay_view(work, v, carded))
         .collect::<Result<Vec<_>, _>>()?;
     let materials = match (stood, on.materials.take()) {
         (Some(held), _) => Buf::Held(held),
@@ -417,11 +472,68 @@ fn readied(
             table
         }
     };
+    let meshes = match (on.meshes.as_mut(), meshes) {
+        (None, _) => None,
+        (Some(_), Some(held)) => Some(Buf::Held(held)),
+        (Some(made), None) => {
+            let buf = Buf::Upload(work.uploads.len());
+            // Its vertices' words are positions, which may be no number.
+            let positions = made.vertices as usize * VERTEX_WORDS;
+            let mut held = made.words.iter().take(positions);
+            let sound = held.all(|w| f32::from_bits(*w).is_finite());
+            work.uploads.push(upload(std::mem::take(&mut made.words)));
+            if let Some((_, key)) = meshes_key.filter(|_| sound) {
+                work.steps.push(Step::Keep(buf.clone(), key));
+            }
+            Some(buf)
+        }
+    };
     let key = maps_key.map(|(_, key)| key);
     let tables = [materials, faces];
     let thrown = bufs.split_off(on.views.len());
     maps(&on, shadows, (drawn, &thrown, &tables), drawn_maps, key, work)?;
-    Ok((on, tables, bufs))
+    Ok((on, tables, bufs, meshes))
+}
+
+/// The card's passes over view `view`, before its dispatches: its meshes
+/// projected into `points`, and the records written after the view's words.
+fn projected(
+    work: &mut GpuWork,
+    scene: &DeviceScene,
+    view: &DeviceView,
+    card: &DeviceCard,
+    [meshes, buf, points]: [&Buf; 3],
+) -> Result<(), PixlError> {
+    let Some(mesh) = &scene.meshes else {
+        return Ok(());
+    };
+    let table = Buf::Work(work.buffers.len());
+    work.buffers.push(words(card.table.len(), 1));
+    work.steps
+        .push(Step::Write(table.clone(), 0, card.table.clone()));
+    let pair = |v: f64| [v as f32, (v - f64::from(v as f32)) as f32];
+    let perspective = u32::from(view.perspective);
+    let fields = SCENE_POINTS
+        .pack()
+        .u("perspective", perspective)
+        .v2("x", pair(card.centre[0]))
+        .v2("y", pair(card.centre[1]))
+        .v2("k", pair(card.k));
+    let from = [Some(meshes.clone()), Some(table.clone()), None];
+    let n = mesh.vertices as usize;
+    work.steps
+        .push(over(n, &SCENE_POINTS, points.clone(), from, fields)?);
+    let fields = SCENE_RECORDS
+        .pack()
+        // The meshes fit a buffer the device binds, and so a u32.
+        .u("indices", mesh.vertices * VERTEX_WORDS as u32)
+        .u("records", view.len as u32)
+        .u("perspective", perspective);
+    let from = [Some(meshes.clone()), Some(table), Some(points.clone())];
+    let n = mesh.triangles as usize;
+    work.steps
+        .push(over(n, &SCENE_RECORDS, buf.clone(), from, fields)?);
+    Ok(())
 }
 
 /// A placed picture as a kernel reads it: where it lies on the device, or
@@ -494,19 +606,90 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             });
             let shadows = r.shadows;
             let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
-            let (on, tables, bufs) = readied(cx, &mut work, &camera, how, &drawn)?;
+            let (on, tables, bufs, meshes) = readied(cx, &mut work, &camera, how, &drawn)?;
             let weight = 1.0 / (on.offsets.len() * on.views.len()) as f32;
-            for (k, (view, buf)) in on.views.iter().zip(&bufs).enumerate() {
-                let how = match k {
-                    0 => Write::First,
-                    _ => Write::Add,
-                };
-                let fields = fields(&on, view, &on.offsets, how, weight, shadows);
-                let n = threads(view, cx.out.height);
-                work.steps
-                    .push(over(n, &SCENE, drawn.clone(), sources(buf, &tables), fields)?);
+            // A pixel wider on every side, so that a region's edge pixel has
+            // the neighbours the whole picture gives it.
+            let size = [cx.out.width, cx.out.height].map(|v| v.saturating_add(2));
+            let stride = size[0].next_multiple_of(64);
+            let points = match &on.meshes {
+                None => None,
+                Some(mesh) => {
+                    let side = cx.session.target_side();
+                    if size.iter().any(|&v| v > side) {
+                        return Err(PixlError::invalid(
+                            &format!("{}.scene", cx.field),
+                            format!(
+                                "the device's targets are at most {side} texels a side, two more than the region's; render a smaller region or on the CPU"
+                            ),
+                        ));
+                    }
+                    let points = Buf::Work(work.buffers.len());
+                    work.buffers
+                        .push(words(mesh.vertices as usize * POINT_WORDS, 1));
+                    Some(points)
+                }
+            };
+            // The numbers lie in the scratch after the shadow maps.
+            let plane = u64::from(stride) * u64::from(size[1]);
+            let planes = Planes {
+                first: u32::try_from(work.scratch).map_err(|_| {
+                    PixlError::invalid("shadows.Maps.size", "the maps fill a GPU word's count")
+                })?,
+                stride,
+                tall: size[1],
+            };
+            if points.is_some() {
+                work.scratch += plane * on.offsets.len().min(CARD_TAPS) as u64;
             }
-            (true, 1.0, SceneRender::line(scene, on.views.len()))
+            let mut how = Write::First;
+            for (view, buf) in on.views.iter().zip(&bufs) {
+                let card = match (&view.card, &meshes, &points) {
+                    (Some(card), Some(meshes), Some(points)) => {
+                        projected(&mut work, &on, view, card, [meshes, buf, points])?;
+                        Some(card)
+                    }
+                    _ => None,
+                };
+                let batch = card.map_or(on.offsets.len(), |_| CARD_TAPS);
+                for taps in on.offsets.chunks(batch) {
+                    for (s, o) in taps.iter().enumerate() {
+                        let (Some(card), Some(mesh)) = (card, &on.meshes) else {
+                            break;
+                        };
+                        let pass = [
+                            view.len as u32,
+                            (o[0] as f32).to_bits(),
+                            (o[1] as f32).to_bits(),
+                            (size[0] as f32).to_bits(),
+                            (size[1] as f32).to_bits(),
+                            u32::from(view.perspective),
+                            card.z[0].to_bits(),
+                            card.z[1].to_bits(),
+                        ];
+                        work.steps.push(Step::Draw(DrawStep {
+                            view: buf.clone(),
+                            words: pass.to_vec(),
+                            size,
+                            vertices: mesh.triangles.saturating_mul(3),
+                            at: u64::from(planes.first) + s as u64 * plane,
+                            stride,
+                        }));
+                    }
+                    let held = card.map(|_| planes);
+                    let fields = fields(&on, view, taps, how, weight, shadows, held);
+                    let n = threads(view, cx.out.height);
+                    work.steps
+                        .push(over(n, &SCENE, drawn.clone(), sources(buf, &tables), fields)?);
+                    how = Write::Add;
+                }
+            }
+            let mut line = SceneRender::line(scene, on.views.len());
+            if let Some(view) = on.views.first() {
+                let [card, listed] = view.counts;
+                line += &format!("; {card} triangles by the card, {listed} listed");
+            }
+            (true, 1.0, line)
         }
     };
     let gain = r.exposure_stops.exp2() as f32;
@@ -629,10 +812,10 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
         Reflections::None,
         output,
     );
-    let (on, tables, bufs) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
+    let (on, tables, bufs, _) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
     // A depth is seen from one lens point, at one sample.
     for (view, buf) in on.views.iter().zip(&bufs) {
-        let fields = fields(&on, view, &on.offsets, how, 1.0, Shadows::None);
+        let fields = fields(&on, view, &on.offsets, how, 1.0, Shadows::None, None);
         let n = threads(view, cx.out.height);
         work.steps
             .push(over(n, &SCENE, Buf::Output, sources(buf, &tables), fields)?);
@@ -658,7 +841,7 @@ mod tests {
             let mut work = GpuWork::of(Layout::Plane {
                 role: PlaneRole::Weight,
             });
-            let Buf::Work(out) = lay_view(&mut work, &mut case.view).expect("laid") else {
+            let Buf::Work(out) = lay_view(&mut work, &mut case.view, 0).expect("laid") else {
                 panic!("a view's buffer is a work buffer");
             };
             let buffers: Vec<_> = work
@@ -708,6 +891,7 @@ mod tests {
                     Step::Write(..)
                     | Step::Stamp(_)
                     | Step::Path(_)
+                    | Step::Draw(_)
                     | Step::Grade(_)
                     | Step::Host(_)
                     | Step::Line(_)

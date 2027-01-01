@@ -37,6 +37,8 @@ pub(crate) mod mask;
 pub(crate) mod master;
 #[cfg(feature = "gpu")]
 mod mirror;
+#[cfg(feature = "gpu")]
+mod card;
 pub(crate) mod paint;
 pub mod parity;
 mod plan;
@@ -147,6 +149,14 @@ impl GpuSession {
     /// Whether the device binds `bytes` in one buffer.
     pub(crate) fn binds(&self, bytes: u64) -> bool {
         bytes <= self.bound()
+    }
+
+    /// The longest side of a card pass's targets, in texels.
+    pub(crate) fn target_side(&self) -> u32 {
+        #[cfg(feature = "gpu")]
+        return self.dev.max_target;
+        #[cfg(not(feature = "gpu"))]
+        return 0;
     }
 
     /// The words a kernel can count in one buffer.

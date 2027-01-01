@@ -7,7 +7,7 @@
 
 import { pathToFileURL } from 'node:url';
 
-const HELLO = 1, MODULE = 2, BUILT = 3, CREATE = 4, DROP = 5, WRITE = 6, CLEAR = 7, BATCH = 8, READ = 9;
+const HELLO = 1, MODULE = 2, BUILT = 3, CREATE = 4, DROP = 5, WRITE = 6, CLEAR = 7, BATCH = 8, READ = 9, CARD = 10;
 const ANSWERED = new Set([HELLO, BUILT, READ]);
 
 const dir = process.env.PIXL_DAWN;
@@ -38,6 +38,8 @@ device.lost.then((info) => keep(`device lost (${info.reason}): ${info.message}`)
 
 const buffers = new Map();
 const pipelines = new Map();
+// The card pass's pipeline and its layout (`src/gpu/card.rs`).
+let card = null;
 const builds = [];
 const unbuilt = [];
 
@@ -84,6 +86,29 @@ const OPS = {
     );
   },
 
+  [CARD](r) {
+    const code = r.str();
+    const module = device.createShaderModule({ label: 'card', code });
+    const bindings = device.createBindGroupLayout({
+      entries: [0, 1].map((binding) => ({
+        binding,
+        visibility: GPUShaderStage.VERTEX,
+        buffer: { type: 'read-only-storage', hasDynamicOffset: binding === 0 },
+      })),
+    });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] });
+    builds.push(
+      device
+        .createRenderPipelineAsync({
+          layout,
+          vertex: { module, entryPoint: 'corner' },
+          fragment: { module, entryPoint: 'write_number', targets: [{ format: 'r32uint' }] },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+        })
+        .then((pipeline) => (card = { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
+    );
+  },
+
   async [BUILT]() {
     await Promise.all(builds);
     if (unbuilt.length) throw new Error(`the kernels didn't build:\n${unbuilt.join('\n')}`);
@@ -116,9 +141,11 @@ const OPS = {
     const params = device.createBuffer({ size: words.length, usage: STORAGE });
     device.queue.writeBuffer(params, 0, words);
     const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
+    let open = null;
+    const targets = [];
     for (let n = r.u32(); n > 0; n--) {
-      const { pipeline, bindings } = pipelines.get(r.u32());
+      const draws = r.u32() === 1;
+      const { pipeline, bindings } = draws ? card : pipelines.get(r.u32());
       const binds = Array.from({ length: r.u32() }, () => buffers.get(r.u32()));
       const offset = r.u32();
       const size = r.u32();
@@ -129,12 +156,37 @@ const OPS = {
           ...binds.map((buffer, i) => ({ binding: i + 1, resource: { buffer } })),
         ],
       });
+      if (!draws) {
+        open ??= encoder.beginComputePass();
+        open.setPipeline(pipeline);
+        open.setBindGroup(0, group, [offset]);
+        open.dispatchWorkgroups(r.u32(), r.u32(), 1);
+        continue;
+      }
+      open?.end();
+      open = null;
+      const extent = [r.u32(), r.u32()];
+      const vertices = r.u32();
+      const into = buffers.get(r.u32());
+      const at = r.u64();
+      const bytesPerRow = r.u32();
+      const attachment = GPUTextureUsage.RENDER_ATTACHMENT;
+      const numbers = device.createTexture({ size: extent, format: 'r32uint', usage: attachment | GPUTextureUsage.COPY_SRC });
+      const depth = device.createTexture({ size: extent, format: 'depth32float', usage: attachment });
+      targets.push(numbers, depth);
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: numbers.createView(), loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+      });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group, [offset]);
-      pass.dispatchWorkgroups(r.u32(), r.u32(), 1);
+      pass.draw(vertices);
+      pass.end();
+      encoder.copyTextureToBuffer({ texture: numbers }, { buffer: into, offset: at, bytesPerRow }, extent);
     }
-    pass.end();
+    open?.end();
     device.queue.submit([encoder.finish()]);
+    for (const texture of targets) texture.destroy();
     params.destroy();
   },
 

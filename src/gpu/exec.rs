@@ -58,6 +58,16 @@ mod dev {
         pub flags: &'a Arc<GpuBuffer>,
     }
 
+    pub(crate) struct Draw<'a> {
+        pub words: &'a [u32],
+        pub view: &'a Arc<GpuBuffer>,
+        pub size: [u32; 2],
+        pub vertices: u32,
+        pub into: &'a Arc<GpuBuffer>,
+        pub at: u64,
+        pub stride: u32,
+    }
+
     fn off() -> PixlError {
         PixlError::NotImplemented {
             feature: "the GPU executor (this build lacks the `gpu` feature)".into(),
@@ -94,6 +104,10 @@ mod dev {
         }
 
         pub(crate) fn dispatch(&mut self, _: &Dispatch<'_>) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
+        pub(crate) fn draw(&mut self, _: &Draw<'_>) -> Result<(), PixlError> {
             match self.never {}
         }
 
@@ -865,6 +879,18 @@ impl Exec {
                         sources,
                         tmp: &tmp,
                         flags: &flags,
+                    })?;
+                }
+                Step::Draw(d) => {
+                    let (view, _) = pick(&d.view)?;
+                    self.rec.draw(&dev::Draw {
+                        words: &d.words,
+                        view,
+                        size: d.size,
+                        vertices: d.vertices,
+                        into: &tmp,
+                        at: d.at,
+                        stride: d.stride,
                     })?;
                 }
                 Step::Stamp(s) => {

@@ -428,6 +428,7 @@ pub struct GradeStep {
 /// One step of a node's work, in order.
 pub enum Step {
     Kernel(KernelStep),
+    Draw(DrawStep),
     Stamp(StampStep),
     Path(PathStep),
     Grade(GradeStep),
@@ -440,6 +441,21 @@ pub enum Step {
     /// The buffer as it stands is checked, and kept in the caller's cache
     /// under the key once the render has passed. Nothing writes it after.
     Keep(Buf, NodeKey),
+}
+
+/// A render pass over a scene's triangles (`card.rs`), its numbers copied into
+/// the node's scratch.
+pub struct DrawStep {
+    /// The view's buffer, its records among its words.
+    pub view: Buf,
+    /// The pass's words (`ops/scene_card.wgsl`'s `p`).
+    pub words: Vec<u32>,
+    /// The targets' width and height.
+    pub size: [u32; 2],
+    pub vertices: u32,
+    /// The scratch word the numbers start at, and the words a row.
+    pub at: u64,
+    pub stride: u32,
 }
 
 /// A part of a node's work that is serial by nature, run on the caller's
@@ -546,6 +562,7 @@ impl GpuWork {
                         .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
             }
             Step::Kernel(_)
+            | Step::Draw(_)
             | Step::Stamp(_)
             | Step::Path(_)
             | Step::Host(_)

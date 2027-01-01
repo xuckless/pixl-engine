@@ -30,3 +30,10 @@ fn ds_mul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let err = fma(a.x, b.x, -hi);
     return quick_two_sum(hi, err + (a.x * b.y + a.y * b.x));
 }
+
+// `a / b`: the f32 quotient, then what it leaves over.
+fn ds_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let hi = opaque(a.x / b.x);
+    let rest = ds_add(a, -ds_mul(b, vec2<f32>(hi, 0.0)));
+    return quick_two_sum(hi, rest.x / b.x);
+}

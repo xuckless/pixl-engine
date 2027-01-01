@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
+use super::card::{self, Card, Targets};
 use super::kernels::PathStep;
 use super::mirror::{self, Pipe};
 use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
@@ -57,6 +58,9 @@ pub(crate) struct Device {
     /// points.
     graph_layout: wgpu::BindGroupLayout,
     graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
+    /// The render pipeline ([`card`]) and the longest side of its targets.
+    card: Card,
+    pub(super) max_target: u32,
     /// The largest buffer a kernel may bind.
     pub(super) max_binding: u64,
     /// The longest grid side, in workgroups.
@@ -82,11 +86,13 @@ pub(crate) struct Device {
     mirror: Option<Mutex<Pipe>>,
 }
 
-/// Free buffers by room in words, and the bytes they take.
+/// Free buffers by room in words, free card targets, and the bytes they all
+/// take.
 #[derive(Default)]
 struct Spare {
     bytes: u64,
     free: HashMap<u64, Vec<wgpu::Buffer>>,
+    targets: Vec<Targets>,
 }
 
 impl Device {
@@ -108,6 +114,24 @@ impl Device {
             .entry(buffer.size() / 4)
             .or_default()
             .push(buffer);
+    }
+
+    /// [`Device::release`] for a card pass's targets.
+    fn release_targets(&self, targets: Targets) {
+        let mut spare = self.spare();
+        if spare.bytes + targets.bytes() <= SPARE_MAX_BYTES {
+            spare.bytes += targets.bytes();
+            spare.targets.push(targets);
+        }
+    }
+
+    /// Kept targets of `size`.
+    fn reuse_targets(&self, size: [u32; 2]) -> Option<Targets> {
+        let mut spare = self.spare();
+        let k = spare.targets.iter().position(|t| t.size == size)?;
+        let targets = spare.targets.swap_remove(k);
+        spare.bytes -= targets.bytes();
+        Some(targets)
     }
 
     /// A kept buffer of `room` words.
@@ -231,12 +255,15 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     let mut max_groups = limits.max_compute_workgroups_per_dimension;
+    let mut max_target = limits.max_texture_dimension_2d;
     let mut offset_align = u64::from(limits.min_storage_buffer_offset_alignment);
     // Mirrored, what a browser cannot bind is refused by the same fields.
     if let Some(m) = &mirror {
         adapter_name = format!("{adapter_name} through WebGPU ({})", m.name);
         max_binding = max_binding.min(m.max_binding);
         max_groups = max_groups.min(m.max_groups);
+        // WebGPU's default, which the mirror's device has at least.
+        max_target = max_target.min(8192);
         offset_align = offset_align.max(m.offset_align);
     }
     let mirror = mirror.map(Mutex::new);
@@ -324,6 +351,10 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         let made = pipelines(family, &spec::graph_module(s), s.name, entries)?;
         graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
     }
+    let card = Card::new(&device);
+    if let Some(m) = &mirror {
+        m.lock().unwrap_or_else(|e| e.into_inner()).card(card::WGSL)?;
+    }
     if let Some(e) = pollster::block_on(scope.pop()) {
         return Err(PixlError::grade(
             "gpu",
@@ -356,6 +387,8 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             grade,
             graph_layout,
             graph,
+            card,
+            max_target,
             max_binding,
             max_groups,
             offset_align,
@@ -455,6 +488,8 @@ pub(crate) struct Pool {
     /// Oldest returned at the front. Raw buffers, so that no [`GpuBuffer`]
     /// can drop under this lock.
     free: Mutex<HashMap<u64, VecDeque<wgpu::Buffer>>>,
+    /// One pair of card targets a size the render has drawn at.
+    targets: Mutex<Vec<Targets>>,
 }
 
 impl Pool {
@@ -469,6 +504,22 @@ impl Pool {
             .entry(buffer.size() / 4)
             .or_default()
             .push_back(buffer);
+    }
+
+    /// The render's card targets of `size`: its own, the session's spare, or
+    /// new ones. Recorded work alone names them, in order.
+    fn targets(&self, size: [u32; 2]) -> Result<Targets, PixlError> {
+        let mut held = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = held.iter().find(|t| t.size == size) {
+            return Ok(t.clone());
+        }
+        let dev = &self.session.dev;
+        let made = match dev.reuse_targets(size) {
+            Some(t) => t,
+            None => scoped(&self.session, || Ok(Targets::new(&dev.device, size)))?,
+        };
+        held.push(made.clone());
+        Ok(made)
     }
 
     /// A storage buffer of `floats` 4-byte words (at least one),
@@ -517,6 +568,10 @@ impl Drop for Pool {
             for buffer in class {
                 self.session.dev.release(buffer);
             }
+        }
+        let targets = self.targets.get_mut().unwrap_or_else(|e| e.into_inner());
+        for t in targets.drain(..) {
+            self.session.dev.release_targets(t);
         }
     }
 }
@@ -639,20 +694,49 @@ const WRITES_MAX_BYTES: u64 = 64 << 20;
 
 /// The bindings a dispatch is laid out by.
 #[derive(Clone, Copy)]
-enum Family {
+pub(super) enum Family {
     Grade,
     Graph,
 }
 
-/// A dispatch not submitted yet, its words at `at` in the recorder's.
+/// A dispatch or a card pass not submitted yet, its words at `at` in the
+/// recorder's.
 pub(super) struct Queued {
-    family: Family,
-    pub(super) pipeline: wgpu::ComputePipeline,
+    pub(super) pass: Pass,
     /// Bindings 1 and up.
     pub(super) binds: Vec<wgpu::Buffer>,
     pub(super) at: u64,
     pub(super) bytes: u64,
-    pub(super) groups: [u32; 2],
+}
+
+/// What a [`Queued`] runs.
+pub(super) enum Pass {
+    Compute {
+        family: Family,
+        pipeline: wgpu::ComputePipeline,
+        groups: [u32; 2],
+    },
+    /// [`card::pass`].
+    Card {
+        targets: Targets,
+        vertices: u32,
+        into: wgpu::Buffer,
+        /// The word of `into` the numbers start at, and the words a row.
+        at: u64,
+        stride: u32,
+    },
+}
+
+/// One card pass: its words (`ops/scene_card.wgsl`'s `p`), the view's buffer,
+/// and where in `into` the numbers of its targets of `size` go.
+pub(crate) struct Draw<'a> {
+    pub words: &'a [u32],
+    pub view: &'a Arc<GpuBuffer>,
+    pub size: [u32; 2],
+    pub vertices: u32,
+    pub into: &'a Arc<GpuBuffer>,
+    pub at: u64,
+    pub stride: u32,
 }
 
 /// A pass over a picture still taking records (`grade.wgsl`'s `chain`).
@@ -753,6 +837,7 @@ impl Recorder {
         let pool = Arc::new(Pool {
             session: session.clone(),
             free: Mutex::new(HashMap::new()),
+            targets: Mutex::new(Vec::new()),
         });
         let one = || pool.take(1, "scratch", First::Recorded);
         let scratch = [one()?, one()?, one()?];
@@ -887,20 +972,37 @@ impl Recorder {
                 ),
             ));
         };
+        let pass = Pass::Compute {
+            family,
+            pipeline,
+            groups,
+        };
+        self.push(pass, words, binds)
+    }
+
+    /// `pass` with its `words` and bindings, after what is queued.
+    fn push(
+        &mut self,
+        pass: Pass,
+        words: &[u32],
+        binds: Vec<wgpu::Buffer>,
+    ) -> Result<(), PixlError> {
         let bytes = words.len() as u64 * 4;
         self.session.fits("a kernel's words", bytes)?;
-        let at = (self.params.len() as u64).next_multiple_of(dev.offset_align.max(4));
+        let align = self.session.dev.offset_align.max(4);
+        let at = (self.params.len() as u64).next_multiple_of(align);
         self.params.resize(at as usize, 0);
         self.params
             .extend_from_slice(bytemuck::cast_slice::<u32, u8>(words));
         self.named.extend(binds.iter().cloned());
+        if let Pass::Card { into, .. } = &pass {
+            self.named.insert(into.clone());
+        }
         self.queued.push(Queued {
-            family,
-            pipeline,
+            pass,
             binds,
             at,
             bytes,
-            groups,
         });
         match self.params.len() > PARAMS_MAX_BYTES {
             true => self.encode(&[]).map(drop),
@@ -1161,6 +1263,22 @@ impl Recorder {
         )
     }
 
+    /// One card pass ([`card`]), after what is recorded so far.
+    pub(crate) fn draw(&mut self, d: &Draw<'_>) -> Result<(), PixlError> {
+        self.close()?;
+        let targets = self.pool.targets(d.size)?;
+        self.hold(d.view);
+        self.hold(d.into);
+        let pass = Pass::Card {
+            targets,
+            vertices: d.vertices,
+            into: d.into.buffer.clone(),
+            at: d.at,
+            stride: d.stride,
+        };
+        self.push(pass, d.words, vec![d.view.buffer.clone()])
+    }
+
     /// Bindings 1 to 7 of the grade family (`grade.wgsl`).
     fn grade_binds(&self, on: &GpuBuffer, from: Option<&GpuBuffer>) -> Vec<wgpu::Buffer> {
         let dev = &self.session.dev;
@@ -1394,8 +1512,8 @@ impl Recorder {
         self.encode(&wants)
     }
 
-    /// The queued dispatches as one compute pass, submitted, with what is
-    /// wanted back.
+    /// The queued work in order, each run of dispatches one compute pass,
+    /// submitted, with what is wanted back.
     fn encode(&mut self, wants: &[(&wgpu::Buffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
         let queued = std::mem::take(&mut self.queued);
         let params = std::mem::take(&mut self.params);
@@ -1416,10 +1534,8 @@ impl Recorder {
                     contents: &params,
                     usage: wgpu::BufferUsages::STORAGE,
                 });
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("render"),
-                    timestamp_writes: None,
-                });
+                // The open compute pass; a card pass ends it.
+                let mut open: Option<wgpu::ComputePass<'static>> = None;
                 for q in &queued {
                     let words = wgpu::BindGroupEntry {
                         binding: 0,
@@ -1438,19 +1554,57 @@ impl Recorder {
                                 }
                             }))
                             .collect();
-                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: match q.family {
-                            Family::Grade => &session.dev.grade_layout,
-                            Family::Graph => &session.dev.graph_layout,
-                        },
-                        entries: &entries,
-                    });
-                    pass.set_pipeline(&q.pipeline);
-                    pass.set_bind_group(0, &group, &[q.at as u32]);
-                    pass.dispatch_workgroups(q.groups[0], q.groups[1], 1);
+                    let group = |layout: &wgpu::BindGroupLayout| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout,
+                            entries: &entries,
+                        })
+                    };
+                    match &q.pass {
+                        Pass::Compute {
+                            family,
+                            pipeline,
+                            groups,
+                        } => {
+                            let group = group(match family {
+                                Family::Grade => &session.dev.grade_layout,
+                                Family::Graph => &session.dev.graph_layout,
+                            });
+                            let pass = open.get_or_insert_with(|| {
+                                encoder
+                                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                        label: Some("render"),
+                                        timestamp_writes: None,
+                                    })
+                                    .forget_lifetime()
+                            });
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &group, &[q.at as u32]);
+                            pass.dispatch_workgroups(groups[0], groups[1], 1);
+                        }
+                        Pass::Card {
+                            targets,
+                            vertices,
+                            into,
+                            at,
+                            stride,
+                        } => {
+                            open = None;
+                            let group = group(&session.dev.card.layout);
+                            card::pass(
+                                &mut encoder,
+                                &session.dev.card,
+                                &group,
+                                q.at as u32,
+                                targets,
+                                *vertices,
+                                (into, *at, *stride),
+                            );
+                        }
+                    }
                 }
-                drop(pass);
+                drop(open);
                 Ok(encoder)
             })?;
         let mut pipe = session.dev.pipe();
@@ -1657,7 +1811,12 @@ pub(crate) mod tests {
     #[test]
     fn the_kernels_parse_and_validate() {
         use wgpu::naga;
-        let modules = std::iter::once(("grade".to_string(), super::spec::grade_module())).chain(
+        let modules = [
+            ("grade".to_string(), super::spec::grade_module()),
+            ("card".to_string(), super::super::card::WGSL.to_string()),
+        ]
+        .into_iter()
+        .chain(
             super::GRAPH_SPECS
                 .iter()
                 .map(|s| (s.name.to_string(), super::spec::graph_module(s))),
