@@ -44,7 +44,7 @@
 //!
 //! **What is held.** A space PIXL defines has one analytic move each way, a
 //! constant of the space: it is made from its profiles once a process
-//! ([`held`]) and read after that, so a frame builds no profile for it.
+//! (`held`) and read after that, so a frame builds no profile for it.
 //! Nothing a caller passes is held.
 
 use std::sync::OnceLock;
@@ -1458,7 +1458,7 @@ impl SpaceMove {
 
     /// Working space → a space the caller named, with no profile in hand:
     /// a log grading space (E73) analytically, a space PIXL defines from
-    /// what is [`held`] for it, any other through [`profile_for`] and
+    /// what is `held` for it, any other through [`profile_for`] and
     /// [`SpaceMove::into_space`].
     pub fn into_named(
         space: &ColourSpaceRef,
