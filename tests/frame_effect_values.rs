@@ -206,9 +206,9 @@ fn dissolve_fraction(pixel: u64) -> f32 {
 
 /// The frame effects' key of several numbers: SplitMix64 folded over them.
 fn key(parts: &[u64]) -> u64 {
-    parts.iter().fold(0x2545_f491_4f6c_dd1d, |h, p| {
-        split_mix(h ^ split_mix(*p))
-    })
+    parts
+        .iter()
+        .fold(0x2545_f491_4f6c_dd1d, |h, p| split_mix(h ^ split_mix(*p)))
 }
 
 /// A number's draw in `0..1`: the top 53 bits of its SplitMix64.

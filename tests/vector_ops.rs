@@ -71,8 +71,16 @@ fn boolean_areas_of_two_overlapping_squares() {
 fn a_booleans_result_lies_where_its_operands_edges_are() {
     let cases: [(BoolOp, [f32; 2], &[[f32; 2]]); 4] = [
         (BoolOp::Union, [10.0, 70.0], &[[50.0, 30.0], [30.0, 50.0]]),
-        (BoolOp::Intersect, [30.0, 50.0], &[[30.0, 30.0], [50.0, 50.0]]),
-        (BoolOp::Subtract, [10.0, 50.0], &[[30.0, 30.0], [50.0, 10.0]]),
+        (
+            BoolOp::Intersect,
+            [30.0, 50.0],
+            &[[30.0, 30.0], [50.0, 50.0]],
+        ),
+        (
+            BoolOp::Subtract,
+            [10.0, 50.0],
+            &[[30.0, 30.0], [50.0, 10.0]],
+        ),
         (BoolOp::Xor, [10.0, 70.0], &[[30.0, 30.0], [50.0, 50.0]]),
     ];
     for (op, [low, high], corners) in cases {

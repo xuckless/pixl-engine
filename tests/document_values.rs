@@ -29,12 +29,15 @@ fn resources() -> Resources {
         audio_sources: Default::default(),
         files: Default::default(),
         model_sessions: Vec::new(),
-        fonts: [("made", font::spaced_font()), ("colour", font::colour_font())]
-            .map(|(name, bytes)| {
-                let font = FontData::parse(bytes, FontFormat::OpenType, 0).expect("the made font");
-                (name.to_string(), Arc::new(font))
-            })
-            .into(),
+        fonts: [
+            ("made", font::spaced_font()),
+            ("colour", font::colour_font()),
+        ]
+        .map(|(name, bytes)| {
+            let font = FontData::parse(bytes, FontFormat::OpenType, 0).expect("the made font");
+            (name.to_string(), Arc::new(font))
+        })
+        .into(),
         gpu_frames: Default::default(),
         meshes: Default::default(),
         pixels: Default::default(),
@@ -817,19 +820,12 @@ fn a_colour_glyph_is_its_layers_in_the_palettes_linear_colours() {
         "origin": [10.0, 90.0], "size_px": 100.0, "rotation": 0.0}]}});
     let paint = json!({"GlyphColourLayers": {"canvas": [110, 110], "palette": 0,
         "foreground": [0.0, 0.0, 0.0], "resampler": "Bilinear"}});
-    let g = graph(&[
-        ("run", run_of, &[]),
-        ("paint", paint, &[("glyphs", "run")]),
-    ]);
+    let g = graph(&[("run", run_of, &[]), ("paint", paint, &[("glyphs", "run")])]);
     let i = image(run(g, None).expect("renders"));
     let (under, top) = (linear([30, 80, 200]), linear([240, 220, 20]));
     let a = 128.0 / 255.0;
     let both = [0, 1, 2].map(|c| top[c] * a + under[c] * (1.0 - a));
-    for (x, y, colour, alpha) in [
-        (95, 15, under, 1.0),
-        (50, 50, both, 1.0),
-        (34, 92, top, a),
-    ] {
+    for (x, y, colour, alpha) in [(95, 15, under, 1.0), (50, 50, both, 1.0), (34, 92, top, a)] {
         let [r, g, b] = colour.map(|v| v as f32);
         close(&px(&i, x, y), &[r, g, b, alpha as f32], 2e-3);
     }

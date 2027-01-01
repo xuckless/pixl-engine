@@ -1351,7 +1351,14 @@ fn each_punctual_light_lights_a_matt_plane_by_its_formula() {
             2.0,
             half,
         ),
-        ("spot, inside", cone(60.0, 80.0), beside, [0.0; 3], 2.0, half),
+        (
+            "spot, inside",
+            cone(60.0, 80.0),
+            beside,
+            [0.0; 3],
+            2.0,
+            half,
+        ),
         (
             "spot, falling off",
             cone(30.0, 60.0),
@@ -1440,7 +1447,10 @@ fn a_meshs_edges_project_by_the_pinhole_formula() {
             (last as f64 + f64::from(row[last]), 0.95),
         ] {
             let want = 24.0 + 24.0 * x / depth;
-            assert!((got - want).abs() <= 0.25, "depth {depth}: {got} for {want}");
+            assert!(
+                (got - want).abs() <= 0.25,
+                "depth {depth}: {got} for {want}"
+            );
         }
     }
 }
