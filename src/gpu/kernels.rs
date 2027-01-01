@@ -809,11 +809,11 @@ pub(crate) fn laid(
     };
     let lay = match stamp {
         None => {
-            let fields =
-                match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)? {
-                    Ok(p) => p,
-                    Err(why) => return Ok(GpuKernel::none(why)),
-                };
+            let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)?
+            {
+                Ok(p) => p,
+                Err(why) => return Ok(GpuKernel::none(why)),
+            };
             let fields = fields
                 .u("under_in_place", u32::from(under.is_some()))
                 .u("over_solid", 0)
@@ -862,7 +862,14 @@ pub(crate) fn laid(
             record.push(u32::from(clip_on));
             record.extend(clip.map(f32::to_bits));
             record.push(c.opacity.to_bits());
-            for v in [area.x, area.y, area.right(), area.bottom(), frame.x, frame.y] {
+            for v in [
+                area.x,
+                area.y,
+                area.right(),
+                area.bottom(),
+                frame.x,
+                frame.y,
+            ] {
                 record.push(i32_of(v)? as u32);
             }
             record.push(frame.width);

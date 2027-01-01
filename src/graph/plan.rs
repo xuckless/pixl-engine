@@ -20,8 +20,8 @@ use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op, Pictures,
-    PlanCx, PlanIn, PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
+    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op, Pictures, PlanCx,
+    PlanIn, PlaneRole, Reach, Rect, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
