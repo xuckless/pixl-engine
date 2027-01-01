@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
 use crate::document::VectorStroke as Stroke;
-use crate::document::{ResolvedPaint, flatten, stroke_coverage, stroke_runs, validate_stroke};
+use crate::document::{ResolvedPaint, flatten, stroke_runs, validate_stroke};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::vector_tiles;
 
 /// The path's stroke band (`stroke.align` against the flattened outline,
 /// `stroke.width` pixels, dashes in widths, caps, an optional variable-width
@@ -56,9 +57,9 @@ impl Op for VectorStroke {
         let (opacity, s) = (self.stroke.opacity, &self.stroke);
         let runs = stroke_runs(&flatten(path), s)?;
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
-        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
-            stroke_coverage(p, &runs, s) * opacity
-        });
+        let view = (rect, proxy.per_canvas);
+        let tiled = vector_tiles::Stroke::new(runs, s, view, cx.cancel, &cx.field)?;
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| tiled.coverage(p) * opacity);
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
     }
 }

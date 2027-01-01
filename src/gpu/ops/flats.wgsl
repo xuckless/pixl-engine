@@ -30,16 +30,25 @@ fn loop_dist(p: vec2<f32>, at: u32, n: u32) -> f32 {
     return m;
 }
 
+// Whether the segment crosses the ray from `p` towards +x.
+fn crosses(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> bool {
+    return (a.y > p.y) != (b.y > p.y) && a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) > p.x;
+}
+
+// What the segment adds to the winding number around `p`.
+fn winds(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> i32 {
+    let cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+    if (a.y <= p.y) {
+        return select(0i, 1i, b.y > p.y && cross > 0.0);
+    }
+    return select(0i, -1i, b.y <= p.y && cross < 0.0);
+}
+
 fn loop_parity(p: vec2<f32>, at: u32, n: u32) -> bool {
     var inside = false;
     for (var i = 0u; i < n; i++) {
-        let a = flat_point(at + 2u * i);
-        let b = flat_point(at + 2u * ((i + 1u) % n));
-        if ((a.y > p.y) != (b.y > p.y)) {
-            let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
-            if (x > p.x) {
-                inside = !inside;
-            }
+        if (crosses(p, flat_point(at + 2u * i), flat_point(at + 2u * ((i + 1u) % n)))) {
+            inside = !inside;
         }
     }
     return inside;
@@ -48,16 +57,7 @@ fn loop_parity(p: vec2<f32>, at: u32, n: u32) -> bool {
 fn loop_winding(p: vec2<f32>, at: u32, n: u32) -> i32 {
     var wn = 0;
     for (var i = 0u; i < n; i++) {
-        let a = flat_point(at + 2u * i);
-        let b = flat_point(at + 2u * ((i + 1u) % n));
-        let cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
-        if (a.y <= p.y) {
-            if (b.y > p.y && cross > 0.0) {
-                wn += 1;
-            }
-        } else if (b.y <= p.y && cross < 0.0) {
-            wn -= 1;
-        }
+        wn += winds(p, flat_point(at + 2u * i), flat_point(at + 2u * ((i + 1u) % n)));
     }
     return wn;
 }

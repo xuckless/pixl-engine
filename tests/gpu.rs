@@ -1025,6 +1025,85 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
         2,
     );
 
+    // A pentagram over many tiles: filled even-odd, and stroked wide, dashed
+    // and not.
+    let star = || {
+        let knot = |p: [f32; 2]| Knot {
+            anchor: p,
+            in_ctrl: p,
+            out_ctrl: p,
+        };
+        node(
+            1,
+            NodeKind::PathLiteral(path_literal::PathLiteral {
+                path: VectorPath {
+                    subpaths: vec![Subpath {
+                        closed: true,
+                        knots: [
+                            [48.0, 4.0],
+                            [72.0, 76.0],
+                            [6.0, 30.0],
+                            [90.0, 30.0],
+                            [24.0, 76.0],
+                        ]
+                        .map(knot)
+                        .to_vec(),
+                        op: PathOp::Combine,
+                    }],
+                    fill_rule: FillRule::EvenOdd,
+                    inverted: false,
+                },
+            }),
+            &[],
+        )
+    };
+    add(
+        "vector_fill_tiles",
+        vec![
+            star(),
+            node(
+                2,
+                NodeKind::VectorFill(vector_fill::VectorFill {
+                    canvas: [96, 80],
+                    paint: VectorPaint::Solid([0.6, 0.3, 0.1]),
+                }),
+                &[("geometry", 1)],
+            ),
+        ],
+        2,
+    );
+    for (name, dashes) in [
+        ("vector_stroke_tiles", Vec::new()),
+        ("vector_stroke_tiles_dashed", vec![3.0, 1.5]),
+    ] {
+        add(
+            name,
+            vec![
+                star(),
+                node(
+                    2,
+                    NodeKind::VectorStroke(vector_stroke::VectorStroke {
+                        canvas: [96, 80],
+                        stroke: VectorStroke {
+                            width: 5.0,
+                            paint: VectorPaint::Solid([0.2, 0.7, 0.4]),
+                            opacity: 0.9,
+                            align: StrokeAlign::Outside,
+                            cap: LineCap::Square,
+                            join: LineJoin::Round,
+                            miter_limit: 4.0,
+                            dashes,
+                            dash_offset: 0.0,
+                            width_profile: None,
+                        },
+                    }),
+                    &[("geometry", 1)],
+                ),
+            ],
+            2,
+        );
+    }
+
     // Place, warps, resampling and framing.
     add(
         "place",
