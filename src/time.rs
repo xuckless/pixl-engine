@@ -13,6 +13,7 @@
 //! - Drop-frame timecode applies only at 30000/1001 and 60000/1001.
 
 use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 use crate::error::PixlError;
@@ -308,6 +309,14 @@ impl PartialEq for Time {
 }
 
 impl Eq for Time {}
+
+/// Equal times hash alike: by the reduced fraction, as [`Ord`] compares them.
+impl Hash for Time {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let r = self.to_rational();
+        (r.num, r.den).hash(state);
+    }
+}
 
 impl PartialOrd for Time {
     fn partial_cmp(&self, other: &Time) -> Option<Ordering> {

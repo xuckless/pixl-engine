@@ -2303,9 +2303,8 @@ fn device_view<T: Sync>(
                 });
                 // The pixels `TileCx::seen` walks for it.
                 let [x0, y0, x1, y1] = t.bounds();
-                let pixel = |v: f64, from: i64, last: f64| {
-                    (v - from as f64).clamp(0.0, last) as u32
-                };
+                let pixel =
+                    |v: f64, from: i64, last: f64| (v - from as f64).clamp(0.0, last) as u32;
                 let held = [
                     owns | u32::from(t.area > 0.0) << 3,
                     pixel(x0.floor(), rect.x, last[0]),
@@ -3405,8 +3404,7 @@ pub(crate) mod tests {
                 .map(|[x, y]| [at[0] + 1e-3 * x, at[1] + 1e-3 * y])
         });
         let huge = many(40, &|r| {
-            [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]]]
-                .map(|[x, y]| [16_000.0 * x, 16_000.0 * y])
+            [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]]].map(|[x, y]| [16_000.0 * x, 16_000.0 * y])
         });
         let slivers = many(100, &|r| {
             let a = [50.0 * r[0], 35.0 * r[1]];
@@ -3468,7 +3466,10 @@ pub(crate) mod tests {
             let p = camera.projector([0.0, 0.0]).unwrap();
             let tris = triangles(&draws, &mats, &p, rect, &three, true).0;
             let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
-            assert!(view.listed == bins.listed && !bins.listed.is_empty(), "{name}");
+            assert!(
+                view.listed == bins.listed && !bins.listed.is_empty(),
+                "{name}"
+            );
             let from = [rect.x as f64, rect.y as f64];
             let want = (0..tile_count(rect))
                 .flat_map(|k| bins.tile(k).iter().map(move |&i| (k, i)))

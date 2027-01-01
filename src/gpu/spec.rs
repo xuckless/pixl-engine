@@ -1462,6 +1462,9 @@ pub(crate) static FRAME_EGRESS: OpSpec = OpSpec {
     parity: ParityClass::Exact,
 };
 
+/// The samples a thread of [`CHECK`] takes (`ops/check.wgsl`'s `REDUCE_RUN`).
+pub(crate) const CHECK_RUN: u64 = 8;
+
 /// Pass 98's check on the device, after every GPU node: the first sample
 /// that is not a number, or (from `bounded_from`) outside `0..=1`, by its
 /// index, into the node's counter.

@@ -52,6 +52,8 @@
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
   triangle off the picture is not uploaded.
 * **A run of moved layers is drawn by one GPU command.**
+* **A moved or scaled picture is sampled for less on the GPU:** each texel is looked up
+  once, and Bilinear has no tables. Copies and the check of each finished picture too.
 * **Paths laid one over another are drawn by one command,** and with a render cache one
   that stands still is not worked out again.
 * **A stack of layers is drawn on one picture on the GPU,** made at its final size, not copied
@@ -72,6 +74,9 @@
   out as JSON for each render.
 * **A heal takes fewer cycles:** conjugate gradients preconditioned by the multigrid
   cycle, to the same tolerance.
+* **Less work every frame:** blends, grades and frames in a built-in colour space build
+  no colour profile after the first, and a graph of many nodes is planned with fewer
+  lookups and no names it does not use.
 
 ### Changed: a picture may differ
 

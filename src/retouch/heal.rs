@@ -344,9 +344,7 @@ fn multigrid<const CH: usize>(
             let top = &mut levels[0];
             let mut zq = [0f64; CH];
             for c in 0..2 {
-                let blocks = top.e[c]
-                    .chunks(MIN_PER_RUN)
-                    .zip(q[c].chunks(MIN_PER_RUN));
+                let blocks = top.e[c].chunks(MIN_PER_RUN).zip(q[c].chunks(MIN_PER_RUN));
                 zq = blockwise(team, blocks, [0.0; CH], |(z, q)| dot(z, q)).fold(zq, add);
             }
             let beta: [f64; CH] =
@@ -1098,7 +1096,7 @@ mod tests {
             for (got, want) in one.m.iter().zip(&want) {
                 assert!((got - want).abs() < 1e-8, "{name}: {got} vs {want}");
             }
-            assert!(one.m.chunks_exact(3).all(|m| m[1] == 0.0), "{name}");
+            assert!(one.m.as_chunks::<3>().0.iter().all(|m| m[1] == 0.0), "{name}");
         }
     }
 
@@ -1116,16 +1114,7 @@ mod tests {
         );
         let ring = three(&grey);
         let run = |threads| {
-            let s = solve(
-                &kind,
-                (400, 400),
-                NO_EDGES,
-                3,
-                &ring,
-                threads,
-                Cancel::NONE,
-            )
-            .unwrap();
+            let s = solve(&kind, (400, 400), NO_EDGES, 3, &ring, threads, Cancel::NONE).unwrap();
             let bits: Vec<u64> = s.m.iter().map(|v| v.to_bits()).collect();
             (s.cycles, s.converged, s.residual.to_bits(), bits)
         };

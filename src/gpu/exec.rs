@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
-use super::spec::{CHECK, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
+use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
 use crate::graph::{ImageValue, NodeKey, Pixels, PlaneValue, Rect, Uid, Value, under};
@@ -1008,7 +1008,7 @@ impl Exec {
         let tmp = self.rec.alloc(1, "scratch")?;
         let pixels = of.pixels();
         let samples = of.shape.layout.samples(pixels);
-        let mut words = vec![samples as u32];
+        let mut words = vec![samples.div_ceil(CHECK_RUN) as u32];
         words.extend(desc(of.shape.rect, of.shape.layout, field)?);
         words.extend([0; 21]);
         words.push(0);

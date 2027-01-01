@@ -26,7 +26,7 @@ use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColourSpaceRef, RenderingIntent};
+use crate::color::ColourSpaceRef;
 use crate::error::PixlError;
 use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::pipeline::{carried, entered, source_primaries};
@@ -915,11 +915,7 @@ pub(crate) fn laid(
             }
             record.push(frame.width);
             record.extend(words);
-            Step::Path(PathStep {
-                record,
-                ink,
-                area,
-            })
+            Step::Path(PathStep { record, ink, area })
         }
         Some(Drawn::Stamp { map, resampler, .. }) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
@@ -1809,14 +1805,7 @@ pub(crate) fn frame_source_read(
             }
         }
         None => {
-            let profile = cms::source_profile(&resolved, grey)?;
-            let into = cms::SpaceMove::out_of_space(
-                known,
-                &profile,
-                u.channels,
-                RenderingIntent::RelativeColorimetric,
-                true,
-            )?;
+            let into = cms::Entry::of(&resolved, known, u.channels)?.float_move(u.channels)?;
             let Some(parts) = into.ingest_parts() else {
                 return Ok(GpuKernel::none("a Little CMS move runs on the CPU"));
             };

@@ -993,7 +993,7 @@ word's offset is written once. Templates (`tpl_*.wgsl`): Pointwise
 (`body(i, x, y)`), Composite (the 27 blend formulas as one switch,
 source-over with separate alpha, an optional mask, an analytic space move
 in and out), Separable (`pass_x`/`pass_y` with `weight`, `norm`,
-`finish`), Reduce (a fixed per-workgroup tree, then `atomicMin`), Gather
+`finish`), Reduce (a run of elements a thread, `atomicMin` where one is found), Gather
 (an inverse map per output pixel, `map(x, y, c)` and `post_alpha`; the
 template's own fields, packed before a spec's, name the `Sampler`:
 `Kernel` is `warp::PointSampler` with its widening under minification
