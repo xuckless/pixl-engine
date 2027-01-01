@@ -223,8 +223,16 @@ late one is a click.
 
 #### Fixes the timings ask for
 
-The order: each row below on the exact path, timed before and after; then a fast path
-where one is still needed (D47); then [what is still missing](#what-is-still-missing).
+The order (the owner, 2027-01-01): each row below on the exact path, timed before and
+after, until the table above is met; then a fast path where one is still needed (D47);
+then, last of the speed work, rows 4 and 5:
+
+- **The readback tax:** what a finished picture costs to bring to the CPU, by size and
+  sample (f32, f16, 8 bits), as a part of the frame; then less of it.
+- **The cold start:** opening the GPU, the first frame after it, and a file's first
+  picture, each on its own, with and without a warm driver cache; then less of it.
+
+Then [what is still missing](#what-is-still-missing).
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only
