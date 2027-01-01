@@ -23,6 +23,8 @@
 mod dehaze;
 #[cfg(feature = "gpu")]
 mod device;
+#[cfg(test)]
+pub(crate) mod ds;
 pub(crate) mod effects;
 pub mod exec;
 pub(crate) mod frame;
@@ -1929,31 +1931,13 @@ mod tests {
     /// on the CPU, without a GPU (Pass 116d's diagnostics).
     #[test]
     fn the_shaders_decision_in_f32_decides_the_hard_cases_as_the_guard() {
+        use super::ds::{add, mul};
+
         let guard = crate::color::pixlrgb::Guard::new();
         let cases = crate::color::pixlrgb::guard_hard_cases();
         for sums in [GuardSums::DoubleSingle, GuardSums::F32] {
             let p = guard_words(&guard, 0, sums);
             let word = |i: usize| f32::from_bits(p[i]);
-            let two_sum = |a: f32, b: f32| {
-                let s = a + b;
-                let bb = s - a;
-                [s, (a - (s - bb)) + (b - bb)]
-            };
-            let quick = |a: f32, b: f32| {
-                let s = a + b;
-                [s, b - (s - a)]
-            };
-            let add = |a: [f32; 2], b: [f32; 2]| {
-                let s = two_sum(a[0], b[0]);
-                let t = two_sum(a[1], b[1]);
-                let u = quick(s[0], s[1] + t[0]);
-                quick(u[0], u[1] + t[1])
-            };
-            let mul = |a: [f32; 2], b: [f32; 2]| {
-                let hi = a[0] * b[0];
-                let err = a[0].mul_add(b[0], -hi);
-                quick(hi, err + (a[0] * b[1] + a[1] * b[0]))
-            };
             let neg = |a: [f32; 2]| [-a[0], -a[1]];
             let dw = |i: usize| [word(i), word(i + 1)];
             let ge0 = |a: [f32; 2]| a[0] > 0.0 || (a[0] == 0.0 && a[1] >= 0.0);

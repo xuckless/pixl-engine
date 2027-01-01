@@ -1648,7 +1648,7 @@ pub(crate) fn lines_buffer(session: &GpuSession, bytes: u64) -> Result<wgpu::Buf
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// Every module the device compiles parses and validates as naga
     /// (wgpu's shader compiler) reads it, on any machine: the grade family's
     /// and each graph spec's. A WGSL slip shows on Linux, not first at a
@@ -1691,7 +1691,7 @@ mod tests {
 
     /// A device, or `None` where there is none and none is required
     /// (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
-    fn session() -> Option<std::sync::Arc<crate::gpu::GpuSession>> {
+    pub(crate) fn session() -> Option<std::sync::Arc<crate::gpu::GpuSession>> {
         use crate::gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
         let opened = GpuSession::open(GpuSpec {
             backend: if cfg!(target_vendor = "apple") {

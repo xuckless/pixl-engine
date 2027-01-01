@@ -539,7 +539,7 @@ fn coord(v: i64, field: &str) -> Result<u32, PixlError> {
 }
 
 /// A value's descriptor words (`graph.wgsl`'s `Desc`).
-fn desc(rect: Rect, layout: Layout, field: &str) -> Result<[u32; 7], PixlError> {
+pub(super) fn desc(rect: Rect, layout: Layout, field: &str) -> Result<[u32; 7], PixlError> {
     Ok([
         coord(rect.x, field)?,
         coord(rect.y, field)?,
