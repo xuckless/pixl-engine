@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Threads, Upload, cut,
-    step,
+    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Threads, Upload, Words,
+    cut, step,
 };
 use super::spec::{LAY, RETOUCH};
 use crate::ai::session::Sessions;
@@ -112,7 +112,7 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                                 role: PlaneRole::Weight,
                             },
                         },
-                        words: v.into_iter().map(f32::to_bits).collect(),
+                        words: Words::Floats(v),
                     });
                     Buf::Upload(work.uploads.len() - 1)
                 };

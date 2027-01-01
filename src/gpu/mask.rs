@@ -3,8 +3,8 @@
 
 use super::frame::blur;
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Upload, cut, cut_of,
-    over, painted, step, words,
+    Basis, Buf, GpuCx, GpuKernel, GpuWork, HostStep, Layout, Shape, Step, Upload, Words, cut,
+    cut_of, over, painted, step, words,
 };
 use super::spec::{EDGE, FLOW, GUIDED, KEYED, PLANE_ALGEBRA, Pack};
 use crate::color::detail::fast_guided_geometry;
@@ -156,7 +156,7 @@ pub(crate) fn file(
                 rect: shown,
                 layout: COVERAGE,
             },
-            words: made.plane.iter().map(|v| v.to_bits()).collect(),
+            words: Words::Floats(made.plane),
         }],
         steps: vec![Step::Kernel(cut(Buf::Upload(0), Buf::Output)?)],
         ..GpuWork::of(COVERAGE)
