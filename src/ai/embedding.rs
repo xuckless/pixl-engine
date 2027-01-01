@@ -55,6 +55,7 @@ pub struct EmbeddingProvenance {
     pub encoder: ModelIdentity,
     /// The oriented (and lens-corrected) frame: every plane's size.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
     /// The orientation applied straight after decode.
     pub orientation: Orientation,
@@ -64,7 +65,9 @@ pub struct EmbeddingProvenance {
     pub model_space: String,
     /// The grid the encoder was shown, and where the frame sat on it.
     pub grid_width: u32,
+    /// The grid's height in grid pixels.
     pub grid_height: u32,
+    /// The part of the grid the frame occupies.
     pub content: GridRect,
     /// The encoder's outputs kept, in order: what the decoder is fed.
     pub tensors: Vec<EmbeddedTensor>,
@@ -76,7 +79,9 @@ pub struct EmbeddingProvenance {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct EmbeddedTensor {
+    /// The encoder output's name.
     pub name: String,
+    /// Its dimensions, outermost first.
     pub shape: Vec<u32>,
 }
 
@@ -93,6 +98,7 @@ pub struct PromptEmbeddingReport {
     pub input_divisor: Option<f32>,
     /// A grey frame shown as three equal channels.
     pub grey_as_rgb: bool,
+    /// Decoding the source, in milliseconds.
     pub decode_ms: u64,
     /// Taking the encoder file's SHA-256; 0 when a session had it already, or
     /// the encoder is a client's.
@@ -101,6 +107,7 @@ pub struct PromptEmbeddingReport {
     pub model_load_ms: u64,
     /// On a caller's `ModelSession`, how long the call waited for it.
     pub session_wait_ms: Option<u64>,
+    /// Running the encoder, in milliseconds.
     pub model_ms: u64,
 }
 
