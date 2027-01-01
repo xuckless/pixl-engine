@@ -8,6 +8,7 @@
 //! consumer.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -222,24 +223,22 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     let mut base = Vec::with_capacity(graph.nodes.len());
     let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
-        let field = node_field(n.uid);
-        base.push(n.kind.op(&req.resources.plugins, &field)?);
+        let uid = n.uid;
+        base.push(
+            n.kind
+                .op(&req.resources.plugins, format_args!("nodes[{uid}]"))?,
+        );
         written.push(
             n.kind
                 .written()
-                .map_err(|e| PixlError::invalid(&field, e))?,
+                .map_err(|e| PixlError::invalid(&node_field(uid), e))?,
         );
     }
-    let find = |u: Uid, f: &str| {
-        index
-            .get(&u)
-            .copied()
-            .ok_or_else(|| PixlError::invalid(f, format!("no node has uid {u}")))
-    };
+    let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
     let mut ports = Vec::with_capacity(graph.nodes.len());
     let mut deps: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
     for (ni, n) in graph.nodes.iter().enumerate() {
-        let field = node_field(n.uid);
+        let field = LazyCell::new(|| node_field(n.uid));
         let specs = base[ni].ports();
         let mut count = vec![0usize; specs.len()];
         let mut mine = Vec::with_capacity(n.inputs.len());
@@ -250,7 +249,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                 .position(|s| s.name == input.port)
                 .ok_or_else(|| {
                     PixlError::invalid(
-                        &format!("{field}.inputs[{k}].port"),
+                        &format!("{}.inputs[{k}].port", *field),
                         format!(
                             "{} has no port {:?}; its ports are {:?}",
                             n.kind.name(),
@@ -259,8 +258,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                         ),
                     )
                 })?;
-            let from_field = format!("{field}.inputs[{k}].from");
-            let from = find(input.from, &from_field)?;
+            let from_field = LazyCell::new(|| format!("{}.inputs[{k}].from", *field));
+            let from = index
+                .get(&input.from)
+                .copied()
+                .ok_or_else(|| missing(input.from, &from_field))?;
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
@@ -274,7 +276,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             count[p] += 1;
             if count[p] > 1 && specs[p].arity != Arity::Variadic {
                 return Err(PixlError::invalid(
-                    &format!("{field}.inputs[{k}].port"),
+                    &format!("{}.inputs[{k}].port", *field),
                     format!("port {:?} takes one edge", input.port),
                 ));
             }
@@ -287,12 +289,12 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             .find(|(s, c)| s.arity == Arity::Required && **c == 0)
         {
             return Err(PixlError::invalid(
-                &format!("{field}.inputs"),
+                &format!("{}.inputs", *field),
                 format!("port {:?} is required", s.0.name),
             ));
         }
         for (i, c) in n.curves.iter().enumerate() {
-            let cf = format!("{field}.curves[{i}]");
+            let cf = format!("{}.curves[{i}]", *field);
             if n.curves[..i].iter().any(|o| o.path == c.path) {
                 return Err(PixlError::invalid(
                     &format!("{cf}.path"),
@@ -301,7 +303,10 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             }
             c.curve.validate(&format!("{cf}.curve"))?;
             for u in c.curve.refs() {
-                let d = find(u, &format!("{cf}.curve"))?;
+                let d = index
+                    .get(&u)
+                    .copied()
+                    .ok_or_else(|| missing(u, &format!("{cf}.curve")))?;
                 if base[d].output() != ValueType::Scalar {
                     return Err(PixlError::invalid(
                         &format!("{cf}.curve"),
@@ -318,7 +323,9 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         deps.push(dep);
     }
     for (i, o) in graph.outputs.iter().enumerate() {
-        find(o.from, &format!("graph.outputs[{i}].from"))?;
+        if !index.contains_key(&o.from) {
+            return Err(missing(o.from, &format!("graph.outputs[{i}].from")));
+        }
         if graph.outputs[..i].iter().any(|p| p.name == o.name) {
             return Err(PixlError::invalid(
                 &format!("graph.outputs[{i}].name"),
@@ -484,7 +491,7 @@ impl<'r> Run<'r> {
         let graph = self.g.graph;
         let ni = self.g.index[&uid];
         let node = &graph.nodes[ni];
-        let field = node_field(uid);
+        let field = LazyCell::new(|| node_field(uid));
         let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
         let needs = self.unbuilt(drivers.map(|u| (u, t)));
         if !needs.is_empty() {
@@ -499,12 +506,12 @@ impl<'r> Run<'r> {
         } else {
             let mut values = Vec::with_capacity(node.curves.len());
             for (i, c) in node.curves.iter().enumerate() {
-                let cf = format!("{field}.curves[{i}].curve");
+                let cf = format!("{}.curves[{i}].curve", *field);
                 values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
             (
-                kind.op(&self.req.resources.plugins, &field)?,
+                kind.op(&self.req.resources.plugins, field.as_str())?,
                 self.g.written[ni].driven(&node.curves, &values),
                 KindOf::Resolved(Box::new(kind)),
             )
@@ -514,7 +521,7 @@ impl<'r> Run<'r> {
         if scale.num != scale.den
             && let Some(kind) = op.at_scale(scale)
         {
-            op = kind.op(&self.req.resources.plugins, &field)?;
+            op = kind.op(&self.req.resources.plugins, field.as_str())?;
             // A scale above 1 widens a length past what was just validated.
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
@@ -834,11 +841,13 @@ impl<'r> Run<'r> {
             }
         }
 
-        // Limits, before any buffer.
+        // Limits, before any buffer. A node is named only to refuse it.
         for (n, i) in order.iter().enumerate() {
             if let Some(r) = rect[n] {
-                let f = node_field(i.at.0);
-                Cap::new(req.limits.as_ref(), &f).check(u64::from(r.width), u64::from(r.height))?;
+                let (w, h) = (u64::from(r.width), u64::from(r.height));
+                if Cap::new(req.limits.as_ref(), "").check(w, h).is_err() {
+                    Cap::new(req.limits.as_ref(), &node_field(i.at.0)).check(w, h)?;
+                }
             }
         }
         Ok(Planned { rect, part, whole })
@@ -1397,8 +1406,11 @@ impl<'r> Run<'r> {
             }
             let (i, of) = &seen[n];
             let (uid, t) = i.at;
-            let field = node_field(uid);
-            self.cancel.check(&field)?;
+            // Written only where something reads it.
+            let field = LazyCell::new(|| node_field(uid));
+            if self.cancel.requested() {
+                self.cancel.check(&field)?;
+            }
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
             let (key, varies) = (keys[n], stood[n].varies);
@@ -1744,7 +1756,7 @@ impl<'r> Run<'r> {
                             pcx.extent = brought[n].or(ext[n]);
                             let mut ecx = EvalCx {
                                 uid,
-                                field: field.clone(),
+                                field: (*field).clone(),
                                 rect: brought[n].or(rect[n]),
                                 threads: threads.clone(),
                                 cancel: self.cancel,

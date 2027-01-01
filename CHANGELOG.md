@@ -70,8 +70,9 @@
   out as JSON for each render.
 * **A heal takes fewer cycles:** conjugate gradients preconditioned by the multigrid
   cycle, to the same tolerance.
-* **Blends, grades and frames in a built-in colour space build no colour profile** after
-  the first.
+* **Less work every frame:** blends, grades and frames in a built-in colour space build
+  no colour profile after the first, and a graph of many nodes is planned with fewer
+  lookups and no names it does not use.
 
 ### Changed: a picture may differ
 
