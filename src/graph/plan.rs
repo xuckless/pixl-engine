@@ -1732,7 +1732,7 @@ impl<'r> Run<'r> {
                 && stood[n].pinned.is_none()
                 && wired(i, of).all(|(_, m)| canvas_keys[m].is_some())
             {
-                let read = reads(n, &|m| canvas_keys[m].unwrap_or(keys[m]));
+                reads(n, &|m| canvas_keys[m].unwrap_or(keys[m]), &mut read);
                 let full = Rational::raw(1, 1);
                 canvas_keys[n] = Some(key_of(i, &stood[n], &read, None, full, false));
                 full_keys[n] = canvas_keys[n];
