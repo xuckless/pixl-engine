@@ -249,11 +249,13 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   cx,cy,r[,level,feather]` after a `--pet-eye`.
 - **Heal** (`retouch/heal.rs`): `r = source + m`, `m` harmonic on `w > 0`, `m =
   dest − source` on the 4-adjacent ring, Neumann at the frame's edge; `f64`,
-  started from a row/column interpolation of the ring, then geometric multigrid
-  V(2,2) cycles (red-black Gauss–Seidel; a coarse cell is solved only when all
-  four of its cells are — item 34) to a largest `|r|/a` of 1e-11, at most 60
-  cycles (`HealReport { ring_pixels, cycles, residual, converged }`).
-  Thread-invariant by construction. One set of scoped workers
+  started from a row/column interpolation of the ring, then conjugate gradients
+  (the flexible form, each channel its own α and β) preconditioned by one
+  geometric multigrid V(2,2) cycle (red-black Gauss–Seidel, mirrored after the
+  correction; a coarse cell is solved only when all four of its cells are — item
+  34) to a largest `|r|/a` of 1e-11, at most 60 cycles
+  (`HealReport { ring_pixels, cycles, residual, converged }`).
+  Thread-invariant: dot products are summed over fixed blocks. One set of scoped workers
   (`par::with_team`) serves the whole solve, waiting between passes; a pass
   under 4096 cells a worker stays on the calling thread. A caller's
   `Threads::Pool` does not run it: a pool's job must not wait.
@@ -341,7 +343,7 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   context, through a lens too; 1 = 7 threads; a planted heal source found
   exactly; cancel between steps; a fill continues a periodic pattern exactly,
   reproducibly per seed. 24 MP, 8 threads: a 320 px fill +0.89 s, a 400 px heal
-  +1.0 s (28 cycles; plain SOR took 2881 sweeps).
+  +1.0 s (MEASURE cycles and time; plain SOR took 2881 sweeps).
 
 ### Framing and regions
 

@@ -68,6 +68,8 @@
   checks that ran.
 * A heal is solved by one set of threads, and a node that did not change is not written
   out as JSON for each render.
+* **A heal takes fewer cycles:** conjugate gradients preconditioned by the multigrid
+  cycle, to the same tolerance.
 
 ### Changed: a picture may differ
 
