@@ -367,8 +367,7 @@ impl<'a> Dng<'a> {
             baseline_exposure: self
                 .number(self.root(), tag::BASELINE_EXPOSURE)
                 .map(|v| v as f32)
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.0),
+                .filter(|v| v.is_finite()),
             has_forward_matrix: tag::FORWARD_MATRIX
                 .iter()
                 .any(|&t| self.root().get(t).is_some()),

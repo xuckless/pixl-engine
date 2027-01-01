@@ -768,10 +768,10 @@ pub fn graph_from_convert_request(
     // A cache's record states what its original's decoder did.
     let decoded_upright = match &info.master_cache {
         Some(made) => made.decoded_upright,
-        None => info.orientation == 1 && info.exif_orientation != 0 && info.exif_orientation != 1,
+        None => info.orientation == Some(1) && info.exif_orientation.is_some_and(|o| o != 1),
     };
     let sink_resets_exif = request.framing.is_some() || request.raw.is_some() || decoded_upright;
-    let exif_tagged = (2..=8).contains(&info.exif_orientation);
+    let exif_tagged = info.exif_orientation.is_some_and(|o| o != 1);
     let mut b = LowerBuilder::new(namespace);
     let mut files = HashMap::new();
     let mut stills = HashMap::new();
@@ -1279,10 +1279,6 @@ pub fn graph_from_convert_request(
                                 ceiling_nits,
                             },
                         hdr_capacity_min: 0.0,
-                        // Placeholder: a fitted map's capacity is the held
-                        // master's measured MaxCLL over white, which only
-                        // the sink sees.
-                        hdr_capacity_max: 1.0,
                     })
                 }
                 _ => None,

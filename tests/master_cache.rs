@@ -876,7 +876,7 @@ fn an_exif_orientation_survives_the_cache() {
     let (resumed, _) = written(from_cache(&base, &cache));
     assert_eq!(
         probe(Source::Bytes(original.clone())).unwrap().orientation,
-        6
+        Some(6)
     );
     assert!(original == resumed);
 }

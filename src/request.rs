@@ -2742,9 +2742,9 @@ pub struct SourceInfo {
     pub peak_nits: Option<f32>,
     /// The orientation (EXIF values, 1–8) still to apply to the frame
     /// `convert` decodes — what `Framing::orientation` should state to show
-    /// it upright. 0 when the file states none or it is unreadable. It is
-    /// the EXIF tag, except where the decode turns the frame itself, which
-    /// leaves nothing to apply, so this is 1 and the file's own value is
+    /// it upright. `None` when the file states none or it is unreadable. It
+    /// is the EXIF tag, except where the decode turns the frame itself,
+    /// which leaves nothing to apply, so this is 1 and the file's own value is
     /// `exif_orientation`:
     /// - a HEIF whose `irot`/`imir` libheif applies (`width`/`height` are the
     ///   upright frame's);
@@ -2753,11 +2753,11 @@ pub struct SourceInfo {
     /// - a RAW, which every call develops upright (`width`/`height` are the
     ///   stored sensor's, turned: the sides swapped for EXIF 5–8; the
     ///   developed frame is its active area or crop of that).
-    pub orientation: u16,
+    pub orientation: Option<u16>,
     /// The EXIF Orientation tag as the file states it (1–8; a RAW's is the
-    /// camera's, as LibRaw or PIXL's DNG reader reads it). 0 when absent or
-    /// unreadable. Informational: `orientation` is the one to act on.
-    pub exif_orientation: u16,
+    /// camera's, as LibRaw or PIXL's DNG reader reads it). `None` when absent
+    /// or unreadable. Informational: `orientation` is the one to act on.
+    pub exif_orientation: Option<u16>,
     /// True when the pixels are an undemosaiced sensor mosaic.
     pub is_raw_mosaic: bool,
     /// A RAW's colour filter array, when PIXL demosaics it: which learned

@@ -539,7 +539,7 @@ fn a_portrait_raw_is_upright_in_every_mode_and_says_no_orientation() {
         // The camera's value beside it; nothing left to apply.
         assert_eq!(
             (info.orientation, info.exif_orientation),
-            (1, orientation),
+            (Some(1), Some(orientation)),
             "{name}"
         );
         // The landscape sensor, reported as the upright frame it develops to.

@@ -575,7 +575,7 @@ whole sensor (LibRaw's unpack has no window).
 | `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
 | `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
 | `EncodeFile` | image, metadata? → Encoded | encode, signal (`Sdr(SdrSignal)` with `SdrSpace::Source` for Preserve, `Hdr { transfer, peak_nits, limit }`, `Linear { space }`), depth, dither, alpha, metadata, reset_exif_orientation | Whole | yes | the egress, depth stage and encoders |
-| `EncodeGainMapFile` | base, alternate, metadata? → Encoded | encode, base (`SdrSignal`), …, map (`GainMapSpec`, range `Stated { gains }` or `Fitted { ceiling_nits: Option }` — the stated ceiling, or the alternate's own headroom; capacity measured on the alternate, base alone above nothing), base_white_nits, alternate (`Pq`, `Hlg`) | Whole | yes | UltraHDR JPEG and AVIF `tmap` writing |
+| `EncodeGainMapFile` | base, alternate, metadata? → Encoded | encode, base (`SdrSignal`), …, map (`GainMapSpec`, range `Stated { gains, hdr_capacity_max }` or `Fitted { ceiling_nits: Option }` — the stated ceiling, or the alternate's own headroom; capacity measured on the alternate, base alone above nothing), base_white_nits, alternate (`Pq`, `Hlg`) | Whole | yes | UltraHDR JPEG and AVIF `tmap` writing |
 
 Output sharpening is a `GradeOps` with one `Sharpen`. `write_encoded_file`
 writes an `Encoded` atomically. The byte-exact transcodes stay outside the

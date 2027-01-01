@@ -33,15 +33,17 @@ pub enum MapRange {
         gain_min_log2: f32,
         /// The gain a map value of 1 stands for; above `gain_min_log2`.
         gain_max_log2: f32,
+        /// The headroom in stops, `0..=32`, at which a reader shows the
+        /// full alternate; above `GainMapSpec::hdr_capacity_min`.
+        hdr_capacity_max: f32,
     },
     /// Each channel's range fitted to what the pixels need, its top held
     /// to the gain that takes the base's white to the ceiling: the stated
     /// `ceiling_nits`, or (`None`) the alternate image's own headroom —
     /// the ceiling a `HeadroomCeiling` held it to. The map's capacity is
     /// measured on the alternate at eval: `log2(min(MaxCLL, ceiling) /
-    /// white)`, so the spec's `hdr_capacity_max` is not used here (the
-    /// lowering states a placeholder). An alternate with nothing above
-    /// white writes the base alone, no map.
+    /// white)`. An alternate with nothing above white writes the base
+    /// alone, no map.
     Fitted {
         /// The ceiling in cd/m²; `None` takes the alternate image's headroom.
         ceiling_nits: Option<f32>,
@@ -68,29 +70,28 @@ pub struct GainMapSpec {
     pub offset_hdr: f32,
     /// The gains the map's values stand for.
     pub range: MapRange,
-    /// The display headrooms, in stops, between which a reader blends from
-    /// the base to the full alternate.
+    /// The display headroom, in stops, at which a reader starts to blend
+    /// from the base to the full alternate.
     pub hdr_capacity_min: f32,
-    /// The headroom in stops, `0..=32`, at which a reader shows the full
-    /// alternate; above `hdr_capacity_min`.
-    pub hdr_capacity_max: f32,
 }
 
 impl GainMapSpec {
-    /// The old writer's spec and its fit. A fitted range's stated gains
-    /// are the writer's to fill.
+    /// The old writer's spec and its fit. A fitted range's gains and
+    /// capacity are the writer's to fill.
     fn encode(&self, base_white_nits: f32) -> (GainMapEncode, Option<crate::gainmap::write::Fit>) {
-        let (gain_min_log2, gain_max_log2, fit) = match self.range {
+        let (gain_min_log2, gain_max_log2, hdr_capacity_max, fit) = match self.range {
             MapRange::Stated {
                 gain_min_log2,
                 gain_max_log2,
-            } => (gain_min_log2, gain_max_log2, None),
-            // The fitted range's gains and the ceiling are resolved in
-            // `eval` from the alternate; the gains here only keep
-            // `validate`'s range check meaningful.
+                hdr_capacity_max,
+            } => (gain_min_log2, gain_max_log2, hdr_capacity_max, None),
+            // A fitted range's gains and capacity are resolved in `eval`
+            // from the alternate; these only let `validate` check the
+            // stated fields (32 stops is the most a capacity holds).
             MapRange::Fitted { ceiling_nits } => (
                 0.0,
                 1.0,
+                32.0,
                 Some(crate::gainmap::write::Fit {
                     ceiling: ceiling_nits.unwrap_or(base_white_nits) / base_white_nits,
                 }),
@@ -107,7 +108,7 @@ impl GainMapSpec {
                 gain_min_log2,
                 gain_max_log2,
                 hdr_capacity_min: self.hdr_capacity_min,
-                hdr_capacity_max: self.hdr_capacity_max,
+                hdr_capacity_max,
             },
             fit,
         )
@@ -125,9 +126,9 @@ impl GainMapSpec {
             range: MapRange::Stated {
                 gain_min_log2: m.gain_min_log2,
                 gain_max_log2: m.gain_max_log2,
+                hdr_capacity_max: m.hdr_capacity_max,
             },
             hdr_capacity_min: m.hdr_capacity_min,
-            hdr_capacity_max: m.hdr_capacity_max,
         }
     }
 }

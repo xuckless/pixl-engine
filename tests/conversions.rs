@@ -525,7 +525,7 @@ fn probe_reports_what_each_fixture_actually_is() {
     assert_eq!((jpeg.width, jpeg.height, jpeg.channels), (6000, 4000, 3));
     assert_eq!(jpeg.depth, Depth::Eight);
     assert!(jpeg.has_exif && jpeg.has_icc && jpeg.has_xmp);
-    assert_eq!(jpeg.orientation, 1);
+    assert_eq!(jpeg.orientation, Some(1));
     assert!(!jpeg.is_raw_mosaic);
 
     let png = probe(Source::Path(fixture(PNG_16BIT))).unwrap();
@@ -2289,7 +2289,7 @@ fn an_iphone_heic_turned_by_its_irot_is_written_upright_under_orientation_1() {
         info.width < info.height,
         "the decoded frame is the portrait"
     );
-    assert_eq!((info.orientation, info.exif_orientation), (1, 6));
+    assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(6)));
 
     for (name, encode) in [
         ("jpg", jpeg_encode()),
@@ -2312,7 +2312,7 @@ fn an_iphone_heic_turned_by_its_irot_is_written_upright_under_orientation_1() {
         );
         assert_eq!(
             (back.orientation, back.exif_orientation),
-            (1, 1),
+            (Some(1), Some(1)),
             "{name}: the tag agrees with the pixels"
         );
     }

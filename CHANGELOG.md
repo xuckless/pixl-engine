@@ -45,6 +45,11 @@
 * `PixlError::invalid_public` is `PixlError::invalid`.
 * `Rational::from_fraction` is `Rational::new`.
 * `FrameRate::new` returns an `Option`, reduced; `FrameRate::FPS_60000_1001` is `FPS_5994`.
+* `SourceInfo::orientation` and `exif_orientation` are `Option`: `None`, not 0, when
+  the file states none. `DngInfo::baseline_exposure` too.
+* A `Framing` node states `exif_orientation_reset`, and `EncodeFile` states `direct`
+  (`null` for none).
+* `GainMapSpec::hdr_capacity_max` is `MapRange::Stated`'s `hdr_capacity_max`.
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.

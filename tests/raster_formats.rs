@@ -1108,8 +1108,8 @@ fn every_format_and_orientation_renders_upright() {
             let source = make(orientation);
             let info = probe(Source::Bytes(source.clone())).unwrap();
             let left = if turned { 1 } else { orientation };
-            assert_eq!(info.orientation, left, "{case}");
-            assert_eq!(info.exif_orientation, orientation, "{case}");
+            assert_eq!(info.orientation, Some(left), "{case}");
+            assert_eq!(info.exif_orientation, Some(orientation), "{case}");
             let size = if turned || orientation < 5 {
                 (OW, OH)
             } else {
@@ -1120,7 +1120,7 @@ fn every_format_and_orientation_renders_upright() {
             // A host applies framing; a turned source needs none.
             let framings = [
                 Some(Framing {
-                    orientation: Orientation::from_exif(info.orientation).unwrap(),
+                    orientation: Orientation::from_exif(info.orientation.unwrap()).unwrap(),
                     rotate_degrees: 0.0,
                     rotate_resampler: Resampler::Lanczos3,
                     crop: None,
@@ -1136,7 +1136,7 @@ fn every_format_and_orientation_renders_upright() {
                 req.color = UNTAGGED;
                 let out = rendered(&case, req);
                 let tag = probe(Source::Bytes(out.clone())).unwrap().exif_orientation;
-                assert_eq!(tag, 1, "{case}");
+                assert_eq!(tag, Some(1), "{case}");
                 let mut reader = png::Decoder::new(std::io::Cursor::new(out))
                     .read_info()
                     .unwrap();

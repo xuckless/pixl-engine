@@ -263,9 +263,9 @@ pub struct DngInfo {
     pub linear: bool,
     /// The samples are floating point (SampleFormat 3).
     pub floating_point: bool,
-    /// BaselineExposure, in stops (0 when absent): how far the camera
-    /// would have a renderer move the exposure.
-    pub baseline_exposure: f32,
+    /// BaselineExposure, in stops: how far the camera would have a renderer
+    /// move the exposure. `None` when absent or not a number.
+    pub baseline_exposure: Option<f32>,
     /// Whether the camera profile carries ForwardMatrix tags.
     pub has_forward_matrix: bool,
     /// The opcode IDs of OpcodeList1, 2 and 3, in order (1 WarpRectilinear,

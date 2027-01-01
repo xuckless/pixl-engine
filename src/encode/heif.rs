@@ -535,7 +535,7 @@ mod tests {
 
         let info = crate::probe(Source::Bytes(file.clone())).unwrap();
         assert_eq!((info.width, info.height), (h, w), "the upright frame");
-        assert_eq!((info.orientation, info.exif_orientation), (1, 5));
+        assert_eq!((info.orientation, info.exif_orientation), (Some(1), Some(5)));
         let plain_info = crate::probe(Source::Bytes(plain)).unwrap();
         assert_eq!(
             (plain_info.orientation, plain_info.exif_orientation),

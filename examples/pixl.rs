@@ -990,7 +990,7 @@ fn run_suggest(args: &[String]) -> Result<(), PixlError> {
     }
     if let Some(d) = &info.dng {
         println!(
-            "dng         {} {}{}{}, baseline exposure {:+.3}, forward matrix {}, opcodes {:?} {:?} {:?}",
+            "dng         {} {}{}{}, baseline exposure {:+.3?}, forward matrix {}, opcodes {:?} {:?} {:?}",
             d.version,
             d.compression,
             if d.linear { ", linear" } else { "" },
@@ -2443,13 +2443,12 @@ fn run_probe(args: &[String]) -> Result<(), PixlError> {
     if let Some(peak) = info.peak_nits {
         println!("peak        {peak} cd/m² (stated by the file)");
     }
-    if info.exif_orientation != 0 && info.exif_orientation != info.orientation {
-        println!(
-            "orientation {} (the file's EXIF tag says {}: the decoder applied it)",
-            info.orientation, info.exif_orientation
-        );
-    } else {
-        println!("orientation {}", info.orientation);
+    match (info.orientation, info.exif_orientation) {
+        (Some(left), Some(tag)) if left != tag => println!(
+            "orientation {left} (the file's EXIF tag says {tag}: the decoder applied it)"
+        ),
+        (Some(left), _) => println!("orientation {left}"),
+        (None, _) => println!("orientation not stated"),
     }
     if let Some(w) = &info.as_shot_white {
         println!(

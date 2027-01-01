@@ -430,7 +430,7 @@ mod tests {
             assert_eq!(meta.exif.as_deref(), Some(EXIF));
             assert_eq!(meta.xmp.as_deref(), Some(b"<x:xmpmeta/>".as_slice()));
             let info = crate::probe(Source::Bytes(file)).unwrap();
-            assert_eq!(info.orientation, 6);
+            assert_eq!(info.orientation, Some(6));
             assert!(info.has_xmp);
         }
     }
