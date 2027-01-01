@@ -2212,7 +2212,7 @@ fn vector(
     paint_field: &str,
     cover: Cover,
 ) -> Result<GpuKernel, PixlError> {
-    use crate::document::{FillRule, StrokeAlign, VectorPaint, flatten, stroke_runs};
+    use crate::document::{FillRule, StrokeAlign, VectorPaint};
     use crate::vector_tiles::{Fill, Stroke};
     let per_canvas = crate::graph::nodes::document::Proxy::of(canvas, cx.plan.scale).per_canvas;
     let stops_of = |stops: &[crate::document::GradientStopPaint]| -> Vec<f32> {
@@ -2258,12 +2258,13 @@ fn vector(
         }
     };
     let view = (cx.out, per_canvas);
+    let threads = crate::par::Threads::Scoped(cx.threads as u32);
     let (width, opacity, align, profile, lists) = match cover {
         Cover::Stroke(s) => {
             let lists = match path {
                 Some(p) => {
-                    let runs = stroke_runs(&flatten(p), s)?;
-                    let tiled = Stroke::new(runs, s, view, cx.cancel, cx.field)?;
+                    let tiled =
+                        Stroke::new(p.outline(), s, view, &threads, cx.cancel, cx.field)?;
                     Some(tiled.packed(cx.field)?)
                 }
                 None => None,
@@ -2283,9 +2284,16 @@ fn vector(
         Cover::Opaque | Cover::Plane | Cover::Fill => {
             let lists = match path {
                 Some(p) => {
-                    let flats = flatten(p);
                     let (rule, inverted) = (p.fill_rule, p.inverted);
-                    let tiled = Fill::new(&flats, rule, inverted, view, cx.cancel, cx.field)?;
+                    let tiled = Fill::new(
+                        p.outline(),
+                        rule,
+                        inverted,
+                        view,
+                        &threads,
+                        cx.cancel,
+                        cx.field,
+                    )?;
                     Some(tiled.packed(cx.field)?)
                 }
                 None => None,

@@ -1,7 +1,6 @@
 //! `MorphPath`: knot-by-knot interpolation from path `a` (`t = 0`) to `b`
 //! (`t = 1`) (`anim::morph_paths`); the two must match structurally (same
 //! subpaths, closed flags and knot counts), refused otherwise.
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +44,6 @@ impl Op for MorphPath {
         else {
             return Err(PixlError::invariant(&cx.field, "two paths needed"));
         };
-        Ok(Value::Geometry(Arc::new(morph_paths(a, b, self.t)?)))
+        Ok(morph_paths(a, b, self.t)?.into())
     }
 }

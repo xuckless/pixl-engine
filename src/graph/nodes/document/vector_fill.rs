@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
-use crate::document::{ResolvedPaint, VectorPaint, flatten, validate_paint};
+use crate::document::{ResolvedPaint, VectorPaint, validate_paint};
 use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
@@ -60,13 +60,13 @@ impl Op for VectorFill {
             return Err(PixlError::invariant(&cx.field, "no geometry to fill"));
         };
         let paint = ResolvedPaint::resolve(&self.paint, "paint", &run_ctx(cx, self.canvas))?;
-        let flats = flatten(path);
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
         let fill = Fill::new(
-            &flats,
+            path.outline(),
             path.fill_rule,
             path.inverted,
             (rect, proxy.per_canvas),
+            &cx.threads,
             cx.cancel,
             &cx.field,
         )?;

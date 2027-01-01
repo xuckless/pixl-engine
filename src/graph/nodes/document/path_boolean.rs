@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::VectorPath;
 use crate::error::PixlError;
+use crate::graph::Geometry;
 use crate::vector_ops::BoolOp;
 
 /// `vector_ops::boolean` of `a` and `b`: union, intersect, subtract (`a`
@@ -28,12 +29,12 @@ impl PathStep for PathBoolean {
     }
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
-        crate::vector_ops::boolean(
-            p[0],
-            p[1],
+        crate::vector_ops::boolean_outlines(
+            (p[0], p[0].outline()),
+            (p[1], p[1].outline()),
             self.op,
             self.resolution,
             cx.threads.workers(),

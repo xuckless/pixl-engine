@@ -33,10 +33,10 @@
 
 use std::sync::Arc;
 
-use crate::document::{Content, ResolvedPaint, RunCtx, VectorPath, flatten};
+use crate::document::{Content, NOWHERE, ResolvedPaint, RunCtx, union};
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, ImageValue, Pixels, PlaneRole, PlaneValue, Rect, Referred, Value,
+    ColourState, EvalCx, Geometry, ImageValue, Pixels, PlaneRole, PlaneValue, Rect, Referred, Value,
 };
 use crate::limits::Cap;
 use crate::par;
@@ -53,23 +53,22 @@ pub(crate) const DOCUMENT_COLOUR: ColourState = ColourState {
 /// canvas pixels, can mark; `None` when it may mark any of it (an inverted
 /// path the node fills outside of, a point that is no number).
 pub(crate) fn path_ink(
-    path: &VectorPath,
+    path: &Geometry,
     (canvas, grow, inverts): ([u32; 2], f64, bool),
     scale: Rational,
 ) -> Option<Rect> {
     if inverts && path.inverted {
         return None;
     }
-    let [mut x0, mut y0] = [f64::INFINITY; 2];
-    let [mut x1, mut y1] = [f64::NEG_INFINITY; 2];
-    for [x, y] in flatten(path).into_iter().flat_map(|f| f.pts) {
-        if !(x.is_finite() && y.is_finite()) {
-            return None;
-        }
-        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-    }
+    let [[x0, y0], [x1, y1]] = path
+        .outline()
+        .iter()
+        .fold(NOWHERE, |b, f| union(b, f.bounds));
     if x0 > x1 {
         return Some(Rect::new(0, 0, 0, 0));
+    }
+    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+        return None;
     }
     let proxy = Proxy::of(canvas, scale);
     let [px, py] = proxy.per_canvas;
@@ -283,7 +282,7 @@ pub(crate) trait PathStep {
     /// `cx` carries the render's threads, cancel and limits.
     fn run(
         &self,
-        paths: &[&crate::document::VectorPath],
+        paths: &[&Geometry],
         cx: &crate::graph::EvalCx<'_>,
     ) -> Result<crate::document::VectorPath, PixlError>;
 }
@@ -341,7 +340,7 @@ macro_rules! path_op {
                 cx.cancel.check(&cx.field)?;
                 let out = super::PathStep::run(self, &paths, cx)?;
                 cx.cancel.check(&cx.field)?;
-                Ok(crate::graph::Value::Geometry(std::sync::Arc::new(out)))
+                Ok(out.into())
             }
         }
     };

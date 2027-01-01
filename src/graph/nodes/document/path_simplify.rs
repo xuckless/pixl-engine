@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::PathStep;
 use crate::document::VectorPath;
 use crate::error::PixlError;
+use crate::graph::Geometry;
 
 /// `vector_ops::simplify`: flatten the path and drop points of the polyline,
 /// none further than `tolerance` canvas pixels from the result. The output is
@@ -21,7 +22,7 @@ pub struct PathSimplify {
 impl PathStep for PathSimplify {
     fn run(
         &self,
-        p: &[&VectorPath],
+        p: &[&Geometry],
         _cx: &crate::graph::EvalCx<'_>,
     ) -> Result<VectorPath, PixlError> {
         crate::vector_ops::simplify(p[0], self.tolerance)

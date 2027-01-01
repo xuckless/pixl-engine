@@ -80,7 +80,7 @@ impl Reply {
                     "data": self.floats(format!("{at}/data"), data),
                 })
             }
-            Value::Geometry(path) => json!({ "type": "Geometry", "path": to_json(&*path)? }),
+            Value::Geometry(path) => json!({ "type": "Geometry", "path": to_json(&**path)? }),
             Value::Transform(m) => json!({ "type": "Transform", "value": m }),
             Value::Scalar(v) => json!({ "type": "Scalar", "value": v }),
             Value::Vector(v) => json!({ "type": "Vector", "value": v }),

@@ -22,7 +22,8 @@ timecode; moved out of `video.rs`, which re-exports it).
   drops it. So an unchanged node is not written again by a later render, with
   or without a cache.
 - **`Value`** (`value.rs`): `Image(Arc<ImageValue>)`, `Plane`, `Geometry`
-  (the document's `VectorPath`), `Transform([f64; 16]` column-major, element
+  (a `Geometry`: the document's `VectorPath`, which it derefs to and is made
+  `From`, and its flattened outline), `Transform([f64; 16]` column-major, element
   `(r, c)` at `c*4 + r`), `Scalar`, `Vector`, `Audio`, `Mosaic`,
   `Measurement(Arc<dyn Any>)`, `Scene`, `Encoded`; `ValueType` matches.
   Scalar, Vector and Transform are **parameter types**: evaluated while the
@@ -359,6 +360,14 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 do not walk every segment at every pixel. One CPU function files the segments
 by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
 
+- A path is flattened once: a `Geometry` value keeps its outline (and each
+  subpath's box) from the first reader on, and fills, strokes, `path_ink`,
+  `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
+  immutable, so never stale. The cache charges the outline when the value is
+  put in, made or not: its chord count is told from the knots alone.
+- A subpath whose box is past that reach from the pixels asked is not filed,
+  nor walked for dashes. Rows of tiles are filed on the caller's threads from
+  4096 segments, into the same lists at any count.
 - A segment is listed where it comes within reach of the tile: half a pixel for
   a fill; for a stroke its widest half width (twice at a square cap), or its
   widest band beside a loop, plus a pixel. Past the reach its term is a

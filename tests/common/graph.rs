@@ -83,7 +83,7 @@ pub fn literal(uid: u128, path: VectorPath) -> Node {
 
 pub fn geometry(nodes: Vec<Node>, uid: u128) -> Result<VectorPath, PixlError> {
     match value(nodes, uid)? {
-        Value::Geometry(g) => Ok((*g).clone()),
+        Value::Geometry(g) => Ok((**g).clone()),
         _ => panic!("node {uid} made no geometry"),
     }
 }

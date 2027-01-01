@@ -1,7 +1,5 @@
 //! `GlyphOutlines`: placed glyphs as Bézier geometry.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use crate::document::{FillRule, VectorPath};
@@ -45,10 +43,11 @@ impl Op for GlyphOutlines {
             .into_iter()
             .flat_map(|p| p.subpaths)
             .collect();
-        Ok(Value::Geometry(Arc::new(VectorPath {
+        Ok(VectorPath {
             subpaths,
             fill_rule: FillRule::NonZero,
             inverted: false,
-        })))
+        }
+        .into())
     }
 }

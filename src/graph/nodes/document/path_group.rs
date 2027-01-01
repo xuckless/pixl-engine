@@ -1,7 +1,5 @@
 //! `PathGroup`: several paths as one, moved by a transform.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use crate::document::{FillRule, PathOp, VectorPath};
@@ -107,6 +105,6 @@ impl Op for PathGroup {
                 k.out_ctrl = at(k.out_ctrl);
             }
         }
-        Ok(Value::Geometry(Arc::new(out)))
+        Ok(out.into())
     }
 }
