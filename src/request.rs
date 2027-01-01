@@ -4728,6 +4728,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        not(all(feature = "jpeg", feature = "jxl")),
+        ignore = "needs jpeg and jxl"
+    )]
     #[test]
     fn jxl_threads_are_validated_like_every_other_encoder_threads() {
         // 0 used to encode single-threaded in silence and u32::MAX reached
@@ -4824,6 +4828,10 @@ mod tests {
         ));
     }
 
+    #[cfg_attr(
+        not(all(feature = "jpeg", feature = "jxl")),
+        ignore = "needs jpeg and jxl"
+    )]
     #[test]
     fn bitstream_copies_refuse_pixel_and_colour_work() {
         let mut req = base(InputFormat::Jxl, Encode::JpegFromJxl);
@@ -4839,6 +4847,10 @@ mod tests {
         assert!(req.validate().is_err());
     }
 
+    #[cfg_attr(
+        not(all(feature = "jpeg", feature = "jxl")),
+        ignore = "needs jpeg and jxl"
+    )]
     #[test]
     fn each_bitstream_copy_names_the_input_it_needs() {
         let req = base(InputFormat::Png, Encode::JpegFromJxl);
@@ -4888,6 +4900,7 @@ mod tests {
         assert!(req.validate().is_err());
     }
 
+    #[cfg_attr(not(feature = "webp"), ignore = "needs webp")]
     #[test]
     fn webp_refuses_a_target_beyond_its_dimension_limit() {
         let mut req = base(

@@ -459,8 +459,7 @@ impl Bench {
         setup: impl FnOnce() -> Res<Ready>,
     ) {
         let opened = Instant::now();
-        let outcome = match setup()
-            .and_then(|ready| measure(spec, mode, elapsed_ms(opened), ready))
+        let outcome = match setup().and_then(|ready| measure(spec, mode, elapsed_ms(opened), ready))
         {
             Ok(timing) => Outcome::Measured(Box::new(timing)),
             Err(e) => Outcome::Failed {
@@ -1528,12 +1527,12 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
     let mut retired = Vec::with_capacity(turns);
     let step: Step = Box::new(move |i| {
         retired.extend(runtime.retired());
-        if i > 0 && i % per_second == 0 {
-            if let Some(program) = next.next() {
-                runtime
-                    .swap(program, FADE)
-                    .map_err(|e| PixlError::invalid_public("swap", format!("{:?}", e.why)))?;
-            }
+        if i > 0 && i % per_second == 0
+            && let Some(program) = next.next()
+        {
+            runtime
+                .swap(program, FADE)
+                .map_err(|e| PixlError::invalid_public("swap", format!("{:?}", e.why)))?;
         }
         runtime.process(&[], 0, &events(i), &mut out);
         std::hint::black_box(&out);
@@ -1619,7 +1618,9 @@ fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
         channels: 4,
         samples: PixelSamples::F32(samples),
     };
-    host.resources.pixels.insert("sprite".into(), Arc::new(disc));
+    host.resources
+        .pixels
+        .insert("sprite".into(), Arc::new(disc));
     let mut rows = vec![
         json!([{"Solid": {"rect": {"x": 0, "y": 0, "width": HD[0], "height": HD[1]},
             "rgb": [0.05, 0.08, 0.12], "alpha": 1.0, "colour": {"headroom_nits": null,
@@ -1633,8 +1634,10 @@ fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
         rows.push(still_transform(sprite_at(k, 0), [0.0; 3], 1.0, [0.0; 3]));
         rows.push(json!([{"Place": {"resampler": "Bilinear"}},
             [["image", FIRST + 1], ["transform", moved]]]));
-        rows.push(json!([{"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
-            "opacity": 1.0}}, [["under", under], ["over", moved + 1]]]));
+        rows.push(
+            json!([{"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+            "opacity": 1.0}}, [["under", under], ["over", moved + 1]]]),
+        );
         under = moved + 2;
     }
     let change = Change::Edits(Arc::new(move |i: usize| {
@@ -1748,8 +1751,9 @@ fn spot(k: u32, count: u32) -> [f32; 3] {
 fn viewport(i: usize) -> (Rational, Rect) {
     // Odd over 64: a reduced fraction.
     let num = 33 + 2 * (i % 16) as i64;
-    let [x, y] = [(BOARD[0], 2560, 19), (BOARD[1], 1440, 17)]
-        .map(|(board, screen, drift)| (i64::from(board) * num / 64 - screen) / 2 + i as i64 % drift);
+    let [x, y] = [(BOARD[0], 2560, 19), (BOARD[1], 1440, 17)].map(|(board, screen, drift)| {
+        (i64::from(board) * num / 64 - screen) / 2 + i as i64 % drift
+    });
     (Rational { num, den: 64 }, Rect::new(x, y, 2560, 1440))
 }
 
@@ -1978,7 +1982,12 @@ fn tracks(count: u128, turn: usize) -> Vec<UnitRow> {
         ends.push(("inputs", first + 2));
     }
     let dry = 3 * count + 1;
-    let mix = |gain: f32| (json!({"Mix": {"gains": vec![gain; ends.len()]}}), ends.clone());
+    let mix = |gain: f32| {
+        (
+            json!({"Mix": {"gains": vec![gain; ends.len()]}}),
+            ends.clone(),
+        )
+    };
     rows.push(mix(1.0));
     rows.push(mix(0.3));
     rows.push((
@@ -2522,7 +2531,9 @@ fn main() -> Res<()> {
         None
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
-    println!("# {threads} CPU threads; times in ms, peak and cache in MiB; verdicts per budget in ms");
+    println!(
+        "# {threads} CPU threads; times in ms, peak and cache in MiB; verdicts per budget in ms"
+    );
     println!(
         "{:<12} {:<40} {:<8} {:>5} {:>8} {:>12} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9}  {:<22} {:<22} time critical",
         "session",

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.24.0 (not released)
+
+### New
+
+* **Reflections and the sky.** A scene's environment can be drawn as its background,
+  seen through the camera's lens, and a surface can mirror the scene itself: one
+  traced bounce, on the CPU and the GPU.
+* **glTF:** a second set of texture coordinates, `KHR_texture_transform`,
+  `KHR_materials_emissive_strength` and sparse accessors.
+* **SVG in:** a symbol's `refX` and `refY`, markers, `paint-order` and
+  `vector-effect: non-scaling-stroke`.
+* **Design:** margins from an aspect ratio, a vector network's points edited, and
+  where a token is used.
+* **The C interface is a contract.** `pixl_abi_version` and `pixl_version` say what a
+  library is, `bindings/c/pixl.abi.json` holds every function and layout, and a
+  change that breaks it fails the check.
+* **Node:** a wrapper over the C interface in `bindings/node`, built from source and
+  not published.
+* **Codecs and camera RAW are Cargo features**, with a named set for each platform. A
+  format left out of a build is refused by the feature that reads it.
+* **An example for every port** that runs: a decoder, an encoder, an effect, a model
+  and a generative model. `examples/sessions.rs` times an app's work: frames a
+  second and response time.
+
+### Changed: a picture may differ
+
+* A vector layer in an auto layout hugs its shape, not its canvas.
+* A butt end of a stroke is antialiased, and dashes stay open at a curve's joints:
+  they used to fill a gap shorter than the stroke is wide.
+* Below full scale every picture and every length in pixels is made at that scale, so
+  a small preview shows what the full picture does. A crop there cuts the same part.
+* A warp or a push on text spans its letters, on a styled shape its shadow too.
+
+### Breaking
+
+* `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
+  sampler states `coordinates`, and a mesh `second_uvs`.
+* Two variables of one name in a set of tokens are refused.
+
 ## 0.23.0 (2026-12-30)
 
 The first public release: one media engine for photo, video, sound, vector, type,

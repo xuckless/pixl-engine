@@ -2484,8 +2484,7 @@ fn profile_mult(s: &VectorStroke, t: f64) -> f64 {
 /// along `pts` to the half width there, so a variable-width stroke is
 /// measured against the width at its nearest point (a stated
 /// approximation at joins, where the nearest segment decides). A `Butt`
-/// end excludes points past the endpoint. With a constant half width
-/// this is the old distance minus that width.
+/// end is a straight edge through the endpoint.
 fn open_excess(
     p: [f64; 2],
     pts: &[[f64; 2]],
@@ -2512,42 +2511,46 @@ fn open_excess(
     cum.push(acc);
     let last = pts.len() - 2;
     let mut m = f64::INFINITY;
+    // How far along the segment before this one `p` lies.
+    let mut before = 0.0;
     for i in 0..pts.len() - 1 {
-        let (mut a, mut b) = (pts[i], pts[i + 1]);
+        let (a, b) = (pts[i], pts[i + 1]);
         let d = [b[0] - a[0], b[1] - a[1]];
         let dd = d[0] * d[0] + d[1] * d[1];
         if dd <= 0.0 {
             continue;
         }
+        let l = dd.sqrt();
         let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd;
-        if i == 0 && t < 0.0 {
-            match cap_start {
-                LineCap::Butt => continue,
-                LineCap::Round => m = m.min(dist(p, a) - hw_at(0.0)),
-                LineCap::Square => {
-                    let l = dd.sqrt();
-                    let hw = hw_at(0.0);
-                    a = [a[0] - d[0] / l * hw, a[1] - d[1] / l * hw];
-                    m = m.min(seg_dist(p, a, b).0 - hw);
-                }
+        let across = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / l;
+        let hw = hw_at(cum[i] + t.clamp(0.0, 1.0) * l);
+        // The band of this segment between its ends, and how far past each
+        // end `p` lies where the path ends there.
+        let ends = [
+            (i == 0, cap_start, -t * l, a),
+            (i == last, cap_end, (t - 1.0) * l, b),
+        ];
+        let body = ends
+            .iter()
+            .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
+            .fold(across - hw, |e, (_, _, past, _)| e.max(*past));
+        for (here, cap, past, end) in ends {
+            if here && past > 0.0 {
+                m = m.min(match cap {
+                    LineCap::Butt => body,
+                    LineCap::Round => dist(p, end) - hw,
+                    LineCap::Square => across.hypot((past - hw).max(0.0)) - hw,
+                });
             }
-            continue;
         }
-        if i == last && t > 1.0 {
-            match cap_end {
-                LineCap::Butt => continue,
-                LineCap::Round => m = m.min(dist(p, b) - hw_at(cum[last + 1])),
-                LineCap::Square => {
-                    let l = dd.sqrt();
-                    let hw = hw_at(cum[last + 1]);
-                    b = [b[0] + d[0] / l * hw, b[1] + d[1] / l * hw];
-                    m = m.min(seg_dist(p, a, b).0 - hw);
-                }
-            }
-            continue;
+        if (0.0..=1.0).contains(&t) {
+            m = m.min(body);
+        } else if t < 0.0 && i > 0 && before >= 1.0 {
+            // A join covers the wedge between its two segments only: past
+            // that it would show beyond a butt end close by.
+            m = m.min(dist(p, a) - hw);
         }
-        let (dmin, tc) = seg_dist(p, a, b);
-        m = m.min(dmin - hw_at(cum[i] + tc * dd.sqrt()));
+        before = t;
     }
     m
 }

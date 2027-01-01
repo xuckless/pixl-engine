@@ -289,6 +289,7 @@ mod tests {
     /// A developed frame's EXIF holds the file's own Make, Model and
     /// exposure time (read here from the CR2's directories, which are TIFF),
     /// no Orientation or MakerNote, and an ExifVersion.
+    #[cfg_attr(not(feature = "raw"), ignore = "needs raw")]
     #[test]
     fn a_fixtures_developed_exif_is_the_files_own() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/raw_test.CR2");

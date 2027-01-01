@@ -47,9 +47,11 @@ fn open_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
     let last = n - 2u;
     var m = 3.4e38;
     var arc = 0.0;
+    // How far along the segment before this one `p` lies.
+    var before = 0.0;
     for (var i = 0u; i < n - 1u; i++) {
-        var a = flat_point(pts + 2u * i);
-        var b = flat_point(pts + 2u * (i + 1u));
+        let a = flat_point(pts + 2u * i);
+        let b = flat_point(pts + 2u * (i + 1u));
         let d = b - a;
         let dd = d.x * d.x + d.y * d.y;
         if (dd <= 0.0) {
@@ -57,24 +59,36 @@ fn open_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
         }
         let l = sqrt(dd);
         let t = ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / dd;
-        let before = i == 0u && t < 0.0;
-        if (before || (i == last && t > 1.0)) {
-            let hw = width_at(at, select(arc + l, 0.0, before)) / 2.0;
-            let cap = select(caps.y, caps.x, before);
-            if (cap == 1u) {
-                m = min(m, length(p - select(b, a, before)) - hw);
-            } else if (cap == 2u) {
-                if (before) {
-                    a -= d / l * hw;
-                } else {
-                    b += d / l * hw;
-                }
-                m = min(m, seg_dist(p, a, b) - hw);
+        let across = abs((p.x - a.x) * d.y - (p.y - a.y) * d.x) / l;
+        let hw = width_at(at, arc + clamp(t, 0.0, 1.0) * l) / 2.0;
+        // How far past the path's own start and end `p` lies.
+        let past = vec2<f32>(-t * l, (t - 1.0) * l);
+        let here = vec2<bool>(i == 0u, i == last);
+        var body = across - hw;
+        for (var k = 0u; k < 2u; k++) {
+            if (here[k] && caps[k] == 0u) {
+                body = max(body, past[k]);
             }
-        } else {
-            let near = seg_near(p, a, b);
-            m = min(m, near.x - width_at(at, arc + near.y * l) / 2.0);
         }
+        for (var k = 0u; k < 2u; k++) {
+            if (!here[k] || past[k] <= 0.0) {
+                continue;
+            }
+            if (caps[k] == 0u) {
+                m = min(m, body);
+            } else if (caps[k] == 1u) {
+                m = min(m, length(p - select(a, b, k == 1u)) - hw);
+            } else {
+                m = min(m, length(vec2<f32>(across, max(past[k] - hw, 0.0))) - hw);
+            }
+        }
+        if (t >= 0.0 && t <= 1.0) {
+            m = min(m, body);
+        } else if (t < 0.0 && i > 0u && before >= 1.0) {
+            // A join covers the wedge between its two segments only.
+            m = min(m, length(p - a) - hw);
+        }
+        before = t;
         arc += l;
     }
     return m;

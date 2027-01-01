@@ -1055,6 +1055,10 @@ mod preview_tests {
     /// The JPEG header read in place at LibRaw's offset is the header of
     /// the bytes LibRaw unpacks, for every JPEG preview a camera format
     /// lists: probe's size is the one `EmbeddedPreview` decodes.
+    #[cfg_attr(
+        not(all(feature = "raw", feature = "jpeg")),
+        ignore = "needs raw and jpeg"
+    )]
     #[test]
     fn a_previews_header_in_place_is_the_unpacked_previews() {
         for name in ["raw_test.CR2", "xtrans_test.RAF"] {
@@ -1083,6 +1087,10 @@ mod preview_tests {
     /// `decode_reduce: None` is the preview `EmbeddedPreview` made before
     /// the reduced decode existed, byte for byte: the first decodable
     /// preview's bytes through the full-size JPEG decoder, sRGB, turned.
+    #[cfg_attr(
+        not(all(feature = "raw", feature = "jpeg")),
+        ignore = "needs raw and jpeg"
+    )]
     #[test]
     fn no_reduction_is_the_preview_as_before_byte_for_byte() {
         for name in ["raw_test.CR2", "xtrans_test.RAF"] {

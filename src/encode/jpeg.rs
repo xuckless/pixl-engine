@@ -164,6 +164,7 @@ fn order_app_segments(segments: &mut Vec<JpegSegment>) {
 mod tests {
     use super::*;
 
+    #[cfg_attr(not(feature = "jpeg"), ignore = "needs jpeg")]
     #[test]
     fn grey_subsampling_of_rgb_cannot_keep_an_rgb_profile() {
         let img = Image {
@@ -186,6 +187,7 @@ mod tests {
         encode(&img, 90, Subsampling::Grey, false, &Meta::default()).unwrap();
     }
 
+    #[cfg_attr(not(feature = "jpeg"), ignore = "needs jpeg")]
     #[test]
     fn a_metadata_block_larger_than_a_segment_is_refused_not_a_panic() {
         let img = Image {
@@ -233,6 +235,7 @@ mod tests {
         out
     }
 
+    #[cfg_attr(not(feature = "jpeg"), ignore = "needs jpeg")]
     #[test]
     fn a_multi_segment_icc_profile_is_written_in_sequence_order() {
         let img = Image {
@@ -269,6 +272,7 @@ mod tests {
         assert_eq!(joined, icc);
     }
 
+    #[cfg_attr(not(feature = "jpeg"), ignore = "needs jpeg")]
     #[test]
     fn the_exif_segment_holds_the_identifier_once_then_the_tiff_header() {
         let img = Image {

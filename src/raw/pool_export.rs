@@ -616,6 +616,10 @@ fn is_scene(out: &Path, id: &str, path: &str, family: &str) {
     );
 }
 
+#[cfg_attr(
+    not(all(feature = "raw", feature = "jpeg")),
+    ignore = "needs raw and jpeg"
+)]
 #[test]
 #[cfg_attr(
     windows,

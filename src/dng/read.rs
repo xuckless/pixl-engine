@@ -2899,6 +2899,7 @@ mod tests {
 
     /// PIXL's reader against LibRaw's own reading of a DNG: every
     /// active-area sample, the matrices and the neutral.
+    #[cfg_attr(not(feature = "raw"), ignore = "needs raw")]
     #[test]
     fn the_reader_agrees_with_libraw() {
         let fixture = |dir: &str, name: &str| {
