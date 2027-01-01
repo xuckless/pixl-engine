@@ -2447,13 +2447,13 @@ pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
         .collect()
 }
 
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 /// Distance from `p` to segment `a–b`, and the clamped parameter of the
 /// closest point.
-fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+pub(crate) fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let d = [b[0] - a[0], b[1] - a[1]];
     let dd = d[0] * d[0] + d[1] * d[1];
     let t = if dd <= 0.0 {
@@ -2480,40 +2480,35 @@ fn loop_dist(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
     m
 }
 
-/// Whether `p` is inside the closed loop: ray casting (+x crossings).
+/// Whether the segment `a–b` crosses the ray from `p` towards +x.
+pub(crate) fn crosses(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > p[0]
+}
+
+/// What the segment `a–b` adds to the winding number around `p`.
+pub(crate) fn winds(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i32 {
+    let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+    if a[1] <= p[1] {
+        i32::from(b[1] > p[1] && cross > 0.0)
+    } else if b[1] <= p[1] && cross < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Whether `p` is inside the closed loop: ray casting.
 fn loop_parity(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
     let n = pts.len();
-    let mut inside = false;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if x > p[0] {
-                inside = !inside;
-            }
-        }
-    }
-    inside
+    (0..n).fold(false, |inside, i| {
+        inside ^ crosses(p, pts[i], pts[(i + 1) % n])
+    })
 }
 
 /// Winding number of `p` around the closed loop.
 pub(crate) fn loop_winding(p: [f64; 2], pts: &[[f64; 2]]) -> i32 {
     let n = pts.len();
-    let mut wn = 0i32;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
-        if a[1] <= p[1] {
-            if b[1] > p[1] && cross > 0.0 {
-                wn += 1;
-            }
-        } else if b[1] <= p[1] && cross < 0.0 {
-            wn -= 1;
-        }
-    }
-    wn
+    (0..n).map(|i| winds(p, pts[i], pts[(i + 1) % n])).sum()
 }
 
 /// The path's components: ranges of subpath indices split at every subpath
@@ -2581,101 +2576,6 @@ fn profile_mult(s: &VectorStroke, t: f64) -> f64 {
     }
 }
 
-/// How far `p` lies outside an open polyline's stroke band under cap
-/// rules: the minimum, over the candidates the caps admit, of
-/// `distance − half-width at that point`. `hw_at` maps a local arc length
-/// along `pts` to the half width there, so a variable-width stroke is
-/// measured against the width at its nearest point (a stated
-/// approximation at joins, where the nearest segment decides). A `Butt`
-/// end is a straight edge through the endpoint.
-fn open_excess(
-    p: [f64; 2],
-    pts: &[[f64; 2]],
-    cap_start: LineCap,
-    cap_end: LineCap,
-    hw_at: &dyn Fn(f64) -> f64,
-) -> f64 {
-    if pts.is_empty() {
-        return f64::INFINITY;
-    }
-    if pts.len() == 1 {
-        return if cap_start == LineCap::Butt && cap_end == LineCap::Butt {
-            f64::INFINITY
-        } else {
-            dist(p, pts[0]) - hw_at(0.0)
-        };
-    }
-    let mut cum: Vec<f64> = Vec::with_capacity(pts.len());
-    let mut acc = 0.0f64;
-    for w in pts.windows(2) {
-        cum.push(acc);
-        acc += dist(w[0], w[1]);
-    }
-    cum.push(acc);
-    let last = pts.len() - 2;
-    let mut m = f64::INFINITY;
-    // How far along the segment before this one `p` lies.
-    let mut before = 0.0;
-    for i in 0..pts.len() - 1 {
-        let (a, b) = (pts[i], pts[i + 1]);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let dd = d[0] * d[0] + d[1] * d[1];
-        if dd <= 0.0 {
-            continue;
-        }
-        let l = dd.sqrt();
-        let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd;
-        let across = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / l;
-        let hw = hw_at(cum[i] + t.clamp(0.0, 1.0) * l);
-        // The band of this segment between its ends, and how far past each
-        // end `p` lies where the path ends there.
-        let ends = [
-            (i == 0, cap_start, -t * l, a),
-            (i == last, cap_end, (t - 1.0) * l, b),
-        ];
-        let body = ends
-            .iter()
-            .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
-            .fold(across - hw, |e, (_, _, past, _)| e.max(*past));
-        for (here, cap, past, end) in ends {
-            if here && past > 0.0 {
-                m = m.min(match cap {
-                    LineCap::Butt => body,
-                    LineCap::Round => dist(p, end) - hw,
-                    LineCap::Square => across.hypot((past - hw).max(0.0)) - hw,
-                });
-            }
-        }
-        if (0.0..=1.0).contains(&t) {
-            m = m.min(body);
-        } else if t < 0.0 && i > 0 && before >= 1.0 {
-            // A join covers the wedge between its two segments only: past
-            // that it would show beyond a butt end close by.
-            m = m.min(dist(p, a) - hw);
-        }
-        before = t;
-    }
-    m
-}
-
-/// Distance from `p` to a closed loop and the arc length around it, the
-/// closing segment included, of the closest point.
-fn loop_closest(p: [f64; 2], pts: &[[f64; 2]]) -> (f64, f64) {
-    let n = pts.len();
-    let mut closest = (f64::INFINITY, 0.0f64);
-    let mut arc = 0.0f64;
-    for i in 0..n {
-        let (a, b) = (pts[i], pts[(i + 1) % n]);
-        let l = dist(a, b);
-        let (d, t) = seg_dist(p, a, b);
-        if d < closest.0 {
-            closest = (d, arc + t * l);
-        }
-        arc += l;
-    }
-    closest
-}
-
 /// The point at arc length `s` along a polyline (`loop_`, closed included).
 pub(crate) fn point_at(pts: &[[f64; 2]], s: f64, closed: bool) -> [f64; 2] {
     if pts.is_empty() {
@@ -2711,7 +2611,7 @@ pub(crate) fn arc_len(pts: &[[f64; 2]], closed: bool) -> f64 {
 }
 
 /// A stretch of a stroke's centre line: a whole subpath, or one dash of it.
-/// What `stroke_coverage` and the device's kernel both read.
+/// What `vector_tiles::Stroke` files, for both devices.
 pub(crate) struct StrokeRun {
     pub(crate) pts: Vec<[f64; 2]>,
     /// A loop, whose band is aligned to its edge; an open run's is centred.
@@ -2726,7 +2626,7 @@ pub(crate) struct StrokeRun {
 
 impl StrokeRun {
     /// The stroke's width `arc` along the run.
-    fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
+    pub(crate) fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
         let t = if self.total > 0.0 {
             (self.from + arc) / self.total
         } else {
@@ -2885,34 +2785,6 @@ fn dash_runs(
             total: total_arc,
         })
         .collect()
-}
-
-/// Stroke coverage at `p` (before the stroke's opacity): the union of the
-/// runs' bands. See the module docs for the stated joins/alignment
-/// approximations.
-pub(crate) fn stroke_coverage(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke) -> f32 {
-    let mut cov = 0.0f64;
-    for run in runs {
-        let outside = if run.closed {
-            let (d, arc) = loop_closest(p, &run.pts);
-            let sd = if loop_parity(p, &run.pts) { -d } else { d };
-            // The band's width at the nearest point: a stated
-            // `width_profile` scales it there.
-            let w = run.width_at(s, arc);
-            let (lo, hi) = match s.align {
-                StrokeAlign::Inside => (-w, 0.0),
-                StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
-                StrokeAlign::Outside => (0.0, w),
-            };
-            // Negative inside the band, as `open_excess` is.
-            (lo - sd).max(sd - hi)
-        } else {
-            let half = |arc: f64| run.width_at(s, arc) / 2.0;
-            open_excess(p, &run.pts, run.caps[0], run.caps[1], &half)
-        };
-        cov = cov.max((0.5 - outside).clamp(0.0, 1.0));
-    }
-    cov as f32
 }
 
 /// A [`VectorPaint`] resolved for sampling: a pattern's picture is read

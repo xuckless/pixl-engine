@@ -323,6 +323,26 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 `scale`. Each replaces the same-named `DocumentLayerKind` arm of
 `document.rs`.
 
+**Vector paths by tile** (`vector_tiles.rs`). `VectorFill` and `VectorStroke`
+do not walk every segment at every pixel. One CPU function files the segments
+by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
+
+- A segment is listed where it comes within reach of the tile: half a pixel for
+  a fill; for a stroke its widest half width (twice at a square cap), or its
+  widest band beside a loop, plus a pixel. Past the reach its term is a
+  saturated coverage, so the minimum over the listed segments is the same.
+- A segment wholly to the right of a tile changes the inside test only by a step
+  at each end. Steps above or below the tile are a constant winding, steps level
+  with it are listed, and opposite steps at one height cancel.
+- The margin on every comparison is `1/16 + 32 ε L` canvas pixels (`ε` of f32,
+  `L` the largest coordinate), so nothing left out can round into reach on
+  either device. The CPU's coverage is bit for bit the walk over every segment.
+- The lists hold at most one word per pixel made (at least 262144); a path too
+  dense for that takes tiles of 32, 64, and so on, up to one list for the whole
+  picture. Past what the device binds, the render is refused by `placement`.
+- The node's extent is still the whole canvas (a `Geometry` is not plan-time);
+  a pixel far from the path reads an empty list.
+
 Path contracts: `PathBoolean` and `PathOutlineStroke` emit one component per
 shape, later loops `Join`ed, so their holes are holes; a boolean of `inverted`
 operands states an `inverted` result where it is unbounded. `PathOffset`'s
@@ -933,7 +953,7 @@ case of theirs has run.
 | TileImage | `tile_image` (each pixel gathers the copies that reach it, in the CPU's order; over 1024 of them at one pixel it is refused) | Warp |
 | MaskLinearGradient, MaskBidirectionalGradient, MaskRadialGradient, MaskEllipse | `mask_gradient` | Pointwise |
 | MaskRect, MaskPolygon | `polygon` (`rasterise_pixels` per pixel: 16 sub-scanlines, the winding at the pixel's edge, its crossings in order, `add_span`'s formulas; refused when edges × (1 + the most one line crosses) passes 2²²) | Spatial |
-| VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a stroke as the runs the CPU reads, dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
+| VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a path as the per-tile lists the CPU reads, see "Vector paths by tile"; a stroke's dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
 | PlaneBlur | `gaussian` (separable) | Spatial |
 | PlaneFeather | `feather` (3× box each way, f32 where the CPU sums fixed point) | Spatial |
 | Place (identity: `cut`), Liquify, WarpGrid, Framing (its orientation, and a crop alone: `turn`) | `place`, `liquify`, `warp_grid`, `framing` on Gather, sampler `Kernel` | Warp |

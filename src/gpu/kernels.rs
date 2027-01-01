@@ -2179,44 +2179,13 @@ enum Cover<'a> {
 
 /// Flattened paths as `ops/flats.wgsl` reads them.
 pub(super) fn flat_words(flats: &[crate::document::Flat]) -> Vec<f32> {
-    use crate::document::PathOp;
     flats
         .iter()
         .flat_map(|f| {
-            let op = match f.op {
-                PathOp::Combine => 0.0,
-                PathOp::Join => 1.0,
-                PathOp::Subtract => 2.0,
-                PathOp::Intersect => 3.0,
-                PathOp::Exclude => 4.0,
-            };
+            let op = crate::vector_tiles::op_code(f.op) as f32;
             [f.pts.len() as f32, f32::from(u8::from(f.closed)), op]
                 .into_iter()
                 .chain(f.pts.iter().flat_map(|q| [q[0] as f32, q[1] as f32]))
-        })
-        .collect()
-}
-
-/// A stroke's runs as `ops/vector.wgsl` reads them.
-fn run_words(runs: &[crate::document::StrokeRun]) -> Vec<f32> {
-    use crate::document::LineCap;
-    let cap = |c| match c {
-        LineCap::Butt => 0.0,
-        LineCap::Round => 1.0,
-        LineCap::Square => 2.0,
-    };
-    runs.iter()
-        .flat_map(|r| {
-            [
-                r.pts.len() as f32,
-                f32::from(u8::from(r.closed)),
-                cap(r.caps[0]),
-                cap(r.caps[1]),
-                r.from as f32,
-                r.total as f32,
-            ]
-            .into_iter()
-            .chain(r.pts.iter().flat_map(|q| [q[0] as f32, q[1] as f32]))
         })
         .collect()
 }
@@ -2231,6 +2200,7 @@ fn vector(
     cover: Cover,
 ) -> Result<GpuKernel, PixlError> {
     use crate::document::{FillRule, StrokeAlign, VectorPaint, flatten, stroke_runs};
+    use crate::vector_tiles::{Fill, Stroke};
     let per_canvas = crate::graph::nodes::document::Proxy::of(canvas, cx.plan.scale).per_canvas;
     let stops_of = |stops: &[crate::document::GradientStopPaint]| -> Vec<f32> {
         stops
@@ -2260,6 +2230,7 @@ fn vector(
             (3, [0.0; 2], [0.0; 2], 0.0, [0.0; 3], Vec::new())
         }
     };
+    let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     let geometry = match cx.plan.value(0) {
         Some(crate::graph::Value::Geometry(path)) => Some(path),
         _ => None,
@@ -2273,10 +2244,17 @@ fn vector(
             return Err(PixlError::invariant(cx.field, "no geometry to draw"));
         }
     };
-    let flats = path.map(|p| flatten(p)).unwrap_or_default();
-    let (width, opacity, align, profile, drawn, count) = match cover {
+    let view = (cx.out, per_canvas);
+    let (width, opacity, align, profile, lists) = match cover {
         Cover::Stroke(s) => {
-            let runs = stroke_runs(&flats, s)?;
+            let lists = match path {
+                Some(p) => {
+                    let runs = stroke_runs(&flatten(p), s)?;
+                    let tiled = Stroke::new(runs, s, view, cx.cancel, cx.field)?;
+                    Some(tiled.packed(cx.field)?)
+                }
+                None => None,
+            };
             (
                 s.width,
                 s.opacity,
@@ -2286,20 +2264,36 @@ fn vector(
                     StrokeAlign::Outside => 2,
                 },
                 s.width_profile.as_ref().map_or(&[][..], |p| &p.points),
-                run_words(&runs),
-                runs.len(),
+                lists,
             )
         }
         Cover::Opaque | Cover::Plane | Cover::Fill => {
-            (0.0, 1.0, 0, &[][..], flat_words(&flats), flats.len())
+            let lists = match path {
+                Some(p) => {
+                    let flats = flatten(p);
+                    let (rule, inverted) = (p.fill_rule, p.inverted);
+                    let tiled = Fill::new(&flats, rule, inverted, view, cx.cancel, cx.field)?;
+                    Some(tiled.packed(cx.field)?)
+                }
+                None => None,
+            };
+            (0.0, 1.0, 0, &[][..], lists)
         }
     };
-    let head: Vec<f32> = stops
+    let data: Vec<f32> = stops
         .iter()
         .copied()
         .chain(profile.iter().flat_map(|&(t, times)| [t, times]))
         .collect();
-    let data = [&head[..], &drawn].concat();
+    // The lists, on source 2, after a pattern's tile.
+    let (side, groups, segments, table_of_lists) = match lists {
+        Some(l) => {
+            let at = uploads.len();
+            uploads.extend(table(l.words));
+            (l.side, l.groups, l.segments, Some(Buf::Upload(at)))
+        }
+        None => (0, 0, 0, None),
+    };
     let words = |n: usize| {
         u32::try_from(n)
             .map_err(|_| PixlError::invalid(cx.field, "more entries than a GPU word counts"))
@@ -2323,20 +2317,20 @@ fn vector(
         .f("opacity", opacity)
         .u("align", align)
         .u("profile_count", words(profile.len())?)
-        .u("flats", words(head.len())?)
-        .u("flat_count", words(count)?)
+        .u("tile", side)
+        .u("groups", groups)
+        .u("segments", segments)
         .array("data", &data);
     let source = match cover {
         Cover::Plane => Some(Buf::Input(cx.plane(0)?.0)),
         Cover::Opaque | Cover::Fill | Cover::Stroke(_) => None,
     };
-    let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     Ok(GpuKernel::Work(GpuWork {
         uploads,
         steps: vec![Step::Kernel(step(
             &VECTOR,
             Buf::Output,
-            [source, tile, None],
+            [source, tile, table_of_lists],
             fields,
         )?)],
         ..GpuWork::of(Layout::Image {

@@ -136,6 +136,7 @@ pub(crate) mod text;
 pub(crate) mod time;
 pub(crate) mod upright;
 pub(crate) mod vector_ops;
+pub(crate) mod vector_tiles;
 pub(crate) mod video;
 pub(crate) mod warp;
 

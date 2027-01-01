@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
-use crate::document::{ResolvedPaint, VectorPaint, fill_coverage, flatten, validate_paint};
+use crate::document::{ResolvedPaint, VectorPaint, flatten, validate_paint};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::vector_tiles::Fill;
 
 /// The path's interior (its own fill rule, `inverted` honoured), by signed
 /// distance to the flattened outline (`clamp(½ − d)`), painted with `paint`
@@ -51,9 +52,15 @@ impl Op for VectorFill {
         let paint = ResolvedPaint::resolve(&self.paint, "paint", &run_ctx(cx, self.canvas))?;
         let flats = flatten(path);
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
-        let cov = coverage_from(rect, &proxy, &cx.threads, |p| {
-            fill_coverage(p, &flats, path.fill_rule, path.inverted)
-        });
+        let fill = Fill::new(
+            &flats,
+            path.fill_rule,
+            path.inverted,
+            (rect, proxy.per_canvas),
+            cx.cancel,
+            &cx.field,
+        )?;
+        let cov = coverage_from(rect, &proxy, &cx.threads, |p| fill.coverage(p));
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
     }
 }

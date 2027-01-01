@@ -2,30 +2,96 @@
 // paint (`ResolvedPaint::at`: 0 solid, 1 linear, 2 radial, its stops first
 // in `data`, four words each; 3 the tile on source 1, `paint::tile_table`)
 // times a coverage (`vector_mode`: 0 none, the image opaque; 1 the plane on
-// source 0; 2 `fill_coverage` of the flats; 3 `stroke_coverage` of the
-// runs). `data` holds the stops, a stroke's width profile (position and
-// multiplier), then at `vector_flats` the flats (`flats.wgsl`) or the runs:
-// `n`, a loop, the caps at its start and end (0 Butt, 1 Round, 2 Square), the
-// arc length where it begins and its subpath's whole, then n points.
-const RUN_HEAD: u32 = 6u;
+// source 0; 2 `fill_coverage` of a path; 3 a stroke's). `data` holds the
+// stops, then a stroke's width profile (position and multiplier).
+//
+// A path is on source 2 as `vector_tiles` files it: for each tile of
+// `vector_tile` output pixels where its entries begin and end, the entries
+// (a group, the winding of what is not listed, a count of segments and one of
+// steps, the segments, the steps: `2 segment + end`, the top bit for -1),
+// at `vector_groups` the groups and at `vector_segments` the segments. A
+// fill's group is its op (`fold`), its segment two points. A stroke's group
+// is a run (a loop, the caps at its start and end (0 Butt, 1 Round, 2
+// Square), the arc length where it begins and its subpath's whole), its
+// segment two points, the arc length where it begins, flags (1 first, 2
+// last, 4 a run of one point, 8 joined) and the segment it joins.
+const FILL_SEGMENT: u32 = 4u;
+const STROKE_RUN: u32 = 5u;
+const STROKE_SEGMENT: u32 = 7u;
+const DOWN: u32 = 0x80000000u;
 
 fn flat_data(i: u32) -> f32 {
-    return vector_data(i);
+    return src_value(2u, i);
+}
+
+// Where the entries of pixel `i`'s tile begin and end.
+fn tile_entries(i: u32) -> vec2<u32> {
+    let d = out_desc();
+    let side = vector_tile();
+    let t = (i / d.w) / side * ((d.w + side - 1u) / side) + (i % d.w) / side;
+    return vec2<u32>(src_word(2u, t), src_word(2u, t + 1u));
+}
+
+// What the `count` steps at `at` add to the winding at height `y`.
+fn steps_winding(at: u32, count: u32, y: f32, stride: u32) -> i32 {
+    var wn = 0;
+    for (var k = 0u; k < count; k++) {
+        let r = src_word(2u, at + k);
+        let s = r & ~DOWN;
+        if (flat_data(vector_segments() + stride * (s >> 1u) + 1u + 2u * (s & 1u)) > y) {
+            wn += select(1i, -1i, (r & DOWN) != 0u);
+        }
+    }
+    return wn;
+}
+
+// `fill_coverage` from the tile's list.
+fn fill_tiled(p: vec2<f32>, i: u32) -> f32 {
+    let entries = tile_entries(i);
+    let rule = vector_rule();
+    var acc = 0.0;
+    var at = entries.x;
+    while (at < entries.y) {
+        let group = src_word(2u, at);
+        let listed = src_word(2u, at + 2u);
+        let steps = src_word(2u, at + 3u);
+        var wn = bitcast<i32>(src_word(2u, at + 1u));
+        var dmin = 3.4e38;
+        at += 4u;
+        for (var k = 0u; k < listed; k++) {
+            let s = vector_segments() + FILL_SEGMENT * src_word(2u, at + k);
+            let a = flat_point(s);
+            let b = flat_point(s + 2u);
+            dmin = min(dmin, seg_dist(p, a, b));
+            if (rule == 0u) {
+                wn += winds(p, a, b);
+            } else if (crosses(p, a, b)) {
+                wn += 1;
+            }
+        }
+        at += listed;
+        wn += steps_winding(at, steps, p.y, FILL_SEGMENT);
+        at += steps;
+        let inside = select((wn & 1) != 0, wn != 0, rule == 0u);
+        let cov = clamp(0.5 - select(dmin, -dmin, inside), 0.0, 1.0);
+        acc = fold(acc, cov, src_word(2u, vector_groups() + group));
+    }
+    return clamp(select(acc, 1.0 - acc, vector_inverted() == 1u), 0.0, 1.0);
 }
 
 // `StrokeRun::width_at`, the profile's multiplier (`WidthProfile::at`) at
-// `arc` along the run at `at`.
-fn width_at(at: u32, arc: f32) -> f32 {
+// `arc` along the run at `run`.
+fn width_at(run: u32, arc: f32) -> f32 {
     let n = vector_profile_count();
     if (n == 0u) {
         return vector_width();
     }
-    let total = vector_data(at + 5u);
+    let total = flat_data(run + 4u);
     var t = 0.0;
     if (total > 0.0) {
-        t = clamp((vector_data(at + 4u) + arc) / total, 0.0, 1.0);
+        t = clamp((flat_data(run + 3u) + arc) / total, 0.0, 1.0);
     }
-    let first = vector_flats() - 2u * n;
+    let first = 4u * vector_stop_count();
     var times = vector_data(first + 1u);
     for (var i = 1u; i < n; i++) {
         let a = vec2<f32>(vector_data(first + 2u * i - 2u), vector_data(first + 2u * i - 1u));
@@ -37,33 +103,40 @@ fn width_at(at: u32, arc: f32) -> f32 {
     return vector_width() * times;
 }
 
-// `open_excess` of the run at `at`.
-fn open_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
-    let caps = vec2<u32>(u32(vector_data(at + 2u)), u32(vector_data(at + 3u)));
-    let pts = at + RUN_HEAD;
-    if (n == 1u) {
-        return select(length(p - flat_point(pts)) - width_at(at, 0.0) / 2.0, 3.4e38, caps.x + caps.y == 0u);
-    }
-    let last = n - 2u;
+// How far along the segment at `s` `p` lies.
+fn along(p: vec2<f32>, s: u32) -> f32 {
+    let a = flat_point(s);
+    let d = flat_point(s + 2u) - a;
+    return ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / (d.x * d.x + d.y * d.y);
+}
+
+// The least `open_excess` of the run at `run` over the `listed` segments at
+// `at`.
+fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
+    let caps = vec2<u32>(u32(flat_data(run + 1u)), u32(flat_data(run + 2u)));
     var m = 3.4e38;
-    var arc = 0.0;
-    // How far along the segment before this one `p` lies.
-    var before = 0.0;
-    for (var i = 0u; i < n - 1u; i++) {
-        let a = flat_point(pts + 2u * i);
-        let b = flat_point(pts + 2u * (i + 1u));
+    for (var j = 0u; j < listed; j++) {
+        let s = vector_segments() + STROKE_SEGMENT * src_word(2u, at + j);
+        let a = flat_point(s);
+        let b = flat_point(s + 2u);
+        let arc = flat_data(s + 4u);
+        let flags = src_word(2u, s + 5u);
+        if ((flags & 4u) != 0u) {
+            m = min(m, length(p - a) - width_at(run, 0.0) / 2.0);
+            continue;
+        }
         let d = b - a;
         let dd = d.x * d.x + d.y * d.y;
         if (dd <= 0.0) {
             continue;
         }
         let l = sqrt(dd);
-        let t = ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / dd;
+        let t = along(p, s);
         let across = abs((p.x - a.x) * d.y - (p.y - a.y) * d.x) / l;
-        let hw = width_at(at, arc + clamp(t, 0.0, 1.0) * l) / 2.0;
+        let hw = width_at(run, arc + clamp(t, 0.0, 1.0) * l) / 2.0;
         // How far past the path's own start and end `p` lies.
         let past = vec2<f32>(-t * l, (t - 1.0) * l);
-        let here = vec2<bool>(i == 0u, i == last);
+        let here = vec2<bool>((flags & 1u) != 0u, (flags & 2u) != 0u);
         var body = across - hw;
         for (var k = 0u; k < 2u; k++) {
             if (here[k] && caps[k] == 0u) {
@@ -84,36 +157,39 @@ fn open_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
         }
         if (t >= 0.0 && t <= 1.0) {
             m = min(m, body);
-        } else if (t < 0.0 && i > 0u && before >= 1.0) {
+        } else if (t < 0.0 && (flags & 8u) != 0u) {
             // A join covers the wedge between its two segments only.
-            m = min(m, length(p - a) - hw);
+            let prev = vector_segments() + STROKE_SEGMENT * src_word(2u, s + 6u);
+            if (along(p, prev) >= 1.0) {
+                m = min(m, length(p - a) - hw);
+            }
         }
-        before = t;
-        arc += l;
     }
     return m;
 }
 
-// How far `p` lies outside the band of the loop at `at` (negative inside), its
-// width the one at the closest point.
-fn loop_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
-    let pts = at + RUN_HEAD;
+// How far `p` lies outside the band of the loop at `run` (negative inside),
+// its width the one at the closest point; `wn` the winding of what is not
+// listed.
+fn loop_excess(p: vec2<f32>, run: u32, at: u32, listed: u32, wn: i32) -> f32 {
     var d = 3.4e38;
     var closest = 0.0;
-    var arc = 0.0;
-    for (var i = 0u; i < n; i++) {
-        let a = flat_point(pts + 2u * i);
-        let b = flat_point(pts + 2u * ((i + 1u) % n));
-        let l = length(b - a);
+    var odd = (wn & 1) != 0;
+    for (var j = 0u; j < listed; j++) {
+        let s = vector_segments() + STROKE_SEGMENT * src_word(2u, at + j);
+        let a = flat_point(s);
+        let b = flat_point(s + 2u);
         let near = seg_near(p, a, b);
         if (near.x < d) {
             d = near.x;
-            closest = arc + near.y * l;
+            closest = flat_data(s + 4u) + near.y * length(b - a);
         }
-        arc += l;
+        if (crosses(p, a, b)) {
+            odd = !odd;
+        }
     }
-    let sd = select(d, -d, loop_parity(p, pts, n));
-    let w = width_at(at, closest);
+    let sd = select(d, -d, odd);
+    let w = width_at(run, closest);
     var band = vec2<f32>(-w / 2.0, w / 2.0);
     if (vector_align() == 0u) {
         band = vec2<f32>(-w, 0.0);
@@ -123,20 +199,26 @@ fn loop_excess(p: vec2<f32>, at: u32, n: u32) -> f32 {
     return max(band.x - sd, sd - band.y);
 }
 
-// `stroke_coverage`: the most of the runs' bands, times the stroke's opacity.
-fn stroke_cov(p: vec2<f32>) -> f32 {
+// `vector_tiles::Stroke::coverage`: the most of the runs' bands, times the
+// stroke's opacity.
+fn stroke_tiled(p: vec2<f32>, i: u32) -> f32 {
+    let entries = tile_entries(i);
     var cov = 0.0;
-    var at = vector_flats();
-    for (var f = 0u; f < vector_flat_count(); f++) {
-        let n = u32(vector_data(at));
+    var at = entries.x;
+    while (at < entries.y) {
+        let run = vector_groups() + STROKE_RUN * src_word(2u, at);
+        let listed = src_word(2u, at + 2u);
+        let steps = src_word(2u, at + 3u);
         var outside = 0.0;
-        if (vector_data(at + 1u) == 1.0) {
-            outside = loop_excess(p, at, n);
+        if (flat_data(run) == 1.0) {
+            let wn = bitcast<i32>(src_word(2u, at + 1u))
+                + steps_winding(at + 4u + listed, steps, p.y, STROKE_SEGMENT);
+            outside = loop_excess(p, run, at + 4u, listed, wn);
         } else {
-            outside = open_excess(p, at, n);
+            outside = open_excess(p, run, at + 4u, listed);
         }
         cov = max(cov, clamp(0.5 - outside, 0.0, 1.0));
-        at += RUN_HEAD + 2u * n;
+        at += 4u + listed + steps;
     }
     return cov * vector_opacity();
 }
@@ -202,10 +284,10 @@ fn body(i: u32, x: i32, y: i32) {
             cov = src_sample(0u, x, y, 0u);
         }
         case 2u: {
-            cov = fill_cov(p, vector_flats(), vector_flat_count(), vector_rule(), vector_inverted());
+            cov = fill_tiled(p, i);
         }
         case 3u: {
-            cov = stroke_cov(p);
+            cov = stroke_tiled(p, i);
         }
         default: {}
     }
