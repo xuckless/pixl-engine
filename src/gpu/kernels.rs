@@ -777,7 +777,8 @@ pub(crate) fn cut_layout(s: Shape, out: Rect) -> Layout {
     }
 }
 
-/// The node's one raster input on `port`, cut to its rectangle.
+/// The node's one raster input on `port`, cut to its rectangle; where that is all
+/// of it, the input as it lies, nothing copied (`Exec::run`).
 pub(super) fn cut_of(cx: &GpuCx, port: usize) -> Result<GpuKernel, PixlError> {
     let Some((k, s)) = cx.input(port) else {
         return Err(PixlError::invalid(
@@ -785,6 +786,12 @@ pub(super) fn cut_of(cx: &GpuCx, port: usize) -> Result<GpuKernel, PixlError> {
             format!("port {port} has no edge; connect it"),
         ));
     };
+    if s.rect == cx.out {
+        return Ok(GpuKernel::Work(GpuWork {
+            onto: Some(k),
+            ..GpuWork::of(s.layout)
+        }));
+    }
     Ok(GpuWork::one(
         cut_layout(s, cx.out),
         cut(Buf::Input(k), Buf::Output)?,

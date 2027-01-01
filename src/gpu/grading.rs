@@ -603,6 +603,12 @@ impl<'a> Grading<'a, '_> {
             rect: self.shape.rect,
             layout: work.output,
         };
+        // Nothing done to the input it lies on is that input.
+        if let (Some(k), true) = (work.onto, work.steps.is_empty())
+            && inputs[k].2 == shape
+        {
+            return Ok((inputs[k].1.clone(), shape));
+        }
         let out = self.buffer(shape);
         let (buffers, uploads) = (self.work.buffers.len(), self.work.uploads.len());
         self.work.buffers.extend(work.buffers);

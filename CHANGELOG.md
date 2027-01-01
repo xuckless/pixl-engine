@@ -41,6 +41,9 @@
 * **Graphs of thousands of nodes** are planned in less time: a transform or a number a node
   reads is worked out directly, and a long list of edits finds its nodes once. 1,000 moving
   sprites take a tenth less time a frame.
+* **A crop, a retime or a switch that cuts nothing** hands on its picture on the GPU; it was
+  copied. Every document, comp and timeline ends in one: three graded 4K tracks take a fifth
+  less time a frame, a layer moved among ten too.
 * **A timeline track's first clip** on the GPU is drawn straight onto nothing, not onto a
   clear picture made for it.
 * **Straight edges:** a path's straight side is one edge however long, not a piece every
