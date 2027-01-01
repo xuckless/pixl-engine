@@ -120,7 +120,7 @@ impl FrameSample {
 
     /// `[kind, shift, mask]` as the device decodes a code: 0 a byte, 1 sixteen
     /// bits shifted and masked, 2 a half float, 3 a float.
-    fn words(self) -> [u32; 3] {
+    pub(crate) fn words(self) -> [u32; 3] {
         match self {
             FrameSample::U8 => [0, 0, 0],
             FrameSample::Low { bits } => [1, 0, u32::from(u16::MAX >> (16 - bits))],
@@ -893,6 +893,51 @@ pub(crate) struct Unpacking {
     /// [`MemoryFrame::read`] hands on integers at their own depth, so the
     /// picture stays bounded.
     pub integers: bool,
+}
+
+impl Unpacking {
+    /// Samples interleaved as they lie, row by row with no padding: grey or
+    /// RGB, then alpha, by `channels` (1 to 4). The rows' bytes fit a `u32`
+    /// where the whole picture binds on a device.
+    pub(crate) fn interleaved(
+        (width, height): (u32, u32),
+        channels: u8,
+        sample: FrameSample,
+        range: SignalRange,
+    ) -> Unpacking {
+        let colour = crate::resize::colour_channels(channels);
+        let stride = width
+            .saturating_mul(u32::from(channels))
+            .saturating_mul(sample.bytes() as u32);
+        let mut planes = [0u32; 16];
+        for (c, slot) in planes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // Slot 3 is the alpha's, the sample after the colour.
+            let first = match c {
+                3 if colour < channels => Some(u32::from(colour)),
+                3 => None,
+                c if c < usize::from(colour) => Some(c as u32),
+                _ => None,
+            };
+            if let Some(first) = first {
+                *slot = [0, stride, first, u32::from(channels)];
+            }
+        }
+        let luma = Scale::of(sample, range, false);
+        let alpha = Scale::of(sample, SignalRange::Full, false);
+        Unpacking {
+            sample: sample.words(),
+            v210: false,
+            channels: colour,
+            planes,
+            weights: None,
+            luma: [luma.zero, luma.span],
+            chroma: [luma.zero, luma.span],
+            alpha: [alpha.zero, alpha.span],
+            chroma_size: [width, height],
+            sides: [0, 0],
+            integers: matches!(sample.bits(), Some(8 | 16)) && range == SignalRange::Full,
+        }
+    }
 }
 
 impl MemoryFrame {

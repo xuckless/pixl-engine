@@ -1,5 +1,5 @@
-// A decoder's buffer (`src0`: its bytes, four to a word) into linear PixlRGB,
-// by the CPU's formulas: `frame::MemoryFrame::read` (codes, range, chroma
+// A decoder's buffer or a picture source's samples (`src0`: its bytes, four
+// to a word) into linear PixlRGB, by the CPU's formulas: `frame::MemoryFrame::read` (codes, range, chroma
 // siting, YUV's matrix), `PixelSource`'s premultiplication undone, then
 // `pipeline::ingest`'s move (`move_through`).
 

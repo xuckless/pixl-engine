@@ -977,6 +977,11 @@ impl Exec {
                     self.check((n, uid), &kept, field)?;
                     self.keeps.push((key, kept));
                 }
+                Step::Stow(b, key) => {
+                    let (buffer, shape) = pick(&b)?;
+                    let buffer = buffer.clone();
+                    self.keeps.push((key, Resident { buffer, shape }));
+                }
             }
         }
         if let Some(c) = work.count {
