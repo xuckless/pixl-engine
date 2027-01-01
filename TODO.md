@@ -211,6 +211,25 @@ Numbers in place of hopes. None of these has ever been measured.
    taken on the GPU without a copy (NV12, P010), GPU textures, narrow SIMD. None
    is started before a number asks for it (D14, D22).
 
+#### Fixes the timings ask for
+
+Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
+grows until every session has run; the order is set then. A cause is a fact only
+where it says "known".
+
+| # | What is slow | Measured | Cause | Fix |
+|---|---|---|---|---|
+| 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
+| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills; it grows faster than the paths do | Profile, then bound each fill to its path and keep what did not change |
+| 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
+| 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
+| 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
+| 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
+
+Not speed, found on the way: `roster_golden` uses a picture that states no colour and
+cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
+clean).
+
 *Not in it:* speed nobody measured.
 
 *Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
