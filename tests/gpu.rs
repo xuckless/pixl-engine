@@ -2590,8 +2590,8 @@ fn a_cached_value_is_checked_once() {
             report.checks.iter().filter(|c| c.stage == grade).count(),
         )
     };
-    // Made: every node a GPU makes is reported.
-    assert_eq!(run(0.5), (false, 1));
+    // Made and kept, and no check is due yet.
+    assert_eq!(run(0.5), (false, usize::from(validated())));
     // Another layer over the same grade: its first reader from the cache.
     assert_eq!(run(0.25), (true, usize::from(!validated())));
     assert_eq!(run(0.75), (true, 0));
