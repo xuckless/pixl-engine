@@ -112,6 +112,7 @@ fn fields(
         .u("across", view.across)
         .u("lights", view.lights)
         .u("lists", view.lists)
+        .u("boxes", view.boxes)
         .u("entries", view.entries)
         .u("perspective", u32::from(view.perspective))
         .v3("to_eye", view.to_eye)
