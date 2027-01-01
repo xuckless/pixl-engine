@@ -1,11 +1,7 @@
-//! SVG shapes painted through a mask, and the same graphs with the plan's
-//! bound on what a composite lays (`Op::ink`) defeated.
+//! SVG shapes painted through a mask.
 
-use pixl_engine::graph::nodes::planes::plane_combine::PlaneCombine;
-use pixl_engine::graph::{Graph, Input, Node, NodeKind, Uid};
-use pixl_engine::{
-    MaskMode, Resampler, Source, SvgFonts, SvgImportRequest, UnknownFamily, import_svg,
-};
+use pixl_engine::graph::{Graph, Uid};
+use pixl_engine::{Resampler, Source, SvgFonts, SvgImportRequest, UnknownFamily, import_svg};
 
 const DEFS: &str = r##"<defs>
   <linearGradient id="l"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f" stop-opacity="0.5"/></linearGradient>
@@ -74,36 +70,4 @@ pub fn cases() -> Vec<(&'static str, Graph)> {
             (name, report.graph)
         })
         .collect()
-}
-
-/// `graph` with every mask passed through a `PlaneCombine` that adds it to
-/// nothing: the same plane, of which the plan knows no ink, so a composite asks
-/// what it lays over the whole rectangle.
-pub fn unbounded(graph: &Graph) -> Graph {
-    let mut graph = graph.clone();
-    let mut wraps = Vec::new();
-    for n in &mut graph.nodes {
-        if let NodeKind::Subgraph(s) = &mut *n.kind {
-            *s.graph = unbounded(&s.graph);
-        }
-        for input in n.inputs.iter_mut().filter(|i| i.port == "mask") {
-            let uid = Uid::derive(n.uid, "whole");
-            wraps.push(Node {
-                uid,
-                name: String::new(),
-                kind: NodeKind::PlaneCombine(PlaneCombine {
-                    mode: MaskMode::Add,
-                })
-                .into(),
-                curves: Vec::new(),
-                inputs: vec![Input {
-                    port: "layer".into(),
-                    from: input.from,
-                }],
-            });
-            input.from = uid;
-        }
-    }
-    graph.nodes.extend(wraps);
-    graph
 }
