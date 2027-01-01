@@ -134,6 +134,26 @@ mod tests {
         }
     }
 
+    /// What is left on the GPU must be kept: nothing else could hand it back.
+    #[test]
+    fn an_output_left_on_the_gpu_is_one_that_is_kept() {
+        let ask = |keep: Json| {
+            call(
+                "render",
+                json!({"outputs": ["page"], "keep": keep, "at": {"ticks": 0, "timescale": 1},
+                    "span": "Instant", "roi": null, "scale": {"num": 1, "den": 1},
+                    "placement": {"Gpu": {"fast": [], "device_outputs": ["page"]}},
+                    "threads": {"Scoped": 1}, "limits": null}),
+                &Objects::new(),
+            )
+        };
+        assert_eq!(
+            refused_by(ask(json!([]))).as_deref(),
+            Some("placement.device_outputs[0]")
+        );
+        assert_eq!(refused_by(ask(json!(["page"]))).as_deref(), Some("gpu"));
+    }
+
     /// The JSON pointer of every object in `value`.
     fn objects_in(value: &Json, at: String, found: &mut Vec<String>) {
         match value {

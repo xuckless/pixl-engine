@@ -2,6 +2,8 @@
 //! the edits that restore the old one exactly. History, undo stacks and
 //! storage are the host's.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::curve::{Curve, LeafAssign, ParamCurve, TypedPatch, patch_typed_leaf, payload_mut};
@@ -107,16 +109,35 @@ pub enum Edit {
 pub fn apply_edits(graph: &Graph, edits: &[Edit]) -> Result<(Graph, Vec<Edit>), PixlError> {
     let mut g = graph.clone();
     let mut undo: Vec<Vec<Edit>> = Vec::with_capacity(edits.len());
+    // Where each node stood before the first edit, for a list that would walk
+    // the graph many times over.
+    let places: HashMap<Uid, usize> = match edits.len() > MANY {
+        true => g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.uid, i))
+            .collect(),
+        false => HashMap::new(),
+    };
     for (i, e) in edits.iter().enumerate() {
-        undo.push(apply(&mut g, e, &format!("edits[{i}]"))?);
+        undo.push(apply(&mut g, &places, e, &format!("edits[{i}]"))?);
     }
     Ok((g, undo.into_iter().rev().flatten().collect()))
 }
 
-fn at(g: &Graph, uid: Uid, field: &str) -> Result<usize, PixlError> {
-    g.nodes.iter().position(|n| n.uid == uid).ok_or_else(|| {
-        PixlError::invalid(&format!("{field}.uid"), format!("no node has uid {uid}"))
-    })
+/// The edits from which looking every node up once costs less than a walk for
+/// each.
+const MANY: usize = 16;
+
+/// Where node `uid` is: where it stood, if it is still there, else found.
+fn at(g: &Graph, places: &HashMap<Uid, usize>, uid: Uid, field: &str) -> Result<usize, PixlError> {
+    let stood = places.get(&uid).copied();
+    let here = stood.filter(|&i| g.nodes.get(i).is_some_and(|n| n.uid == uid));
+    here.or_else(|| g.nodes.iter().position(|n| n.uid == uid))
+        .ok_or_else(|| {
+            PixlError::invalid(&format!("{field}.uid"), format!("no node has uid {uid}"))
+        })
 }
 
 /// A `SetParam` the typed core did not claim, through the JSON round-trip:
@@ -142,14 +163,19 @@ fn set_param_json(
 }
 
 /// One edit, in place; returns its inverse.
-fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
+fn apply(
+    g: &mut Graph,
+    places: &HashMap<Uid, usize>,
+    e: &Edit,
+    field: &str,
+) -> Result<Vec<Edit>, PixlError> {
     let replace = |g: &Graph, i: usize| Edit::ReplaceNode {
         uid: g.nodes[i].uid,
         node: g.nodes[i].clone(),
     };
     Ok(match e {
         Edit::SetParam { uid, path, value } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             // The typed core `curve::resolve` shares: a claimed shape
             // patches in place and hands back the leaf's old value for the
             // inverse. `patch_typed_leaf` mutates nothing on `NotTyped` or
@@ -175,7 +201,7 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             }]
         }
         Edit::SetCurve { uid, path, curve } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             let inverse = replace(g, i);
             let curves = &mut g.nodes[i].curves;
             let found = curves.iter().position(|c| &c.path == path);
@@ -209,7 +235,7 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             vec![Edit::TakeNode { uid: node.uid }]
         }
         Edit::RemoveNode { uid } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             if let Some(n) = g
                 .nodes
                 .iter()
@@ -240,14 +266,14 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             inverse
         }
         Edit::TakeNode { uid } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             vec![Edit::AddNode {
                 node: g.nodes.remove(i),
                 index: i,
             }]
         }
         Edit::Connect { uid, port, from } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             let inverse = replace(g, i);
             let inputs = &mut g.nodes[i].inputs;
             let first = inputs.iter().position(|x| &x.port == port);
@@ -265,7 +291,7 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             vec![inverse]
         }
         Edit::Rename { uid, name } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             let old = std::mem::replace(&mut g.nodes[i].name, name.clone());
             vec![Edit::Rename {
                 uid: *uid,
@@ -273,7 +299,7 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             }]
         }
         Edit::MoveNode { uid, index } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             if *index >= g.nodes.len() {
                 return Err(PixlError::invalid(
                     &format!("{field}.index"),
@@ -306,7 +332,7 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             vec![inverse]
         }
         Edit::ReplaceNode { uid, node } => {
-            let i = at(g, *uid, field)?;
+            let i = at(g, places, *uid, field)?;
             if node.uid != *uid {
                 return Err(PixlError::invalid(
                     &format!("{field}.node.uid"),
@@ -322,4 +348,66 @@ fn apply(g: &mut Graph, e: &Edit, field: &str) -> Result<Vec<Edit>, PixlError> {
             outputs: std::mem::replace(&mut g.outputs, outputs.clone()),
         }],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A long list of edits, which move, take and put nodes back between the
+    /// parameters they set, is its edits one by one, and its inverse undoes it.
+    #[test]
+    fn many_edits_are_each_edit_in_turn() {
+        let scalar = |uid: u128| Node {
+            uid: Uid(uid),
+            name: String::new(),
+            kind: serde_json::from_value(json!({"Transform3": {"translate": [0.0, 0.0, 0.0],
+                "rotate": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0],
+                "anchor": [0.0, 0.0, 0.0]}}))
+            .expect("a kind"),
+            curves: Vec::new(),
+            inputs: Vec::new(),
+        };
+        let graph = Graph {
+            nodes: (0..40).map(scalar).collect(),
+            outputs: Vec::new(),
+        };
+        let edits: Vec<Edit> = (0..40u128)
+            .flat_map(|k| {
+                let uid = Uid((7 * k) % 40);
+                let set = Edit::SetParam {
+                    uid,
+                    path: "/translate".into(),
+                    value: json!([k as f64, 1.0, 2.0]),
+                };
+                let moved = match k % 4 {
+                    0 => vec![Edit::MoveNode { uid, index: 3 }],
+                    1 => vec![
+                        Edit::TakeNode { uid },
+                        Edit::AddNode {
+                            node: scalar(uid.0),
+                            index: 0,
+                        },
+                    ],
+                    2 => vec![Edit::AddNode {
+                        node: scalar(100 + k),
+                        index: 5,
+                    }],
+                    _ => Vec::new(),
+                };
+                moved.into_iter().chain([set])
+            })
+            .collect();
+        assert!(edits.len() > MANY);
+        let one_by_one = edits.iter().fold(graph.clone(), |g, e| {
+            apply_edits(&g, std::slice::from_ref(e))
+                .expect("one edit")
+                .0
+        });
+        let (all, undo) = apply_edits(&graph, &edits).expect("every edit");
+        assert!(all == one_by_one);
+        assert!(apply_edits(&all, &undo).expect("undone").0 == graph);
+    }
 }

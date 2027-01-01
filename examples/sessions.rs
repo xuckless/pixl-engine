@@ -508,6 +508,7 @@ impl Bench {
             resources,
             cpu_nodes: Vec::new(),
             fast: Vec::new(),
+            roi: None,
         }
     }
 }
@@ -527,6 +528,8 @@ struct Host {
     cpu_nodes: Vec<Uid>,
     /// The fast paths its renders state.
     fast: Vec<FastPath>,
+    /// What an edited graph is seen through; `None` for all of it.
+    roi: Option<Rect>,
 }
 
 impl Host {
@@ -677,7 +680,8 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
         }
         Change::Edits(edits) => Box::new(move |i| {
             graph = apply_edits(&graph, &edits(i))?.0;
-            host.frame(&graph, Time::ZERO, None)
+            let roi = host.roi;
+            host.frame(&graph, Time::ZERO, roi)
         }),
         Change::View(view) => Box::new(move |i| {
             let (scale, roi) = view(i);

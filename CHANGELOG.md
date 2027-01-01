@@ -38,6 +38,9 @@
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
   frame of many triangles in less time.
+* **Graphs of thousands of nodes** are planned in less time: a transform or a number a node
+  reads is worked out directly, and a long list of edits finds its nodes once. 1,000 moving
+  sprites take a tenth less time a frame.
 * **A timeline track's first clip** on the GPU is drawn straight onto nothing, not onto a
   clear picture made for it.
 * **Straight edges:** a path's straight side is one edge however long, not a piece every
@@ -148,8 +151,9 @@
 ### Breaking
 
 * `GpuTarget` has one more field, `fast`: empty for the exact picture. In the C interface a
-  render's `placement` is `{"Gpu": {"fast": []}}` in place of `"Gpu"`, and `PerNode` has the
-  same field.
+  render's `placement` is `{"Gpu": {"fast": [], "device_outputs": []}}` in place of `"Gpu"`,
+  and `PerNode` has the same two fields. `device_outputs` names kept outputs that stay on
+  the GPU.
 * `FrameProvider` has one more required method, `describes`: every frame's
   `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
   differs from it is refused by `key`.

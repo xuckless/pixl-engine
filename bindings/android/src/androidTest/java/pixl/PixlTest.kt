@@ -40,13 +40,13 @@ class PixlTest {
     @Test
     fun aRenderRunsOnVulkan() {
         val spec = JSONObject("""{"spec": {"backend": "Vulkan", "adapter": "HighPerformance"}}""")
-        Pixl.call("gpu", spec).use { drawsItsColour("""{"Gpu": {"fast": []}}""", it.objects) }
+        Pixl.call("gpu", spec).use { drawsItsColour("""{"Gpu": {"fast": [], "device_outputs": []}}""", it.objects) }
     }
 
     @Test
     fun aRefusalNamesItsField() {
         val refused = assertThrows(PixlException::class.java) {
-            Pixl.call("render", render("""{"Gpu": {"fast": []}}"""), mapOf("graph" to solid(listOf(0.0, 0.0, 0.0))))
+            Pixl.call("render", render("""{"Gpu": {"fast": [], "device_outputs": []}}"""), mapOf("graph" to solid(listOf(0.0, 0.0, 0.0))))
         }
         assertEquals("gpu", refused.field)
     }

@@ -434,12 +434,57 @@ fn zoomed(i: usize) -> (Rational, Rect) {
     )
 }
 
+/// The same views of the page drawn once at 1/1, kept where it was made, pinned
+/// and stretched: what an app shows until the hand stops.
+fn stretched_frames(mut host: Host, file: File) -> Res<Ready> {
+    let opened = file.open(host.threads)?;
+    host.resources.stills.extend(opened.stills);
+    host.resources.fonts.extend(opened.fonts);
+    let out = ["out".to_string()];
+    let kept = host.render(&opened.graph, &out, Time::ZERO, None, &out)?;
+    for (_, page) in kept.outputs {
+        host.cache.pin(Uid(FIRST.into()), page);
+    }
+    // The page's own nodes are not in the graph that follows.
+    host.cpu_nodes.clear();
+    let [width, height] = SCREEN;
+    let moved = FIRST + 1;
+    // What the page is pinned on: its size, never painted.
+    let held = json!({"Solid": {"rect": {"x": 0, "y": 0, "width": width, "height": height},
+        "rgb": [0.0, 0.0, 0.0], "alpha": 1.0,
+        "colour": {"headroom_nits": 203.0, "referred": "Display", "unbounded": true}}});
+    let stretched = nodes(json!([
+        [held, []],
+        still_transform([0.0; 3], [0.0; 3], 1.0, [0.0; 3]),
+        [{"Place": {"resampler": "Bilinear"}}, [["image", FIRST], ["transform", moved]]],
+    ]))?;
+    let change = Change::Edits(Arc::new(move |i| {
+        let (Rational { num, den }, view) = zoomed(i);
+        let scale = num as f64 / den as f64;
+        let moved = Uid(moved.into());
+        vec![
+            set(moved, "/scale", json!([scale, scale, scale])),
+            set(moved, "/translate", json!([-view.x, -view.y, 0])),
+        ]
+    }));
+    host.roi = Some(Rect::new(0, 0, width, height));
+    frames(host, stretched, change)
+}
+
 fn views(b: &mut Bench, session: &'static str, name: &str, make: Make) -> Res<()> {
     for &mode in b.modes {
         let host = b.host(mode, CACHE, resources()?);
         b.row(session, name.into(), mode, budgeted(HZ60), move || {
             view_frames(host, make()?, zoomed)
         });
+        let host = b.host(mode, CACHE, resources()?);
+        b.row(
+            session,
+            format!("{name}, stretched"),
+            mode,
+            budgeted(HZ60),
+            move || stretched_frames(host, make()?),
+        );
     }
     Ok(())
 }
