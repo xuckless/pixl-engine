@@ -2829,6 +2829,94 @@ fn a_retouch_starts_from_the_picture_the_device_kept() {
     }
 }
 
+/// A `GradeOps` with a cache keeps its picture before the op being dragged
+/// and starts there the next time, bit for bit what an uncached render makes;
+/// a change to an op before it makes it again.
+#[test]
+fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    // One picture: another of the same samples is another input.
+    let given = picture(3, 0.0);
+    let primary = |exposure: f32, saturation: f32| {
+        json!({"Primary": {"exposure": exposure, "lift": {"r": 0.0, "g": 0.0, "b": 0.0},
+            "gamma": {"r": 1.0, "g": 1.0, "b": 1.0}, "gain": {"r": 1.0, "g": 1.0, "b": 1.0},
+            "contrast": 1.0, "contrast_pivot": 0.4, "saturation": saturation,
+            "hue_shift": 0.0}})
+    };
+    let blur = json!({"GaussianBlur": {"sigma": 1.5}});
+    let mask = json!({"edge": null, "invert": false, "components": [{"mode": "Add",
+        "opacity": 1.0, "invert": false, "refine": null, "smooth": 0.0, "contrast": 0.0,
+        "shift": 0.0, "feather": {"radius": 0.05, "edge": "Zero"},
+        "shape": {"RadialGradient": {"centre": {"x": 0.5, "y": 0.5},
+            "radii": {"x": 0.7, "y": 0.4}, "rotation": 15.0, "feather": 0.4,
+            "ramp": "Smoothstep"}}}]});
+    let masked = json!({"Masked": {"mask": mask, "opacity": 1.0, "ops": [blur]}});
+    let dehaze = json!({"Dehaze": {"amount": 0.4, "radius": 0.05, "smoothing": null}});
+    let run = |exposure: f32, saturation: f32, cache: Option<Arc<RenderCache>>| {
+        let source = node(
+            1,
+            NodeKind::PixelSource(PixelSource {
+                key: "in".into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            }),
+            &[],
+        );
+        let ops = json!([
+            primary(exposure, 1.0),
+            blur,
+            masked,
+            dehaze,
+            primary(0.0, saturation)
+        ]);
+        let grade: NodeKind = serde_json::from_value(
+            json!({"GradeOps": {"space": "LinearWorking", "ops": ops}}),
+        )
+        .expect("grade ops");
+        let nodes = vec![source, node(2, grade, &[("image", 1)])];
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.resources.pixels.insert("in".into(), Arc::clone(&given));
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let resumed = report
+            .nodes
+            .iter()
+            .filter_map(|n| n.detail.as_deref())
+            .any(|d| d.contains("the cache kept"));
+        (bits, resumed)
+    };
+    let cache = RenderCache::new(1 << 28);
+    // The first render, the drag's first frame (which keeps), its second
+    // (which starts there), an early op changed, and the drag again.
+    for (k, (exposure, saturation, want)) in [
+        (0.2, 1.0, false),
+        (0.2, 1.1, false),
+        (0.2, 1.2, true),
+        (0.5, 1.2, false),
+        (0.5, 1.3, false),
+        (0.5, 1.4, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (got, resumed) = run(exposure, saturation, Some(Arc::clone(&cache)));
+        assert_eq!(resumed, want, "render {k}");
+        assert_eq!(got, run(exposure, saturation, None).0, "render {k}");
+    }
+}
+
 /// A camera that moved draws what it draws with no cache, and does not send
 /// the scene's table of faces (nor, with shadows, its maps' views) again.
 #[test]
@@ -3231,6 +3319,16 @@ fn drawn(req: RenderRequest) -> (Vec<u32>, Vec<u32>, Vec<(Uid, bool, bool)>) {
     )
 }
 
+/// `region` of a canvas-wide picture's `channels` samples a pixel.
+fn cut_to(v: &[u32], channels: usize, region: Rect) -> Vec<u32> {
+    v.chunks(PW as usize * channels)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[region.x as usize * channels..region.right() as usize * channels])
+        .copied()
+        .collect()
+}
+
 /// Thirty overlapping layers, turned and scaled, whose sources and blends
 /// change along the stack, are stamped (with validation off) into the very
 /// bits their places make when each is made by itself, being an output too;
@@ -3271,19 +3369,9 @@ fn stamped_layers_are_the_placed_ones() {
         }
         let (rgb, alpha, nodes) = drawn(alone);
         assert!(!nodes.iter().any(|n| n.1), "{resampler:?}");
-        let cut = |v: &[u32], channels: usize| -> Vec<u32> {
-            v.chunks(PW as usize * channels)
-                .skip(region.y as usize)
-                .take(region.height as usize)
-                .flat_map(|row| {
-                    &row[region.x as usize * channels..region.right() as usize * channels]
-                })
-                .copied()
-                .collect()
-        };
         for (roi, want) in [
             (canvas, (rgb.clone(), alpha.clone())),
-            (region, (cut(&rgb, 3), cut(&alpha, 1))),
+            (region, (cut_to(&rgb, 3, region), cut_to(&alpha, 1, region))),
         ] {
             let (rgb, alpha, nodes) = drawn(request(roi));
             assert!((rgb, alpha) == want, "{resampler:?} {roi:?}");
@@ -3304,6 +3392,162 @@ fn stamped_layers_are_the_placed_ones() {
             other => panic!("{other:?} is not in the list"),
         }
     }
+}
+
+/// Layers of every sort over a picture with no alpha: placed or read where
+/// they lie, masked by a feathered ellipse that stands on the picture so far,
+/// in linear and encoded blends, one of them opaque over whole tiles and part
+/// of one. Seven need more pictures than one run binds. Layer `k` is transform
+/// `100 + k`, `Place` `200 + k`, `Composite` `300 + k`, its mask `400 + k` and
+/// `500 + k`.
+fn mixed_request(session: &Arc<GpuSession>) -> RenderRequest {
+    let sources = [
+        (1, "a", PixelAlpha::Straight, 4, 0.0),
+        (2, "b", PixelAlpha::Straight, 4, 1.0),
+        (3, "under", PixelAlpha::None, 3, 0.5),
+        (4, "cover", PixelAlpha::None, 3, 2.0),
+    ];
+    let mut nodes: Vec<Node> = sources
+        .iter()
+        .map(|&(id, key, alpha, ..)| {
+            let kind = NodeKind::PixelSource(PixelSource {
+                key: key.into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                range: SignalRange::Full,
+                alpha,
+            });
+            node(id, kind, &[])
+        })
+        .collect();
+    nodes.push(node(
+        5,
+        NodeKind::Crop(crop_node::Crop {
+            rect: Rect::new(0, 0, 70, 45),
+        }),
+        &[("image", 4)],
+    ));
+    let linear = GradeSpace::LinearWorking;
+    // (source, placed at (x, turn), mode, space, opacity, masked)
+    let layers = [
+        (1, Some((30.0, 20.0)), BlendMode::Normal, linear.clone(), 0.8, true),
+        (2, None, BlendMode::Multiply, enc_srgb(), 0.7, true),
+        (2, Some((60.0, 200.0)), BlendMode::Screen, linear.clone(), 0.9, false),
+        (5, None, BlendMode::Normal, linear.clone(), 1.0, false),
+        (1, None, BlendMode::Overlay, enc_srgb(), 0.6, false),
+        (1, Some((45.0, 75.0)), BlendMode::Dissolve, linear, 0.5, false),
+        (2, Some((70.0, 310.0)), BlendMode::SoftLight, enc_srgb(), 0.8, true),
+    ];
+    let mut top = 3;
+    for (k, (source, placed, mode, space, opacity, masked)) in (0..).zip(layers) {
+        let over = match placed {
+            Some((x, turn)) => {
+                nodes.push(node(
+                    100 + k,
+                    NodeKind::Transform3(transform3::Transform3 {
+                        translate: [x, 30.0, 0.0],
+                        rotate: [0.0, 0.0, turn],
+                        scale: [0.7, 0.7, 1.0],
+                        anchor: [f64::from(PW) * 0.5, f64::from(PH) * 0.5, 0.0],
+                    }),
+                    &[],
+                ));
+                nodes.push(node(
+                    200 + k,
+                    NodeKind::Place(place::Place {
+                        resampler: Resampler::Bilinear,
+                    }),
+                    &[("image", source), ("transform", 100 + k)],
+                ));
+                200 + k
+            }
+            None => source,
+        };
+        let mut inputs = vec![("under", top), ("over", over)];
+        if masked {
+            nodes.push(node(
+                400 + k,
+                NodeKind::MaskRadialGradient(mask_radial_gradient::MaskRadialGradient {
+                    gradient: RadialGradient {
+                        centre: Point { x: 0.45, y: 0.55 },
+                        radii: Radii { x: 0.6, y: 0.4 },
+                        rotation: 17.0,
+                        feather: 0.35,
+                        ramp: Ramp::Smoothstep,
+                    },
+                }),
+                &[("frame", top)],
+            ));
+            nodes.push(node(
+                500 + k,
+                NodeKind::PlaneFeather(plane_feather::PlaneFeather {
+                    feather: Feather {
+                        radius: 0.05,
+                        edge: FeatherEdge::Zero,
+                    },
+                }),
+                &[("plane", 400 + k)],
+            ));
+            inputs.push(("mask", 500 + k));
+        }
+        nodes.push(node(
+            300 + k,
+            NodeKind::Composite(composite::Composite {
+                blend: Blend { mode, space },
+                opacity,
+            }),
+            &inputs,
+        ));
+        top = 300 + k;
+    }
+    let Placement::Gpu(gpu) = on(session) else {
+        panic!("on() is a whole-GPU placement");
+    };
+    let placement = Placement::PerNode {
+        gpu,
+        cpu_nodes: [1, 2, 3, 4].map(Uid).to_vec(),
+    };
+    let mut req = request_at(graph(nodes, top), placement, Time::ZERO);
+    for (_, key, _, channels, phase) in sources {
+        req.resources
+            .pixels
+            .insert(key.into(), picture(channels, phase));
+    }
+    req
+}
+
+/// The run of [`mixed_request`] (with validation off) has the very bits of its
+/// layers composited one at a time, each an output of its own; a region is
+/// that picture, cut; and both hold to the CPU's.
+#[test]
+fn a_run_of_mixed_layers_is_the_layers_made_alone() {
+    let Some(s) = open() else { return };
+    let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
+    let stamps = if validated() { 0 } else { 4 };
+    let request = |roi| {
+        let mut req = mixed_request(&s);
+        req.roi = Some(roi);
+        req
+    };
+    let mut alone = request(canvas);
+    for uid in [200, 202, 205, 206, 300, 301, 302, 303, 304, 305] {
+        let name = format!("alone{uid}");
+        alone.graph.outputs.push(Output {
+            name: name.clone(),
+            from: Uid(uid),
+        });
+        alone.outputs.push(name);
+    }
+    let (rgb, alpha, nodes) = drawn(alone);
+    assert!(!nodes.iter().any(|n| n.1));
+    for (roi, want) in [
+        (canvas, (rgb.clone(), alpha.clone())),
+        (region, (cut_to(&rgb, 3, region), cut_to(&alpha, 1, region))),
+    ] {
+        let (rgb, alpha, nodes) = drawn(request(roi));
+        assert!((rgb, alpha) == want, "{roi:?}");
+        assert_eq!(nodes.iter().filter(|n| n.1).count(), stamps, "{roi:?}");
+    }
+    check_requests(vec![("mixed".into(), request(canvas))]);
 }
 
 /// Path `k` of the run: a star about a point of its own, closed but for every
@@ -5103,6 +5347,62 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ));
         over_pictures(session, &format!("scene_{name}"), nodes)
     };
+    // Twenty see-through layers, more than one walk of the device's keeps,
+    // nearer first: the first two lie in one plane, as do the sixteenth and
+    // seventeenth; a solid one stands in the middle of the stack on the left,
+    // and two see-through ones cross through it and each other. Untextured,
+    // bilinear, nearest and cubic by turns.
+    let stacked = {
+        let layers = (0..20).map(|i| {
+            let plane = match i {
+                1 => 0,
+                16 => 15,
+                i => i,
+            };
+            let at = [0.0, 0.0, -3.0 - 0.1 * f64::from(plane)];
+            let alpha = if i < 2 { 0.5 } else { 0.2 };
+            (at, 0.0, [8.0, 6.0], "Blend", alpha)
+        });
+        let others = [
+            ([-1.5, 0.0, -3.95], 0.0, [3.0, 6.0], "Opaque", 1.0),
+            ([0.0, 0.0, -4.0], 50.0, [3.0, 6.0], "Blend", 0.3),
+            ([0.0, 0.0, -4.0], -50.0, [3.0, 6.0], "Blend", 0.3),
+        ];
+        let mut nodes = Vec::new();
+        let mut merged = Vec::new();
+        for (k, (at, turn, [width, height], mode, alpha)) in (0..).zip(layers.chain(others)) {
+            let (posed, id) = (100 + k, 200 + k);
+            nodes.push(pose(posed, at, [0.0, turn, 0.0]));
+            let mut edges = vec![("transform", posed)];
+            let texture = match k % 4 {
+                0 => plain.clone(),
+                source => {
+                    edges.push(("base_colour_texture", source));
+                    let resampler = ["Bilinear", "Nearest", "CatmullRom"][source as usize - 1];
+                    sampled(resampler, "ClampToEdge", "ClampToEdge")
+                }
+            };
+            nodes.push(mesh(
+                id,
+                json!({"Plane": {"width": width, "height": height}}),
+                texture,
+                json!("Unlit"),
+                json!(mode),
+                alpha,
+                &edges,
+            ));
+            merged.push(("scenes", id));
+        }
+        nodes.push(node(59, of(json!({"SceneMerge": {}})), &merged));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(camera(61, wide.clone(), json!("Off"), 60));
+        nodes.push(node(
+            70,
+            render(json!("RotatedGrid4")),
+            &[("scene", 59), ("camera", 61)],
+        ));
+        over_pictures(session, "scene_stacked", nodes)
+    };
     // The card's triangles, beside the CPU's: a sphere of triangles under a
     // pixel each, two boxes through each other, and a box through the near
     // plane beside a sphere that stands clear of it. (The room itself mixes
@@ -5174,6 +5474,7 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         near_beside,
         moved,
         halves,
+        stacked,
         flattened,
         solid("solid_only"),
         seen("clipped", &cut, json!("Off"), render(json!("RotatedGrid4"))),
@@ -7741,11 +8042,15 @@ fn source_cases() -> Vec<(&'static str, NodeKind, Resources)> {
             .collect::<Vec<u8>>()
     };
     let opaque = eight(3)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2], 255])
         .collect::<Vec<u8>>();
     let premultiplied = eight(4)
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
             [by(p[0]), by(p[1]), by(p[2]), p[3]]

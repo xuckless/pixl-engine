@@ -1,7 +1,8 @@
 // A run of layers laid on the output in one dispatch, the entry point the
 // stamps and the paths share: records laid in the run's order, the pixel's
 // running colour held in a register in place of the output. The template before
-// it gives `head_at()`, `RECORD_WORDS` and `lay_record(r, below, x, y)`.
+// it gives `head_at()`, `RECORD_WORDS`, `lay_record(r, below, x, y)` and
+// `start_at(i, x, y)`, the colour and alpha the run starts from.
 //
 // One thread a pixel of each 32 × 32 tile that any record touches, and p[0] is
 // their count. The words from `head_at()`: the records' count, the tiles'
@@ -33,7 +34,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     let i = py * d.w + px;
     let x = d.x + i32(px);
     let y = d.y + i32(py);
-    var held = vec4<f32>(get_rgb(i), get_alpha(i));
+    var held = start_at(i, x, y);
     for (var e = p[starts_at + k]; e < p[starts_at + k + 1u]; e++) {
         held = lay_record(records_at + p[entries_at + e] * RECORD_WORDS, held, x, y);
     }

@@ -24,6 +24,11 @@ fn source_over(cu: vec3<f32>, ab: f32, cs: vec3<f32>, s: f32, mode: u32, clamp_i
     if (s <= 0.0) {
         return vec4<f32>(cu, ab);
     }
+    // Normal (and Dissolve) at 1 is `cs` over anything: the formula's value,
+    // stated so that a run which skips what a layer hides has its bits.
+    if (s == 1.0 && mode < 2u) {
+        return vec4<f32>(cs, 1.0);
+    }
     let a_out = s + ab * (1.0 - s);
     if (a_out <= 0.0) {
         return vec4<f32>(cu, a_out);

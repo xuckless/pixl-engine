@@ -258,8 +258,9 @@ impl Template {
             | Template::Separable
             | Template::Runs
             | Template::Reduce
-            | Template::Paths => &[],
-            Template::Gather | Template::Stamps => GATHER_FIELDS,
+            | Template::Paths
+            | Template::Stamps => &[],
+            Template::Gather => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
             Template::Mosaic => MOSAIC_FIELDS,
         }
@@ -274,7 +275,8 @@ impl Template {
             Template::Separable => "separable",
             Template::Runs => "runs",
             Template::Reduce => "reduce",
-            Template::Gather | Template::Stamps => "gather",
+            Template::Gather => "gather",
+            Template::Stamps => "stamps_tpl",
             Template::Paths => "paths",
             Template::Resize => "resize",
             Template::Mosaic => "mosaic",
@@ -1502,19 +1504,18 @@ pub(crate) static PLACE: OpSpec = OpSpec {
     parity: ParityClass::Warp,
 };
 
-/// A run of placed pictures laid on one picture: `Composite`s whose `over` is
-/// a `Place` that is not made by itself.
+/// The pictures and planes one run of `stamps` reads: with its words and the
+/// picture it draws on, WebGPU's eight storage buffers a stage.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))] // the device's layout
+pub(crate) const STAMP_SOURCES: usize = 6;
+
+/// A run of layers laid on one picture: `Composite`s, their `over` read at the
+/// pixel or a `Place` that is not made by itself.
 pub(crate) static STAMPS: OpSpec = OpSpec {
     name: "stamps",
     template: Template::Stamps,
     body: include_str!("ops/blend.wgsl"),
-    fields: &[
-        field("mode", FieldKind::U32),
-        field("clamp_inputs", FieldKind::U32),
-        field("enter", FieldKind::Move),
-        field("leave", FieldKind::Move),
-        field("words", FieldKind::Tail),
-    ],
+    fields: &[field("words", FieldKind::Tail)],
     parity: ParityClass::Warp,
 };
 

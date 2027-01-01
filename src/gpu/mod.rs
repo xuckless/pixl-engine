@@ -347,9 +347,11 @@ pub(crate) enum Kernel {
     /// The ops that read past a pixel, Qualifier, Denoise and the ICtCp bands
     /// (`spatial.wgsl`).
     PlaneBlur,
+    PictureAcross,
+    PictureDown,
     EdgeRamp,
     PlaneSum,
-    SharpenPlane,
+    SharpenAdd,
     NoiseMean,
     NoiseMedian,
     NoiseBand,
@@ -375,7 +377,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 85] = [
+    pub(crate) const ALL: [Kernel; 87] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -439,9 +441,11 @@ impl Kernel {
         Kernel::SelectiveColour,
         Kernel::Lut,
         Kernel::PlaneBlur,
+        Kernel::PictureAcross,
+        Kernel::PictureDown,
         Kernel::EdgeRamp,
         Kernel::PlaneSum,
-        Kernel::SharpenPlane,
+        Kernel::SharpenAdd,
         Kernel::NoiseMean,
         Kernel::NoiseMedian,
         Kernel::NoiseBand,
@@ -471,6 +475,9 @@ impl Kernel {
     /// How it runs. A new pixel kernel is a `fn <name>(i: u32)` on `pixel` in
     /// WGSL and a name in a `Pixel` arm here; the chain picks it up.
     pub(crate) fn way(self) -> Way {
+        let own = |reads: &'static [usize], writes: &'static [usize]| {
+            Way::Pixel(Touch::Own { reads, writes })
+        };
         match self {
             Kernel::SpaceMove
             | Kernel::Primary
@@ -508,26 +515,26 @@ impl Kernel {
             | Kernel::GuardBits
             | Kernel::DehazeVeil
             | Kernel::IctcpBands => Way::Pixel(Touch::Nothing),
-            Kernel::Tone
-            | Kernel::DehazeRecover
-            | Kernel::LlRange
-            | Kernel::PlaneMix
-            | Kernel::LocalContrast
-            | Kernel::Defringe
-            | Kernel::MotionBlur
-            | Kernel::Qualified
-            | Kernel::DerivedChannel
-            | Kernel::SmoothApply
-            | Kernel::SmoothTransfer => Way::Pixel(Touch::Reads),
+            // The base plane's offset is word 9; 0, a plane's own start,
+            // without one.
+            Kernel::Tone => own(&[9], &[]),
+            Kernel::DehazeRecover => own(&[1, 2], &[]),
+            Kernel::PlaneMix | Kernel::Qualified | Kernel::DerivedChannel => own(&[1], &[]),
+            Kernel::LocalContrast | Kernel::SharpenAdd => own(&[1, 2, 3], &[]),
+            Kernel::Defringe => own(&[1, 2], &[]),
             Kernel::DehazeDark
             | Kernel::DehazeLuma
             | Kernel::ChannelPlane
-            | Kernel::LlLuma
             | Kernel::GlowKnee
-            | Kernel::KneeChannel
             | Kernel::QualifierKey
-            | Kernel::SignedLuma
-            | Kernel::SmoothField => Way::Pixel(Touch::Writes),
+            | Kernel::SignedLuma => own(&[], &[1]),
+            Kernel::LlLuma => own(&[], &[4]),
+            Kernel::KneeChannel => own(&[2], &[1]),
+            Kernel::LlRange
+            | Kernel::MotionBlur
+            | Kernel::SmoothApply
+            | Kernel::SmoothTransfer => Way::Pixel(Touch::Reads),
+            Kernel::SmoothField => Way::Pixel(Touch::Writes),
             Kernel::ZeroWords
             | Kernel::LightDark
             | Kernel::LightHist
@@ -549,9 +556,10 @@ impl Kernel {
             | Kernel::LlExpandX
             | Kernel::LlExpandY
             | Kernel::PlaneBlur
+            | Kernel::PictureAcross
+            | Kernel::PictureDown
             | Kernel::EdgeRamp
             | Kernel::PlaneSum
-            | Kernel::SharpenPlane
             | Kernel::NoiseMean
             | Kernel::NoiseMedian
             | Kernel::NoiseBand
@@ -626,9 +634,11 @@ impl Kernel {
             Kernel::LlExpandX => "ll_expand_x",
             Kernel::LlExpandY => "ll_expand_y",
             Kernel::PlaneBlur => "plane_blur",
+            Kernel::PictureAcross => "picture_across",
+            Kernel::PictureDown => "picture_down",
             Kernel::EdgeRamp => "edge_ramp",
             Kernel::PlaneSum => "plane_sum",
-            Kernel::SharpenPlane => "sharpen_plane",
+            Kernel::SharpenAdd => "sharpen_add",
             Kernel::NoiseMean => "noise_mean",
             Kernel::NoiseMedian => "noise_median",
             Kernel::NoiseBand => "noise_band",
@@ -664,34 +674,66 @@ pub(crate) enum Way {
     Grid,
 }
 
-/// What a pixel kernel does with the program's scratch (`planes`). Its own
-/// pixel's element stands at an offset the program lays out, so another
-/// record's may be the same word seen from another pixel.
+/// What a pixel kernel does with the program's scratch (`planes`).
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Touch {
     Nothing,
+    /// Reads anywhere in the scratch (another pixel's element, or planes its
+    /// words do not name).
     Reads,
+    /// Writes likewise.
     Writes,
+    /// Only the running pixel's element of each plane it names: the words at
+    /// these places hold the planes' offsets.
+    Own {
+        reads: &'static [usize],
+        writes: &'static [usize],
+    },
 }
 
-impl Touch {
-    /// Whether a record that does `self` may run in one pass with records
-    /// that did `before`: a write stands alone against any other touch.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub(crate) fn follows(self, before: Touch) -> bool {
-        match (before, self) {
-            (Touch::Nothing, _) | (_, Touch::Nothing) | (Touch::Reads, Touch::Reads) => true,
-            (Touch::Writes, Touch::Reads | Touch::Writes) | (Touch::Reads, Touch::Writes) => false,
-        }
-    }
+/// One plane a chain's record touches: the one at offset `at`, at the running
+/// pixel only, or (`None`) anywhere in the scratch.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub at: Option<u32>,
+    pub write: bool,
+}
 
-    /// What a pass that did `self` does with `next` joined.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub(crate) fn and(self, next: Touch) -> Touch {
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl Span {
+    /// Whether two records of one pass over `pixels` may not both have these:
+    /// one writes, and another pixel's thread may meet the same word. Planes
+    /// at one offset meet only in one thread, which runs its records in order;
+    /// planes `pixels` or more apart never meet.
+    pub(crate) fn clashes(self, other: Span, pixels: u32) -> bool {
+        (self.write || other.write)
+            && match (self.at, other.at) {
+                (Some(a), Some(b)) => a != b && a.abs_diff(b) < pixels,
+                (Some(_), None) | (None, Some(_)) | (None, None) => true,
+            }
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl Touch {
+    /// The planes a record with these words touches.
+    pub(crate) fn spans(self, words: &[u32]) -> Vec<Span> {
+        let anywhere = |write| vec![Span { at: None, write }];
         match self {
-            Touch::Nothing => next,
-            Touch::Reads | Touch::Writes => self,
+            Touch::Nothing => Vec::new(),
+            Touch::Reads => anywhere(false),
+            Touch::Writes => anywhere(true),
+            Touch::Own { reads, writes } => [(reads, false), (writes, true)]
+                .into_iter()
+                .flat_map(|(at, write)| {
+                    at.iter().map(move |&w| Span {
+                        at: words.get(w).copied(),
+                        write,
+                    })
+                })
+                .collect(),
         }
     }
 }
@@ -868,6 +910,16 @@ impl Graded {
         }
         report
     }
+}
+
+/// A report's lines, its ops' in order.
+pub(crate) fn lines(report: &crate::color::grade::GradeReport) -> Vec<String> {
+    report
+        .layers
+        .iter()
+        .flat_map(|l| &l.stages)
+        .flat_map(|s| s.ops.iter().cloned())
+        .collect()
 }
 
 /// A report's line at `op` replaced.
@@ -1099,7 +1151,8 @@ fn read_held(words: &[u32], want: u64, field: &str) -> Result<(), PixlError> {
 /// region that measures holds only its part, as on the CPU, and keeps
 /// nothing. Where more pixels reach the cut than the list holds (a flat sky),
 /// the working buffer (the op's input) is read back instead and measured
-/// whole.
+/// whole. `kept` takes the light and where it came from, for later renders of
+/// the same input ([`plan::Planner::light`]).
 #[allow(clippy::too_many_arguments)]
 fn dehaze_read(
     d: crate::color::grade::Dehaze,
@@ -1110,6 +1163,7 @@ fn dehaze_read(
     luma: [f32; 3],
     field: String,
     held: &HeldCtx<'_>,
+    kept: Option<Arc<std::sync::OnceLock<([f32; 3], String)>>>,
 ) -> Result<Read, PixlError> {
     let window = *window;
     let whole = (window.width, window.height) == (window.frame_width, window.frame_height);
@@ -1123,6 +1177,9 @@ fn dehaze_read(
     let path = field.clone();
     let lit = move |a: [f32; 3], from: String| -> Result<Then, PixlError> {
         let planned = dehaze::plan(&d, a, &from, &window, luma, &path)?;
+        if let Some(slot) = kept {
+            slot.get_or_init(|| (a, from));
+        }
         if whole {
             made.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1521,6 +1578,40 @@ mod tests {
 
     fn kernels(g: &Grade) -> Vec<Kernel> {
         planned(g).unwrap().0.iter().map(|s| s.kernel).collect()
+    }
+
+    /// Records share a pass unless one writes what another pixel's thread may
+    /// meet: planes of `n` at one offset, or `n` or more apart, never do.
+    #[test]
+    fn records_clash_only_where_two_pixels_may_meet_a_written_word() {
+        let n = 100u32;
+        let read = |at| Span { at, write: false };
+        let write = |at| Span { at, write: true };
+        for (a, b, clash) in [
+            (read(Some(0)), read(Some(50)), false),
+            (read(None), read(None), false),
+            (write(Some(0)), write(Some(100)), false),
+            (write(Some(200)), read(Some(200)), false),
+            (write(Some(0)), read(Some(99)), true),
+            (write(Some(150)), write(Some(100)), true),
+            (write(None), read(Some(0)), true),
+            (read(None), write(Some(0)), true),
+        ] {
+            assert_eq!(a.clashes(b, n), clash, "{a:?} {b:?}");
+            assert_eq!(b.clashes(a, n), clash, "{b:?} {a:?}");
+        }
+        // The planes a record's words name, and no others.
+        let spans = |k: Kernel, words: &[u32]| match k.way() {
+            Way::Pixel(touch) => touch.spans(words),
+            Way::Grid => panic!("{k:?} is no pixel kernel"),
+        };
+        assert_eq!(spans(Kernel::DehazeLuma, &[n, 300]), [write(Some(300))]);
+        assert_eq!(
+            spans(Kernel::KneeChannel, &[n, 100, 200, 2]),
+            [read(Some(200)), write(Some(100))]
+        );
+        assert!(spans(Kernel::Primary, &[n]).is_empty());
+        assert_eq!(spans(Kernel::MotionBlur, &[n, 0]), [read(None)]);
     }
 
     fn refused(g: &Grade) -> String {

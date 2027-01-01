@@ -230,19 +230,30 @@ double-singles), the starts and the listed triangle numbers. A value at a
 tile's corner is within 1e-13 of the size of its terms of f64's, so its f32 word
 is the CPU's or one ulp off, and a corner at an integer or half pixel gives the
 CPU's words exactly. One device dispatch takes all of a lens point's
-coverage samples. Corners stay with each view, relative to its origin: f32
+coverage samples. A texture drawn at about its own size or larger (bilinear,
+not widened) is read by its four texels with no loop, and a nearest one works
+out no footprint. Corners stay with each view, relative to its origin: f32
 holds what is near the eye, which one fixed origin would not do for a camera
 far from it. A tile's solid triangles are listed apart from its blended ones,
-so a pixel walks the blended list only for what
-is blended. With a `RenderCache`, three things are kept under the scene input's
-key (and the scale, span and session), so a camera that moves does not make
-them again: the table and the shadow maps on the device, and the reflections'
-tree on the host (its words are written relative to the view's origin every
-frame). Without traced reflections the materials' buffer (records, every
-texture's texels, the environments') is kept on the device the same way, so a
-moving camera writes no texel again; with them the tree follows it in the one
-buffer, which is then made each frame. Any change upstream of the scene, a
-light's too, makes them all anew.
+so a pixel walks the blended list only for what is blended. **One walk a
+sample.** For each sample the walk keeps the entries that cover it in front of
+its solid fragment in a list of 16 (entry and depth, in the thread's own
+memory), sorted as they are found (nearer first, of equal depths the later
+entry in front), then lays them front to back until nothing shows through.
+Where more cover it, the 16 are laid and the list is walked again for what
+lies behind the last, so any number of layers is drawn. The edges are read
+once a sample, not once for the four: lists for four samples are 128 words a
+thread, which would spill, and the words read again are the cache's. A tile's
+entries are not split or reordered by box: their order settles equal depths,
+and a box is one word. With a `RenderCache`, three things are kept under the
+scene input's key (and the scale, span and session), so a camera that moves
+does not make them again: the table and the shadow maps on the device, and the
+reflections' tree on the host (its words are written relative to the view's
+origin every frame). Without traced reflections the materials' buffer
+(records, every texture's texels, the environments') is kept on the device the
+same way, so a moving camera writes no texel again; with them the tree follows
+it in the one buffer, which is then made each frame. Any change upstream of
+the scene, a light's too, makes them all anew.
 
 **Pictures made on the device stay there.** A picture that reaches a
 `SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,

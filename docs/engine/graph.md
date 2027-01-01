@@ -183,7 +183,8 @@ counts have passed, and says whether it was itself checked ("Checks.", below):
 one that was not is checked by the first render that reads it from the cache,
 and marked checked once that render passes. A node may keep values of its own in the same budget and
 eviction: a simulation its states, `Retouch` the picture after its first steps
-([geometry.md](geometry.md#retouch-srcretouch)).
+([geometry.md](geometry.md#retouch-srcretouch)), a `GradeOps` on a device its
+picture before the op that changed.
 
 A source that reads its whole picture whatever part is asked (`Op::brings` =
 `Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
@@ -468,11 +469,13 @@ handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 
 **On a device a stack's picture has from its first step the size it ends at.** A composite
-read by one other alone, as that one's `under`, on the same device (no cache
+whose samples one other alone reads, as that one's `under`, on the same device (a
+mask whose shape only stands on it reads none, `Op::reads_no_sample`; no cache
 hit, not kept whole) is a link of a chain, and on a device every link is made on
 the rectangle of the chain's last. Each step still lays only where its `over` is,
-so it draws on the picture before it in place: a chain copies at most
-once, into its first step, and a run of paths or stamps is not broken. A chain is
+so it draws on the picture before it in place, and a run of paths or stamps is
+not broken. A step whose `under` cannot be taken over (the cache holds it) starts
+from it inside its own pass; only a path's step copies it first. A chain is
 as large as its own ink: a group laid on the page ends where the page takes it as
 `over`, and stays the group's size. A link's `NodeReport.rect` is that one. The
 CPU makes each step anew, so it makes it no larger than what it holds so far.
@@ -1003,8 +1006,8 @@ template's own fields, packed before a spec's, name the `Sampler`:
 point whose every tap is clear writes zeros without any),
 `BilinearClamp` effects' straight bilinear, `BilinearTransparent`
 CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
-two-pass convolution, alpha premultiplied), Stamps (a run of placed
-pictures laid on one picture, "Batching" below), Mosaic (a RAW develop's
+two-pass convolution, alpha premultiplied), Stamps (a run of layers laid
+on one picture, "Batching" below), Mosaic (a RAW develop's
 kernels: `kernel(i)`, with the filter array, the area and the white
 balance as the template's fields). A step states its thread count
 (`Threads::Destination` or `Count(n)`). The grade family
@@ -1085,20 +1088,43 @@ counters come back with whatever is read next, never on their own.
   is made on that input's own buffer. Its pointwise kernels are functions
   of one pixel, and neighbouring ones are run by the generated `chain`
   entry: one dispatch, a record an op, whichever node each came from. A
-  kernel that reads its neighbours ends the chain.
-- *One dispatch for a run of moved layers.* A `Place` read only by a
-  `Composite` as its `over`, laid on a picture with no mask, both on the
-  device, is a *stamp* where validation is off: it is not made by itself
-  (its report says "drawn with its reader"), and the composite samples the
-  source as it lays it. Composites that stamp one source onto one picture
-  with one resampler, blend mode and space, one after another, are one
-  dispatch of the `stamps` kernel: their records are binned by 32-pixel
-  tiles, order kept, and each pixel's running colour stays in a register from
-  layer to layer. The taps and the source-over are `Place`'s and
-  `Composite`'s own, so the bits are theirs. Any other dispatch, a write, a
-  readback or a submit ends the run. With a cache only a layer that moved is
-  stamped: a `Place` whose still key ("The picture under a change.") the render
-  before also asked for is made, and kept.
+  kernel that reads its neighbours ends the chain. Records that use the
+  scratch share a pass where each meets only its own pixel's element of
+  the planes it names, and what one writes no other thread of the pass
+  reads or writes (`Touch`): a plane at the same offset, or a picture's
+  pixels or more apart.
+- *One dispatch for a run of layers.* A `Composite` on a picture, both on the
+  device, is a record of the `stamps` kernel: its `over` read at the pixel as it
+  lies, or, for a `Place` only that composite reads, sampled as it is laid (a
+  *stamp*, where validation is off: the `Place` is not made by itself and its
+  report says "drawn with its reader"); its mask read at the same pixel; its
+  own opacity, blend mode and space. Composites on one picture, one after
+  another, are one dispatch, whatever they lay: the records are binned by
+  32-pixel tiles, order kept, and each pixel's running colour stays in a
+  register from layer to layer. The taps and the source-over are `Place`'s and
+  `Composite`'s own, so the bits are theirs. A run reads at most six pictures
+  and planes (`STAMP_SOURCES`: with its words and the picture it draws on,
+  WebGPU's eight storage buffers a stage), one read by several layers counted
+  once; a seventh begins another run. Packing sources into one buffer by a copy
+  is not done: the copy reads and writes a whole source, which is what the pass
+  it would save reads and writes of the picture.
+  - A layer's box, then its mask, are tested before its picture is read.
+  - A layer that is Normal at opacity 1 with no mask and an `over` with no
+    alpha plane replaces what lies under it (`source_over` gives `cs` itself
+    at 1, over anything), so a tile it covers whole starts at it. A placed
+    picture never does: its alpha is a sum of weights that need not come to 1.
+  - Where `under` is not the picture drawn on, the run starts from it (slot
+    0) and lays every tile, in place of a copy before it.
+  - A dispatch that neither binds the run's picture nor writes one it reads (a
+    mask made between two layers) is queued ahead of it and does not end it.
+    Any other dispatch, a write of a buffer it draws or reads, a readback or a
+    submit does.
+  - With a cache only a layer that moved is stamped: a `Place` whose still key
+    ("The picture under a change.") the render before also asked for is made,
+    and kept.
+  - A step with nothing to do on the picture it lies on, of its very shape (a
+    `Crop` to the whole picture, a layer wholly off it), is that picture: no
+    copy.
 - *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
   solid or a ramp (a glyph outline filled is one), or a `RampFill`, that one
   `Composite` alone lays as `over` on a picture, is not made by itself either,
@@ -1190,7 +1216,7 @@ case of theirs has run.
 | CornerPin, PlaneOffset | `corner_pin` (`BilinearTransparent`), `plane_offset` (`BilinearZero`) | Warp |
 | Resample | Resize (Nearest, Bilinear, CatmullRom, Lanczos3; `Ai` is `None`) | Warp |
 | GradeProbe | GradeOps' runner as far as the plane: a group's mask cut out, or the qualifier's key written into the picture and cut | as GradeOps |
-| GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`), Dehaze and the local Laplacian (their own files; Dehaze's box means, which the tone ops, the Qualifier, the glows, local contrast and smoothing share, are exact 96-bit sums, along rows by `box_rows`, a group to a run summed by prefix as PlaneFeather's are, then down columns by `box_runs`, a thread to a run, with the guided filter's four planes, then two, in one dispatch a direction; the patch minimum's threads lie along rows in both directions), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise, when not held, is measured by the device as far as order statistics: for each 32 px tile (the whole rectangle when none counts) the key's exact mean and each band's median |d| (the exact sample, found a byte at a time from its bits by counting), and only those are read back, for the CPU's code to choose the bins and flat tiles from. With a render cache the curves are kept under the picture's key, the grade (a single Denoise's strengths and details left out) and the rectangle, so dragging the strength reads nothing back; a node with a mask input keeps none. Dehaze's light, when not held, is chosen by the CPU's code from a list the device makes: the dark channel and its patch minimum (exact minima by order key, one zero), a histogram of the keys' top 16 bits, and every pixel at or above the cut's bucket (four times what the light takes, at least 65,536 entries), which is all that is read back; where more reach the cut (a flat sky) the picture is read instead, a second wait, and the line says so. A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
+| GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`; GaussianBlur and HighPass take the picture's three channels in one pass a direction), Dehaze and the local Laplacian (their own files; Dehaze's box means, which the tone ops, the Qualifier, the glows, local contrast and smoothing share, are exact 96-bit sums, along rows by `box_rows`, a group to a run summed by prefix as PlaneFeather's are, then down columns by `box_runs`, a thread to a run, with the guided filter's four planes, then two, in one dispatch a direction; the patch minimum's threads lie along rows in both directions), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise, when not held, is measured by the device as far as order statistics: for each 32 px tile (the whole rectangle when none counts) the key's exact mean and each band's median |d| (the exact sample, found a byte at a time from its bits by counting), and only those are read back, for the CPU's code to choose the bins and flat tiles from. With a render cache the curves are kept under the picture's key, the grade (a single Denoise's strengths and details left out) and the rectangle, so dragging the strength reads nothing back; a node with a mask input keeps none. Dehaze's light, when not held, is chosen by the CPU's code from a list the device makes: the dark channel and its patch minimum (exact minima by order key, one zero), a histogram of the keys' top 16 bits, and every pixel at or above the cut's bucket (four times what the light takes, at least 65,536 entries), which is all that is read back; where more reach the cut (a flat sky) the picture is read instead, a second wait, and the line says so. With a render cache a `GradeOps` keeps that light under its input and the ops before it, so a drag of the op or of a later one reads nothing back; and it keeps its picture before the op that changed since the last render (where the ops before it read past their pixel), under the same key, and starts there the next time (`Cuts`, its report: "the cache kept"). Not where an op before it pauses for a measurement (a local Laplacian base, an unkept light or noise) or counts for its line (a Qualifier, Defringe, smoothing, PerceptualHsl, Density, a counted Lut or Vignette). A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
 | MasterGuard | `guard.wgsl`'s mark on `before`, then its step on a copy of `image`; the pulls read once for the line. Grey is `None` | Pointwise |
 | ToneMap, Expand, PeakLimit, DisplayToneMap, GamutCompression, MasterLook | grade-family programs (`master.wgsl`: hdr.rs's curves and limit, the master's hold and gamut compression along the ICtCp path, the final guard on `guard.wgsl`'s words, PIXL's look table and tone, a DCP's tone curve) on a copy of the input, then cut; the counters read once for the line. Grey is `None` | Pointwise |
 | HeadroomCeiling | as above; a measured peak is a histogram counted on the device, its percentile taken by `master::nearest_rank` (shared with the CPU). A measured peak under `Ceiling::Peak` is `None` (the output's headroom is unknown before the measure) | Pointwise |

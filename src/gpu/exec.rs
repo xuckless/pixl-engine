@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads, Upload, Words};
-use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass, STAMPS};
+use super::kernels::{Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words};
+use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
 use crate::graph::{
@@ -33,7 +33,7 @@ use super::device as dev;
 #[cfg(not(feature = "gpu"))]
 #[allow(dead_code)] // the stand-ins are never reached without a device
 mod dev {
-    use super::super::kernels::PathStep;
+    use super::super::kernels::{Layer, PathStep};
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
@@ -113,14 +113,7 @@ mod dev {
             match self.never {}
         }
 
-        pub(crate) fn stamp(
-            &mut self,
-            _: &Arc<GpuBuffer>,
-            _: &Arc<GpuBuffer>,
-            _: Vec<u32>,
-            _: &[u32],
-            _: [u32; 4],
-        ) -> Result<(), PixlError> {
+        pub(crate) fn stamp(&mut self, _: Layer<'_>) -> Result<(), PixlError> {
             match self.never {}
         }
 
@@ -530,13 +523,7 @@ impl Pending {
             at: g.at,
             len: g.len,
             line: Box::new(move |w| {
-                let ops: Vec<String> = g
-                    .settle(w)
-                    .layers
-                    .into_iter()
-                    .flat_map(|l| l.stages)
-                    .flat_map(|s| s.ops)
-                    .collect();
+                let ops = super::lines(&g.settle(w));
                 Ok((!ops.is_empty()).then(|| ops.join("; ")))
             }),
         }
@@ -769,8 +756,14 @@ impl Exec {
                         && self.rec.spent(&r.buffer)
                 })
         });
+        // Work with nothing to do on the picture it lies on, of its very
+        // shape, is that picture: no one writes a buffer two values hold.
+        let lent = work.onto.filter(|&k| {
+            work.steps.is_empty() && inputs.get(k).is_some_and(|r| r.shape == output)
+        });
+        let held = taken.or(lent);
         let dst = Resident {
-            buffer: match taken {
+            buffer: match held {
                 Some(k) => inputs[k].buffer.clone(),
                 None => self.rec.alloc(samples, field)?,
             },
@@ -836,11 +829,20 @@ impl Exec {
             ]
             .map(|v| v as u32)
         };
-        let copy = match (work.onto, taken) {
-            (Some(k), None) => Some(Step::Kernel(super::kernels::cut(
-                Buf::Input(k),
-                Buf::Output,
-            )?)),
+        // A picture that cannot be taken over is copied first, unless a run
+        // lays on it: that starts from it, in the same pass.
+        let mut base = None;
+        let copy = match (work.onto, held) {
+            (Some(k), None) => match work.steps.first() {
+                Some(Step::Stamp(_)) => {
+                    base = Some(k);
+                    None
+                }
+                Some(_) | None => Some(Step::Kernel(super::kernels::cut(
+                    Buf::Input(k),
+                    Buf::Output,
+                )?)),
+            },
             (Some(_), Some(_)) | (None, _) => None,
         };
         for step in copy.into_iter().chain(work.steps) {
@@ -900,13 +902,21 @@ impl Exec {
                     })?;
                 }
                 Step::Stamp(s) => {
-                    parity = parity.max(STAMPS.parity);
-                    let (from, source) = pick(&s.from)?;
-                    let mut head = desc(out, dst.shape.layout, field)?.to_vec();
-                    head.extend(desc(source.rect, source.layout, field)?);
-                    head.extend(&s.common);
-                    let area = within(s.area);
-                    self.rec.stamp(&dst.buffer, from, head, &s.record, area)?;
+                    parity = parity.max(s.parity);
+                    let source = |b: &Buf| -> Result<_, PixlError> {
+                        let (buffer, shape) = pick(b)?;
+                        Ok((buffer.clone(), desc(shape.rect, shape.layout, field)?))
+                    };
+                    self.rec.stamp(Layer {
+                        on: &dst.buffer,
+                        head: desc(out, dst.shape.layout, field)?,
+                        base: base.map(|k| source(&Buf::Input(k))).transpose()?,
+                        from: source(&s.from)?,
+                        mask: s.mask.as_ref().map(source).transpose()?,
+                        record: &s.record,
+                        area: within(s.area),
+                        hides: s.hides,
+                    })?;
                 }
                 Step::Path(s) => {
                     parity = parity.max(PATHS.parity);

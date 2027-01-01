@@ -258,6 +258,14 @@ pub(crate) fn generator_reach<G: Generator>(g: &G, out: Rect, cx: &PlanCx) -> Re
     g.reads(f.width.min(f.height)).rect(out)
 }
 
+/// [`Op::reads_no_sample`] of a generator: its shape only stands on the frame.
+///
+/// [`Op::reads_no_sample`]: crate::graph::Op::reads_no_sample
+pub(crate) fn generator_looks<G: Generator>(g: &G, cx: &PlanCx) -> bool {
+    cx.input_extent(FRAME)
+        .is_some_and(|f| matches!(g.reads(f.width.min(f.height)), ReadReach::Nothing))
+}
+
 pub(crate) fn generator_eval<G: Generator>(
     g: &G,
     cx: &mut EvalCx,
@@ -346,6 +354,9 @@ macro_rules! generator_op {
                 cx: &crate::graph::PlanCx,
             ) -> crate::graph::Reach {
                 super::generator_reach(self, out, cx)
+            }
+            fn reads_no_sample(&self, _port: usize, cx: &crate::graph::PlanCx) -> bool {
+                super::generator_looks(self, cx)
             }
             fn eval(
                 &self,

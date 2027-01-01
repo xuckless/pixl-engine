@@ -47,6 +47,67 @@ fn plane_blur(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     planes[p[2] + i] = sum;
 }
 
+// The picture under a mirrored kernel, its three channels at once
+// (`detail::blurred`'s two walks): along the rows into three interleaved
+// planes, then down the columns of those back into the picture as
+// `keep · v + gain · blur + add`. p: [n, planes, w, h, radius, keep, gain,
+// add], then 2 radius + 1 weights.
+@compute @workgroup_size(256)
+fn picture_across(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let w = p[2];
+    let radius = i32(p[4]);
+    let at = i32(i % w);
+    let line = i - i % w;
+    let inside = at - radius >= 0 && at + radius < i32(w);
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    for (var j = -radius; j <= radius; j++) {
+        var t = at + j;
+        if (!inside) {
+            t = mirrored(t, i32(w));
+        }
+        let k = (line + u32(t)) * 3u;
+        sum += word(u32(8 + radius + j)) * vec3<f32>(px[k], px[k + 1u], px[k + 2u]);
+    }
+    let o = p[1] + i * 3u;
+    planes[o] = sum.x;
+    planes[o + 1u] = sum.y;
+    planes[o + 2u] = sum.z;
+}
+
+@compute @workgroup_size(256)
+fn picture_down(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let w = p[2];
+    let h = i32(p[3]);
+    let radius = i32(p[4]);
+    let at = i32(i / w);
+    let x = i % w;
+    let inside = at - radius >= 0 && at + radius < h;
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    for (var j = -radius; j <= radius; j++) {
+        var t = at + j;
+        if (!inside) {
+            t = mirrored(t, h);
+        }
+        let k = p[1] + (x + u32(t) * w) * 3u;
+        sum += word(u32(8 + radius + j)) * vec3<f32>(planes[k], planes[k + 1u], planes[k + 2u]);
+    }
+    let o = i * 3u;
+    let v = vec3<f32>(px[o], px[o + 1u], px[o + 2u]);
+    let d = word(6u) * sum + word(7u);
+    let out = word(5u) * v + d;
+    px[o] = out.x;
+    px[o + 1u] = out.y;
+    px[o + 2u] = out.z;
+}
+
 // `detail::edge_mask`: a plane's central difference between two steps.
 // p: [n, src, dst, w, h, lo, hi].
 @compute @workgroup_size(256)
@@ -88,19 +149,15 @@ fn plane_mix(i: u32) {
     }
 }
 
-// Sharpen's change: the detail above the blur under the halo limiter, times
-// the edge mask when there is one. p: [n, L, blurred, mask, masked, dst,
-// amount, limit].
-@compute @workgroup_size(256)
-fn sharpen_plane(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = pixel_index(gid, groups);
-    if (i >= p[0]) {
-        return;
-    }
-    let hp = planes[p[1] + i] - planes[p[2] + i];
-    let x = hp / word(7u);
-    let m = select(1.0, planes[p[3] + i], p[4] == 1u);
-    planes[p[5] + i] = word(6u) * m * hp / sqrt(1.0 + x * x);
+// Sharpen's change added to every channel: the detail above the blur under
+// the halo limiter, times the edge mask when there is one.
+// p: [n, L, blurred, mask, masked, amount, limit].
+fn sharpen_add(i: u32) {
+    let hp = planes[p[op_at + 1u] + i] - planes[p[op_at + 2u] + i];
+    let x = hp / word(op_at + 6u);
+    let m = select(1.0, planes[p[op_at + 3u] + i], p[op_at + 4u] == 1u);
+    let d = word(op_at + 5u) * m * hp / sqrt(1.0 + x * x);
+    pixel = fx_add(pixel, vec3<f32>(d, d, d));
 }
 
 // LocalContrast on the guided filter's box-averaged coefficients.

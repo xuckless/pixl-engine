@@ -43,6 +43,10 @@ fn shape_data(i: u32) -> f32 {
     return bitcast<f32>(src0[data_at + i]);
 }
 
+fn start_at(i: u32, x: i32, y: i32) -> vec4<f32> {
+    return vec4<f32>(get_rgb(i), get_alpha(i));
+}
+
 fn ramp_stop(i: u32) -> f32 {
     return shape_data(i);
 }

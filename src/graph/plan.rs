@@ -1125,6 +1125,8 @@ impl<'r> Run<'r> {
         // not made. What each node states of its picture (`Op::states`) is
         // asked for only here, for such a composite, once a node.
         let mut uses = vec![0usize; len];
+        // Of those, the readers that take only where the picture lies.
+        let mut looks = vec![0usize; len];
         for &n in wanted {
             uses[n] += 1;
         }
@@ -1209,9 +1211,22 @@ impl<'r> Run<'r> {
                 seen[n] = (Rc::new(over), Cow::Owned(left.map(|r| *r.1).collect()));
             }
             let (i, of) = &seen[n];
-            for (_, m) in wired(i, of) {
+            let cx = plan_cx(
+                i,
+                of,
+                ext,
+                ext[n],
+                scale,
+                req.span,
+                res,
+                req.limits.as_ref(),
+            );
+            for (s, m) in wired(i, of) {
                 uses[m] += 1;
-                reader[m] = Some(n);
+                match i.op.reads_no_sample(s.port, &cx) {
+                    true => looks[m] += 1,
+                    false => reader[m] = Some(n),
+                }
             }
         }
         // A grade read by one other grade alone, both on the device over one
@@ -1229,13 +1244,14 @@ impl<'r> Run<'r> {
                     })
             })
             .collect();
-        // A link of a stack: a composite read by one other alone, as what that
-        // one lies on, both made on one device. Its reader, by place.
+        // A link of a stack: a composite whose samples one other alone reads,
+        // as what that one lies on, both made on one device. Its reader, by
+        // place. (A mask whose shape only stands on it reads none.)
         let link: Vec<Option<usize>> = (0..len)
             .map(|n| {
                 let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
                 reader[n].filter(|&r| {
-                    uses[n] == 1
+                    uses[n] == 1 + looks[n]
                         && hits[n].is_none()
                         && whole[n].is_none()
                         && stacks(n)
@@ -1394,7 +1410,6 @@ impl<'r> Run<'r> {
                 stacks(r)
                     && port(0).is_some()
                     && port(1).is_some_and(|(_, m)| *m == Some(n))
-                    && port(2).is_none()
             };
             let alone = hits[n].is_none() && uses[n] == 1 && !validation_on();
             let read = reader[n].filter(|&r| alone && on_gpu(n) && on_gpu(r) && lays(r));

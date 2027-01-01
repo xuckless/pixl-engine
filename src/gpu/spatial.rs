@@ -3,6 +3,7 @@
 //! function it names, its planes the rectangle's, laid out from 0 in the
 //! program's scratch.
 
+use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use sha2::{Digest, Sha256};
@@ -206,6 +207,23 @@ pub(super) fn estimates<'a>(
         h.update(part);
     }
     Ok(Some((cache, h.finalize().into())))
+}
+
+/// The value a render cache holds under `key`, filled by the first render that
+/// makes it and empty until then; `bytes` is what it will take.
+pub(super) fn slot<T: Any + Send + Sync>(
+    cache: &RenderCache,
+    key: NodeKey,
+    bytes: usize,
+) -> Arc<OnceLock<T>> {
+    let there = cache
+        .state(&key)
+        .and_then(|s| s.downcast::<OnceLock<T>>().ok());
+    there.unwrap_or_else(|| {
+        let slot = Arc::new(OnceLock::new());
+        cache.put_state(key, slot.clone(), bytes);
+        slot
+    })
 }
 
 /// Denoise over `window` with its noise known (`denoise::denoise_pixels`), on
@@ -489,13 +507,12 @@ impl Planner<'_> {
             self.edge_ramp(smooth, tmp, ramp);
         }
         self.push(
-            Kernel::SharpenPlane,
+            Kernel::SharpenAdd,
             words(
-                &[self.pixels, l, blurred, tmp, u32::from(masked), blurred],
+                &[self.pixels, l, blurred, tmp, u32::from(masked)],
                 bits(&[s.amount, limit]),
             ),
         );
-        self.mix(blurred, EVERY, [1.0, 1.0, 0.0]);
         Ok(detail::sharpen_line(s))
     }
 
@@ -626,20 +643,21 @@ impl Planner<'_> {
         Ok(with_tones(line, stage, read.unwrap_or(false)))
     }
 
-    /// Every channel mixed with its Gaussian blur.
+    /// Every channel mixed with its Gaussian blur, `keep · v + gain · blur +
+    /// add`: the rows of all three into interleaved planes, then the columns
+    /// of those back into the picture, two passes for the three.
     pub(super) fn blur_picture(&mut self, sigma: f32, by: [f32; 3]) -> Result<(), PixlError> {
-        let [plane, tmp] = self.planes(0)?;
+        let [tmp, _, _] = self.planes(0)?;
         let kernel = gaussian(sigma);
-        for c in 0..3 {
-            self.channel_plane(plane, c);
-            blur(
-                &mut self.program.steps,
-                self.window,
-                [plane, tmp, plane],
-                &kernel,
-                1,
-            );
-            self.mix(plane, c, by);
+        let head = [
+            self.pixels,
+            tmp,
+            self.window.width,
+            self.window.height,
+            kernel.len() as u32 / 2,
+        ];
+        for pass in [Kernel::PictureAcross, Kernel::PictureDown] {
+            self.push(pass, words(&head, bits(&by).chain(bits(&kernel))));
         }
         Ok(())
     }
@@ -750,17 +768,10 @@ impl Planner<'_> {
                     .finalize()
                     .into(),
             );
-            let there = cache
-                .state(&key)
-                .and_then(|s| s.downcast::<OnceLock<Curves>>().ok());
-            there.unwrap_or_else(|| {
-                let slot = Arc::new(OnceLock::new());
-                // At most: three planes' indices of the flat tiles and their
-                // few numbers.
-                let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
-                cache.put_state(key, slot.clone(), bytes);
-                slot
-            })
+            // At most: three planes' indices of the flat tiles and their few
+            // numbers.
+            let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
+            slot::<Curves>(cache, key, bytes)
         });
         if let Some(curves) = kept.as_deref().and_then(OnceLock::get) {
             self.program
