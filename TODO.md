@@ -287,13 +287,18 @@ Then [what is still missing](#what-is-still-missing).
 *Taken from how others do it* (Skia's Graphite, Vello, Impeller, read 2027-01-01), each
 the same picture, each only for a row above that is still missed:
 
-- **Draw nothing that is covered** (Graphite's depth test): a layer wholly under an
-  opaque one, at full opacity and in Normal, is not made. For timelines and comps.
-- **One pass for many shapes** (Vello): paths of one picture binned by tile and drawn
-  by one command, as a run of moved layers is now. For 1,000 paths panned.
-- **Work only at the edges** (Vello's sparse strips): a tile wholly inside a shape is
-  filled, one wholly outside is skipped, and only an edge's tile works out coverage.
-  See first what `VectorFill` does of this already.
+- **Draw nothing that is covered** (Graphite's depth test). Built: a layer wholly under an opaque
+  one is not made, and in a run of layers each tile begins at the last picture that covers it.
+  Left: an opaque *shape* that fills a tile, and a picture that was moved.
+- **One pass for many shapes** (Vello). Built: a run of paths is filed by tile and drawn by one
+  dispatch.
+- **Work only at the edges** (Vello's sparse strips). Built inside one path: a cell with no edge
+  costs no edge. Left, and next: a run files a path under every tile of its box, those it
+  leaves empty too (the inside of an outline, the corners round a diagonal). Filed only where it
+  draws, and as a fill where it covers a tile whole; with the line above, one change. Drawing
+  paths is 70 % of a page's time on an M2 Pro.
+- **The output made on the device.** `EncodeFrame` in 8 bits or half float, a quarter to a half of
+  the bytes to bring back. Then **the grade's chain split**, for the cold start (below).
 - **3D** (three.js, Bevy, Unreal's Nanite): a mesh outside the view is dropped by its box
   before its points are touched (being built). Then the camera alone is sent: today the
   processor projects every triangle again for a move, in f64, and uploads it. On the
@@ -380,7 +385,7 @@ one that gains under a fifth is not built.
 | P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
 | P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | **Done, and no path of its own:** the last picture left on the device, pinned and stretched (graph.md, "A page that stays smooth"). A PDF or an SVG page takes 0.9 ms a frame on an RTX 5060 where drawing it takes 10 to 12, and 2.3 (5.3) on an M2 Pro where it takes 20 to 24 | Soft while zooming, clear past the picture's edge |
 | P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
-| P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
+| P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | **Not to be built:** the card works under 2 ms of a frame of 1,000 sprites; the processor's planning of 3,000 nodes is the rest. Left instead, on the exact path: one node that lays a picture at many places | A little softness, 8-bit weights |
 | P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | **Built** (`FastPath::HardwareEdges`): the hardware's answer as it is. A frame takes 15 to 27 % less on an RTX 5060 and 8 to 27 % on an M2 Pro, least where the meshes are all around the camera | A hair's width at edges: under 1 pixel in 1,000 off by more than 1/64 |
 | P9 | 3D: smooth edges | Every sample shaded | Smoothed from the frames before. **Tried and not built:** a triangle shaded once for four samples (branch `swarm/shade-four`), on the CPU and the GPU alike, gained nothing with 100,000 triangles or 4,000: light is a fifth of the kernel, and with mirrors 32 pixels wait for the slowest of them | Trails on fast motion |
 | P10 | 3D: shadows, reflections | Kept maps, traced rays | Lower-size shadows; reflections from what is on screen | Softer shadows; what is off screen is not mirrored |
@@ -395,9 +400,8 @@ one that gains under a fifth is not built.
 | P19 | First use | Every shader before the first picture | The ones asked for, the rest as they come | A hitch the first time a tool is used |
 | P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
 
-Order: P5 and P8 are done, P1 and P9 were tried and are not built. Next P7 (sprites and
-layers drawn by the card, for games and for a document of 50 layers on a Mac), then P6, after the
-exact edge area; P2 is a render's `scale` and meets the bar for photos; P18, P13.
+Order: P5 and P8 are done; P1, P7 and P9 were measured and are not built. P2 is a render's
+`scale` and meets the bar for photos. Left: P6, after the exact edge area; P18, P13.
 
 ### What is still missing
 
