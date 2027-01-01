@@ -2820,13 +2820,15 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
     };
     // The box's 12 triangles and the plane's 2, 21 words each.
     let table = (12 + 2) * 21 * 4;
+    // Two materials of 89 words, made anew only where a traced tree follows them.
+    let materials = 2 * 89 * 4;
     let none = json!("None");
     let maps = json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}});
     let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
-    for (name, shadows, reflections) in [
-        ("plain", &none, &none),
-        ("shadows", &maps, &none),
-        ("reflections", &none, &traced),
+    for (name, shadows, reflections, kept) in [
+        ("plain", &none, &none, table + materials),
+        ("shadows", &maps, &none, table + materials),
+        ("reflections", &none, &traced, table),
     ] {
         let cache = RenderCache::new(1 << 28);
         run(0.0, shadows, reflections, Some(Arc::clone(&cache)));
@@ -2835,9 +2837,9 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
             let (want, whole) = run(x, shadows, reflections, None);
             assert!(got == want, "{name} at {x}");
             if name == "shadows" {
-                assert!(whole - sent > table, "{name} at {x}: {whole} then {sent}");
+                assert!(whole - sent > kept, "{name} at {x}: {whole} then {sent}");
             } else {
-                assert_eq!(whole - sent, table, "{name} at {x}");
+                assert_eq!(whole - sent, kept, "{name} at {x}");
             }
         }
     }
