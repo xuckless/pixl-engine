@@ -29,6 +29,28 @@
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.
 
+### Faster: the same picture
+
+* **With a render cache, only what changed is made again:** a source's whole picture is
+  kept and panned over; `Retouch` reruns the steps from the last change; a moved camera
+  reuses the scene's faces, materials, shadow maps and reflection tree.
+* **Shapes, strokes, text and layers** that are only composited are made around their own
+  outline, and a path is flattened once.
+* **3D:** a frame is prepared on the caller's threads, its tiles filled by runs of
+  triangles. On the GPU a triangle is read only where it covers, a pixel's samples are
+  taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
+  back to the host.
+* **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
+  GPU feather is now the CPU's bit for bit.
+* **GPU layers** hold six weights an axis where nothing is made smaller.
+* **GPU memory:** a render reuses its buffers by size, and an upload neither submits nor
+  copies twice.
+* **GPU checks:** with a render cache, a picture is checked when it is an output, read on
+  the host, or first read from the cache, not each time one is made. A report lists the
+  checks that ran.
+* A heal is solved by one set of threads, and a node that did not change is not written
+  out as JSON for each render.
+
 ### Changed: a picture may differ
 
 * A vector layer in an auto layout hugs its shape, not its canvas.
@@ -40,6 +62,10 @@
 
 ### Breaking
 
+* `Op::brings_picture` is `Op::brings`, which says whether the picture comes `Whole` or
+  in `Part`; `Op::pictures` says what a node does with the samples of one.
+* `Node::kind` is a `graph::Kind`: build it with `.into()` and match on `&*node.kind`.
+* `Value::Geometry` holds a `graph::Geometry`.
 * `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
   sampler states `coordinates`, and a mesh `second_uvs`.
 * Two variables of one name in a set of tokens are refused.
