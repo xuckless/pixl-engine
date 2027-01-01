@@ -1408,7 +1408,11 @@ texture's device, size and format, and nothing of the other two.
 
 **The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
-adapter }` (415 ms on the M2 Pro); a backend or adapter that is not there,
+adapter }`. Opening compiles no kernel: a render compiles those it is the first
+to need and waits for them, and `GpuSession::prepare` compiles every other on
+the threads it is given, while renders run (a host calls it from a thread of
+its own once its first picture is up). A kernel that does not build is that
+render's error, kept: it would fail again. A backend or adapter that is not there,
 a software one included, is refused by `gpu.backend` / `gpu.adapter`. A
 device error or loss mid-render is an error, never a silent CPU rerun.
 Exports stay on the CPU unless the caller places them. The 2026-10 spike

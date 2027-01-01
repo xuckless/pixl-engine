@@ -41,6 +41,8 @@ pub(crate) mod master;
 mod mirror;
 pub(crate) mod paint;
 pub mod parity;
+#[cfg(feature = "gpu")]
+mod pipelines;
 mod plan;
 #[cfg(test)]
 mod prelude;
@@ -98,10 +100,9 @@ pub struct GpuSpec {
     pub adapter: GpuAdapter,
 }
 
-/// A GPU and its compiled kernels, opened once by the caller (about 0.4 s on
-/// the M2 Pro) and named on every request that grades on it. Owned by the
-/// caller, as a `ModelSession` is: PIXL keeps nothing between calls but
-/// what the caller holds.
+/// A GPU and its kernels, opened once by the caller and named on every request
+/// that runs on it. Owned by the caller, as a `ModelSession` is: PIXL keeps
+/// nothing between calls but what the caller holds.
 pub struct GpuSession {
     /// This session's number in the process, from 1: part of every cache
     /// key a node on it makes (two sessions' buffers are never mixed).
@@ -115,11 +116,23 @@ pub struct GpuSession {
 }
 
 impl GpuSession {
-    /// Open `spec`'s device and compile the kernels. Refused by
-    /// `gpu.backend` or `gpu.adapter` for a device that isn't there;
+    /// Open `spec`'s device. No kernel is compiled: each is when a render first
+    /// needs it, which that render waits for, or ahead of it by
+    /// [`GpuSession::prepare`]. Refused by `gpu.backend` or `gpu.adapter` for a device that isn't there;
     /// `NotImplemented` without the `gpu` feature.
     pub fn open(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
         open_session(spec)
+    }
+
+    /// Compile every kernel no render has needed yet, on `threads`. Renders on
+    /// the session may run meanwhile, each waiting only for the kernels it
+    /// needs. Refused by `threads`, or by the kernel that did not build.
+    pub fn prepare(&self, threads: &crate::par::Threads) -> Result<(), PixlError> {
+        threads.validate("threads")?;
+        #[cfg(feature = "gpu")]
+        return self.dev.pipelines.all(threads);
+        #[cfg(not(feature = "gpu"))]
+        return Ok(());
     }
 
     /// The adapter, as wgpu names it, with its backend and kind.

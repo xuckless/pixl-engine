@@ -9,13 +9,11 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
-use super::card::{self, Card, Targets};
+use super::card::{self, Targets};
 use super::kernels::{Layer, PathInk, PathStep, PathWords, Source};
 use super::mirror::{self, Pipe};
-use super::spec::{
-    self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
-    Template,
-};
+use super::pipelines::{Layouts, Pipelines};
+use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
@@ -60,19 +58,9 @@ pub(crate) fn validation_on() -> bool {
 pub(crate) struct Device {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// The grade family's layout (8 storage buffers), the chain that runs
-    /// its pixel kernels, and each grid kernel ([`Kernel::way`]).
-    grade_layout: wgpu::BindGroupLayout,
-    chain: wgpu::ComputePipeline,
-    grade: Vec<(Kernel, wgpu::ComputePipeline)>,
-    /// The graph family's layout (7 storage buffers) and each spec's entry
-    /// points.
-    graph_layout: wgpu::BindGroupLayout,
-    /// The stamps' own layout ([`Family::Tiles`]).
-    tiles_layout: wgpu::BindGroupLayout,
-    graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
-    /// The render pipeline ([`card`]) and the longest side of its targets.
-    card: Card,
+    /// The compiled kernels, their layouts and the render pipeline.
+    pub(super) pipelines: Pipelines,
+    /// The longest side of the render pipeline's targets.
     pub(super) max_target: u32,
     /// The largest buffer a kernel may bind.
     pub(super) max_binding: u64,
@@ -96,7 +84,7 @@ pub(crate) struct Device {
     unbound_read: wgpu::Buffer,
     unbound_write: wgpu::Buffer,
     /// The WebGPU test instrument's child ([`mirror`]), almost always `None`.
-    mirror: Option<Mutex<Pipe>>,
+    mirror: Option<Arc<Mutex<Pipe>>>,
 }
 
 /// Free buffers by room in words, free card targets, and the bytes they all
@@ -279,9 +267,8 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         max_target = max_target.min(8192);
         offset_align = offset_align.max(m.offset_align);
     }
-    let mirror = mirror.map(Mutex::new);
+    let mirror = mirror.map(|m| Arc::new(Mutex::new(m)));
 
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     // A step's words (binding 0) take a dynamic offset into one buffer of a
     // batch's steps (Pass 118c), so a batch binds once a step.
     let layout_of = |read_only: &[bool]| {
@@ -304,85 +291,12 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             entries: &entries,
         })
     };
-    let grade_layout = layout_of(&GRADE_READ_ONLY);
-    let graph_layout = layout_of(&GRAPH_READ_ONLY);
-    let tiles_layout = layout_of(&TILES_READ_ONLY);
-    let pipelines = |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
-                     source: &str,
-                     label: &str,
-                     entries: &[&str]|
-     -> Result<Vec<wgpu::ComputePipeline>, PixlError> {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(layout)],
-            immediate_size: 0,
-        });
-        let made = entries
-            .iter()
-            .map(|entry| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&pipeline_layout),
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
-            .collect::<Vec<_>>();
-        if let Some(m) = &mirror {
-            let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
-            pipe.module(label, source, read_only, entries, &made)?;
-        }
-        Ok(made)
+    let layouts = Layouts {
+        grade: (layout_of(&GRADE_READ_ONLY), &GRADE_READ_ONLY),
+        graph: (layout_of(&GRAPH_READ_ONLY), &GRAPH_READ_ONLY),
+        tiles: (layout_of(&TILES_READ_ONLY), &TILES_READ_ONLY),
     };
-    let grids: Vec<Kernel> = Kernel::ALL
-        .into_iter()
-        .filter(|k| k.way() == Way::Grid)
-        .collect();
-    let names: Vec<&str> = std::iter::once("chain")
-        .chain(grids.iter().map(|k| k.name()))
-        .collect();
-    let mut made = pipelines(
-        (&grade_layout, &GRADE_READ_ONLY[..]),
-        &spec::grade_module(),
-        "pixl grade",
-        &names,
-    )?
-    .into_iter();
-    let chain = made
-        .next()
-        .ok_or_else(|| PixlError::invariant("gpu", "the grade's chain made no pipeline"))?;
-    let grade = grids.into_iter().zip(made).collect();
-    let mut graph = Vec::new();
-    for s in GRAPH_SPECS {
-        let entries = s.template.entries();
-        let family = match matches!(s.template, Template::Stamps) {
-            true => (&tiles_layout, &TILES_READ_ONLY[..]),
-            false => (&graph_layout, &GRAPH_READ_ONLY[..]),
-        };
-        let made = pipelines(family, &spec::graph_module(s), s.name, entries)?;
-        graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
-    }
-    let card = Card::new(&device);
-    if let Some(m) = &mirror {
-        m.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .card(card::WGSL)?;
-    }
-    if let Some(e) = pollster::block_on(scope.pop()) {
-        return Err(PixlError::grade(
-            "gpu",
-            format!("{}: the kernels didn't build ({e})", info.name),
-        ));
-    }
-    if let Some(m) = &mirror {
-        m.lock().unwrap_or_else(|e| e.into_inner()).built()?;
-    }
+    let pipelines = Pipelines::new(&device, &info.name, layouts, mirror.clone());
     let unbound = |label: &str| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -401,13 +315,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         dev: Device {
             device,
             queue,
-            grade_layout,
-            chain,
-            grade,
-            graph_layout,
-            tiles_layout,
-            graph,
-            card,
+            pipelines,
             max_target,
             max_binding,
             max_groups,
@@ -1179,22 +1087,6 @@ impl Recorder {
         }
     }
 
-    fn graph_pipeline(
-        &self,
-        spec: &OpSpec,
-        entry: &str,
-    ) -> Result<wgpu::ComputePipeline, PixlError> {
-        self.session
-            .dev
-            .graph
-            .iter()
-            .find(|(s, e, _)| std::ptr::eq(*s, spec) && *e == entry)
-            .map(|(_, _, p)| p.clone())
-            .ok_or_else(|| {
-                PixlError::invariant("gpu", format!("no pipeline {}::{entry}", spec.name))
-            })
-    }
-
     /// The run a record of `words` words over `area` joins: the open one,
     /// where it draws on `on`, `same` says it lays what this record does and
     /// its words still bind; else what is open is queued and a run of `of`
@@ -1568,7 +1460,7 @@ impl Recorder {
                 binds.extend(self.scratch[..2].iter().map(|b| b.buffer.clone()));
             }
         }
-        let pipeline = self.graph_pipeline(spec, "main")?;
+        let pipeline = self.session.dev.pipelines.graph(spec, "main")?.clone();
         self.queue(
             family,
             pipeline,
@@ -1588,7 +1480,7 @@ impl Recorder {
         if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
             self.close()?;
         }
-        let pipeline = self.graph_pipeline(d.spec, d.entry)?;
+        let pipeline = self.session.dev.pipelines.graph(d.spec, d.entry)?.clone();
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
                 Bound::Value(b) => self.hold(b),
@@ -1664,7 +1556,7 @@ impl Recorder {
         let binds = self.grade_binds(&chain.on, chain.from.as_ref().map(|(b, _)| &**b));
         self.queue(
             Family::Grade,
-            self.session.dev.chain.clone(),
+            self.session.dev.pipelines.chain()?.clone(),
             format_args!("chain {:?}", chain.names),
             &words,
             binds,
@@ -1726,16 +1618,7 @@ impl Recorder {
             }
             Way::Grid => {
                 self.close()?;
-                let pipeline = self
-                    .session
-                    .dev
-                    .grade
-                    .iter()
-                    .find(|(k, _)| *k == step.kernel)
-                    .map(|(_, p)| p.clone())
-                    .ok_or_else(|| {
-                        PixlError::invariant("gpu", format!("no pipeline {}", step.kernel.name()))
-                    })?;
+                let pipeline = self.session.dev.pipelines.grid(step.kernel)?.clone();
                 let binds = self.grade_binds(on, None);
                 self.queue(
                     Family::Grade,
@@ -1922,9 +1805,9 @@ impl Recorder {
                             groups,
                         } => {
                             let group = group(match family {
-                                Family::Grade => &session.dev.grade_layout,
-                                Family::Graph => &session.dev.graph_layout,
-                                Family::Tiles => &session.dev.tiles_layout,
+                                Family::Grade => &session.dev.pipelines.layouts.grade.0,
+                                Family::Graph => &session.dev.pipelines.layouts.graph.0,
+                                Family::Tiles => &session.dev.pipelines.layouts.tiles.0,
                             });
                             let pass = open.get_or_insert_with(|| {
                                 encoder
@@ -1946,10 +1829,12 @@ impl Recorder {
                             stride,
                         } => {
                             open = None;
-                            let group = group(&session.dev.card.layout);
+                            // Made when the pass was queued.
+                            let card = session.dev.pipelines.card()?;
+                            let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
-                                &session.dev.card,
+                                card,
                                 &group,
                                 q.at as u32,
                                 targets,
@@ -2172,7 +2057,7 @@ pub(crate) mod tests {
         ]
         .into_iter()
         .chain(
-            super::GRAPH_SPECS
+            crate::gpu::spec::GRAPH_SPECS
                 .iter()
                 .map(|s| (s.name.to_string(), super::spec::graph_module(s))),
         );

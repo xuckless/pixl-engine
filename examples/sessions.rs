@@ -2551,6 +2551,7 @@ fn main() -> Res<()> {
     let mut chosen: Vec<Session> = Vec::new();
     let mut device = if cfg!(feature = "gpu") { "both" } else { "cpu" }.to_string();
     let mut json_path = None;
+    let mut ahead = true;
     let mut args = std::env::args().skip(1);
     let refuse = |field: &str, why: String| PixlError::invalid(field, why);
     while let Some(arg) = args.next() {
@@ -2561,6 +2562,8 @@ fn main() -> Res<()> {
         match arg.as_str() {
             "--device" => device = value()?,
             "--json" => json_path = Some(value()?),
+            // Leaves each kernel to the first frame that needs it.
+            "--cold" => ahead = false,
             name => {
                 let session = SESSIONS
                     .iter()
@@ -2579,6 +2582,7 @@ fn main() -> Res<()> {
         .find(|(name, _)| *name == device)
         .map(|(_, modes)| *modes)
         .ok_or_else(|| refuse("--device", "is cpu, gpu or both".into()))?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
     let session = if modes.iter().any(|m| *m != Mode::Cpu) {
         let session = GpuSession::open(GpuSpec {
             backend: if cfg!(target_vendor = "apple") {
@@ -2593,11 +2597,15 @@ fn main() -> Res<()> {
             session.adapter(),
             session.open_ms()
         );
+        if ahead {
+            let started = Instant::now();
+            session.prepare(&Threads::Scoped(threads))?;
+            println!("# every kernel compiled in {:.0} ms", elapsed_ms(started));
+        }
         Some(session)
     } else {
         None
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
     println!(
         "# {threads} CPU threads; times in ms, peak and cache in MiB; verdicts per budget in ms"
     );
