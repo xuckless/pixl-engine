@@ -49,6 +49,11 @@
   taken in one dispatch, and a picture the GPU made is drawn on a layer without coming
   back to the host.
 * **A moving camera costs less:** each vertex is projected once.
+* **Blurs on the GPU** (feathered masks, dehaze, guided filters) read memory along rows.
+* **Denoise on the GPU** measures the noise there and reads back a few numbers, not the
+  picture; with a render cache a dragged strength reads nothing back.
+* **`PixelSource`, `Still` and `RasterImage` run on the GPU** where placed there; their
+  samples go up once, so a zoom uploads nothing. An ICC profile keeps them on the CPU.
 * **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
   camera no longer makes the host project and bin them.
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
