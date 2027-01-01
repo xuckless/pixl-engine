@@ -38,6 +38,9 @@
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
   frame of many triangles in less time.
+* **Graphs of thousands of nodes** are planned in less time: a transform or a number a node
+  reads is worked out directly, and a long list of edits finds its nodes once. 1,000 moving
+  sprites take a tenth less time a frame.
 * **A timeline track's first clip** on the GPU is drawn straight onto nothing, not onto a
   clear picture made for it.
 * **Straight edges:** a path's straight side is one edge however long, not a piece every

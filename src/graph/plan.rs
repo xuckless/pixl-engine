@@ -546,12 +546,161 @@ impl<'r> Run<'r> {
             return Ok(d.clone());
         }
         let at = self.insts[id].at;
-        let d = self
-            .render_done(&[at], None, &[])?
-            .pop()
-            .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?;
+        let d = match self.parameter(id)? {
+            Some(d) => d,
+            None => self
+                .render_done(&[at], None, &[])?
+                .pop()
+                .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?,
+        };
         self.params.insert(id, d.clone());
         Ok(d)
+    }
+
+    /// What [`Run::render_done`] makes of instance `id` alone, where it reads
+    /// nothing but parameters: one value, with no picture to plan. `None` where it
+    /// reads more.
+    fn parameter(&mut self, id: usize) -> Result<Option<Done>, PixlError> {
+        let i = self.insts[id].clone();
+        if i.srcs.iter().any(|s| s.param.is_none()) {
+            return Ok(None);
+        }
+        let (uid, t) = i.at;
+        let field = LazyCell::new(|| node_field(uid));
+        let req: &'r RenderRequest = self.req;
+        let places = vec![None; i.srcs.len()];
+        let plan = plan_cx(
+            &i,
+            &places,
+            &[],
+            None,
+            req.scale,
+            req.span,
+            &req.resources,
+            req.limits.as_ref(),
+        );
+        if i.op.extent(&plan).map_err(|e| under(e, &field))?.is_some() {
+            return Ok(None);
+        }
+        self.cancel.plan(1);
+        if self.cancel.requested() {
+            self.cancel.check(&field)?;
+        }
+        let started = Instant::now();
+        let cache = req.cache.as_deref();
+        let drivers = || i.srcs.iter().filter_map(|s| s.param.as_ref());
+        let pinned = cache.and_then(|c| c.pinned(uid));
+        let varies = i.varies || drivers().any(|d| d.varies);
+        let scales = pinned.is_none()
+            && (i.kind == "Plugin"
+                || i.kind == "Subgraph"
+                || i.op.at_scale(req.scale).is_some()
+                || drivers().any(|d| d.scales));
+        let key = match &pinned {
+            Some((_, key)) => *key,
+            None => {
+                let outside = cache.map_or_else(Vec::new, |c| {
+                    c.outside(&self.g.written[i.node].names, &req.resources)
+                });
+                let read: Vec<(usize, NodeKey)> = i
+                    .srcs
+                    .iter()
+                    .filter_map(|s| Some((s.port, s.param.as_ref()?.key)))
+                    .collect();
+                NodeKey::of(
+                    i.kind,
+                    &i.payload,
+                    &outside,
+                    &read,
+                    None,
+                    if scales {
+                        req.scale
+                    } else {
+                        Rational::raw(1, 1)
+                    },
+                    req.span,
+                    varies.then_some(t),
+                    0,
+                    None,
+                )
+            }
+        };
+        let hit = cache
+            .and_then(|c| c.get(&key))
+            .map(|(slot, _, said)| (slot, said));
+        let hit = hit.or_else(|| {
+            let said = Said {
+                detail: None,
+                parity: ParityClass::Exact,
+            };
+            pinned.map(|(v, _)| (Slot::Host(v), said))
+        });
+        let cache_hit = hit.is_some();
+        let (slot, said) = match hit {
+            Some(held) => held,
+            None => {
+                let mut ecx = EvalCx {
+                    uid,
+                    field: (*field).clone(),
+                    rect: None,
+                    threads: req.threads.clone(),
+                    cancel: self.cancel,
+                    limits: req.limits.as_ref(),
+                    plan,
+                    cache,
+                    under: None,
+                    checks: &self.checks,
+                    detail: None,
+                };
+                let items = i
+                    .srcs
+                    .iter()
+                    .filter_map(|s| Some((s.port, s.param.as_ref()?.host()?)))
+                    .collect();
+                let made = i.op.eval(&mut ecx, &Inputs { items });
+                let v = made.map_err(|e| under(e, &field))?;
+                sane(&self.checks, &field, &v, None, &req.threads)?;
+                let said = Said {
+                    detail: ecx.detail.take().map(Cow::Owned),
+                    parity: ParityClass::Exact,
+                };
+                let slot = Slot::Host(v);
+                if let Some(c) = cache {
+                    c.put(key, &slot, Verdict::Passed, said.clone());
+                }
+                (slot, said)
+            }
+        };
+        let made = Done {
+            slot,
+            key,
+            varies,
+            scales,
+            said,
+        };
+        if made.ty() != i.op.output() {
+            return Err(wrong_type(&field, &made, i.op.output()));
+        }
+        self.reports.push(NodeReport {
+            uid,
+            kind: i.kind,
+            at: t,
+            micros: started.elapsed().as_micros() as u64,
+            rect: None,
+            cache_hit,
+            exact: i.op.exact(),
+            // What is found is reported as found, its line not said again.
+            detail: made
+                .said
+                .detail
+                .clone()
+                .filter(|_| !cache_hit)
+                .map(Cow::into_owned),
+            device: NodeDevice::Cpu,
+            parity: ParityClass::Exact,
+        });
+        self.cancel.step();
+        Ok(Some(made))
     }
 
     fn scalar(&mut self, at: At) -> Result<f64, PixlError> {
@@ -2449,14 +2598,7 @@ impl<'r> Run<'r> {
                 said,
             };
             if made.ty() != i.op.output() {
-                return Err(PixlError::invariant(
-                    &field,
-                    format!(
-                        "made {:?} where the node outputs {:?} (a pin of the wrong type?)",
-                        made.ty(),
-                        i.op.output()
-                    ),
-                ));
+                return Err(wrong_type(&field, &made, i.op.output()));
             }
             reported[n] = Some(self.reports.len());
             self.reports.push(NodeReport {
@@ -2587,6 +2729,17 @@ fn walk(
             }
         }
     }
+}
+
+/// `made` is not the `output` its node states.
+fn wrong_type(field: &str, made: &Done, output: ValueType) -> PixlError {
+    PixlError::invariant(
+        field,
+        format!(
+            "made {:?} where the node outputs {output:?} (a pin of the wrong type?)",
+            made.ty()
+        ),
+    )
 }
 
 /// The planning context of `i` with the extents known so far.
