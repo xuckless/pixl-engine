@@ -202,6 +202,14 @@ takes its frame whole or not at all (`Brings::Part`): both are keyed by the
 rectangle. Every other node is too, and is not served by cutting a value kept
 for a larger rectangle.
 
+At a proxy scale, such a source's picture at its own size is kept too, where
+the whole is admitted on the same terms (the budget, the device's binding,
+`limits`, no pin), under the very key a full-size render gives it made whole.
+Every scale and the full size share it: the source is read once, and at
+another scale only the resize runs, to the same bits. It is checked as any
+kept value is, its report's `detail` says what it said when made, and
+`cache_hit` still speaks of the node's own output (the resized picture) alone.
+
 `pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
 changes its key, so everything downstream recomputes.

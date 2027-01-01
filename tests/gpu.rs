@@ -16,6 +16,7 @@
 #![cfg(feature = "gpu")]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pixl_engine::Curve as ToneCurve;
 use pixl_engine::frame::{
@@ -6057,6 +6058,70 @@ impl FrameProvider for Held {
             Frame::Picture(picture) => (picture.width, picture.height),
             Frame::Memory { frame, .. } => (frame.width, frame.height),
         }
+    }
+}
+
+/// [`Held`], counting what is asked of it.
+struct Asked(Held, Arc<AtomicUsize>);
+
+impl FrameProvider for Asked {
+    fn frame(&self, at: Time) -> Result<Frame, PixlError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.frame(at)
+    }
+
+    fn duration(&self) -> Time {
+        self.0.duration()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+}
+
+/// A source read on the device is read once for every proxy scale and the full
+/// size, each to the bits of a render without a cache.
+#[test]
+fn a_source_is_read_once_over_zooms_on_the_device() {
+    let Some(s) = open() else { return };
+    let layout = FrameLayout::Rgb {
+        order: RgbOrder::Rgb,
+        sample: FrameSample::U8,
+        range: SignalRange::Full,
+        alpha: PixelAlpha::None,
+    };
+    let colour = PixelColour::Space {
+        space: ColourSpaceRef::Srgb,
+    };
+    let frame = memory_frame((W, H), layout, colour);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let asked: Arc<dyn FrameProvider> = Arc::new(Asked(Held(frame.clone()), reads.clone()));
+    let cache = RenderCache::new(1 << 20);
+    let run = |(num, den): (i64, i64), cache: Option<Arc<RenderCache>>| {
+        let read =
+            NodeKind::FrameSourceRead(frame_source_read::FrameSourceRead { key: "f".into() });
+        let luma = NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {});
+        let g = graph(
+            vec![node(1, read, &[]), node(2, luma, &[("image", 1)])],
+            2,
+        );
+        let mut req = request_at(g, on(&s), Time::ZERO);
+        req.scale = Rational { num, den };
+        let source = match &cache {
+            Some(_) => asked.clone(),
+            None => Arc::new(Held(frame.clone())),
+        };
+        req.resources.frame_sources.insert("f".into(), source);
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Plane(p) = &report.outputs[0].1 else {
+            panic!("a plane");
+        };
+        p.data.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
+    };
+    for scale in [(1, 2), (1, 4), (3, 4), (1, 1)] {
+        assert_eq!(run(scale, Some(cache.clone())), run(scale, None), "{scale:?}");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "{scale:?}");
     }
 }
 

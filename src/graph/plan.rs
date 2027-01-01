@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::cache::Verdict;
+use super::cache::{Said, Verdict};
 use super::curve::{self, Curve};
 use super::kind::Written;
 use super::nodes::document::path_ink;
@@ -33,17 +33,18 @@ use crate::limits::{Cap, Limits};
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
 use crate::sanity::Checks;
-use crate::time::Time;
+use crate::time::{Rational, Time};
 
 type At = (Uid, Time);
 
 /// A finished value (where it is: the CPU, the device, or both), its key,
-/// and whether it varies with time.
+/// whether it varies with time, and what the cache keeps beside it.
 #[derive(Clone)]
 struct Done {
     slot: Slot,
     key: NodeKey,
     varies: bool,
+    said: Said,
 }
 
 impl Done {
@@ -832,8 +833,23 @@ impl<'r> Run<'r> {
                 read.any(|s| carried(n, s.port))
             })
             .collect();
+        // Whether the cache has room for a source's whole picture `all`
+        // (beside its upload, on a device), the device binds it and the
+        // caller's limits admit it.
+        let holds_whole = |uid: Uid, all: Rect| {
+            cache.is_some_and(|c| {
+                let upload = usize::from(target.is_some());
+                all.pixels().saturating_mul(16 * (1 + upload)) <= c.budget()
+            }) && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
+                && Cap::new(req.limits.as_ref(), &node_field(uid))
+                    .check(u64::from(all.width), u64::from(all.height))
+                    .is_ok()
+        };
         let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
-        let mut hits: Vec<Option<(Slot, Verdict)>> = Vec::with_capacity(len);
+        // At a proxy scale, the key of a source's picture at its own size:
+        // the one a full-size render gives it made whole.
+        let mut full_keys: Vec<Option<NodeKey>> = Vec::with_capacity(len);
+        let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let (uid, t) = i.at;
             let inputs: Vec<(usize, (NodeKey, bool))> = i
@@ -853,20 +869,11 @@ impl<'r> Run<'r> {
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
             // A source that reads its whole picture anyway makes it whole,
-            // under a key no asked rectangle changes: where the cache has room
-            // for it (beside its upload, on a device), the device binds it and
-            // the caller's limits admit it.
+            // under a key no asked rectangle changes, where `holds_whole`.
             if i.op.brings() == Brings::Whole
                 && pinned.is_none()
-                && let (Some(c), Some(all), Some(asked)) = (cache, ext[n], rect[n])
-                && all
-                    .pixels()
-                    .saturating_mul(16 * (1 + usize::from(target.is_some())))
-                    <= c.budget()
-                && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
-                && Cap::new(req.limits.as_ref(), &node_field(uid))
-                    .check(u64::from(all.width), u64::from(all.height))
-                    .is_ok()
+                && let (Some(all), Some(asked)) = (ext[n], rect[n])
+                && holds_whole(uid, all)
             {
                 // A device output stays whole on the device, and a picture
                 // made there that the host reads would come back whole each
@@ -883,30 +890,43 @@ impl<'r> Run<'r> {
                     rect[n] = Some(all);
                 }
             }
-            let key = match &pinned {
-                Some((_, k)) => *k,
-                None => NodeKey::of(
-                    i.kind,
-                    &i.payload,
-                    &cache.map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res)),
-                    &inputs
-                        .iter()
-                        .map(|(p, (k, _))| (*p, *k))
-                        .collect::<Vec<_>>(),
-                    rect[n],
-                    scale,
-                    req.span,
-                    varies.then_some(t),
-                    device_id,
-                    trim[n].is_some(),
-                ),
+            let (key, full) = match &pinned {
+                Some((_, k)) => (*k, None),
+                None => {
+                    let names = &self.g.written[i.node].names;
+                    let outside = cache.map_or_else(Vec::new, |c| c.outside(names, res));
+                    let read: Vec<_> = inputs.iter().map(|(p, (k, _))| (*p, *k)).collect();
+                    let of = |rect, scale, inked| {
+                        NodeKey::of(
+                            i.kind,
+                            &i.payload,
+                            &outside,
+                            &read,
+                            rect,
+                            scale,
+                            req.span,
+                            varies.then_some(t),
+                            device_id,
+                            inked,
+                        )
+                    };
+                    let full = brought[n]
+                        .filter(|&all| i.op.brings() == Brings::Whole && holds_whole(uid, all));
+                    (
+                        of(rect[n], scale, trim[n].is_some()),
+                        full.map(|all| of(Some(all), Rational::raw(1, 1), false)),
+                    )
+                }
             };
-            hits.push(
-                cache
-                    .and_then(|c| c.get(&key))
-                    .or(pinned.map(|(v, _)| (Slot::Host(v), Verdict::Passed))),
-            );
+            hits.push(cache.and_then(|c| c.get(&key)).or(pinned.map(|(v, _)| {
+                let said = Said {
+                    detail: None,
+                    parity: ParityClass::Exact,
+                };
+                (Slot::Host(v), Verdict::Passed, said)
+            })));
             keys.push((key, varies));
+            full_keys.push(full);
         }
         let mut uses = vec![0usize; len];
         for w in &wanted {
@@ -986,7 +1006,7 @@ impl<'r> Run<'r> {
         // Device values for the cache, held back until the checks and counts
         // that can refuse them have been read; only as many as its budget
         // keeps.
-        let mut unchecked: VecDeque<(NodeKey, Slot, Verdict)> = VecDeque::new();
+        let mut unchecked: VecDeque<(NodeKey, Slot, Verdict, Said)> = VecDeque::new();
         let mut unchecked_bytes = 0;
         // Cached device values checked in this render, marked once it passes.
         let mut passing: Vec<(NodeKey, Resident)> = Vec::new();
@@ -1008,32 +1028,41 @@ impl<'r> Run<'r> {
             let cache_hit = hit.is_some();
             let mut detail = None;
             let mut parity = ParityClass::Exact;
-            let slot = match (hit, uses[n]) {
+            // A source to be made at a proxy scale, whose picture at its own
+            // size is kept: only the resize runs.
+            let full = full_keys[n]
+                .filter(|_| hit.is_none() && uses[n] > 0)
+                .and_then(|k| Some((k, cache?.get(&k)?)));
+            // What is read from the cache, checked before its first reader's
+            // work is recorded: the node's own output, or that picture.
+            let read = match &hit {
+                Some(h) => (uses[n] > 0).then_some((key, h)),
+                None => full.as_ref().map(|(k, f)| (*k, f)),
+            };
+            if let Some((k, (slot, Verdict::Due, _))) = read {
+                let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (slot, exec.as_mut()) else {
+                    return Err(PixlError::invariant(
+                        &field,
+                        "an unchecked value with no device",
+                    ));
+                };
+                x.check((n, uid), r, &field)?;
+                let samples = r.shape.layout.samples(r.pixels());
+                self.checks.device(&field, samples as usize, started);
+                passing.push((k, r.clone()));
+            }
+            let (slot, said) = match (hit, uses[n]) {
                 // Nothing reads it: neither made nor, unless the cache has
                 // it, reported.
                 (None, 0) => {
                     self.cancel.step();
                     continue;
                 }
-                (Some((slot, verdict)), readers) => {
+                (Some((slot, _, said)), _) => {
                     if trim[n].is_some() {
                         rect[n] = slot.rect();
                     }
-                    // Checked before its first reader's work is recorded.
-                    if verdict == Verdict::Due && readers > 0 {
-                        let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (&slot, exec.as_mut())
-                        else {
-                            return Err(PixlError::invariant(
-                                &field,
-                                "an unchecked value with no device",
-                            ));
-                        };
-                        x.check((n, uid), r, &field)?;
-                        let samples = r.shape.layout.samples(r.pixels());
-                        self.checks.device(&field, samples as usize, started);
-                        passing.push((key, r.clone()));
-                    }
-                    slot
+                    (slot, said)
                 }
                 (None, _) => {
                     // Each raster input moved to where this node runs (a
@@ -1062,7 +1091,7 @@ impl<'r> Run<'r> {
                                     x.resident(s.from.0, &mut d.slot)?;
                                     if let Some(c) = cache.filter(|_| x.transfers.len() > moved) {
                                         // Only a value from the host moves.
-                                        c.put(d.key, &d.slot, Verdict::Passed);
+                                        c.put(d.key, &d.slot, Verdict::Passed, d.said.clone());
                                     }
                                 }
                             }
@@ -1135,6 +1164,8 @@ impl<'r> Run<'r> {
                     let first = first.map(|s| keys[idx[&s.from]].0);
                     // A step of a pass is no value to keep.
                     let mut keep = !step_of_a_stack[n];
+                    // The source's picture at its own size, made here to keep.
+                    let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
                         (NodeDevice::Gpu, Some(x)) => {
                             let Some(out) = rect[n] else {
@@ -1143,89 +1174,121 @@ impl<'r> Run<'r> {
                                     "a GPU node with no rectangle",
                                 ));
                             };
-                            let mut shapes = Vec::new();
-                            let mut residents = Vec::new();
-                            let mut last = Vec::new();
-                            // A packer reads its non-raster inputs (a
-                            // geometry, a scalar) as the CPU's eval does.
-                            for (((_, d), to), pi) in
-                                ins.iter().zip(&asked).zip(pcx.inputs.iter_mut())
-                            {
-                                if to.is_none()
-                                    && let Some(v) = d.host()
-                                {
-                                    pi.value = Some(v);
+                            let (mut r, class) = match &full {
+                                Some((_, (Slot::Device(r) | Slot::Both(_, r), _, said))) => {
+                                    (r.clone(), said.parity)
                                 }
-                            }
-                            let mut pieces = Vec::with_capacity(ins.len());
-                            for (&to, (_, d)) in asked.iter().zip(&ins) {
-                                pieces.push(match (to, &d.slot) {
-                                    (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
-                                        let step = cut(Buf::Input(0), Buf::Output)?;
-                                        let work = GpuWork {
-                                            steps: vec![Step::Kernel(step)],
-                                            ..GpuWork::of(cut_layout(r.shape, to))
-                                        };
-                                        let (r, _) = x.run(
-                                            n,
-                                            uid,
-                                            &field,
-                                            to,
-                                            work,
-                                            &[r],
-                                            &[false],
-                                            self.cancel,
-                                        )?;
-                                        Some(r)
+                                Some((_, (Slot::Host(_), ..))) => {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a device's picture was kept on the host",
+                                    ));
+                                }
+                                None => {
+                                    let mut shapes = Vec::new();
+                                    let mut residents = Vec::new();
+                                    let mut last = Vec::new();
+                                    // A packer reads its non-raster inputs (a
+                                    // geometry, a scalar) as the CPU's eval does.
+                                    for (((_, d), to), pi) in
+                                        ins.iter().zip(&asked).zip(pcx.inputs.iter_mut())
+                                    {
+                                        if to.is_none()
+                                            && let Some(v) = d.host()
+                                        {
+                                            pi.value = Some(v);
+                                        }
                                     }
-                                    (Some(_), Slot::Host(_)) | (None, _) => None,
-                                });
-                            }
-                            for (((port, d), spent), piece) in ins.iter().zip(&spent).zip(&pieces) {
-                                if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
-                                    && !d.ty().is_parameter()
-                                {
-                                    // A piece is this node's alone.
-                                    let (r, spent) =
-                                        piece.as_ref().map_or((r, *spent), |p| (p, true));
-                                    shapes.push((*port, r.shape));
-                                    residents.push(r);
-                                    last.push(spent);
+                                    let mut pieces = Vec::with_capacity(ins.len());
+                                    for (&to, (_, d)) in asked.iter().zip(&ins) {
+                                        pieces.push(match (to, &d.slot) {
+                                            (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
+                                                let step = cut(Buf::Input(0), Buf::Output)?;
+                                                let work = GpuWork {
+                                                    steps: vec![Step::Kernel(step)],
+                                                    ..GpuWork::of(cut_layout(r.shape, to))
+                                                };
+                                                let (r, _) = x.run(
+                                                    n,
+                                                    uid,
+                                                    &field,
+                                                    to,
+                                                    work,
+                                                    &[r],
+                                                    &[false],
+                                                    self.cancel,
+                                                )?;
+                                                Some(r)
+                                            }
+                                            (Some(_), Slot::Host(_)) | (None, _) => None,
+                                        });
+                                    }
+                                    for (((port, d), spent), piece) in
+                                        ins.iter().zip(&spent).zip(&pieces)
+                                    {
+                                        if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
+                                            && !d.ty().is_parameter()
+                                        {
+                                            // A piece is this node's alone.
+                                            let (r, spent) =
+                                                piece.as_ref().map_or((r, *spent), |p| (p, true));
+                                            shapes.push((*port, r.shape));
+                                            residents.push(r);
+                                            last.push(spent);
+                                        }
+                                    }
+                                    let kind = match &i.kind_of {
+                                        KindOf::Stated => &*self.g.graph.nodes[i.node].kind,
+                                        KindOf::Resolved(k) => k,
+                                    };
+                                    let Some(t) = target else {
+                                        return Err(PixlError::invariant(
+                                            &field,
+                                            "a GPU node with no device",
+                                        ));
+                                    };
+                                    // A source brings its picture at its own size.
+                                    pcx.extent = brought[n].or(ext[n]);
+                                    let gcx = GpuCx {
+                                        plan: pcx,
+                                        field: &field,
+                                        out: brought[n].unwrap_or(out),
+                                        inputs: shapes,
+                                        frames: &res.gpu_frames,
+                                        session: &t.session,
+                                        threads: threads.workers(),
+                                        cancel: self.cancel,
+                                        kept: cache.zip(first),
+                                    };
+                                    let work =
+                                        match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
+                                            GpuKernel::Work(w) => w,
+                                            GpuKernel::None(why) => {
+                                                return Err(refusal(&field, i.kind, &why.0));
+                                            }
+                                        };
+                                    keep &= !(passes[n] && work.one_pass());
+                                    let made = brought[n].unwrap_or(out);
+                                    let (r, class) = x.run(
+                                        n,
+                                        uid,
+                                        &field,
+                                        made,
+                                        work,
+                                        &residents,
+                                        &last,
+                                        self.cancel,
+                                    )?;
+                                    if let Some(k) = full_keys[n] {
+                                        let said = Said {
+                                            detail: None,
+                                            parity: class,
+                                        };
+                                        made_full = Some((k, Slot::Device(r.clone()), said));
+                                    }
+                                    (r, class)
                                 }
-                            }
-                            let kind = match &i.kind_of {
-                                KindOf::Stated => &*self.g.graph.nodes[i.node].kind,
-                                KindOf::Resolved(k) => k,
                             };
-                            let Some(t) = target else {
-                                return Err(PixlError::invariant(
-                                    &field,
-                                    "a GPU node with no device",
-                                ));
-                            };
-                            // A source brings its picture at its own size.
-                            pcx.extent = brought[n].or(ext[n]);
-                            let gcx = GpuCx {
-                                plan: pcx,
-                                field: &field,
-                                out: brought[n].unwrap_or(out),
-                                inputs: shapes,
-                                frames: &res.gpu_frames,
-                                session: &t.session,
-                                threads: threads.workers(),
-                                cancel: self.cancel,
-                                kept: cache.zip(first),
-                            };
-                            let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
-                                GpuKernel::Work(w) => w,
-                                GpuKernel::None(why) => {
-                                    return Err(refusal(&field, i.kind, &why.0));
-                                }
-                            };
-                            keep &= !(passes[n] && work.one_pass());
-                            let made = brought[n].unwrap_or(out);
-                            let (mut r, class) =
-                                x.run(n, uid, &field, made, work, &residents, &last, self.cancel)?;
                             parity = class;
                             if let (Some(own), Some(to)) = (brought[n], ext[n]) {
                                 let work = resized(
@@ -1236,8 +1299,10 @@ impl<'r> Run<'r> {
                                     Resampler::Bilinear,
                                     &field,
                                 )?;
+                                // A picture the cache keeps is not written over.
+                                let spent = [full_keys[n].is_none()];
                                 let (small, class) =
-                                    x.run(n, uid, &field, out, work, &[&r], &[true], self.cancel)?;
+                                    x.run(n, uid, &field, out, work, &[&r], &spent, self.cancel)?;
                                 r = small;
                                 parity = parity.max(class);
                             }
@@ -1278,9 +1343,34 @@ impl<'r> Run<'r> {
                                 detail: None,
                             };
                             let inputs = Inputs { items };
-                            let mut v =
-                                i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
-                            detail = ecx.detail.take();
+                            let mut v = match &full {
+                                Some((_, (Slot::Host(v) | Slot::Both(v, _), _, said))) => {
+                                    detail = said.detail.clone();
+                                    v.clone()
+                                }
+                                Some((_, (Slot::Device(_), ..))) => {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a CPU node's picture was kept on a device",
+                                    ));
+                                }
+                                None => {
+                                    let v = i
+                                        .op
+                                        .eval(&mut ecx, &inputs)
+                                        .map_err(|e| under(e, &field))?;
+                                    detail = ecx.detail.take();
+                                    if let Some(k) = full_keys[n] {
+                                        sane(&self.checks, &field, &v, brought[n], threads)?;
+                                        let said = Said {
+                                            detail: detail.clone(),
+                                            parity,
+                                        };
+                                        made_full = Some((k, Slot::Host(v.clone()), said));
+                                    }
+                                    v
+                                }
+                            };
                             if let Some(own) = brought[n] {
                                 let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
                                     return Err(PixlError::invariant(
@@ -1310,31 +1400,39 @@ impl<'r> Run<'r> {
                             Slot::Host(v)
                         }
                     };
-                    if let Some(c) = cache.filter(|_| keep) {
-                        // A device value, and a scene that holds one, is kept
-                        // once the render has passed.
-                        match holds[n] || matches!(slot, Slot::Device(_)) {
-                            true if slot.bytes() <= c.budget() => {
-                                unchecked_bytes += slot.bytes();
-                                // A host value passed `sane`.
-                                let verdict = match &slot {
-                                    Slot::Device(_) if !checks[n] => Verdict::Due,
-                                    Slot::Device(_) | Slot::Host(_) | Slot::Both(..) => {
-                                        Verdict::Passed
-                                    }
-                                };
-                                unchecked.push_back((key, slot.clone(), verdict));
-                                while unchecked_bytes > c.budget() {
-                                    let Some((_, old, _)) = unchecked.pop_front() else {
-                                        break;
+                    let said = Said {
+                        detail: detail.clone(),
+                        parity,
+                    };
+                    if let Some(c) = cache {
+                        let own = keep.then(|| (key, slot.clone(), said.clone()));
+                        for (key, slot, said) in [made_full, own].into_iter().flatten() {
+                            // A device value, and a scene that holds one, is
+                            // kept once the render has passed.
+                            match holds[n] || matches!(slot, Slot::Device(_)) {
+                                true if slot.bytes() <= c.budget() => {
+                                    unchecked_bytes += slot.bytes();
+                                    // A host value passed `sane`.
+                                    let verdict = match &slot {
+                                        Slot::Device(_) if !checks[n] => Verdict::Due,
+                                        Slot::Device(_) | Slot::Host(_) | Slot::Both(..) => {
+                                            Verdict::Passed
+                                        }
                                     };
-                                    unchecked_bytes -= old.bytes();
+                                    unchecked.push_back((key, slot, verdict, said));
+                                    while unchecked_bytes > c.budget() {
+                                        let Some((_, old, ..)) = unchecked.pop_front() else {
+                                            break;
+                                        };
+                                        unchecked_bytes -= old.bytes();
+                                    }
+                                    // Both are in memory now, not one after
+                                    // the other.
+                                    c.room(unchecked_bytes);
                                 }
-                                // Both are in memory now, not one after the other.
-                                c.room(unchecked_bytes);
+                                true => {}
+                                false => c.put(key, &slot, Verdict::Passed, said),
                             }
-                            true => {}
-                            false => c.put(key, &slot, Verdict::Passed),
                         }
                     }
                     for s in i.srcs.iter().filter(|s| s.param.is_none()) {
@@ -1344,10 +1442,15 @@ impl<'r> Run<'r> {
                             vals[m] = None;
                         }
                     }
-                    slot
+                    (slot, said)
                 }
             };
-            let made = Done { slot, key, varies };
+            let made = Done {
+                slot,
+                key,
+                varies,
+                said,
+            };
             if made.ty() != i.op.output() {
                 return Err(PixlError::invariant(
                     &field,
@@ -1416,8 +1519,8 @@ impl<'r> Run<'r> {
                 for (key, of) in &passing {
                     c.passed(key, of);
                 }
-                for (key, slot, verdict) in unchecked {
-                    c.put(key, &slot, verdict);
+                for (key, slot, verdict, said) in unchecked {
+                    c.put(key, &slot, verdict, said);
                 }
                 for (key, kept) in x.keeps.drain(..) {
                     let bytes = kept.bytes();
