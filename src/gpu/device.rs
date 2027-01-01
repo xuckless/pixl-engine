@@ -58,7 +58,7 @@ pub(crate) struct Device {
     graph_layout: wgpu::BindGroupLayout,
     graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
     /// The largest buffer a kernel may bind.
-    max_binding: u64,
+    pub(super) max_binding: u64,
     /// The longest grid side, in workgroups.
     max_groups: u32,
     /// Where a storage binding may start in a buffer (a step's words).

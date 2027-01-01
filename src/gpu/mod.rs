@@ -132,6 +132,15 @@ impl GpuSession {
     pub fn open_ms(&self) -> f64 {
         self.open_ms
     }
+
+    /// Whether the device binds `bytes` in one buffer. A build without the
+    /// `gpu` feature opens no session to ask.
+    pub(crate) fn binds(&self, bytes: u64) -> bool {
+        #[cfg(feature = "gpu")]
+        return bytes <= self.dev.max_binding;
+        #[cfg(not(feature = "gpu"))]
+        return bytes == 0;
+    }
 }
 
 #[cfg(feature = "gpu")]

@@ -768,13 +768,14 @@ impl<'r> Run<'r> {
             let pinned = cache.and_then(|c| c.pinned(uid));
             // A source that reads its whole picture anyway makes it whole,
             // under a key no asked rectangle changes: where the cache has room
-            // for it (beside its upload, on a device) and the caller's limits
-            // admit it.
+            // for it (beside its upload, on a device), the device binds it and
+            // the caller's limits admit it.
             if i.op.brings() == Brings::Whole
                 && pinned.is_none()
                 && let (Some(c), Some(all), Some(asked)) = (cache, ext[n], rect[n])
                 && all.pixels().saturating_mul(16 * (1 + usize::from(target.is_some())))
                     <= c.budget()
+                && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
                 && Cap::new(req.limits.as_ref(), &node_field(uid))
                     .check(u64::from(all.width), u64::from(all.height))
                     .is_ok()
