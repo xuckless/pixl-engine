@@ -8,6 +8,7 @@
 //! The packers are plain data transforms (no device), compiled in every
 //! build; the executor (`exec.rs`) runs them.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::exec::Resident;
@@ -2806,7 +2807,7 @@ enum InkOf<'a> {
     /// its cover.
     Painted {
         per_canvas: [f64; 2],
-        paint: &'a crate::document::VectorPaint,
+        paint: Cow<'a, crate::document::VectorPaint>,
         cover: Cover<'a>,
         geometry: Option<&'a crate::graph::Geometry>,
     },
@@ -2823,12 +2824,16 @@ impl<'a> InkJob<'a> {
         field: String,
     ) -> Result<InkJob<'a>, PixlError> {
         let made = if let NodeKind::VectorFill(n) = kind {
-            InkOf::painted(plan, n.canvas, &n.paint, Cover::Fill)
+            InkOf::painted(plan, n.canvas, Cow::Borrowed(&n.paint), Cover::Fill)
         } else if let NodeKind::VectorStroke(n) = kind {
             let cover = Cover::Stroke(&n.stroke);
-            InkOf::painted(plan, n.canvas, &n.stroke.paint, cover)
+            InkOf::painted(plan, n.canvas, Cow::Borrowed(&n.stroke.paint), cover)
         } else if let NodeKind::RampFill(n) = kind {
             InkOf::Ramp(Ramp::of(n, plan)?)
+        } else if let NodeKind::LinearGradientFill(n) = kind {
+            InkOf::painted(plan, n.canvas, Cow::Owned(n.vector_paint()), Cover::Opaque)
+        } else if let NodeKind::RadialGradientFill(n) = kind {
+            InkOf::painted(plan, n.canvas, Cow::Owned(n.vector_paint()), Cover::Opaque)
         } else {
             return Err(PixlError::invariant(&field, "no path to draw"));
         };
@@ -2860,7 +2865,7 @@ impl<'a> InkJob<'a> {
                 paint,
                 cover,
                 geometry,
-            } => (*per_canvas, *paint, cover, *geometry),
+            } => (*per_canvas, &**paint, cover, *geometry),
             InkOf::Ramp(ramp) => return Ok(ramp.ink()),
         };
         let field = self.field.as_str();
@@ -2982,7 +2987,7 @@ impl<'a> InkOf<'a> {
     fn painted(
         plan: &PlanCx<'a>,
         canvas: [u32; 2],
-        paint: &'a crate::document::VectorPaint,
+        paint: Cow<'a, crate::document::VectorPaint>,
         cover: Cover<'a>,
     ) -> InkOf<'a> {
         let geometry = match plan.value(0) {
@@ -3025,7 +3030,7 @@ fn vector(
         | crate::document::VectorPaint::RadialGradient { .. } => Vec::new(),
     };
     let job = InkJob {
-        made: InkOf::painted(&cx.plan, canvas, paint, cover),
+        made: InkOf::painted(&cx.plan, canvas, Cow::Borrowed(paint), cover),
         out: cx.out,
         field: cx.field.to_string(),
     };
@@ -3059,10 +3064,14 @@ fn vector(
 }
 
 /// Whether a composite can draw `kind` as it lays it: a fill or a stroke of a
-/// solid or a ramp, or a ramp fill. A pattern has a tile of its own to read.
+/// solid or a ramp, or a gradient over the canvas. A pattern has a tile of its
+/// own to read.
 pub(crate) fn draws_path(kind: &NodeKind) -> bool {
     use crate::document::VectorPaint;
-    if let NodeKind::RampFill(_) = kind {
+    if let NodeKind::RampFill(_)
+    | NodeKind::LinearGradientFill(_)
+    | NodeKind::RadialGradientFill(_) = kind
+    {
         return true;
     }
     let paint = if let NodeKind::VectorFill(n) = kind {
@@ -3111,12 +3120,7 @@ pub(crate) fn linear_gradient_fill(
     n: &crate::graph::nodes::document::linear_gradient_fill::LinearGradientFill,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let paint = crate::document::VectorPaint::LinearGradient {
-        stops: n.stops.clone(),
-        start: n.start,
-        end: n.end,
-    };
-    vector(cx, n.canvas, &paint, "paint", Cover::Opaque)
+    vector(cx, n.canvas, &n.vector_paint(), "paint", Cover::Opaque)
 }
 
 /// A `RampFill`'s numbers as the device reads them (`ops/ramp_parts.wgsl`).
@@ -3249,12 +3253,7 @@ pub(crate) fn radial_gradient_fill(
     n: &crate::graph::nodes::document::radial_gradient_fill::RadialGradientFill,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let paint = crate::document::VectorPaint::RadialGradient {
-        stops: n.stops.clone(),
-        centre: n.centre,
-        radius: n.radius,
-    };
-    vector(cx, n.canvas, &paint, "paint", Cover::Opaque)
+    vector(cx, n.canvas, &n.vector_paint(), "paint", Cover::Opaque)
 }
 
 #[cfg(test)]

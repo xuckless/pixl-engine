@@ -3610,7 +3610,7 @@ fn star_of(k: u32) -> VectorPath {
 }
 
 /// Sixty layers (`200 + k`: fills and strokes of path `100 + k`, every sixth a
-/// ramp fill), each laid by its composite `300 + k` over a ramp, in six
+/// ramp fill, two gradients over the canvas), each laid by its composite `300 + k` over a ramp, in six
 /// blends: some through a clip (an inverted path's alpha, two such
 /// intersected, a white layer's alpha over nothing), some as a group (`500 +
 /// k`) with a stroke (`400 + k`) on them; `plain` has no ramp fill and no
@@ -3791,6 +3791,22 @@ fn paths_request(session: &Arc<GpuSession>, plain: bool) -> (RenderRequest, Vec<
                     .to_vec(),
             });
             nodes.push(node(drawn, ramp, &[]));
+        } else if k == 7 {
+            let gradient = linear_gradient_fill::LinearGradientFill {
+                canvas: [PW, PH],
+                stops: stops.clone(),
+                start: [3.0, 5.0],
+                end: [80.0, 50.0],
+            };
+            nodes.push(node(drawn, NodeKind::LinearGradientFill(gradient), &[]));
+        } else if k == 31 {
+            let gradient = radial_gradient_fill::RadialGradientFill {
+                canvas: [PW, PH],
+                stops: stops.clone(),
+                centre: [40.0, 22.0],
+                radius: 33.0,
+            };
+            nodes.push(node(drawn, NodeKind::RadialGradientFill(gradient), &[]));
         } else {
             nodes.push(node(drawn, kind, &[("geometry", path)]));
         }

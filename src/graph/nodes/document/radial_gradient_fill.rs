@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Proxy, check_canvas, paint_image};
-use crate::document::{GradientStopPaint, ResolvedPaint, validate_stops};
+use crate::document::{GradientStopPaint, ResolvedPaint, VectorPaint, validate_stops};
 use crate::error::PixlError;
 use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -22,6 +22,16 @@ pub struct RadialGradientFill {
     pub centre: [f32; 2],
     /// Pixels, finite and above 0.
     pub radius: f32,
+}
+
+impl RadialGradientFill {
+    pub(crate) fn vector_paint(&self) -> VectorPaint {
+        VectorPaint::RadialGradient {
+            stops: self.stops.clone(),
+            centre: self.centre,
+            radius: self.radius,
+        }
+    }
 }
 
 impl Op for RadialGradientFill {

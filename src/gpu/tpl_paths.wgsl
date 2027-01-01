@@ -91,6 +91,10 @@ fn entry_at(at: u32, x: i32, y: i32, paint: bool) -> vec4<f32> {
     load_ink(at);
     lists_at = p[at + 22u];
     let q = centre / ink.per_canvas;
+    // A gradient over the canvas covers all of its picture.
+    if (ink.cover == 0u) {
+        return vec4<f32>(paint_at(q), 1.0);
+    }
     let cov = path_cover(q, u32(px), u32(py), p[at + 26u]);
     if (cov <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);

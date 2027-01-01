@@ -1143,7 +1143,8 @@ counters come back with whatever is read next, never on their own.
     `Crop` to the whole picture, a layer wholly off it), is that picture: no
     copy.
 - *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
-  solid or a ramp (a glyph outline filled is one), or a `RampFill`, that one
+  solid or a ramp (a glyph outline filled is one), or a gradient over the canvas
+  (`RampFill`, `LinearGradientFill`, `RadialGradientFill`), that one
   `Composite` alone lays as `over` on a picture, is not made by itself either,
   whether or not the render before asked for it: its report says "drawn with
   its reader". Nor is a group of them (plain composites with no mask, one of
