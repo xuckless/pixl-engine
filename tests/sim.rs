@@ -239,7 +239,9 @@ fn a_time_does_not_depend_on_what_was_asked_before() {
 }
 
 /// One particle, thrown straight up: after n steps of h it is at
-/// v·n·h − g·h²·n(n+1)/2.
+/// v·n·h − g·h²·n(n+1)/2. It is then 0.4 through its life of 1 s: its size is
+/// 0.1 − 0.08·0.4, and its colour and alpha those at the middle of the 13th
+/// of the life's 32 parts, 12.5/32 = 0.390625, times the material's.
 #[test]
 fn a_thrown_particle_follows_its_parabola() {
     let thrown = Particles {
@@ -249,30 +251,57 @@ fn a_thrown_particle_follows_its_parabola() {
             rate: 0.0,
             spread_degrees: 0.0,
             speed: [3.0, 3.0],
-            lifetime: [100.0, 100.0],
+            lifetime: [1.0, 1.0],
         },
         forces: vec![Force::Gravity {
             acceleration: [0.0, -10.0, 0.0],
         }],
         colliders: Vec::new(),
+        material: MaterialSpec {
+            base_colour: [0.5, 1.0, 1.0],
+            alpha: 0.8,
+            ..MATERIAL
+        },
+        life: Life {
+            size: [0.1, 0.02],
+            colour: [[1.0, 0.5, 0.25], [0.0, 0.5, 0.75]],
+            alpha: [1.0, 0.0],
+        },
         ..particles()
     };
-    let scene = at(&NodeKind::Particles(thrown), seconds(1, 2), 1, None);
+    let scene = at(&NodeKind::Particles(thrown), seconds(2, 5), 1, None);
     let SceneContent::Mesh { geometry, .. } = &scene.nodes[0].content else {
         panic!("no mesh");
     };
     let n = geometry.positions.len() as f32;
     let middle = [0, 1, 2].map(|c| geometry.positions.iter().map(|p| p[c]).sum::<f32>() / n);
-    let height = 3.0 * 0.5 - 10.0 * 1e-4 * 50.0 * 51.0 / 2.0;
+    let height = 3.0 * 0.4 - 10.0 * 1e-4 * 40.0 * 41.0 / 2.0;
     assert!(middle[0].abs() < 1e-6 && middle[2].abs() < 1e-6);
     assert!(
         (middle[1] - height).abs() < 1e-5,
         "{middle:?}, not {height}"
     );
+    for c in 0..3 {
+        let along = || geometry.positions.iter().map(|p| p[c]);
+        let wide = along().fold(f32::MIN, f32::max) - along().fold(f32::MAX, f32::min);
+        assert!((wide - 0.068).abs() < 1e-5, "axis {c} is {wide} wide");
+    }
+    let seen = &scene.materials[0];
+    let got = [
+        seen.base_colour[0],
+        seen.base_colour[1],
+        seen.base_colour[2],
+        seen.alpha,
+    ];
+    // 0.5·(1 − t), 0.5, 0.25 + 0.5·t and 0.8·(1 − t).
+    for (g, w) in got.iter().zip([0.3046875, 0.5, 0.4453125, 0.4875]) {
+        assert!((g - w).abs() < 1e-6, "{got:?}");
+    }
 }
 
 /// A hanging sheet whose threads give nothing is as long as it was, and one
-/// that nothing pushes does not move.
+/// that nothing pushes does not move. One that nothing holds falls as one
+/// point does: after n substeps of h it is g·h²·n(n+1)/2 lower.
 #[test]
 fn cloth_hangs_at_its_length() {
     let mesh = |c: Cloth, t: Time| {
@@ -295,6 +324,30 @@ fn cloth_hangs_at_its_length() {
             assert!((a[c] - b[c]).abs() < 1e-5, "{a:?} moved to {b:?}");
         }
     }
+    let falling = |pins| Cloth {
+        pins,
+        substeps: 4,
+        forces: vec![Force::Gravity {
+            acceleration: [0.0, -10.0, 0.0],
+        }],
+        ..cloth()
+    };
+    // 50 steps of 4: n = 200, h = 0.0025.
+    let fallen = 10.0 * 0.0025 * 0.0025 * 200.0 * 201.0 / 2.0;
+    let free = mesh(falling(Pins::Free), seconds(1, 2));
+    for (i, p) in free.positions.iter().enumerate() {
+        let rest = [
+            (i % 17) as f32 / 16.0 - 0.5,
+            0.5 - (i / 17) as f32 / 16.0,
+            0.0,
+        ];
+        for (c, want) in [rest[0], rest[1] - fallen, rest[2]].iter().enumerate() {
+            assert!((p[c] - want).abs() < 1e-5, "point {i} at {p:?}");
+        }
+    }
+    let held = mesh(falling(Pins::TopCorners), seconds(1, 2));
+    assert_eq!(held.positions[0], [-0.5, 0.5, 0.0]);
+    assert_eq!(held.positions[16], [0.5, 0.5, 0.0]);
 }
 
 /// Warm smoke rises: the middle of what is seen climbs.
@@ -318,6 +371,67 @@ fn warm_smoke_rises() {
     };
     let (early, late) = (middle(seconds(1, 10)), middle(seconds(8, 10)));
     assert!(late > early + 1.0, "from {early} to {late} rows");
+}
+
+/// With nothing to move it, a cell gains its source's amount each step and
+/// keeps e^(−fade·h) of what it has: after n steps of h it holds
+/// a·h·Σ e^(−j·fade·h), j = 1..=n, times the source's smoothstep falloff (1 at
+/// its middle, ½ half way out). It is seen as 1 − e^(−depth·cell), depth the
+/// absorptions times smoke and heat, coloured by their shares of the depth.
+#[test]
+fn still_gas_gains_its_source_and_fades_at_its_rates() {
+    let still = Fluid {
+        cells: [5, 5, 1],
+        sources: vec![FluidSource {
+            centre: [0.0; 3],
+            radius: 0.2,
+            smoke: 20.0,
+            heat: 10.0,
+            velocity: [0.0; 3],
+        }],
+        lift: 0.0,
+        weight: 0.0,
+        swirl: 0.0,
+        fade: 2.0,
+        cooling: 4.0,
+        look: FluidLook {
+            colour: [0.5, 0.25, 0.125],
+            absorption: 3.0,
+            flame: Flame::Lit {
+                colour: [4.0, 1.0, 0.0],
+                absorption: 1.0,
+            },
+            resampler: Resampler::Bilinear,
+        },
+        ..fluid()
+    };
+    let scene = at(&NodeKind::Fluid(still), seconds(1, 2), 1, None);
+    let SceneContent::ImagePlane(p) = &scene.nodes[0].content else {
+        panic!("no slice");
+    };
+    let rgb = p.image.rgb.cpu().unwrap();
+    let alpha = p.image.alpha.as_ref().unwrap().cpu().unwrap();
+    let held = |rate: f64, fade: f64| {
+        (1..=50)
+            .map(|j| rate * 0.01 * (-fade * 0.01 * f64::from(j)).exp())
+            .sum::<f64>()
+    };
+    let (smoke, fire) = (3.0 * held(20.0, 2.0), held(10.0, 4.0));
+    let share = fire / (smoke + fire);
+    // The middle, the cell beside it and the corner.
+    for (i, falloff) in [(12, 1.0), (13, 0.5), (7, 0.5), (0, 0.0)] {
+        let seen = 1.0 - (-(smoke + fire) * falloff * 0.1).exp();
+        assert!((f64::from(alpha[i]) - seen).abs() < 1e-5, "cell {i}");
+        if falloff > 0.0 {
+            for (c, (cold, hot)) in [(0.5, 4.0), (0.25, 1.0), (0.125, 0.0)].iter().enumerate() {
+                let want = cold + (hot - cold) * share;
+                assert!(
+                    (f64::from(rgb[i * 3 + c]) - want).abs() < 1e-5,
+                    "cell {i} channel {c}"
+                );
+            }
+        }
+    }
 }
 
 /// A step of a million seconds owes ten million million births: only the one

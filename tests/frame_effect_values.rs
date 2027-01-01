@@ -60,6 +60,19 @@ fn red(
     pixels: &[(&str, Arc<CallerPixels>)],
     roi: Option<Rect>,
 ) -> Result<Vec<f32>, PixlError> {
+    Ok(rgb(nodes, out, pixels, roi)?
+        .into_iter()
+        .step_by(3)
+        .collect())
+}
+
+/// Node `out`'s colour over `roi`.
+fn rgb(
+    nodes: Vec<Node>,
+    out: u64,
+    pixels: &[(&str, Arc<CallerPixels>)],
+    roi: Option<Rect>,
+) -> Result<Vec<f32>, PixlError> {
     let report = render(RenderRequest {
         graph: Graph {
             nodes,
@@ -95,7 +108,7 @@ fn red(
         },
     })?;
     match &report.outputs[0].1 {
-        Value::Image(i) => Ok(i.rgb.cpu()?.iter().step_by(3).copied().collect()),
+        Value::Image(i) => Ok(i.rgb.cpu()?.to_vec()),
         other => panic!("expected an image, got {other:?}"),
     }
 }
@@ -178,12 +191,73 @@ fn a_glow_of_a_flat_picture_screens_it_with_itself() {
     close(&effect(glow, &grey, None).unwrap(), &[0.6; 63], "glow");
 }
 
-/// SplitMix64 of a pixel's index, as `BlendMode::Dissolve` states it.
-fn dissolve_fraction(pixel: u64) -> f32 {
-    let mut z = pixel.wrapping_add(0x9E37_79B9_7F4A_7C15);
+/// SplitMix64 (Steele, Lea and Flood 2014).
+fn split_mix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((z ^ (z >> 31)) >> 40) as f32 / (1u32 << 24) as f32
+    z ^ (z >> 31)
+}
+
+/// SplitMix64 of a pixel's index, as `BlendMode::Dissolve` states it.
+fn dissolve_fraction(pixel: u64) -> f32 {
+    (split_mix(pixel) >> 40) as f32 / (1u32 << 24) as f32
+}
+
+/// The frame effects' key of several numbers: SplitMix64 folded over them.
+fn key(parts: &[u64]) -> u64 {
+    parts.iter().fold(0x2545_f491_4f6c_dd1d, |h, p| {
+        split_mix(h ^ split_mix(*p))
+    })
+}
+
+/// A number's draw in `0..1`: the top 53 bits of its SplitMix64.
+fn fraction(x: u64) -> f64 {
+    (split_mix(x) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// At a pixel on every octave's lattice (cell `scale / 2^k`) the noise is the
+/// octaves' lattice values, weighted by `gain^k` and normalised; half way
+/// between two lattice points it is their mean. It multiplies the colour.
+#[test]
+fn fractal_noise_is_its_lattice_values_weighted_by_the_gain() {
+    let flat = picture(9, 9, |_, _| 0.8);
+    let noise = json!({"FractalNoise": {"seed": 11, "octaves": 2, "scale": 4.0, "gain": 0.5,
+        "animation": "Still"}});
+    let got = effect(noise, &flat, None).unwrap();
+    let lattice = |octave: u64, x: u64, y: u64| fraction(key(&[key(&[11, octave]), x, y]));
+    let both = |first: f64, x: u64, y: u64| ((first + 0.5 * lattice(1, x / 2, y / 2)) / 1.5) * 0.8;
+    for (x, y) in [(0, 0), (4, 0), (8, 4), (4, 8)] {
+        let want = both(lattice(0, x / 4, y / 4), x, y) as f32;
+        close(&[got[(y * 9 + x) as usize]], &[want], "a lattice point");
+    }
+    let mean = (lattice(0, 0, 0) + lattice(0, 1, 0)) / 2.0;
+    close(&[got[2]], &[both(mean, 2, 0) as f32], "half way");
+}
+
+/// Row y glitches when its draw is under `amount`, shifts by up to width/8
+/// (wrapped) and reads red and blue `round(amount·width/16)` either side.
+#[test]
+fn a_glitched_row_is_shifted_and_split_and_a_clean_one_is_left() {
+    let ramp = picture(32, 16, |x, _| x as f32 / 32.0);
+    let glitch = json!({"Glitch": {"amount": 0.5, "seed": 7}});
+    let nodes = vec![source(1, "a"), node(2, glitch, &[("image", 1)])];
+    let got = rgb(nodes, 2, &[("a", ramp)], None).unwrap();
+    let want: Vec<f32> = (0..16u64)
+        .flat_map(|y| {
+            let on = fraction(key(&[7, y])) < 0.5;
+            let u = fraction(key(&[7, 0x676c_6974, y]));
+            let (shift, split) = if on {
+                (((u - 0.5) * 8.0).round() as i64, 1)
+            } else {
+                (0, 0)
+            };
+            (0..32i64).flat_map(move |x| {
+                [-split, 0, split].map(|d| (x - shift + d).rem_euclid(32) as f32 / 32.0)
+            })
+        })
+        .collect();
+    close(&got, &want, "glitch");
 }
 
 /// An Adjustment's own Dissolve is each pixel's choice, not a mix, and a
