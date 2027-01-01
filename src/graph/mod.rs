@@ -385,6 +385,8 @@ pub struct EvalCx<'a> {
     pub plan: PlanCx<'a>,
     /// The caller's cache, where a simulation keeps its states.
     pub(crate) cache: Option<&'a RenderCache>,
+    /// The first raster input's key, for a node that keeps values of its own.
+    pub(crate) under: Option<NodeKey>,
     pub(crate) checks: &'a Checks,
     /// One line the node may leave for its [`NodeReport`].
     pub detail: Option<String>,

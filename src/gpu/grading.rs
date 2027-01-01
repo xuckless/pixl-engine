@@ -467,6 +467,7 @@ impl<'a> Grading<'a, '_> {
             Buf::Upload(k) => Buf::Upload(uploads + k),
             Buf::Input(k) => inputs[k].1.clone(),
             Buf::Frame(f) => Buf::Frame(f),
+            Buf::Held(r) => Buf::Held(r),
         };
         self.work
             .steps
@@ -487,6 +488,7 @@ impl<'a> Grading<'a, '_> {
                     ..h
                 }),
                 Step::Line(line) => Step::Line(line),
+                Step::Keep(b, key) => Step::Keep(here(b), key),
             }));
         Ok((out, shape))
     }

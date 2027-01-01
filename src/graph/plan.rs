@@ -1012,6 +1012,8 @@ impl<'r> Run<'r> {
                         res,
                         req.limits.as_ref(),
                     );
+                    let first = i.srcs.iter().find(|s| s.param.is_none());
+                    let first = first.map(|s| keys[idx[&s.from]].0);
                     // A step of a pass is no value to keep.
                     let mut keep = !step_of_a_stack[n];
                     let slot = match (device, exec.as_mut()) {
@@ -1095,6 +1097,7 @@ impl<'r> Run<'r> {
                                 session: &t.session,
                                 threads: threads.workers(),
                                 cancel: self.cancel,
+                                kept: cache.zip(first),
                             };
                             let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
                                 GpuKernel::Work(w) => w,
@@ -1153,6 +1156,7 @@ impl<'r> Run<'r> {
                                 limits: req.limits.as_ref(),
                                 plan: pcx,
                                 cache,
+                                under: first,
                                 checks: &self.checks,
                                 detail: None,
                             };
@@ -1285,6 +1289,10 @@ impl<'r> Run<'r> {
             if let Some(c) = cache {
                 for (key, slot) in unchecked {
                     c.put(key, &slot);
+                }
+                for (key, kept) in x.keeps.drain(..) {
+                    let bytes = kept.bytes();
+                    c.put_state(key, Arc::new(kept), bytes);
                 }
             }
             for (n, line) in x.details {

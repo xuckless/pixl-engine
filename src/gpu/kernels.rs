@@ -16,6 +16,7 @@ use super::spec::{
     PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler,
     TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
+use super::exec::Resident;
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
 use crate::color::cms::{self, AnalyticParts};
@@ -31,7 +32,9 @@ use crate::graph::nodes::pipeline::{SourceColour, carried, source_primaries};
 use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
-use crate::graph::{ColourState, Frame, ImagePlanes, PlanCx, PlaneRole, Rect, Referred};
+use crate::graph::{
+    ColourState, Frame, ImagePlanes, NodeKey, PlanCx, PlaneRole, Rect, Referred, RenderCache,
+};
 use crate::limits::Cap;
 use crate::metadata::Meta;
 
@@ -199,6 +202,9 @@ pub struct GpuCx<'a> {
     /// runs on the host (a learned demosaic).
     pub threads: usize,
     pub cancel: Cancel<'a>,
+    /// The caller's cache and the first raster input's key, for a node that
+    /// keeps values of its own (a retouch).
+    pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
 }
 
 impl GpuCx<'_> {
@@ -282,6 +288,8 @@ pub enum Buf {
     Upload(usize),
     /// A caller's frame, read as its raw words.
     Frame(Arc<GpuFrame>),
+    /// A value the caller's cache holds for the node.
+    Held(Arc<Resident>),
 }
 
 /// How many threads a dispatch runs.
@@ -323,6 +331,9 @@ pub enum Step {
     Host(HostStep),
     /// A line of the node's report, known when planned.
     Line(String),
+    /// The buffer as it stands is checked, and kept in the caller's cache
+    /// under the key once the render has passed. Nothing writes it after.
+    Keep(Buf, NodeKey),
 }
 
 /// A part of a node's work that is serial by nature, run on the caller's
@@ -428,7 +439,7 @@ impl GpuWork {
                         .iter()
                         .all(|s| matches!(s.kernel.way(), Way::Pixel(_)))
             }
-            Step::Kernel(_) | Step::Host(_) | Step::Line(_) => false,
+            Step::Kernel(_) | Step::Host(_) | Step::Line(_) | Step::Keep(..) => false,
         })
     }
 
