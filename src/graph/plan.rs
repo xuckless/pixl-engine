@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::cache::Verdict;
 use super::curve::{self, Curve};
 use super::kind::Written;
 use super::nodes::document::path_ink;
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::cancel::Cancel;
 use crate::error::PixlError;
-use crate::gpu::exec::{Exec, Slot, Transfer, validation_on};
+use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, grades, refusal, resized,
 };
@@ -832,7 +833,7 @@ impl<'r> Run<'r> {
             })
             .collect();
         let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
-        let mut hits: Vec<Option<Slot>> = Vec::with_capacity(len);
+        let mut hits: Vec<Option<(Slot, Verdict)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let (uid, t) = i.at;
             let inputs: Vec<(usize, (NodeKey, bool))> = i
@@ -903,7 +904,7 @@ impl<'r> Run<'r> {
             hits.push(
                 cache
                     .and_then(|c| c.get(&key))
-                    .or(pinned.map(|(v, _)| Slot::Host(v))),
+                    .or(pinned.map(|(v, _)| (Slot::Host(v), Verdict::Passed))),
             );
             keys.push((key, varies));
         }
@@ -955,15 +956,13 @@ impl<'r> Run<'r> {
                     })
             })
             .collect();
-        // Which nodes' outputs are CHECKed on the device: every node when
-        // validation is on, or with a cache every one it may keep (a later
-        // render may ask for it, and a hit is not checked again); otherwise only a wanted
-        // output, or one a CPU node reads back (that node's `host` then runs the checks so far,
-        // and the render's end runs the wanted ones).
+        // Which nodes' outputs are CHECKed on the device as they are made, with
+        // or without a cache: every node when validation is on; otherwise only a
+        // wanted output, or one a CPU node reads back (that node's `host` then
+        // runs the checks so far, and the render's end runs the wanted ones). A
+        // value kept unchecked is checked by the first render that reads it.
         let checks: Vec<bool> = if validation_on() {
             vec![true; len]
-        } else if cache.is_some() {
-            step_of_a_stack.iter().map(|step| !step).collect()
         } else {
             let mut check = vec![false; len];
             for w in &wanted {
@@ -981,14 +980,16 @@ impl<'r> Run<'r> {
         // The device's executor, when the placement names one: its
         // counters, one pair a node.
         let mut exec = match target {
-            Some(t) => Some(Exec::new(&t.session, checks)?),
+            Some(t) => Some(Exec::new(&t.session, checks.clone())?),
             None => None,
         };
         // Device values for the cache, held back until the checks and counts
         // that can refuse them have been read; only as many as its budget
         // keeps.
-        let mut unchecked: VecDeque<(NodeKey, Slot)> = VecDeque::new();
+        let mut unchecked: VecDeque<(NodeKey, Slot, Verdict)> = VecDeque::new();
         let mut unchecked_bytes = 0;
+        // Cached device values checked in this render, marked once it passes.
+        let mut passing: Vec<(NodeKey, Resident)> = Vec::new();
         self.cancel.plan(len as u64);
         let threads = &req.threads;
         let mut vals: Vec<Option<Done>> = vec![None; len];
@@ -1014,9 +1015,23 @@ impl<'r> Run<'r> {
                     self.cancel.step();
                     continue;
                 }
-                (Some(slot), _) => {
+                (Some((slot, verdict)), readers) => {
                     if trim[n].is_some() {
                         rect[n] = slot.rect();
+                    }
+                    // Checked before its first reader's work is recorded.
+                    if verdict == Verdict::Due && readers > 0 {
+                        let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (&slot, exec.as_mut())
+                        else {
+                            return Err(PixlError::invariant(
+                                &field,
+                                "an unchecked value with no device",
+                            ));
+                        };
+                        x.check((n, uid), r, &field)?;
+                        let samples = r.shape.layout.samples(r.pixels());
+                        self.checks.device(&field, samples as usize, started);
+                        passing.push((key, r.clone()));
                     }
                     slot
                 }
@@ -1046,7 +1061,8 @@ impl<'r> Run<'r> {
                                     let moved = x.transfers.len();
                                     x.resident(s.from.0, &mut d.slot)?;
                                     if let Some(c) = cache.filter(|_| x.transfers.len() > moved) {
-                                        c.put(d.key, &d.slot);
+                                        // Only a value from the host moves.
+                                        c.put(d.key, &d.slot, Verdict::Passed);
                                     }
                                 }
                             }
@@ -1300,9 +1316,16 @@ impl<'r> Run<'r> {
                         match holds[n] || matches!(slot, Slot::Device(_)) {
                             true if slot.bytes() <= c.budget() => {
                                 unchecked_bytes += slot.bytes();
-                                unchecked.push_back((key, slot.clone()));
+                                // A host value passed `sane`.
+                                let verdict = match &slot {
+                                    Slot::Device(_) if !checks[n] => Verdict::Due,
+                                    Slot::Device(_) | Slot::Host(_) | Slot::Both(..) => {
+                                        Verdict::Passed
+                                    }
+                                };
+                                unchecked.push_back((key, slot.clone(), verdict));
                                 while unchecked_bytes > c.budget() {
-                                    let Some((_, old)) = unchecked.pop_front() else {
+                                    let Some((_, old, _)) = unchecked.pop_front() else {
                                         break;
                                     };
                                     unchecked_bytes -= old.bytes();
@@ -1311,7 +1334,7 @@ impl<'r> Run<'r> {
                                 c.room(unchecked_bytes);
                             }
                             true => {}
-                            false => c.put(key, &slot),
+                            false => c.put(key, &slot, Verdict::Passed),
                         }
                     }
                     for s in i.srcs.iter().filter(|s| s.param.is_none()) {
@@ -1390,8 +1413,11 @@ impl<'r> Run<'r> {
             x.finish()?;
             // Everything is submitted and has passed: other renders may see it.
             if let Some(c) = cache {
-                for (key, slot) in unchecked {
-                    c.put(key, &slot);
+                for (key, of) in &passing {
+                    c.passed(key, of);
+                }
+                for (key, slot, verdict) in unchecked {
+                    c.put(key, &slot, verdict);
                 }
                 for (key, kept) in x.keeps.drain(..) {
                     let bytes = kept.bytes();

@@ -179,7 +179,9 @@ anything upstream varies. A resource key is hashed, not what it holds: a
 changed still, file or picture needs a new key. A GPU frame is the
 exception, known by itself, so one key may name each video frame in turn.
 A value made on a GPU is kept only once the whole render's checks and
-counts have passed. A node may keep values of its own in the same budget and
+counts have passed, and says whether it was itself checked ("Checks.", below):
+one that was not is checked by the first render that reads it from the cache,
+and marked checked once that render passes. A node may keep values of its own in the same budget and
 eviction: a simulation its states, `Retouch` the picture after its first steps
 ([geometry.md](geometry.md#retouch-srcretouch)).
 
@@ -932,12 +934,16 @@ and its line in `node_kinds!` names the packer: `Kind(Payload) =>
 crate::gpu::kernels::packer`. A line with no packer is `GpuKernel::None`.
 `NodeKind::gpu_coverage()` lists them.
 
-**Checks.** After every GPU node, the float check runs on the device:
-the `check` reduce writes the first sample that is not a number (or an
-alpha or coverage sample outside `0..=1`) into the node's counter. The
-counters are read before any readback and at the end. The first bad node
-in evaluation order fails the render with `Invariant` naming
-`nodes[<uid>]`.
+**Checks.** The float check runs on the device: the `check` reduce writes the
+first sample that is not a number (or an alpha or coverage sample outside
+`0..=1`) into the node's counter. With or without a cache, it runs after a GPU
+node whose output is wanted or read back by a CPU node, and after every GPU
+node when validation is on. A value a node keeps of its own is checked when
+made. A cached device value that was not checked is checked, under the node
+that reads it from the cache, before its first reader, in the first render that
+reads it; a bad one stays unchecked, so every later reader is refused too. The
+counters are read before any readback and at the end. The first bad node in
+evaluation order fails the render with `Invariant` naming `nodes[<uid>]`.
 
 **Parity** (`parity.rs`): `parity(request, gpu_placement)` renders on
 `Cpu` and on the GPU and compares every raster output: absolute error at

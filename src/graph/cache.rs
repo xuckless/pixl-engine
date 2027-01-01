@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 
 use super::{Rect, RenderSpan, Resources, Uid, Value};
-use crate::gpu::exec::Slot;
+use crate::gpu::exec::{Resident, Slot};
 use crate::time::{Rational, Time};
 
 /// A Merkle key over a node instance: SHA-256 of its kind name, its
@@ -167,12 +167,22 @@ impl Inner {
     }
 }
 
+/// Whether a kept output has passed the check (Pass 98). A value on the host
+/// was checked when it was made; one a device made and no render has checked is
+/// checked by the first render that reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Passed,
+    /// A device value nobody has checked.
+    Due,
+}
+
 /// What an entry holds.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 enum Held {
-    /// A node's output.
-    Output(Slot),
+    /// A node's output, and whether it has been checked.
+    Output(Slot, Verdict),
     /// A simulation's state after a step (`nodes::sim`), typed by its node.
     State(Arc<dyn Any + Send + Sync>),
 }
@@ -283,9 +293,9 @@ impl RenderCache {
         self.lock().pins.get(&uid).cloned()
     }
 
-    pub(crate) fn get(&self, key: &NodeKey) -> Option<Slot> {
+    pub(crate) fn get(&self, key: &NodeKey) -> Option<(Slot, Verdict)> {
         match self.held(key)? {
-            Held::Output(slot) => Some(slot),
+            Held::Output(slot, verdict) => Some((slot, verdict)),
             Held::State(_) => None,
         }
     }
@@ -294,7 +304,7 @@ impl RenderCache {
     pub(crate) fn state(&self, key: &NodeKey) -> Option<Arc<dyn Any + Send + Sync>> {
         match self.held(key)? {
             Held::State(state) => Some(state),
-            Held::Output(_) => None,
+            Held::Output(..) => None,
         }
     }
 
@@ -318,8 +328,22 @@ impl RenderCache {
 
     /// Keep `value` under `key`, evicting the least recently used entries
     /// to fit; a value larger than the whole budget is not kept.
-    pub(crate) fn put(&self, key: NodeKey, value: &Slot) {
-        self.keep(key, Held::Output(value.clone()), value.bytes());
+    pub(crate) fn put(&self, key: NodeKey, value: &Slot, verdict: Verdict) {
+        self.keep(key, Held::Output(value.clone(), verdict), value.bytes());
+    }
+
+    /// `of`, the device value kept under `key`, has passed its check. Nothing
+    /// where the entry has gone or holds another buffer; its age and bytes
+    /// stay.
+    pub(crate) fn passed(&self, key: &NodeKey, of: &Resident) {
+        if let Some(Entry {
+            value: Held::Output(Slot::Device(r) | Slot::Both(_, r), verdict),
+            ..
+        }) = self.lock().map.get_mut(key)
+            && Arc::ptr_eq(&r.buffer, &of.buffer)
+        {
+            *verdict = Verdict::Passed;
+        }
     }
 
     /// Keep a simulation's state of `bytes` bytes, as [`Self::put`] does.

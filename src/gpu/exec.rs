@@ -184,7 +184,7 @@ impl Resident {
         self.buffer.held_bytes() as usize
     }
 
-    fn pixels(&self) -> u64 {
+    pub(crate) fn pixels(&self) -> u64 {
         self.shape.rect.pixels() as u64
     }
 
@@ -457,10 +457,10 @@ pub(crate) struct Exec {
     flags: Arc<GpuBuffer>,
     pub(crate) transfers: Vec<Transfer>,
     checked: Vec<(usize, Uid, Shape)>,
-    /// Per node (in evaluation order): its output is CHECKed on the device.
-    /// The caller computes it where wanted outputs and CPU consumers are
-    /// known; without validation it names only those, with validation
-    /// every node.
+    /// Per node (in evaluation order): its output is CHECKed on the device
+    /// when made. The caller computes it where wanted outputs and CPU
+    /// consumers are known; without validation it names only those, with
+    /// validation every node.
     checks: Vec<bool>,
     /// The counts still on the device.
     pending: Vec<Pending>,
@@ -883,7 +883,8 @@ impl Exec {
                         buffer: buffer.clone(),
                         shape,
                     };
-                    self.check((n, uid), &kept, &tmp, field)?;
+                    // Checked when made: its reader takes it as it is.
+                    self.check((n, uid), &kept, field)?;
                     self.keeps.push((key, kept));
                 }
             }
@@ -898,24 +899,23 @@ impl Exec {
                 line: Box::new(move |w| (c.line)(w).map(Some).map_err(|e| under(e, &field))),
             });
         }
-        self.check((n, uid), &dst, &tmp, field)?;
+        if self.checks.get(n) == Some(&true) {
+            self.check((n, uid), &dst, field)?;
+        }
         Ok((dst, parity))
     }
 
-    /// The check (Pass 98) of `of`, made by node `n`, on the device, into
-    /// that node's counter: only where the node's flag says its output is
-    /// wanted, kept or read back by a CPU node (every node, when validation
-    /// is on).
-    fn check(
+    /// The check (Pass 98) of `of`, node `n`'s value, on the device, into that
+    /// node's counter: recorded here, read by [`Exec::finish`] or the next
+    /// readback.
+    pub(crate) fn check(
         &mut self,
         (n, uid): (usize, Uid),
         of: &Resident,
-        tmp: &Arc<GpuBuffer>,
         field: &str,
     ) -> Result<(), PixlError> {
-        if !self.checks.get(n).copied().unwrap_or(false) {
-            return Ok(());
-        }
+        // The kernel uses no scratch; its layout binds one.
+        let tmp = self.rec.alloc(1, "scratch")?;
         let pixels = of.pixels();
         let samples = of.shape.layout.samples(pixels);
         let mut words = vec![samples as u32];
@@ -936,7 +936,7 @@ impl Exec {
             words,
             dst: dev::Bound::Value(&of.buffer),
             sources: [None, None, None],
-            tmp,
+            tmp: &tmp,
             flags: &self.flags,
         })?;
         self.checked.push((n, uid, of.shape));

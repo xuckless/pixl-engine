@@ -2530,6 +2530,103 @@ fn a_cached_value_is_not_written_over() {
     assert!(hits.contains(&true), "{hits:?}");
 }
 
+/// Whether this build checks every GPU node as it is made: `device`'s
+/// validation gate, restated.
+fn validated() -> bool {
+    cfg!(debug_assertions) || std::env::var("PIXL_GPU_VALIDATE").as_deref() == Ok("1")
+}
+
+/// Node 2, a solid of 4.0 and alpha `alpha` with `weight` of its red and of its
+/// green mixed into red, laid at `opacity` over 0.25 by node 4.
+fn graded_layer(weight: f32, alpha: f32, opacity: f32) -> Vec<Node> {
+    let mixer = GradeOp::ChannelMixer(ChannelMixer {
+        red: Rgb {
+            r: weight,
+            g: weight,
+            b: 0.0,
+        },
+        ..ChannelMixer::IDENTITY
+    });
+    vec![
+        solid_node(1, [4.0; 3], alpha, sdr()),
+        node(
+            2,
+            NodeKind::GradeOps(grade_ops::GradeOps {
+                space: GradeSpace::LinearWorking,
+                ops: vec![mixer],
+            }),
+            &[("image", 1)],
+        ),
+        solid_node(3, [0.25; 3], 1.0, sdr()),
+        node(
+            4,
+            NodeKind::Composite(composite::Composite {
+                blend: Blend {
+                    mode: BlendMode::Normal,
+                    space: GradeSpace::LinearWorking,
+                },
+                opacity,
+            }),
+            &[("under", 3), ("over", 2)],
+        ),
+    ]
+}
+
+/// A value kept unchecked is checked by the first render that reads it from the
+/// cache, and by no later one.
+#[test]
+fn a_cached_value_is_checked_once() {
+    let Some(s) = open() else { return };
+    let cache = RenderCache::new(1 << 24);
+    let grade = format!("nodes[{}]", Uid(2));
+    // Whether node 2 was a hit, and the checks it had.
+    let run = |opacity: f32| {
+        let nodes = graded_layer(0.5, 1.0, opacity);
+        let mut req = request_at(graph(nodes, 4), on(&s), Time::ZERO);
+        req.cache = Some(cache.clone());
+        let report = pixl_engine::graph::render(req).expect("renders");
+        (
+            report.nodes.iter().any(|n| n.uid == Uid(2) && n.cache_hit),
+            report.checks.iter().filter(|c| c.stage == grade).count(),
+        )
+    };
+    // Made: every node a GPU makes is reported.
+    assert_eq!(run(0.5), (false, 1));
+    // Another layer over the same grade: its first reader from the cache.
+    assert_eq!(run(0.25), (true, usize::from(!validated())));
+    assert_eq!(run(0.75), (true, 0));
+}
+
+/// A bad value kept by a render whose output hides it is refused by each render
+/// that reads it from the cache.
+#[test]
+fn a_bad_cached_value_is_refused_when_read() {
+    let Some(s) = open() else { return };
+    let cache = RenderCache::new(1 << 24);
+    // 3e38 × 4 is infinite; a clear layer lays none of it.
+    let run = |out: u64| {
+        let nodes = graded_layer(3e38, 0.0, 0.5);
+        let mut req = request_at(graph(nodes, out), on(&s), Time::ZERO);
+        req.cache = Some(cache.clone());
+        pixl_engine::graph::render(req)
+    };
+    let refused = |out: u64| match run(out) {
+        Err(PixlError::Invariant { stage, .. }) => {
+            assert_eq!(stage, format!("nodes[{}]", Uid(2)))
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("node {out} renders an infinity"),
+    };
+    // With validation on, the render that makes it refuses it.
+    if validated() {
+        refused(4);
+        return;
+    }
+    run(4).expect("hidden under a clear layer");
+    refused(2);
+    refused(2);
+}
+
 /// A render refused by what its counts say is not kept: the same request is
 /// refused again, not answered from the cache.
 #[test]
