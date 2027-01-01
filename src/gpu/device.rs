@@ -10,9 +10,12 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 use super::card::{self, Card, Targets};
-use super::kernels::PathStep;
+use super::kernels::{Layer, PathStep, Source};
 use super::mirror::{self, Pipe};
-use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
+use super::spec::{
+    self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
+    Template,
+};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Step, Then, Touch, Way, grid, reword,
@@ -30,6 +33,9 @@ const SPARE_MAX_BYTES: u64 = 256 << 20;
 /// Each family's storage bindings from 0: which are read-only.
 const GRADE_READ_ONLY: [bool; 8] = [true, false, true, false, false, false, false, false];
 const GRAPH_READ_ONLY: [bool; 7] = [true, false, true, true, true, false, false];
+/// The stamps': its words, the picture, [`STAMP_SOURCES`] to read.
+const TILES_READ_ONLY: [bool; 2 + STAMP_SOURCES] =
+    [true, false, true, true, true, true, true, true];
 
 /// Whether wgpu validation scopes wrap GPU work: in a debug build, or when
 /// `PIXL_GPU_VALIDATE=1` is set in the environment (read once).
@@ -57,6 +63,8 @@ pub(crate) struct Device {
     /// The graph family's layout (7 storage buffers) and each spec's entry
     /// points.
     graph_layout: wgpu::BindGroupLayout,
+    /// The stamps' own layout ([`Family::Tiles`]).
+    tiles_layout: wgpu::BindGroupLayout,
     graph: Vec<(&'static OpSpec, &'static str, wgpu::ComputePipeline)>,
     /// The render pipeline ([`card`]) and the longest side of its targets.
     card: Card,
@@ -293,6 +301,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     };
     let grade_layout = layout_of(&GRADE_READ_ONLY);
     let graph_layout = layout_of(&GRAPH_READ_ONLY);
+    let tiles_layout = layout_of(&TILES_READ_ONLY);
     let pipelines = |(layout, read_only): (&wgpu::BindGroupLayout, &[bool]),
                      source: &str,
                      label: &str,
@@ -347,7 +356,10 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let mut graph = Vec::new();
     for s in GRAPH_SPECS {
         let entries = s.template.entries();
-        let family = (&graph_layout, &GRAPH_READ_ONLY[..]);
+        let family = match matches!(s.template, Template::Stamps) {
+            true => (&tiles_layout, &TILES_READ_ONLY[..]),
+            false => (&graph_layout, &GRAPH_READ_ONLY[..]),
+        };
         let made = pipelines(family, &spec::graph_module(s), s.name, entries)?;
         graph.extend(entries.iter().zip(made).map(|(e, p)| (s, *e, p)));
     }
@@ -388,6 +400,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             chain,
             grade,
             graph_layout,
+            tiles_layout,
             graph,
             card,
             max_target,
@@ -699,6 +712,9 @@ const WRITES_MAX_BYTES: u64 = 64 << 20;
 pub(super) enum Family {
     Grade,
     Graph,
+    /// The graph family's words and picture, and [`STAMP_SOURCES`] read-only
+    /// pictures in place of its sources and scratch (`tpl_stamps.wgsl`).
+    Tiles,
 }
 
 /// A dispatch or a card pass not submitted yet, its words at `at` in the
@@ -776,19 +792,24 @@ struct Run {
     records: Vec<u32>,
     /// The tiles each record touches: x0, y0, x1, y1, half open.
     spans: Vec<[u32; 4]>,
+    /// The records that replace what lies under them, each with the tiles it
+    /// covers whole (as `spans`), in order.
+    hiding: Vec<(usize, [u32; 4])>,
     /// The tiles touched, summed over the records.
     entries: u64,
 }
 
 /// What a run's records lay.
 enum RunOf {
-    /// Placed pictures of one source (`tpl_stamps.wgsl`).
+    /// Layers (`tpl_stamps.wgsl`).
     Stamps {
-        /// The source's picture.
-        from: Arc<GpuBuffer>,
-        /// The picture's and the source's descriptors, then the kernel's
-        /// fields: what every record of the run shares.
-        head: Vec<u32>,
+        /// The picture's descriptor.
+        head: [u32; 7],
+        /// The pictures and planes bound, slot k after the picture drawn on.
+        sources: Vec<Source>,
+        /// Whether the run starts from slot 0 in place of the picture drawn
+        /// on.
+        based: bool,
     },
     /// Document paths (`tpl_paths.wgsl`).
     Paths {
@@ -797,6 +818,25 @@ enum RunOf {
         /// Every record's lists and data, end to end.
         table: Vec<u32>,
     },
+}
+
+/// The words of a stamp's record that state its picture's slot, whether it is
+/// masked and the mask's slot (`tpl_stamps.wgsl`).
+const STAMP_SLOT: usize = 24;
+const STAMP_MASK_SLOT: usize = 26;
+
+fn same_source(a: &Source, b: &Source) -> bool {
+    Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1
+}
+
+impl Run {
+    /// The pictures it reads beside the one it draws on.
+    fn sources(&self) -> &[Source] {
+        match &self.of {
+            RunOf::Stamps { sources, .. } => sources,
+            RunOf::Paths { .. } => &[],
+        }
+    }
 }
 
 /// What still takes work before it is queued.
@@ -893,18 +933,18 @@ impl Recorder {
         std::ptr::eq(buffer.home.as_ptr(), Arc::as_ptr(&self.pool))
     }
 
-    /// The open pass's or run's pictures: the one it writes, and the one it
+    /// The open pass's or run's pictures: the one it writes, and those it
     /// reads.
     fn drawing(&self) -> impl Iterator<Item = &Arc<GpuBuffer>> {
-        let pictures = match &self.open {
-            None => [None, None],
-            Some(Open::Chain(c)) => [Some(&c.on), c.from.as_ref().map(|(b, _)| b)],
-            Some(Open::Run(r)) => match &r.of {
-                RunOf::Stamps { from, .. } => [Some(&r.on), Some(from)],
-                RunOf::Paths { .. } => [Some(&r.on), None],
-            },
+        let (pictures, sources): ([Option<&Arc<GpuBuffer>>; 2], &[Source]) = match &self.open {
+            None => ([None, None], &[]),
+            Some(Open::Chain(c)) => ([Some(&c.on), c.from.as_ref().map(|(b, _)| b)], &[]),
+            Some(Open::Run(r)) => ([Some(&r.on), None], r.sources()),
         };
-        pictures.into_iter().flatten()
+        pictures
+            .into_iter()
+            .flatten()
+            .chain(sources.iter().map(|s| &s.0))
     }
 
     /// Whether `buffer` is this render's own and held by nobody but the one
@@ -1063,6 +1103,7 @@ impl Recorder {
                     of: of(),
                     records: Vec::new(),
                     spans: Vec::new(),
+                    hiding: Vec::new(),
                     entries: 0,
                 })
             }
@@ -1078,32 +1119,73 @@ impl Recorder {
         self.open = Some(Open::Run(run));
     }
 
-    /// One picture laid on `on` from `from` through the `stamps` kernel,
-    /// after what is recorded so far: `record` over `area` (`on`'s own
-    /// pixels, x0, y0, x1, y1, half open). It joins the open run where the
-    /// two pictures and `head` are the run's and the run's words still bind.
-    pub(crate) fn stamp(
-        &mut self,
-        on: &Arc<GpuBuffer>,
-        from: &Arc<GpuBuffer>,
-        head: Vec<u32>,
-        record: &[u32],
-        area: [u32; 4],
-    ) -> Result<(), PixlError> {
-        let run = self.run_on(
+    /// One layer laid on its picture through the `stamps` kernel, after what
+    /// is recorded so far. It joins the open run where the picture is the
+    /// run's, its sources fit the run's [`STAMP_SOURCES`] and the run's words
+    /// still bind. A `base` is stated only on a picture nothing has drawn on
+    /// yet, so it always begins a run.
+    pub(crate) fn stamp(&mut self, layer: Layer<'_>) -> Result<(), PixlError> {
+        let Layer {
             on,
-            head.len() + record.len(),
+            head,
+            base,
+            from,
+            mask,
+            record,
+            area,
+            hides,
+        } = layer;
+        let reads = [Some(&from), mask.as_ref()];
+        let mut run = self.run_on(
+            on,
+            // Its record, and the run's own words before the records.
+            1 + 7 * STAMP_SOURCES + record.len(),
             area,
             |of| {
-                matches!(of, RunOf::Stamps { from: f, head: h }
-                    if Arc::ptr_eq(f, from) && *h == head)
+                matches!(of, RunOf::Stamps { head: h, sources, .. }
+                    if *h == head
+                        && sources.len()
+                            + reads
+                                .iter()
+                                .flatten()
+                                .filter(|r| !sources.iter().any(|s| same_source(s, r)))
+                                .count()
+                            <= STAMP_SOURCES)
             },
             || RunOf::Stamps {
-                from: from.clone(),
-                head: head.clone(),
+                head,
+                based: base.is_some(),
+                sources: base.clone().into_iter().collect(),
             },
         )?;
-        self.join(run, record, area);
+        let mut record = record.to_vec();
+        if let RunOf::Stamps { sources, .. } = &mut run.of {
+            for (at, read) in [STAMP_SLOT, STAMP_MASK_SLOT].into_iter().zip(reads) {
+                let Some(read) = read else { continue };
+                let slot = match sources.iter().position(|s| same_source(s, read)) {
+                    Some(slot) => slot,
+                    None => {
+                        sources.push(read.clone());
+                        sources.len() - 1
+                    }
+                };
+                record[at] = slot as u32;
+            }
+        }
+        if hides {
+            // The tiles it covers to their edges, or to the picture's.
+            let whole = |lo: u32, hi: u32, side: u32| {
+                let end = match hi == side {
+                    true => hi.div_ceil(RUN_TILE),
+                    false => hi / RUN_TILE,
+                };
+                [lo.div_ceil(RUN_TILE), end]
+            };
+            let [x0, x1] = whole(area[0], area[2], head[2]);
+            let [y0, y1] = whole(area[1], area[3], head[3]);
+            run.hiding.push((run.spans.len(), [x0, y0, x1, y1]));
+        }
+        self.join(run, &record, area);
         Ok(())
     }
 
@@ -1153,14 +1235,25 @@ impl Recorder {
     fn queue_run(&mut self, run: Run) -> Result<(), PixlError> {
         // The thread count, known once the tiles are.
         let mut words = vec![0];
-        let (spec, fields, from) = match run.of {
-            RunOf::Stamps { from, head } => {
-                // The picture's and the source's descriptors, 7 words each.
-                let (descs, fields) = head.split_at(14);
-                words.extend(descs);
-                // Two sources not bound, and the word that is always 0.
-                words.extend([0; 15]);
-                (&STAMPS, fields.to_vec(), from)
+        // Whether every tile is laid: the picture holds nothing yet.
+        let mut every = false;
+        let (spec, family, fields, sources) = match run.of {
+            RunOf::Stamps {
+                head,
+                sources,
+                based,
+            } => {
+                every = based;
+                words.extend(head);
+                // No source stated in the family's places, and the word that
+                // is always 0.
+                words.extend([0; 22]);
+                let mut fields = vec![u32::from(based)];
+                for k in 0..STAMP_SOURCES {
+                    fields.extend(sources.get(k).map_or([0; 7], |s| s.1));
+                }
+                let sources: Vec<Arc<GpuBuffer>> = sources.into_iter().map(|s| s.0).collect();
+                (&STAMPS, Family::Tiles, fields, sources)
             }
             RunOf::Paths { head, table } => {
                 words.extend(head);
@@ -1168,7 +1261,7 @@ impl Recorder {
                 words.extend([0; 22]);
                 let from = self.for_writing(table.len().max(1) as u64, "paths")?;
                 self.write(&from, 0, bytemuck::cast_slice(&table))?;
-                (&PATHS, Vec::new(), from)
+                (&PATHS, Family::Graph, Vec::new(), vec![from])
             }
         };
         debug_assert_eq!(words.len(), HEADER);
@@ -1178,8 +1271,15 @@ impl Recorder {
         let tiles_of = move |[x0, y0, x1, y1]: [u32; 4]| {
             (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y as usize * across + x as usize))
         };
-        for &span in &run.spans {
-            for t in tiles_of(span) {
+        // Each tile's first record: the last that hides what is under it.
+        let mut first = vec![0usize; count.len()];
+        for &(r, covered) in &run.hiding {
+            for t in tiles_of(covered) {
+                first[t] = r;
+            }
+        }
+        for (r, &span) in run.spans.iter().enumerate() {
+            for t in tiles_of(span).filter(|&t| r >= first[t]) {
                 count[t] += 1;
             }
         }
@@ -1187,7 +1287,7 @@ impl Recorder {
         let (mut tiles, mut starts, mut total) = (Vec::new(), Vec::new(), 0);
         for (t, c) in count.iter_mut().enumerate() {
             let held = *c;
-            if held > 0 {
+            if held > 0 || every {
                 tiles.push(t as u32);
                 starts.push(total);
                 *c = total;
@@ -1197,7 +1297,7 @@ impl Recorder {
         starts.push(total);
         let mut entries = vec![0u32; total as usize];
         for (r, &span) in run.spans.iter().enumerate() {
-            for t in tiles_of(span) {
+            for t in tiles_of(span).filter(|&t| r >= first[t]) {
                 entries[count[t] as usize] = r as u32;
                 count[t] += 1;
             }
@@ -1210,23 +1310,25 @@ impl Recorder {
         words.extend(starts);
         words.extend(entries);
         self.hold(&run.on);
-        self.hold(&from);
+        for source in &sources {
+            self.hold(source);
+        }
         let unread = &self.session.dev.unbound_read;
-        // The kernel uses no scratch and counts nothing; its layout binds both.
-        let binds = [
-            &run.on.buffer,
-            &from.buffer,
-            unread,
-            unread,
-            &self.scratch[0].buffer,
-            &self.scratch[1].buffer,
-        ]
-        .into_iter()
-        .cloned()
-        .collect();
+        let mut binds = vec![run.on.buffer.clone()];
+        binds.extend(sources.iter().map(|s| s.buffer.clone()));
+        match family {
+            // Slots not filled read nothing.
+            Family::Tiles => binds.resize(1 + STAMP_SOURCES, unread.clone()),
+            // The paths use no scratch and count nothing; their layout binds
+            // both.
+            Family::Graph | Family::Grade => {
+                binds.resize(4, unread.clone());
+                binds.extend(self.scratch[..2].iter().map(|b| b.buffer.clone()));
+            }
+        }
         let pipeline = self.graph_pipeline(spec, "main")?;
         self.queue(
-            Family::Graph,
+            family,
             pipeline,
             format_args!("{}", spec.name),
             &words,
@@ -1572,6 +1674,7 @@ impl Recorder {
                             let group = group(match family {
                                 Family::Grade => &session.dev.grade_layout,
                                 Family::Graph => &session.dev.graph_layout,
+                                Family::Tiles => &session.dev.tiles_layout,
                             });
                             let pass = open.get_or_insert_with(|| {
                                 encoder

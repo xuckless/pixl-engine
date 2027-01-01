@@ -3231,6 +3231,16 @@ fn drawn(req: RenderRequest) -> (Vec<u32>, Vec<u32>, Vec<(Uid, bool, bool)>) {
     )
 }
 
+/// `region` of a canvas-wide picture's `channels` samples a pixel.
+fn cut_to(v: &[u32], channels: usize, region: Rect) -> Vec<u32> {
+    v.chunks(PW as usize * channels)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[region.x as usize * channels..region.right() as usize * channels])
+        .copied()
+        .collect()
+}
+
 /// Thirty overlapping layers, turned and scaled, whose sources and blends
 /// change along the stack, are stamped (with validation off) into the very
 /// bits their places make when each is made by itself, being an output too;
@@ -3271,19 +3281,9 @@ fn stamped_layers_are_the_placed_ones() {
         }
         let (rgb, alpha, nodes) = drawn(alone);
         assert!(!nodes.iter().any(|n| n.1), "{resampler:?}");
-        let cut = |v: &[u32], channels: usize| -> Vec<u32> {
-            v.chunks(PW as usize * channels)
-                .skip(region.y as usize)
-                .take(region.height as usize)
-                .flat_map(|row| {
-                    &row[region.x as usize * channels..region.right() as usize * channels]
-                })
-                .copied()
-                .collect()
-        };
         for (roi, want) in [
             (canvas, (rgb.clone(), alpha.clone())),
-            (region, (cut(&rgb, 3), cut(&alpha, 1))),
+            (region, (cut_to(&rgb, 3, region), cut_to(&alpha, 1, region))),
         ] {
             let (rgb, alpha, nodes) = drawn(request(roi));
             assert!((rgb, alpha) == want, "{resampler:?} {roi:?}");
@@ -3304,6 +3304,162 @@ fn stamped_layers_are_the_placed_ones() {
             other => panic!("{other:?} is not in the list"),
         }
     }
+}
+
+/// Layers of every sort over a picture with no alpha: placed or read where
+/// they lie, masked by a feathered ellipse that stands on the picture so far,
+/// in linear and encoded blends, one of them opaque over whole tiles and part
+/// of one. Seven need more pictures than one run binds. Layer `k` is transform
+/// `100 + k`, `Place` `200 + k`, `Composite` `300 + k`, its mask `400 + k` and
+/// `500 + k`.
+fn mixed_request(session: &Arc<GpuSession>) -> RenderRequest {
+    let sources = [
+        (1, "a", PixelAlpha::Straight, 4, 0.0),
+        (2, "b", PixelAlpha::Straight, 4, 1.0),
+        (3, "under", PixelAlpha::None, 3, 0.5),
+        (4, "cover", PixelAlpha::None, 3, 2.0),
+    ];
+    let mut nodes: Vec<Node> = sources
+        .iter()
+        .map(|&(id, key, alpha, ..)| {
+            let kind = NodeKind::PixelSource(PixelSource {
+                key: key.into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                range: SignalRange::Full,
+                alpha,
+            });
+            node(id, kind, &[])
+        })
+        .collect();
+    nodes.push(node(
+        5,
+        NodeKind::Crop(crop_node::Crop {
+            rect: Rect::new(0, 0, 70, 45),
+        }),
+        &[("image", 4)],
+    ));
+    let linear = GradeSpace::LinearWorking;
+    // (source, placed at (x, turn), mode, space, opacity, masked)
+    let layers = [
+        (1, Some((30.0, 20.0)), BlendMode::Normal, linear.clone(), 0.8, true),
+        (2, None, BlendMode::Multiply, enc_srgb(), 0.7, true),
+        (2, Some((60.0, 200.0)), BlendMode::Screen, linear.clone(), 0.9, false),
+        (5, None, BlendMode::Normal, linear.clone(), 1.0, false),
+        (1, None, BlendMode::Overlay, enc_srgb(), 0.6, false),
+        (1, Some((45.0, 75.0)), BlendMode::Dissolve, linear, 0.5, false),
+        (2, Some((70.0, 310.0)), BlendMode::SoftLight, enc_srgb(), 0.8, true),
+    ];
+    let mut top = 3;
+    for (k, (source, placed, mode, space, opacity, masked)) in (0..).zip(layers) {
+        let over = match placed {
+            Some((x, turn)) => {
+                nodes.push(node(
+                    100 + k,
+                    NodeKind::Transform3(transform3::Transform3 {
+                        translate: [x, 30.0, 0.0],
+                        rotate: [0.0, 0.0, turn],
+                        scale: [0.7, 0.7, 1.0],
+                        anchor: [f64::from(PW) * 0.5, f64::from(PH) * 0.5, 0.0],
+                    }),
+                    &[],
+                ));
+                nodes.push(node(
+                    200 + k,
+                    NodeKind::Place(place::Place {
+                        resampler: Resampler::Bilinear,
+                    }),
+                    &[("image", source), ("transform", 100 + k)],
+                ));
+                200 + k
+            }
+            None => source,
+        };
+        let mut inputs = vec![("under", top), ("over", over)];
+        if masked {
+            nodes.push(node(
+                400 + k,
+                NodeKind::MaskRadialGradient(mask_radial_gradient::MaskRadialGradient {
+                    gradient: RadialGradient {
+                        centre: Point { x: 0.45, y: 0.55 },
+                        radii: Radii { x: 0.6, y: 0.4 },
+                        rotation: 17.0,
+                        feather: 0.35,
+                        ramp: Ramp::Smoothstep,
+                    },
+                }),
+                &[("frame", top)],
+            ));
+            nodes.push(node(
+                500 + k,
+                NodeKind::PlaneFeather(plane_feather::PlaneFeather {
+                    feather: Feather {
+                        radius: 0.05,
+                        edge: FeatherEdge::Zero,
+                    },
+                }),
+                &[("plane", 400 + k)],
+            ));
+            inputs.push(("mask", 500 + k));
+        }
+        nodes.push(node(
+            300 + k,
+            NodeKind::Composite(composite::Composite {
+                blend: Blend { mode, space },
+                opacity,
+            }),
+            &inputs,
+        ));
+        top = 300 + k;
+    }
+    let Placement::Gpu(gpu) = on(session) else {
+        panic!("on() is a whole-GPU placement");
+    };
+    let placement = Placement::PerNode {
+        gpu,
+        cpu_nodes: [1, 2, 3, 4].map(Uid).to_vec(),
+    };
+    let mut req = request_at(graph(nodes, top), placement, Time::ZERO);
+    for (_, key, _, channels, phase) in sources {
+        req.resources
+            .pixels
+            .insert(key.into(), picture(channels, phase));
+    }
+    req
+}
+
+/// The run of [`mixed_request`] (with validation off) has the very bits of its
+/// layers composited one at a time, each an output of its own; a region is
+/// that picture, cut; and both hold to the CPU's.
+#[test]
+fn a_run_of_mixed_layers_is_the_layers_made_alone() {
+    let Some(s) = open() else { return };
+    let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));
+    let stamps = if validated() { 0 } else { 4 };
+    let request = |roi| {
+        let mut req = mixed_request(&s);
+        req.roi = Some(roi);
+        req
+    };
+    let mut alone = request(canvas);
+    for uid in [200, 202, 205, 206, 300, 301, 302, 303, 304, 305] {
+        let name = format!("alone{uid}");
+        alone.graph.outputs.push(Output {
+            name: name.clone(),
+            from: Uid(uid),
+        });
+        alone.outputs.push(name);
+    }
+    let (rgb, alpha, nodes) = drawn(alone);
+    assert!(!nodes.iter().any(|n| n.1));
+    for (roi, want) in [
+        (canvas, (rgb.clone(), alpha.clone())),
+        (region, (cut_to(&rgb, 3, region), cut_to(&alpha, 1, region))),
+    ] {
+        let (rgb, alpha, nodes) = drawn(request(roi));
+        assert!((rgb, alpha) == want, "{roi:?}");
+        assert_eq!(nodes.iter().filter(|n| n.1).count(), stamps, "{roi:?}");
+    }
+    check_requests(vec![("mixed".into(), request(canvas))]);
 }
 
 /// Path `k` of the run: a star about a point of its own, closed but for every

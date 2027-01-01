@@ -26,6 +26,10 @@ fn shape_data(i: u32) -> f32 {
     return bitcast<f32>(src0[data_at + i]);
 }
 
+fn start_at(i: u32, x: i32, y: i32) -> vec4<f32> {
+    return vec4<f32>(get_rgb(i), get_alpha(i));
+}
+
 // The record at `r` laid on `below` (colour and alpha) at canvas pixel (x, y).
 fn lay_record(r: u32, below: vec4<f32>, x: i32, y: i32) -> vec4<f32> {
     if (x < bitcast<i32>(p[r + 27u]) || y < bitcast<i32>(p[r + 28u]) || x >= bitcast<i32>(p[r + 29u]) || y >= bitcast<i32>(p[r + 30u])) {

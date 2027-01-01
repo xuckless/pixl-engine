@@ -18,7 +18,7 @@ use super::spec::{
     STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
     kernel_word,
 };
-use super::{GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
+use super::{GpuBuffer, GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
 use crate::cancel::Cancel;
 use crate::color::cms::{self, AnalyticParts};
 use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
@@ -425,18 +425,44 @@ pub struct PathStep {
     pub area: Rect,
 }
 
-/// One picture laid on the output through a plane's map by the `stamps`
-/// kernel; a run of these on one picture is one dispatch
-/// (`device::Recorder::stamp`).
+/// One layer laid on the output by the `stamps` kernel: a picture through a
+/// plane's map, or read at the pixel as `Composite` reads it; a run of these on
+/// one picture is one dispatch (`device::Recorder::stamp`). Where the picture
+/// it lies on is not taken over (`GpuWork::onto`), the run starts from it.
 pub struct StampStep {
-    /// The source's picture.
+    /// The picture laid.
     pub from: Buf,
-    /// The kernel's fields, which a run has in common.
-    pub common: Vec<u32>,
-    /// This one's record (`tpl_stamps.wgsl`).
+    /// Its coverage plane, read at the pixel.
+    pub mask: Option<Buf>,
+    /// This one's record (`tpl_stamps.wgsl`), its source slots 0: the
+    /// recorder states them.
     pub record: Vec<u32>,
     /// What it may touch, on the canvas: inside the output.
     pub area: Rect,
+    /// Whether it replaces all of `area`, whatever lies under: Normal at 1
+    /// from a picture with no alpha, and no mask.
+    pub hides: bool,
+    pub parity: ParityClass,
+}
+
+/// A picture or a plane a run reads: its buffer and its descriptor.
+pub(crate) type Source = (Arc<GpuBuffer>, [u32; 7]);
+
+/// One [`StampStep`] as the recorder takes it, its buffers found.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))] // no recorder reads it
+pub(crate) struct Layer<'a> {
+    /// The picture drawn on, and its descriptor.
+    pub on: &'a Arc<GpuBuffer>,
+    pub head: [u32; 7],
+    /// What `on` starts from where it holds nothing yet.
+    pub base: Option<Source>,
+    pub from: Source,
+    pub mask: Option<Source>,
+    /// [`StampStep::record`].
+    pub record: &'a [u32],
+    /// [`StampStep::area`] in `on`'s own pixels: x0, y0, x1, y1, half open.
+    pub area: [u32; 4],
+    pub hides: bool,
 }
 
 /// A grade program (the grade family's kernels, `plan_grade_held`) run on
@@ -857,9 +883,9 @@ pub(crate) fn composite(
     laid(c, cx, None)
 }
 
-/// [`composite`]'s work. Where port 1 is a node not made by itself, the
-/// composite draws it as it lays it, onto the picture under it: a stamp, whose
-/// source port 1 then holds, or a path.
+/// [`composite`]'s work. On a picture it is a layer of a run (`StampStep`).
+/// Where port 1 is a node not made by itself, the composite draws it as it lays
+/// it: a stamp, whose source port 1 then holds, or a path.
 pub(crate) fn laid(
     c: &crate::graph::nodes::composite::Composite,
     cx: &GpuCx,
@@ -896,14 +922,15 @@ pub(crate) fn laid(
         return Err(PixlError::invariant(cx.field, "no frame to composite in"));
     };
     let lay = match drawn {
-        None => {
+        // With nothing under it, the picture is laid on nothing.
+        None if under.is_none() => {
             let fields = match blend_fields(COMPOSITE.pack(), &c.blend, ch == 1, colour, c.opacity)?
             {
                 Ok(p) => p,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
             let fields = fields
-                .u("under_in_place", u32::from(under.is_some()))
+                .u("under_in_place", 0)
                 .u("over_solid", 0)
                 .v3("over_rgb", [0.0; 3])
                 .v3("area", corner(area))
@@ -946,33 +973,38 @@ pub(crate) fn laid(
             record.extend(words);
             Step::Path(PathStep { record, ink, area })
         }
-        Some(Drawn::Stamp { map, resampler, .. }) => {
+        read @ (None | Some(Drawn::Stamp { .. })) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
-            let read = Reading {
-                sampler: Sampler::Kernel,
-                kernel: kernel_of(resampler, "resampler")?,
-                bounds: bordered(over_shape.rect),
-                alpha_in: true,
+            // The placement, what its taps read (kernel, box) and its class;
+            // none for a picture read at the pixel.
+            let placed = match read {
+                Some(Drawn::Stamp { map, resampler, .. }) => {
+                    let (inv, depth, clip_on, clip) = plane_words(&map)?;
+                    let mut placement: Vec<u32> = inv
+                        .iter()
+                        .flatten()
+                        .chain(&depth)
+                        .map(|v| v.to_bits())
+                        .collect();
+                    placement.push(u32::from(clip_on));
+                    placement.extend(clip.map(f32::to_bits));
+                    let mut gather = vec![kernel_of(resampler, "resampler")?];
+                    for v in bordered(over_shape.rect) {
+                        gather.push(i32_of(v)? as u32);
+                    }
+                    Some((placement, gather))
+                }
+                Some(Drawn::Path | Drawn::Inked(_)) | None => None,
             };
-            let common = reading(&STAMPS, read)?
-                .u("mode", words[0])
-                .u("clamp_inputs", words[1])
-                .bits("enter", &words[2..20])
-                .bits("leave", &words[20..])
-                .bits("words", &[])
-                .done()?;
-            let (inv, depth, clip_on, clip) = plane_words(&map)?;
-            let mut record: Vec<u32> = inv
-                .iter()
-                .flatten()
-                .chain(&depth)
-                .map(|v| v.to_bits())
-                .collect();
-            record.push(u32::from(clip_on));
-            record.extend(clip.map(f32::to_bits));
+            let direct = placed.is_none();
+            let parity = match direct {
+                true => COMPOSITE.parity,
+                false => STAMPS.parity,
+            };
+            let (mut record, gather) = placed.unwrap_or_else(|| (vec![0; 15], vec![0; 5]));
             record.push(c.opacity.to_bits());
             for v in [
                 area.x,
@@ -985,11 +1017,24 @@ pub(crate) fn laid(
                 record.push(i32_of(v)? as u32);
             }
             record.push(frame.width);
+            // Read at the pixel; the source's slot; masked; the mask's slot.
+            record.extend([u32::from(direct), 0, u32::from(mask.is_some()), 0]);
+            record.extend(gather);
+            record.extend(words);
+            // A placed picture's gathered alpha is a sum of weights, which
+            // need not come to 1: only a picture read as it lies hides.
+            let hides = direct
+                && c.opacity == 1.0
+                && c.blend.mode == BlendMode::Normal
+                && mask.is_none()
+                && !over_shape.layout.has_alpha();
             Step::Stamp(StampStep {
                 from: Buf::Input(over),
-                common,
+                mask,
                 record,
                 area,
+                hides,
+                parity,
             })
         }
     };
