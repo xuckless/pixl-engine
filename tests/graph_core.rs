@@ -39,6 +39,8 @@ use pixl_engine::{
 mod covered;
 #[path = "common/under.rs"]
 mod under;
+#[path = "common/zoomed.rs"]
+mod zoomed;
 
 const DISPLAY: ColourState = ColourState {
     headroom_nits: None,
@@ -960,6 +962,56 @@ fn a_source_is_read_once_over_zooms() {
                 assert_eq!(said.cache_hit, hit, "{what}");
                 let detail = (!hit).then_some("counted");
                 assert_eq!(said.detail.as_deref(), detail, "{what}");
+            }
+        }
+    }
+}
+
+/// A shape's paint and mask are made around the shape alone, and the picture is
+/// bit for bit the one made with them over the whole page.
+#[test]
+fn a_masked_paint_is_made_where_its_mask_can_show() {
+    // The scale, and a region of the scaled page.
+    let views = [
+        (1, None),
+        (3, None),
+        (3, Some(Rect::new(60, 45, 120, 90))),
+    ];
+    for (name, g) in zoomed::cases() {
+        for (num, roi) in views {
+            let run = |graph: Graph| {
+                let mut req = request(graph, Resources::empty());
+                req.outputs = vec!["picture".into()];
+                req.scale = Rational { num, den: 1 };
+                req.roi = roi;
+                let report = render(req).unwrap();
+                let Value::Image(img) = &report.outputs[0].1 else {
+                    panic!("a picture");
+                };
+                let bits: Vec<u32> = [Some(&img.rgb), img.alpha.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|plane| plane.cpu().unwrap())
+                    .map(|v| v.to_bits())
+                    .collect();
+                let paints: Vec<Rect> = report
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == "RampFill")
+                    .filter_map(|n| n.rect)
+                    .collect();
+                (bits, paints)
+            };
+            let (bounded, paints) = run(g.clone());
+            let what = format!("{name}, {num}×, {roi:?}");
+            assert_eq!(bounded, run(zoomed::unbounded(&g)).0, "{what}");
+            // The 20 × 10 rectangle at (10, 10), a canvas pixel out.
+            if name == "linear" && num == 1 {
+                assert_eq!(paints, [Rect::new(9, 9, 22, 12)], "{what}");
+            }
+            // Nothing of it is on the page: one clear pixel.
+            if name == "off_page" {
+                assert!(paints.iter().all(|r| r.pixels() == 1), "{what}: {paints:?}");
             }
         }
     }

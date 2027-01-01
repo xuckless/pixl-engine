@@ -204,8 +204,8 @@ pub enum Reach {
     Whole,
 }
 
-/// Where a node's picture can be anything but clear, as its inputs' values
-/// say when it is about to be made.
+/// Where a node's picture can be anything but clear (its alpha, a plane's
+/// sample, above 0), as what it is made from says.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ink {
     /// Around the path on its one input: the flattened outline's box, `grow`
@@ -219,8 +219,14 @@ pub enum Ink {
         /// Whether the node fills outside an inverted path.
         inverts: bool,
     },
-    /// Where its input pictures lie.
-    Inputs,
+    /// Only where the raster inputs on all of these ports lie: the node
+    /// multiplies by each. Anywhere when one is not connected.
+    All(&'static [usize]),
+    /// A composite: where `under` lies, and where `over` and the mask, if
+    /// any, both do.
+    Laid,
+    /// Nowhere: a clear picture.
+    Nowhere,
 }
 
 /// Whether a node brings a picture in from outside the graph, and how much
@@ -337,10 +343,11 @@ pub trait Op: Send + Sync {
         None
     }
 
-    /// `Some`: the node's picture is clear (colour and alpha 0) outside what
-    /// `Ink` says. When only `Composite`s read it, which lay nothing there,
-    /// the plan makes it on that part of its rectangle alone; its extent
-    /// stays as stated.
+    /// `Some`: the node's picture is clear (alpha, or a plane's sample, 0)
+    /// outside what `Ink` says. A `Composite` asks its `over` and its mask
+    /// only where both can be anything else, and so for all they read. When
+    /// only `Composite`s read a node, the plan makes it on that part of its
+    /// rectangle alone. Extents stay as stated.
     fn ink(&self) -> Option<Ink> {
         None
     }

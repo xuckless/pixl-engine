@@ -210,6 +210,15 @@ another scale only the resize runs, to the same bits. It is checked as any
 kept value is, its report's `detail` says what it said when made, and
 `cache_hit` still speaks of the node's own output (the resized picture) alone.
 
+**A source on the CPU that only the device reads is resampled there.** Where
+every reader of such a node (`PerNode`'s `cpu_nodes`) runs on the GPU, it is no
+output, and its whole picture is kept as above, that picture is uploaded once,
+kept beside the host's copy (charged as both), and the resize runs on the device
+on the rectangle asked; the node is not made whole at the scale. Its
+`NodeReport::parity` is then the resize's (`Warp`) though its `device` is `Cpu`,
+and its keys are the session's. Without such a cache it resamples on the CPU, and
+on a CPU placement nothing differs.
+
 **The picture under a change.** A node's *still key* is its key but for its
 rectangle and its inputs' (their still keys): what it is, wherever it is asked
 for, so a pan or a dab leaves it. A picture that lies under a `Composite` (on
@@ -449,8 +458,12 @@ to be made, its inputs' values are at hand, and one that only `Composite`s read
   grown by a canvas pixel for a fill and by the stroke's widest width and a
   pixel for a stroke (past every cap, join and aligned band). An inverted fill
   is the canvas.
-- `Composite`: where its `under` and `over` lie, so a fill under a stroke stays
-  the size of the two.
+- `Composite`: where its `under` lies, and where its `over` and its mask (if
+  any) both do, so a fill under a stroke stays the size of the two.
+- `AlphaToPlane`, `EncodedLumaToPlane`: where the picture lies. `SetAlpha`:
+  where the picture and the plane both do. `PlaneCombine` `Intersect`: where
+  both planes do.
+- A clear `Solid` (alpha 0): nowhere. It is not itself cut.
 - Nothing there at all (an empty path, a shape off the canvas or outside the
   region) is one clear pixel: no rectangle is empty.
 
@@ -459,6 +472,18 @@ with and where a composite keeps `under`, so no sample differs. Every other
 reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
 handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
+
+**A composite asks what it lays only where that can show.** A gradient is a
+ramp the size of the page seen through the shape's coverage as the composite's
+mask. Planning therefore works out, forward, where each picture can be anything
+but clear (the same `Op::ink`, a drawn path by the box of its `PathLiteral`'s
+knots and handles; anything else, its extent), and a `Composite` asks its `over`
+and its mask only where both can: outside, `s = 0` and `under` is kept. What
+they read is asked the same rectangle in turn, so every value made is exact on
+its own rectangle and no reader pads it except the composite, with zeros. Where
+the two never meet, one pixel is asked. Nothing is bounded where a node under
+the `over` or the mask measures what it sees (`Op::exact`), or by the ink of a
+pinned node.
 
 Path contracts: `PathBoolean` and `PathOutlineStroke` emit one component per
 shape, later loops `Join`ed, so their holes are holes; a boolean of `inverted`

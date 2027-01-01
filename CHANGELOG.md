@@ -31,6 +31,10 @@
 
 ### Faster: the same picture
 
+* **Zooming a drawing:** a gradient is painted only where its shape can show, not
+  over the whole page.
+* **Zooming a placed picture on the GPU:** it is sent to the device once and resized there.
+
 * **With a render cache, only what changed is made again:** a source's whole picture is
   kept and panned over; `Retouch` reruns the steps from the last change; a moved camera
   reuses the scene's faces, materials, shadow maps and reflection tree.
