@@ -299,18 +299,17 @@ pub fn a_stack_is_made_on_one_rectangle(placement: &Placement) {
         (bits, report.nodes)
     };
     let (bits, nodes) = run(20.0, false, None);
-    for (uid, want) in [
-        (10, page),
-        (11, page),
-        (12, page),
-        (13, page),
-        (14, page),
-        (20, group),
-        (21, group),
-    ] {
-        let made = nodes.iter().find(|n| n.uid == Uid(uid)).and_then(|n| n.rect);
-        assert_eq!(made, Some(want), "node {uid}");
+    let made = |uid: u128| nodes.iter().find(|n| n.uid == Uid(uid)).and_then(|n| n.rect);
+    match placement {
+        // Each step new, no larger than what it holds.
+        Placement::Cpu => assert_eq!(made(10), Some(dot)),
+        Placement::Gpu(_) | Placement::PerNode { .. } => {
+            for (uid, want) in [(10, page), (11, page), (12, page), (13, page), (20, group)] {
+                assert_eq!(made(uid), Some(want), "node {uid}");
+            }
+        }
     }
+    assert_eq!((made(14), made(21)), (Some(page), Some(group)));
     let (alone, nodes) = run(20.0, true, None);
     assert_eq!(bits, alone);
     let first = nodes.iter().find(|n| n.uid == Uid(10)).and_then(|n| n.rect);

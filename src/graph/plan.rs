@@ -1211,8 +1211,7 @@ impl<'r> Run<'r> {
             })
             .collect();
         // A link of a stack: a composite read by one other alone, as what that
-        // one lies on, both made on one device. Its reader, by place. A link is
-        // made on the rectangle of its chain's last (below).
+        // one lies on, both made on one device. Its reader, by place.
         let link: Vec<Option<usize>> = (0..len)
             .map(|n| {
                 let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
@@ -1379,10 +1378,12 @@ impl<'r> Run<'r> {
                     }
                     lie.push(rect[m]);
                 }
-                // A stack's picture has from its first step the size it ends
-                // at: each step then draws on the one before, with no copy.
+                // On the device a stack's picture has from its first step the
+                // size it ends at: each step then draws on the one before,
+                // with no copy. The CPU makes each step anew, no larger than
+                // it must be.
                 for m in (0..len).rev() {
-                    if let Some(r) = link[m] {
+                    if let Some(r) = link[m].filter(|_| on_gpu(m)) {
                         rect[m] = rect[r];
                     }
                 }

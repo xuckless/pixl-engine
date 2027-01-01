@@ -465,15 +465,15 @@ reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
 handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 
-**A stack's picture has from its first step the size it ends at.** A composite
+**On a device a stack's picture has from its first step the size it ends at.** A composite
 read by one other alone, as that one's `under`, on the same device (no cache
-hit, not kept whole) is a link of a chain, and every link is made on the
-rectangle of the chain's last. Each step still lays only where its `over` is, so
-on a device it draws on the picture before it in place: a chain copies at most
+hit, not kept whole) is a link of a chain, and on a device every link is made on
+the rectangle of the chain's last. Each step still lays only where its `over` is,
+so it draws on the picture before it in place: a chain copies at most
 once, into its first step, and a run of paths or stamps is not broken. A chain is
 as large as its own ink: a group laid on the page ends where the page takes it as
-`over`, and stays the group's size. Both devices make the same rectangles, and a
-link's `NodeReport.rect` is that one.
+`over`, and stays the group's size. A link's `NodeReport.rect` is that one. The
+CPU makes each step anew, so it makes it no larger than what it holds so far.
 
 **A composite asks what it lays only where that can show.** A gradient is a
 ramp the size of the page seen through the shape's coverage as the composite's
