@@ -5701,7 +5701,13 @@ fn the_cards_choice_is_the_cpus_triangle() {
         })
     });
     let huge = many(12, &|r| {
-        std::array::from_fn(|k| [4000.0 * r[3 * k], 4000.0 * r[3 * k + 1], -5.0 + r[3 * k + 2]])
+        std::array::from_fn(|k| {
+            [
+                4000.0 * r[3 * k],
+                4000.0 * r[3 * k + 1],
+                -5.0 + r[3 * k + 2],
+            ]
+        })
     });
     let slivers = many(60, &|r| {
         let (a, b) = ([45.0 * r[0], 30.0 * r[1]], [45.0 * r[2], 30.0 * r[3]]);
@@ -5725,7 +5731,13 @@ fn the_cards_choice_is_the_cpus_triangle() {
         .collect();
     // In front of the perspective camera, across its view.
     let deep = many(80, &|r| {
-        std::array::from_fn(|k| [4.0 * r[3 * k], 3.0 * r[3 * k + 1], -5.0 + 2.0 * r[3 * k + 2]])
+        std::array::from_fn(|k| {
+            [
+                4.0 * r[3 * k],
+                3.0 * r[3 * k + 1],
+                -5.0 + 2.0 * r[3 * k + 2],
+            ]
+        })
     });
 
     let flat = json!({"Orthographic": {"height": 64.0, "depth": "Unclipped"}});
@@ -5733,7 +5745,8 @@ fn the_cards_choice_is_the_cpus_triangle() {
         "near": 1.0, "far": {"At": {"distance": 20.0}}}});
     let region = Some(Rect::new(23, 11, 41, 37));
     let exact = 0;
-    let close = (width * height / 500) as usize;
+    // A sample within f32 of an edge, or of two depths, may go either way.
+    let close = 2;
     for (name, triangles, faces, projection, roi, allowed) in [
         ("scattered", &scattered, "Both", &flat, None, close),
         ("a region", &scattered, "Both", &flat, region, close),
@@ -5774,7 +5787,8 @@ fn the_cards_choice_is_the_cpus_triangle() {
             ),
             node(
                 2,
-                of(json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}},
+                of(
+                    json!({"SceneMesh": {"geometry": {"Resource": {"key": "mesh"}},
                     "morph": [], "skin": "AsBound", "material": {
                         "base_colour": [1.0, 1.0, 1.0], "alpha": 1.0,
                         "base_colour_texture": {"Port": {"sampler": {"resampler": "Nearest",
@@ -5782,21 +5796,34 @@ fn the_cards_choice_is_the_cpus_triangle() {
                             "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]}}}},
                         "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
                             "occlusion": "Untextured", "emissive": "Untextured"},
-                        "shading": "Unlit", "alpha_mode": "Opaque", "faces": faces}}})),
+                        "shading": "Unlit", "alpha_mode": "Opaque", "faces": faces}}}),
+                ),
                 &[("base_colour_texture", 1)],
             ),
             node(
                 3,
-                of(json!({"Camera": {"projection": projection, "depth_of_field": "Off",
-                    "frame": {"x": 0, "y": 0, "width": width, "height": height}}})),
+                of(
+                    json!({"Camera": {"projection": projection, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": width, "height": height}}}),
+                ),
+                &[("transform", 5)],
+            ),
+            node(
+                5,
+                of(
+                    json!({"Transform3": {"translate": [0.0, 0.0, 0.0], "rotate": [0.0, 0.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+                ),
                 &[],
             ),
             node(
                 4,
-                of(json!({"SceneRender": {"antialiasing": "Centre", "shadows": "None",
+                of(
+                    json!({"SceneRender": {"antialiasing": "Centre", "shadows": "None",
                     "reflections": "None", "exposure_stops": 0.0,
                     "colour": {"headroom_nits": 10000.0, "referred": "Display",
-                        "unbounded": true}}})),
+                        "unbounded": true}}}),
+                ),
                 &[("scene", 2), ("camera", 3)],
             ),
         ];

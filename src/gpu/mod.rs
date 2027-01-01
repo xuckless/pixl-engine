@@ -20,6 +20,8 @@
 //! through [`texture`]. Reimplemented after lightcraft's
 //! GPU pipeline, not ported.
 
+#[cfg(feature = "gpu")]
+mod card;
 mod dehaze;
 #[cfg(feature = "gpu")]
 mod device;
@@ -37,8 +39,6 @@ pub(crate) mod mask;
 pub(crate) mod master;
 #[cfg(feature = "gpu")]
 mod mirror;
-#[cfg(feature = "gpu")]
-mod card;
 pub(crate) mod paint;
 pub mod parity;
 mod plan;

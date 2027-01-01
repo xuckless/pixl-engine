@@ -187,24 +187,21 @@ walked by the host at all: the device projects its vertices in double-single
 triangle's record (`ops/scene_records.wgsl`) and draws them with its own
 rasteriser (`src/gpu/card.rs`, `ops/scene_card.wgsl`), one pass a coverage
 sample with the view shifted so that the sample lies on the pixel's centre,
-into triangle numbers (reversed depth, so of equal depths the earlier triangle
-stays; a pixel wider on every side than the region, so a region is the full
-picture cut). The kernel takes the numbers at a pixel and its eight neighbours,
-tests each with the tile entries' own edges at the exact sample, keeps the
-nearest (equal depths: the earlier), then walks the lists, which hold every
-other draw: `Mask`, `Blend`, and what meets a plane. It is one rule by what a
-draw is, with no option. **The stated limit:** the card snaps corners to 1/256
-pixel and compares depths in f32, so at a sample within 1/256 pixel of an edge
-it may name the wrong triangle; the right one is then found at a neighbour,
-except where it covers none of the eight neighbouring samples either (a
-triangle smaller or thinner than a pixel), and the CPU's may then differ there,
-as it may where two surfaces' depths are within f32 of each other. The meshes
+into triangle numbers. The hardware snaps corners to 1/256 pixel, so it decides
+nothing: each triangle is drawn inside one slightly larger (by 1/64 pixel and a
+2^-20 of its farthest coordinate; a thin or small one inside a long thin one),
+and the fragment tests the exact sample with the tile entries' own edges and
+writes the kernel's own depth (`ops/scene_solid.wgsl`, one code for both). What
+stays is the nearest triangle that covers the sample, whatever its size; of
+equal f32 depths the earlier. The kernel shades it after walking the lists,
+which hold every other draw: `Mask`, `Blend`, and what meets a plane. It is one
+rule by what a draw is, with no option. The meshes
 (4 words a vertex, 5 a triangle) are kept under the scene's key; a lens point
 takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
-(the region's size and two, rows of a multiple of 64) in the scratch. Where the
-region is more than the device's texture side less two, every triangle is listed.
+(the region's size, rows of a multiple of 64) in the scratch. Where the region
+is more than the device's texture side, every triangle is listed.
 `SceneDepth` and the shadow maps keep the host's path: the depth needs one pass
-at the centre and the same candidates; a map needs the same for its own view,
+at the centre; a map needs the same for its own view,
 its meshes being these.
 
 **What a frame prepares.** The host's work for a view (project, clip, cull,

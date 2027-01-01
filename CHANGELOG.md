@@ -83,6 +83,8 @@
 ### Changed: a picture may differ
 
 * A vector layer in an auto layout hugs its shape, not its canvas.
+* A closed stroke with a width profile covers what any part of its path reaches with
+  its own width, as an open one does: no seam where two sides are as near.
 * A butt end of a stroke is antialiased, and dashes stay open at a curve's joints:
   they used to fill a gap shorter than the stroke is wide.
 * Below full scale every picture and every length in pixels is made at that scale, so

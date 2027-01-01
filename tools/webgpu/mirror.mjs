@@ -92,7 +92,7 @@ const OPS = {
     const bindings = device.createBindGroupLayout({
       entries: [0, 1].map((binding) => ({
         binding,
-        visibility: GPUShaderStage.VERTEX,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
         buffer: { type: 'read-only-storage', hasDynamicOffset: binding === 0 },
       })),
     });
@@ -102,8 +102,8 @@ const OPS = {
         .createRenderPipelineAsync({
           layout,
           vertex: { module, entryPoint: 'corner' },
-          fragment: { module, entryPoint: 'write_number', targets: [{ format: 'r32uint' }] },
-          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+          fragment: { module, entryPoint: 'nearest', targets: [{ format: 'r32uint' }] },
+          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
         })
         .then((pipeline) => (card = { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
     );
@@ -176,7 +176,7 @@ const OPS = {
       targets.push(numbers, depth);
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: numbers.createView(), loadOp: 'clear', storeOp: 'store' }],
-        depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
       });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group, [offset]);

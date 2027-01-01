@@ -212,34 +212,28 @@ fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
 }
 
 // How far `p` lies outside the band of the loop at `run` (negative inside),
-// its width the one at the closest point; `wn` the winding of what is not
-// listed.
+// each segment reaching as far as its own width there (`band_excess`); `wn`
+// the winding of what is not listed.
 fn loop_excess(p: vec2<f32>, run: u32, at: u32, listed: u32, wn: i32) -> f32 {
-    var d = 3.4e38;
-    var closest = 0.0;
+    let share = select(1.0, 0.5, ink.aligned == 1u);
+    var near = 3.4e38;
+    var past = 3.4e38;
     var odd = (wn & 1) != 0;
     for (var j = 0u; j < listed; j++) {
         let s = ink.segments + STROKE_SEGMENT * list_word(at + j);
         let a = flat_point(s);
         let b = flat_point(s + 2u);
-        let near = seg_near(p, a, b);
-        if (near.x < d) {
-            d = near.x;
-            closest = flat_data(s + 4u) + near.y * length(b - a);
-        }
+        let d = seg_near(p, a, b);
+        near = min(near, d.x);
+        past = min(past, d.x - share * width_at(run, flat_data(s + 4u) + d.y * length(b - a)));
         if (crosses(p, a, b)) {
             odd = !odd;
         }
     }
-    let sd = select(d, -d, odd);
-    let w = width_at(run, closest);
-    var band = vec2<f32>(-w / 2.0, w / 2.0);
-    if (ink.aligned == 0u) {
-        band = vec2<f32>(-w, 0.0);
-    } else if (ink.aligned == 2u) {
-        band = vec2<f32>(0.0, w);
+    if (ink.aligned == 1u) {
+        return past;
     }
-    return max(band.x - sd, sd - band.y);
+    return select(near, max(past, -near), odd == (ink.aligned == 0u));
 }
 
 // `vector_tiles::Stroke::coverage`: the most of the runs' bands, times the

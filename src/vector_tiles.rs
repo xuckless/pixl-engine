@@ -637,6 +637,25 @@ pub(crate) struct Stroke<'a> {
     stroke: &'a VectorStroke,
 }
 
+/// How much of its width a loop's band reaches from the edge.
+fn band_share(align: StrokeAlign) -> f64 {
+    match align {
+        StrokeAlign::Centre => 0.5,
+        StrokeAlign::Inside | StrokeAlign::Outside => 1.0,
+    }
+}
+
+/// How far a point `within` a loop or not lies outside its band: `near` from
+/// its edge, and `past` the least over its segments of the distance less the
+/// band's reach there.
+fn band_excess(align: StrokeAlign, within: bool, [near, past]: [f64; 2]) -> f64 {
+    match (align, within) {
+        (StrokeAlign::Centre, _) => past,
+        (StrokeAlign::Inside, true) | (StrokeAlign::Outside, false) => past.max(-near),
+        (StrokeAlign::Inside, false) | (StrokeAlign::Outside, true) => near,
+    }
+}
+
 impl<'a> Stroke<'a> {
     /// `stroke` along `flats`, for the output pixels `rect` at `per_canvas`.
     pub(crate) fn new(
@@ -737,8 +756,8 @@ impl<'a> Stroke<'a> {
     }
 
     /// The union of the runs' bands at the canvas point `p`, a pixel centre
-    /// of the output, before the stroke's opacity. Joins render round; a
-    /// stated `width_profile` is read at the nearest point.
+    /// of the output, before the stroke's opacity. Joins render round; with
+    /// a `width_profile` each segment reaches as far as its own width.
     pub(crate) fn coverage(&self, p: [f64; 2]) -> f32 {
         let mut cov = 0.0f64;
         for e in self.tiles.at(p) {
@@ -753,32 +772,25 @@ impl<'a> Stroke<'a> {
         cov as f32
     }
 
-    /// How far `p` lies outside the band of a loop (negative inside), its
-    /// width the one at the closest point.
+    /// How far `p` lies outside the band of a loop (negative inside). Each
+    /// segment reaches as far as its own width there, so a profile's band is
+    /// whole where two segments are as near.
     fn loop_excess(&self, p: [f64; 2], run: &StrokeRun, e: &Entry) -> f64 {
-        let mut closest = (f64::INFINITY, 0.0f64);
+        let share = band_share(self.stroke.align);
+        let mut least = [f64::INFINITY; 2];
         let mut winding = e.winding_at(&self.edges, p[1]);
         for &s in e.edges {
             let [a, b] = self.edges[s as usize].pts;
             let (d, t) = seg_dist(p, a, b);
-            if d < closest.0 {
-                closest = (d, self.along[s as usize].arc + t * dist(a, b));
-            }
+            let w = run.width_at(self.stroke, self.along[s as usize].arc + t * dist(a, b));
+            least = [least[0].min(d), least[1].min(d - w * share)];
             winding += i32::from(crosses(p, a, b));
         }
-        let (d, arc) = closest;
-        let sd = if inside(FillRule::EvenOdd, winding) {
-            -d
-        } else {
-            d
-        };
-        let w = run.width_at(self.stroke, arc);
-        let (lo, hi) = match self.stroke.align {
-            StrokeAlign::Inside => (-w, 0.0),
-            StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
-            StrokeAlign::Outside => (0.0, w),
-        };
-        (lo - sd).max(sd - hi)
+        band_excess(
+            self.stroke.align,
+            inside(FillRule::EvenOdd, winding),
+            least,
+        )
     }
 
     /// How far `p` lies outside an open run's band under its caps: the least,
@@ -886,26 +898,18 @@ mod tests {
         for run in runs {
             let outside = if run.closed {
                 let n = run.pts.len();
-                let mut closest = (f64::INFINITY, 0.0f64);
+                let mut least = [f64::INFINITY; 2];
                 let (mut arc, mut odd) = (0.0f64, false);
                 for i in 0..n {
                     let (a, b) = (run.pts[i], run.pts[(i + 1) % n]);
                     let l = dist(a, b);
                     let (d, t) = seg_dist(p, a, b);
-                    if d < closest.0 {
-                        closest = (d, arc + t * l);
-                    }
+                    let w = run.width_at(s, arc + t * l);
+                    least = [least[0].min(d), least[1].min(d - w * band_share(s.align))];
                     arc += l;
                     odd ^= crosses(p, a, b);
                 }
-                let sd = if odd { -closest.0 } else { closest.0 };
-                let w = run.width_at(s, closest.1);
-                let (lo, hi) = match s.align {
-                    StrokeAlign::Inside => (-w, 0.0),
-                    StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
-                    StrokeAlign::Outside => (0.0, w),
-                };
-                (lo - sd).max(sd - hi)
+                band_excess(s.align, odd, least)
             } else {
                 plain_open(p, run, s)
             };

@@ -353,7 +353,9 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     }
     let card = Card::new(&device);
     if let Some(m) = &mirror {
-        m.lock().unwrap_or_else(|e| e.into_inner()).card(card::WGSL)?;
+        m.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .card(card::WGSL)?;
     }
     if let Some(e) = pollster::block_on(scope.pop()) {
         return Err(PixlError::grade(
@@ -718,7 +720,7 @@ pub(super) enum Pass {
     },
     /// [`card::pass`].
     Card {
-        targets: Targets,
+        targets: Box<Targets>,
         vertices: u32,
         into: wgpu::Buffer,
         /// The word of `into` the numbers start at, and the words a row.
@@ -1266,7 +1268,7 @@ impl Recorder {
     /// One card pass ([`card`]), after what is recorded so far.
     pub(crate) fn draw(&mut self, d: &Draw<'_>) -> Result<(), PixlError> {
         self.close()?;
-        let targets = self.pool.targets(d.size)?;
+        let targets = Box::new(self.pool.targets(d.size)?);
         self.hold(d.view);
         self.hold(d.into);
         let pass = Pass::Card {

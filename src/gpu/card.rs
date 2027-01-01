@@ -1,16 +1,21 @@
-//! The repository's one render pipeline: which of a scene's triangles is at
-//! each pixel's centre (`ops/scene_card.wgsl`). Its making, its targets and its
+//! The repository's one render pipeline: which of a scene's triangles is the
+//! nearest to cover each pixel's sample (`ops/scene_card.wgsl`). Its making, its targets and its
 //! pass are here; `device::Recorder::draw` places a pass among the compute
-//! work, and a kernel (`ops/scene.wgsl`) decides coverage and shades.
+//! work, and a kernel (`ops/scene.wgsl`) shades.
 
 /// The pass's module.
-pub(super) const WGSL: &str = include_str!("ops/scene_card.wgsl");
+pub(super) const WGSL: &str = concat!(
+    include_str!("ds.wgsl"),
+    include_str!("ops/scene_edge.wgsl"),
+    include_str!("ops/scene_solid.wgsl"),
+    include_str!("ops/scene_card.wgsl")
+);
 
 const NUMBERS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The pipeline: binding 0 a pass's words (a dynamic offset into a batch's),
-/// binding 1 the view's buffer, both read by the vertex stage alone.
+/// binding 1 the view's buffer, both read by both stages.
 pub(super) struct Card {
     pub layout: wgpu::BindGroupLayout,
     pub pipeline: wgpu::RenderPipeline,
@@ -21,7 +26,7 @@ impl Card {
     pub(super) fn new(device: &wgpu::Device) -> Card {
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: binding == 0,
@@ -54,19 +59,18 @@ impl Card {
             // No face is culled: the records' pass has left out what is not
             // drawn.
             primitive: wgpu::PrimitiveState::default(),
-            // Reversed, and strictly greater: of equal depths the earlier
-            // triangle stays.
+            // Strictly less: of equal depths the earlier triangle stays.
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("write_number"),
+                entry_point: Some("nearest"),
                 compilation_options: Default::default(),
                 targets: &[Some(NUMBERS.into())],
             }),
@@ -127,7 +131,6 @@ impl Targets {
 
 /// `vertices` drawn into `targets`, cleared first, and the numbers copied into
 /// `into` from word `at`, `stride` words a row.
-#[expect(clippy::too_many_arguments)]
 pub(super) fn pass(
     encoder: &mut wgpu::CommandEncoder,
     card: &Card,
@@ -152,7 +155,7 @@ pub(super) fn pass(
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.0),
+                    load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,

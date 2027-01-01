@@ -2348,6 +2348,7 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         include_str!("sampler.wgsl"),
         include_str!("ds.wgsl"),
         include_str!("ops/scene_edge.wgsl"),
+        include_str!("ops/scene_solid.wgsl"),
         include_str!("ops/scene.wgsl")
     ),
     fields: &[
@@ -2379,7 +2380,6 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
         field("stride", FieldKind::U32),
-        field("tall", FieldKind::U32),
         field("offsets", FieldKind::Tail),
     ],
     parity: ParityClass::Vote,
@@ -2415,7 +2415,10 @@ pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
 pub(crate) static SCENE_POINTS: OpSpec = OpSpec {
     name: "scene_points",
     template: Template::Pointwise,
-    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_points.wgsl")),
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_points.wgsl")
+    ),
     fields: &[
         field("perspective", FieldKind::U32),
         field("x", FieldKind::Vec2),
@@ -2432,7 +2435,10 @@ pub(crate) static SCENE_POINTS: OpSpec = OpSpec {
 pub(crate) static SCENE_RECORDS: OpSpec = OpSpec {
     name: "scene_records",
     template: Template::Pointwise,
-    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_records.wgsl")),
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_records.wgsl")
+    ),
     fields: &[
         field("indices", FieldKind::U32),
         field("records", FieldKind::U32),

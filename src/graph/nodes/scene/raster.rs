@@ -1570,8 +1570,7 @@ pub(crate) struct DeviceCard {
     pub centre: [f64; 2],
     /// Pixels a view unit ([`Projector::k`]).
     pub k: f64,
-    /// The card's depth of a view depth `d`: `z[0] + z[1] · d`, over `d` in
-    /// perspective. Greater is nearer.
+    /// The card's depth of a view depth `d`: `(d − z[0]) · z[1]`, in `0..1`.
     pub z: [f32; 2],
 }
 
@@ -1759,8 +1758,7 @@ pub(crate) fn device(
             cancel.check(field)?;
             let p = camera.projector(l)?;
             let seen = (lights.as_slice(), thrown.as_slice());
-            // Its targets are a pixel wider on every side than the region.
-            let fits = rect.width.max(rect.height).saturating_add(2) <= side;
+            let fits = rect.width.max(rect.height) <= side;
             let card = matches!(output, Output::Colour) && fits;
             device_view(
                 &draws, &mats, seen, &p, origin, rect, card, threads, most, field,
@@ -1979,15 +1977,12 @@ fn device_card<T>(
         let both = rows(to_view, [0.0; 3]).chain(rows(*world, origin));
         table.extend(both.flat_map(pair));
     }
-    let z = match p.perspective {
-        // Half the near plane over the depth: inside (0, 0.5] whatever rounds.
-        true => [(p.near / 2.0) as f32, 0.0],
-        // Linear, in [0.25, 0.75].
-        false => {
-            let (mid, half) = ((near + far) / 2.0, ((far - near) / 2.0).max(1.0));
-            [(0.5 + mid / (4.0 * half)) as f32, (-0.25 / half) as f32]
-        }
-    };
+    // A power of two scales every f32 depth exactly, so what the card compares
+    // is what the kernel does. A flat view's depth may be below 0: it is
+    // counted from the nearest box.
+    let from = if p.perspective { 0.0 } else { near };
+    let span = (far - from).max(1e-30);
+    let z = [from as f32, 0.5f64.powi(span.log2().ceil() as i32 + 1) as f32];
     DeviceCard {
         table,
         centre: [p.centre[0] - rect.x as f64, p.centre[1] - rect.y as f64],
@@ -2312,11 +2307,10 @@ fn device_view<T: Sync>(
                     pixel(y0.floor(), rect.y, last[1]),
                     pixel(y1.ceil() - 1.0, rect.y, last[1]),
                 ];
-                let corners = t
-                    .xy
-                    .into_iter()
-                    .flat_map(|[x, y]| [x - rect.x as f64, y - rect.y as f64])
-                    .flat_map(pair);
+                let corners =
+                    t.xy.into_iter()
+                        .flat_map(|[x, y]| [x - rect.x as f64, y - rect.y as f64])
+                        .flat_map(pair);
                 for (to, word) in to.iter_mut().zip(held.into_iter().chain(corners)) {
                     *to = word;
                 }
@@ -3054,7 +3048,11 @@ pub(crate) mod tests {
                 );
                 let [a, b, c] = mesh.indices.as_chunks::<3>().0[1];
                 let at = vertices * VERTEX_WORDS + INDEX_WORDS;
-                assert_eq!(meshes.words[at..at + INDEX_WORDS], [a, b, c, 0, 1], "{name}");
+                assert_eq!(
+                    meshes.words[at..at + INDEX_WORDS],
+                    [a, b, c, 0, 1],
+                    "{name}"
+                );
             }
             assert_eq!(
                 one.views[0].lists as usize,

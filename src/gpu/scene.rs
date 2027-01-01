@@ -84,7 +84,10 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
     let from = Buf::Work(work.buffers.len());
     work.buffers.push(words(at_listed + listed.len(), 1));
     let to = Buf::Work(work.buffers.len());
-    let records = view.card.as_ref().map_or(0, |_| carded as usize * CARD_WORDS);
+    let records = view
+        .card
+        .as_ref()
+        .map_or(0, |_| carded as usize * CARD_WORDS);
     work.buffers.push(words(view.len + records, 1));
     let entries = listed.len();
     let tiles = starts.len() / 2;
@@ -113,12 +116,11 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
 }
 
 /// Where the card's numbers lie in the scratch: from word `first`, a plane a
-/// sample of `stride` × `tall` words.
+/// sample of as many rows as the picture, `stride` words each.
 #[derive(Clone, Copy)]
 struct Planes {
     first: u32,
     stride: u32,
-    tall: u32,
 }
 
 /// `SCENE`'s words for view `view` of `scene`; `card` says where its numbers
@@ -160,7 +162,6 @@ fn fields(
             let none = Planes {
                 first: 0,
                 stride: 0,
-                tall: 0,
             };
             (0, 0, none)
         }
@@ -195,7 +196,6 @@ fn fields(
         .u("records", records)
         .u("ids", planes.first)
         .u("stride", planes.stride)
-        .u("tall", planes.tall)
         .array(
             "offsets",
             &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
@@ -491,7 +491,14 @@ fn readied(
     let key = maps_key.map(|(_, key)| key);
     let tables = [materials, faces];
     let thrown = bufs.split_off(on.views.len());
-    maps(&on, shadows, (drawn, &thrown, &tables), drawn_maps, key, work)?;
+    maps(
+        &on,
+        shadows,
+        (drawn, &thrown, &tables),
+        drawn_maps,
+        key,
+        work,
+    )?;
     Ok((on, tables, bufs, meshes))
 }
 
@@ -608,9 +615,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
             let (on, tables, bufs, meshes) = readied(cx, &mut work, &camera, how, &drawn)?;
             let weight = 1.0 / (on.offsets.len() * on.views.len()) as f32;
-            // A pixel wider on every side, so that a region's edge pixel has
-            // the neighbours the whole picture gives it.
-            let size = [cx.out.width, cx.out.height].map(|v| v.saturating_add(2));
+            let size = [cx.out.width, cx.out.height];
             let stride = size[0].next_multiple_of(64);
             let points = match &on.meshes {
                 None => None,
@@ -628,7 +633,6 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     PixlError::invalid("shadows.Maps.size", "the maps fill a GPU word's count")
                 })?,
                 stride,
-                tall: size[1],
             };
             if points.is_some() {
                 work.scratch += plane * on.offsets.len().min(CARD_TAPS) as u64;
@@ -654,9 +658,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                             (o[1] as f32).to_bits(),
                             (size[0] as f32).to_bits(),
                             (size[1] as f32).to_bits(),
-                            u32::from(view.perspective),
                             card.z[0].to_bits(),
                             card.z[1].to_bits(),
+                            0,
                         ];
                         work.steps.push(Step::Draw(DrawStep {
                             view: buf.clone(),
@@ -670,8 +674,13 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     let held = card.map(|_| planes);
                     let fields = fields(&on, view, taps, how, weight, shadows, held);
                     let n = threads(view, cx.out.height);
-                    work.steps
-                        .push(over(n, &SCENE, drawn.clone(), sources(buf, &tables), fields)?);
+                    work.steps.push(over(
+                        n,
+                        &SCENE,
+                        drawn.clone(),
+                        sources(buf, &tables),
+                        fields,
+                    )?);
                     how = Write::Add;
                 }
             }

@@ -968,8 +968,8 @@ pub enum VectorPaint {
 /// fixed deterministic rule on [`flatten`] below (each cubic subdivided
 /// `clamp(ceil(control-polygon-length / 2px), 1, 64)` times), not
 /// PhotoCraft's tolerance-bound uniform subdivision. A stated
-/// `width_profile` scales the band by the nearest segment's arc-length
-/// fraction along its subpath (see the field).
+/// `width_profile` scales the band by the arc-length fraction along
+/// its subpath (see the field).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -998,7 +998,8 @@ pub struct VectorStroke {
     /// is `width` times the profile's multiplier at that point's
     /// arc-length fraction along its subpath (`0` at the subpath start,
     /// `1` at its end; a closed subpath measures around the loop). The
-    /// live rasteriser applies it by the nearest segment's fraction;
+    /// live rasteriser covers what any point of the path reaches with its
+    /// own width;
     /// `crate::vector_ops::outline_stroke` outlines it, the width
     /// read at each vertex. `None` is a constant width.
     pub width_profile: Option<WidthProfile>,
