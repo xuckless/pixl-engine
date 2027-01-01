@@ -244,8 +244,11 @@ The order (the owner, 2027-01-01): each row below on the exact path, timed befor
 after, until the table above is met; then a fast path where one is still needed (D47);
 then, last of the speed work, rows 4 and 5:
 
-- **The readback tax:** what a finished picture costs to bring to the CPU, by size and
-  sample (f32, f16, 8 bits), as a part of the frame; then less of it.
+- **The readback tax** (built, 2027-01-01): a whole PDF page of 56 MB came back in about 32 ms and
+  now in 13, a RAW's picture in 18 and now in 8: kept landing buffers, a copy on the caller's threads.
+  What is left is the cable, by size. Left to do: make the 8-bit or half-float picture on the card
+  (`EncodeFrame` has no kernel), a quarter to a half of the bytes. A host that draws in the same
+  window takes a `GpuTexture` and pays none of it.
 - **The cold start:** opening the GPU, the first frame after it, and a file's first
   picture, each on its own, with and without a warm driver cache; then less of it.
 
@@ -294,7 +297,7 @@ where it says "known".
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
 | 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Known: the fill itself. 500 paths in one `VectorFill` take 1.2 s at 1080p and 9.2 s at 4K, strokes and a page of text the same way; 1 adds to it. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
-| 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
+| 4 | Reading a finished picture back | 18 ms on a RAW exposure drag, now 8 | Known: new memory on both sides of each copy, one thread | Built: both said above. To pay nothing: [inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 14 s, now 0.2 s | Known: every kernel was compiled at the start | Built: each when first needed, or ahead with `GpuSession::prepare`; what is left is said above |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
 | 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
