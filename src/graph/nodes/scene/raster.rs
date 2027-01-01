@@ -1951,7 +1951,7 @@ fn device_card<T>(
     origin: V3,
     rect: Rect,
 ) -> DeviceCard {
-    let mut table = Vec::new();
+    let mut table = Vec::with_capacity(draws.len() * DRAW_WORDS);
     // The nearest and farthest view depth of the boxes drawn.
     let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
     for ((world, _, mat, _, [low, top]), &by_card) in draws.iter().zip(carded) {
