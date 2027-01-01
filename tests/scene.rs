@@ -1,16 +1,20 @@
 //! Scenes and deep pictures through the public graph API: closed forms.
 
+#[path = "common/graph.rs"]
+mod graph;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 
 use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
-use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SkinVertex};
+use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SceneContent, SkinVertex};
 use pixl_engine::graph::{
     Graph, ImageValue, Input, Node, NodeKind, Output, Placement, Rect, RenderRequest, RenderSpan,
     Resources, Uid, Value, render,
 };
-use pixl_engine::{Limits, PixlError, Rational, Threads, Time};
+use pixl_engine::{Limits, PathOp, PixlError, Rational, Threads, Time, VectorPath};
 
 const SIDE: u32 = 48;
 
@@ -1508,6 +1512,219 @@ fn an_image_plane_shows_its_picture_where_its_pose_puts_it() {
             for (got, want) in rgb[i * 3..i * 3 + 3].iter().zip(want) {
                 assert!((got - want).abs() < 1e-6, "({x}, {y}): {got} for {want}");
             }
+        }
+    }
+}
+
+/// Node 2: `path` (node 1) as a solid `depth` deep.
+fn extrusion(path: &VectorPath, depth: f64, bevel: &Json, sides: &Json) -> [Node; 2] {
+    [
+        node(1, json!({"PathLiteral": {"path": path}}), &[]),
+        node(
+            2,
+            json!({"SceneExtrude": {"depth": depth, "bevel": bevel, "sides": sides,
+                "material": material(json!("Unlit"), 1.0)}}),
+            &[("geometry", 1)],
+        ),
+    ]
+}
+
+/// The square `0..4`, with or without the hole `1..3`, 2 deep. A point is in
+/// the solid when it is inside the outline moved in by the bevel's inset at
+/// its distance from the nearer cap; the mesh must have exactly the corners of
+/// those outlines, face out of that solid and close over it.
+#[test]
+fn an_extruded_square_is_a_closed_solid_facing_out() {
+    const DEPTH: f64 = 2.0;
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // (distance from a cap, inset there), from the cap inwards.
+    let square: &[(f64, f64)] = &[(0.0, 0.0)];
+    let chamfer: &[(f64, f64)] = &[(0.0, 0.25), (0.25, 0.0)];
+    // Two steps round a quarter circle of radius 0.5.
+    let round: &[(f64, f64)] = &[
+        (0.0, 0.5),
+        (0.5 * (1.0 - h), 0.5 * (1.0 - h)),
+        (0.5, 0.0),
+    ];
+    let cut = json!({"Chamfer": {"size": 0.25}});
+    let curve = json!({"Round": {"radius": 0.5, "segments": 2}});
+    let flat = json!("Flat");
+    let smooth = json!({"Smooth": {"max_degrees": 30.0}});
+    for (name, holed, bevel, profile, sides) in [
+        ("square", false, json!("None"), square, &flat),
+        // Corners of 90° are past 30°: smoothing leaves them sharp.
+        ("sharp", false, json!("None"), square, &smooth),
+        ("hole", true, json!("None"), square, &flat),
+        ("chamfer", false, cut.clone(), chamfer, &flat),
+        ("round", false, curve, round, &flat),
+        ("chamfered hole", true, cut, chamfer, &flat),
+    ] {
+        let mut subpaths = vec![graph::rect(0.0, 0.0, 4.0, 4.0, PathOp::Combine)];
+        if holed {
+            subpaths.push(graph::rect(1.0, 1.0, 3.0, 3.0, PathOp::Subtract));
+        }
+        let nodes = extrusion(&graph::path(subpaths), DEPTH, &bevel, sides);
+        let report = render(request(&nodes, 2, None, None)).unwrap();
+        let Value::Scene(scene) = &report.outputs[0].1 else {
+            panic!("{name}: no scene");
+        };
+        let SceneContent::Mesh { geometry, .. } = &scene.nodes[0].content else {
+            panic!("{name}: no mesh");
+        };
+        let positions: Vec<[f64; 3]> = geometry
+            .positions
+            .iter()
+            .map(|p| p.map(f64::from))
+            .collect();
+
+        // The corners, in the solid's frame (x, −y, z). The caps of a holed
+        // outline are also cut above and below the hole's sides.
+        let mut corners = Vec::new();
+        for (i, &(d, inset)) in profile.iter().enumerate() {
+            let (outer, inner) = ([inset, 4.0 - inset], [1.0 - inset, 3.0 + inset]);
+            let mut ring = Vec::new();
+            for x in 0..2 {
+                for y in 0..2 {
+                    ring.push([outer[x], outer[y]]);
+                    if holed {
+                        ring.push([inner[x], inner[y]]);
+                        if i == 0 {
+                            ring.push([inner[x], outer[y]]);
+                        }
+                    }
+                }
+            }
+            for [x, y] in ring {
+                corners.extend([[x, -y, -d], [x, -y, d - DEPTH]]);
+            }
+        }
+        let same = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|c| (a[c] - b[c]).abs() < 1e-5);
+        for p in &positions {
+            assert!(corners.iter().any(|c| same(c, p)), "{name}: {p:?} added");
+        }
+        for c in &corners {
+            assert!(positions.iter().any(|p| same(c, p)), "{name}: {c:?} missing");
+        }
+
+        let solid = |p: [f64; 3]| {
+            let (x, y, z) = (p[0], -p[1], p[2]);
+            if !(z < 0.0 && z > -DEPTH) {
+                return false;
+            }
+            let t = (-z).min(DEPTH + z);
+            let inset = profile
+                .windows(2)
+                .find(|w| t < w[1].0)
+                .map_or(profile[profile.len() - 1].1, |w| {
+                    w[0].1 + (t - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1)
+                });
+            let within = |v: f64, from: f64, to: f64| v > from && v < to;
+            let hole = holed
+                && within(x, 1.0 - inset, 3.0 + inset)
+                && within(y, 1.0 - inset, 3.0 + inset);
+            within(x, inset, 4.0 - inset) && within(y, inset, 4.0 - inset) && !hole
+        };
+        let key = |p: [f64; 3]| p.map(|c| (c * 1e5).round() as i64);
+        let mut edges: HashMap<([i64; 3], [i64; 3]), u32> = HashMap::new();
+        for triangle in geometry.indices.as_chunks::<3>().0 {
+            let v = triangle.map(|i| positions[i as usize]);
+            let along = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|c| b[c] - a[c]);
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let (a, b) = (along(v[0], v[1]), along(v[0], v[2]));
+            let cross = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            let normal = cross.map(|c| c / dot(cross, cross).sqrt());
+            for i in triangle {
+                let stated = geometry.normals[*i as usize].map(f64::from);
+                assert!(same(&stated, &normal), "{name}: {stated:?} for {normal:?}");
+            }
+            let centre = [0, 1, 2].map(|c| (v[0][c] + v[1][c] + v[2][c]) / 3.0);
+            let off = |by: f64| [0, 1, 2].map(|c| centre[c] + by * normal[c]);
+            assert!(
+                solid(off(-0.01)) && !solid(off(0.01)),
+                "{name}: the face at {centre:?} does not face out"
+            );
+            // Each side of the triangle, cut at every corner lying on it: a
+            // cap may meet two of a neighbour's edges with one of its own.
+            for k in 0..3 {
+                let (from, to) = (v[k], v[(k + 1) % 3]);
+                let d = along(from, to);
+                let mut cuts: Vec<(f64, [i64; 3])> = positions
+                    .iter()
+                    .filter_map(|&p| {
+                        let t = dot(along(from, p), d) / dot(d, d);
+                        let on = [0, 1, 2].map(|c| from[c] + t * d[c]);
+                        (t > 1e-6 && t < 1.0 - 1e-6 && same(&on, &p)).then_some((t, key(p)))
+                    })
+                    .collect();
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.dedup_by_key(|c| c.1);
+                let mut at = key(from);
+                for next in cuts.iter().map(|c| c.1).chain([key(to)]) {
+                    *edges.entry((at, next)).or_default() += 1;
+                    at = next;
+                }
+            }
+        }
+        for (&(a, b), &count) in &edges {
+            assert_eq!(
+                (count, edges.get(&(b, a))),
+                (1, Some(&1)),
+                "{name}: the edge {a:?} to {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_extrusion_is_refused_by_field() {
+    let square = || graph::path(vec![graph::rect(0.0, 0.0, 4.0, 4.0, PathOp::Combine)]);
+    let inverted = VectorPath {
+        inverted: true,
+        ..square()
+    };
+    let none = json!("None");
+    let flat = json!("Flat");
+    let round = |segments| json!({"Round": {"radius": 0.5, "segments": segments}});
+    let smooth = |degrees| json!({"Smooth": {"max_degrees": degrees}});
+    for (path, depth, bevel, sides, field) in [
+        (square(), 0.0, none.clone(), flat.clone(), "depth"),
+        (square(), -1.0, none.clone(), flat.clone(), "depth"),
+        // Both ends are bevelled: 1.5 twice is past the depth of 2.
+        (
+            square(),
+            2.0,
+            json!({"Chamfer": {"size": 1.5}}),
+            flat.clone(),
+            "bevel",
+        ),
+        (square(), 2.0, round(0), flat.clone(), "bevel.segments"),
+        (square(), 2.0, round(65), flat.clone(), "bevel.segments"),
+        (
+            square(),
+            2.0,
+            none.clone(),
+            smooth(0.0),
+            "sides.Smooth.max_degrees",
+        ),
+        (
+            square(),
+            2.0,
+            none.clone(),
+            smooth(181.0),
+            "sides.Smooth.max_degrees",
+        ),
+        (inverted, 2.0, none, flat, "geometry"),
+    ] {
+        let nodes = extrusion(&path, depth, &bevel, &sides);
+        match render(request(&nodes, 2, None, None)) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => {
+                assert!(got.ends_with(field), "{got} for {field}");
+            }
+            other => panic!("{field}: {:?}", other.map(|_| ())),
         }
     }
 }

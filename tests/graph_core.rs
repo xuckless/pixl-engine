@@ -10,6 +10,7 @@ use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
 use pixl_engine::graph::nodes::constant::Constant;
 use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
 use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
+use pixl_engine::graph::nodes::math::Math;
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
@@ -1049,4 +1050,158 @@ fn unbounded(graph: &Graph) -> Graph {
     }
     graph.nodes.extend(wraps);
     graph
+}
+
+/// `expr` over `x` and `y`, two `Constant`s each set by a curve, read at 2 s
+/// through a curve that `Math` drives.
+fn math(expr: &str, vars: [&str; 2], x: f64, y: f64) -> Result<Value, PixlError> {
+    let constant = |uid, value| {
+        let mut n = node(uid, NodeKind::Constant(Constant { value: 0.0 }), &[]);
+        n.curves.push(ParamCurve {
+            path: "/value".into(),
+            curve: Curve::Constant(value),
+        });
+        n
+    };
+    let kind = NodeKind::Math(Math {
+        expr: expr.into(),
+        vars: vars.map(String::from).to_vec(),
+        seed: 7,
+    });
+    let nodes = vec![
+        constant(1, x),
+        constant(2, y),
+        node(3, kind, &[(vars[0], 1), (vars[1], 2)]),
+        driven(
+            node(4, NodeKind::Constant(Constant { value: 0.0 }), &[]),
+            "/value",
+            3,
+        ),
+    ];
+    let mut req = request(graph(nodes, 4), Resources::empty());
+    req.at = Time::new(2, 1).unwrap();
+    only(req)
+}
+
+#[test]
+fn math_works_out_each_operation_of_its_curve_fed_inputs() {
+    let (x, y) = (-7.5f64, 2.0f64);
+    let number = |expr: &str| match math(expr, ["x", "y"], x, y) {
+        Ok(Value::Scalar(v)) => v,
+        other => panic!("{expr}: {other:?}"),
+    };
+    for (expr, want) in [
+        ("x + y", -5.5),
+        ("x - y", -9.5),
+        ("x * y", -15.0),
+        ("x / y", -3.75),
+        // The remainder keeps the dividend's sign.
+        ("x % y", -1.5),
+        ("x ^ y", 56.25),
+        ("pow(y, 3)", 8.0),
+        ("-2 ^ 2", -4.0),
+        ("2 ^ 3 ^ 2", 512.0),
+        ("2 ^ -2", 0.25),
+        ("-x", 7.5),
+        ("!x", 0.0),
+        ("!0", 1.0),
+        ("x == y", 0.0),
+        ("x != y", 1.0),
+        ("x < y", 1.0),
+        ("x <= y", 1.0),
+        ("x > y", 0.0),
+        ("x >= y", 0.0),
+        ("x && y", 1.0),
+        ("x || 0", 1.0),
+        ("0 && 1 / 0", 0.0),
+        ("x < 0 ? y : 1 / 0", 2.0),
+        ("pi", std::f64::consts::PI),
+        ("e", std::f64::consts::E),
+        ("time", 2.0),
+        ("clamp(x, -1, 1)", -1.0),
+        ("lerp(x, y, 0.5)", -2.75),
+        ("mix(x, y, 2)", 11.5),
+        // 3t² − 2t³ at a quarter.
+        ("smoothstep(0, 8, y)", 0.15625),
+        ("sin(y)", y.sin()),
+        ("cos(y)", y.cos()),
+        ("tan(y)", y.tan()),
+        ("asin(0.5)", std::f64::consts::FRAC_PI_6),
+        ("acos(0.5)", std::f64::consts::FRAC_PI_3),
+        ("atan(y)", y.atan()),
+        ("atan2(y, x)", y.atan2(x)),
+        ("exp(y)", y.exp()),
+        ("log(y)", std::f64::consts::LN_2),
+        ("ln(y)", std::f64::consts::LN_2),
+        ("sqrt(y)", std::f64::consts::SQRT_2),
+        ("abs(x)", 7.5),
+        ("floor(x)", -8.0),
+        ("ceil(x)", -7.0),
+        // Half goes away from zero.
+        ("round(x)", -8.0),
+        ("trunc(x)", -7.0),
+        ("sign(x)", -1.0),
+        ("sign(0)", 0.0),
+        ("min(x, y, 0)", -7.5),
+        ("max(x, y, 0)", 2.0),
+    ] {
+        let got = number(expr);
+        assert!((got - want).abs() < 1e-12, "{expr}: {got} for {want}");
+    }
+    // The random ones are held to their stated ranges.
+    for (expr, from, to) in [
+        ("noise1(x)", -1.0, 1.0),
+        ("wiggle(3, y)", -2.0, 2.0),
+        ("random()", 0.0, 1.0),
+        ("random(5, 6)", 5.0, 6.0),
+    ] {
+        let got = number(expr);
+        assert!((from..=to).contains(&got), "{expr}: {got}");
+        assert_eq!(got, number(expr), "{expr} repeats");
+    }
+}
+
+#[test]
+fn math_refuses_by_field() {
+    for (expr, vars, field) in [
+        ("x / 0", ["x", "y"], "expr"),
+        ("x % 0", ["x", "y"], "expr"),
+        ("sqrt(x)", ["x", "y"], "expr"),
+        ("log(0)", ["x", "y"], "expr"),
+        ("ln(x)", ["x", "y"], "expr"),
+        ("asin(y)", ["x", "y"], "expr"),
+        ("exp(1000)", ["x", "y"], "expr"),
+        ("smoothstep(1, 1, x)", ["x", "y"], "expr"),
+        ("clamp(x, 1, -1)", ["x", "y"], "expr"),
+        // No cycle reaches a node.
+        ("loopOut()", ["x", "y"], "expr"),
+        ("x + z", ["x", "y"], "expr"),
+        ("1 +", ["x", "y"], "expr"),
+        ("nope(x)", ["x", "y"], "expr"),
+        ("random(x)", ["x", "y"], "expr"),
+    ] {
+        match math(expr, vars, -7.5, 2.0) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => {
+                assert!(got.ends_with(field), "{expr} {vars:?}: {got}");
+            }
+            other => panic!("{expr} {vars:?}: {other:?}"),
+        }
+    }
+    // Asked of the node itself: in a graph a port named twice is refused first,
+    // by its edges.
+    for (vars, field) in [
+        (["x", "x"], "vars[1]"),
+        (["", "y"], "vars[0]"),
+        (["x", "time"], "vars[1]"),
+    ] {
+        let node = Math {
+            expr: "x".into(),
+            vars: vars.map(String::from).to_vec(),
+            seed: 7,
+        };
+        match node.validate() {
+            Err(PixlError::InvalidRequest { field: got, .. }) => assert_eq!(got, field),
+            other => panic!("{vars:?}: {other:?}"),
+        }
+    }
 }
