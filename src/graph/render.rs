@@ -263,12 +263,11 @@ pub struct RenderReport {
 /// (`detach_instance`'s ids), so a group or a nested comp is part of the one
 /// pass. One in `cpu_nodes`, pinned in `cache`, or with curves of its own,
 /// stays a node. One not valid is refused as the CPU render refuses it.
-fn inlined(
-    graph: &Graph,
+fn inline(
+    graph: &mut Graph,
     cpu_nodes: &[Uid],
     cache: Option<&RenderCache>,
-) -> Result<Graph, PixlError> {
-    let mut graph = graph.clone();
+) -> Result<(), PixlError> {
     while let Some((uid, sub)) = graph.nodes.iter().find_map(|n| {
         let NodeKind::Subgraph(sub) = &*n.kind else {
             return None;
@@ -280,25 +279,25 @@ fn inlined(
     }) {
         let field = format!("nodes[{uid}]");
         sub.validate().map_err(|e| super::under(e, &field))?;
-        let edits = detach_instance(&graph, uid).map_err(|e| super::under(e, &field))?;
-        graph = apply_edits(&graph, &edits)?.0;
+        let edits = detach_instance(graph, uid).map_err(|e| super::under(e, &field))?;
+        *graph = apply_edits(graph, &edits)?.0;
     }
-    Ok(graph)
+    Ok(())
 }
 
 /// Plan and run `request` (see `docs/engine/graph.md` for the order).
 pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
-    let request = match &request.placement {
-        Placement::Cpu => request,
-        Placement::Gpu(_) => RenderRequest {
-            graph: inlined(&request.graph, &[], request.cache.as_deref())?,
-            ..request
-        },
-        Placement::PerNode { cpu_nodes, .. } => RenderRequest {
-            graph: inlined(&request.graph, cpu_nodes, request.cache.as_deref())?,
-            ..request
-        },
+    let mut request = request;
+    // A device render's groups become their nodes (`inline`), those named
+    // here apart.
+    let apart: Option<&[Uid]> = match &request.placement {
+        Placement::Cpu => None,
+        Placement::Gpu(_) => Some(&[]),
+        Placement::PerNode { cpu_nodes, .. } => Some(cpu_nodes),
     };
+    if let Some(apart) = apart {
+        inline(&mut request.graph, apart, request.cache.as_deref())?;
+    }
     request.threads.validate("threads")?;
     if let Some(l) = &request.limits {
         l.validate("limits")?;
@@ -408,8 +407,8 @@ mod tests {
             }],
             outputs: Vec::new(),
         };
-        let twice = outer(vec![hole(1), hole(2)]);
-        let e = inlined(&twice, &[], None).expect_err("two inputs named a");
+        let mut twice = outer(vec![hole(1), hole(2)]);
+        let e = inline(&mut twice, &[], None).expect_err("two inputs named a");
         assert!(
             matches!(&e, PixlError::InvalidRequest { field, .. } if field == &format!("nodes[{}].graph", Uid(9))),
             "{e:?}"
@@ -417,7 +416,9 @@ mod tests {
         let cache = RenderCache::new(0);
         cache.pin(Uid(9), Value::Scalar(1.0));
         let once = outer(vec![hole(1)]);
-        assert_eq!(inlined(&once, &[], Some(&cache)).ok(), Some(once));
+        let mut kept = once.clone();
+        assert!(inline(&mut kept, &[], Some(&cache)).is_ok());
+        assert_eq!(kept, once);
     }
 
     #[test]

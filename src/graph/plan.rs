@@ -9,7 +9,9 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Index;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -87,11 +89,12 @@ enum KindOf {
 }
 
 /// One edge of an instance: the op's port, the producing instance (after
-/// wires), and its value when it is a parameter (evaluated at plan).
+/// wires; its place in `Run::insts`), and its value when it is a parameter
+/// (evaluated at plan).
 #[derive(Clone)]
 struct Src {
     port: usize,
-    from: At,
+    from: usize,
     param: Option<Done>,
 }
 
@@ -106,10 +109,69 @@ struct Inst {
     kind: &'static str,
     srcs: Vec<Src>,
     kind_of: KindOf,
-    /// Set when the node is a wire at this time: the instance it passes on.
-    alias: Option<At>,
+    /// Set when the node is a wire at this time: the instance it passes on,
+    /// by its place in `Run::insts`.
+    alias: Option<usize>,
     /// Its own parameters or op vary with time.
     varies: bool,
+}
+
+/// An instance resolved as far as its edges, until what they read is built.
+struct Draft {
+    node: usize,
+    op: Arc<dyn Op>,
+    payload: [u8; 32],
+    kind_of: KindOf,
+    /// Each edge's port and what it reads.
+    edges: Vec<(usize, At)>,
+}
+
+/// What `Run::draft` came to.
+enum Drafted {
+    /// Its curves' drivers, to be built first.
+    Needs(Vec<At>),
+    Made(Draft),
+}
+
+/// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
+struct Rows<T> {
+    flat: Vec<T>,
+    ends: Vec<usize>,
+}
+
+impl<T> Rows<T> {
+    fn with_rows(n: usize) -> Rows<T> {
+        Rows {
+            flat: Vec::with_capacity(n),
+            ends: Vec::with_capacity(n),
+        }
+    }
+
+    /// Close the row of what was pushed on `flat` since the last one.
+    fn end(&mut self) {
+        self.ends.push(self.flat.len());
+    }
+}
+
+impl<T> Index<usize> for Rows<T> {
+    type Output = [T];
+
+    fn index(&self, n: usize) -> &[T] {
+        let from = n.checked_sub(1).map_or(0, |p| self.ends[p]);
+        &self.flat[from..self.ends[n]]
+    }
+}
+
+/// What the walks over the instances know of one (see `Run::extents`).
+#[derive(Clone, Copy)]
+enum Mark {
+    Unseen,
+    /// On a walk's path.
+    Open,
+    /// Walked once: how many values wait while it is made.
+    Waits(usize),
+    /// Walked twice: its place in the order.
+    Placed(usize),
 }
 
 /// The graph, checked once per render.
@@ -121,7 +183,7 @@ struct Checked<'g> {
     /// Each node's stated payload as written (kept on the node itself).
     written: Vec<Arc<Written>>,
     /// Each input's port index.
-    ports: Vec<Vec<usize>>,
+    ports: Rows<usize>,
 }
 
 /// The instances a set of targets reaches and their extents (see
@@ -132,7 +194,7 @@ struct Extents {
     order: Vec<Rc<Inst>>,
     /// Of each node in `order`, the place of what each of its edges reads
     /// (`None`: a parameter, a value already).
-    places: Vec<Vec<Option<usize>>>,
+    places: Rows<Option<usize>>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
     /// to `ext` (an `Op::brings` source at a proxy scale).
@@ -202,8 +264,13 @@ pub(crate) struct Run<'r> {
     g: Checked<'r>,
     cancel: Cancel<'r>,
     checks: Checks,
-    insts: HashMap<At, Rc<Inst>>,
-    params: HashMap<At, Done>,
+    /// Every instance built, each after what it reads; `ids` is where each
+    /// `(uid, time)` lies in it. Past the build an instance is its place.
+    insts: Vec<Rc<Inst>>,
+    ids: HashMap<At, usize>,
+    /// The walks' scratch, by instance; all `Unseen` between them.
+    marks: Vec<Mark>,
+    params: HashMap<usize, Done>,
     reports: Vec<NodeReport>,
     transfers: Vec<Transfer>,
 }
@@ -241,14 +308,15 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         );
     }
     let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
-    let mut ports = Vec::with_capacity(graph.nodes.len());
-    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
+    let mut ports = Rows::with_rows(graph.nodes.len());
+    let mut deps = Rows::with_rows(graph.nodes.len());
+    // The edges on each port of the node in hand.
+    let mut count = Vec::new();
     for (ni, n) in graph.nodes.iter().enumerate() {
         let field = LazyCell::new(|| node_field(n.uid));
         let specs = base[ni].ports();
-        let mut count = vec![0usize; specs.len()];
-        let mut mine = Vec::with_capacity(n.inputs.len());
-        let mut dep = Vec::new();
+        count.clear();
+        count.resize(specs.len(), 0usize);
         for (k, input) in n.inputs.iter().enumerate() {
             let p = specs
                 .iter()
@@ -286,8 +354,8 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                     format!("port {:?} takes one edge", input.port),
                 ));
             }
-            mine.push(p);
-            dep.push(from);
+            ports.flat.push(p);
+            deps.flat.push(from);
         }
         if let Some(s) = specs
             .iter()
@@ -322,11 +390,11 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                         ),
                     ));
                 }
-                dep.push(d);
+                deps.flat.push(d);
             }
         }
-        ports.push(mine);
-        deps.push(dep);
+        ports.end();
+        deps.end();
     }
     for (i, o) in graph.outputs.iter().enumerate() {
         if !index.contains_key(&o.from) {
@@ -362,14 +430,16 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
 }
 
 /// Refuses a cycle, by its nodes (iterative depth-first search).
-fn acyclic(deps: &[Vec<usize>]) -> Result<(), Vec<usize>> {
-    let n = deps.len();
+fn acyclic(deps: &Rows<usize>) -> Result<(), Vec<usize>> {
+    let n = deps.ends.len();
     let mut state = vec![0u8; n]; // 0 new, 1 on the path, 2 placed
+    // Empty again after each root.
+    let mut path: Vec<(usize, usize)> = Vec::new();
     for root in 0..n {
         if state[root] != 0 {
             continue;
         }
-        let mut path: Vec<(usize, usize)> = vec![(root, 0)];
+        path.push((root, 0));
         state[root] = 1;
         while let Some(top) = path.last_mut() {
             let (v, k) = *top;
@@ -404,7 +474,9 @@ impl<'r> Run<'r> {
             g: check(req)?,
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
-            insts: HashMap::new(),
+            insts: Vec::new(),
+            ids: HashMap::new(),
+            marks: Vec::new(),
             params: HashMap::new(),
             reports: Vec::new(),
             transfers: Vec::new(),
@@ -413,10 +485,6 @@ impl<'r> Run<'r> {
 
     pub(crate) fn finish(self) -> (Vec<NodeReport>, Vec<CheckReport>, Vec<Transfer>) {
         (self.reports, self.checks.take(), self.transfers)
-    }
-
-    fn output_of(&self, uid: Uid) -> ValueType {
-        self.g.base[self.g.index[&uid]].output()
     }
 
     /// `i`'s payload as it was built: the stated one, or its curves'
@@ -428,27 +496,32 @@ impl<'r> Run<'r> {
         }
     }
 
-    /// The instance `at` passes on (itself, or what its wire leads to).
-    fn target(&mut self, at: At) -> Result<At, PixlError> {
-        Ok(self.instance(at)?.alias.unwrap_or(at))
+    /// The instance `at` passes on (itself, or what its wire leads to), by
+    /// its place in `insts`.
+    fn target(&mut self, at: At) -> Result<usize, PixlError> {
+        let id = self.instance(at)?;
+        Ok(self.insts[id].alias.unwrap_or(id))
     }
 
-    /// A parameter value, evaluated by its own render (memoised).
-    fn param(&mut self, at: At) -> Result<Done, PixlError> {
-        if let Some(d) = self.params.get(&at) {
+    /// Instance `id`'s parameter value, evaluated by its own render
+    /// (memoised).
+    fn param(&mut self, id: usize) -> Result<Done, PixlError> {
+        if let Some(d) = self.params.get(&id) {
             return Ok(d.clone());
         }
+        let at = self.insts[id].at;
         let d = self
             .render_done(&[at], None, &[])?
             .pop()
             .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?;
-        self.params.insert(at, d.clone());
+        self.params.insert(id, d.clone());
         Ok(d)
     }
 
     fn scalar(&mut self, at: At) -> Result<f64, PixlError> {
-        let at = self.target(at)?;
-        match self.param(at)?.host() {
+        let id = self.target(at)?;
+        let at = self.insts[id].at;
+        match self.param(id)?.host() {
             Some(Value::Scalar(v)) => Ok(*v),
             Some(other) => Err(PixlError::invariant(
                 &node_field(at.0),
@@ -463,36 +536,54 @@ impl<'r> Run<'r> {
 
     /// Node `uid` resolved at `t`: curves sampled into its payload, the op
     /// built and validated, each edge's producer found (parameters
-    /// evaluated), the identity decided.
+    /// evaluated), the identity decided. Its place in `insts`.
     ///
     /// What it depends on is built first, off a work stack: a chain of nodes
-    /// is as long as the caller likes and must not grow the call stack.
-    fn instance(&mut self, at: At) -> Result<Rc<Inst>, PixlError> {
-        let mut stack = vec![at];
-        while let Some(&top) = stack.last() {
-            if !self.insts.contains_key(&top) {
-                let needs = self.build(top)?;
-                if !needs.is_empty() {
-                    stack.extend(needs.into_iter().rev());
-                    continue;
-                }
-            }
-            stack.pop();
+    /// is as long as the caller likes and must not grow the call stack. Each
+    /// is drafted once: its curves' drivers, then (its payload resolved) its
+    /// producers.
+    fn instance(&mut self, at: At) -> Result<usize, PixlError> {
+        if let Some(&id) = self.ids.get(&at) {
+            return Ok(id);
         }
-        self.insts
+        let mut stack: Vec<(At, Option<Draft>)> = vec![(at, None)];
+        while let Some((top, draft)) = stack.pop() {
+            if self.ids.contains_key(&top) {
+                continue;
+            }
+            let draft = match draft {
+                Some(d) => d,
+                None => match self.draft(top)? {
+                    Drafted::Made(d) => d,
+                    Drafted::Needs(needs) => {
+                        stack.push((top, None));
+                        stack.extend(needs.into_iter().rev().map(|n| (n, None)));
+                        continue;
+                    }
+                },
+            };
+            let needs = self.unbuilt(draft.edges.iter().map(|e| e.1));
+            if needs.is_empty() {
+                self.build(top, draft)?;
+            } else {
+                stack.push((top, Some(draft)));
+                stack.extend(needs.into_iter().rev().map(|n| (n, None)));
+            }
+        }
+        self.ids
             .get(&at)
-            .cloned()
+            .copied()
             .ok_or_else(|| PixlError::invariant(&node_field(at.0), "an instance was not built"))
     }
 
     /// Those of `deps` with no instance yet.
     fn unbuilt(&self, deps: impl Iterator<Item = At>) -> Vec<At> {
-        deps.filter(|d| !self.insts.contains_key(d)).collect()
+        deps.filter(|d| !self.ids.contains_key(d)).collect()
     }
 
-    /// Insert instance `at`, or name what must be built before it can be:
-    /// first its curves' drivers, then (its payload resolved) its producers.
-    fn build(&mut self, at: At) -> Result<Vec<At>, PixlError> {
+    /// Instance `at` up to its edges, or the drivers to be built before it
+    /// can be.
+    fn draft(&mut self, at: At) -> Result<Drafted, PixlError> {
         let (uid, t) = at;
         let graph = self.g.graph;
         let ni = self.g.index[&uid];
@@ -501,7 +592,7 @@ impl<'r> Run<'r> {
         let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
         let needs = self.unbuilt(drivers.map(|u| (u, t)));
         if !needs.is_empty() {
-            return Ok(needs);
+            return Ok(Drafted::Needs(needs));
         }
         let (mut op, payload, mut kind_of) = if node.curves.is_empty() {
             (
@@ -532,21 +623,39 @@ impl<'r> Run<'r> {
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
         }
-        let mut edges = Vec::new();
+        let mut edges = Vec::with_capacity(node.inputs.len());
         for (k, input) in node.inputs.iter().enumerate() {
             let port = self.g.ports[ni][k];
             for t2 in op.times(t, port, self.req.span) {
                 edges.push((port, (input.from, t2)));
             }
         }
-        let needs = self.unbuilt(edges.iter().map(|e| e.1));
-        if !needs.is_empty() {
-            return Ok(needs);
-        }
+        Ok(Drafted::Made(Draft {
+            node: ni,
+            op,
+            payload,
+            kind_of,
+            edges,
+        }))
+    }
+
+    /// Insert instance `at` from its `draft`, every producer built.
+    fn build(&mut self, at: At, draft: Draft) -> Result<(), PixlError> {
+        let (uid, t) = at;
+        let Draft {
+            node: ni,
+            op,
+            payload,
+            kind_of,
+            edges,
+        } = draft;
+        let graph = self.g.graph;
+        let node = &graph.nodes[ni];
+        let field = LazyCell::new(|| node_field(uid));
         let mut srcs = Vec::with_capacity(edges.len());
         for (port, edge) in edges {
             let from = self.target(edge)?;
-            let param = if self.output_of(from.0).is_parameter() {
+            let param = if self.g.base[self.insts[from].node].output().is_parameter() {
                 Some(self.param(from)?)
             } else {
                 None
@@ -574,7 +683,7 @@ impl<'r> Run<'r> {
                 let mut on = srcs.iter().filter(|s| s.port == p);
                 match (on.next(), on.next()) {
                     (Some(s), None) => {
-                        if self.output_of(s.from.0) != op.output() {
+                        if self.g.base[self.insts[s.from].node].output() != op.output() {
                             return Err(PixlError::invariant(
                                 &field,
                                 "an identity names a port of another type than the output",
@@ -602,8 +711,9 @@ impl<'r> Run<'r> {
             kind_of,
             alias,
         });
-        self.insts.insert(at, inst);
-        Ok(Vec::new())
+        self.ids.insert(at, self.insts.len());
+        self.insts.push(inst);
+        Ok(())
     }
 
     /// Plan and run `targets` with `roi` on their raster outputs; a target
@@ -625,46 +735,6 @@ impl<'r> Run<'r> {
             .collect()
     }
 
-    /// Visit every instance `wanted` reaches once, after the inputs it reads
-    /// (given beside it); of those, the one `first` rates highest is walked
-    /// first, equals in port order.
-    fn walk(
-        &mut self,
-        wanted: &[At],
-        mut visit: impl FnMut(&Rc<Inst>, &[At]),
-        first: impl Fn(At) -> usize,
-    ) -> Result<(), PixlError> {
-        let mut seen: HashSet<At> = HashSet::new();
-        let open = |run: &mut Self, at: At| -> Result<_, PixlError> {
-            let inst = run.instance(at)?;
-            let reads = inst.srcs.iter().filter(|s| s.param.is_none());
-            let mut reads: Vec<At> = reads.map(|s| s.from).collect();
-            reads.sort_by_key(|a| std::cmp::Reverse(first(*a)));
-            Ok((inst, reads, 0usize))
-        };
-        for &at in wanted {
-            if !seen.insert(at) {
-                continue;
-            }
-            let mut path = vec![open(self, at)?];
-            while let Some((inst, reads, next)) = path.last_mut() {
-                match reads.get(*next).copied() {
-                    Some(from) => {
-                        *next += 1;
-                        if seen.insert(from) {
-                            path.push(open(self, from)?);
-                        }
-                    }
-                    None => {
-                        visit(inst, reads);
-                        path.pop();
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
     fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
@@ -678,36 +748,59 @@ impl<'r> Run<'r> {
         // it. Of a node's inputs, the one that has most values waiting while
         // it is made goes first, so a stack of layers holds the picture so far
         // and one layer, never all of them. The check has refused a cycle.
-        let mut waits: HashMap<At, usize> = HashMap::new();
-        self.walk(
+        self.marks.resize(self.insts.len(), Mark::Unseen);
+        let waits = |m: Mark| match m {
+            Mark::Waits(w) => Some(w),
+            Mark::Unseen | Mark::Open | Mark::Placed(_) => None,
+        };
+        let mut of = Vec::new();
+        walk(
+            &self.insts,
+            &mut self.marks,
             &wanted,
-            |inst, before| {
-                let mut of: Vec<usize> = before
-                    .iter()
-                    .filter_map(|a| waits.get(a).copied())
-                    .collect();
+            |m| matches!(m, Mark::Unseen),
+            |_, before, marks| {
+                of.clear();
+                of.extend(before.iter().filter_map(|&r| waits(marks[r])));
                 of.sort_unstable_by(|a, b| b.cmp(a));
                 let most = of.iter().enumerate().map(|(held, w)| held + w).max();
-                waits.insert(inst.at, most.unwrap_or(0).max(1));
+                Mark::Waits(most.unwrap_or(0).max(1))
             },
-            |_| 0,
-        )?;
-        let mut order: Vec<Rc<Inst>> = Vec::new();
-        self.walk(
+        );
+        let mut ids = Vec::new();
+        walk(
+            &self.insts,
+            &mut self.marks,
             &wanted,
-            |inst, _| order.push(inst.clone()),
-            |at| waits.get(&at).copied().unwrap_or(0),
-        )?;
+            |m| matches!(m, Mark::Waits(_)),
+            |id, _, _| {
+                ids.push(id);
+                Mark::Placed(ids.len() - 1)
+            },
+        );
         // The order is final: each edge is resolved to its place in it, once.
-        let idx: HashMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
-        let places: Vec<Vec<Option<usize>>> = order
-            .iter()
-            .map(|i| {
-                let place = |s: &Src| s.param.is_none().then(|| idx[&s.from]);
-                i.srcs.iter().map(place).collect()
-            })
-            .collect();
-        let wanted = wanted.iter().map(|w| idx[w]).collect();
+        let place = |id: usize| match self.marks[id] {
+            Mark::Placed(p) => Ok(p),
+            Mark::Unseen | Mark::Open | Mark::Waits(_) => Err(PixlError::invariant(
+                &node_field(self.insts[id].at.0),
+                "a node with no place in the order",
+            )),
+        };
+        let mut places = Rows::with_rows(ids.len());
+        for &id in &ids {
+            for s in &self.insts[id].srcs {
+                let at = s.param.is_none().then(|| place(s.from)).transpose()?;
+                places.flat.push(at);
+            }
+            places.end();
+        }
+        for w in &mut wanted {
+            *w = place(*w)?;
+        }
+        for &id in &ids {
+            self.marks[id] = Mark::Unseen;
+        }
+        let order: Vec<Rc<Inst>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
@@ -957,21 +1050,20 @@ impl<'r> Run<'r> {
                 pinned,
             });
         }
-        // `i`'s inputs' keys by their ports, a node's being `of` it.
-        let reads = |n: usize, of: &dyn Fn(usize) -> NodeKey| -> Vec<(usize, NodeKey)> {
-            order[n]
-                .srcs
-                .iter()
-                .zip(&places[n])
-                .filter_map(|(s, m)| {
-                    let key = match &s.param {
-                        Some(d) => d.key,
-                        None => of((*m)?),
-                    };
-                    Some((s.port, key))
-                })
-                .collect()
+        // Node `n`'s inputs' keys by their ports, a node's being `of` it,
+        // into `read`.
+        let reads = |n: usize, of: &dyn Fn(usize) -> NodeKey, read: &mut Vec<(usize, NodeKey)>| {
+            read.clear();
+            let srcs = order[n].srcs.iter().zip(&places[n]);
+            read.extend(srcs.filter_map(|(s, m)| {
+                let key = match &s.param {
+                    Some(d) => d.key,
+                    None => of((*m)?),
+                };
+                Some((s.port, key))
+            }));
         };
+        let mut read = Vec::new();
         let key_of = |i: &Inst,
                       s: &Stands,
                       read: &[(usize, NodeKey)],
@@ -999,7 +1091,10 @@ impl<'r> Run<'r> {
             for (n, (i, s)) in order.iter().zip(&stood).enumerate() {
                 let still = match &s.pinned {
                     Some((_, k)) => *k,
-                    None => key_of(i, s, &reads(n, &|m| stills[m]), None, scale, false),
+                    None => {
+                        reads(n, &|m| stills[m], &mut read);
+                        key_of(i, s, &read, None, scale, false)
+                    }
                 };
                 stills.push(still);
             }
@@ -1051,7 +1146,9 @@ impl<'r> Run<'r> {
             {
                 return None;
             }
-            let key = key_of(i, s, &reads(n, &|m| stills[m]), Some(all), scale, false);
+            let mut read = Vec::new();
+            reads(n, &|m| stills[m], &mut read);
+            let key = key_of(i, s, &read, Some(all), scale, false);
             let beneath = || {
                 c.get(&key).is_some()
                     || asked != all
@@ -1083,7 +1180,7 @@ impl<'r> Run<'r> {
         let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let s = &stood[n];
-            let read = reads(n, &|m| keys[m]);
+            reads(n, &|m| keys[m], &mut read);
             let key = match (&s.pinned, whole[n]) {
                 (Some((_, k)), _) => *k,
                 (None, Some(k)) => k,
@@ -1093,7 +1190,7 @@ impl<'r> Run<'r> {
                     Some(&still)
                         if rect[n].is_none()
                             && trim[n].is_none()
-                            && read == reads(n, &|m| stills[m]) =>
+                            && wired(i, &places[n]).all(|(_, m)| keys[m] == stills[m]) =>
                     {
                         still
                     }
@@ -1138,8 +1235,8 @@ impl<'r> Run<'r> {
         // hides its `under` is seen without it.
         let mut seen: Vec<(Rc<Inst>, Cow<[Option<usize>]>)> = order
             .iter()
-            .cloned()
-            .zip(places.iter().map(|p| Cow::Borrowed(p.as_slice())))
+            .enumerate()
+            .map(|(n, i)| (i.clone(), Cow::Borrowed(&places[n])))
             .collect();
         let mut stated: Vec<Option<Option<Stated>>> = vec![None; len];
         for n in (0..len).rev() {
@@ -1475,6 +1572,7 @@ impl<'r> Run<'r> {
         // Each node's place in the reports, for the lines only the device's
         // counts can word (`Exec::details`).
         let mut reported: Vec<Option<usize>> = vec![None; len];
+        self.reports.reserve(len);
         // The run's order: what makes an outline, and what only that needs,
         // before any picture. None of it reads one, so the order stays
         // topological, and every outline is there to lay the pictures by.
@@ -1554,7 +1652,7 @@ impl<'r> Run<'r> {
             let (key, varies) = (keys[n], stood[n].varies);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();
-            let mut detail = None;
+            let mut detail: Option<Cow<'static, str>> = None;
             let mut parity = ParityClass::Exact;
             // A source to be made at a proxy scale, whose picture at its own
             // size is kept: only the resize runs.
@@ -1608,7 +1706,7 @@ impl<'r> Run<'r> {
                             // lies (`cuts`, below).
                             (NodeDevice::Cpu, Some(_)) if carried(n, s.port) => {}
                             (NodeDevice::Cpu, Some(x)) => {
-                                x.host(s.from.0, &mut d.slot)?;
+                                x.host(order[m].at.0, &mut d.slot)?;
                             }
                             (NodeDevice::Gpu, Some(x)) => {
                                 // Only raster values have a device form; a
@@ -1616,7 +1714,7 @@ impl<'r> Run<'r> {
                                 // CPU for the packer.
                                 if matches!(d.ty(), ValueType::Image | ValueType::Plane) {
                                     let moved = x.transfers.len();
-                                    x.resident(s.from.0, &mut d.slot)?;
+                                    x.resident(order[m].at.0, &mut d.slot)?;
                                     if let Some(c) = cache.filter(|_| x.transfers.len() > moved) {
                                         // Only a value from the host moves.
                                         c.put(d.key, &d.slot, Verdict::Passed, d.said.clone());
@@ -1782,7 +1880,7 @@ impl<'r> Run<'r> {
                                                 "a stamp with no one picture",
                                             ));
                                         };
-                                        detail = Some("drawn with its reader".to_string());
+                                        detail = Some("drawn with its reader".into());
                                         (source.clone(), ParityClass::Warp)
                                     } else {
                                         let Some(t) = target else {
@@ -1823,7 +1921,7 @@ impl<'r> Run<'r> {
                                         if unmade[n] {
                                             // Not run: its readers draw from
                                             // words.
-                                            detail = Some("drawn with its reader".to_string());
+                                            detail = Some("drawn with its reader".into());
                                             (x.unmade(out, i.op.output()), PATHS.parity)
                                         } else {
                                             let lay = match drawn {
@@ -1966,7 +2064,7 @@ impl<'r> Run<'r> {
                                     let v =
                                         i.op.eval(&mut ecx, &inputs)
                                             .map_err(|e| under(e, &field))?;
-                                    detail = ecx.detail.take();
+                                    detail = ecx.detail.take().map(Cow::Owned);
                                     if let Some(k) = full_keys[n] {
                                         sane(&self.checks, &field, &v, brought[n], threads)?;
                                         let said = Said {
@@ -2008,7 +2106,7 @@ impl<'r> Run<'r> {
                         }
                     };
                     if hides[n] {
-                        detail = Some("covers what is under it".to_string());
+                        detail = Some("covers what is under it".into());
                     }
                     let said = Said {
                         detail: detail.clone(),
@@ -2079,7 +2177,7 @@ impl<'r> Run<'r> {
                 rect: rect[n],
                 cache_hit,
                 exact: i.op.exact(),
-                detail,
+                detail: detail.map(Cow::into_owned),
                 device,
                 parity,
             });
@@ -2148,6 +2246,56 @@ impl<'r> Run<'r> {
             self.transfers.append(&mut x.transfers);
         }
         Ok(out)
+    }
+}
+
+/// Visit every instance `wanted` reaches that is `fresh`, once, after the
+/// inputs it reads (given beside it); of those, the one with most values
+/// waiting goes first, equals in port order. `close` marks what is left.
+fn walk(
+    insts: &[Rc<Inst>],
+    marks: &mut [Mark],
+    wanted: &[usize],
+    fresh: fn(Mark) -> bool,
+    mut close: impl FnMut(usize, &[usize], &[Mark]) -> Mark,
+) {
+    // What the open nodes read, end to end; each open node with where its own
+    // start and the next to take.
+    let mut reads: Vec<usize> = Vec::new();
+    let mut path: Vec<(usize, usize, usize)> = Vec::new();
+    for &root in wanted {
+        let mut enter = Some(root).filter(|&r| fresh(marks[r]));
+        loop {
+            if let Some(id) = enter.take() {
+                marks[id] = Mark::Open;
+                let start = reads.len();
+                let read = insts[id].srcs.iter().filter(|s| s.param.is_none());
+                reads.extend(read.map(|s| s.from));
+                reads[start..].sort_by_key(|&r| {
+                    Reverse(match marks[r] {
+                        Mark::Waits(w) => w,
+                        Mark::Unseen | Mark::Open | Mark::Placed(_) => 0,
+                    })
+                });
+                path.push((id, start, start));
+            }
+            let Some(top) = path.last_mut() else {
+                break;
+            };
+            match reads.get(top.2).copied() {
+                Some(from) => {
+                    top.2 += 1;
+                    enter = Some(from).filter(|&f| fresh(marks[f]));
+                }
+                None => {
+                    let (id, start, _) = *top;
+                    let mark = close(id, &reads[start..], marks);
+                    marks[id] = mark;
+                    reads.truncate(start);
+                    path.pop();
+                }
+            }
+        }
     }
 }
 

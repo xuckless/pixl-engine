@@ -149,7 +149,10 @@ raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, 
    inputs are evaluated right then by their own (memoised) render.
 3. **Identities**: a resolved node whose `identity()` names a port with
    exactly one edge becomes a wire to that edge's instance.
-4. **Order** by the graph's topological position, then time.
+4. **Order** the instances the outputs reach through raster edges, each just
+   before what first reads it, the input with most values waiting first. An
+   instance is numbered as it is built and one map finds it by `(uid, time)`;
+   from the order on, a node is its place in it and nothing is searched by uid.
 5. **Extents** forward; **rectangles** backward: each output's
    `roi ∩ extent`, each input the union of its consumers' `reach`,
    clamped to its extent (`Whole` asks the extent).

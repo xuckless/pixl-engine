@@ -3,6 +3,7 @@
 //! values (held measurements) by node.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
@@ -38,44 +39,47 @@ impl NodeKey {
         inked: bool,
     ) -> NodeKey {
         let mut h = Sha256::new();
-        let mut put = |b: &[u8]| {
-            h.update((b.len() as u64).to_le_bytes());
-            h.update(b);
+        // One field: its length, then its parts end to end.
+        let mut put = |parts: &[&[u8]]| {
+            let len: usize = parts.iter().map(|p| p.len()).sum();
+            h.update((len as u64).to_le_bytes());
+            for p in parts {
+                h.update(p);
+            }
         };
-        put(kind.as_bytes());
-        put(payload);
-        put(outside);
+        put(&[kind.as_bytes()]);
+        put(&[payload]);
+        put(&[outside]);
         // The device that made it: 0 the CPU, else the session's number
         // (a GPU's value is held to a tolerance, not the CPU's bits).
-        put(&device.to_le_bytes());
+        put(&[&device.to_le_bytes()]);
         for (port, k) in inputs {
-            put(&(*port as u64).to_le_bytes());
-            put(&k.0);
+            put(&[&(*port as u64).to_le_bytes()]);
+            put(&[&k.0]);
         }
         match rect {
             Some(r) => put(&[
-                r.x.to_le_bytes(),
-                r.y.to_le_bytes(),
-                i64::from(r.width).to_le_bytes(),
-                i64::from(r.height).to_le_bytes(),
-            ]
-            .concat()),
-            None => put(b"no rect"),
+                &r.x.to_le_bytes(),
+                &r.y.to_le_bytes(),
+                &i64::from(r.width).to_le_bytes(),
+                &i64::from(r.height).to_le_bytes(),
+            ]),
+            None => put(&[b"no rect"]),
         }
-        put(&[scale.num.to_le_bytes(), scale.den.to_le_bytes()].concat());
+        put(&[&scale.num.to_le_bytes(), &scale.den.to_le_bytes()]);
         match span {
-            RenderSpan::Instant => put(b"instant"),
+            RenderSpan::Instant => put(&[b"instant"]),
             RenderSpan::Interval { duration } => {
                 let d = duration.to_rational();
-                put(&[d.num.to_le_bytes(), d.den.to_le_bytes()].concat());
+                put(&[&d.num.to_le_bytes(), &d.den.to_le_bytes()]);
             }
         }
         match at.map(Time::to_rational) {
-            Some(t) => put(&[t.num.to_le_bytes(), t.den.to_le_bytes()].concat()),
-            None => put(b"any time"),
+            Some(t) => put(&[&t.num.to_le_bytes(), &t.den.to_le_bytes()]),
+            None => put(&[b"any time"]),
         }
         // Made on its ink alone (`Op::ink`): smaller than `rect`.
-        put(&[u8::from(inked)]);
+        put(&[&[u8::from(inked)]]);
         NodeKey(h.finalize().into())
     }
 
@@ -183,7 +187,7 @@ pub(crate) enum Verdict {
 /// that makes another picture from it (a source at a proxy scale).
 #[derive(Debug, Clone)]
 pub(crate) struct Said {
-    pub(crate) detail: Option<String>,
+    pub(crate) detail: Option<Cow<'static, str>>,
     pub(crate) parity: ParityClass,
 }
 
