@@ -919,19 +919,6 @@ impl<'r> Run<'r> {
                     .check(u64::from(all.width), u64::from(all.height))
                     .is_ok()
         };
-        // A source on the CPU whose every reader is on the device: at a proxy
-        // scale its own picture is sent there once and resampled there.
-        let mut sent: Vec<bool> = (0..len)
-            .map(|n| target.is_some() && !on_gpu(n) && order[n].op.brings() == Brings::Whole)
-            .collect();
-        for w in wanted {
-            sent[idx[w]] = false;
-        }
-        for (n, i) in order.iter().enumerate() {
-            for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                sent[idx[&s.from]] &= on_gpu(n);
-            }
-        }
         let mut stood: Vec<Stands> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let uid = i.at.0;
@@ -943,7 +930,7 @@ impl<'r> Run<'r> {
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
                 // A scene that holds a device's pictures is that session's.
-                (NodeDevice::Cpu, Some(t)) if holds[n] || sent[n] => t.session.id,
+                (NodeDevice::Cpu, Some(t)) if holds[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
@@ -999,15 +986,6 @@ impl<'r> Run<'r> {
                 stills.push(still);
             }
         }
-        // Those of `sent` resampled on the device in this render: made as
-        // asked, from the whole picture the cache keeps.
-        let lifted: Vec<bool> = (0..len)
-            .map(|n| {
-                sent[n]
-                    && stood[n].pinned.is_none()
-                    && brought[n].is_some_and(|all| holds_whole(order[n].at.0, all))
-            })
-            .collect();
         // The composites each node's picture lies under.
         let mut lies_under: Vec<Vec<usize>> = vec![Vec::new(); len];
         for (r, i) in order.iter().enumerate() {
@@ -1052,7 +1030,6 @@ impl<'r> Run<'r> {
             let source = i.op.brings() == Brings::Whole;
             if !source && lies_under[n].is_empty()
                 || as_asked[n]
-                || lifted[n]
                 || s.pinned.is_some()
                 || !holds_whole(i.at.0, all)
             {
@@ -1646,15 +1623,18 @@ impl<'r> Run<'r> {
                             };
                             parity = class;
                             if let (Some(own), Some(to)) = (brought[n], ext[n]) {
-                                // A picture the cache keeps is not written over.
-                                let (small, class) = resample_there(
-                                    x,
-                                    (n, uid, &field),
-                                    &r,
-                                    (own, to, out),
-                                    full_keys[n].is_none(),
-                                    self.cancel,
+                                let work = resized(
+                                    (0, r.shape),
+                                    (own.width, own.height),
+                                    (to.width, to.height),
+                                    out,
+                                    Resampler::Bilinear,
+                                    &field,
                                 )?;
+                                // A picture the cache keeps is not written over.
+                                let spent = [full_keys[n].is_none()];
+                                let (small, class) =
+                                    x.run(n, uid, &field, out, work, &[&r], &spent, self.cancel)?;
                                 r = small;
                                 parity = parity.max(class);
                             }
@@ -1699,14 +1679,6 @@ impl<'r> Run<'r> {
                                     detail = said.detail.clone();
                                     v.clone()
                                 }
-                                // Kept by a render that made the node on this
-                                // device: resampled from there.
-                                Some((_, (Slot::Device(r), _, said))) if lifted[n] => {
-                                    detail = said.detail.clone();
-                                    r.as_value().ok_or_else(|| {
-                                        PixlError::invariant(&field, "a source kept no picture")
-                                    })?
-                                }
                                 Some((_, (Slot::Device(_), ..))) => {
                                     return Err(PixlError::invariant(
                                         &field,
@@ -1729,76 +1701,33 @@ impl<'r> Run<'r> {
                                     v
                                 }
                             };
-                            match (brought[n], exec.as_mut().filter(|_| lifted[n])) {
-                                (Some(own), Some(x)) => {
-                                    let (Some(k), Some(to), Some(out)) =
-                                        (full_keys[n], ext[n], rect[n])
-                                    else {
-                                        return Err(PixlError::invariant(
-                                            &field,
-                                            "a source to resample with nothing to resample",
-                                        ));
-                                    };
-                                    // Sent once and kept beside the picture.
-                                    let mut at_size = match &full {
-                                        Some((_, (slot, ..))) => slot.clone(),
-                                        None => Slot::Host(v),
-                                    };
-                                    let moved = x.transfers.len();
-                                    let source = x.resident(uid, &mut at_size)?.clone();
-                                    if x.transfers.len() > moved {
-                                        let said = Said {
-                                            detail: detail.clone(),
-                                            parity,
-                                        };
-                                        made_full = Some((k, at_size, said));
-                                    }
-                                    let (r, class) = resample_there(
-                                        x,
-                                        (n, uid, &field),
-                                        &source,
-                                        (own, to, out),
-                                        false,
-                                        self.cancel,
-                                    )?;
-                                    parity = class;
-                                    if checks[n] {
-                                        let samples =
-                                            r.shape.layout.samples(out.pixels() as u64);
-                                        self.checks.device(&field, samples as usize, started);
-                                    }
-                                    Slot::Device(r)
-                                }
-                                (own, _) => {
-                                    if let Some(own) = own {
-                                        let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
-                                            return Err(PixlError::invariant(
-                                                &field,
-                                                "a source made no picture",
-                                            ));
-                                        };
-                                        let alpha = match &img.alpha {
-                                            Some(a) => Some(a.cpu()?.to_vec()),
-                                            None => None,
-                                        };
-                                        let (rgb, alpha) = resize_f32_with_alpha(
-                                            img.rgb.cpu()?.to_vec(),
-                                            alpha,
-                                            (own.width, own.height),
-                                            img.channels,
-                                            (to.width, to.height),
-                                            ResizeWindow::whole(own.height, to.width),
-                                            Resampler::Bilinear,
-                                            threads.workers(),
-                                        )?;
-                                        ecx.rect = rect[n];
-                                        let small = (rgb, alpha, to.width, to.height);
-                                        v = reframed(img, small, (0, 0), img.planes, &ecx)?;
-                                    }
-                                    sane(&self.checks, &field, &v, rect[n], threads)?;
-                                    Slot::Host(v)
-                                }
+                            if let Some(own) = brought[n] {
+                                let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                                    return Err(PixlError::invariant(
+                                        &field,
+                                        "a source made no picture",
+                                    ));
+                                };
+                                let alpha = match &img.alpha {
+                                    Some(a) => Some(a.cpu()?.to_vec()),
+                                    None => None,
+                                };
+                                let (rgb, alpha) = resize_f32_with_alpha(
+                                    img.rgb.cpu()?.to_vec(),
+                                    alpha,
+                                    (own.width, own.height),
+                                    img.channels,
+                                    (to.width, to.height),
+                                    ResizeWindow::whole(own.height, to.width),
+                                    Resampler::Bilinear,
+                                    threads.workers(),
+                                )?;
+                                ecx.rect = rect[n];
+                                let small = (rgb, alpha, to.width, to.height);
+                                v = reframed(img, small, (0, 0), img.planes, &ecx)?;
                             }
+                            sane(&self.checks, &field, &v, rect[n], threads)?;
+                            Slot::Host(v)
                         }
                     };
                     if hides[n] {
@@ -2045,27 +1974,6 @@ fn inked(
         }
     };
     lies(ink, path, on).map_or(planned, |marked| part_or_pixel(marked, planned))
-}
-
-/// `r`, a source's picture at its own size `own`, resampled to `to` where it
-/// lies and made on `out`. `spent`: nothing else holds `r`.
-fn resample_there(
-    x: &mut Exec,
-    (n, uid, field): (usize, Uid, &str),
-    r: &Resident,
-    (own, to, out): (Rect, Rect, Rect),
-    spent: bool,
-    cancel: Cancel,
-) -> Result<(Resident, ParityClass), PixlError> {
-    let work = resized(
-        (0, r.shape),
-        (own.width, own.height),
-        (to.width, to.height),
-        out,
-        Resampler::Bilinear,
-        field,
-    )?;
-    x.run(n, uid, field, out, work, &[r], &[spent], cancel)
 }
 
 /// The asked part of a whole picture.

@@ -210,15 +210,6 @@ another scale only the resize runs, to the same bits. It is checked as any
 kept value is, its report's `detail` says what it said when made, and
 `cache_hit` still speaks of the node's own output (the resized picture) alone.
 
-**A source on the CPU that only the device reads is resampled there.** Where
-every reader of such a node (`PerNode`'s `cpu_nodes`) runs on the GPU, it is no
-output, and its whole picture is kept as above, that picture is uploaded once,
-kept beside the host's copy (charged as both), and the resize runs on the device
-on the rectangle asked; the node is not made whole at the scale. Its
-`NodeReport::parity` is then the resize's (`Warp`) though its `device` is `Cpu`,
-and its keys are the session's. Without such a cache it resamples on the CPU, and
-on a CPU placement nothing differs.
-
 **The picture under a change.** A node's *still key* is its key but for its
 rectangle and its inputs' (their still keys): what it is, wherever it is asked
 for, so a pan or a dab leaves it. A picture that lies under a `Composite` (on

@@ -5299,65 +5299,6 @@ fn shapes_painted_through_a_mask_hold_parity() {
     check_requests(requests.collect());
 }
 
-/// A file's picture placed on the CPU and read on the device is sent once,
-/// whatever scales are asked, and resampled there to within the resize's parity.
-#[test]
-fn a_zoomed_picture_is_uploaded_once() {
-    let Some(s) = open() else { return };
-    let cache = RenderCache::new(1 << 26);
-    // Full size last: it is the very picture the others were resampled from.
-    let mut uploads = 0;
-    for (num, den) in [(1, 2), (1, 4), (3, 4), (1, 1)] {
-        let run = |placement: Placement, cache: Option<Arc<RenderCache>>| {
-            let source = NodeKind::RasterImage(raster_image::RasterImage {
-                source: RasterRef::PngBytes(grey_png()),
-                size: [2 * PW, 2 * PH],
-            });
-            let lay = NodeKind::Composite(composite::Composite {
-                blend: Blend::NORMAL,
-                opacity: 1.0,
-            });
-            let g = graph(
-                vec![node(1, source, &[]), node(2, lay, &[("over", 1)])],
-                2,
-            );
-            let mut req = request_at(g, placement, Time::ZERO);
-            req.scale = Rational { num, den };
-            req.cache = cache;
-            pixl_engine::graph::render(req).expect("renders")
-        };
-        let place = Placement::PerNode {
-            gpu: GpuTarget {
-                session: s.clone(),
-                device_outputs: Vec::new(),
-            },
-            cpu_nodes: vec![Uid(1)],
-        };
-        let there = run(place, Some(cache.clone()));
-        let here = run(Placement::Cpu, None);
-        uploads += there
-            .transfers
-            .iter()
-            .filter(|t| t.uid == Uid(1) && t.direction == TransferDirection::Upload)
-            .count();
-        let picture = |r: &pixl_engine::graph::RenderReport| {
-            let Value::Image(i) = &r.outputs[0].1 else {
-                panic!("a picture");
-            };
-            i.rgb.cpu().expect("on the host").to_vec()
-        };
-        let what = format!("{num}/{den}");
-        let (a, b) = (picture(&there), picture(&here));
-        assert_eq!(a.len(), b.len(), "{what}");
-        // `ParityClass::Warp`'s bar for F32.
-        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-3), "{what}");
-        let source = there.nodes.iter().find(|n| n.uid == Uid(1)).expect("node 1");
-        let resampled = num != den;
-        assert_eq!(source.parity == ParityClass::Warp, resampled, "{what}");
-    }
-    assert_eq!(uploads, 1);
-}
-
 #[test]
 fn lenses_hold_parity() {
     let Some(session) = open() else { return };
