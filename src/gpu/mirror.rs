@@ -115,8 +115,10 @@ pub(crate) fn open() -> Result<Option<Pipe>, PixlError> {
         return Err(failed("a short hello"));
     };
     let mut limit = limits
-        .chunks_exact(8)
-        .map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| u64::from_le_bytes(*c));
     let mut next = || limit.next().ok_or_else(|| failed("a short hello"));
     // maxStorageBufferBindingSize and maxBufferSize: a buffer is bound whole.
     pipe.max_binding = next()?.min(next()?);
