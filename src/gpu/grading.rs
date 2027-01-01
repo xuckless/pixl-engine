@@ -8,6 +8,7 @@ use super::kernels::{
     Shape, StampStep, Step, blend_fields, coverage_buf, cut, cut_layout, step,
 };
 use super::plan::Planner;
+use super::spatial;
 use super::spec::LAYER_MIX;
 use super::{HeldCtx, Program};
 use crate::color::cms::AnalyticParts;
@@ -571,6 +572,7 @@ fn graded(
     .map_err(named)?;
     let held = HeldCtx {
         threads: cx.threads,
+        estimates: spatial::estimates(cx, grade)?,
         ..HeldCtx::off()
     };
     let window = window_of(frame, shape.rect);

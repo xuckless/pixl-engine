@@ -185,8 +185,9 @@ pub(crate) fn apply_in(
 }
 
 /// The curves [`apply_in`] measures on `buf`, a `w × h` RGB window of a
-/// frame, over `levels` levels, and nothing denoised: what a device that
-/// shrinks the bands itself is given.
+/// frame, over `levels` levels, and nothing denoised: what a device's
+/// measurement ([`curves_of`]) is held to.
+#[cfg(test)]
 pub(crate) fn measure(
     buf: &mut [f32],
     (w, h): (usize, usize),
@@ -206,6 +207,83 @@ pub(crate) fn measure(
         Cancel::NONE,
         "grade",
     )
+}
+
+/// The rectangles a device takes a plane's statistics over, on a `w × h`
+/// window: the [`TILE`]-square tiles, `cols` a row, or the whole window as
+/// one when no tile counts (the first is the largest).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tiling {
+    /// A rectangle's width and height, before the window clips it.
+    pub tile: (usize, usize),
+    pub cols: usize,
+    pub count: usize,
+    whole: bool,
+}
+
+impl Tiling {
+    pub(crate) fn of(w: usize, h: usize) -> Tiling {
+        if w.min(TILE) * h.min(TILE) < MIN_TILE_SAMPLES {
+            Tiling {
+                tile: (w, h),
+                cols: 1,
+                count: 1,
+                whole: true,
+            }
+        } else {
+            let cols = w.div_ceil(TILE);
+            Tiling {
+                tile: (TILE, TILE),
+                cols,
+                count: cols * h.div_ceil(TILE),
+                whole: false,
+            }
+        }
+    }
+}
+
+/// The curves of `d` over a `w × h` RGB window and `levels` levels, from what
+/// a device read of each plane `d` denoises, in the order luminance, first
+/// chroma, second chroma: a mean of the key for every rectangle of
+/// [`Tiling`], then for every level the median `|band|` of every rectangle,
+/// all as `f32` bits. The choosing is the CPU's own ([`Tally::curve`]).
+pub(crate) fn curves_of(
+    stats: &[u32],
+    (w, h): (usize, usize),
+    levels: usize,
+    d: &Denoise,
+) -> Curves {
+    let grid = Tiling::of(w, h);
+    // A tile clipped to too few samples takes no part.
+    let counted: Vec<usize> = (0..grid.count)
+        .filter(|&t| {
+            let (x, y) = (t % grid.cols * TILE, t / grid.cols * TILE);
+            !grid.whole && TILE.min(w - x) * TILE.min(h - y) >= MIN_TILE_SAMPLES
+        })
+        .collect();
+    let take = |run: &[u32]| -> Vec<f32> {
+        if grid.whole {
+            vec![f32::from_bits(run[0])]
+        } else {
+            counted.iter().map(|&t| f32::from_bits(run[t])).collect()
+        }
+    };
+    let mut planes = stats.chunks_exact(grid.count * (1 + levels));
+    [d.luminance > 0.0, d.colour > 0.0, d.colour > 0.0].map(|wanted| {
+        let run = wanted.then(|| planes.next()).flatten()?;
+        let (means, medians) = run.split_at(grid.count);
+        let medians = medians.chunks_exact(grid.count).map(take).collect();
+        let mut tally = Tally::new(levels);
+        if grid.whole {
+            // No tile: the one median a level is the plane's.
+            tally.whole = medians;
+            tally.whole_key = (f64::from(f32::from_bits(means[0])), 1);
+        } else {
+            tally.medians = medians;
+            tally.means = take(means);
+        }
+        Some(tally.curve())
+    })
 }
 
 /// A frame the denoiser reads and writes a band of rows at a time, as
@@ -502,6 +580,17 @@ impl Tally {
         order
     }
 
+    /// The plane's curve, once every tile of every band is in.
+    fn curve(&self) -> Curve {
+        let mut curve = Curve::new(self.bins(), self.global_flat());
+        let read = curve.flat.iter().map(|f| self.sigma(0, f)).collect();
+        curve.set_amplitude(read);
+        for k in 0..self.medians.len() {
+            curve.push_shape(self.sigma(k, &curve.global));
+        }
+        curve
+    }
+
     /// Band `level`'s noise standard deviation in a bin: the median of its
     /// flat tiles' medians over the Gaussian MAD constant, or the median of
     /// every `|d|` when no tile counted.
@@ -703,13 +792,7 @@ fn measure_bands(
     let mut out: [Option<Curve>; 3] = [None, None, None];
     for (p, t) in tallies.into_iter().enumerate() {
         if wanted[p] {
-            let mut curve = Curve::new(t.bins(), t.global_flat());
-            let read = curve.flat.iter().map(|f| t.sigma(0, f)).collect();
-            curve.set_amplitude(read);
-            for k in 0..g.levels {
-                curve.push_shape(t.sigma(k, &curve.global));
-            }
-            out[p] = Some(curve);
+            out[p] = Some(t.curve());
         }
     }
     Ok(out)
