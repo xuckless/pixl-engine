@@ -13,6 +13,7 @@ use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
+use pixl_engine::graph::nodes::planes::plane_combine::PlaneCombine;
 use pixl_engine::graph::nodes::planes::plane_invert::PlaneInvert;
 use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::nodes::still::Still;
@@ -31,8 +32,8 @@ use pixl_engine::graph::{
     ValueType, apply_edits, render,
 };
 use pixl_engine::{
-    BlendMode, Cicp, Depth, FillRule, Image, Knot, Meta, PathOp, PixlError, Rational, Resampler,
-    Subpath, Threads, Time, VectorPath,
+    BlendMode, Cicp, Depth, FillRule, Image, Knot, MaskMode, Meta, PathOp, PixlError, Rational,
+    Resampler, Subpath, Threads, Time, VectorPath,
 };
 
 #[path = "common/covered.rs"]
@@ -1000,7 +1001,7 @@ fn a_masked_paint_is_made_where_its_mask_can_show() {
             };
             let (bounded, paints) = run(g.clone());
             let what = format!("{name}, {num}×, {roi:?}");
-            assert_eq!(bounded, run(zoomed::unbounded(&g)).0, "{what}");
+            assert_eq!(bounded, run(unbounded(&g)).0, "{what}");
             // The 20 × 10 rectangle at (10, 10), a canvas pixel out.
             if name == "linear" && num == 1 {
                 assert_eq!(paints, [Rect::new(9, 9, 22, 12)], "{what}");
@@ -1011,4 +1012,36 @@ fn a_masked_paint_is_made_where_its_mask_can_show() {
             }
         }
     }
+}
+
+/// `graph` with every mask passed through a `PlaneCombine` that adds it to
+/// nothing: the same plane, of which the plan knows no ink, so a composite asks
+/// what it lays over the whole rectangle.
+fn unbounded(graph: &Graph) -> Graph {
+    let mut graph = graph.clone();
+    let mut wraps = Vec::new();
+    for n in &mut graph.nodes {
+        if let NodeKind::Subgraph(s) = &mut *n.kind {
+            *s.graph = unbounded(&s.graph);
+        }
+        for input in n.inputs.iter_mut().filter(|i| i.port == "mask") {
+            let uid = Uid::derive(n.uid, "whole");
+            wraps.push(Node {
+                uid,
+                name: String::new(),
+                kind: NodeKind::PlaneCombine(PlaneCombine {
+                    mode: MaskMode::Add,
+                })
+                .into(),
+                curves: Vec::new(),
+                inputs: vec![Input {
+                    port: "layer".into(),
+                    from: input.from,
+                }],
+            });
+            input.from = uid;
+        }
+    }
+    graph.nodes.extend(wraps);
+    graph
 }
