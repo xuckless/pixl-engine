@@ -550,7 +550,7 @@ fn backdrop_or_blank(
 /// (layer space, before the transform). A layer that only rewrites the
 /// backdrop (Erase, Adjustment) has none and is an error. The mask, opacity,
 /// blend and `Place` are not applied here.
-pub fn layer_content_to_nodes(
+pub(crate) fn layer_content_to_nodes(
     layer: &DocumentLayer,
     canvas: (u32, u32),
     backdrop: Option<Uid>,

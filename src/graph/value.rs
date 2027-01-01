@@ -507,7 +507,7 @@ impl ImageValue {
 
     /// This image stating its frame primaries (`working = primaries ·
     /// frame`, in `f32`).
-    pub fn on_primaries(self, primaries: [[f32; 3]; 3]) -> ImageValue {
+    pub(crate) fn on_primaries(self, primaries: [[f32; 3]; 3]) -> ImageValue {
         ImageValue { primaries, ..self }
     }
 
@@ -634,7 +634,7 @@ pub struct MosaicValue {
 
 impl MosaicValue {
     /// Bytes the photosites hold.
-    pub fn sample_bytes(&self) -> usize {
+    pub(crate) fn sample_bytes(&self) -> usize {
         match &self.sensor.samples.data {
             crate::raw::sensor::SampleData::U16(d) => d.len() * 2,
             crate::raw::sensor::SampleData::F32(d) => d.len() * 4,

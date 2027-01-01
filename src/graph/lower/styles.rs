@@ -170,7 +170,7 @@ fn reach_of(style: &LayerStyle, field: &str) -> Result<usize, PixlError> {
 /// far past `covers` as the widest style reaches, so a glow, band or shadow
 /// paints outside a small picture. Returns the styled picture and the
 /// rectangle its styles reach: `covers` grown by the widest's.
-pub fn styles_to_nodes(
+pub(crate) fn styles_to_nodes(
     styles: &[LayerStyle],
     (content, covers): (Uid, Rect),
     canvas: (u32, u32),
