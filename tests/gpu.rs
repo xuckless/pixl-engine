@@ -3933,6 +3933,73 @@ fn a_run_of_paths_is_the_paths_made_alone() {
     }
 }
 
+/// A cache keeps paths' words on the device: once its shelf has grown to the
+/// frames' size, a frame that moves one path uploads that path's words alone.
+/// Every picture is the one made without a cache, bit for bit, also while the
+/// shelf grows within a frame and with a cache too small for the run's words.
+#[test]
+fn a_run_of_paths_uploads_only_what_moved() {
+    let Some(s) = open() else { return };
+    // Path 101 (layer 1's alone), `by` pixels along.
+    let request = |by: f32, cache: Option<&Arc<RenderCache>>| {
+        let mut req = paths_request(&s, true).0;
+        let mut path = star_of(1);
+        for knot in path.subpaths.iter_mut().flat_map(|p| &mut p.knots) {
+            for at in [&mut knot.anchor, &mut knot.in_ctrl, &mut knot.out_ctrl] {
+                at[0] += by;
+            }
+        }
+        let moved = req.graph.nodes.iter_mut().find(|n| n.uid == Uid(101));
+        moved.expect("path 101").kind =
+            NodeKind::PathLiteral(path_literal::PathLiteral { path }).into();
+        req.cache = cache.cloned();
+        req
+    };
+    // The picture, and the uploads its composites made.
+    let run = |by: f32, cache: Option<&Arc<RenderCache>>| {
+        let report = pixl_engine::graph::render(request(by, cache)).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let up: Vec<(Uid, u64)> = report
+            .transfers
+            .iter()
+            .filter(|t| t.direction == TransferDirection::Upload && t.uid.0 >= 300)
+            .map(|t| (t.uid, t.bytes))
+            .collect();
+        (bits, up)
+    };
+    let cache = RenderCache::new(1 << 26);
+    // 16 KiB: no words are kept between frames, and the shelf is small.
+    let small = RenderCache::new(1 << 14);
+    let (mut first, mut alone) = (0, false);
+    // A shelf starts at one step's words and doubles, each new one empty, so
+    // the first frames still put words the last held: eight are past that.
+    for frame in 0..8 {
+        let by = frame as f32 * 1.5;
+        let (want, _) = run(by, None);
+        let (bits, up) = run(by, Some(&cache));
+        assert!(bits == want, "frame {frame}");
+        assert!(run(by, Some(&small)).0 == want, "frame {frame}, small");
+        let total: u64 = up.iter().map(|u| u.1).sum();
+        if frame == 0 {
+            first = total;
+        } else {
+            // One path of sixty, and nothing else.
+            alone |= up.iter().map(|u| u.0).eq([Uid(301)]) && total < first / 8;
+        }
+    }
+    // Validation makes every layer by itself, outside any run.
+    assert!(validated() || alone, "no frame uploaded the moved path alone");
+}
+
 /// With a cache, a layer is stamped the first time it is seen, made and kept
 /// the second time it stands still, and a hit the third; one that moves is
 /// stamped each time. Validation makes every layer by itself.

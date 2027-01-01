@@ -4,13 +4,13 @@
 //! dispatches, and a grade program run in place on a buffer.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
 use super::card::{self, Card, Targets};
-use super::kernels::{Layer, PathStep, PathWords, Source};
+use super::kernels::{Layer, PathInk, PathStep, PathWords, Source};
 use super::mirror::{self, Pipe};
 use super::spec::{
     self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
@@ -22,6 +22,7 @@ use super::{
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
+use crate::graph::{NodeKey, RenderCache};
 
 /// A `paths` entry's words (`tpl_paths.wgsl`): a header, where its lists and
 /// data begin, and its picture's corner, width and height.
@@ -822,12 +823,98 @@ enum RunOf {
     Paths {
         /// The picture's descriptor.
         head: [u32; 7],
+        from: PathSource,
+    },
+}
+
+/// Where a run of paths reads its words.
+enum PathSource {
+    /// A shelf on the device, the words there already.
+    Shelf(Arc<Shelf>),
+    /// Uploaded with the run.
+    Table {
         /// Every entry's lists and data, end to end.
         table: Vec<u32>,
         /// Where each path's lie in it, by its address; held so that no
         /// other path takes the address while the run is open.
         placed: HashMap<usize, (Arc<PathWords>, [u32; 2])>,
     },
+}
+
+/// Paths' words resident on a session's device, kept in the caller's cache
+/// between renders: each path's put once and found again by its address.
+///
+/// Words are only ever appended, so a write never lands under work that reads
+/// the place it writes: a queue's writes land before the work submitted next,
+/// and the work recorded before a write, submitted or not, reads only places
+/// taken before it. So a write here forces no submit, unlike
+/// [`Recorder::write`].
+struct Shelf {
+    /// Its length, [`GpuBuffer::floats`], is the words it holds.
+    buffer: Arc<GpuBuffer>,
+    shelved: Mutex<Shelved>,
+}
+
+/// What lies on a [`Shelf`].
+struct Shelved {
+    /// The words taken, from the buffer's start.
+    used: u64,
+    /// Where each path's lists and data begin, by its address; the `Weak`
+    /// keeps the address from a second path.
+    at: HashMap<usize, (Weak<PathWords>, [u32; 2])>,
+}
+
+/// Where each entry's lists and data begin on a shelf, in the entries' order,
+/// and the bytes written to put them there.
+type Places = (Vec<[u32; 2]>, u64);
+
+impl Shelf {
+    /// `entries`' places, the words not on the shelf written after the last;
+    /// `None` where those do not fit. One lock covers the search and the
+    /// write, so a place another render finds has been written.
+    fn place(&self, entries: &[([u32; 4], Arc<PathInk>)]) -> Result<Option<Places>, PixlError> {
+        let mut shelved = self.shelved.lock().unwrap_or_else(|e| e.into_inner());
+        let used = shelved.used;
+        let mut fresh: Vec<u32> = Vec::new();
+        // The paths `fresh` holds, and where each will lie.
+        let mut added: HashMap<usize, (Weak<PathWords>, [u32; 2])> = HashMap::new();
+        let places = entries
+            .iter()
+            .map(|(_, ink)| {
+                let words = &ink.words;
+                let address = Arc::as_ptr(words) as usize;
+                if let Some((_, at)) = shelved.at.get(&address) {
+                    return *at;
+                }
+                added
+                    .entry(address)
+                    .or_insert_with(|| {
+                        // A shelf is within a binding, so its places fit a
+                        // word; what does not fit is dropped below.
+                        let lists = used as u32 + fresh.len() as u32;
+                        fresh.extend_from_slice(&words.lists);
+                        let data = used as u32 + fresh.len() as u32;
+                        fresh.extend_from_slice(&words.data);
+                        (Arc::downgrade(words), [lists, data])
+                    })
+                    .1
+            })
+            .collect();
+        let end = used + fresh.len() as u64;
+        if end > self.buffer.floats {
+            return Ok(None);
+        }
+        if !fresh.is_empty() {
+            let session = &self.buffer.session;
+            scoped(session, || {
+                let bytes = bytemuck::cast_slice(&fresh);
+                session.dev.put(&self.buffer.buffer, used * 4, bytes)
+            })?;
+        }
+        shelved.used = end;
+        shelved.at.extend(added);
+        Ok(Some((places, fresh.len() as u64 * 4)))
+    }
 }
 
 /// The words of a stamp's record that state its picture's slot, whether it is
@@ -1215,17 +1302,83 @@ impl Recorder {
         Ok(())
     }
 
+    /// The shelf in `cache` holding `entries`' words, and their places: the
+    /// session's, or a new one of twice its size where they do not fit it, up
+    /// to what one buffer, one stage of writes and the cache's budget hold.
+    /// `None` where they do not fit even so.
+    fn shelve(
+        &mut self,
+        cache: &RenderCache,
+        entries: &[([u32; 4], Arc<PathInk>)],
+    ) -> Result<Option<(Arc<Shelf>, Places)>, PixlError> {
+        let bytes = WRITES_MAX_BYTES.min(self.session.dev.max_binding);
+        let limit = bytes.min(cache.budget() as u64) / 4;
+        // A buffer's room is its size class ([`room`], from 64 words): the
+        // largest class within the limit is the largest shelf.
+        if limit < 64 {
+            return Ok(None);
+        }
+        let largest = limit - limit % (1 << (limit.ilog2() - 2));
+        // At least what a shelf must hold: a path named twice counts once.
+        let mut once = HashSet::new();
+        let need: u64 = entries
+            .iter()
+            .filter(|(_, ink)| once.insert(Arc::as_ptr(&ink.words)))
+            .map(|(_, ink)| ink.words.len() as u64)
+            .sum();
+        if need > largest {
+            return Ok(None);
+        }
+        let key = NodeKey::shelf(self.session.id);
+        let held = cache.state(&key).and_then(|s| s.downcast::<Shelf>().ok());
+        if let Some(shelf) = &held
+            && let Some(places) = shelf.place(entries)?
+        {
+            return Ok(Some((shelf.clone(), places)));
+        }
+        let old = held.map_or(0, |shelf| shelf.buffer.floats);
+        let size = (2 * old).max(need).min(largest);
+        let shelf = Arc::new(Shelf {
+            buffer: self.for_writing(size, "paths")?,
+            shelved: Mutex::new(Shelved {
+                used: 0,
+                at: HashMap::new(),
+            }),
+        });
+        let places = shelf
+            .place(entries)?
+            .ok_or_else(|| PixlError::invariant("gpu", "a new shelf too small for its paths"))?;
+        let held_bytes = shelf.buffer.held_bytes() as usize;
+        cache.put_state(key, shelf.clone(), held_bytes);
+        Ok(Some((shelf, places)))
+    }
+
     /// One layer of document paths laid on `on` (its descriptor `head`)
     /// through the `paths` kernel, after what is recorded so far, over `area`
     /// as [`Recorder::stamp`] takes it. It joins the open run on `on` while the
-    /// run's words and its table still bind.
+    /// run's words still bind and they are read from the same place: `cache`'s
+    /// shelf ([`Recorder::shelve`]), or without a cache (or past a shelf) a
+    /// table uploaded with the run. Returns the bytes of path words it
+    /// uploads.
     pub(crate) fn path(
         &mut self,
         on: &Arc<GpuBuffer>,
         head: [u32; 7],
         step: PathStep,
         area: [u32; 4],
-    ) -> Result<(), PixlError> {
+        cache: Option<&RenderCache>,
+    ) -> Result<u64, PixlError> {
+        let shelved = match cache {
+            Some(cache) => self.shelve(cache, &step.entries)?,
+            None => None,
+        };
+        // Counted as `write` counts them: the queue stages them until a submit.
+        if let Some((_, (_, bytes))) = &shelved {
+            self.written += bytes;
+            if self.written > WRITES_MAX_BYTES {
+                self.submit()?;
+            }
+        }
         // At most: a path the run holds already adds nothing.
         let more: usize = step.entries.iter().map(|(_, ink)| ink.words.len()).sum();
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
@@ -1235,13 +1388,24 @@ impl Recorder {
             words,
             area,
             |of| {
-                matches!(of, RunOf::Paths { head: h, table, .. }
-                    if *h == head && (table.len() + more) as u64 <= bound)
+                matches!(of, RunOf::Paths { head: h, from }
+                    if *h == head && match (from, &shelved) {
+                        (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
+                        (PathSource::Table { table, .. }, None) => {
+                            (table.len() + more) as u64 <= bound
+                        }
+                        (PathSource::Shelf(_), None) | (PathSource::Table { .. }, Some(_)) => false,
+                    })
             },
             || RunOf::Paths {
                 head,
-                table: Vec::new(),
-                placed: HashMap::new(),
+                from: match &shelved {
+                    Some((shelf, _)) => PathSource::Shelf(shelf.clone()),
+                    None => PathSource::Table {
+                        table: Vec::new(),
+                        placed: HashMap::new(),
+                    },
+                },
             },
         )?;
         let mut record = step.record;
@@ -1249,30 +1413,40 @@ impl Recorder {
         let first = (run.tail.len() / PATH_ENTRY_WORDS) as u32;
         let clips = step.entries.len() as u32 - step.paints;
         record.extend([first, step.paints, clips]);
+        let (places, uploaded) = match shelved {
+            Some((_, placed)) => placed,
+            None => (Vec::new(), more as u64 * 4),
+        };
         if let Run {
-            of: RunOf::Paths { table, placed, .. },
+            of: RunOf::Paths { from, .. },
             tail,
             ..
         } = &mut run
         {
-            for (corner, ink) in step.entries {
-                let words = &ink.words;
-                let at = placed
-                    .entry(Arc::as_ptr(words) as usize)
-                    .or_insert_with(|| {
-                        let lists = table.len() as u32;
-                        table.extend_from_slice(&words.lists);
-                        let data = table.len() as u32;
-                        table.extend_from_slice(&words.data);
-                        (words.clone(), [lists, data])
-                    });
+            for (k, (corner, ink)) in step.entries.into_iter().enumerate() {
+                let at = match from {
+                    PathSource::Shelf(_) => places[k],
+                    PathSource::Table { table, placed } => {
+                        let words = &ink.words;
+                        placed
+                            .entry(Arc::as_ptr(words) as usize)
+                            .or_insert_with(|| {
+                                let lists = table.len() as u32;
+                                table.extend_from_slice(&words.lists);
+                                let data = table.len() as u32;
+                                table.extend_from_slice(&words.data);
+                                (words.clone(), [lists, data])
+                            })
+                            .1
+                    }
+                };
                 tail.extend_from_slice(&ink.shape);
-                tail.extend(at.1);
+                tail.extend(at);
                 tail.extend(corner);
             }
         }
         self.join(run, &record, area);
-        Ok(())
+        Ok(uploaded)
     }
 
     /// A run's records binned by tile, their order kept, and queued as one
@@ -1300,12 +1474,18 @@ impl Recorder {
                 let sources: Vec<Arc<GpuBuffer>> = sources.into_iter().map(|s| s.0).collect();
                 (&STAMPS, Family::Tiles, fields, sources)
             }
-            RunOf::Paths { head, table, .. } => {
+            RunOf::Paths { head, from } => {
                 words.extend(head);
                 // No source stated, and the word that is always 0.
                 words.extend([0; 22]);
-                let from = self.for_writing(table.len().max(1) as u64, "paths")?;
-                self.write(&from, 0, bytemuck::cast_slice(&table))?;
+                let from = match from {
+                    PathSource::Shelf(shelf) => shelf.buffer.clone(),
+                    PathSource::Table { table, .. } => {
+                        let from = self.for_writing(table.len().max(1) as u64, "paths")?;
+                        self.write(&from, 0, bytemuck::cast_slice(&table))?;
+                        from
+                    }
+                };
                 (&PATHS, Family::Graph, Vec::new(), vec![from])
             }
         };

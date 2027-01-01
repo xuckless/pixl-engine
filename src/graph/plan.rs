@@ -1606,7 +1606,7 @@ impl<'r> Run<'r> {
                 }
         };
         let mut exec = match target.filter(|_| (0..len).any(|k| uses[k] > 0 && there_now(k))) {
-            Some(t) => Some(Exec::new(&t.session, checks.clone())?),
+            Some(t) => Some(Exec::new(&t.session, checks.clone(), req.cache.clone())?),
             None => None,
         };
         // Device values for the cache, held back until the checks and counts

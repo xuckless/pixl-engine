@@ -87,6 +87,19 @@ impl NodeKey {
         NodeKey(h.finalize().into())
     }
 
+    /// The key a session's shelf of paths' words is kept under
+    /// (`gpu::device`), by the session's number.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn shelf(device: u64) -> NodeKey {
+        NodeKey(
+            Sha256::new()
+                .chain_update(b"paths' shelf")
+                .chain_update(device.to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The key a pinned value stands under: its node and the pin's serial,
     /// so a re-pin invalidates everything computed from the old value.
     fn pinned(uid: Uid, serial: u64) -> NodeKey {

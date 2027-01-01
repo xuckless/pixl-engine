@@ -1187,6 +1187,16 @@ counters come back with whatever is read next, never on their own.
   path's are made as before.
   With a cache a path's words (its tile lists and its paint) are kept under its
   key, so one that stands still is only laid.
+- *The words stay on the card.* With a cache, each session keeps one buffer of
+  paths' words in it (a shelf): a path's words are written there once and
+  found again by their address, so a frame uploads only the words that are
+  new (`transfers` counts those alone) and its runs bind the shelf. Places are
+  only appended, so a write never lands under work that reads it and forces no
+  submit. Where a step's words do not fit, a shelf of twice the size (at most
+  64 MiB, a binding and the cache's budget) starts empty, and the run ends
+  there; the old one goes once no recorded work names it. Its bytes are
+  charged to the cache, which may drop it. Without a cache, and for words past
+  the largest shelf, a run uploads its own table.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;

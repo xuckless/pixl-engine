@@ -22,7 +22,8 @@ use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
 use crate::graph::{
-    ImageValue, NodeKey, Pixels, PlaneRole, PlaneValue, Rect, Uid, Value, ValueType, under,
+    ImageValue, NodeKey, Pixels, PlaneRole, PlaneValue, Rect, RenderCache, Uid, Value, ValueType,
+    under,
 };
 
 #[cfg(feature = "gpu")]
@@ -37,6 +38,7 @@ mod dev {
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
+    use crate::graph::RenderCache;
     use std::sync::Arc;
 
     pub(crate) const HEADER: usize = super::super::spec::GRAPH_HEADER as usize;
@@ -123,7 +125,8 @@ mod dev {
             _: [u32; 7],
             _: PathStep,
             _: [u32; 4],
-        ) -> Result<(), PixlError> {
+            _: Option<&RenderCache>,
+        ) -> Result<u64, PixlError> {
             match self.never {}
         }
 
@@ -487,6 +490,8 @@ pub(crate) struct Exec {
     rec: dev::Recorder,
     flags: Arc<GpuBuffer>,
     pub(crate) transfers: Vec<Transfer>,
+    /// The caller's cache, where paths' words stay on the device.
+    cache: Option<Arc<RenderCache>>,
     checked: Vec<(usize, Uid, Shape)>,
     /// Per node (in evaluation order): its output is CHECKed on the device
     /// when made. The caller computes it where wanted outputs and CPU
@@ -555,7 +560,11 @@ pub(super) fn desc(rect: Rect, layout: Layout, field: &str) -> Result<[u32; 7], 
 }
 
 impl Exec {
-    pub(crate) fn new(session: &Arc<GpuSession>, checks: Vec<bool>) -> Result<Exec, PixlError> {
+    pub(crate) fn new(
+        session: &Arc<GpuSession>,
+        checks: Vec<bool>,
+        cache: Option<Arc<RenderCache>>,
+    ) -> Result<Exec, PixlError> {
         let mut rec = dev::Recorder::new(session)?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
         let flags = rec.for_writing(init.len() as u64, "counters")?;
@@ -565,6 +574,7 @@ impl Exec {
             rec,
             flags,
             transfers: Vec::new(),
+            cache,
             checked: Vec::new(),
             checks,
             pending: Vec::new(),
@@ -922,14 +932,17 @@ impl Exec {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
-                    let words = s.entries.iter();
-                    let words = words.map(|(_, ink)| ink.words.len());
-                    self.transfers.push(Transfer {
-                        uid,
-                        direction: TransferDirection::Upload,
-                        bytes: words.sum::<usize>() as u64 * 4,
-                    });
-                    self.rec.path(&dst.buffer, head, s, area)?;
+                    let bytes =
+                        self.rec
+                            .path(&dst.buffer, head, s, area, self.cache.as_deref())?;
+                    // Words the device already holds do not move.
+                    if bytes > 0 {
+                        self.transfers.push(Transfer {
+                            uid,
+                            direction: TransferDirection::Upload,
+                            bytes,
+                        });
+                    }
                 }
                 Step::Grade(g) => {
                     parity = parity.max(g.parity);
