@@ -21,6 +21,7 @@ use super::{
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
 use crate::graph::{NodeKey, RenderCache};
+use crate::par::{self, Threads};
 
 /// A `paths` entry's words (`tpl_paths.wgsl`): a header, where its lists and
 /// data begin, and its picture's corner, width and height.
@@ -28,6 +29,13 @@ const PATH_ENTRY_WORDS: usize = PATH_SHAPE_WORDS as usize + 6;
 
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
+
+/// One run of a readback's copy, in words (1 MiB): below it a thread costs more
+/// than it saves.
+const BACK_MIN_WORDS: usize = 1 << 18;
+
+/// This thread alone.
+const ONE: Threads = Threads::Scoped(1);
 
 /// What [`Device::spare`] holds at most (256 MiB); a return past it frees the
 /// buffer.
@@ -87,16 +95,45 @@ pub(crate) struct Device {
     mirror: Option<Arc<Mutex<Pipe>>>,
 }
 
-/// Free buffers by room in words, free card targets, and the bytes they all
-/// take.
+/// Free buffers by room in words, those the host reads apart, free card
+/// targets, and the bytes they all take.
 #[derive(Default)]
 struct Spare {
     bytes: u64,
     free: HashMap<u64, Vec<wgpu::Buffer>>,
+    back: HashMap<u64, Vec<wgpu::Buffer>>,
     targets: Vec<Targets>,
 }
 
 impl Device {
+    /// A buffer the host reads, of room for `words`: a kept one where there is
+    /// one. A new one is memory the driver must map for the card first, which
+    /// takes longer than the copy into it.
+    fn back(&self, words: u64) -> wgpu::Buffer {
+        let size = room(words, u64::MAX / 4) * 4;
+        let mut spare = self.spare();
+        if let Some(kept) = spare.back.get_mut(&size).and_then(Vec::pop) {
+            spare.bytes -= size;
+            return kept;
+        }
+        drop(spare);
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Keep a buffer [`Device::back`] gave, read and unmapped, for the next.
+    fn release_back(&self, buffer: wgpu::Buffer) {
+        let mut spare = self.spare();
+        if spare.bytes + buffer.size() <= SPARE_MAX_BYTES {
+            spare.bytes += buffer.size();
+            spare.back.entry(buffer.size()).or_default().push(buffer);
+        }
+    }
+
     fn spare(&self) -> MutexGuard<'_, Spare> {
         self.spare.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -512,30 +549,28 @@ pub(crate) fn read(buffer: &GpuBuffer, at: u64, len: u64) -> Result<Vec<u32>, Pi
         .device
         .create_command_encoder(&Default::default());
     let wants = [(&buffer.buffer, at, len)];
-    submit(&buffer.session, encoder, &wants, buffer.session.dev.pipe())
+    let pipe = buffer.session.dev.pipe();
+    submit(&buffer.session, encoder, &wants, pipe, &ONE)
         .map(|mut got| got.pop().unwrap_or_default())
 }
 
 /// `encoder`'s work submitted, then `len` words of each wanted buffer from
 /// word `at`: every readback of one submit behind one wait, and no wait when
 /// nothing is wanted. With the mirror's `pipe`, the words returned are the
-/// child's; `None` reads this device's own.
+/// child's; `None` reads this device's own. What is large is copied out on
+/// `threads`.
 fn submit(
     session: &GpuSession,
     mut encoder: wgpu::CommandEncoder,
     wants: &[(&wgpu::Buffer, u64, u64)],
     pipe: Option<MutexGuard<'_, Pipe>>,
+    threads: &Threads,
 ) -> Result<Vec<Vec<u32>>, PixlError> {
     scoped(session, || {
         let staging: Vec<wgpu::Buffer> = wants
             .iter()
             .map(|&(source, at, len)| {
-                let to = session.dev.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("readback"),
-                    size: len.max(1) * 4,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
+                let to = session.dev.back(len);
                 if len > 0 {
                     encoder.copy_buffer_to_buffer(source, at * 4, &to, 0, len * 4);
                 }
@@ -549,6 +584,7 @@ fn submit(
         let (tx, rx) = std::sync::mpsc::channel();
         for to in &staging {
             let tx = tx.clone();
+            // Whole: a kept one's room past what is wanted is not read.
             to.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
@@ -560,7 +596,7 @@ fn submit(
                 .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?;
         }
         let native = staging
-            .iter()
+            .into_iter()
             .zip(wants)
             .map(|(from, &(_, _, len))| {
                 let mut words = vec![0u32; len as usize];
@@ -568,8 +604,16 @@ fn submit(
                     .slice(..)
                     .get_mapped_range()
                     .map_err(|e| PixlError::grade("gpu", format!("readback: {e:?}")))?;
-                bytemuck::cast_slice_mut::<u32, u8>(&mut words)
-                    .copy_from_slice(&view[..len as usize * 4]);
+                // New memory is given page by page as it is first written,
+                // which takes longer than the copy: shared out with it.
+                let bytes = &view[..len as usize * 4];
+                par::for_each_run_min(&mut words, 1, BACK_MIN_WORDS, threads, |first, run| {
+                    let from = &bytes[first * 4..][..run.len() * 4];
+                    bytemuck::cast_slice_mut::<u32, u8>(run).copy_from_slice(from);
+                });
+                drop(view);
+                from.unmap();
+                session.dev.release_back(from);
                 Ok(words)
             })
             .collect::<Result<Vec<_>, PixlError>>()?;
@@ -1082,7 +1126,7 @@ impl Recorder {
             bytes,
         });
         match self.params.len() > PARAMS_MAX_BYTES {
-            true => self.encode(&[]).map(drop),
+            true => self.encode(&[], &ONE).map(drop),
             false => Ok(()),
         }
     }
@@ -1697,7 +1741,7 @@ impl Recorder {
                     Scratchpad::Counters => (counters.clone(), tally + at),
                 };
                 let got = self
-                    .read(&[(&*source, first, len)])?
+                    .read(&[(&*source, first, len)], &ONE)?
                     .pop()
                     .unwrap_or_default();
                 match then(&got)? {
@@ -1731,7 +1775,7 @@ impl Recorder {
         self.close()?;
         match self.queued.is_empty() && self.clears.is_empty() && self.written == 0 {
             true => Ok(()),
-            false => self.encode(&[]).map(drop),
+            false => self.encode(&[], &ONE).map(drop),
         }
     }
 
@@ -1740,18 +1784,23 @@ impl Recorder {
     pub(crate) fn read(
         &mut self,
         wants: &[(&GpuBuffer, u64, u64)],
+        threads: &Threads,
     ) -> Result<Vec<Vec<u32>>, PixlError> {
         self.close()?;
         let wants: Vec<_> = wants
             .iter()
             .map(|(b, at, len)| (&b.buffer, *at, *len))
             .collect();
-        self.encode(&wants)
+        self.encode(&wants, threads)
     }
 
     /// The queued work in order, each run of dispatches one compute pass,
-    /// submitted, with what is wanted back.
-    fn encode(&mut self, wants: &[(&wgpu::Buffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
+    /// submitted, with what is wanted back, copied out on `threads`.
+    fn encode(
+        &mut self,
+        wants: &[(&wgpu::Buffer, u64, u64)],
+        threads: &Threads,
+    ) -> Result<Vec<Vec<u32>>, PixlError> {
         let queued = std::mem::take(&mut self.queued);
         let params = std::mem::take(&mut self.params);
         let clears = std::mem::take(&mut self.clears);
@@ -1851,7 +1900,7 @@ impl Recorder {
         if let Some(pipe) = &mut pipe {
             pipe.batch(&clears, &params, &queued)?;
         }
-        let got = submit(session, encoder, wants, pipe)?;
+        let got = submit(session, encoder, wants, pipe, threads)?;
         self.named.clear();
         self.written = 0;
         self.borrowed.clear();
@@ -1921,6 +1970,7 @@ pub(crate) fn read_frame(frame: &GpuFrame) -> Result<Vec<u8>, PixlError> {
         encoder,
         &[(&frame.buffer, 0, whole.div_ceil(4) as u64)],
         session.dev.pipe(),
+        &ONE,
     )?
     .pop()
     .unwrap_or_default();
@@ -2009,7 +2059,7 @@ pub(crate) fn copy_texture(
             .dev
             .device
             .create_command_encoder(&Default::default());
-        let words = submit(session, encoder, &lines_words, None)?
+        let words = submit(session, encoder, &lines_words, None, &ONE)?
             .pop()
             .unwrap_or_default();
         let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -2130,7 +2180,7 @@ pub(crate) mod tests {
                     })
                 })
                 .collect();
-            let got = rec.read(&[(&buffer, 0, words)]).expect("read");
+            let got = rec.read(&[(&buffer, 0, words)], &super::ONE).expect("read");
             assert!(got == [want], "{len} bytes");
         }
     }
@@ -2421,7 +2471,7 @@ pub(crate) mod tests {
         rec.write(&cleared, 0, &7u32.to_le_bytes())
             .expect("written");
         assert_eq!(
-            rec.read(&[(&cleared, 0, 2)]).expect("read"),
+            rec.read(&[(&cleared, 0, 2)], &super::ONE).expect("read"),
             vec![vec![7, 0]]
         );
     }

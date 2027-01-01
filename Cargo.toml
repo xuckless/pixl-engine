@@ -45,7 +45,7 @@ sha2 = "0.10"                # the SHA-256 a prompt embedding records of its enc
 
 # Pixels
 fast_image_resize = "5"      # SIMD resampling for u8 and u16
-bytemuck = "1"               # safe f32<->u8 buffer views for the linear colour path
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }               # safe f32<->u8 buffer views for the linear colour path
 img-parts = "0.3"            # JPEG APP-segment EXIF/ICC read + write
 tiff = { version = "0.11", features = ["lzw", "deflate"] }  # TIFF decode, pure Rust, 8/16-bit
 weezl = "0.1"                # LZW for the TIFF sink

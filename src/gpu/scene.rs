@@ -916,7 +916,9 @@ mod tests {
                 }
             }
             let len = u64::from(work.buffers[out].rect.width);
-            let got = rec.read(&[(&buffers[out], 0, len)]).expect("read");
+            let got = rec
+                .read(&[(&buffers[out], 0, len)], &crate::par::Threads::Scoped(1))
+                .expect("read");
             case.check(&got[0]);
         }
     }
