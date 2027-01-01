@@ -206,36 +206,117 @@ fn qualified(i: u32) {
 
 // ── Denoise ─────────────────────────────────────────────────────────────────
 
+// `denoise::Tiling`'s rectangle `t` (origin, then size), `p[8]` a row of
+// `p[6] × p[7]`, clipped to the `p[4] × p[5]` window.
+fn noise_tile(t: u32) -> vec4<u32> {
+    let tile = vec2<u32>(p[6], p[7]);
+    let at = vec2<u32>(t % p[8], t / p[8]) * tile;
+    return vec4<u32>(at, min(tile, vec2<u32>(p[4], p[5]) - at));
+}
+
+// The key's mean over each rectangle, an exact sum divided once
+// (`fixed_mean`), as `f32` bits. p: [tiles, key, _, out, w, h, tw, th, cols].
+@compute @workgroup_size(256)
+fn noise_mean(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let t = pixel_index(gid, groups);
+    if (t >= p[0]) {
+        return;
+    }
+    let r = noise_tile(t);
+    var sum = vec3<u32>(0u, 0u, 0u);
+    for (var y = r.y; y < r.y + r.w; y++) {
+        for (var x = r.x; x < r.x + r.z; x++) {
+            sum = i96_add(sum, box_fixed(planes[p[1] + y * p[4] + x]));
+        }
+    }
+    atomicStore(&words[p[3] + t], bitcast<u32>(fixed_mean(sum, r.z, r.w)));
+}
+
+var<workgroup> noise_counts: array<atomic<u32>, 256>;
+var<workgroup> noise_found: u32;
+
+// The median of `|A − next|` over each rectangle, a workgroup to each: the
+// exact order statistic `(count − 1) / 2` of the samples' bits, found a byte
+// at a time from the top by counting. A magnitude's bits order as its value
+// does, and integer counts are out of fast math's reach (item 83).
+// p: [tiles · 256, A, next, out, w, h, tw, th, cols].
+@compute @workgroup_size(256)
+fn noise_median(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let t = wid.x + wid.y * groups.x;
+    if (t >= p[0] / 256u) {
+        return;
+    }
+    let r = noise_tile(t);
+    let count = r.z * r.w;
+    // Read by thread 0 alone.
+    var rank = (count - 1u) / 2u;
+    var found = 0u;
+    for (var k = 0u; k < 4u; k++) {
+        let shift = 24u - 8u * k;
+        atomicStore(&noise_counts[lid], 0u);
+        workgroupBarrier();
+        for (var i = lid; i < count; i += 256u) {
+            let at = (r.y + i / r.z) * p[4] + r.x + i % r.z;
+            let key = bitcast<u32>(planes[p[1] + at] - planes[p[2] + at]) & 0x7fffffffu;
+            // Only those whose higher bytes are the answer's.
+            if ((((key ^ found) >> shift) >> 8u) == 0u) {
+                atomicAdd(&noise_counts[(key >> shift) & 255u], 1u);
+            }
+        }
+        workgroupBarrier();
+        if (lid == 0u) {
+            var digit = 0u;
+            for (; digit < 255u; digit++) {
+                let n = atomicLoad(&noise_counts[digit]);
+                if (rank < n) {
+                    break;
+                }
+                rank -= n;
+            }
+            noise_found = found | (digit << shift);
+        }
+        found = workgroupUniformLoad(&noise_found);
+    }
+    if (lid == 0u) {
+        atomicStore(&words[p[3] + t], found);
+    }
+}
+
 // One band shrunk at its own noise and gathered: the garrote of A − next at
-// `scale` times the key's amplitude among the bins; the first band starts the
-// sum, the last adds what is left. p: [n, A, next, key, sum, scale, first,
-// last, bins], then the bins' levels and their amplitudes.
+// `scale` times the key's amplitude among the bins; the first band finds each
+// pixel's amplitude, keeps it in the key's place for the bands after and
+// starts the sum, the last adds what is left. p: [n, A, next, key, sum,
+// scale, first, last, bins], then the bins' levels and their amplitudes.
 @compute @workgroup_size(256)
 fn noise_band(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = pixel_index(gid, groups);
     if (i >= p[0]) {
         return;
     }
-    let bins = p[8];
-    let levels = 9u;
-    let amps = levels + bins;
-    let m = planes[p[3] + i];
-    var j = 0u;
-    while (j < bins && word(levels + j) <= m) {
-        j++;
-    }
-    var amp = 0.0;
-    if (bins > 0u) {
-        if (j == 0u) {
-            amp = word(amps);
-        } else if (j >= bins) {
-            amp = word(amps + bins - 1u);
-        } else {
-            let lo = word(levels + j - 1u);
-            let hi = word(levels + j);
-            let f = select(0.0, (m - lo) / (hi - lo), hi > lo);
-            amp = word(amps + j - 1u) + f * (word(amps + j) - word(amps + j - 1u));
+    var amp = planes[p[3] + i];
+    if (p[6] == 1u) {
+        let bins = p[8];
+        let levels = 9u;
+        let amps = levels + bins;
+        let m = amp;
+        var j = 0u;
+        while (j < bins && word(levels + j) <= m) {
+            j++;
         }
+        amp = 0.0;
+        if (bins > 0u) {
+            if (j == 0u) {
+                amp = word(amps);
+            } else if (j >= bins) {
+                amp = word(amps + bins - 1u);
+            } else {
+                let lo = word(levels + j - 1u);
+                let hi = word(levels + j);
+                let f = select(0.0, (m - lo) / (hi - lo), hi > lo);
+                amp = word(amps + j - 1u) + f * (word(amps + j) - word(amps + j - 1u));
+            }
+        }
+        planes[p[3] + i] = amp;
     }
     let t = word(5u) * amp;
     let next = planes[p[2] + i];

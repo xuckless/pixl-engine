@@ -350,6 +350,8 @@ pub(crate) enum Kernel {
     EdgeRamp,
     PlaneSum,
     SharpenPlane,
+    NoiseMean,
+    NoiseMedian,
     NoiseBand,
     IctcpBands,
     PlaneMix,
@@ -373,7 +375,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 83] = [
+    pub(crate) const ALL: [Kernel; 85] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -440,6 +442,8 @@ impl Kernel {
         Kernel::EdgeRamp,
         Kernel::PlaneSum,
         Kernel::SharpenPlane,
+        Kernel::NoiseMean,
+        Kernel::NoiseMedian,
         Kernel::NoiseBand,
         Kernel::CellRange,
         Kernel::SpanRange,
@@ -548,6 +552,8 @@ impl Kernel {
             | Kernel::EdgeRamp
             | Kernel::PlaneSum
             | Kernel::SharpenPlane
+            | Kernel::NoiseMean
+            | Kernel::NoiseMedian
             | Kernel::NoiseBand
             | Kernel::CellRange
             | Kernel::SpanRange => Way::Grid,
@@ -623,6 +629,8 @@ impl Kernel {
             Kernel::EdgeRamp => "edge_ramp",
             Kernel::PlaneSum => "plane_sum",
             Kernel::SharpenPlane => "sharpen_plane",
+            Kernel::NoiseMean => "noise_mean",
+            Kernel::NoiseMedian => "noise_median",
             Kernel::NoiseBand => "noise_band",
             Kernel::CellRange => "cell_range",
             Kernel::SpanRange => "span_range",
@@ -1008,6 +1016,9 @@ pub(crate) struct HeldCtx<'a> {
     pub given: Option<&'a crate::held::HeldMeasurements>,
     pub made: Arc<std::sync::Mutex<Vec<crate::held::HeldEntry>>>,
     pub threads: usize,
+    /// The caller's render cache and a digest of the picture and grade
+    /// ([`spatial::estimates`]), where a device's noise estimate is kept.
+    pub estimates: Option<(&'a crate::graph::RenderCache, [u8; 32])>,
 }
 
 impl HeldCtx<'_> {
@@ -1018,6 +1029,7 @@ impl HeldCtx<'_> {
             given: None,
             made: Arc::new(std::sync::Mutex::new(Vec::new())),
             threads: 1,
+            estimates: None,
         }
     }
 }
@@ -1765,6 +1777,51 @@ mod tests {
             panic!("the light is measured");
         };
         (steps, line.unwrap_or_default())
+    }
+
+    /// A Denoise's estimate is read from tile statistics once and kept in
+    /// the caller's cache: a later render of the same picture plans from it,
+    /// whatever the strength, and one of another picture or reach reads again.
+    #[test]
+    fn a_kept_noise_estimate_reads_nothing_back() {
+        let cache = crate::graph::RenderCache::new(1 << 20);
+        let window = crate::framing::Window::full(64, 48);
+        // The read's length, and the words planned once it is answered.
+        let planned = |strength: f32, reach: f32, seen: u8| {
+            let op = GradeOp::Denoise(crate::color::grade::Denoise {
+                luminance: strength,
+                luminance_detail: 0.5,
+                colour: strength,
+                colour_detail: 0.5,
+                reach,
+            });
+            let g = grade(true, 1.0, vec![linear(vec![op])]);
+            let plan = grade_run::plan(&g, false, None, 64, 48, crate::limits::Cap::NONE).unwrap();
+            let ctx = HeldCtx {
+                estimates: Some((&cache, [seen; 32])),
+                ..HeldCtx::off()
+            };
+            let (program, _) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).unwrap();
+            let median = program
+                .steps
+                .iter()
+                .any(|s| s.kernel == Kernel::NoiseMedian);
+            let read = program.reads.into_iter().next().map(|read| {
+                assert_eq!(read.from, Scratchpad::Words);
+                (read.then)(&vec![0; read.len as usize]).unwrap();
+                read.len
+            });
+            assert_eq!(median, read.is_some());
+            read
+        };
+        // 2 × 2 tiles, a mean and two levels' medians, three planes.
+        assert_eq!(planned(0.5, 0.1, 1), Some(4 * 3 * 3));
+        assert_eq!(planned(0.5, 0.1, 1), None);
+        assert_eq!(planned(0.9, 0.1, 1), None);
+        assert!(planned(0.5, 0.1, 2).is_some(), "another picture");
+        // One level.
+        assert_eq!(planned(0.5, 0.04, 1), Some(4 * 2 * 3), "another reach");
     }
 
     /// Pass 116e: a Dehaze without held lists its light's candidates and

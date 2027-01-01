@@ -2002,6 +2002,139 @@ pub(crate) mod tests {
         }
     }
 
+    /// Denoise's noise from the device's tile statistics is the CPU's over
+    /// the whole picture: a noisy gradient with clipped tiles, a flat picture,
+    /// one with most samples equal, and two no tile counts on (smaller than a
+    /// tile, and a long strip read whole). The two planes differ only by the
+    /// device's rounding, so the numbers do by as little.
+    #[test]
+    fn the_devices_noise_estimate_is_the_cpus() {
+        use crate::color::grade::{
+            Blend, Denoise, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage,
+        };
+        use crate::gpu::{GuardSums, HeldCtx, plan_grade_held};
+
+        let Some(session) = session() else { return };
+        let noise = |i: usize| {
+            let x = (i as u32).wrapping_mul(2_654_435_761) ^ 0x9E37_79B9;
+            (x >> 8) as f32 / (1u32 << 24) as f32
+        };
+        type Picture<'a> = &'a dyn Fn(usize, usize, usize) -> f32;
+        let gradient = |x: usize, y: usize, c: usize| {
+            0.1 + 0.003 * x as f32 + 0.05 * noise((y * 301 + x) * 3 + c)
+        };
+        let flat = |_: usize, _: usize, c: usize| [0.5, 0.25, 0.125][c];
+        let mostly = |x: usize, y: usize, c: usize| match (x + 3 * y) % 11 {
+            0 => noise((y * 130 + x) * 3 + c),
+            _ => 0.5,
+        };
+        let cases: [(&str, u32, u32, Picture<'_>); 5] = [
+            ("noisy gradient", 301, 203, &gradient),
+            ("flat", 96, 64, &flat),
+            ("most samples equal", 130, 97, &mostly),
+            ("smaller than a tile", 20, 12, &gradient),
+            ("a strip", 400, 5, &gradient),
+        ];
+        let denoise = Denoise {
+            luminance: 0.7,
+            luminance_detail: 0.3,
+            colour: 1.0,
+            colour_detail: 0.5,
+            reach: 0.1,
+        };
+        let grade = Grade {
+            layers: vec![GradeLayer {
+                name: "look".into(),
+                enabled: true,
+                opacity: 1.0,
+                mask: None,
+                blend: Blend::NORMAL,
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops: vec![GradeOp::Denoise(denoise)],
+                }],
+            }],
+        };
+        for (name, w, h, at) in cases {
+            let samples: Vec<f32> = (0..(w * h) as usize)
+                .flat_map(|i| {
+                    let (x, y) = (i % w as usize, i / w as usize);
+                    [at(x, y, 0), at(x, y, 1), at(x, y, 2)]
+                })
+                .collect();
+            let plan =
+                crate::color::grade_run::plan(&grade, false, None, w, h, crate::limits::Cap::NONE)
+                    .expect("planned");
+            let window = crate::framing::Window::full(w, h);
+            let ctx = HeldCtx::off();
+            let (program, report) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
+            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let picture = rec
+                .for_writing(samples.len() as u64, "picture")
+                .expect("a buffer");
+            let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+            rec.write(&picture, 0, &bytes).expect("written");
+            rec.grade(
+                &picture,
+                None,
+                w * h,
+                program,
+                report,
+                crate::cancel::Cancel::NONE,
+            )
+            .expect("graded");
+            let (wide, high) = (w as usize, h as usize);
+            let levels = crate::color::denoise::levels(denoise.reach, wide, high);
+            let want = crate::color::denoise::measure(
+                &mut samples.clone(),
+                (wide, high),
+                levels,
+                &denoise,
+                plan.layers[0].stages[0].luma,
+                4,
+            )
+            .expect("measured");
+            let made = ctx.made.lock().unwrap();
+            let Some(crate::held::Held::Denoise { curves, .. }) = made.first().map(|m| &m.value)
+            else {
+                panic!("{name}: a noise estimate");
+            };
+            let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 + 1e-3 * b.abs();
+            for (p, (got, want)) in curves.iter().zip(&want).enumerate() {
+                let (Some(got), Some(want)) = (got, want) else {
+                    panic!("{name}: plane {p} measured");
+                };
+                let (got, want) = (got.report(), want.report());
+                assert_eq!(got.bins.len(), want.bins.len(), "{name}: plane {p}");
+                for (g, c) in got.bins.iter().zip(&want.bins) {
+                    assert_eq!(
+                        (g.tiles, g.flat_tiles),
+                        (c.tiles, c.flat_tiles),
+                        "{name}: plane {p}"
+                    );
+                    assert!(
+                        close(g.level, c.level)
+                            && close(g.amplitude, c.amplitude)
+                            && close(g.amplitude_read, c.amplitude_read),
+                        "{name}: plane {p}: {g:?} for {c:?}"
+                    );
+                }
+                assert!(
+                    got.shape_read.len() == levels
+                        && got
+                            .shape_read
+                            .iter()
+                            .zip(&want.shape_read)
+                            .all(|(&g, &c)| close(g, c)),
+                    "{name}: plane {p}: {:?} for {:?}",
+                    got.shape_read,
+                    want.shape_read
+                );
+            }
+        }
+    }
+
     // A buffer's hash is its identity.
     #[allow(clippy::mutable_key_type)]
     #[test]
