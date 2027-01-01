@@ -10,8 +10,9 @@
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
 //! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`,
 //! `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`, `liquify`,
-//! `heal_brush`, `clone_brush`, `smudge`, `type_text`, `both`, `gpu`,
-//! `scene_build`, `comp_3d`, `pdf_open`, `pdf_view`, `svg_open`, `svg_view`, `psd_open`, `text_page`; none named
+//! `heal_brush`, `clone_brush`, `smudge`, `type_text`, `scene_build`,
+//! `comp_3d`, `pdf_open`, `pdf_view`, `svg_open`, `svg_view`, `psd_open`,
+//! `text_page`; none named is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
 //!
