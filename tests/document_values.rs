@@ -1773,7 +1773,7 @@ fn a_dragged_corner_is_never_clipped_by_where_it_was() {
     for to in [12.0, 60.0, 30.0, 90.0, 12.0] {
         let square = path_of(vec![loop_of([4.0, 4.0, to, to], "Combine")], "NonZero");
         let graph = over_clear(vec![("path", literal(square), &[])]);
-        let done = report(graph, None, Some(cache.clone())).expect("renders");
+        let done = report(graph, None, Some(Arc::clone(&cache))).expect("renders");
         let picture = image(done.outputs[0].1.clone());
         let at = to as i64;
         assert_eq!(px(&picture, at - 1, at - 1)[3], 1.0, "inside {to}");

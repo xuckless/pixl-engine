@@ -630,16 +630,25 @@ impl<'r> Run<'r> {
         // it is made goes first, so a stack of layers holds the picture so far
         // and one layer, never all of them. The check has refused a cycle.
         let mut waits: BTreeMap<At, usize> = BTreeMap::new();
-        self.walk(&wanted, |inst, before| {
-            let mut of: Vec<usize> = before.iter().filter_map(|a| waits.get(a).copied()).collect();
-            of.sort_unstable_by(|a, b| b.cmp(a));
-            let most = of.iter().enumerate().map(|(held, w)| held + w).max();
-            waits.insert(inst.at, most.unwrap_or(0).max(1));
-        }, |_| 0)?;
+        self.walk(
+            &wanted,
+            |inst, before| {
+                let mut of: Vec<usize> = before
+                    .iter()
+                    .filter_map(|a| waits.get(a).copied())
+                    .collect();
+                of.sort_unstable_by(|a, b| b.cmp(a));
+                let most = of.iter().enumerate().map(|(held, w)| held + w).max();
+                waits.insert(inst.at, most.unwrap_or(0).max(1));
+            },
+            |_| 0,
+        )?;
         let mut order: Vec<Rc<Inst>> = Vec::new();
-        self.walk(&wanted, |inst, _| order.push(inst.clone()), |at| {
-            waits.get(&at).copied().unwrap_or(0)
-        })?;
+        self.walk(
+            &wanted,
+            |inst, _| order.push(inst.clone()),
+            |at| waits.get(&at).copied().unwrap_or(0),
+        )?;
         let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
@@ -1397,12 +1406,7 @@ fn plan_cx<'a>(
 /// The part of `planned` that a picture with this `ink` is made on: all it
 /// can mark there, or one clear pixel where that is nothing (no rectangle is
 /// empty, which a device cannot hold).
-fn inked(
-    ink: Ink,
-    inputs: &[(usize, &Done)],
-    scale: crate::time::Rational,
-    planned: Rect,
-) -> Rect {
+fn inked(ink: Ink, inputs: &[(usize, &Done)], scale: crate::time::Rational, planned: Rect) -> Rect {
     let marked = match ink {
         Ink::Path {
             canvas,
