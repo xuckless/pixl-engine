@@ -394,6 +394,19 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
   `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
   immutable, so never stale. The cache charges the outline when the value is
   put in, made or not: its chord count is told from the knots alone.
+- An outline is in canvas pixels, so a zoom does not make it again: at a proxy
+  scale every `Geometry` (and `Glyphs`) value made of such values alone is also
+  kept under its key at 1/1, and found there at any other scale.
+- What a composite draws from words alone (a fill, a stroke, a ramp) is made
+  before the first picture: the outlines are flattened, and then the words of
+  the paths the cache does not hold are made, side by side on the caller's
+  threads (64 knots or more a run, each run taking the next path). Each node
+  takes its words, or its refusal, in its own turn, so the words, their order
+  and the error are those of one thread. A run of several threads files each
+  path on one.
+- The lists are counted and then filled into one buffer, sized for the group
+  and segment tables after them, and a worker keeps its buffers from path to
+  path (`vector_tiles::Scratch`).
 - A subpath whose box is past that reach from the pixels asked is not filed,
   nor walked for dashes. Rows of tiles are filed on the caller's threads from
   4096 segments, into the same lists at any count.
