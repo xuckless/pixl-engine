@@ -281,6 +281,10 @@ After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What A
 Effects, Acrobat and Photoshop have that PIXL does not, read in the code 2026-12-31 and
 not tried one by one:
 
+- *One HDR master for video, comps and 3D:* `convert` lowers the whole master (look,
+  ceiling, display tone map, gamut step) for a photo; a timeline, a comp or a scene
+  uses the same nodes only where the host adds them. Missing: that lowering, with one
+  peak for a clip or a scene instead of one a frame, and a pass that measures it.
 - *3D in a comp:* light layers, shadows and materials on layers; a model or extruded
   text as a layer; a camera that moves, turns or blurs by depth, or several of them;
   depth and tilt that change over time; layers that cut through one another.
