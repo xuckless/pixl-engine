@@ -7906,11 +7906,15 @@ fn source_cases() -> Vec<(&'static str, NodeKind, Resources)> {
             .collect::<Vec<u8>>()
     };
     let opaque = eight(3)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2], 255])
         .collect::<Vec<u8>>();
     let premultiplied = eight(4)
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let by = |c: u8| (u32::from(c) * u32::from(p[3]) / 255) as u8;
             [by(p[0]), by(p[1]), by(p[2]), p[3]]
