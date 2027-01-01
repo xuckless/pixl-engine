@@ -228,6 +228,13 @@ fn box_runs(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgrou
     }
 }
 
+// The raw transmission's dark channel: each pixel's smallest channel over
+// the light's luminance. p: [n, T, 1 / Y_A].
+fn dehaze_dark(i: u32) {
+    let c = pixel;
+    planes[p[op_at + 1u] + i] = min(min(c.x, c.y), c.z) * word(op_at + 2u);
+}
+
 // `detail::min_filter`, one axis, by van Herk and Gil–Werman's blocks of
 // `k = 2r + 1` (Pass 116e2b): `min_blocks`, one thread a block of a line,
 // writes each sample's minimum from its block's start (`g`) and to its
