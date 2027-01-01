@@ -300,6 +300,13 @@ pub trait Op: Send + Sync {
         Pictures::Host
     }
 
+    /// Whether the node reads no sample of the picture on `port`, only where
+    /// it lies. The plan then lets the one node that does read it work in its
+    /// place.
+    fn reads_no_sample(&self, _port: usize, _cx: &PlanCx) -> bool {
+        false
+    }
+
     /// The one output's type.
     fn output(&self) -> ValueType;
 

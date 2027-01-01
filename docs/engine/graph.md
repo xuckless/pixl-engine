@@ -469,11 +469,13 @@ handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 
 **On a device a stack's picture has from its first step the size it ends at.** A composite
-read by one other alone, as that one's `under`, on the same device (no cache
+whose samples one other alone reads, as that one's `under`, on the same device (a
+mask whose shape only stands on it reads none, `Op::reads_no_sample`; no cache
 hit, not kept whole) is a link of a chain, and on a device every link is made on
 the rectangle of the chain's last. Each step still lays only where its `over` is,
-so it draws on the picture before it in place: a chain copies at most
-once, into its first step, and a run of paths or stamps is not broken. A chain is
+so it draws on the picture before it in place, and a run of paths or stamps is
+not broken. A step whose `under` cannot be taken over (the cache holds it) starts
+from it inside its own pass; only a path's step copies it first. A chain is
 as large as its own ink: a group laid on the page ends where the page takes it as
 `over`, and stays the group's size. A link's `NodeReport.rect` is that one. The
 CPU makes each step anew, so it makes it no larger than what it holds so far.
@@ -1004,8 +1006,8 @@ template's own fields, packed before a spec's, name the `Sampler`:
 point whose every tap is clear writes zeros without any),
 `BilinearClamp` effects' straight bilinear, `BilinearTransparent`
 CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
-two-pass convolution, alpha premultiplied), Stamps (a run of placed
-pictures laid on one picture, "Batching" below), Mosaic (a RAW develop's
+two-pass convolution, alpha premultiplied), Stamps (a run of layers laid
+on one picture, "Batching" below), Mosaic (a RAW develop's
 kernels: `kernel(i)`, with the filter array, the area and the white
 balance as the template's fields). A step states its thread count
 (`Threads::Destination` or `Count(n)`). The grade family
@@ -1091,19 +1093,38 @@ counters come back with whatever is read next, never on their own.
   the planes it names, and what one writes no other thread of the pass
   reads or writes (`Touch`): a plane at the same offset, or a picture's
   pixels or more apart.
-- *One dispatch for a run of moved layers.* A `Place` read only by a
-  `Composite` as its `over`, laid on a picture with no mask, both on the
-  device, is a *stamp* where validation is off: it is not made by itself
-  (its report says "drawn with its reader"), and the composite samples the
-  source as it lays it. Composites that stamp one source onto one picture
-  with one resampler, blend mode and space, one after another, are one
-  dispatch of the `stamps` kernel: their records are binned by 32-pixel
-  tiles, order kept, and each pixel's running colour stays in a register from
-  layer to layer. The taps and the source-over are `Place`'s and
-  `Composite`'s own, so the bits are theirs. Any other dispatch, a write, a
-  readback or a submit ends the run. With a cache only a layer that moved is
-  stamped: a `Place` whose still key ("The picture under a change.") the render
-  before also asked for is made, and kept.
+- *One dispatch for a run of layers.* A `Composite` on a picture, both on the
+  device, is a record of the `stamps` kernel: its `over` read at the pixel as it
+  lies, or, for a `Place` only that composite reads, sampled as it is laid (a
+  *stamp*, where validation is off: the `Place` is not made by itself and its
+  report says "drawn with its reader"); its mask read at the same pixel; its
+  own opacity, blend mode and space. Composites on one picture, one after
+  another, are one dispatch, whatever they lay: the records are binned by
+  32-pixel tiles, order kept, and each pixel's running colour stays in a
+  register from layer to layer. The taps and the source-over are `Place`'s and
+  `Composite`'s own, so the bits are theirs. A run reads at most six pictures
+  and planes (`STAMP_SOURCES`: with its words and the picture it draws on,
+  WebGPU's eight storage buffers a stage), one read by several layers counted
+  once; a seventh begins another run. Packing sources into one buffer by a copy
+  is not done: the copy reads and writes a whole source, which is what the pass
+  it would save reads and writes of the picture.
+  - A layer's box, then its mask, are tested before its picture is read.
+  - A layer that is Normal at opacity 1 with no mask and an `over` with no
+    alpha plane replaces what lies under it (`source_over` gives `cs` itself
+    at 1, over anything), so a tile it covers whole starts at it. A placed
+    picture never does: its alpha is a sum of weights that need not come to 1.
+  - Where `under` is not the picture drawn on, the run starts from it (slot
+    0) and lays every tile, in place of a copy before it.
+  - A dispatch that neither binds the run's picture nor writes one it reads (a
+    mask made between two layers) is queued ahead of it and does not end it.
+    Any other dispatch, a write of a buffer it draws or reads, a readback or a
+    submit does.
+  - With a cache only a layer that moved is stamped: a `Place` whose still key
+    ("The picture under a change.") the render before also asked for is made,
+    and kept.
+  - A step with nothing to do on the picture it lies on, of its very shape (a
+    `Crop` to the whole picture, a layer wholly off it), is that picture: no
+    copy.
 - *One dispatch for a run of paths.* A `VectorFill` or `VectorStroke` of a
   solid or a ramp (a glyph outline filled is one) that stands to its
   `Composite` as a stamp does, and of which the cache holds no picture, is not

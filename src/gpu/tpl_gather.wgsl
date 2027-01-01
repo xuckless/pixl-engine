@@ -98,6 +98,14 @@ fn gather_zero_pixel(i: u32, x: i32, y: i32) {
     put(i, 0u, a * (1.0 - ty) + b * ty);
 }
 
+fn gather_desc() -> Desc {
+    return src_desc(0u);
+}
+
+fn gather_value(i: u32) -> f32 {
+    return src_value(0u, i);
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = thread_index(gid, groups);
