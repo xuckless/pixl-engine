@@ -689,15 +689,21 @@ fn triangles<T: Sync>(
         depth: 0.0,
     };
     let mut table = vec![blank; end];
-    par::for_each_run_min(&mut table, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-        let n = run.len();
-        let mut places = run.iter_mut();
-        for (d, is, _) in spans(draws.iter().map(held), first, n) {
-            for (i, to) in is.zip(&mut places) {
-                *to = corner(d, i);
+    par::for_each_run_min(
+        &mut table,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            let n = run.len();
+            let mut places = run.iter_mut();
+            for (d, is, _) in spans(draws.iter().map(held), first, n) {
+                for (i, to) in is.zip(&mut places) {
+                    *to = corner(d, i);
+                }
             }
-        }
-    });
+        },
+    );
     let inside = |v: &Corner| {
         let d = v.depth;
         (!p.near.is_finite() || d - p.near >= 0.0) && (!p.far.is_finite() || p.far - d >= 0.0)
@@ -995,12 +1001,18 @@ fn binned<T: Sync>(
     let refuse = |why: String| Err(PixlError::invalid(&format!("{field}.scene"), why));
     // Each triangle's box and the tiles it meets.
     let mut boxes = vec![([0.0f64; 4], None::<[u32; 4]>); tris.len];
-    par::for_each_run_min(&mut boxes, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-        for (to, t) in run.iter_mut().zip(tris.onward(first)) {
-            let b = t.bounds();
-            *to = (b, met(b));
-        }
-    });
+    par::for_each_run_min(
+        &mut boxes,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (to, t) in run.iter_mut().zip(tris.onward(first)) {
+                let b = t.bounds();
+                *to = (b, met(b));
+            }
+        },
+    );
     let entries: u64 = boxes
         .iter()
         .filter_map(|b| b.1)
@@ -2537,11 +2549,7 @@ mod tests {
             for kind in 0..2 {
                 let meets = (0u32..).zip(&tris).filter(|(_, t)| {
                     let [x0, y0, x1, y1] = t.bounds();
-                    t.mat == kind
-                        && x0 < left + 16.0
-                        && x1 >= left
-                        && y0 < top + 16.0
-                        && y1 >= top
+                    t.mat == kind && x0 < left + 16.0 && x1 >= left && y0 < top + 16.0 && y1 >= top
                 });
                 listed.extend(meets.map(|(i, _)| i));
                 starts.push(listed.len() as u32);
