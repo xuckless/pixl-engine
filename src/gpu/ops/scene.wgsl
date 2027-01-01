@@ -746,6 +746,9 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
     return back;
 }
 
+// How far from 1 an opaque texel's sampled alpha may round: eight steps.
+const OPAQUE_ROUNDING: f32 = 4.8e-7;
+
 // Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
 // pixels in blocks of 8 by 4, so the threads a device runs as one see the same
 // few triangles.
@@ -830,20 +833,15 @@ fn body(t: u32, _x: i32, _y: i32) {
         for (var s = 0u; s < taps; s++) {
             let d = corner + scene_tap(four + s);
             let solid = found[s];
-            var c: vec4<f32>;
-            if (solid) {
-                // Covered, or it would not have been kept: this only makes `v`.
-                _ = scene_covers(scene_edges(nearest[s]), d, &v);
-                c = vec4<f32>(scene_fragment(scene_hit(nearest[s], v)).xyz, 1.0);
-            } else {
-                c = scene_behind(vec2<f32>(px) + scene_tap(four + s));
-            }
-            // Lists are in scene order, so of equal depths the first entry not yet
-            // laid is next.
+            // From the front back, so that nothing behind what hides it is
+            // shaded. Lists are in scene order, which the CPU lays from the
+            // back: of equal depths the last entry is in front.
+            var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+            var through = 1.0;
             var laid_depth = 0.0;
-            // One past the entry last laid: 0 before any is.
-            var laid = 0u;
-            loop {
+            // The entry last laid: past them all before any is.
+            var laid = last;
+            while (through > 0.0) {
                 var some = false;
                 var next: Hit;
                 var next_entry = 0u;
@@ -855,8 +853,8 @@ fn body(t: u32, _x: i32, _y: i32) {
                     if (solid && h.depth >= depth[s]) {
                         continue;
                     }
-                    let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e >= laid);
-                    if (waits && (!some || h.depth > next.depth)) {
+                    let waits = laid == last || h.depth > laid_depth || (h.depth == laid_depth && e < laid);
+                    if (waits && (!some || h.depth <= next.depth)) {
                         next = h;
                         next_entry = e;
                         some = true;
@@ -866,9 +864,23 @@ fn body(t: u32, _x: i32, _y: i32) {
                     break;
                 }
                 let f = scene_fragment(next);
-                c = vec4<f32>(f.xyz * f.w, f.w) + c * (1.0 - f.w);
+                c += through * vec4<f32>(f.xyz * f.w, f.w);
+                // An opaque picture's alpha is a sum of weights, a few roundings
+                // off 1.
+                through = select(through * (1.0 - f.w), 0.0, 1.0 - f.w < OPAQUE_ROUNDING);
                 laid_depth = next.depth;
-                laid = next_entry + 1u;
+                laid = next_entry;
+            }
+            if (through > 0.0) {
+                var back: vec4<f32>;
+                if (solid) {
+                    // Covered, or it would not have been kept: this only makes `v`.
+                    _ = scene_covers(scene_edges(nearest[s]), d, &v);
+                    back = vec4<f32>(scene_fragment(scene_hit(nearest[s], v)).xyz, 1.0);
+                } else {
+                    back = scene_behind(vec2<f32>(px) + scene_tap(four + s));
+                }
+                c += through * back;
             }
             let share = c * scene_weight();
             if (scene_mode() == 2u && four + s == 0u) {
