@@ -4458,15 +4458,20 @@ fn layers_on_the_device_stay_there_in_a_scene() {
     let stays = || Placement::Gpu(gpu(vec!["out".into()]));
     let first = run(0.0, stays(), Some(&cache));
     assert_eq!(read_back(&first), []);
+    // What the `SceneRender` itself sends.
     let uploaded = |r: &pixl_engine::graph::RenderReport| -> u64 {
-        r.transfers.iter().map(|t| t.bytes).sum()
+        let own = r.transfers.iter().filter(|t| t.uid == Uid(70));
+        own.filter(|t| t.direction == TransferDirection::Upload)
+            .map(|t| t.bytes)
+            .sum()
     };
     let second = run(1.5, on(&s), Some(&cache));
     assert_eq!(read_back(&second), [Uid(70)]);
     let scene_hit = second.nodes.iter().any(|n| n.uid == Uid(51) && n.cache_hit);
     assert!(scene_hit, "the scene is the camera's no more than before");
-    // Its texels are not copied or uploaded again.
-    assert!(uploaded(&first) > uploaded(&run(1.5, stays(), Some(&cache))));
+    // Its materials (three records of 89 words) are not written again.
+    let moved = run(3.0, stays(), Some(&cache));
+    assert!(uploaded(&first) >= uploaded(&moved) + 3 * 89 * 4);
     assert_eq!(samples(&second), samples(&run(1.5, on(&s), None)));
 
     // The same cache, read on the host: the layers come back for it, and no
