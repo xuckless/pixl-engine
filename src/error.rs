@@ -12,46 +12,88 @@ use thiserror::Error;
 pub enum PixlError {
     /// Reading the source or writing the sink failed.
     #[error("io error on {path}: {detail}")]
-    Io { path: String, detail: String },
+    Io {
+        /// The path being read or written.
+        path: String,
+        /// What the operating system said.
+        detail: String,
+    },
 
     /// The request itself is not internally valid — fix the named field and retry.
     #[error("invalid request field `{field}`: {detail}")]
-    InvalidRequest { field: String, detail: String },
+    InvalidRequest {
+        /// The request field to change, by its path (`grade.layers[0].mask`).
+        field: String,
+        /// What is wrong with it.
+        detail: String,
+    },
 
     /// `request.input` disagrees with what the bytes actually are.
     #[error("declared input format {declared:?} but the data looks like {detected}")]
     FormatMismatch {
+        /// The format the request stated.
         declared: InputFormat,
+        /// What the bytes look like.
         detected: String,
     },
 
     /// The source could not be decoded by the decoder the caller named.
     #[error("decode failed ({format:?}): {detail}")]
-    Decode { format: InputFormat, detail: String },
+    Decode {
+        /// The decoder that ran.
+        format: InputFormat,
+        /// Why it failed.
+        detail: String,
+    },
 
     /// A combination PIXL will not perform, e.g. resizing a Bayer mosaic.
     #[error("unsupported: {operation} — {detail}")]
-    Unsupported { operation: String, detail: String },
+    Unsupported {
+        /// What was refused.
+        operation: String,
+        /// Why, and often what to change.
+        detail: String,
+    },
 
     /// The encoder exists in the API but is missing from this build of its
     /// backing library (e.g. libheif compiled without an HEVC encoder).
     #[error("encoder `{encoder}` unavailable: {detail}")]
-    EncoderUnavailable { encoder: String, detail: String },
+    EncoderUnavailable {
+        /// The encoder that is missing.
+        encoder: String,
+        /// Why this build cannot use it.
+        detail: String,
+    },
 
     /// The encoder ran and failed.
     #[error("encode failed ({encoder}): {detail}")]
-    Encode { encoder: String, detail: String },
+    Encode {
+        /// The encoder that failed.
+        encoder: String,
+        /// What it reported.
+        detail: String,
+    },
 
     /// Metadata the caller asked to preserve could not be read or attached.
     #[error("metadata error ({kind}): {detail}")]
-    Metadata { kind: String, detail: String },
+    Metadata {
+        /// Which metadata block.
+        kind: String,
+        /// What went wrong with it.
+        detail: String,
+    },
 
     /// A colour transform could not be built or applied. Distinct from
     /// `Metadata`: the profile was not merely absent, it was unusable, so the
     /// pixels could not be placed in a known space. Never downgraded to a
     /// pass-through, because that would emit mislabelled colour.
     #[error("colour error ({operation}): {detail}")]
-    Color { operation: String, detail: String },
+    Color {
+        /// The colour step that failed.
+        operation: String,
+        /// Why it failed.
+        detail: String,
+    },
 
     /// A caller-supplied model or its runtime could not be loaded, did not
     /// have the shape its description states, or failed while running.
@@ -60,24 +102,40 @@ pub enum PixlError {
     /// `tile`). A mismatch the caller can fix by changing a field of the
     /// description is an `InvalidRequest` naming that field instead.
     #[error("model failed ({stage}): {detail}")]
-    Model { stage: String, detail: String },
+    Model {
+        /// Which step of loading or running failed.
+        stage: String,
+        /// What the runtime or PIXL reported.
+        detail: String,
+    },
 
     /// A grade operation could not be run: a LUT that was fine on paper but
     /// not on these pixels, a mask that does not fit the geometry. `stage`
     /// names the operation.
     #[error("grade failed ({stage}): {detail}")]
-    Grade { stage: String, detail: String },
+    Grade {
+        /// The grade operation that failed.
+        stage: String,
+        /// Why it failed.
+        detail: String,
+    },
 
     /// A named seam that exists in the API but has no implementation yet.
     #[error("not implemented: {feature}")]
-    NotImplemented { feature: String },
+    NotImplemented {
+        /// What is not implemented.
+        feature: String,
+    },
 
     /// The caller cancelled the call through its `CancelToken`. `stage` names
     /// where it stopped (`decode`, `enhance`, `grade`, `colour`, `measure`,
     /// `encode`, `analyze`). Nothing was produced: no file at a
     /// `Sink::Path`, no bytes for `Sink::Bytes`, no partial report.
     #[error("cancelled during {stage}")]
-    Cancelled { stage: String },
+    Cancelled {
+        /// Where the call stopped.
+        stage: String,
+    },
 
     /// A picture the request would decode or make is larger than the
     /// request's own `limits` admit (Pass 58). `field` names what brought it
@@ -91,10 +149,15 @@ pub enum PixlError {
         "{field}: {pixels} pixels, {side} on the longer side; the limits allow {limit} pixels and {max_side} a side"
     )]
     TooLarge {
+        /// What brought the picture in, by field.
         field: String,
+        /// The picture's `width × height`.
         pixels: u64,
+        /// The request's `limits.max_pixels`.
         limit: u64,
+        /// The picture's longer side in pixels.
         side: u64,
+        /// The request's `limits.max_side`.
         max_side: u32,
     },
 
@@ -105,7 +168,12 @@ pub enum PixlError {
     /// Nothing was rendered; make the cache again from the original
     /// (`Encode::MasterCache`) and render from that.
     #[error("the master cache is stale ({field}): {detail}")]
-    StaleCache { field: String, detail: String },
+    StaleCache {
+        /// What changed since the cache was made, or `engine`.
+        field: String,
+        /// How it differs.
+        detail: String,
+    },
 
     /// A check of the pixels between two stages failed (Pass 98,
     /// `crate::sanity`): a sample was NaN or infinite, an alpha left
@@ -118,7 +186,12 @@ pub enum PixlError {
     /// every request field was accepted, and the engine produced a value it
     /// must not hand on.
     #[error("invariant failed after {stage}: {detail}")]
-    Invariant { stage: String, detail: String },
+    Invariant {
+        /// The stage after which the check failed.
+        stage: String,
+        /// The op, first bad pixel and channel, and count.
+        detail: String,
+    },
 }
 
 impl PixlError {

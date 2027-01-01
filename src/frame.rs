@@ -33,11 +33,17 @@ use crate::request::Dither;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RgbOrder {
+    /// Red, green, blue.
     Rgb,
+    /// Blue, green, red.
     Bgr,
+    /// Red, green, blue, alpha.
     Rgba,
+    /// Blue, green, red, alpha.
     Bgra,
+    /// Alpha, red, green, blue.
     Argb,
+    /// Alpha, blue, green, red.
     Abgr,
 }
 
@@ -60,13 +66,16 @@ impl RgbOrder {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum FrameSample {
+    /// 8-bit unsigned.
     U8,
     /// `bits` (9 to 16) in the low bits of 16: FFmpeg's `yuv420p10le`.
     Low {
+        /// Significant bits, 9 to 16; refused by `bits` otherwise.
         bits: u8,
     },
     /// `bits` (9 to 16) in the high bits of 16: P010, Y210, Apple's `x420`.
     High {
+        /// Significant bits, 9 to 16; refused by `bits` otherwise.
         bits: u8,
     },
     /// Half floats. RGB only.
@@ -166,9 +175,15 @@ pub enum FrameChroma {
     /// 4:4:4: a sample for every pixel.
     Full,
     /// 4:2:2: half as many across.
-    Half { siting: RowSiting },
+    Half {
+        /// Where each chroma sample sits across its row.
+        siting: RowSiting,
+    },
     /// 4:2:0: half as many across and down. An odd side rounds up.
-    Quarter { siting: FrameSiting },
+    Quarter {
+        /// Where each chroma sample sits among its four luma samples.
+        siting: FrameSiting,
+    },
 }
 
 /// The luma weights YUV was made with (H.273's matrix coefficients).
@@ -201,20 +216,38 @@ impl YuvMatrix {
 #[serde(deny_unknown_fields)]
 pub enum YuvPlanes {
     /// Y, Cb, Cr: I420, `yuv422p10le`.
-    Planar { chroma: FrameChroma },
+    Planar {
+        /// How far chroma is halved.
+        chroma: FrameChroma,
+    },
     /// Y, then Cb and Cr in turn: NV12, NV16, P010.
-    CbCr { chroma: FrameChroma },
+    CbCr {
+        /// How far chroma is halved.
+        chroma: FrameChroma,
+    },
     /// Y, then Cr and Cb in turn: NV21.
-    CrCb { chroma: FrameChroma },
+    CrCb {
+        /// How far chroma is halved.
+        chroma: FrameChroma,
+    },
     /// One plane of Y Cb Y Cr, 4:2:2: YUY2, Y210.
-    Yuyv { siting: RowSiting },
+    Yuyv {
+        /// Where the chroma sits across the row.
+        siting: RowSiting,
+    },
     /// One plane of Cb Y Cr Y, 4:2:2: UYVY.
-    Uyvy { siting: RowSiting },
+    Uyvy {
+        /// Where the chroma sits across the row.
+        siting: RowSiting,
+    },
     /// One plane of Cb Y Cr A, 4:4:4: Y416.
     Uyva,
     /// One plane of 4:2:2 in 10 bits, six pixels to 16 bytes: v210. Its
     /// sample is `Low { bits: 10 }`.
-    V210 { siting: RowSiting },
+    V210 {
+        /// Where the chroma sits across the row.
+        siting: RowSiting,
+    },
 }
 
 impl YuvPlanes {
@@ -239,22 +272,33 @@ pub enum FrameLayout {
     /// One plane of RGB pixels. With `alpha: None` a fourth sample is not
     /// read, and is written as the most it holds.
     Rgb {
+        /// The order of the samples of a pixel.
         order: RgbOrder,
+        /// How each sample is stored.
         sample: FrameSample,
+        /// Which codes stand for black and white.
         range: SignalRange,
+        /// Whether there is alpha, and how it relates to the colour.
         alpha: PixelAlpha,
     },
     /// One plane of grey.
     Grey {
+        /// How each sample is stored.
         sample: FrameSample,
+        /// Which codes stand for black and white.
         range: SignalRange,
     },
     /// Luma and chroma; integers only. Alpha is full range.
     Yuv {
+        /// How the planes are arranged.
         planes: YuvPlanes,
+        /// How each sample is stored.
         sample: FrameSample,
+        /// Which codes stand for black and white.
         range: SignalRange,
+        /// The luma weights the Y, Cb and Cr were made with.
         matrix: YuvMatrix,
+        /// Whether there is alpha, and how it relates to the colour.
         alpha: PixelAlpha,
     },
 }
@@ -274,7 +318,9 @@ pub struct PlaneAt {
 /// The bytes a plane's rows hold, and how many rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PlaneSize {
+    /// Bytes of one row, without padding.
     pub row_bytes: u64,
+    /// Number of rows.
     pub rows: u64,
 }
 
@@ -284,8 +330,11 @@ pub struct PlaneSize {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MemoryFrame {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// What the memory holds.
     pub layout: FrameLayout,
     /// In the layout's order.
     pub planes: Vec<PlaneAt>,
