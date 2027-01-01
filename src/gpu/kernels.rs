@@ -1921,12 +1921,7 @@ impl Unpack {
     /// Samples laid out as `u` into `channels` colour samples a pixel (a grey
     /// source's three times where `channels` is 3), with an alpha plane
     /// unless `alpha` is `None`.
-    fn of(
-        u: &Unpacking,
-        channels: u8,
-        alpha: PixelAlpha,
-        way: WayIn,
-    ) -> Result<Unpack, PixlError> {
+    fn of(u: &Unpacking, channels: u8, alpha: PixelAlpha, way: WayIn) -> Result<Unpack, PixlError> {
         let [kind, shift, mask] = u.sample;
         let [chroma_w, chroma_h] = u.chroma_size;
         let [across, down] = u.sides;
@@ -2012,8 +2007,7 @@ fn sourced(
     let (samples_key, reading_key) = (key("Source.samples"), key("Source.reading"));
     let samples =
         samples_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Resident>().ok());
-    let reading =
-        reading_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Unpack>().ok());
+    let reading = reading_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Unpack>().ok());
     if let (Some(samples), Some(reading)) = (samples, reading) {
         return Ok(GpuKernel::Work(GpuWork {
             steps: vec![unpack_step(Buf::Held(samples), reading.fields.clone())],
@@ -3277,9 +3271,8 @@ mod tests {
                         let end = (first + run).min(w);
                         let at = |i: usize| i64::from(words[base + i] as i32);
                         let (lo, hi) = (first.saturating_sub(r), (first + r).min(w - 1));
-                        let mut stretch: [i64; 256] = std::array::from_fn(|j| {
-                            (lo + j..=hi).step_by(256).map(at).sum()
-                        });
+                        let mut stretch: [i64; 256] =
+                            std::array::from_fn(|j| (lo + j..=hi).step_by(256).map(at).sum());
                         prefix_stretch(&mut stretch, |a, b| a + b);
                         let mut sum = stretch[255];
                         for from in (first..end).step_by(256) {

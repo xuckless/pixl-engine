@@ -31,8 +31,8 @@ use sha2::{Digest, Sha256};
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use edit::{Edit, apply_edits};
-pub(crate) use kind::json_strings;
 pub use kind::Kind;
+pub(crate) use kind::json_strings;
 pub use render::{
     Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
     RenderRequest, RenderSpan, Resources, render,

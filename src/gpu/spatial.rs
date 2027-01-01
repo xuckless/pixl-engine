@@ -114,17 +114,7 @@ fn measured(d: &Denoise, levels: usize, window: &Window, luma: [f32; 3]) -> (Vec
     let [count, tw, th, cols] = [grid.count, grid.tile.0, grid.tile.1, grid.cols].map(|v| v as u32);
     let stat = |kernel: Kernel, threads: u32, a: u32, b: u32, at: u32| Step {
         kernel,
-        words: vec![
-            threads,
-            a,
-            b,
-            at,
-            window.width,
-            window.height,
-            tw,
-            th,
-            cols,
-        ],
+        words: vec![threads, a, b, at, window.width, window.height, tw, th, cols],
     };
     let mut steps = vec![Step {
         kernel: Kernel::DehazeLuma,
@@ -249,12 +239,8 @@ fn denoised(
         );
         let (at, amplitude, shape) = curve.thresholds();
         let factor = Denoise::threshold_factor(detail);
-        bands(
-            steps,
-            window,
-            [a, next, tmp],
-            levels,
-            |level, from, to| Step {
+        bands(steps, window, [a, next, tmp], levels, |level, from, to| {
+            Step {
                 kernel: Kernel::NoiseBand,
                 words: words(
                     &[
@@ -270,8 +256,8 @@ fn denoised(
                     ],
                     bits(at).chain(bits(amplitude)),
                 ),
-            },
-        );
+            }
+        });
     };
     let [of_luma, of_chroma @ ..] = curves;
     let (derived, planes) = denoise::chroma_planes(luma);
@@ -847,8 +833,8 @@ impl Planner<'_> {
         let (lw, lh) = dehaze::cells(r, window);
         let cells = (lw * lh) as u64;
         let past = inner.program.planes;
-        let guided = dehaze::guided_planes(r, window);
-        self.room(past + 8 * u64::from(n) + 4 * cells + guided)?;
+        let means = dehaze::guided_planes(r, window);
+        self.room(past + 8 * u64::from(n) + 4 * cells + means)?;
         let (past, cells) = (past as u32, cells as u32);
         let plane = |k: u32| past + k * n;
         let (input, scratch) = (plane(0), plane(8) + 4 * cells);

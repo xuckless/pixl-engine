@@ -7753,7 +7753,11 @@ fn a_source_s_samples_are_uploaded_once() {
         let stored = u64::from((PW * PH * channels).div_ceil(4) * 4);
         assert_eq!(uploads(&run(1, Some(&cache))), [stored], "{name}");
         let zoomed = run(2, Some(&cache));
-        assert!(uploads(&zoomed).is_empty(), "{name}: {:?}", zoomed.transfers);
+        assert!(
+            uploads(&zoomed).is_empty(),
+            "{name}: {:?}",
+            zoomed.transfers
+        );
         let samples = |r: &pixl_engine::graph::RenderReport| {
             let Value::Image(i) = &r.outputs[0].1 else {
                 panic!("a picture");
