@@ -192,6 +192,7 @@ fn fields(
         .u("leaves", leaves)
         .u("rays", view.rays)
         .u("taps", taps.len() as u32)
+        .u("wide", u32::from(scene.wide))
         .u("card", count)
         .u("records", records)
         .u("ids", planes.first)

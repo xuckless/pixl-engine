@@ -244,7 +244,7 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
                 }
                 sum += gather_weight(1u, (s.y - f32(first.y + j)) / f.y) / down * line;
             }
-        } else {
+        } else if (WHOLE) {
             var wx: array<f32, 48>;
             var wy: array<f32, 48>;
             let ax = gather_axis(kernel, at.x - 0.5, scale.x, &wx);
@@ -813,7 +813,7 @@ fn scene_fragment(h: Hit) -> vec4<f32> {
     let s = scene_surface(h, c.xyz, scene_to_eye(), scene_perspective() == 1u);
     let traced = scene_samples() > 0u && s.roughness <= scene_max_roughness();
     var seen = vec3<f32>(0.0, 0.0, 0.0);
-    if (traced) {
+    if (WHOLE && traced) {
         seen = scene_mirrored(s);
     }
     return vec4<f32>(scene_shade(s, traced, seen), c.w);

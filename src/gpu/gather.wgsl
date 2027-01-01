@@ -69,6 +69,20 @@ fn gather_unit_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
     let ay = gather_unit_axis(gather_kernel(), m.y - 0.5, &wy);
     let d = gather_desc();
     var acc = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    let first = vec2<i32>(ax.first, ay.first);
+    if (gather_whole(d, first, ax.n, c0, c1)) {
+        let planes = d.w * d.h * 3u;
+        var i = pixel_of(d, first.x, first.y);
+        for (var ty = 0; ty < ay.n; ty++) {
+            var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+            for (var tx = 0; tx < ax.n; tx++) {
+                line += wx[tx] * gather_known(d, i + u32(tx), planes);
+            }
+            acc += wy[ty] * line;
+            i += d.w;
+        }
+        return gather_finish(acc.xyz, acc.w, c0, c1, out);
+    }
     for (var ty = 0; ty < ay.n; ty++) {
         let iy = clamp(ay.first + ty, gather_lo_y(), gather_hi_y());
         var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -129,15 +143,57 @@ fn gather_tent_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
     return gather_finish(acc.xyz, acc.w, c0, c1, out);
 }
 
+// Whether the `n` texels from `first` are all of the picture's own and inside the
+// box, and what is read of them its three channels and its alpha: then none of
+// them needs a test or a clamp of its own.
+fn gather_whole(d: Desc, first: vec2<i32>, n: i32, c0: u32, c1: u32) -> bool {
+    let lo = max(vec2<i32>(d.x, d.y), vec2<i32>(gather_lo_x(), gather_lo_y()));
+    let hi = min(vec2<i32>(d.x + i32(d.w), d.y + i32(d.h)) - 1, vec2<i32>(gather_hi_x(), gather_hi_y()));
+    return gather_alpha_in() == 1u && c0 == 0u && c1 == 3u && d.ch == 3u && d.bound == 1u
+        && all(first >= lo) && all(first + n - 1 <= hi);
+}
+
+// Texel `i` of `d`, a picture of three channels whose alpha plane, where it has
+// one, begins at `planes`: premultiplied.
+fn gather_known(d: Desc, i: u32, planes: u32) -> vec4<f32> {
+    let o = 3u * i;
+    let c = vec3<f32>(gather_value(o), gather_value(o + 1u), gather_value(o + 2u));
+    if (d.alpha == 0u) {
+        return vec4<f32>(c, 1.0);
+    }
+    let a = gather_value(planes + i);
+    return vec4<f32>(c * a, a);
+}
+
+// Bilinear at a scale that makes nothing smaller, where its four texels are all
+// of the picture's three channels and alpha and inside the box: the sums of
+// `gather_tent_group`, whose two weights an axis add up to 1. `first` is the
+// first texel.
+fn gather_bilinear(d: Desc, first: vec2<i32>, f: vec2<f32>, out: ptr<function, vec3<f32>>) -> f32 {
+    let planes = d.w * d.h * 3u;
+    let i = pixel_of(d, first.x, first.y);
+    let top = (1.0 - f.x) * gather_known(d, i, planes) + f.x * gather_known(d, i + 1u, planes);
+    let low = (1.0 - f.x) * gather_known(d, i + d.w, planes) + f.x * gather_known(d, i + d.w + 1u, planes);
+    let acc = (1.0 - f.y) * top + f.y * low;
+    return gather_finish(acc.xyz, acc.w, 0u, 3u, out);
+}
+
 // `out` starts as zeros, which a clear point leaves.
 fn gather_kernel_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32>>) -> f32 {
     if (gather_clear(m)) {
         return 0.0;
     }
     if (gather_kernel() == 1u) {
+        let d = gather_desc();
+        let at = floor(m.xy - 0.5);
+        let first = vec2<i32>(at);
+        if (all(m.zw <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE)) && gather_whole(d, first, 2, c0, c1)) {
+            return gather_bilinear(d, first, m.xy - 0.5 - at, out);
+        }
         return gather_tent_group(m, c0, c1, out);
     }
-    if (all(m.zw <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE))) {
+    // The lean build is asked for nothing that is made smaller (`spec::Build`).
+    if (!WHOLE || all(m.zw <= vec2<f32>(GATHER_WIDEN_ABOVE, GATHER_WIDEN_ABOVE))) {
         return gather_unit_group(m, c0, c1, out);
     }
     return gather_wide_group(m, c0, c1, out);

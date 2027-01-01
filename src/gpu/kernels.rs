@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::spec::{
-    BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
-    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PATH_SHAPE_WORDS, PLACE,
-    PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID,
-    STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
+    BACKDROP_MIX, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
+    FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PATH_SHAPE_WORDS,
+    PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA,
+    SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
     kernel_word,
 };
 use super::{GpuBuffer, GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
@@ -684,6 +684,23 @@ impl GpuWork {
             steps: vec![Step::Kernel(step)],
             ..GpuWork::of(output)
         })
+    }
+}
+
+/// The build a run of stamps takes (`tpl_stamps.wgsl`, 70 words a record): the
+/// lean one where each is read at the pixel, by a narrow kernel, or through a
+/// flat placement that makes nothing smaller. The margin is a few roundings
+/// inside the kernel's own test.
+pub(super) fn stamps_build(records: &[u32]) -> Build {
+    let at = |r: &[u32; 70], i: usize| f64::from(f32::from_bits(r[i]));
+    let narrow = |r: &[u32; 70]| {
+        let flat = at(r, 6) == 0.0 && at(r, 7) == 0.0;
+        let step = |row: usize| at(r, row).hypot(at(r, row + 1)) / at(r, 8).abs();
+        r[23] == 1 || r[27] < 2 || (flat && step(0) <= 1.0000005 && step(3) <= 1.0000005)
+    };
+    match records.as_chunks::<70>().0.iter().all(narrow) {
+        true => Build::Lean,
+        false => Build::Whole,
     }
 }
 
