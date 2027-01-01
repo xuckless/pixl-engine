@@ -38,8 +38,7 @@ pub enum Task {
     /// A picture for a `(width, height)` canvas, in pixels.
     Picture {
         /// The canvas, `(width, height)` in pixels.
-        size: (u32,
-        u32),
+        size: (u32, u32),
         /// One part, or the maker's layers.
         form: Form,
     },

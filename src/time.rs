@@ -361,6 +361,7 @@ pub enum Speed {
     Ramp(Vec<SpeedKey>),
 }
 
+/// One key of a `Speed::Ramp`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
