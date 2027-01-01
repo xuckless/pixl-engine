@@ -1062,6 +1062,28 @@ impl<'r> Run<'r> {
                     .check(u64::from(all.width), u64::from(all.height))
                     .is_ok()
         };
+        // Whether a source read on the CPU is brought to a proxy's scale on the
+        // device: where every reader takes it there and the device binds it. Not
+        // by what the cache has room for, which changes no sample.
+        let mut taken = vec![true; len];
+        for &n in wanted {
+            taken[n] = false;
+        }
+        for (n, i) in order.iter().enumerate() {
+            for (s, m) in wired(i, &places[n]) {
+                taken[m] &= on_gpu(n) || carried(n, s.port);
+            }
+        }
+        let lifted: Vec<bool> = (0..len)
+            .map(|n| {
+                !on_gpu(n)
+                    && taken[n]
+                    && order[n].op.brings() == Brings::Whole
+                    && target
+                        .zip(brought[n])
+                        .is_some_and(|(t, all)| t.session.binds(all.pixels() as u64 * 16))
+            })
+            .collect();
         let mut stood: Vec<Stands> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let uid = i.at.0;
@@ -1074,7 +1096,7 @@ impl<'r> Run<'r> {
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
                 // A scene that holds a device's pictures is that session's.
-                (NodeDevice::Cpu, Some(t)) if holds[n] => t.session.id,
+                (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
@@ -1102,7 +1124,8 @@ impl<'r> Run<'r> {
             }));
         };
         let mut read = Vec::new();
-        let key_of = |i: &Inst,
+        let key_on = |device_id: u64,
+                      i: &Inst,
                       s: &Stands,
                       read: &[(usize, NodeKey)],
                       rect: Option<Rect>,
@@ -1117,9 +1140,17 @@ impl<'r> Run<'r> {
                 scale,
                 req.span,
                 s.varies.then_some(i.at.1),
-                s.device_id,
+                device_id,
                 inked,
             )
+        };
+        let key_of = |i: &Inst,
+                      s: &Stands,
+                      read: &[(usize, NodeKey)],
+                      rect: Option<Rect>,
+                      scale: Rational,
+                      inked: Option<usize>| {
+            key_on(s.device_id, i, s, read, rect, scale, inked)
         };
         // With a cache, what each node is wherever it is asked for, its still
         // key: its key but for its rectangle and its inputs' (their still
@@ -1241,7 +1272,12 @@ impl<'r> Run<'r> {
                 .filter(|&all| {
                     s.pinned.is_none() && i.op.brings() == Brings::Whole && holds_whole(all)
                 })
-                .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), None));
+                .map(|all| {
+                    // At its own size a lifted one is the CPU's.
+                    let device = if lifted[n] { 0 } else { s.device_id };
+                    let full = Rational::raw(1, 1);
+                    key_on(device, i, s, &read, Some(all), full, None)
+                });
             hits.push(
                 cache
                     .and_then(|c| c.get(&key))
@@ -2181,18 +2217,11 @@ impl<'r> Run<'r> {
                             };
                             parity = class;
                             if let (Some(own), Some(to)) = (brought[n], ext[n]) {
-                                let work = resized(
-                                    (0, r.shape),
-                                    (own.width, own.height),
-                                    (to.width, to.height),
-                                    out,
-                                    Resampler::Bilinear,
-                                    &field,
-                                )?;
                                 // A picture the cache keeps is not written over.
-                                let spent = [full_keys[n].is_none()];
+                                let spent = full_keys[n].is_none();
+                                let at = (n, uid, field.as_str());
                                 let (small, class) =
-                                    x.run(n, uid, &field, out, work, &[&r], &spent, self.cancel)?;
+                                    to_scale(x, at, (own, to, out), (&r, spent), self.cancel)?;
                                 r = small;
                                 parity = parity.max(class);
                             }
@@ -2205,7 +2234,7 @@ impl<'r> Run<'r> {
                         (NodeDevice::Gpu, None) => {
                             return Err(PixlError::invariant(&field, "a GPU node with no device"));
                         }
-                        (NodeDevice::Cpu, _) => {
+                        (NodeDevice::Cpu, x) => {
                             let mut items = Vec::with_capacity(ins.len());
                             for (((p, d), piece), pi) in
                                 ins.iter().zip(&cuts).zip(pcx.inputs.iter_mut())
@@ -2259,33 +2288,67 @@ impl<'r> Run<'r> {
                                     v
                                 }
                             };
-                            if let Some(own) = brought[n] {
-                                let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                            if let (true, Some(own)) = (lifted[n], brought[n]) {
+                                let (Some(x), Some(to), Some(out)) = (x, ext[n], rect[n]) else {
                                     return Err(PixlError::invariant(
                                         &field,
-                                        "a source made no picture",
+                                        "a source to scale with no device or rectangle",
                                     ));
                                 };
-                                let alpha = match &img.alpha {
-                                    Some(a) => Some(a.cpu()?.to_vec()),
-                                    None => None,
+                                let mut whole = match &full {
+                                    Some((_, (slot, ..))) => slot.clone(),
+                                    None => Slot::Host(v),
                                 };
-                                let (rgb, alpha) = resize_f32_with_alpha(
-                                    img.rgb.cpu()?.to_vec(),
-                                    alpha,
-                                    (own.width, own.height),
-                                    img.channels,
-                                    (to.width, to.height),
-                                    ResizeWindow::whole(own.height, to.width),
-                                    Resampler::Bilinear,
-                                    threads.workers(),
-                                )?;
-                                ecx.rect = rect[n];
-                                let small = (rgb, alpha, to.width, to.height);
-                                v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                                let moved = x.transfers.len();
+                                let r = x.resident(uid, &mut whole)?.clone();
+                                if x.transfers.len() > moved {
+                                    // Kept with its upload.
+                                    made_full = full_keys[n].map(|k| {
+                                        let said = Said {
+                                            detail: detail.clone(),
+                                            parity,
+                                        };
+                                        (k, whole, said)
+                                    });
+                                }
+                                let at = (n, uid, field.as_str());
+                                let (small, class) =
+                                    to_scale(x, at, (own, to, out), (&r, false), self.cancel)?;
+                                parity = parity.max(class);
+                                if checks[n] {
+                                    let samples = small.shape.layout.samples(out.pixels() as u64);
+                                    self.checks.device(&field, samples as usize, started);
+                                }
+                                Slot::Device(small)
+                            } else {
+                                if let Some(own) = brought[n] {
+                                    let (Value::Image(img), Some(to)) = (&v, ext[n]) else {
+                                        return Err(PixlError::invariant(
+                                            &field,
+                                            "a source made no picture",
+                                        ));
+                                    };
+                                    let alpha = match &img.alpha {
+                                        Some(a) => Some(a.cpu()?.to_vec()),
+                                        None => None,
+                                    };
+                                    let (rgb, alpha) = resize_f32_with_alpha(
+                                        img.rgb.cpu()?.to_vec(),
+                                        alpha,
+                                        (own.width, own.height),
+                                        img.channels,
+                                        (to.width, to.height),
+                                        ResizeWindow::whole(own.height, to.width),
+                                        Resampler::Bilinear,
+                                        threads.workers(),
+                                    )?;
+                                    ecx.rect = rect[n];
+                                    let small = (rgb, alpha, to.width, to.height);
+                                    v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                                }
+                                sane(&self.checks, &field, &v, rect[n], threads)?;
+                                Slot::Host(v)
                             }
-                            sane(&self.checks, &field, &v, rect[n], threads)?;
-                            Slot::Host(v)
                         }
                     };
                     if hides[n] {
@@ -2580,6 +2643,20 @@ fn part_of(v: &Value, part: Rect, field: &str) -> Result<Value, PixlError> {
         return Err(PixlError::invariant(field, "a whole value is no picture"));
     };
     Ok(Value::Image(ImageValue::cut(img, part)?))
+}
+
+/// Node `n`'s picture `r` at its own size, `own`, brought to a proxy's, `to`,
+/// and made on `out`; written over where it is `spent`.
+fn to_scale(
+    x: &mut Exec,
+    (n, uid, field): (usize, Uid, &str),
+    (own, to, out): (Rect, Rect, Rect),
+    (r, spent): (&Resident, bool),
+    cancel: Cancel,
+) -> Result<(Resident, ParityClass), PixlError> {
+    let (from, size) = ((own.width, own.height), (to.width, to.height));
+    let work = resized((0, r.shape), from, size, out, Resampler::Bilinear, field)?;
+    x.run(n, uid, field, out, work, &[r], &[spent], cancel)
 }
 
 /// The checks after a node (Pass 98): a raster value covers exactly its

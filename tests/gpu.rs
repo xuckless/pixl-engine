@@ -7635,6 +7635,61 @@ fn a_source_is_read_once_over_zooms_on_the_device() {
     }
 }
 
+/// A still read on the CPU whose reader is on the device goes up once for every proxy scale, each to the bits of a
+/// render without a cache and within the resize's budget of the CPU's.
+#[test]
+fn a_still_read_on_the_cpu_is_uploaded_once_over_zooms() {
+    let Some(s) = open() else { return };
+    let image = Arc::new(Image {
+        width: W,
+        height: H,
+        channels: 3,
+        depth: Depth::Eight,
+        data: (0..W * H * 3).map(|i| (i * 37 % 251) as u8).collect(),
+        meta: Meta {
+            cicp: ColourSpaceRef::Srgb.cicp(),
+            ..Meta::default()
+        },
+    });
+    let run = |(num, den): (i64, i64), on_device: bool, cache: Option<Arc<RenderCache>>| {
+        let still = NodeKind::Still(still::Still { key: "s".into() });
+        let luma = NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {});
+        let g = graph(vec![node(1, still, &[]), node(2, luma, &[("image", 1)])], 2);
+        let placed = match on_device {
+            true => {
+                let Placement::Gpu(gpu) = on(&s) else {
+                    panic!("on() is a whole-GPU placement");
+                };
+                Placement::PerNode {
+                    gpu,
+                    cpu_nodes: vec![Uid(1)],
+                }
+            }
+            false => Placement::Cpu,
+        };
+        let mut req = request_at(g, placed, Time::ZERO);
+        req.scale = Rational { num, den };
+        req.resources.stills.insert("s".into(), image.clone());
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Plane(p) = &report.outputs[0].1 else {
+            panic!("a plane");
+        };
+        let up = |t: &&Transfer| t.direction == TransferDirection::Upload;
+        let uploads = report.transfers.iter().filter(up).count();
+        (p.data.to_vec(), uploads)
+    };
+    let cache = RenderCache::new(1 << 20);
+    for (k, scale) in [(1, 2), (1, 4), (3, 4)].into_iter().enumerate() {
+        let (kept, uploads) = run(scale, true, Some(cache.clone()));
+        assert_eq!(uploads, usize::from(k == 0), "{scale:?}");
+        assert!(kept == run(scale, true, None).0, "{scale:?}");
+        for (d, c) in kept.iter().zip(&run(scale, false, None).0) {
+            assert!((d - c).abs() < 1e-5, "{scale:?}: {d} {c}");
+        }
+    }
+}
+
 /// A frame of made-up samples, its planes a byte off the start and three
 /// bytes of padding to a row, so words are read at every alignment: integer
 /// codes are any bytes, float samples lie in `0..1`.

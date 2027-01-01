@@ -66,6 +66,8 @@
 * **Zooming and panning vector art and text:** a path's tiles are fixed to the page, so a zoom
   sorts nothing again until it has doubled and a pan never does; with a render cache the
   paths' words stay on the GPU, and only new ones go up.
+* **Pictures on a zoomed page** that are read on the CPU (an ICC profile's) go to the GPU once
+  and are resized there, not resized on the CPU and uploaded at every step.
 * **A picture is made only where it has paint**, through a move, a 3D pose, a mask, a blur, a
   crop, a brush or a grade: a small shape on a large page costs its own size
   (`Op::takes_short`, `Op::moved`).

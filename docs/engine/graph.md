@@ -214,6 +214,13 @@ another scale only the resize runs, to the same bits. It is checked as any
 kept value is, its report's `detail` says what it said when made, and
 `cache_hit` still speaks of the node's own output (the resized picture) alone.
 
+**Where that resize runs.** A source read on the device is resized there. So is
+one read on the CPU (a file in an ICC profile) whose every reader takes it on
+the device, where the device binds it at its own size: it is uploaded once,
+kept with its upload, and another scale resizes what lies there. The choice is
+the graph's and the device's, never the cache's, so a render with a cache and
+one without make the same bits; the node's `parity` is then the resize's.
+
 **The picture under a change.** A node's *still key* is its key but for its
 rectangle and its inputs' (their still keys): what it is, wherever it is asked
 for, so a pan or a dab leaves it. A picture that lies under a `Composite` (on
