@@ -846,9 +846,9 @@ enum PathSource {
 ///
 /// Words are only ever appended, so a write never lands under work that reads
 /// the place it writes: a queue's writes land before the work submitted next,
-/// and the work recorded before a write, submitted or not, reads only places
-/// taken before it. So a write here forces no submit, unlike
-/// [`Recorder::write`].
+/// and what was written is never written again. So a write here forces no
+/// submit, unlike [`Recorder::write`]. Every run that reads a shelf writes what
+/// is placed on it first, in one piece.
 struct Shelf {
     /// Its length, [`GpuBuffer::floats`], is the words it holds.
     buffer: Arc<GpuBuffer>,
@@ -857,6 +857,8 @@ struct Shelf {
 
 /// What lies on a [`Shelf`].
 struct Shelved {
+    /// The words taken that are not written yet: the last of `used`.
+    fresh: Vec<u32>,
     /// The words taken, from the buffer's start.
     used: u64,
     /// Where each path's lists and data begin, by its address; the `Weak`
@@ -865,55 +867,65 @@ struct Shelved {
 }
 
 /// Where each entry's lists and data begin on a shelf, in the entries' order,
-/// and the bytes written to put them there.
+/// and the bytes of the words that were not there.
 type Places = (Vec<[u32; 2]>, u64);
 
+/// The words of a cache's first shelf: a page's.
+const SHELF_WORDS: u64 = 1 << 20;
+
 impl Shelf {
-    /// `entries`' places, the words not on the shelf written after the last;
-    /// `None` where those do not fit. One lock covers the search and the
-    /// write, so a place another render finds has been written.
-    fn place(&self, entries: &[([u32; 4], Arc<PathInk>)]) -> Result<Option<Places>, PixlError> {
-        let mut shelved = self.shelved.lock().unwrap_or_else(|e| e.into_inner());
-        let used = shelved.used;
-        let mut fresh: Vec<u32> = Vec::new();
-        // The paths `fresh` holds, and where each will lie.
-        let mut added: HashMap<usize, (Weak<PathWords>, [u32; 2])> = HashMap::new();
+    fn shelved(&self) -> MutexGuard<'_, Shelved> {
+        self.shelved.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `entries`' places, those of words not on the shelf after the last;
+    /// `None` where one does not fit. What is new is written by
+    /// [`Shelf::write`].
+    fn place(&self, entries: &[([u32; 4], Arc<PathInk>)]) -> Option<Places> {
+        let mut shelved = self.shelved();
+        let Shelved { fresh, used, at } = &mut *shelved;
+        let before = *used;
         let places = entries
             .iter()
             .map(|(_, ink)| {
                 let words = &ink.words;
                 let address = Arc::as_ptr(words) as usize;
-                if let Some((_, at)) = shelved.at.get(&address) {
-                    return *at;
+                if let Some((_, place)) = at.get(&address) {
+                    return Some(*place);
                 }
-                added
-                    .entry(address)
-                    .or_insert_with(|| {
-                        // A shelf is within a binding, so its places fit a
-                        // word; what does not fit is dropped below.
-                        let lists = used as u32 + fresh.len() as u32;
-                        fresh.extend_from_slice(&words.lists);
-                        let data = used as u32 + fresh.len() as u32;
-                        fresh.extend_from_slice(&words.data);
-                        (Arc::downgrade(words), [lists, data])
-                    })
-                    .1
+                let end = *used + words.len() as u64;
+                if end > self.buffer.floats {
+                    return None;
+                }
+                // A shelf is within a binding, so its places fit a word.
+                let lists = *used as u32;
+                let place = [lists, lists + words.lists.len() as u32];
+                fresh.extend_from_slice(&words.lists);
+                fresh.extend_from_slice(&words.data);
+                *used = end;
+                at.insert(address, (Arc::downgrade(words), place));
+                Some(place)
             })
-            .collect();
-        let end = used + fresh.len() as u64;
-        if end > self.buffer.floats {
-            return Ok(None);
-        }
-        if !fresh.is_empty() {
+            .collect::<Option<_>>()?;
+        Some((places, (*used - before) * 4))
+    }
+
+    /// The words placed since the last time, whichever render placed them, onto
+    /// the device: before the work that reads them is submitted. Returns their
+    /// bytes.
+    fn write(&self) -> Result<u64, PixlError> {
+        let mut shelved = self.shelved();
+        let bytes = shelved.fresh.len() as u64 * 4;
+        if bytes > 0 {
+            let at = shelved.used * 4 - bytes;
             let session = &self.buffer.session;
             scoped(session, || {
-                let bytes = bytemuck::cast_slice(&fresh);
-                session.dev.put(&self.buffer.buffer, used * 4, bytes)
+                let words = bytemuck::cast_slice(&shelved.fresh);
+                session.dev.put(&self.buffer.buffer, at, words)
             })?;
+            shelved.fresh.clear();
         }
-        shelved.used = end;
-        shelved.at.extend(added);
-        Ok(Some((places, fresh.len() as u64 * 4)))
+        Ok(bytes)
     }
 }
 
@@ -964,6 +976,8 @@ enum Open {
 // A buffer's hash is its identity, which its interior mutability never moves.
 #[allow(clippy::mutable_key_type)]
 pub(crate) struct Recorder {
+    /// The cache's shelf of paths' words, once asked for.
+    shelf: Option<Arc<Shelf>>,
     session: Arc<GpuSession>,
     queued: Vec<Queued>,
     params: Vec<u8>,
@@ -997,6 +1011,7 @@ impl Recorder {
         let scratch = [one()?, one()?, one()?];
         let counters = one()?;
         Ok(Recorder {
+            shelf: None,
             session: session.clone(),
             queued: Vec::new(),
             params: Vec::new(),
@@ -1304,52 +1319,56 @@ impl Recorder {
 
     /// The shelf in `cache` holding `entries`' words, and their places: the
     /// session's, or a new one of twice its size where they do not fit it, up
-    /// to what one buffer, one stage of writes and the cache's budget hold.
-    /// `None` where they do not fit even so.
+    /// to what one buffer, one stage of writes and a quarter of the cache's
+    /// budget hold. `None` where they do not fit even so. The cache is asked
+    /// once a recorder.
     fn shelve(
         &mut self,
         cache: &RenderCache,
         entries: &[([u32; 4], Arc<PathInk>)],
     ) -> Result<Option<(Arc<Shelf>, Places)>, PixlError> {
+        let key = || NodeKey::shelf(self.session.id);
+        let held = match self.shelf.take() {
+            Some(shelf) => Some(shelf),
+            None => cache
+                .state(&key())
+                .and_then(|s| s.downcast::<Shelf>().ok()),
+        };
+        if let Some(shelf) = &held
+            && let Some(places) = shelf.place(entries)
+        {
+            self.shelf = held.clone();
+            return Ok(Some((shelf.clone(), places)));
+        }
         let bytes = WRITES_MAX_BYTES.min(self.session.dev.max_binding);
-        let limit = bytes.min(cache.budget() as u64) / 4;
+        let limit = bytes.min(cache.budget() as u64 / 4) / 4;
         // A buffer's room is its size class ([`room`], from 64 words): the
         // largest class within the limit is the largest shelf.
         if limit < 64 {
             return Ok(None);
         }
         let largest = limit - limit % (1 << (limit.ilog2() - 2));
-        // At least what a shelf must hold: a path named twice counts once.
-        let mut once = HashSet::new();
-        let need: u64 = entries
-            .iter()
-            .filter(|(_, ink)| once.insert(Arc::as_ptr(&ink.words)))
-            .map(|(_, ink)| ink.words.len() as u64)
-            .sum();
+        // At most what they need: a path named twice counts once on the shelf.
+        let need: u64 = entries.iter().map(|(_, ink)| ink.words.len() as u64).sum();
         if need > largest {
+            self.shelf = held;
             return Ok(None);
         }
-        let key = NodeKey::shelf(self.session.id);
-        let held = cache.state(&key).and_then(|s| s.downcast::<Shelf>().ok());
-        if let Some(shelf) = &held
-            && let Some(places) = shelf.place(entries)?
-        {
-            return Ok(Some((shelf.clone(), places)));
-        }
-        let old = held.map_or(0, |shelf| shelf.buffer.floats);
-        let size = (2 * old).max(need).min(largest);
+        let old = held.map_or(SHELF_WORDS / 2, |shelf| shelf.buffer.floats);
         let shelf = Arc::new(Shelf {
-            buffer: self.for_writing(size, "paths")?,
+            buffer: self.for_writing((2 * old).max(need).min(largest), "paths")?,
             shelved: Mutex::new(Shelved {
+                fresh: Vec::new(),
                 used: 0,
                 at: HashMap::new(),
             }),
         });
         let places = shelf
-            .place(entries)?
+            .place(entries)
             .ok_or_else(|| PixlError::invariant("gpu", "a new shelf too small for its paths"))?;
         let held_bytes = shelf.buffer.held_bytes() as usize;
-        cache.put_state(key, shelf.clone(), held_bytes);
+        cache.put_state(key(), shelf.clone(), held_bytes);
+        self.shelf = Some(shelf.clone());
         Ok(Some((shelf, places)))
     }
 
@@ -1372,13 +1391,6 @@ impl Recorder {
             Some(cache) => self.shelve(cache, &step.entries)?,
             None => None,
         };
-        // Counted as `write` counts them: the queue stages them until a submit.
-        if let Some((_, (_, bytes))) = &shelved {
-            self.written += bytes;
-            if self.written > WRITES_MAX_BYTES {
-                self.submit()?;
-            }
-        }
         // At most: a path the run holds already adds nothing.
         let more: usize = step.entries.iter().map(|(_, ink)| ink.words.len()).sum();
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
@@ -1479,7 +1491,11 @@ impl Recorder {
                 // No source stated, and the word that is always 0.
                 words.extend([0; 22]);
                 let from = match from {
-                    PathSource::Shelf(shelf) => shelf.buffer.clone(),
+                    PathSource::Shelf(shelf) => {
+                        // The queue stages them until a submit.
+                        self.written += shelf.write()?;
+                        shelf.buffer.clone()
+                    }
                     PathSource::Table { table, .. } => {
                         let from = self.for_writing(table.len().max(1) as u64, "paths")?;
                         self.write(&from, 0, bytemuck::cast_slice(&table))?;
