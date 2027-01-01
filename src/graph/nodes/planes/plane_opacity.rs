@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{PLANE, coverage, coverage_in, shaper_extent, shaper_ports};
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::par;
 
 /// `c ← c · opacity`. `1` is a wire; `0` is allowed (a slider at zero is an
@@ -39,6 +39,14 @@ impl Op for PlaneOpacity {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // `0 · opacity` is 0.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {

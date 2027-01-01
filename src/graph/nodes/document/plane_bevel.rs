@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
     ValueType,
 };
 
@@ -62,6 +62,14 @@ impl Op for PlaneBevel {
     }
     fn reach(&self, out: Rect, port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(if port == 0 { out } else { out.grow(1) })
+    }
+    // The amount is times the silhouette's alpha, and the blur is 0 where it
+    // holds nothing.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(alpha), Some(blur), Some(out)) = (inputs.plane(0), inputs.plane(1), cx.rect)

@@ -12,7 +12,7 @@ use crate::color::master::WHITE_NITS;
 use crate::color::{ExpandOperator, hdr, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
+    Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
     ValueType,
 };
 
@@ -58,6 +58,15 @@ impl Op for Expand {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    // Colour alone: the alpha is the input's.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

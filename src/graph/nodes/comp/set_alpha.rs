@@ -38,9 +38,15 @@ impl Op for SetAlpha {
         Reach::Rect(out)
     }
 
-    // The alpha is the plane's, on the picture.
+    // The alpha is the plane's alone: the picture's own is not used.
     fn ink(&self) -> Option<Ink> {
-        Some(Ink::All(&[0, 1]))
+        Some(Ink::All(&[1]))
+    }
+
+    // The picture's colour under its own clear pixels is shown by the plane,
+    // so only the plane may be short.
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == 1).then_some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

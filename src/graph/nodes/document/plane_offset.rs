@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::par;
 
@@ -56,6 +56,22 @@ impl Op for PlaneOffset {
             out.right() as f64 - dx + 1.0,
             out.bottom() as f64 - dy + 1.0,
         ))
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(0))
+    }
+    // A bilinear tap marks up to a pixel either side.
+    fn moved(&self, from: Rect, cx: &PlanCx) -> Option<Rect> {
+        let [dx, dy] = device_offset(self.offset, cx.scale);
+        Some(Rect::around(
+            from.x as f64 + dx - 1.0,
+            from.y as f64 + dy - 1.0,
+            from.right() as f64 + dx + 1.0,
+            from.bottom() as f64 + dy + 1.0,
+        ))
+    }
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.offset == [0.0, 0.0]).then_some(0)

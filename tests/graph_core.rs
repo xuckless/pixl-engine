@@ -6,17 +6,38 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pixl_engine::graph::nodes::anim::path_point::PathPoint;
+use pixl_engine::graph::nodes::comp::alpha_to_plane::AlphaToPlane;
+use pixl_engine::graph::nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
+use pixl_engine::graph::nodes::comp::set_alpha::SetAlpha;
 use pixl_engine::graph::nodes::constant::Constant;
+use pixl_engine::graph::nodes::crop::Crop;
 use pixl_engine::graph::nodes::document::path_group::{PathGroup, PathMeeting};
 use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
+use pixl_engine::graph::nodes::document::plane_bevel::{BevelSide, PlaneBevel};
 use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
+use pixl_engine::graph::nodes::document::plane_offset::PlaneOffset;
+use pixl_engine::graph::nodes::document::plane_stroke_band::PlaneStrokeBand;
+use pixl_engine::graph::nodes::document::vector_fill::VectorFill;
 use pixl_engine::graph::nodes::math::Math;
+use pixl_engine::graph::nodes::pipeline::channels::Channels;
+use pixl_engine::graph::nodes::pipeline::display_tone_map::DisplayToneMap;
+use pixl_engine::graph::nodes::pipeline::expand::Expand;
+use pixl_engine::graph::nodes::pipeline::gamut_compression::{
+    GamutCompression, GamutCompressionTarget,
+};
+use pixl_engine::graph::nodes::pipeline::headroom_ceiling::HeadroomCeiling;
+use pixl_engine::graph::nodes::pipeline::peak_limit::PeakLimit;
+use pixl_engine::graph::nodes::pipeline::tone_map::ToneMap;
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
 };
+use pixl_engine::graph::nodes::planes::mask_from_plane::MaskFromPlane;
 use pixl_engine::graph::nodes::planes::plane_combine::PlaneCombine;
+use pixl_engine::graph::nodes::planes::plane_contrast::PlaneContrast;
+use pixl_engine::graph::nodes::planes::plane_curve::PlaneCurve;
 use pixl_engine::graph::nodes::planes::plane_invert::PlaneInvert;
+use pixl_engine::graph::nodes::planes::plane_opacity::PlaneOpacity;
 use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::nodes::still::Still;
 use pixl_engine::graph::nodes::subgraph::{MAX_SUBGRAPH_DEPTH, Subgraph};
@@ -34,8 +55,9 @@ use pixl_engine::graph::{
     ValueType, apply_edits, render,
 };
 use pixl_engine::{
-    BlendMode, Cicp, Depth, FillRule, Image, Knot, MaskMode, Meta, PathOp, PixlError, Rational,
-    Resampler, Subpath, Threads, Time, VectorPath,
+    BlendMode, Ceiling, Cicp, Depth, ExpandOperator, FillRule, HdrLimit, Image, Knot, MaskMode,
+    MasterPeak, MasterReach, Meta, PathOp, PixlError, Rational, Resampler, StrokeAlign, Subpath,
+    Threads, Time, ToneMapMode, ToneMapOperator, VectorPaint, VectorPath,
 };
 
 #[path = "common/covered.rs"]
@@ -1068,9 +1090,9 @@ fn a_masked_paint_is_made_where_its_mask_can_show() {
     }
 }
 
-/// `graph` with every mask passed through a `PlaneCombine` that adds it to
-/// nothing: the same plane, of which the plan knows no ink, so a composite asks
-/// what it lays over the whole rectangle.
+/// `graph` with every mask added to a plane of zeros the plan knows no ink of
+/// (a full plane inverted): the same mask, and a composite asks what it lays
+/// over the whole rectangle.
 fn unbounded(graph: &Graph) -> Graph {
     let mut graph = graph.clone();
     let mut wraps = Vec::new();
@@ -1079,21 +1101,46 @@ fn unbounded(graph: &Graph) -> Graph {
             *s.graph = unbounded(&s.graph);
         }
         for input in n.inputs.iter_mut().filter(|i| i.port == "mask") {
-            let uid = Uid::derive(n.uid, "whole");
-            wraps.push(Node {
-                uid,
-                name: String::new(),
-                kind: NodeKind::PlaneCombine(PlaneCombine {
-                    mode: MaskMode::Add,
-                })
-                .into(),
-                curves: Vec::new(),
-                inputs: vec![Input {
-                    port: "layer".into(),
-                    from: input.from,
-                }],
+            let [full, ones, zeros, sum] =
+                ["full", "ones", "zeros", "whole"].map(|name| Uid::derive(n.uid, name));
+            let page = NodeKind::Solid(Solid {
+                rect: Rect::new(0, 0, 100, 80),
+                rgb: [0.0; 3],
+                alpha: 1.0,
+                colour: DISPLAY,
             });
-            input.from = uid;
+            let add = NodeKind::PlaneCombine(PlaneCombine {
+                mode: MaskMode::Add,
+            });
+            for (uid, kind, inputs) in [
+                (full, page, vec![]),
+                (
+                    ones,
+                    NodeKind::AlphaToPlane(AlphaToPlane {}),
+                    vec![("image", full)],
+                ),
+                (
+                    zeros,
+                    NodeKind::PlaneInvert(PlaneInvert {}),
+                    vec![("plane", ones)],
+                ),
+                (sum, add, vec![("base", zeros), ("layer", input.from)]),
+            ] {
+                wraps.push(Node {
+                    uid,
+                    name: String::new(),
+                    kind: kind.into(),
+                    curves: Vec::new(),
+                    inputs: inputs
+                        .into_iter()
+                        .map(|(port, from)| Input {
+                            port: port.into(),
+                            from,
+                        })
+                        .collect(),
+                });
+            }
+            input.from = sum;
         }
     }
     graph.nodes.extend(wraps);
@@ -1250,6 +1297,266 @@ fn math_refuses_by_field() {
         match node.validate() {
             Err(PixlError::InvalidRequest { field: got, .. }) => assert_eq!(got, field),
             other => panic!("{vars:?}: {other:?}"),
+        }
+    }
+}
+
+/// Planes and masks of two small shapes on a large page: what feeds a node is
+/// made around the shapes, and the node makes what it makes of it made whole.
+#[test]
+fn a_plane_is_made_where_its_shape_has_paint() {
+    const PAGE: u32 = 400;
+    let shape = |uid: u128, [x, y]: [f32; 2], rgb: [f32; 3]| {
+        let knots = [[x, y], [x + 40.0, y], [x + 40.0, y + 30.0], [x, y + 30.0]]
+            .map(|p| Knot {
+                anchor: p,
+                in_ctrl: p,
+                out_ctrl: p,
+            })
+            .to_vec();
+        let path = VectorPath {
+            subpaths: vec![Subpath {
+                closed: true,
+                knots,
+                op: PathOp::Combine,
+            }],
+            fill_rule: FillRule::NonZero,
+            inverted: false,
+        };
+        let fill = VectorFill {
+            canvas: [PAGE, PAGE],
+            paint: VectorPaint::Solid(rgb),
+        };
+        [
+            node(
+                uid - 1,
+                NodeKind::PathLiteral(PathLiteral { path }),
+                &[],
+            ),
+            node(uid, NodeKind::VectorFill(fill), &[("geometry", uid - 1)]),
+        ]
+    };
+    // 2 and 4 are the shapes, 5 and 6 their alphas.
+    let mut base = Vec::new();
+    base.extend(shape(2, [200.0, 150.0], [0.9, 0.2, 0.1]));
+    base.extend(shape(4, [220.0, 165.0], [0.1, 0.3, 0.8]));
+    let alpha = || NodeKind::AlphaToPlane(AlphaToPlane {});
+    base.push(node(5, alpha(), &[("image", 2)]));
+    base.push(node(6, alpha(), &[("image", 4)]));
+
+    let opacity = || NodeKind::PlaneOpacity(PlaneOpacity { opacity: 0.6 });
+    let blur = || NodeKind::PlaneBlur(PlaneBlur { sigma: 2.0 });
+    let offset = || {
+        NodeKind::PlaneOffset(PlaneOffset {
+            offset: [13.5, -7.25],
+        })
+    };
+    let band = |align| NodeKind::PlaneStrokeBand(PlaneStrokeBand { width: 5.0, align });
+    let bevel = || {
+        NodeKind::PlaneBevel(PlaneBevel {
+            size: 2.0,
+            angle_degrees: 270.0,
+            side: BevelSide::Highlight,
+        })
+    };
+    let combine = |mode| NodeKind::PlaneCombine(PlaneCombine { mode });
+    let invert = |invert| NodeKind::MaskFromPlane(MaskFromPlane { invert });
+    let encoded = || {
+        NodeKind::EncodedLumaToPlane(EncodedLumaToPlane {
+            weights: [0.3, 0.59, 0.11],
+        })
+    };
+    let tone = || {
+        NodeKind::ToneMap(ToneMap {
+            operator: ToneMapOperator::Clip,
+            mode: ToneMapMode::PerChannel,
+            source_peak_nits: 1000.0,
+            target_peak_nits: 203.0,
+        })
+    };
+
+    // The node asked for is 10, what lies under it 11; and which nodes are
+    // made around the shapes alone.
+    let mut cases: Vec<(&str, Vec<Node>, Vec<u128>)> = Vec::new();
+    for (name, kind) in [
+        ("opacity", opacity()),
+        (
+            "curve",
+            NodeKind::PlaneCurve(PlaneCurve {
+                values: vec![0.0, 0.8, 1.0],
+            }),
+        ),
+        (
+            "contrast",
+            NodeKind::PlaneContrast(PlaneContrast { contrast: 0.4 }),
+        ),
+        ("mask", invert(false)),
+        ("inverted mask", invert(true)),
+        ("blur", blur()),
+        ("offset", offset()),
+        ("band outside", band(StrokeAlign::Outside)),
+        ("band centre", band(StrokeAlign::Centre)),
+        ("band inside", band(StrokeAlign::Inside)),
+    ] {
+        cases.push((name, vec![node(10, kind, &[("plane", 5)])], vec![5]));
+    }
+    for (name, kind) in [
+        ("blur under", blur()),
+        ("offset under", offset()),
+        ("band under", band(StrokeAlign::Outside)),
+    ] {
+        let nodes = vec![
+            node(11, kind, &[("plane", 5)]),
+            node(10, opacity(), &[("plane", 11)]),
+        ];
+        cases.push((name, nodes, vec![5, 11]));
+    }
+    for (name, mode) in [
+        ("add", MaskMode::Add),
+        ("subtract", MaskMode::Subtract),
+        ("intersect", MaskMode::Intersect),
+    ] {
+        let ports = [("base", 5), ("layer", 6)];
+        cases.push((name, vec![node(10, combine(mode), &ports)], vec![5, 6]));
+        let nodes = vec![
+            node(11, combine(mode), &ports),
+            node(10, opacity(), &[("plane", 11)]),
+        ];
+        cases.push((name, nodes, vec![5, 6, 11]));
+    }
+    let blurred = [("plane", 5), ("blurred", 11)];
+    let nodes = vec![
+        node(11, blur(), &[("plane", 5)]),
+        node(10, bevel(), &blurred),
+    ];
+    cases.push(("bevel", nodes, vec![5, 11]));
+    let nodes = vec![
+        node(11, blur(), &[("plane", 5)]),
+        node(12, bevel(), &blurred),
+        node(10, opacity(), &[("plane", 12)]),
+    ];
+    cases.push(("bevel under", nodes, vec![5, 11, 12]));
+    for (name, kind) in [
+        (
+            "crop",
+            NodeKind::Crop(Crop {
+                rect: Rect::new(100, 100, 210, 220),
+            }),
+        ),
+        ("alpha", alpha()),
+        ("luma", NodeKind::LumaToPlane(LumaToPlane {})),
+        ("encoded luma", encoded()),
+        ("channels", NodeKind::Channels(Channels { channels: 3 })),
+        ("tone map", tone()),
+        (
+            "expand",
+            NodeKind::Expand(Expand {
+                operator: ExpandOperator::Linear {
+                    sdr_white_nits: 406.0,
+                },
+                peak_nits: 1000.0,
+            }),
+        ),
+        (
+            "peak limit",
+            NodeKind::PeakLimit(PeakLimit {
+                peak_nits: 400.0,
+                limit: HdrLimit::Clip,
+            }),
+        ),
+        (
+            "ceiling",
+            NodeKind::HeadroomCeiling(HeadroomCeiling {
+                peak: MasterPeak::Nits(1000.0),
+                ceiling: Ceiling::Nits(600.0),
+            }),
+        ),
+        (
+            "display tone map",
+            NodeKind::DisplayToneMap(DisplayToneMap {
+                peak: MasterPeak::Nits(1000.0),
+            }),
+        ),
+        (
+            "gamut",
+            NodeKind::GamutCompression(GamutCompression {
+                target: GamutCompressionTarget::Rec2020,
+                reach: MasterReach::Stated(2.0),
+            }),
+        ),
+    ] {
+        cases.push((name, vec![node(10, kind, &[("image", 2)])], vec![2]));
+    }
+    // What lies under another node: its ink is what makes it small.
+    let nodes = vec![
+        node(
+            11,
+            NodeKind::Crop(Crop {
+                rect: Rect::new(0, 0, PAGE, PAGE),
+            }),
+            &[("image", 2)],
+        ),
+        node(10, alpha(), &[("image", 11)]),
+    ];
+    cases.push(("crop under", nodes, vec![2, 11]));
+    let nodes = vec![
+        node(11, tone(), &[("image", 2)]),
+        node(10, alpha(), &[("image", 11)]),
+    ];
+    cases.push(("tone map under", nodes, vec![2, 11]));
+    let nodes = vec![
+        node(11, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 2)]),
+        node(10, opacity(), &[("plane", 11)]),
+    ];
+    cases.push(("luma under", nodes, vec![2, 11]));
+    // The picture is painted whole; only its new alpha may be short, and the
+    // alpha is the plane's wherever the picture's own was.
+    let laid = [("image", 2), ("plane", 6)];
+    let set = || NodeKind::SetAlpha(SetAlpha {});
+    cases.push(("set alpha", vec![node(10, set(), &laid)], vec![6]));
+    let nodes = vec![node(11, set(), &laid), node(10, alpha(), &[("image", 11)])];
+    cases.push(("set alpha under", nodes, vec![6, 11]));
+
+    for (name, nodes, small) in cases {
+        let nodes: Vec<Node> = base.iter().cloned().chain(nodes).collect();
+        let run = |whole: bool| {
+            let mut req = request(graph(nodes.clone(), 10), Resources::empty());
+            if whole {
+                // An output is made as asked.
+                for n in nodes.iter().filter(|n| ![1, 3, 10].contains(&n.uid.0)) {
+                    let named = format!("whole{}", n.uid);
+                    req.graph.outputs.push(Output {
+                        name: named.clone(),
+                        from: n.uid,
+                    });
+                    req.outputs.push(named);
+                }
+            }
+            let report = render(req).expect(name);
+            let made = match &report.outputs[0].1 {
+                Value::Image(i) => {
+                    let alpha = match &i.alpha {
+                        Some(a) => a.cpu().unwrap().to_vec(),
+                        None => vec![1.0; i.rect.pixels()],
+                    };
+                    [i.rgb.cpu().unwrap().to_vec(), alpha].concat()
+                }
+                other => samples(other),
+            };
+            let pixels = |uid: u128| {
+                let of = report.nodes.iter().find(|n| n.uid == Uid(uid));
+                of.and_then(|n| n.rect).expect(name).pixels()
+            };
+            (made, small.iter().map(|&u| pixels(u)).collect::<Vec<_>>())
+        };
+        let (made, around) = run(false);
+        let (whole, _) = run(true);
+        // Of 160,000.
+        assert!(around.iter().all(|&n| n <= 10_000), "{name}: {around:?}");
+        assert!(made.iter().any(|&v| v > 0.01), "{name}: nothing is drawn");
+        assert_eq!(made.len(), whole.len(), "{name}");
+        for (k, (a, b)) in made.iter().zip(&whole).enumerate() {
+            assert!((a - b).abs() <= 2e-6, "{name}, sample {k}: {a} for {b}");
         }
     }
 }

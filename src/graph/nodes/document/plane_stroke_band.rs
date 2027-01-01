@@ -6,8 +6,10 @@ use super::plane_value;
 use crate::document::{StrokeAlign, chamfer_distance};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, Inputs, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, EvalCx, Ink, Inputs, NodeKind, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
+use crate::time::Rational;
 
 /// The layer style Stroke's band: from the plane's `> 0.5` mask, a two-pass
 /// chamfer (Manhattan) signed distance to the edge (negative inside);
@@ -26,12 +28,26 @@ pub struct PlaneStrokeBand {
     pub align: StrokeAlign,
 }
 
+impl PlaneStrokeBand {
+    /// How far outside the silhouette the band can mark, pixels; held to more
+    /// than any picture is wide, so that growing a rectangle stays sound.
+    fn past(&self) -> usize {
+        (f64::from(self.width).ceil() as usize).min(1 << 24)
+    }
+}
+
 impl Op for PlaneStrokeBand {
     fn ports(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("plane", ValueType::Plane, Arity::Required)]
     }
     fn output(&self) -> ValueType {
         ValueType::Plane
+    }
+    fn at_scale(&self, scale: Rational) -> Option<NodeKind> {
+        Some(NodeKind::PlaneStrokeBand(PlaneStrokeBand {
+            width: (f64::from(self.width) * scale.to_f64()) as f32,
+            align: self.align,
+        }))
     }
     fn validate(&self) -> Result<(), PixlError> {
         if !self.width.is_finite() || self.width <= 0.0 {
@@ -45,6 +61,16 @@ impl Op for PlaneStrokeBand {
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
     }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(0))
+    }
+    fn moved(&self, from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        Some(from.grow(self.past()))
+    }
+    // It draws over the rectangle it is given: that holds the whole band.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(self.past())
+    }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(p), Some(out)) = (inputs.plane(0), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no plane for a band"));
@@ -54,7 +80,7 @@ impl Op for PlaneStrokeBand {
         let bg: Vec<bool> = fg.iter().map(|&f| !f).collect();
         let d_in = chamfer_distance(&bg, w, h, true);
         let d_out = chamfer_distance(&fg, w, h, false);
-        let wd = f64::from(self.width) * cx.plan.scale.to_f64();
+        let wd = f64::from(self.width);
         let (lo, hi) = match self.align {
             StrokeAlign::Inside => (-wd, 0.0),
             StrokeAlign::Centre => (-wd / 2.0, wd / 2.0),

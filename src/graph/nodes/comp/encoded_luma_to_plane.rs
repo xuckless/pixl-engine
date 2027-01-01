@@ -72,6 +72,10 @@ impl Op for EncodedLumaToPlane {
         Some(Ink::All(&[0]))
     }
 
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(img), Some(rect)) = (inputs.image(0), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no image"));

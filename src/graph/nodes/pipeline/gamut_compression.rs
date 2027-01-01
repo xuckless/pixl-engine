@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, recoloured};
 use crate::color::master::{self, GamutTarget, MasterReach, WHITE_NITS};
 use crate::error::PixlError;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
 /// The gamut eased into.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -83,6 +83,16 @@ impl Op for GamutCompression {
 
     fn exact(&self) -> bool {
         matches!(self.reach, MasterReach::Stated(_))
+    }
+
+    // Colour alone: the alpha is the input's.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    // Measured, it reads the whole picture it is given.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        self.exact().then_some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

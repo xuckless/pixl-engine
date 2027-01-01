@@ -125,6 +125,11 @@ pub(crate) trait Shaper {
     fn is_identity(&self) -> bool;
     /// What is read past each output pixel on a `frame`-sized frame.
     fn reach_px(&self, frame: (u32, u32)) -> ReadReach;
+    /// Whether each sample is worked out from itself alone and 0 stays 0:
+    /// the plane then marks only where its input does.
+    fn keeps_clear(&self) -> bool {
+        false
+    }
     /// Refuse what the frame's size makes impossible.
     fn check_frame(&self, _frame: (u32, u32)) -> Result<(), PixlError> {
         Ok(())
@@ -196,6 +201,13 @@ macro_rules! shaper_op {
             }
             fn identity(&self, _cx: &crate::graph::PlanCx) -> Option<usize> {
                 super::Shaper::is_identity(self).then_some(super::PLANE)
+            }
+            fn ink(&self) -> Option<crate::graph::Ink> {
+                super::Shaper::keeps_clear(self)
+                    .then_some(crate::graph::Ink::All(&[super::PLANE]))
+            }
+            fn takes_short(&self, _port: usize) -> Option<usize> {
+                super::Shaper::keeps_clear(self).then_some(0)
             }
             fn eval(
                 &self,

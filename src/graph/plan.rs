@@ -2509,6 +2509,7 @@ fn lies(
             .map(|&p| on(p))
             .reduce(|a, b| Some(a?.intersect(b?)))
             .flatten(),
+        Ink::Any(ports) => ports.iter().filter_map(|&p| on(p)).reduce(Rect::union),
         Ink::Laid => {
             let over = on(composite::OVER)?;
             let shown = on(composite::MASK).map_or(over, |m| over.intersect(m));

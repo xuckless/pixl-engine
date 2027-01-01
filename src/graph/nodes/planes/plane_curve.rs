@@ -49,6 +49,9 @@ impl Shaper for PlaneCurve {
     fn is_identity(&self) -> bool {
         self.values == [0.0, 1.0]
     }
+    fn keeps_clear(&self) -> bool {
+        self.values.first() == Some(&0.0)
+    }
     fn reach_px(&self, _frame: (u32, u32)) -> super::ReadReach {
         super::ReadReach::Within(0)
     }

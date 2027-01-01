@@ -50,12 +50,18 @@ impl Op for PlaneCombine {
         Reach::Rect(out)
     }
 
-    // `m·c` is 0 where either is.
+    // `m + c − m·c` is 0 where both are, `m·(1 − c)` where `m` is, `m·c`
+    // where either is.
     fn ink(&self) -> Option<Ink> {
-        match self.mode {
-            MaskMode::Intersect => Some(Ink::All(&[BASE, LAYER])),
-            MaskMode::Add | MaskMode::Subtract => None,
-        }
+        Some(match self.mode {
+            MaskMode::Add => Ink::Any(&[BASE, LAYER]),
+            MaskMode::Subtract => Ink::All(&[BASE]),
+            MaskMode::Intersect => Ink::All(&[BASE, LAYER]),
+        })
+    }
+
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

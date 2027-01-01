@@ -1707,7 +1707,7 @@ pub(crate) fn plane_blur(
     b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let sigma = f64::from(b.sigma) * cx.plan.scale.to_f64();
+    let sigma = f64::from(b.sigma);
     let k_taps = ((3.0 * sigma).ceil() as i64).max(1);
     let s2 = 2.0 * sigma * sigma;
     let total: f64 = (-k_taps..=k_taps)

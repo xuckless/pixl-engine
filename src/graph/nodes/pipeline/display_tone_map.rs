@@ -11,7 +11,7 @@ use super::{image_in, peak_nits, recoloured};
 use crate::color::master::{self, MasterPeak};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
+    Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
     ValueType,
 };
 
@@ -56,6 +56,16 @@ impl Op for DisplayToneMap {
 
     fn exact(&self) -> bool {
         matches!(self.peak, MasterPeak::Nits(_))
+    }
+
+    // Colour alone: the alpha is the input's.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    // Measured, it reads the whole picture it is given.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        self.exact().then_some(0)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

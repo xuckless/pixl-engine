@@ -223,6 +223,9 @@ pub enum Ink {
     /// Only where the raster inputs on all of these ports lie: the node
     /// multiplies by each. Anywhere when one is not connected.
     All(&'static [usize]),
+    /// Wherever any connected one of these raster inputs lies: a union.
+    /// Anywhere when none is connected.
+    Any(&'static [usize]),
     /// A composite: where `under` lies, and where `over` and the mask, if
     /// any, both do.
     Laid,

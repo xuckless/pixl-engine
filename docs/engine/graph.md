@@ -462,8 +462,9 @@ a colour profile that does not parse) is not raised.
 **A picture is made where it can be anything but clear** (`Op::ink`). Planning
 takes extents and rectangles from the payloads as before. A render first runs
 what makes geometry, and what only that needs (nothing that reads a picture),
-then works out forward, once, where every picture lies: a node that only
-`Composite`s read (never an output) has its rectangle cut to its ink:
+then works out forward, once, where every picture lies: a node that is read
+only by nodes that take a short picture (`Op::takes_short`), and is no output,
+has its rectangle cut to its ink:
 
 - `VectorFill`, `VectorStroke`: the flattened path's box, cut to the canvas,
   grown by a canvas pixel for a fill and by the stroke's widest width and a
@@ -471,17 +472,28 @@ then works out forward, once, where every picture lies: a node that only
   is the canvas.
 - `Composite`: where its `under` lies, and where its `over` and its mask (if
   any) both do, so a fill under a stroke stays the size of the two.
-- `AlphaToPlane`, `EncodedLumaToPlane`: where the picture lies. `SetAlpha`:
-  where the picture and the plane both do. `PlaneCombine` `Intersect`: where
-  both planes do.
+- `Crop`, `AlphaToPlane`, `LumaToPlane`, `EncodedLumaToPlane`, `Channels`,
+  `ToneMap`, `Expand`, `PeakLimit`, `HeadroomCeiling`, `DisplayToneMap`,
+  `GamutCompression`: where the picture lies.
+- `SetAlpha`: where the plane lies (the picture's own alpha is not used).
+- `PlaneOpacity`, `PlaneContrast`, `PlaneCurve` that keeps 0 at 0,
+  `MaskFromPlane` not inverted, `PlaneBevel`: where the plane lies.
+- `PlaneCombine`: `Add` where either plane does, `Subtract` where `base` does,
+  `Intersect` where both do.
+- `PlaneBlur`: its plane's box grown by `⌈3σ⌉`; `PlaneStrokeBand` by
+  `⌈width⌉`; `PlaneOffset` moved by the offset, a pixel more either side.
 - A clear `Solid` (alpha 0): nowhere. It is not itself cut.
 - Nothing there at all (an empty path, a shape off the canvas or outside the
   region) is one clear pixel: no rectangle is empty.
 
-Outside the ink the picture is colour 0 and alpha 0, which is what a cut pads
-with and where a composite keeps `under`, so no sample differs. Every other
-reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
-handed the whole rectangle it asked for, and extents do not change. The
+Outside the ink the picture is alpha (a plane's sample) 0, and a cut pads with
+0, so no sample that shows differs. A reader takes a short picture when it
+reads what is missing as clear: those above (`PlaneBlur` and `PlaneStrokeBand`
+ask for their reach of clear pixels, as they work over the rectangle given;
+`SetAlpha` takes only a short plane; a measured tone map, ceiling or gamut
+compression takes none), `Composite` and `SceneImagePlane`. Every other
+reader (warps, measured effects, plug-ins) is handed the whole rectangle it
+asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 
 **On a device a stack's picture has from its first step the size it ends at.** A composite

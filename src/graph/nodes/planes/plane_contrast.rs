@@ -27,6 +27,9 @@ impl Shaper for PlaneContrast {
     fn is_identity(&self) -> bool {
         self.contrast == 0.0
     }
+    fn keeps_clear(&self) -> bool {
+        true
+    }
     fn reach_px(&self, _frame: (u32, u32)) -> super::ReadReach {
         super::ReadReach::Within(0)
     }
