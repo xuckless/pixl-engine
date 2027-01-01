@@ -243,6 +243,7 @@ fn readied(
                 span,
                 None,
                 device,
+                false,
             );
             (cache, key)
         })
@@ -287,8 +288,11 @@ fn readied(
         Some(held) => Buf::Held(held),
         None => {
             let table = Buf::Upload(work.uploads.len());
+            // A flattened mesh has a normal that is no number: it is refused
+            // only where it is seen, and a kept value is checked all over.
+            let sound = on.faces.iter().all(|w| f32::from_bits(*w).is_finite());
             work.uploads.push(upload(std::mem::take(&mut on.faces)));
-            if let Some((_, key)) = table_key {
+            if let Some((_, key)) = table_key.filter(|_| sound) {
                 work.steps.push(Step::Keep(table.clone(), key));
             }
             table
