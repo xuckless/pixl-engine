@@ -664,7 +664,7 @@ node_kinds! {
     InspectPlane(nodes::pipeline::inspect_plane::InspectPlane) => crate::gpu::master::inspect_plane,
     GradeProbe(nodes::pipeline::grade_probe::GradeProbe) => crate::gpu::grading::grade_probe,
     PlaneImage(nodes::pipeline::plane_image::PlaneImage) => crate::gpu::frame::plane_image,
-    FrameSourceRead(nodes::time::frame_source_read::FrameSourceRead),
+    FrameSourceRead(nodes::time::frame_source_read::FrameSourceRead) => crate::gpu::kernels::frame_source_read,
     Sequence(nodes::time::sequence::Sequence) => crate::gpu::kernels::sequence,
     FrameBlend(nodes::time::frame_blend::FrameBlend) => crate::gpu::kernels::frame_blend,
     ShutterIntegrate(nodes::time::shutter_integrate::ShutterIntegrate) => crate::gpu::kernels::shutter_integrate,

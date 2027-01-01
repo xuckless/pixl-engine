@@ -1388,6 +1388,35 @@ pub(crate) static FRAME_INGEST: OpSpec = OpSpec {
     parity: ParityClass::Exact,
 };
 
+/// A decoder's bytes (`frame::Unpacking`) into linear PixlRGB: codes, range,
+/// chroma, matrix and alpha as `MemoryFrame::read` does them, then the move
+/// the ingest makes. `FrameSourceRead`.
+pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
+    name: "frame_unpack",
+    template: Template::Pointwise,
+    body: include_str!("ops/frame_unpack.wgsl"),
+    fields: &[
+        field("kind", FieldKind::U32),
+        field("shift", FieldKind::U32),
+        field("mask", FieldKind::U32),
+        field("v210", FieldKind::U32),
+        field("channels", FieldKind::U32),
+        field("alpha_mode", FieldKind::U32),
+        field("planes", FieldKind::Array(16)),
+        field("yuv", FieldKind::U32),
+        field("weights", FieldKind::Vec2),
+        field("luma", FieldKind::Vec2),
+        field("chroma", FieldKind::Vec2),
+        field("alpha", FieldKind::Vec2),
+        field("chroma_w", FieldKind::U32),
+        field("chroma_h", FieldKind::U32),
+        field("across", FieldKind::U32),
+        field("down", FieldKind::U32),
+        field("move", FieldKind::Move),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
 /// A picture into a caller's texture's rows (`GpuTexture::write`): RGBA f16
 /// (rounded once) or f32, into the counters' binding.
 pub(crate) static FRAME_EGRESS: OpSpec = OpSpec {
@@ -2283,7 +2312,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 72] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 73] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2300,6 +2329,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 72] = [
     &FEATHER,
     &GAUSSIAN,
     &FRAME_INGEST,
+    &FRAME_UNPACK,
     &FRAME_EGRESS,
     &CHECK,
     &PLACE,

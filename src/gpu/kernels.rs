@@ -11,23 +11,29 @@
 use std::sync::Arc;
 
 use super::spec::{
-    BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAMING,
-    GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA, PLANE_OFFSET,
+    BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
+    FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA, PLANE_OFFSET,
     POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler, TILE_IMAGE, TO_PLANE,
     TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
-use crate::color::cms::AnalyticParts;
+use crate::color::cms::{self, AnalyticParts};
 use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
 use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
+use crate::color::master::{MAX_NITS, WHITE_NITS};
+use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::nodes::document::liquify::warp_box;
+use crate::graph::nodes::pipeline::{SourceColour, carried, source_primaries};
+use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
-use crate::graph::{ColourState, ImagePlanes, PlanCx, PlaneRole, Rect};
+use crate::graph::{ColourState, Frame, ImagePlanes, PlanCx, PlaneRole, Rect, Referred};
+use crate::limits::Cap;
+use crate::metadata::Meta;
 
 /// Whether a node runs on the GPU, and how.
 pub enum GpuKernel {
@@ -1513,6 +1519,128 @@ pub(crate) fn gpu_frame_read(
             fields,
         )?,
     ))
+}
+
+pub(crate) fn frame_source_read(
+    r: &crate::graph::nodes::time::frame_source_read::FrameSourceRead,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (frame, bytes) = match r.frame_at(&cx.plan)? {
+        Frame::Picture(_) => {
+            return Ok(GpuKernel::none(
+                "a decoded picture enters through its own profile, on the CPU",
+            ));
+        }
+        Frame::Memory { frame, bytes } => (frame, bytes),
+    };
+    frame.colour.validate("frame.colour")?;
+    frame.validate("frame", Some(bytes.len() as u64))?;
+    Cap::new(cx.plan.limits, cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
+    if let PixelColour::Space {
+        space: ColourSpaceRef::Icc(_),
+    } = frame.colour
+    {
+        return Ok(GpuKernel::none("an ICC profile's move is Little CMS's"));
+    }
+    let u = frame.unpacking();
+    // `pipeline::ingest`, decided here and run per pixel there.
+    let (source, headroom) = frame.colour.entry();
+    let resolved = source.resolve(&Meta::default(), "colour")?;
+    let grey = u.channels == 1;
+    let known = resolved.space.as_ref();
+    let (parts, colour) = match resolved.cicp.filter(|c| c.is_hdr()) {
+        Some(cicp) => {
+            let peak = match source {
+                SourceColour::Hlg { display_peak_nits } => display_peak_nits,
+                SourceColour::Embedded | SourceColour::Stated { .. } => MAX_NITS,
+            };
+            let [_, leave] = AnalyticParts::signal(cicp.transfer, WHITE_NITS, peak)
+                .ok_or_else(|| PixlError::invariant(cx.field, "an HDR signal without a curve"))?;
+            let parts = AnalyticParts {
+                matrix: leave.matrix.filter(|_| !grey),
+                ..leave
+            };
+            (parts, (Some(peak), true))
+        }
+        None => {
+            let profile = cms::source_profile(&resolved, grey)?;
+            let into = cms::SpaceMove::out_of_space(
+                known,
+                &profile,
+                u.channels,
+                RenderingIntent::RelativeColorimetric,
+                true,
+            )?;
+            let Some(parts) = into.ingest_parts() else {
+                return Ok(GpuKernel::none("a Little CMS move runs on the CPU"));
+            };
+            (parts, (headroom, headroom.is_some() || !u.integers))
+        }
+    };
+    let alpha = frame.layout.alpha();
+    let (headroom_nits, unbounded) = colour;
+    let output = Layout::Image {
+        channels: u.channels,
+        alpha: alpha != PixelAlpha::None,
+        colour: ColourState {
+            headroom_nits,
+            referred: Referred::Display,
+            unbounded,
+        },
+        basis: Basis {
+            planes: ImagePlanes::Frame,
+            primaries: source_primaries(known, &resolved)
+                .map_or(Basis::WORKING.primaries, carried),
+        },
+    };
+    let [kind, shift, mask] = u.sample;
+    let [chroma_w, chroma_h] = u.chroma_size;
+    let [across, down] = u.sides;
+    let fields = FRAME_UNPACK
+        .pack()
+        .u("kind", kind)
+        .u("shift", shift)
+        .u("mask", mask)
+        .u("v210", u32::from(u.v210))
+        .u("channels", u32::from(u.channels))
+        .u(
+            "alpha_mode",
+            match alpha {
+                PixelAlpha::None => 0,
+                PixelAlpha::Straight => 1,
+                PixelAlpha::Premultiplied => 2,
+            },
+        )
+        .bits("planes", &u.planes)
+        .u("yuv", u32::from(u.weights.is_some()))
+        .v2("weights", u.weights.unwrap_or_default())
+        .v2("luma", u.luma)
+        .v2("chroma", u.chroma)
+        .v2("alpha", u.alpha)
+        .u("chroma_w", chroma_w)
+        .u("chroma_h", chroma_h)
+        .u("across", across)
+        .u("down", down)
+        .moved("move", &parts);
+    // The bytes as they stand, four to a word.
+    let upload: Vec<u32> = bytes
+        .chunks(4)
+        .map(|c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            u32::from_le_bytes(w)
+        })
+        .collect();
+    Ok(GpuKernel::Work(GpuWork {
+        uploads: table(upload),
+        steps: vec![Step::Kernel(step(
+            &FRAME_UNPACK,
+            Buf::Output,
+            [Some(Buf::Upload(0)), None, None],
+            fields,
+        )?)],
+        ..GpuWork::of(output)
+    }))
 }
 
 // ── The gather template's kinds (wave 2, item 1) ────────────────────────────

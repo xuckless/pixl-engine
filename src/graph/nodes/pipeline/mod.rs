@@ -205,6 +205,25 @@ pub(crate) enum Decoded {
     Float(FloatFrame),
 }
 
+/// The chromaticities of what enters: the named space's, else its CICP
+/// code's.
+pub(crate) fn source_primaries(
+    known: Option<&ColourSpaceRef>,
+    resolved: &Resolved,
+) -> Option<[[f64; 2]; 3]> {
+    known.and_then(primaries_of_space).or_else(|| {
+        resolved
+            .cicp
+            .and_then(|c| crate::color::hdr::primaries_of_code(c.primaries))
+    })
+}
+
+/// A frame's own primaries `p` into the working space, as the image carries
+/// them for a per-channel stage (pitfall 32).
+pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
+    pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32))
+}
+
 /// The one way into the graph: decoded samples → linear PixlRGB with
 /// 1.0 = SDR white (203 cd/m²), alpha split into its own plane.
 ///
@@ -292,15 +311,8 @@ pub(crate) fn ingest(
         Some(_) => None,
         None => resolved.space.clone(),
     };
-    let primaries = known.as_ref().and_then(primaries_of_space).or_else(|| {
-        resolved
-            .cicp
-            .and_then(|c| crate::color::hdr::primaries_of_code(c.primaries))
-    });
-    // The frame's own primaries into the working space, carried on the
-    // image for a per-channel stage (pitfall 32).
-    let frame_primaries =
-        primaries.map(|p| pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32)));
+    let primaries = source_primaries(known.as_ref(), &resolved);
+    let frame_primaries = primaries.map(carried);
     // A developed RAW's camera → frame matrix, moved on to PixlRGB through
     // the frame's primaries; a frame whose space names none keeps no planes.
     let planes = match (meta.camera_planes, primaries) {
