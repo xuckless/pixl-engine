@@ -1014,13 +1014,23 @@ cargo test --profile ci --features webgpu-mirror --test gpu -- --test-threads=4
 ```
 
 **Placement** (`render.rs`), one enum, caller-stated, no fallback:
-`Cpu`; `Gpu(GpuTarget { session, device_outputs })`; `PerNode { gpu,
+`Cpu`; `Gpu(GpuTarget { session, device_outputs, fast })`; `PerNode { gpu,
 cpu_nodes: Vec<Uid> }`. It governs nodes whose output is an Image or a
 Plane; every other value is made on the CPU. Under a GPU placement a node
 with no kernel is refused by `nodes[<uid>]` ("Kind has no GPU kernel
 (why); name it in Placement::PerNode's cpu_nodes, or render on
 Placement::Cpu": `kernels::refusal`, the one text). An unknown uid in
 `cpu_nodes` is refused by `placement.cpu_nodes[i]`.
+
+**Fast paths** (`FastPath`, `GpuTarget::fast`): quicker ways to nearly the same
+picture, for a view while it moves. None is taken unless the caller states it,
+and the graph stays as it is, so the same graph exports exactly. A node that took
+one ends its report's line with it, and its key, so that of everything after it,
+is another than the exact picture's. The CPU has none.
+
+| Path | Node | What is given up | Held to |
+|---|---|---|---|
+| `HardwareEdges` | `SceneRender` | The card decides what an opaque triangle covers and hides: corners on a grid of 1/256 pixel, its own depth. The light is the exact path's | `the_hardwares_edges_are_nearly_ours` (tests/gpu.rs): fewer than 1 pixel in 1,000 away from the exact picture by more than 1/64 |
 
 **Resident values** (`exec.rs`). One storage buffer of f32 per value
 (buffers, not textures: WebGPU has no f32 RGB texture and RGBA16F would

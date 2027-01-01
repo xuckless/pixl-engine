@@ -35,8 +35,8 @@ use pixl_engine::graph::query::{
     GraphView, HitRender, SnapLine, hit_test_bounds, hit_test_exact, snap_candidates, snap_point,
 };
 use pixl_engine::graph::{
-    AudioValue, Edit, GpuTarget, Graph, ImageValue, NodeKind, Placement, Rect, RenderCache,
-    RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits, render,
+    AudioValue, Edit, FastPath, GpuTarget, Graph, ImageValue, NodeKind, Placement, Rect,
+    RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits, render,
 };
 use pixl_engine::pcm::PcmFormat;
 use pixl_engine::pixl_audio::flac::FlacEncode;
@@ -409,9 +409,13 @@ fn white_balance_call(request: Json, _: &Objects) -> Answer {
 enum Place {
     Cpu,
     /// On the attached `gpu`.
-    Gpu,
+    Gpu {
+        /// The fast paths its nodes may take; none for the exact picture.
+        fast: Vec<FastPath>,
+    },
     /// On the attached `gpu` but for these nodes.
     PerNode {
+        fast: Vec<FastPath>,
         cpu_nodes: Vec<Uid>,
     },
 }
@@ -508,10 +512,11 @@ fn render_request(
             "is no output this render makes",
         ));
     }
-    let target = || -> Result<GpuTarget, PixlError> {
+    let target = |fast: Vec<FastPath>| -> Result<GpuTarget, PixlError> {
         Ok(GpuTarget {
             session: o.needed("gpu")?,
             device_outputs: textures.keys().cloned().collect(),
+            fast,
         })
     };
     let placement = match r.placement {
@@ -524,9 +529,9 @@ fn render_request(
             }
             Placement::Cpu
         }
-        Place::Gpu => Placement::Gpu(target()?),
-        Place::PerNode { cpu_nodes } => Placement::PerNode {
-            gpu: target()?,
+        Place::Gpu { fast } => Placement::Gpu(target(fast)?),
+        Place::PerNode { fast, cpu_nodes } => Placement::PerNode {
+            gpu: target(fast)?,
             cpu_nodes,
         },
     };

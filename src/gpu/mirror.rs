@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use super::card::Edges;
 use super::device::{Pass, Queued};
 use crate::error::PixlError;
 
@@ -255,7 +256,8 @@ impl Pipe {
         p.bytes(params);
         p.u32(queued.len() as u32);
         for q in queued {
-            // 0 a dispatch and its pipeline, 1 a card pass and what it draws.
+            // 0 a dispatch and its pipeline, else a card pass and what it
+            // draws: 1 with tested edges, 2 with the hardware's.
             match &q.pass {
                 Pass::Compute { pipeline, .. } => {
                     let Some(&pipeline) = self.pipelines.get(pipeline) else {
@@ -267,7 +269,10 @@ impl Pipe {
                     p.u32(0);
                     p.u32(pipeline);
                 }
-                Pass::Card { .. } => p.u32(1),
+                Pass::Card { edges, .. } => p.u32(match edges {
+                    Edges::Tested => 1,
+                    Edges::Hardware => 2,
+                }),
             }
             p.u32(q.binds.len() as u32);
             for buffer in &q.binds {
@@ -282,6 +287,7 @@ impl Pipe {
                     p.u32(groups[1]);
                 }
                 Pass::Card {
+                    edges: _,
                     targets,
                     vertices,
                     into,

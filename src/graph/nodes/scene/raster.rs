@@ -1574,6 +1574,8 @@ pub(crate) struct DeviceCard {
     pub k: f64,
     /// The card's depth of a view depth `d`: `(d − z[0]) · z[1]`, in `0..1`.
     pub z: [f32; 2],
+    /// The nearest view depth of the boxes drawn; 0 in a flat view.
+    pub near: f32,
 }
 
 /// What of the materials' buffer no camera is in, so the caller's cache keeps
@@ -2002,6 +2004,7 @@ fn device_card<T>(
         centre: [p.centre[0] - rect.x as f64, p.centre[1] - rect.y as f64],
         k: p.k,
         z,
+        near: if p.perspective { near as f32 } else { 0.0 },
     }
 }
 

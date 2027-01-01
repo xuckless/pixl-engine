@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use super::card::Edges;
 use super::exec::Resident;
 use super::kernels::{
     Basis, Buf, Count, DrawStep, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words,
@@ -30,7 +31,7 @@ use crate::graph::nodes::scene::scene_depth::SceneDepth;
 use crate::graph::nodes::scene::scene_render::{PLACED, SceneRender, hold_peak};
 use crate::graph::nodes::scene::shadow::Shadows;
 use crate::graph::value::{CameraValue, ImagePlane, SceneValue};
-use crate::graph::{ColourState, ImageValue, Pixels, PlaneRole, Value};
+use crate::graph::{ColourState, FastPath, ImageValue, Pixels, PlaneRole, Value};
 
 const SCENE_PORT: usize = 0;
 const CAMERA_PORT: usize = 1;
@@ -654,6 +655,10 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             if points.is_some() {
                 work.scratch += plane * on.offsets.len().min(CARD_TAPS) as u64;
             }
+            let edges = match cx.fast.contains(&FastPath::HardwareEdges) {
+                true => Edges::Hardware,
+                false => Edges::Tested,
+            };
             let mut how = Write::First;
             for (view, buf) in on.views.iter().zip(&bufs) {
                 let card = match (&view.card, &meshes, &points) {
@@ -678,11 +683,13 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                             card.z[0].to_bits(),
                             card.z[1].to_bits(),
                             0,
+                            card.near.to_bits(),
                         ];
                         work.steps.push(Step::Draw(DrawStep {
                             view: buf.clone(),
                             words: pass.to_vec(),
                             size,
+                            edges,
                             vertices: mesh.triangles.saturating_mul(3),
                             at: u64::from(planes.first) + s as u64 * plane,
                             stride,
@@ -705,6 +712,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             if let Some(view) = on.views.first() {
                 let [card, listed] = view.counts;
                 line += &format!("; {card} triangles by the card, {listed} listed");
+                if edges == Edges::Hardware && card > 0 {
+                    line += "; the hardware's edges";
+                }
             }
             (true, 1.0, line)
         }

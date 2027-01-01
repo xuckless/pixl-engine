@@ -83,9 +83,9 @@ use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, SignalRange,
 };
 use pixl_engine::graph::{
-    Edit, Frame, FrameProvider, GpuTarget, Graph, Input, Node, NodeDevice, NodeKind, NodeReport,
-    Output, Placement, Rect, RenderCache, RenderReport, RenderRequest, RenderSpan, Resources, Uid,
-    Value, apply_edits, render,
+    Edit, FastPath, Frame, FrameProvider, GpuTarget, Graph, Input, Node, NodeDevice, NodeKind,
+    NodeReport, Output, Placement, Rect, RenderCache, RenderReport, RenderRequest, RenderSpan,
+    Resources, Uid, Value, apply_edits, render,
 };
 use pixl_engine::pixl_audio::{
     Config, Edge, Event, EventKind, LoopRange, Patch, PatchNode, Pcm, Program, Runtime, Samples,
@@ -507,6 +507,7 @@ impl Bench {
             scale: Rational { num: 1, den: 1 },
             resources,
             cpu_nodes: Vec::new(),
+            fast: Vec::new(),
         }
     }
 }
@@ -524,6 +525,8 @@ struct Host {
     resources: Resources,
     /// Nodes the engine has refused to run on the device, named to it.
     cpu_nodes: Vec<Uid>,
+    /// The fast paths its renders state.
+    fast: Vec<FastPath>,
 }
 
 impl Host {
@@ -543,6 +546,7 @@ impl Host {
                     gpu: GpuTarget {
                         session: session.clone(),
                         device_outputs: left.to_vec(),
+                        fast: self.fast.clone(),
                     },
                     cpu_nodes: self.cpu_nodes.clone(),
                 },
@@ -1742,17 +1746,33 @@ fn game_3d_frames(
 }
 
 fn game_3d(b: &mut Bench) -> Res<()> {
+    let maps = json!({"Maps": {"size": 2048, "bias": 0.005, "softness": 1}});
     let shadowed = [
-        ("no shadows", json!("None")),
+        ("no shadows", json!("None"), vec![]),
+        ("shadows 2048", maps.clone(), vec![]),
         (
-            "shadows 2048",
-            json!({"Maps": {"size": 2048, "bias": 0.005, "softness": 1}}),
+            "no shadows, hardware edges",
+            json!("None"),
+            vec![FastPath::HardwareEdges],
+        ),
+        (
+            "shadows 2048, hardware edges",
+            maps,
+            vec![FastPath::HardwareEdges],
         ),
     ];
     for meshes in MESHES {
-        for (name, shadows) in &shadowed {
-            for &mode in b.modes {
-                let host = b.host(mode, CACHE, resources()?);
+        for (name, shadows, fast) in &shadowed {
+            // No fast path is the CPU's.
+            for &mode in b
+                .modes
+                .iter()
+                .filter(|m| fast.is_empty() || **m != Mode::Cpu)
+            {
+                let host = Host {
+                    fast: fast.clone(),
+                    ..b.host(mode, CACHE, resources()?)
+                };
                 let shadows = shadows.clone();
                 b.row(
                     "game_3d",

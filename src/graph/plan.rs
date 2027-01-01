@@ -1142,7 +1142,13 @@ impl<'r> Run<'r> {
                             .any(|d| d.scales)
                         || wired(i, &places[n]).any(|(_, m)| stood[m].scales));
             let device_id = match (req.placement.of(uid, out), target) {
-                (NodeDevice::Gpu, Some(t)) => t.session.id,
+                // A fast path's picture is never an exact one's: each that this
+                // kind takes is a bit of its own, past any session's number.
+                (NodeDevice::Gpu, Some(t)) => t
+                    .fast
+                    .iter()
+                    .filter(|f| f.of(self.kind(i)))
+                    .fold(t.session.id, |id, f| id | 1 << (63 - *f as u32)),
                 // A scene that holds a device's pictures is that session's.
                 (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
@@ -2132,6 +2138,7 @@ impl<'r> Run<'r> {
                                             inputs: shapes,
                                             frames: &res.gpu_frames,
                                             session: &t.session,
+                                            fast: &t.fast,
                                             threads: threads.workers(),
                                             cancel: self.cancel,
                                             // A source has no input: its

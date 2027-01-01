@@ -38,8 +38,8 @@ device.lost.then((info) => keep(`device lost (${info.reason}): ${info.message}`)
 
 const buffers = new Map();
 const pipelines = new Map();
-// The card pass's pipeline and its layout (`src/gpu/card.rs`).
-let card = null;
+// The card passes' pipelines and their layout (`src/gpu/card.rs`), by the word a batch names them with.
+const cards = new Map();
 const builds = [];
 const unbuilt = [];
 
@@ -97,16 +97,18 @@ const OPS = {
       })),
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] });
-    builds.push(
-      device
-        .createRenderPipelineAsync({
-          layout,
-          vertex: { module, entryPoint: 'corner' },
-          fragment: { module, entryPoint: 'nearest', targets: [{ format: 'r32uint' }] },
-          depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
-        })
-        .then((pipeline) => (card = { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
-    );
+    for (const [word, corner, nearest] of [[1, 'corner', 'nearest'], [2, 'corner_as_is', 'nearest_as_is']]) {
+      builds.push(
+        device
+          .createRenderPipelineAsync({
+            layout,
+            vertex: { module, entryPoint: corner },
+            fragment: { module, entryPoint: nearest, targets: [{ format: 'r32uint' }] },
+            depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+          })
+          .then((pipeline) => cards.set(word, { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
+      );
+    }
   },
 
   async [BUILT]() {
@@ -144,8 +146,8 @@ const OPS = {
     let open = null;
     const targets = [];
     for (let n = r.u32(); n > 0; n--) {
-      const draws = r.u32() === 1;
-      const { pipeline, bindings } = draws ? card : pipelines.get(r.u32());
+      const draws = r.u32();
+      const { pipeline, bindings } = draws ? cards.get(draws) : pipelines.get(r.u32());
       const binds = Array.from({ length: r.u32() }, () => buffers.get(r.u32()));
       const offset = r.u32();
       const size = r.u32();

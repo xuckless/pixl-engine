@@ -68,9 +68,9 @@ use pixl_engine::graph::nodes::{
 };
 use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::{
-    ColourState, Frame, FrameProvider, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output,
-    Pixels, Placement, Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid,
-    Value,
+    ColourState, FastPath, Frame, FrameProvider, GpuTarget, Graph, ImageValue, Input, Node,
+    NodeKind, Output, Pixels, Placement, Rect, Referred, RenderCache, RenderRequest, RenderSpan,
+    Resources, Uid, Value,
 };
 use pixl_engine::parity;
 use pixl_engine::*;
@@ -2149,6 +2149,7 @@ fn on(session: &Arc<GpuSession>) -> Placement {
     Placement::Gpu(GpuTarget {
         session: session.clone(),
         device_outputs: Vec::new(),
+        fast: Vec::new(),
     })
 }
 
@@ -2373,6 +2374,7 @@ fn a_source_kept_whole_is_uploaded_once() {
                 gpu: GpuTarget {
                     session: s.clone(),
                     device_outputs: Vec::new(),
+                    fast: Vec::new(),
                 },
                 cpu_nodes: vec![Uid(1)],
             };
@@ -2714,6 +2716,7 @@ fn a_render_passes_through_a_texture() {
     let on = Placement::Gpu(GpuTarget {
         session: s.clone(),
         device_outputs: vec!["out".into()],
+        fast: Vec::new(),
     });
     let g = graph(vec![gradient_node(1)], 1);
     let report = pixl_engine::graph::render(request_at(g, on, Time::ZERO)).expect("render");
@@ -5747,6 +5750,7 @@ fn layers_on_the_device_stay_there_in_a_scene() {
     let gpu = |device_outputs: Vec<String>| GpuTarget {
         session: s.clone(),
         device_outputs,
+        fast: Vec::new(),
     };
     let on_host = || Placement::PerNode {
         gpu: gpu(Vec::new()),
@@ -6226,6 +6230,7 @@ fn documents_comps_and_timelines_hold_parity() {
             gpu: GpuTarget {
                 session: session.clone(),
                 device_outputs: Vec::new(),
+                fast: Vec::new(),
             },
             cpu_nodes: documents::sources(&case.graph, None),
         };
@@ -6247,6 +6252,121 @@ fn scenes_hold_parity() {
 
 /// A triangle as its three corners in the world.
 type Corners = [[f32; 3]; 3];
+
+/// `FastPath::HardwareEdges` is nearly the exact picture, says that it ran, and is
+/// never what a render that did not state it finds in the cache.
+#[test]
+fn the_hardwares_edges_are_nearly_ours() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind { serde_json::from_value(kind).expect("a kind") };
+    let mut nodes = Vec::new();
+    let mut merged = Vec::new();
+    for k in 0..40u64 {
+        let (x, y) = ((k % 8) as f64 - 3.5, (k / 8) as f64 - 2.0);
+        let shape = match k % 2 {
+            0 => json!({"Sphere": {"radius": 0.6, "segments": 24, "rings": 12}}),
+            _ => json!({"Box": {"size": [0.8, 0.8, 0.8]}}),
+        };
+        nodes.push(node(
+            100 + k,
+            of(
+                json!({"Transform3": {"translate": [x, y, -7.0 - 0.3 * x], "scale": [1.0, 1.0, 1.0],
+                "rotate": [20.0 * x, 30.0 * y, 10.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        ));
+        nodes.push(node(
+            200 + k,
+            of(json!({"SceneMesh": {"geometry": {"Primitive": shape}, "morph": [], "skin": "AsBound",
+                "material": {"base_colour": [0.7, 0.5, 0.3], "alpha": 1.0,
+                    "base_colour_texture": "Untextured",
+                    "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                        "occlusion": "Untextured", "emissive": "Untextured"},
+                    "shading": {"MetallicRoughness": {"metallic": 0.1, "roughness": 0.6,
+                        "emissive": [0.0, 0.0, 0.0]}},
+                    "alpha_mode": "Opaque", "faces": "Both"}}})),
+            &[("transform", 100 + k)],
+        ));
+        merged.push(("scenes", 200 + k));
+    }
+    nodes.push(node(
+        5,
+        of(json!({"Transform3": {"translate": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0],
+            "rotate": [0.0, 0.0, 0.0], "anchor": [0.0, 0.0, 0.0]}})),
+        &[],
+    ));
+    let light = json!({"SceneLight": {"light": {"colour": [1.0, 1.0, 1.0],
+        "kind": {"Directional": {"illuminance_lux": 400.0}}}}});
+    nodes.push(node(1, of(light), &[("transform", 100)]));
+    merged.push(("scenes", 1));
+    nodes.push(node(2, of(json!({"SceneMerge": {}})), &merged));
+    let (width, height) = (320u32, 200u32);
+    for (projection, name) in [
+        (
+            json!({"Perspective": {"field_of_view": {"VerticalDegrees": {"degrees": 40.0}},
+            "near": 0.1, "far": "Infinite"}}),
+            "perspective",
+        ),
+        (
+            json!({"Orthographic": {"height": 5.5, "depth": "Unclipped"}}),
+            "flat",
+        ),
+    ] {
+        let mut nodes = nodes.clone();
+        nodes.push(node(
+            3,
+            of(
+                json!({"Camera": {"projection": projection, "depth_of_field": "Off",
+                "frame": {"x": 0, "y": 0, "width": width, "height": height}}}),
+            ),
+            &[("transform", 5)],
+        ));
+        nodes.push(node(
+            4,
+            of(
+                json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": "None",
+                "reflections": "None", "exposure_stops": 0.0,
+                "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}}),
+            ),
+            &[("scene", 2), ("camera", 3)],
+        ));
+        let cache = RenderCache::new(1 << 26);
+        let drawn = |fast: Vec<FastPath>, cache: Option<Arc<RenderCache>>| {
+            let placement = Placement::Gpu(GpuTarget {
+                session: s.clone(),
+                device_outputs: Vec::new(),
+                fast,
+            });
+            let mut request = request_at(graph(nodes.clone(), 4), placement, Time::ZERO);
+            request.cache = cache;
+            let report = pixl_engine::graph::render(request).expect("renders");
+            let Value::Image(i) = &report.outputs[0].1 else {
+                panic!("an image")
+            };
+            let line = report.nodes.iter().find(|n| n.kind == "SceneRender");
+            let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+            (i.rgb.cpu().expect("read back").to_vec(), line)
+        };
+        let (exact, said) = drawn(Vec::new(), None);
+        assert!(!said.contains("hardware"), "{said}");
+        let (fast, said) = drawn(vec![FastPath::HardwareEdges], Some(cache.clone()));
+        assert!(said.ends_with("the hardware's edges"), "{said}");
+        let far =
+            |(a, b): (&[f32], &[f32])| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1.0 / 64.0);
+        let off = fast
+            .chunks(3)
+            .zip(exact.chunks(3))
+            .filter(|p| far(*p))
+            .count();
+        assert!(
+            off * 1000 < (width * height) as usize,
+            "{name}: {off} pixels off"
+        );
+        let (after, _) = drawn(Vec::new(), Some(cache));
+        assert!(after == exact, "{name}: a fast picture came from the cache");
+    }
+}
 
 /// Which triangle each pixel's centre shows, the card's choice against the
 /// CPU's: every triangle reads a texel of its own, unlit. Where corners lie at

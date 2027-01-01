@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use super::card::Edges;
 use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
@@ -214,6 +215,8 @@ pub struct GpuCx<'a> {
     pub frames: &'a std::collections::HashMap<String, Arc<GpuFrame>>,
     /// The session the node runs on.
     pub session: &'a Arc<super::GpuSession>,
+    /// The fast paths the caller states.
+    pub fast: &'a [crate::graph::FastPath],
     /// The caller's CPU threads and cancel, for the part of a node that
     /// runs on the host (a learned demosaic).
     pub threads: usize,
@@ -557,6 +560,7 @@ pub struct DrawStep {
     pub words: Vec<u32>,
     /// The targets' width and height.
     pub size: [u32; 2],
+    pub edges: Edges,
     pub vertices: u32,
     /// The scratch word the numbers start at, and the words a row.
     pub at: u64,

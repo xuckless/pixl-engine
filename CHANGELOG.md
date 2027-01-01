@@ -29,6 +29,11 @@
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.
 
+* **Fast paths, each one stated:** `GpuTarget::fast` names the quicker ways a render may
+  take to nearly the same picture, for a view while it moves; the graph does not change,
+  and the report says what ran. The first is `FastPath::HardwareEdges`: a 3D scene takes the
+  graphics card's own edges, a third less time a frame.
+
 ### Faster: the same picture
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
@@ -140,6 +145,9 @@
 
 ### Breaking
 
+* `GpuTarget` has one more field, `fast`: empty for the exact picture. In the C interface a
+  render's `placement` is `{"Gpu": {"fast": []}}` in place of `"Gpu"`, and `PerNode` has the
+  same field.
 * `FrameProvider` has one more required method, `describes`: every frame's
   `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
   differs from it is refused by `key`.

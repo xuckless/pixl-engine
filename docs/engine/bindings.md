@@ -154,8 +154,9 @@ A measurement or an analysis is a node, and its report an output of a `render`.
 engine's `RenderRequest`, with three differences:
 
 - `threads` is `{Scoped: n}`, or `Pool` for the attached `pool`.
-- `placement` is `Cpu`, or `Gpu` or `{PerNode: {cpu_nodes}}` on the attached
-  `gpu`.
+- `placement` is `Cpu`, or `{Gpu: {fast}}` or `{PerNode: {fast, cpu_nodes}}` on
+  the attached `gpu`; `fast` is a list of fast paths (graph.md, "Fast paths"),
+  empty for the exact picture.
 - An output's samples come back as objects: `outputs/<name>/rgb` and
   `outputs/<name>/alpha` for a picture, `/data` for a plane, `/sound`,
   `/bytes`, `/pxpl` for ink plates. A measurement is JSON in the report, its
