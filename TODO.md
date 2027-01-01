@@ -378,7 +378,7 @@ one that gains under a fifth is not built.
 | P2 | Photo, RAW, video while a control moves | The whole chain at the size shown | The chain at half or quarter size, settling to full when the hand stops | Fine detail while dragging; effects with a radius look a little different |
 | P3 | Clarity, dehaze, glow, blurs, denoise | Every pixel of every pass | The wide part worked out at a quarter size and laid back along edges | Slight halos at hard edges |
 | P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
-| P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | The last picture stretched, redrawn sharp when it stops | Soft while zooming |
+| P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | **Done, and no path of its own:** the last picture left on the device, pinned and stretched (graph.md, "A page that stays smooth"). A PDF or an SVG page takes 0.9 ms a frame on an RTX 5060 where drawing it takes 10 to 12 | Soft while zooming, clear past the picture's edge |
 | P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
 | P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | **Built** (`FastPath::HardwareEdges`): the hardware's answer as it is. A frame takes 15 to 27 % less on an RTX 5060 and 8 to 27 % on an M2 Pro, least where the meshes are all around the camera | A hair's width at edges: under 1 pixel in 1,000 off by more than 1/64 |
@@ -395,8 +395,9 @@ one that gains under a fifth is not built.
 | P19 | First use | Every shader before the first picture | The ones asked for, the rest as they come | A hitch the first time a tool is used |
 | P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
 
-Order: P8 is built, P1 and P9 were tried and are not. Next what pages need, P5, P6 and P19
-(documents, drawings, text, a fast first picture), then P2 (photos and video), P7, P18, P13.
+Order: P5 and P8 are done, P1 and P9 were tried and are not built. Next P7 (sprites and
+layers drawn by the card, for games and for a document of 50 layers on a Mac), then P6, after the
+exact edge area; P2 is a render's `scale` and meets the bar for photos; P18, P13.
 
 ### What is still missing
 
