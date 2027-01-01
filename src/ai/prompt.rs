@@ -55,12 +55,17 @@ use crate::request::Resampler;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptEncoder {
+    /// The encoder's file and where it runs.
     pub model: ModelRef,
+    /// The encoding the frame is moved into.
     pub model_space: ModelSpace,
     /// The image tensor, the encoder's only input.
     pub input: TensorSpec,
+    /// How samples are divided before `input`'s mean and std.
     pub scale: InputScale,
+    /// The grid the frame is resized onto.
     pub size: SegmentSize,
+    /// How the frame is placed on the grid.
     pub fit: SegmentFit,
     /// The kernel that takes the frame onto the grid. `Resampler::Ai` is
     /// refused.
@@ -88,17 +93,25 @@ pub struct PromptEncoder {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptDecoder {
+    /// The decoder's file and where it runs.
     pub model: ModelRef,
     /// The encoder this decoder was made with. An embedding records its
     /// encoder's identity; a decode against an embedding from another
     /// encoder is refused, since decoders of different encoders take tensors
     /// of the same shapes.
     pub encoder: ModelIdentity,
+    /// The name of the points input.
     pub point_coords: String,
+    /// The name of the point labels input.
     pub point_labels: String,
+    /// The name of the previous-logits input.
     pub mask_input: String,
+    /// The name of the input that says whether `mask_input` holds a previous
+    /// answer.
     pub has_mask_input: String,
+    /// The name of the masks output.
     pub masks: String,
+    /// The name of the predicted IoU output.
     pub iou_predictions: String,
 }
 
@@ -124,7 +137,9 @@ pub struct Prompt {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PromptPoint {
+    /// Where the click is, in fractions of the frame.
     pub at: Point,
+    /// Whether it is on the subject or off it.
     pub label: PointLabel,
 }
 
@@ -162,8 +177,11 @@ pub struct PromptSegmentRequest {
     /// Node binding takes it beside the request.
     #[serde(skip)]
     pub embedding: Option<Arc<PromptEmbedding>>,
+    /// The decoder, described.
     pub decoder: PromptDecoder,
+    /// What is being pointed at.
     pub prompt: Prompt,
+    /// Which candidate masks to return.
     pub candidates: Candidates,
     /// How the decoder's logits become `0..=1` (SAM: `Sigmoid`).
     pub activation: Activation,
@@ -173,6 +191,7 @@ pub struct PromptSegmentRequest {
     /// Report each plane's bounds at this threshold (`0 < t ≤ 1`), as
     /// `SegmentRequest::bounds_at` does.
     pub bounds_at: Option<f32>,
+    /// How each plane's PNG is compressed.
     pub png: PlanePng,
     /// Scoped threads for PIXL's own pixel work, `1..=1024`; every plane is
     /// bit-identical at any count.
@@ -203,6 +222,7 @@ pub struct PromptSegmentRequest {
 pub struct FedPoint {
     /// On the encoder's grid, in grid pixels.
     pub x: f32,
+    /// The point's row on the encoder's grid, in grid pixels.
     pub y: f32,
     /// 2 / 3 a box corner, 1 foreground, 0 background.
     pub label: f32,
@@ -224,6 +244,7 @@ pub struct PromptPlane {
     /// The logits over the grid pixels the frame covers, before the
     /// activation.
     pub raw_min: f32,
+    /// The highest decoder logit, as `raw_min` is the lowest.
     pub raw_max: f32,
     /// Samples clamped into `0..=1` after the activation and the upsample.
     pub clamped: u64,
@@ -232,7 +253,10 @@ pub struct PromptPlane {
     /// The decoder's raw answer for this candidate, `logits_width ×
     /// logits_height`, row by row: what `Prompt::mask_input` takes back.
     pub logits_width: u32,
+    /// Rows of `logits`.
     pub logits_height: u32,
+    /// The decoder's logits for this candidate, row by row, `logits_width ×
+    /// logits_height`.
     pub logits: Vec<f32>,
 }
 
@@ -244,6 +268,7 @@ pub struct PromptSegmentReport {
     pub planes: Vec<PromptPlane>,
     /// The embedding's frame: every plane's size.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
     /// The decoder that ran.
     pub model: ModelRan,
@@ -255,11 +280,13 @@ pub struct PromptSegmentReport {
     pub model_load_ms: u64,
     /// On a caller's `ModelSession`, how long the call waited for it.
     pub session_wait_ms: Option<u64>,
+    /// Running the decoder, in milliseconds.
     pub model_ms: u64,
     /// Activation, upsampling and encoding, every plane.
     pub planes_ms: u64,
     /// Every plane's size: the frame's, or `plane_longest`'s.
     pub plane_width: u32,
+    /// Every plane's height in pixels.
     pub plane_height: u32,
 }
 

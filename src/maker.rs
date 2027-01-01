@@ -36,20 +36,32 @@ use crate::time::{FrameRate, Time};
 #[serde(deny_unknown_fields)]
 pub enum Task {
     /// A picture for a `(width, height)` canvas, in pixels.
-    Picture { size: (u32, u32), form: Form },
+    Picture {
+        /// The canvas, `(width, height)` in pixels.
+        size: (u32, u32),
+        /// One part, or the maker's layers.
+        form: Form,
+    },
     /// Moving pictures, and their sound when the maker makes it.
     Video {
+        /// The canvas, `(width, height)` in pixels.
         size: (u32, u32),
+        /// How long the moving pictures last.
         duration: Time,
+        /// Frames per second.
         rate: FrameRate,
+        /// One part, or the maker's layers.
         form: Form,
     },
     /// Sound: speech, music, effects, or the stems of a reference.
     Sound {
+        /// How long the sound lasts.
         duration: Time,
         /// Frames a second.
         rate: u32,
+        /// Number of audio channels.
         channels: u16,
+        /// One part, or the maker's layers.
         form: Form,
     },
     /// Changes to the graph itself: curves, paths, text, notes, parameters.
@@ -76,10 +88,13 @@ pub enum WordsRole {
     Verbatim,
 }
 
+/// One text given to a maker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Words {
+    /// What the text is for.
     pub role: WordsRole,
+    /// The text itself.
     pub text: String,
 }
 
@@ -97,22 +112,31 @@ pub enum ReferenceRole {
 /// What a reference holds. A picture states its colour (ICC or CICP).
 #[derive(Clone)]
 pub enum Material {
+    /// A still picture.
     Picture(Arc<Image>),
+    /// Moving pictures, frame by frame.
     Video(Arc<dyn FrameProvider>),
+    /// Audio samples.
     Sound(Arc<AudioValue>),
 }
 
+/// One piece of material handed to a maker.
 #[derive(Clone)]
 pub struct Reference {
+    /// What the maker is to do with it.
     pub role: ReferenceRole,
+    /// The picture, video or sound itself.
     pub material: Material,
 }
 
 /// One question to a [`Maker`].
 #[derive(Clone)]
 pub struct Ask {
+    /// What is wanted, and its size or length.
     pub task: Task,
+    /// The texts, each with its role.
     pub words: Vec<Words>,
+    /// Material to work from; may be empty.
     pub references: Vec<Reference>,
     /// Passed on; no promise is made of the answer. `None` states no seed.
     pub seed: Option<u64>,
@@ -138,11 +162,17 @@ pub trait Maker: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
+    /// The maker's `id`.
     pub maker: String,
+    /// The maker's `version`.
     pub version: String,
+    /// The task it was asked.
     pub task: Task,
+    /// The texts it was given.
     pub words: Vec<Words>,
+    /// The seed it was given; `None` when none was stated.
     pub seed: Option<u64>,
+    /// The settings it was given.
     pub settings: serde_json::Value,
 }
 
@@ -156,23 +186,37 @@ pub struct Cover {
     /// Read only when the size it is drawn at is not its own, or `at` is not
     /// whole.
     pub resampler: Resampler,
+    /// How its colour mixes with what is under it.
     pub blend: Blend,
     /// `0..=1`, times the picture's own alpha.
     pub opacity: f32,
 }
 
+/// What one part of an answer holds.
 #[derive(Clone)]
 pub enum Content {
     /// Its colour stated by ICC or CICP, its alpha straight.
-    Picture { image: Arc<Image>, cover: Cover },
+    Picture {
+        /// The picture itself.
+        image: Arc<Image>,
+        /// Where it lies and how it covers.
+        cover: Cover,
+    },
     /// Its first frame plays at time 0 of the graph, and a render past its
     /// last is refused: retime it, or window it with a `Switch`.
     Video {
+        /// The frames, read as the graph is rendered.
         frames: Arc<dyn FrameProvider>,
+        /// Where they lie and how they cover.
         cover: Cover,
     },
     /// Its place in time is the sound's own `start`; `gain` is a factor.
-    Sound { sound: Arc<AudioValue>, gain: f32 },
+    Sound {
+        /// The samples, with their own start time.
+        sound: Arc<AudioValue>,
+        /// Multiplies the samples; 1.0 leaves them as they are.
+        gain: f32,
+    },
     /// Changes to the graph as the parts below this one left it.
     Edits(Vec<Edit>),
 }
@@ -180,14 +224,18 @@ pub enum Content {
 /// One layer of an answer.
 #[derive(Clone)]
 pub struct Part {
+    /// The layer's name, given to its node.
     pub name: String,
+    /// The picture, video, sound or edits.
     pub content: Content,
 }
 
 /// What a maker made, bottom first.
 #[derive(Clone)]
 pub struct Answer {
+    /// What made the parts.
     pub by: Provenance,
+    /// The layers, bottom first.
     pub parts: Vec<Part>,
 }
 
@@ -258,7 +306,9 @@ pub struct Over {
 /// An Audio node and the mix a sound joins it in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MixOver {
+    /// The Audio node a sound is laid over.
     pub uid: Uid,
+    /// The mix's channel count.
     pub channels: u16,
     /// Frames a second.
     pub rate: u32,
@@ -267,19 +317,24 @@ pub struct MixOver {
 /// Something a placed node reads by key.
 #[derive(Clone)]
 pub enum Supply {
+    /// A still picture.
     Still(Arc<Image>),
+    /// A source of video frames.
     Frames(Arc<dyn FrameProvider>),
+    /// A sound's samples.
     Sound(Arc<AudioValue>),
 }
 
 /// An answer as changes to a graph. Undo is what `apply_edits` returns.
 #[derive(Clone)]
 pub struct Placed {
+    /// The changes to apply to the graph, in order.
     pub edits: Vec<Edit>,
     /// What the new nodes read, by key.
     pub supplies: Vec<(String, Supply)>,
     /// Each picture, video and sound part's top node, bottom first.
     pub layers: Vec<(String, Uid)>,
+    /// What made the answer.
     pub by: Provenance,
 }
 

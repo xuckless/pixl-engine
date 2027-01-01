@@ -159,6 +159,7 @@ impl<'a> Cancel<'a> {
         counts: Counts::Plans,
     };
 
+    /// A view of the request's token, or of nothing when it has none.
     pub fn of(token: Option<&'a Arc<CancelToken>>) -> Self {
         Cancel {
             token,

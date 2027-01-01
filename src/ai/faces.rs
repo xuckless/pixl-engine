@@ -49,7 +49,9 @@ use crate::request::Resampler;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FaceDetector {
+    /// The detector's file and where it runs.
     pub model: ModelRef,
+    /// How its outputs are decoded.
     pub decoder: FaceDecoder,
     /// The space the frame is shown in; the landmark crops are read in it
     /// too, so with `ModelSpace::PixlRgb` here `landmarks` is refused (a
@@ -93,7 +95,9 @@ pub enum FaceDecoder {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FaceLandmarker {
+    /// The landmarker's file and where it runs.
     pub model: ModelRef,
+    /// How its input and outputs are laid out.
     pub decoder: LandmarkDecoder,
     /// The detection box, squared on its longer side, is scaled by this about
     /// its centre to make the crop: finite, `1..=4`. MediaPipe's is 1.5.
@@ -122,6 +126,7 @@ pub struct FaceReport {
     pub faces: Vec<Face>,
     /// The oriented (corrected) frame, which every coordinate is in.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
     /// The rectangle shown to the detector, in frame pixels.
     pub shown: crate::color::mask::MaskBounds,
@@ -136,19 +141,25 @@ pub struct FaceReport {
     pub blendshapes: Option<ModelRan>,
     /// The space the detector (and the crops) were shown, described.
     pub model_space: String,
+    /// The detector's square input side, in pixels.
     pub grid: u32,
     /// Where the shown rectangle sits on the grid.
     pub content: GridRect,
     /// Samples clipped into `0..=1` on the way to the detector.
     pub input_clipped: u64,
+    /// A grey frame was shown as three equal channels.
     pub grey_as_rgb: bool,
+    /// Decoding the source, in milliseconds.
     pub decode_ms: u64,
     /// Building every session this call built; 0 on callers' sessions.
     pub model_load_ms: u64,
     /// On callers' sessions, how long the call waited for them, summed.
     pub session_wait_ms: Option<u64>,
+    /// Running the detector, in milliseconds.
     pub detector_ms: u64,
+    /// Running the landmarker over every face, in milliseconds.
     pub landmarks_ms: u64,
+    /// Running the blendshape model over every face, in milliseconds.
     pub blendshapes_ms: u64,
 }
 
@@ -159,6 +170,7 @@ pub struct Face {
     /// `[x, y, width, height]` in frame pixels (pixel `k`'s centre at
     /// `k + ½`).
     pub bounds: [f32; 4],
+    /// The detector's confidence, `0..=1`.
     pub score: f32,
     /// YuNet's five points, in frame pixels, for an upright face: the
     /// image-left eye (the subject's right), the image-right eye, the nose
@@ -171,6 +183,7 @@ pub struct Face {
     /// 478 points, `[x, y, z]`: x and y in frame pixels, z the model's
     /// relative depth in the same pixel units (crop pixels × side / 256).
     pub landmarks: Option<Vec<[f32; 3]>>,
+    /// The face's parts as polygons; `None` without landmarks.
     pub outlines: Option<FaceOutlines>,
     /// All 52, in MediaPipe's order, each `0..=1` as the graph answers.
     pub blendshapes: Option<Vec<Blendshape>>,
@@ -180,8 +193,11 @@ pub struct Face {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FaceCrop {
+    /// The crop's centre `[x, y]` in frame pixels.
     pub centre: [f32; 2],
+    /// The side of the square crop, in frame pixels.
     pub side: f32,
+    /// Its turn in radians.
     pub rotation: f32,
 }
 
@@ -200,12 +216,14 @@ pub struct FaceOutlines {
     pub right_eye: Polygon,
     /// The subject's left brow.
     pub left_brow: Polygon,
+    /// The subject's right brow.
     pub right_brow: Polygon,
     /// Both lips: the outer ring and the inner, `EvenOdd`.
     pub lips: Polygon,
     /// The mouth's inside: the inner ring of the lips. An outline, not a
     /// teeth segmentation.
     pub inner_mouth: Polygon,
+    /// The outline of the face.
     pub oval: Polygon,
 }
 
@@ -215,6 +233,7 @@ pub struct FaceOutlines {
 pub struct Blendshape {
     /// MediaPipe's (ARKit's) name: `eyeBlinkLeft`, `jawOpen`, …
     pub name: String,
+    /// How strongly the expression shows, `0..=1`.
     pub score: f32,
 }
 
@@ -227,6 +246,7 @@ pub struct Blendshape {
 pub struct FacesFrame {
     /// As [`FaceRequest::region`].
     pub region: Option<Region>,
+    /// As `FaceRequest::detector`.
     pub detector: FaceDetector,
     /// As [`FaceRequest::landmarks`].
     pub landmarks: Option<FaceLandmarker>,

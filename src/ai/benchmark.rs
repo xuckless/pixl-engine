@@ -26,10 +26,12 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BenchmarkRequest {
+    /// The cases, measured in order; at least one.
     pub cases: Vec<BenchmarkCase>,
     /// Runs per case, `1..=1000`. The first is reported on its own (it
     /// carries provider-side compilation); the median is over the rest.
     pub repeats: u32,
+    /// What each case must stay within.
     pub budgets: Budgets,
     /// Stops the call when cancelled, from any thread: checked before each
     /// case, after its session loads and before each run, and a running
@@ -69,7 +71,9 @@ pub struct Budgets {
 pub struct BenchmarkCase {
     /// The caller's name for the case, echoed in its report.
     pub name: String,
+    /// The model, and where it runs.
     pub model: ModelRef,
+    /// What the model is fed.
     pub feed: BenchmarkFeed,
 }
 
@@ -83,9 +87,13 @@ pub enum BenchmarkFeed {
     /// would tile at — plus the conditioning the model takes, which must be
     /// `Stated` (there is no picture to measure noise on).
     Image {
+        /// How the image tensor is laid out and scaled.
         input: TensorSpec,
+        /// The image's width in pixels.
         width: u32,
+        /// The image's height in pixels.
         height: u32,
+        /// The model's other inputs.
         conditioning: Vec<Conditioning>,
     },
     /// Every input the model declares, at its declared shape, zero-filled.
@@ -98,7 +106,10 @@ pub enum BenchmarkFeed {
     /// must be stated as it is. A model input left out, an input the model
     /// lacks, another rank or another fixed dimension makes the case
     /// unrunnable, reported.
-    Shapes { inputs: Vec<FeedInput> },
+    Shapes {
+        /// Each of the model's inputs with its shape.
+        inputs: Vec<FeedInput>,
+    },
 }
 
 /// One input of a `BenchmarkFeed::Shapes` feed.
@@ -106,6 +117,7 @@ pub enum BenchmarkFeed {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FeedInput {
+    /// The input's name in the model.
     pub name: String,
     /// Every dimension, at least 1; at most 2²⁸ elements in all.
     pub shape: Vec<u32>,
@@ -115,6 +127,7 @@ pub struct FeedInput {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CaseReport {
+    /// The case's `name`, echoed.
     pub name: String,
     /// The case's model, as it was asked for.
     pub model: ModelRef,
@@ -130,6 +143,7 @@ pub struct CaseReport {
     /// one and the load got that far: a cold and a warm case side by side
     /// measure what the cache saves.
     pub coreml_cache: Option<crate::request::CoreMlCacheUse>,
+    /// The first run's time in milliseconds; `None` when it did not run.
     pub first_run_ms: Option<u64>,
     /// The median of the runs after the first (the slower of the middle
     /// two for an even count); `None` with one repeat.
@@ -161,6 +175,7 @@ pub struct CaseReport {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BenchmarkReport {
+    /// One report per case, in the order asked.
     pub cases: Vec<CaseReport>,
     /// The ONNX Runtime release that ran the ONNX cases; `None` when there
     /// were none.

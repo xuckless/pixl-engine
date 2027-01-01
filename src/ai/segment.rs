@@ -35,7 +35,9 @@ use crate::request::{PngCompression, PngFilter, Resampler};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlanePng {
+    /// How hard deflate works.
     pub compression: PngCompression,
+    /// The scanline filter.
     pub filter: PngFilter,
 }
 
@@ -62,12 +64,17 @@ pub enum Segmenter {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ClassSegmenter {
+    /// The model file and where it runs.
     pub model: ModelRef,
+    /// The encoding the frame is moved into.
     pub model_space: ModelSpace,
     /// The image tensor, the model's only input.
     pub input: TensorSpec,
+    /// How samples are divided before `input`'s mean and std.
     pub scale: InputScale,
+    /// The grid the frame is resized onto.
     pub size: SegmentSize,
+    /// How the frame is placed on the grid.
     pub fit: SegmentFit,
     /// The kernel that takes the frame onto the grid. `Resampler::Ai` is
     /// refused.
@@ -97,12 +104,22 @@ pub enum InputScale {
 pub enum SegmentSize {
     /// Exactly `width × height` (`8..=8192` each), as a fixed-shape export
     /// takes.
-    Fixed { width: u32, height: u32 },
+    Fixed {
+        /// Grid width in pixels, 8..=8192.
+        width: u32,
+        /// Grid height in pixels, 8..=8192.
+        height: u32,
+    },
     /// The frame scaled so its longer side is `longest` (`8..=8192`), the
     /// shorter `round(side × longest / longer)`; the grid is each side rounded
     /// up to a multiple of `multiple` (`1..=longest`). For a model with
     /// dynamic spatial dimensions.
-    LongestSide { longest: u32, multiple: u32 },
+    LongestSide {
+        /// The longer side's length in pixels, 8..=8192.
+        longest: u32,
+        /// Each side is rounded up to a multiple of this, `1..=longest`.
+        multiple: u32,
+    },
 }
 
 /// How the frame is placed on the grid.
@@ -118,7 +135,13 @@ pub enum SegmentFit {
     /// at least one pixel), placed at `anchor`, the rest filled with `fill`
     /// — in the values the model is shown after `scale`, before the tensor's
     /// mean and std.
-    Letterbox { fill: Rgb, anchor: LetterboxAnchor },
+    Letterbox {
+        /// The colour of the spare grid, in the values shown to the model
+        /// after `scale`.
+        fill: Rgb,
+        /// Where the frame sits.
+        anchor: LetterboxAnchor,
+    },
 }
 
 /// Where a letterboxed frame sits on the grid.
@@ -144,6 +167,7 @@ pub struct PlaneSource {
     pub tensor: String,
     /// Where its class axis sits.
     pub layout: TensorLayout,
+    /// How the tensor's values become `0..=1`.
     pub activation: Activation,
     /// What the planes' values measure, stated by the caller and echoed on
     /// every [`SegmentPlane`] it gives. A depth model's answer is `Depth` or
@@ -230,7 +254,10 @@ pub enum Activation {
 pub enum PlaneUpsample {
     /// Resampled with `kernel` (`Resampler::Ai` refused). A kernel that
     /// rings (`CatmullRom`, `Lanczos3`) is clamped into `0..=1` and counted.
-    Resample { kernel: Resampler },
+    Resample {
+        /// The resampling kernel; `Ai` is refused.
+        kernel: Resampler,
+    },
     /// He & Sun's fast guided filter: on the grid, over the frame's part of
     /// it, `a` and `b` of the guided filter of the plane by the luminance the
     /// model was shown (BT.709 on the model-space values, before `scale`),
@@ -241,7 +268,13 @@ pub enum PlaneUpsample {
     /// `Y` the frame's own full-resolution luminance — so the plane's edges
     /// land on the frame's edges instead of the grid's. Clamped into `0..=1`
     /// and counted.
-    Guided { radius: f32, epsilon: f32 },
+    Guided {
+        /// Box radius as a fraction of the grid content's shorter side, above
+        /// 0 and at most 0.25.
+        radius: f32,
+        /// Regularisation in luminance squared, above 0.
+        epsilon: f32,
+    },
 }
 
 /// What a segmentation found, and how.
@@ -252,6 +285,7 @@ pub struct SegmentReport {
     pub planes: Vec<SegmentPlane>,
     /// The oriented frame: every plane's size.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
     /// The model that ran.
     pub model: ModelRan,
@@ -259,6 +293,7 @@ pub struct SegmentReport {
     pub model_space: String,
     /// The grid the model was shown.
     pub grid_width: u32,
+    /// The grid's height in pixels.
     pub grid_height: u32,
     /// Where the frame sits on that grid (the whole grid for `Stretch`).
     pub content: GridRect,
@@ -269,17 +304,20 @@ pub struct SegmentReport {
     pub input_divisor: Option<f32>,
     /// A grey frame shown as three equal channels.
     pub grey_as_rgb: bool,
+    /// Decoding the source, in milliseconds.
     pub decode_ms: u64,
     /// Building the session, provider compilation included; 0 on a caller's
     /// `ModelSession`.
     pub model_load_ms: u64,
     /// On a caller's `ModelSession`, how long the call waited for it.
     pub session_wait_ms: Option<u64>,
+    /// Running the model, in milliseconds.
     pub model_ms: u64,
     /// Activation, upsampling and encoding, every plane.
     pub planes_ms: u64,
     /// Every plane's size: the frame's, or `plane_longest`'s.
     pub plane_width: u32,
+    /// Every plane's height in pixels.
     pub plane_height: u32,
     /// The rectangle of the frame the model was shown, in frame pixels: the
     /// request's `region`, or the whole frame.
@@ -294,9 +332,13 @@ pub struct SegmentReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct GridRect {
+    /// Left edge, in grid pixels.
     pub x: u32,
+    /// Top edge, in grid pixels.
     pub y: u32,
+    /// Width, in grid pixels.
     pub width: u32,
+    /// Height, in grid pixels.
     pub height: u32,
 }
 
@@ -304,7 +346,9 @@ pub struct GridRect {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SegmentPlane {
+    /// The requested plane's name.
     pub name: String,
+    /// The output tensor it came from.
     pub tensor: String,
     /// The request's [`PlaneName::indices`], echoed.
     pub indices: Vec<u32>,
@@ -318,6 +362,8 @@ pub struct SegmentPlane {
     /// The tensor's values over the grid pixels the frame covers, before
     /// the activation.
     pub raw_min: f32,
+    /// The highest tensor value over the grid pixels the frame covers, before
+    /// the activation.
     pub raw_max: f32,
     /// Samples clamped into `0..=1` after the activation and the upsample.
     pub clamped: u64,
@@ -338,6 +384,7 @@ pub struct SegmentPlane {
 pub struct SegmentFrame {
     /// As [`SegmentRequest::region`].
     pub region: Option<crate::framing::Region>,
+    /// The model that segments.
     pub segmenter: Segmenter,
     /// As [`SegmentRequest::upsample`].
     pub upsample: PlaneUpsample,

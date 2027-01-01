@@ -16,7 +16,9 @@ use crate::framing::{Framing, Region};
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Source {
+    /// A file on this machine, by path.
     Path(String),
+    /// The whole file, already in memory.
     Bytes(Vec<u8>),
 }
 
@@ -24,7 +26,9 @@ pub enum Source {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Sink {
+    /// Write the file at this path, atomically.
     Path(String),
+    /// Return the bytes in the report rather than writing a file.
     Bytes,
 }
 
@@ -33,12 +37,17 @@ pub enum Sink {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum InputFormat {
+    /// JPEG.
     Jpeg,
+    /// PNG.
     Png,
     /// HEIF family: HEIC (HEVC) and AVIF (AV1) both land here.
     Heif,
+    /// JPEG XL.
     Jxl,
+    /// TIFF.
     Tiff,
+    /// WebP.
     WebP,
     /// A Photoshop document (PSD 8BPS version 1, or PSB version 2, 8-bit).
     /// PIXL reads the layered document composited, or its merged image
@@ -77,7 +86,9 @@ impl InputFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Depth {
+    /// 8-bit unsigned integers.
     Eight,
+    /// 16-bit unsigned integers, `0..=65535` full scale.
     Sixteen,
     /// 32-bit IEEE float, native-endian inside PIXL, **unbounded**: `1.0` is
     /// the nominal top of the encoding, and values above it (highlights) and
@@ -111,18 +122,34 @@ impl Depth {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum Resize {
+    /// Keep the source's size.
     None,
-    Exact { width: u32, height: u32 },
-    Scale { factor: f32 },
+    /// Resize to exactly this size, ignoring the aspect ratio. A zero side is
+    /// refused by `resize`.
+    Exact {
+        /// Output width in pixels, at least 1.
+        width: u32,
+        /// Output height in pixels, at least 1.
+        height: u32,
+    },
+    /// Multiply both sides by one factor, each rounded and at least 1 pixel.
+    Scale {
+        /// Positive and finite; refused by `resize.factor` otherwise.
+        factor: f32,
+    },
 }
 
 /// Resampling kernel. Ignored when `Resize::None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Resampler {
+    /// Nearest neighbour: each output pixel takes one source pixel.
     Nearest,
+    /// Bilinear (triangle) filter.
     Bilinear,
+    /// Catmull-Rom cubic.
     CatmullRom,
+    /// Lanczos with a radius of three lobes.
     Lanczos3,
     /// The generative upscaler: a caller-supplied super-resolution model named
     /// in [`ConvertRequest::upscaler`]. An ONNX model needs the `enhance` build
@@ -138,13 +165,16 @@ pub enum Resampler {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum ExecutionProvider {
+    /// ONNX Runtime's CPU kernels.
     Cpu,
     /// Apple CoreML (macOS, iOS). Needs an ONNX Runtime built with it. The
     /// options are CoreML's own, stated rather than left to ONNX Runtime's
     /// defaults, because they decide precision: the Neural Engine computes in
     /// 16-bit floats, and so may the GPU with `low_precision_gpu`.
     CoreMl {
+        /// Which compute units may run the model.
         units: CoreMlUnits,
+        /// The model format CoreML compiles.
         format: CoreMlFormat,
         /// Only hand CoreML the parts of the graph with static input shapes
         /// (the rest run on ONNX Runtime's CPU kernels).
@@ -160,10 +190,12 @@ pub enum ExecutionProvider {
     },
     /// NVIDIA CUDA, on the numbered device.
     Cuda {
+        /// The device's index, from 0.
         device: u32,
     },
     /// DirectML (Windows), on the numbered adapter.
     DirectMl {
+        /// The adapter's index, from 0.
         device: u32,
     },
 }
@@ -223,9 +255,13 @@ pub struct CoreMlCacheUse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum CoreMlUnits {
+    /// Every unit CoreML has: CPU, GPU and Neural Engine.
     All,
+    /// The CPU and the Neural Engine, never the GPU.
     CpuAndNeuralEngine,
+    /// The CPU and the GPU, never the Neural Engine.
     CpuAndGpu,
+    /// The CPU alone.
     CpuOnly,
 }
 
@@ -264,11 +300,14 @@ pub enum AlphaUpscale {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct UpscalerRef {
+    /// The model file and how its session is made.
     pub model: crate::ai::ModelRef,
     /// The encoding pixels are in when the model sees them: `Srgb`
     /// (`PixlRgb` is refused by this field).
     pub model_space: crate::ai::ModelSpace,
+    /// How the input tensor is laid out and scaled.
     pub input: crate::ai::TensorSpec,
+    /// How the output tensor is laid out and scaled.
     pub output: crate::ai::TensorSpec,
     /// The factor the model was trained at: 2, 3 or 4. Verified against what
     /// the model actually produces.
@@ -279,6 +318,7 @@ pub struct UpscalerRef {
     /// resample the model's output to the target with this kernel. `None`
     /// makes any mismatch an `InvalidRequest`.
     pub then: Option<Resampler>,
+    /// What happens to an alpha channel.
     pub alpha: AlphaUpscale,
 }
 
@@ -389,7 +429,12 @@ pub enum ChromaUpsample {
     /// error beside the edge fell to under a quarter of the triangle
     /// filter's; on the textured fixture at q75, radius 2 with ε 1e-3 cost
     /// 0.8 dB against it.
-    LumaGuided { radius: u32, epsilon: f32 },
+    LumaGuided {
+        /// Box radius in chroma samples, 1–256.
+        radius: u32,
+        /// Regulariser in (luma / 255)², positive and finite.
+        epsilon: f32,
+    },
 }
 
 /// An explicit pixel conversion applied after resizing. `None` on a field means
@@ -399,12 +444,14 @@ pub enum ChromaUpsample {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PixelSpec {
+    /// The output's sample depth. `None` keeps the decoded depth.
     pub depth: Option<Depth>,
     /// 1 = grey, 2 = grey+alpha, 3 = RGB, 4 = RGBA.
     pub channels: Option<u8>,
 }
 
 impl PixelSpec {
+    /// Leaves depth and channel count as they are.
     pub fn keep() -> Self {
         PixelSpec {
             depth: None,
@@ -461,6 +508,7 @@ pub enum RawMode {
         /// Apply the sRGB transfer curve. Off leaves the output in linear light,
         /// which is the better input to a colour-managed conversion.
         srgb_gamma: bool,
+        /// How much of the sensor area is rendered.
         crop: DngCrop,
         /// One output pixel per photosite, or one per colour filter array
         /// cell ([`RawResolution`]). `Cell` replaces the demosaic, so it
@@ -524,8 +572,11 @@ pub enum RawMode {
     /// colour matrix, data that is not a colour filter array; `Unsupported`:
     /// a red-green-blue filter array that is neither Bayer nor X-Trans.
     Scene {
+        /// The white the frame is balanced for.
         white_balance: RawWhiteBalance,
+        /// What happens to photosites at sensor clip.
         highlights: Highlights,
+        /// How much of the sensor area is rendered.
         crop: DngCrop,
         /// The wavelet noise reduction a grade's `GradeOp::Denoise` runs,
         /// here on the scene-linear frame straight after the demosaic (and
@@ -582,7 +633,9 @@ pub enum RawMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DngOpcodes {
+    /// Whether OpcodeList1, on the stored raw image, runs.
     pub list1: OpcodeUse,
+    /// Whether OpcodeList2, on linear reference values, runs.
     pub list2: OpcodeUse,
 }
 
@@ -668,13 +721,17 @@ pub struct DngOpcodeLine {
     pub list: u8,
     /// Its place in the list, from 0.
     pub index: u32,
+    /// The opcode's number in the DNG specification.
     pub id: u32,
     /// The specification's name, `"GainMap"`, or `"opcode 99"`.
     pub name: String,
     /// The file's flags: the opcode may be left out, and a preview may skip
     /// it.
     pub optional: bool,
+    /// The file's flag that a preview may skip it; PIXL reports it and
+    /// ignores it.
     pub preview_may_skip: bool,
+    /// Whether the develop ran it.
     pub ran: bool,
     /// What it did (`"gains 1.004..4.683 over 3 145 728 samples"`), or why
     /// it did not run.
@@ -875,7 +932,10 @@ pub enum CameraColour {
     /// the version does not hold is refused by `raw.colour`, naming it; it is
     /// never developed with another colour in its place. A version this
     /// engine does not have is refused by `raw.colour.version`.
-    Pixl { version: u32 },
+    Pixl {
+        /// A version of PIXL's camera database that this engine holds.
+        version: u32,
+    },
     /// A DNG camera profile (`.dcp`, E21), read by `read_camera_profile`
     /// and stated whole: its matrices as `Stated` takes them (with the
     /// file's own AnalogBalance), and its HueSatMap, LookTable and tone
@@ -966,30 +1026,52 @@ pub enum ProfileLight {
     /// No light stated: allowed only for a profile's one calibration,
     /// which then stands at 6500 K (as a DNG's lone unknown one does).
     Unknown,
+    /// EXIF Daylight, 5500 K.
     Daylight,
+    /// EXIF Fluorescent, 4150 K.
     Fluorescent,
+    /// EXIF Tungsten (incandescent), 2850 K.
     Tungsten,
+    /// EXIF Flash, 5500 K.
     Flash,
+    /// EXIF fine weather, 5500 K.
     FineWeather,
+    /// EXIF cloudy weather, 6500 K.
     CloudyWeather,
+    /// EXIF shade, 7500 K.
     Shade,
+    /// EXIF daylight fluorescent (5700–7100 K), taken as 6400 K.
     DaylightFluorescent,
+    /// EXIF day white fluorescent (4600–5500 K), taken as 5050 K.
     DaylightWhiteFluorescent,
+    /// EXIF cool white fluorescent (3800–4500 K), taken as 4150 K.
     CoolWhiteFluorescent,
+    /// EXIF white fluorescent (3250–3800 K), taken as 3525 K.
     WhiteFluorescent,
+    /// EXIF warm white fluorescent (2600–3250 K), taken as 2925 K.
     WarmWhiteFluorescent,
+    /// CIE illuminant A, 2850 K.
     A,
+    /// CIE illuminant B, 5500 K.
     B,
+    /// CIE illuminant C, 6500 K.
     C,
+    /// CIE D55, 5500 K.
     D55,
+    /// CIE D65, 6500 K.
     D65,
+    /// CIE D75, 7500 K.
     D75,
+    /// CIE D50, 5000 K.
     D50,
+    /// ISO studio tungsten, 3200 K.
     IsoStudioTungsten,
     /// DNG 1.6's IlluminantData: a light by its CIE 1931 chromaticity, at
     /// the temperature that white names (`x, y > 0`, `x + y < 1`).
     Chromaticity {
+        /// CIE 1931 `x`, above 0.
         x: f64,
+        /// CIE 1931 `y`, above 0, with `x + y` below 1.
         y: f64,
     },
 }
@@ -1093,7 +1175,11 @@ pub enum AvifTiling {
     /// libheif's default returns the missing tiles green). libavif and
     /// libheif 1.23 read the same file whole. Tiles of 2048 or more keep
     /// the count low and cost almost nothing in size.
-    Grid { tile: u32 },
+    Grid {
+        /// The side of each square tile in pixels, 64 to `AVIF_TILE_MAX`;
+        /// refused by `encode.tiling.tile`.
+        tile: u32,
+    },
 }
 
 /// Chroma sampling for the HEIF-family encoders.
@@ -1174,8 +1260,11 @@ impl YCbCrMatrix {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PngCompression {
+    /// The quickest deflate, largest file.
     Fast,
+    /// The middle setting between speed and size.
     Balanced,
+    /// The smallest file, slowest.
     Best,
 }
 
@@ -1183,11 +1272,18 @@ pub enum PngCompression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PngFilter {
+    /// PNG filter type None.
     NoFilter,
+    /// PNG filter type Sub: the difference from the pixel to the left.
     Sub,
+    /// PNG filter type Up: the difference from the pixel above.
     Up,
+    /// PNG filter type Average: the difference from the mean of left and
+    /// above.
     Average,
+    /// PNG filter type Paeth.
     Paeth,
+    /// The filter chosen scanline by scanline.
     Adaptive,
 }
 
@@ -1208,6 +1304,7 @@ pub enum TiffCompression {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum DngCompression {
+    /// Samples stored as they are.
     Uncompressed,
     /// Lossless JPEG-92 — what Adobe's converter and DNGLab emit.
     Lossless,
@@ -1227,7 +1324,10 @@ pub enum DngCompression {
     /// does not read it (PIXL's own DNG reader does). `Encode::Dng`'s
     /// predictor is unused here, still held to 1–7 as under `Uncompressed`.
     JxlLossless {
+        /// libjxl's effort, 2–9.
         effort: u8,
+        /// The row and column interleave factor: 1, or the filter array's
+        /// repeat.
         interleave: u8,
     },
 }
@@ -1240,7 +1340,10 @@ pub enum LinearDngCompression {
     /// 16-bit integers or 32-bit floats as they are.
     Uncompressed,
     /// Lossless JPEG with `predictor` (1–7), three components: 16-bit only.
-    Lossless { predictor: u8 },
+    Lossless {
+        /// The lossless JPEG predictor, 1–7.
+        predictor: u8,
+    },
     /// Deflate with the floating-point predictor (TIFF Technical Note 3):
     /// 32-bit floats only.
     Deflate,
@@ -1270,23 +1373,39 @@ pub enum Encode {
     /// JXL VarDCT. `distance` is butteraugli distance: 0.0 = mathematically
     /// lossless, 1.0 = visually lossless, higher = smaller. Range 0.0–25.0.
     JxlLossy {
+        /// Butteraugli distance, 0.0–25.0; refused by `encode.distance`
+        /// outside it.
         distance: f32,
+        /// libjxl's effort, 1–9: higher is slower and usually smaller.
         effort: u8,
+        /// The encoder's own threads, 1–1024.
         threads: u32,
     },
     /// JXL Modular, mathematically lossless.
-    JxlLossless { effort: u8, threads: u32 },
+    JxlLossless {
+        /// libjxl's effort, 1–9.
+        effort: u8,
+        /// The encoder's own threads, 1–1024.
+        threads: u32,
+    },
     /// Bit-exact JPEG-to-JXL repack. Requires `InputFormat::Jpeg`, no resize and
     /// no pixel conversion. The original JPEG can be reconstructed byte-for-byte,
     /// and all of its APPn metadata rides along inside the container.
-    JxlJpegRepack { effort: u8, threads: u32 },
+    JxlJpegRepack {
+        /// libjxl's effort, 1–9.
+        effort: u8,
+        /// The encoder's own threads, 1–1024.
+        threads: u32,
+    },
     /// Recover the original JPEG from a JXL that was made by the repack above.
     /// Byte-for-byte exact, and only possible when the JXL carries JPEG
     /// reconstruction data — otherwise use `Jpeg` to re-encode the pixels.
     JpegFromJxl,
     /// Baseline JPEG via libjpeg-turbo. 8-bit only.
     Jpeg {
+        /// libjpeg quality, 1–100; higher keeps more.
         quality: u8,
+        /// How chroma is sampled.
         subsampling: Subsampling,
         /// Optimise Huffman tables — smaller output, slower encode, same pixels.
         optimize: bool,
@@ -1297,15 +1416,21 @@ pub enum Encode {
     },
     /// PNG. Always lossless. 8- or 16-bit, 1–4 channels.
     Png {
+        /// How hard deflate works.
         compression: PngCompression,
+        /// The scanline filter.
         filter: PngFilter,
     },
     /// AVIF via libheif's AV1 encoder. The one HEIF-family export: HEIC
     /// (HEVC) is read but not written.
     Avif {
+        /// Quality, 1–100; higher keeps more.
         quality: u8,
+        /// Encode losslessly. The tune must then allow it.
         lossless: bool,
+        /// Bits per coded sample: 8, 10 or 12.
         bit_depth: u8,
+        /// How chroma is sampled.
         chroma: Chroma,
         /// 0 = slowest and smallest, 9 = fastest. Quality is set by `quality`.
         speed: u8,
@@ -1325,21 +1450,30 @@ pub enum Encode {
         tiling: AvifTiling,
     },
     /// TIFF. Always lossless. 8- or 16-bit, 1–4 channels.
-    Tiff { compression: TiffCompression },
+    Tiff {
+        /// How the pixel data is compressed.
+        compression: TiffCompression,
+    },
     /// WebP. 8-bit only, and no dimension may exceed 16383.
     WebP {
+        /// Quality, 1–100; higher keeps more.
         quality: u8,
+        /// Use WebP's lossless coding.
         lossless: bool,
         /// 0 = fastest, 6 = smallest. Quality is set by `quality`.
         method: u8,
     },
     /// DNG from a RAW source. Requires `InputFormat::Raw`.
     Dng {
+        /// How the raw samples are stored.
         compression: DngCompression,
         /// Embed the original RAW file (compressed) inside the DNG.
         embed_original: bool,
+        /// Also write a 1024-pixel JPEG preview of the develop.
         preview: bool,
+        /// Also write a 256-pixel thumbnail of the develop.
         thumbnail: bool,
+        /// How much of the sensor area is stored.
         crop: DngCrop,
         /// Scale black/white levels to the full range of the sample type.
         apply_scaling: bool,
@@ -1361,7 +1495,10 @@ pub enum Encode {
     /// profile or tone curve: the renderer's own look applies. A float
     /// frame whose largest value is `m > 1` is stored divided by `2^k`,
     /// `k = ⌈log₂ m⌉` (exact), with BaselineExposure `+k`.
-    LinearDng { compression: LinearDngCompression },
+    LinearDng {
+        /// How the samples are stored.
+        compression: LinearDngCompression,
+    },
     /// Raw samples and no container, for a host that hands them straight to a
     /// display surface — a preview frame without a PNG encode and decode.
     /// `Sink::Bytes` only: a file on disk would outlive its colour
@@ -1370,7 +1507,10 @@ pub enum Encode {
     /// samples are interleaved, little-endian, rows packed, with the
     /// buffer's channels (1–4, as `pixel.channels` makes them), in the
     /// output's own encoding: PQ pixels are the PQ signal.
-    Pixels { sample: PixelSample },
+    Pixels {
+        /// The sample type, which must agree with the buffer's depth.
+        sample: PixelSample,
+    },
     /// PIXL's master cache (Pass 76): the master after the optics — the
     /// source decoded, its gain map applied, turned upright, through the
     /// enhance chain and the lens — as a lossless float JPEG XL (linear
@@ -1387,7 +1527,12 @@ pub enum Encode {
     /// resize, overlays, output sharpening, an inspection, a measurement.
     /// `effort` 1–9 is libjxl's (1 is the fastest and, for these floats,
     /// as small as any); `threads` are its own.
-    MasterCache { effort: u8, threads: u32 },
+    MasterCache {
+        /// libjxl's effort, 1–9.
+        effort: u8,
+        /// The encoder's own threads, 1–1024.
+        threads: u32,
+    },
 }
 
 /// How a [`Encode::Pixels`] sample is stored. It must agree with the
@@ -1396,11 +1541,14 @@ pub enum Encode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PixelSample {
+    /// 8-bit unsigned.
     U8,
+    /// 16-bit unsigned.
     U16,
     /// IEEE half precision, rounded to nearest from the f32 buffer (what a
     /// float16 display surface takes); beyond ±65504 a sample becomes ±∞.
     F16,
+    /// 32-bit IEEE float, as the buffer holds it.
     F32,
 }
 
@@ -1605,10 +1753,12 @@ impl Encode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MetadataPolicy {
+    /// Carry the EXIF block.
     pub exif: bool,
     /// Covers the ICC profile, CICP code points and luminance signalling — they
     /// all answer the same question about the pixels, so they travel together.
     pub icc: bool,
+    /// Carry the XMP packet.
     pub xmp: bool,
     /// IPTC-IIM. Carried by JPEG, TIFF and the HEIF family; the other sinks have
     /// no standard place for it and report `iptc: false`.
@@ -1616,6 +1766,7 @@ pub struct MetadataPolicy {
 }
 
 impl MetadataPolicy {
+    /// Carry every block the sink has a place for.
     pub fn preserve_all() -> Self {
         MetadataPolicy {
             exif: true,
@@ -1625,6 +1776,7 @@ impl MetadataPolicy {
         }
     }
 
+    /// Carry no metadata at all.
     pub fn strip_all() -> Self {
         MetadataPolicy {
             exif: false,
@@ -1661,7 +1813,10 @@ pub enum Dither {
     /// The seed is the caller's: a non-reproducible conversion is not something
     /// this engine ships, and "the engine picks a seed" would be a decision.
     /// Alpha is never dithered — it is not colour.
-    TriangularNoise { seed: u64 },
+    TriangularNoise {
+        /// Seeds the noise; the same seed gives the same bytes.
+        seed: u64,
+    },
 }
 
 /// How far a JPEG's decode reduces it ([`ConvertRequest::decode_reduce`]):
@@ -1701,13 +1856,21 @@ impl DecodeReduce {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConvertRequest {
+    /// Where the input bytes come from.
     pub source: Source,
+    /// Where the output goes.
     pub sink: Sink,
+    /// The decoder to use.
     pub input: InputFormat,
+    /// The output size.
     pub resize: Resize,
+    /// The kernel or model that resizes.
     pub resampler: Resampler,
+    /// Output sample depth and channel count.
     pub pixel: PixelSpec,
+    /// The output format and its settings.
     pub encode: Encode,
+    /// Which metadata blocks reach the output.
     pub metadata: MetadataPolicy,
     /// What to do about colour. See [`ColorPolicy`].
     pub color: ColorPolicy,
@@ -1880,9 +2043,11 @@ pub struct SdrRendition {
     /// What SDR white stands for, in cd/m²: 100 for a reference display, 203
     /// for BT.2408's graphics white.
     pub target_peak_nits: f32,
+    /// What happens to colours outside `to`.
     pub gamut: GamutMap,
     /// Intent for the final move into `to`.
     pub intent: RenderingIntent,
+    /// Map the working space's black to `to`'s black.
     pub black_point_compensation: bool,
     /// A look for the SDR rendition only (Lightroom's "Preview for SDR
     /// display"): run after the operator on display-referred values — the
@@ -1917,12 +2082,20 @@ pub enum Inspect {
     /// request states — so what a host overlays is what the grade used.
     /// Any colour policy (0.21.0, E39): under a `ToneMap` the layer's input
     /// is the tone-mapped picture, and so is what a range mask keys on.
-    LayerMask { layer: u32 },
+    LayerMask {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+    },
     /// The coverage of the `group`-th `GradeOp::Masked` in
     /// `grade.layers[layer]`, counted in evaluation order: stage by stage,
     /// operation by operation, on the group's input. Any colour policy, as
     /// `LayerMask`.
-    GroupMask { layer: u32, group: u32 },
+    GroupMask {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+        /// Index of the masked group within that layer, from 0.
+        group: u32,
+    },
     /// The key of the `qualifier`-th `GradeOp::Qualifier` in
     /// `grade.layers[layer]` (0.21.0, E77), wherever it sits: counted in
     /// evaluation order, stage by stage, operation by operation, a masked
@@ -1936,7 +2109,12 @@ pub enum Inspect {
     /// qualifier inside a group that selects nothing, or in a layer that is
     /// off, is still keyed for the plane (on a copy; the picture is not
     /// touched). Refused by `inspect.qualifier` past the layer's count.
-    QualifierKey { layer: u32, qualifier: u32 },
+    QualifierKey {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+        /// Index of the qualifier within that layer, from 0.
+        qualifier: u32,
+    },
     /// Where the HDR picture sits above its white: per pixel
     /// `clamp(log2(Y / white) / stops, 0, 1)`, measured on the pixels the
     /// HDR egress produces — after the grade, framing, the resize and the
@@ -1948,7 +2126,11 @@ pub enum Inspect {
     /// `Expand`, or a `ToneMap` into an HDR space (whose white is its peak,
     /// so the plane is 0 there). The sink is given the HDR picture, so it
     /// must be able to carry PQ/HLG; the plane is the `inspect` output.
-    Headroom { stops: f32 },
+    Headroom {
+        /// Stops above white that read as 1.0; positive and finite, refused
+        /// by `inspect.stops`.
+        stops: f32,
+    },
     /// The grade's input itself (Pass 116b), the frame a host uploads as a
     /// [`crate::GpuFrame`]: the working buffer as the grade would receive it
     /// (linear PixlRGB, unclipped, after the ingest, the lens, the retouch
@@ -1990,9 +2172,13 @@ pub enum Inspect {
     /// say about light above white. PIXL decides no threshold: the host
     /// draws the warning where the plane passes its own.
     GamutWarning {
+        /// The output device's profile to proof against.
         to: ColorSpaceRef,
+        /// The rendering intent into `to`.
         intent: RenderingIntent,
+        /// Map black to black on the way into `to`.
         black_point_compensation: bool,
+        /// The ΔE00 that reads as 1.0 in the plane; positive.
         scale: f32,
     },
     /// The picture as the request renders it, and one mask's plane beside
@@ -2007,7 +2193,12 @@ pub enum Inspect {
     /// inspection would be (no grade, no such layer or mask, by
     /// `inspect.mask` and its fields), on the GPU (by `inspect`: it runs no
     /// masks), with `Resampler::Ai`, and wherever a grade itself is.
-    Beside { mask: MaskProbe, depth: Depth },
+    Beside {
+        /// Which plane of the grade to return.
+        mask: MaskProbe,
+        /// The sample depth the plane is rounded to.
+        depth: Depth,
+    },
 }
 
 /// Which plane of a grade [`Inspect::Beside`] returns: the plane the
@@ -2017,11 +2208,24 @@ pub enum Inspect {
 #[serde(deny_unknown_fields)]
 pub enum MaskProbe {
     /// As [`Inspect::LayerMask`].
-    LayerMask { layer: u32 },
+    LayerMask {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+    },
     /// As [`Inspect::GroupMask`].
-    GroupMask { layer: u32, group: u32 },
+    GroupMask {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+        /// Index of the masked group within that layer, from 0.
+        group: u32,
+    },
     /// As [`Inspect::QualifierKey`].
-    QualifierKey { layer: u32, qualifier: u32 },
+    QualifierKey {
+        /// Index into `grade.layers`, from 0.
+        layer: u32,
+        /// Index of the qualifier within that layer, from 0.
+        qualifier: u32,
+    },
 }
 
 impl MaskProbe {
@@ -2194,27 +2398,37 @@ impl LightLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LossReport {
+    /// Bits per sample of the source file.
     pub source_bits: u8,
+    /// Bits per sample written.
     pub output_bits: u8,
     /// Roundings to integer between decode and encode, not counting the
     /// encoder's own. 1 is the floor for any path that touches pixels; 0 means
     /// nothing was rounded (a bitstream copy, or a Preserve at the source depth).
     pub quantisations: u32,
+    /// The noise added before rounding.
     pub dither: Dither,
     /// Whether every pixel operation happened inside one `f32` excursion, so
     /// `quantisations` is 1 by construction.
     pub single_float_pass: bool,
+    /// The picture was resized.
     pub resampled: bool,
     /// How many times the picture was resampled through a geometric map
     /// between decode and the resize: a lens correction's warp and a
     /// straighten each count one. Each is a resample, not a rounding — both
     /// happen inside the one float pass.
     pub warps: u32,
+    /// The output has a different channel count from the decoded picture.
     pub channels_changed: bool,
+    /// The output holds fewer bits per sample than the source.
     pub depth_narrowed: bool,
+    /// The pixels were converted to another colour space or rendering.
     pub colour_transformed: bool,
+    /// A grade ran.
     pub graded: bool,
+    /// The encoder discards information.
     pub lossy_encoder: bool,
+    /// The encoder stores chroma below full resolution.
     pub chroma_subsampled: bool,
     /// Pixels were estimated beyond what the file determines: a
     /// reconstruction chose among the images the file allows (any
@@ -2261,6 +2475,7 @@ pub struct TranscodeReport {
     /// The output's dimensions, pixels. For `Encode::Dng`, the stored raw
     /// image.
     pub width: u32,
+    /// The output's height in pixels.
     pub height: u32,
     /// Channels per pixel of the output.
     pub channels: u8,
@@ -2314,8 +2529,11 @@ pub struct DngWritten {
     pub compression: String,
     /// The stored raw image, photosites (before its default crop).
     pub width: u32,
+    /// The stored height in photosites.
     pub height: u32,
+    /// 1 for a mosaic, 3 for LinearRaw.
     pub samples_per_pixel: u8,
+    /// Samples are floating point rather than integers.
     pub floating_point: bool,
     /// WhiteLevel, per sample (1.0 for floats, which state none).
     pub white_level: Vec<f32>,
@@ -2325,8 +2543,11 @@ pub struct DngWritten {
     pub baseline_exposure: f32,
     /// The colour matrices written, by illuminant (`"A"`, `"D65"`), in order.
     pub matrices: Vec<String>,
+    /// A JPEG preview was written.
     pub preview: bool,
+    /// A thumbnail was written.
     pub thumbnail: bool,
+    /// The original RAW file is embedded.
     pub original_embedded: bool,
     /// Whether the camera's MakerNote travels (as DNGPrivateData).
     pub maker_note: bool,
@@ -2486,19 +2707,28 @@ pub struct SourceInfo {
     pub format: String,
     /// The `InputFormat` to put in a request for this source.
     pub input: InputFormat,
+    /// Width in pixels of the frame `convert` decodes.
     pub width: u32,
+    /// Height in pixels of the frame `convert` decodes.
     pub height: u32,
+    /// Samples per pixel, 1–4.
     pub channels: u8,
     /// Storage depth of a decoded buffer.
     pub depth: Depth,
     /// Significant bits per sample in the file itself — 10 or 12 for a deep HEIF,
     /// where `depth` would say `Sixteen`.
     pub bits: u8,
+    /// The source's size, bytes.
     pub bytes: u64,
+    /// The file carries EXIF.
     pub has_exif: bool,
+    /// The file carries an ICC profile.
     pub has_icc: bool,
+    /// The file carries XMP.
     pub has_xmp: bool,
+    /// The file states its colour by CICP code points.
     pub has_cicp: bool,
+    /// The file carries IPTC-IIM.
     pub has_iptc: bool,
     /// Human-readable colour space description.
     pub color: String,

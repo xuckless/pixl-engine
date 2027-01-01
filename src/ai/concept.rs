@@ -58,6 +58,7 @@ use crate::framing::CropRect;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConceptTextEncoder {
+    /// The encoder's file and where it runs.
     pub model: ModelRef,
     /// CLIP's gzipped merges file, `bpe_simple_vocab_16e6.txt.gz`
     /// (SAM 3's `sam3/assets/`; sha256 `924691ac…6804a`).
@@ -82,7 +83,9 @@ pub struct ConceptTextEncoder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BoxLayout {
+    /// `[boxes, 1, 4]` and labels `[boxes, 1]`: SAM 3's own.
     SequenceFirst,
+    /// `[1, boxes, 4]` and labels `[1, boxes]`.
     BatchFirst,
 }
 
@@ -96,6 +99,7 @@ pub struct ExemplarInputs {
     /// 1 (true) for a positive exemplar, 0 (false) for a negative one, of
     /// the element type the model declares.
     pub labels: String,
+    /// Which axis comes first in the box and label tensors.
     pub layout: BoxLayout,
     /// A box-slot mask, `[1, K]`: 1 (true) where a slot is padding, of the
     /// element type the model declares. An export traced with a fixed number
@@ -118,6 +122,7 @@ pub struct ExemplarInputs {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConceptDecoder {
+    /// The decoder's file and where it runs.
     pub model: ModelRef,
     /// The image encoder this decoder was made with, as
     /// `PromptDecoder::encoder`.
@@ -146,6 +151,8 @@ pub struct ConceptDecoder {
 pub struct ConceptExemplar {
     /// In fractions of the frame, inside `0..=1` and not empty.
     pub rect: CropRect,
+    /// True when the box holds an instance of what is meant, false for what
+    /// is not.
     pub positive: bool,
 }
 
@@ -170,8 +177,11 @@ pub struct ConceptSegmentRequest {
     /// part of a preset.
     #[serde(skip)]
     pub embedding: Option<Arc<PromptEmbedding>>,
+    /// The text encoder, described.
     pub text_encoder: ConceptTextEncoder,
+    /// The decoder, described.
     pub decoder: ConceptDecoder,
+    /// What to find.
     pub prompt: ConceptPrompt,
     /// Keep an instance whose score (above) is at least this, `0..=1`
     /// (upstream's processor: 0.5).
@@ -180,8 +190,12 @@ pub struct ConceptSegmentRequest {
     pub max_instances: u32,
     /// How the mask logits become `0..=1` (SAM 3: `Sigmoid`).
     pub activation: Activation,
+    /// How each mask reaches the frame.
     pub upsample: PlaneUpsample,
+    /// Report each instance's bounds of samples at or above this, as
+    /// `SegmentRequest::bounds_at`.
     pub bounds_at: Option<f32>,
+    /// How each mask's PNG is compressed.
     pub png: PlanePng,
     /// Scoped threads for PIXL's own pixel work, `1..=1024`.
     pub threads: u32,
@@ -211,10 +225,17 @@ pub struct ConceptInstance {
     pub rect: CropRect,
     /// The mask as `PromptPlane::png` is: one channel, 16 bits.
     pub png: Vec<u8>,
+    /// The mask's mean, `0..=1`.
     pub coverage: f64,
+    /// The lowest mask logit over the grid pixels the frame covers, before
+    /// the activation.
     pub raw_min: f32,
+    /// The highest such logit.
     pub raw_max: f32,
+    /// Samples clamped into `0..=1` after the activation and the upsample.
     pub clamped: u64,
+    /// The smallest rectangle, in frame pixels, holding every sample at or
+    /// above `bounds_at`; `None` when nothing is, or without `bounds_at`.
     pub bounds: Option<MaskBounds>,
 }
 
@@ -230,17 +251,26 @@ pub struct ConceptSegmentReport {
     pub queries: u32,
     /// The tokens the text encoder was fed.
     pub tokens: Vec<i64>,
+    /// The frame's width in pixels.
     pub frame_width: u32,
+    /// The frame's height in pixels.
     pub frame_height: u32,
+    /// Every mask's width in pixels.
     pub plane_width: u32,
+    /// Every mask's height in pixels.
     pub plane_height: u32,
     /// The text encoder that ran.
     pub text_model: ModelRan,
     /// The decoder that ran.
     pub model: ModelRan,
+    /// Building the sessions, in milliseconds; 0 on callers' sessions.
     pub model_load_ms: u64,
+    /// Running the text encoder, in milliseconds.
     pub text_ms: u64,
+    /// Running the decoder, in milliseconds.
     pub model_ms: u64,
+    /// Activation, upsampling and PNG encoding of every mask, in
+    /// milliseconds.
     pub planes_ms: u64,
 }
 
