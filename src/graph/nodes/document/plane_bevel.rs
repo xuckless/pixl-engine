@@ -49,11 +49,11 @@ impl Op for PlaneBevel {
         ValueType::Plane
     }
     fn validate(&self) -> Result<(), PixlError> {
-        if !self.size.is_finite() || self.size <= 0.0 || !self.angle_degrees.is_finite() {
-            return Err(PixlError::invalid(
-                "size",
-                "size must be finite and above 0, angle finite",
-            ));
+        if !self.size.is_finite() || self.size <= 0.0 {
+            return Err(PixlError::invalid("size", "must be finite and above 0"));
+        }
+        if !self.angle_degrees.is_finite() {
+            return Err(PixlError::invalid("angle_degrees", "must be finite"));
         }
         Ok(())
     }

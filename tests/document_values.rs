@@ -540,7 +540,12 @@ fn seam_carve_takes_the_flat_column_and_a_region_is_the_cut() {
     for x in 0..5 {
         assert_eq!(px(&same, x, 2), px(&whole, x, 2), "column {x}");
     }
-    for (w, h, field) in [(6, 4, "target_width"), (5, 5, "target_height")] {
+    for (w, h, field) in [
+        (6, 4, "target_width"),
+        (5, 5, "target_height"),
+        (0, 4, "target_width"),
+        (5, 0, "target_height"),
+    ] {
         match sized(w, h) {
             Err(PixlError::InvalidRequest { field: f, .. }) => {
                 assert!(f.ends_with(field), "{field}: {f}")
@@ -882,7 +887,7 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
             "sigma",
             vec![
                 source.clone(),
-                plane,
+                plane.clone(),
                 (
                     "b",
                     json!({"PlaneBlur": {"sigma": 1e9}}),
@@ -893,7 +898,7 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
         (
             "radius",
             vec![
-                source,
+                source.clone(),
                 (
                     "g",
                     json!({"Glow": {"radius": 1e9, "strength": 1.0, "colour": null}}),
@@ -906,6 +911,29 @@ fn an_unbounded_size_is_refused_before_it_is_allocated() {
             vec![("s", shape(u32::MAX), &[] as &[_])],
         ),
         ("shape.Polygon.sides", vec![("s", shape(2), &[] as &[_])]),
+        (
+            "radius",
+            vec![(
+                "g",
+                json!({"RadialGradientFill": {"canvas": [4, 4], "centre": [2.0, 2.0],
+                    "radius": 0.0, "stops": [{"position": 0.0, "colour": [0.0, 0.0, 0.0]}]}}),
+                &[] as &[_],
+            )],
+        ),
+        (
+            "angle_degrees",
+            vec![
+                source.clone(),
+                plane.clone(),
+                (
+                    "bevel",
+                    // Past `f32`'s range: infinite once read.
+                    json!({"PlaneBevel": {"size": 2.0, "angle_degrees": 1e39,
+                        "side": "Shadow"}}),
+                    &[("plane", "plane"), ("blurred", "plane")] as &[_],
+                ),
+            ],
+        ),
     ] {
         let err = run(graph(&nodes), None).expect_err(field).to_string();
         assert!(err.contains(field), "{field}: {err}");

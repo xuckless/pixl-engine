@@ -241,6 +241,8 @@ fn white_separates_to_no_ink_and_black_to_heavy_cmy() {
     let p = plates(rgb(&[255, 255, 255, 0, 0, 0]), 2);
     assert_eq!((p.rect.width, p.rect.height), (2, 1));
     let names: Vec<&str> = p.plates.iter().map(|p| p.ink.name()).collect();
+    let densities: Vec<f32> = p.plates.iter().map(|p| p.ink.density()).collect();
+    assert_eq!(densities, [0.61, 0.40, 0.16, 1.70]);
     assert_eq!(names, ["C", "M", "Y", "K"]);
     for plate in &p.plates {
         assert_eq!(plate.samples.len(), 2);

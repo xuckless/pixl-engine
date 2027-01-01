@@ -164,6 +164,25 @@ fn a_new_resource_under_a_key_is_not_served_from_the_cache() {
     assert_eq!(second.0, doubled);
 }
 
+#[test]
+fn a_caller_buffer_that_disagrees_with_itself_is_named() {
+    let of = |channels, count| {
+        with_pixels(Arc::new(CallerPixels {
+            width: 2,
+            height: 2,
+            channels,
+            samples: PixelSamples::F32(vec![0.0; count]),
+        }))
+    };
+    for (res, field) in [
+        (of(5, 20), "pixels/frame.channels"),
+        (of(3, 11), "pixels/frame.samples"),
+    ] {
+        let got = refused_by(graph(vec![node(1, source(), &[])], 1), res);
+        assert!(got.0.ends_with(field), "{field}: {got:?}");
+    }
+}
+
 // ── Subgraphs ───────────────────────────────────────────────────────────────
 
 fn input(uid: u128, name: &str, value_type: ValueType) -> Node {
