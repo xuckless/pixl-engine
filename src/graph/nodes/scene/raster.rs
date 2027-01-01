@@ -1716,7 +1716,7 @@ pub(crate) fn device(
     held: &Held,
     threads: &par::Threads,
     cancel: crate::cancel::Cancel,
-    most: usize,
+    (most, side): (usize, u32),
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeviceScene, PixlError> {
@@ -1759,7 +1759,9 @@ pub(crate) fn device(
             cancel.check(field)?;
             let p = camera.projector(l)?;
             let seen = (lights.as_slice(), thrown.as_slice());
-            let card = matches!(output, Output::Colour);
+            // Its targets are a pixel wider on every side than the region.
+            let fits = rect.width.max(rect.height).saturating_add(2) <= side;
+            let card = matches!(output, Output::Colour) && fits;
             device_view(
                 &draws, &mats, seen, &p, origin, rect, card, threads, most, field,
             )
@@ -2988,7 +2990,7 @@ pub(crate) mod tests {
             },
             &Threads::Scoped(threads),
             crate::cancel::Cancel::NONE,
-            usize::MAX,
+            (usize::MAX, u32::MAX),
             None,
             "n",
         )

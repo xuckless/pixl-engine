@@ -201,8 +201,8 @@ triangle smaller or thinner than a pixel), and the CPU's may then differ there,
 as it may where two surfaces' depths are within f32 of each other. The meshes
 (4 words a vertex, 5 a triangle) are kept under the scene's key; a lens point
 takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
-(the region's size and two, rows of a multiple of 64) in the scratch. A region
-more than the device's texture side less two is refused by `scene`.
+(the region's size and two, rows of a multiple of 64) in the scratch. Where the
+region is more than the device's texture side less two, every triangle is listed.
 `SceneDepth` and the shadow maps keep the host's path: the depth needs one pass
 at the centre and the same candidates; a map needs the same for its own view,
 its meshes being these.

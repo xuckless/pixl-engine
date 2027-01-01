@@ -425,7 +425,7 @@ fn readied(
         &held,
         &threads,
         cx.cancel,
-        cx.session.binds_words(),
+        (cx.session.binds_words(), cx.session.target_side()),
         cx.plan.limits,
         cx.field,
     )?;
@@ -615,15 +615,6 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             let points = match &on.meshes {
                 None => None,
                 Some(mesh) => {
-                    let side = cx.session.target_side();
-                    if size.iter().any(|&v| v > side) {
-                        return Err(PixlError::invalid(
-                            &format!("{}.scene", cx.field),
-                            format!(
-                                "the device's targets are at most {side} texels a side, two more than the region's; render a smaller region or on the CPU"
-                            ),
-                        ));
-                    }
                     let points = Buf::Work(work.buffers.len());
                     work.buffers
                         .push(words(mesh.vertices as usize * POINT_WORDS, 1));
