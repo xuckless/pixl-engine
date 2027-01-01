@@ -832,7 +832,7 @@ fn many_blobs(w: u32, h: u32) -> Json {
 
 fn stroke(width: f32) -> Json {
     json!({"width": width, "paint": {"Solid": [0.9, 0.8, 0.2]}, "opacity": 0.9,
-        "align": "Center", "cap": "Round", "join": "Round", "miter_limit": 4.0,
+        "align": "Centre", "cap": "Round", "join": "Round", "miter_limit": 4.0,
         "dashes": [], "dash_offset": 0.0, "width_profile": null})
 }
 

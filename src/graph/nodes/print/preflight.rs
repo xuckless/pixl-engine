@@ -137,7 +137,7 @@ impl Op for Preflight {
             plates,
             total_ink_max,
             pixels_over_limit: over,
-            pixels_under_min_dot_nonzero: under,
+            samples_under_min_dot: under,
             effective_ppi_ok: ppi.map(|p| p >= minimum),
             verdict: verdict(
                 over,

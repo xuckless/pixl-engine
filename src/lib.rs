@@ -213,13 +213,13 @@ pub use anim::{BezierCurve, BezierKey};
 pub use cancel::Cancel;
 pub use color::grade::{
     AddColor, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
-    ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, Curve, CurvePoint, CurveReach,
-    CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill, FringeBand,
+    ChannelMixer, ChromaGrain, ClampedSamples, ColorGrade, ColourFamily, Curve, CurvePoint,
+    CurveReach, CurveSplits, Curves, Defringe, Dehaze, Denoise, Density, DensityBands, Fill, FringeBand,
     GainBalance, GaussianBlur, Grade, GradeLayer, GradeLayerReport, GradeOp, GradeReport,
     GradeSpace, GradeStage, GradeStageReport, GradientMap, GradientStop, Grain, GrainResponse,
     GuidedBase, Halation, HighPass, HslBands, HslKey, KeyBand, Levels, LocalContrast,
     LocalLaplacianBase, LogWheels, LumaPrimary, LutRef, MotionBlur, OutOfDomain, OutputSharpen,
-    ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor, SelectiveColour,
+    ParametricCurve, Posterize, Primary, Rgb, SelectiveAdjustment, SelectiveColor,
     Sharpen, Threshold, Tone, ToneBase, Vibrance, Vignette, VignetteStyle, Wheel, WhiteBalance,
 };
 pub use color::mask::{

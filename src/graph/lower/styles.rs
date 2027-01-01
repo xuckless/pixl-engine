@@ -259,7 +259,7 @@ pub fn styles_to_nodes(
             // Painted over the content after it, in the second pass.
             LayerStyle::InnerGlow { .. }
             | LayerStyle::Stroke {
-                align: StrokeAlign::Inside | StrokeAlign::Center,
+                align: StrokeAlign::Inside | StrokeAlign::Centre,
                 ..
             }
             | LayerStyle::Bevel { .. }

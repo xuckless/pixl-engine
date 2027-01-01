@@ -42,9 +42,9 @@ pub struct Cloth {
     /// Which points are held.
     pub pins: Pins,
     /// How much a thread gives, in length per force: 0 does not stretch.
-    pub stretch: f64,
+    pub stretch_compliance: f64,
     /// How easily it folds, the same way: 0 is as stiff as the grid allows.
-    pub bend: f64,
+    pub bend_compliance: f64,
     /// Parts of a step, `1..=256`: more is stiffer and slower.
     pub substeps: u32,
     /// How far it stays from a collider, at least 0.
@@ -216,11 +216,11 @@ impl Simulation for Cloth {
                 }
             });
             for apart in STRETCH {
-                self.hold(knots, apart, self.stretch / (dt * dt));
+                self.hold(knots, apart, self.stretch_compliance / (dt * dt));
             }
             for apart in BEND {
                 if i64::from(self.points[0]) > apart.0 && i64::from(self.points[1]) > apart.1 {
-                    self.hold(knots, apart, self.bend / (dt * dt));
+                    self.hold(knots, apart, self.bend_compliance / (dt * dt));
                 }
             }
             for (k, was) in knots.iter_mut().zip(&before) {
@@ -264,8 +264,8 @@ impl Op for Cloth {
             )?;
         }
         within("density", self.density, 1e-12..=1e12)?;
-        within("stretch", self.stretch, 0.0..=1e12)?;
-        within("bend", self.bend, 0.0..=1e12)?;
+        within("stretch_compliance", self.stretch_compliance, 0.0..=1e12)?;
+        within("bend_compliance", self.bend_compliance, 0.0..=1e12)?;
         within("substeps", f64::from(self.substeps), 1.0..=256.0)?;
         within("thickness", self.thickness, 0.0..=1e9)?;
         if let Pins::Points(points) = &self.pins {

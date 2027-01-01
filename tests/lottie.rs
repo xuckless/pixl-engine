@@ -169,7 +169,7 @@ fn vector_rect_is_a_shape_group_with_path_fill_and_stroke() {
         width: 2.0,
         paint: VectorPaint::Solid([0.0, 0.0, 1.0]),
         opacity: 0.5,
-        align: StrokeAlign::Center,
+        align: StrokeAlign::Centre,
         cap: LineCap::Round,
         join: LineJoin::Miter,
         miter_limit: 4.0,

@@ -720,7 +720,7 @@ fn a_vector_layer_hugs_its_shape_and_lands_in_its_box() {
         (
             "centred stroke",
             true,
-            one(stroke(StrokeAlign::Center)),
+            one(stroke(StrokeAlign::Centre)),
             [15., 25., 70., 40.],
         ),
         (

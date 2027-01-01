@@ -270,7 +270,7 @@ fn stroke(width: f32, cap: LineCap, dashes: &[f32], dash_offset: f32) -> VectorS
         width,
         paint: VectorPaint::Solid([1.0; 3]),
         opacity: 1.0,
-        align: StrokeAlign::Center,
+        align: StrokeAlign::Centre,
         cap,
         join: LineJoin::Miter,
         miter_limit: 4.0,

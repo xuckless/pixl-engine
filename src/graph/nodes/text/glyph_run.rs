@@ -31,7 +31,7 @@ pub struct RunGlyph {
     /// The em size in pixels, above 0.
     pub size_px: f32,
     /// Radians clockwise (y down) about the origin.
-    pub rotation: f32,
+    pub rotation_radians: f32,
 }
 
 /// Glyphs placed by the file they come from, as the laid `Glyphs` the rest of
@@ -70,11 +70,11 @@ impl Op for GlyphRun {
             if !g.size_px.is_finite()
                 || g.size_px <= 0.0
                 || !g.origin.iter().all(|v| v.is_finite())
-                || !g.rotation.is_finite()
+                || !g.rotation_radians.is_finite()
             {
                 return Err(PixlError::invalid(
                     &format!("glyphs[{i}]"),
-                    "size_px must be finite and above 0, origin and rotation finite",
+                    "size_px must be finite and above 0, origin and rotation_radians finite",
                 ));
             }
         }
@@ -148,7 +148,7 @@ impl Op for GlyphRun {
             placed.push(PlacedGlyph {
                 glyph: i,
                 origin: g.origin,
-                rotation: g.rotation,
+                rotation_radians: g.rotation_radians,
             });
         }
         let text: String = std::iter::repeat_n(PLACEHOLDER, self.glyphs.len()).collect();

@@ -1010,7 +1010,7 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
                         width: 1.8,
                         paint: VectorPaint::Solid([0.2, 0.7, 0.4]),
                         opacity: 0.8,
-                        align: StrokeAlign::Center,
+                        align: StrokeAlign::Centre,
                         cap: LineCap::Round,
                         join: LineJoin::Miter,
                         miter_limit: 4.0,
@@ -1924,7 +1924,7 @@ fn case_grades() -> Vec<(String, Graph)> {
         enc_srgb(),
         vec![GradeOp::SelectiveColor(SelectiveColor {
             adjustments: vec![SelectiveAdjustment {
-                colour: SelectiveColour::Reds,
+                colour: ColourFamily::Reds,
                 cyan: 0.2,
                 magenta: -0.1,
                 yellow: 0.1,
@@ -2572,7 +2572,7 @@ fn case_shapers() -> Vec<Case> {
             NodeKind::PlaneShift(plane_shift::PlaneShift { shift: -0.031 }),
         ),
         plane("stroke_inside", band(3.5, StrokeAlign::Inside)),
-        plane("stroke_centre", band(5.0, StrokeAlign::Center)),
+        plane("stroke_centre", band(5.0, StrokeAlign::Centre)),
         plane("stroke_outside", band(9.0, StrokeAlign::Outside)),
         (
             "bevel_highlight",

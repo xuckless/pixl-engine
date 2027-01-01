@@ -90,7 +90,7 @@ state. 24 bits in the high part of 32 are `I32`.
 ## Your format in PIXL's words
 
 Video's usual `Left` siting is assumed in the table; HDR10 and UHD broadcast are
-usually `TopLeft`, JPEG is `Center`. Read it from the stream.
+usually `TopLeft`, JPEG is `Centre`. Read it from the stream.
 
 | Elsewhere | `planes` | `sample` |
 |---|---|---|

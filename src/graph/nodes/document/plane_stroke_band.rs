@@ -11,10 +11,10 @@ use crate::graph::{
 
 /// The layer style Stroke's band: from the plane's `> 0.5` mask, a two-pass
 /// chamfer (Manhattan) signed distance to the edge (negative inside);
-/// `Center` is `|d| ≤ width/2`, `Outside` `0 < d ≤ width`, `Inside`
+/// `Centre` is `|d| ≤ width/2`, `Outside` `0 < d ≤ width`, `Inside`
 /// `−width ≤ d < 0`, half-pixel coverage at the band's edges. The distance
 /// transform runs over the whole plane (sequential), so the whole input is
-/// asked and a region is the full render cut. `Outside`/`Center` bands
+/// asked and a region is the full render cut. `Outside`/`Centre` bands
 /// reach past the silhouette: give the plane an extent grown by `width`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -57,7 +57,7 @@ impl Op for PlaneStrokeBand {
         let wd = f64::from(self.width) * cx.plan.scale.to_f64();
         let (lo, hi) = match self.align {
             StrokeAlign::Inside => (-wd, 0.0),
-            StrokeAlign::Center => (-wd / 2.0, wd / 2.0),
+            StrokeAlign::Centre => (-wd / 2.0, wd / 2.0),
             StrokeAlign::Outside => (0.0, wd),
         };
         let data: Vec<f32> = (0..w * h)

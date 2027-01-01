@@ -1189,7 +1189,7 @@ impl<'a> Interp<'a> {
             width: width as f32,
             paint,
             opacity: 1.0,
-            align: StrokeAlign::Center,
+            align: StrokeAlign::Centre,
             cap: gs.cap,
             join: gs.join,
             miter_limit: gs.miter.clamp(1.0, 500.0) as f32,

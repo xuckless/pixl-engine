@@ -197,7 +197,7 @@ pub(super) fn contours_for(
     own: Affine,
 ) -> Contours {
     let k = style.size_px / f32::from(face.units_per_em());
-    let (o, (sn, c)) = (placed.origin, placed.rotation.sin_cos());
+    let (o, (sn, c)) = (placed.origin, placed.rotation_radians.sin_cos());
     let own = own.map(|v| v as f32);
     Contours {
         out: Vec::new(),

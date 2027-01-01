@@ -164,7 +164,7 @@ pub enum FrameSiting {
     /// On the upper left sample: HDR and UHD broadcast (H.273's 2).
     TopLeft,
     /// In the middle of the four: JPEG and MPEG-1 (H.273's 1).
-    Center,
+    Centre,
 }
 
 /// How far chroma is halved.
@@ -570,7 +570,7 @@ fn halved(chroma: FrameChroma) -> [Option<bool>; 2] {
         FrameChroma::Yuv420 { siting } => match siting {
             FrameSiting::Left => [Some(true), Some(false)],
             FrameSiting::TopLeft => [Some(true), Some(true)],
-            FrameSiting::Center => [Some(false), Some(false)],
+            FrameSiting::Centre => [Some(false), Some(false)],
         },
     }
 }
@@ -1127,7 +1127,7 @@ mod tests {
             (half(RowSiting::Middle), 0.5, None),
             (quarter(FrameSiting::Left), 0.0, Some(0.5)),
             (quarter(FrameSiting::TopLeft), 0.0, Some(0.0)),
-            (quarter(FrameSiting::Center), 0.5, Some(0.5)),
+            (quarter(FrameSiting::Centre), 0.5, Some(0.5)),
         ] {
             let layout = yuv(
                 YuvPlanes::Planar { chroma },

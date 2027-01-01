@@ -5037,11 +5037,11 @@ fn apply_gradient_map(px: &mut [f32], g: &GradientMap, ctx: &mut Ctx) {
 
 /// Photoshop's Selective Color family weights from a CMYK quadruple, as
 /// stated on [`SelectiveColor`]: the nine families, index by
-/// `SelectiveColour::index`, sum to 1. The hue sector table (the ordering
+/// `ColourFamily::index`, sum to 1. The hue sector table (the ordering
 /// of the cyan, magenta and yellow channels, ascending) is data here;
 /// the achromatic split by `k` is the triangle under it.
 fn selective_weights(cmyk: [f32; 4]) -> [f32; 9] {
-    use crate::color::grade::SelectiveColour as F;
+    use crate::color::grade::ColourFamily as F;
     // (first, second) families by the ascending ordering of (c, m, y):
     // weight (1 − t) on the first, t on the second, t the middle channel
     // over the largest.
@@ -8531,7 +8531,7 @@ mod tests {
     // ── Photoshop's Levels, Threshold, Posterize, GradientMap,
     //    SelectiveColor, GaussianBlur, MotionBlur and HighPass ─────────────
 
-    use crate::color::grade::{GradientStop, SelectiveAdjustment, SelectiveColour};
+    use crate::color::grade::{ColourFamily, GradientStop, SelectiveAdjustment};
 
     fn ps_run(op: GradeOp, space: GradeSpace, buf: &mut Vec<f32>, w: u32, h: u32) -> GradeReport {
         let grade = one_layer(vec![GradeStage {
@@ -8729,7 +8729,7 @@ mod tests {
 
     #[test]
     fn selective_colour_weights_partition_and_apply_by_hand() {
-        use SelectiveColour as F;
+        use ColourFamily as F;
         // The nine weights are a partition of every pixel's CMYK.
         let quadruples: [[f32; 4]; 6] = [
             [0.0, 1.0, 1.0, 0.0],
@@ -8837,7 +8837,7 @@ mod tests {
     #[test]
     fn photoshop_ops_validate_by_field_and_refuse_display_spaces() {
         let adj = |cyan: f32| SelectiveAdjustment {
-            colour: SelectiveColour::Reds,
+            colour: ColourFamily::Reds,
             cyan,
             magenta: 0.0,
             yellow: 0.0,
@@ -9092,7 +9092,7 @@ mod tests {
                 "selective colour with every delta 0",
                 GradeOp::SelectiveColor(SelectiveColor {
                     adjustments: vec![SelectiveAdjustment {
-                        colour: SelectiveColour::Reds,
+                        colour: ColourFamily::Reds,
                         cyan: 0.0,
                         magenta: 0.0,
                         yellow: 0.0,

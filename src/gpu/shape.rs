@@ -195,7 +195,7 @@ pub(crate) fn plane_stroke_band(b: &PlaneStrokeBand, cx: &GpuCx) -> Result<GpuKe
     let width = f64::from(b.width) * cx.plan.scale.to_f64();
     let (lo, hi) = match b.align {
         StrokeAlign::Inside => (-width, 0.0),
-        StrokeAlign::Center => (-width / 2.0, width / 2.0),
+        StrokeAlign::Centre => (-width / 2.0, width / 2.0),
         StrokeAlign::Outside => (0.0, width),
     };
     let fields = |pass: u32, axis: usize, stride: usize| {

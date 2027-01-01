@@ -551,7 +551,7 @@ fn boxed(at: [f32; 4], fill: f32, outline: Option<f32>) -> DocumentLayerKind {
             width: 4.0,
             paint: VectorPaint::Solid([grey; 3]),
             opacity: 1.0,
-            align: StrokeAlign::Center,
+            align: StrokeAlign::Centre,
             cap: LineCap::Butt,
             join: LineJoin::Miter,
             miter_limit: 4.0,

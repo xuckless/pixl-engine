@@ -661,7 +661,7 @@ fn a_network_paints_its_strokes_under_its_junction_discs() {
         width: 4.0,
         paint: VectorPaint::Solid([1.0, 0.0, 0.0]),
         opacity: 1.0,
-        align: StrokeAlign::Center,
+        align: StrokeAlign::Centre,
         cap: LineCap::Round,
         join: LineJoin::Round,
         miter_limit: 10.0,

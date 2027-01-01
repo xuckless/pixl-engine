@@ -260,10 +260,10 @@ pub struct LiquifyDab {
 /// Application order (stated): the under styles — `DropShadow`,
 /// `OuterGlow` and an `Outside` `Stroke` — composite under the content in
 /// listed order (each over the previous underlay); then the content; then
-/// the over styles — an `Inside`/`Center` `Stroke`, `InnerGlow`, `Bevel`
+/// the over styles — an `Inside`/`Centre` `Stroke`, `InnerGlow`, `Bevel`
 /// and `OverlayFill` — over the content in listed order. A `Stroke` is
 /// therefore painted under the content for `Outside` and over it for
-/// `Inside`/`Center`.
+/// `Inside`/`Centre`.
 ///
 /// Blurs are a separable Gaussian with σ = the style's `radius` in layer
 /// pixels (kernel `exp(−j²/2σ²)` for `|j| ≤ ⌈3σ⌉`, normalised, zero
@@ -310,7 +310,7 @@ pub enum LayerStyle {
     /// painted with `paint`. The band is read from a signed distance to
     /// the edge (negative inside), computed by a two-pass chamfer
     /// (Manhattan) distance transform of the `alpha > 0.5` mask at content
-    /// resolution: `Center` is `|d| ≤ width/2`, `Outside` is
+    /// resolution: `Centre` is `|d| ≤ width/2`, `Outside` is
     /// `0 < d ≤ width`, `Inside` is `−width ≤ d < 0`, with half-pixel
     /// coverage at the band's edges. The paint's alpha (1 for a solid or
     /// gradient, a pattern texel's own for a pattern) multiplies the band.
@@ -1013,7 +1013,7 @@ pub enum StrokeAlign {
     /// The band lies inside a closed subpath.
     Inside,
     /// The band is centred on the path.
-    Center,
+    Centre,
     /// The band lies outside a closed subpath.
     Outside,
 }
@@ -2947,7 +2947,7 @@ pub(crate) fn stroke_coverage(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke)
             let w = run.width_at(s, arc);
             let (lo, hi) = match s.align {
                 StrokeAlign::Inside => (-w, 0.0),
-                StrokeAlign::Center => (-(w / 2.0), w / 2.0),
+                StrokeAlign::Centre => (-(w / 2.0), w / 2.0),
                 StrokeAlign::Outside => (0.0, w),
             };
             // Negative inside the band, as `open_excess` is.

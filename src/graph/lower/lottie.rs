@@ -2020,7 +2020,7 @@ impl<'a> Lowering<'a> {
             width: width.on("/stroke/width", &mut curves) as f32,
             paint: VectorPaint::Solid([1.0; 3]),
             opacity: 1.0,
-            align: StrokeAlign::Center,
+            align: StrokeAlign::Centre,
             cap: match whole(item, "lc") {
                 Some(1) => LineCap::Butt,
                 Some(3) => LineCap::Square,
@@ -2342,7 +2342,7 @@ impl<'a> Lowering<'a> {
                 width: width as f32,
                 paint: VectorPaint::Solid([1.0; 3]),
                 opacity: 1.0,
-                align: StrokeAlign::Center,
+                align: StrokeAlign::Centre,
                 cap: LineCap::Round,
                 join: LineJoin::Round,
                 miter_limit: 4.0,

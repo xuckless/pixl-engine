@@ -8,8 +8,8 @@ use crate::document::flatten;
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::text::layout::{
-    Alignment, BlockAlign, BoxHeight, FlowFrame, LayoutSpec, LineHeight, Overflow, Polyline,
-    TabStops, TextBox, lay_out_flow, lay_out_on_path,
+    Alignment, BlockAlign, BoxHeight, FlowFrame, LineHeight, Overflow, Polyline, TabStops,
+    TextBox, TextLayoutSpec, lay_out_flow, lay_out_on_path,
 };
 
 /// Where the text is set.
@@ -165,8 +165,8 @@ impl Op for TextLayout {
 }
 
 impl TextLayout {
-    fn spec(&self) -> LayoutSpec {
-        LayoutSpec {
+    fn spec(&self) -> TextLayoutSpec {
+        TextLayoutSpec {
             align: self.align,
             block_align: self.block_align,
             line_height: self.line_height,

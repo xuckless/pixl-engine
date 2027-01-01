@@ -10,8 +10,8 @@
 
 use super::psd::Reader;
 use crate::color::grade::{
-    Cdl, ChannelMixer, Curve, CurvePoint, Curves, GradeOp, GradientMap, GradientStop, Levels,
-    Posterize, Rgb, SelectiveAdjustment, SelectiveColor, SelectiveColour, Threshold,
+    Cdl, ChannelMixer, ColourFamily, Curve, CurvePoint, Curves, GradeOp, GradientMap,
+    GradientStop, Levels, Posterize, Rgb, SelectiveAdjustment, SelectiveColor, Threshold,
 };
 use crate::error::PixlError;
 
@@ -328,15 +328,15 @@ fn selective(r: &mut Reader<'_>) -> Result<Ops, PixlError> {
     r.skip(8, "a selective colour's reserved record")?;
     let mut adjustments = Vec::new();
     for colour in [
-        SelectiveColour::Reds,
-        SelectiveColour::Yellows,
-        SelectiveColour::Greens,
-        SelectiveColour::Cyans,
-        SelectiveColour::Blues,
-        SelectiveColour::Magentas,
-        SelectiveColour::Whites,
-        SelectiveColour::Neutrals,
-        SelectiveColour::Blacks,
+        ColourFamily::Reds,
+        ColourFamily::Yellows,
+        ColourFamily::Greens,
+        ColourFamily::Cyans,
+        ColourFamily::Blues,
+        ColourFamily::Magentas,
+        ColourFamily::Whites,
+        ColourFamily::Neutrals,
+        ColourFamily::Blacks,
     ] {
         let mut ink = || {
             let v = r.i16("a selective colour value")?;

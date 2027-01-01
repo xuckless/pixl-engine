@@ -4571,7 +4571,7 @@ impl<'a> Imp<'a> {
                         width: width as f32,
                         paint: VectorPaint::Solid(colour),
                         opacity: (style.stroke_opacity * alpha).clamp(0.0, 1.0),
-                        align: StrokeAlign::Center,
+                        align: StrokeAlign::Centre,
                         cap: style.cap,
                         join: style.join,
                         miter_limit: style.miter_limit.clamp(1.0, 500.0) as f32,

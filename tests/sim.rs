@@ -160,8 +160,8 @@ fn cloth() -> Cloth {
         points: [17, 17],
         density: 0.2,
         pins: Pins::TopEdge,
-        stretch: 0.0,
-        bend: 1e-3,
+        stretch_compliance: 0.0,
+        bend_compliance: 1e-3,
         substeps: 20,
         thickness: 0.01,
         forces: vec![Force::Gravity {

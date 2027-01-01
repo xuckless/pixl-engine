@@ -54,6 +54,11 @@
   `single_float_pass`, `resampled`, `warps`, `channels_changed`, `depth_narrowed`,
   `colour_transformed`, `graded`, `lossy_encoder`, `chroma_subsampled` and
   `synthesised` are removed (none was ever set).
+* Glyph `rotation` (radians) is `rotation_radians`.
+* `Cloth::stretch` and `bend` are `stretch_compliance` and `bend_compliance`.
+* The text `LayoutSpec` is `TextLayoutSpec`; `SelectiveColour` is `ColourFamily`.
+* `pixels_under_min_dot_nonzero` is `samples_under_min_dot`.
+* `StrokeAlign::Center` and `FrameSiting::Center` are `Centre`.
 * `RadialGradientFill` refuses a `radius` of 0.
 * Refused fields: `SeamCarve`'s zero `target_height` is `target_height`, `PlaneBevel`'s
   angle `angle_degrees`, `PixelSource`'s buffer `pixels/<key>.channels` or `.samples`.
