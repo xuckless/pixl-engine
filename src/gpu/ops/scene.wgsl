@@ -35,10 +35,12 @@ const SCENE_BOX: u32 = 8u;
 const SCENE_FACE: u32 = 33u;
 const SCENE_LIGHT: u32 = 16u;
 const SCENE_TRIANGLE: u32 = 18u;
-// A list entry: its triangle; its box of pixels in the tile (four bits each:
-// first and last across, first and last down) and, from bit 16, which edges it
-// owns; its edges' values at the tile's corner; their slopes, x then y.
-const SCENE_ENTRY: u32 = 11u;
+// A list entry: its triangle; its edges' values at the tile's corner; their
+// slopes, x then y. The entries' boxes lie by themselves, a word each, since a
+// walk reads every one of them and few entries: the box of its pixels in the
+// tile (four bits each: first and last across, first and last down) and, from
+// bit 16, which edges it owns.
+const SCENE_ENTRY: u32 = 10u;
 const SCENE_PI: f32 = 3.14159265358979;
 
 fn scene_m(i: u32) -> f32 {
@@ -97,7 +99,7 @@ fn scene_n(h: Hit, k: u32) -> vec3<f32> {
 // Whether entry `e`'s box holds the tile's pixel `p`: no sample of another
 // pixel is its triangle's.
 fn scene_boxed(e: u32, p: vec2<u32>) -> bool {
-    let b = src1[e + 1u];
+    let b = src1[scene_boxes() + e];
     return p.x >= (b & 15u) && p.x <= ((b >> 4u) & 15u) && p.y >= ((b >> 8u) & 15u) && p.y <= ((b >> 12u) & 15u);
 }
 
@@ -110,11 +112,12 @@ struct SceneEdges {
 }
 
 fn scene_edges(e: u32) -> SceneEdges {
+    let at = scene_entries() + SCENE_ENTRY * e;
     return SceneEdges(
-        vec3<f32>(scene_v(e + 5u), scene_v(e + 7u), scene_v(e + 9u)),
-        vec3<f32>(scene_v(e + 6u), scene_v(e + 8u), scene_v(e + 10u)),
-        scene_v3(e + 2u),
-        src1[e + 1u] >> 16u,
+        vec3<f32>(scene_v(at + 4u), scene_v(at + 6u), scene_v(at + 8u)),
+        vec3<f32>(scene_v(at + 5u), scene_v(at + 7u), scene_v(at + 9u)),
+        scene_v3(at + 1u),
+        src1[scene_boxes() + e] >> 16u,
     );
 }
 
@@ -133,14 +136,15 @@ fn scene_covers(g: SceneEdges, d: vec2<f32>, v: ptr<function, vec3<f32>>) -> boo
 
 // The triangle of list entry `e` where its edges are `v`.
 fn scene_hit(e: u32, v: vec3<f32>) -> Hit {
-    let t = scene_lights() * SCENE_LIGHT + src1[e] * SCENE_TRIANGLE;
+    let entry = scene_entries() + SCENE_ENTRY * e;
+    let t = scene_lights() * SCENE_LIGHT + src1[entry] * SCENE_TRIANGLE;
     let flags = src1[t + 1u];
     let w = v * scene_v3(t + 2u);
     let sum = w.x + w.y + w.z;
     let at = w / sum;
     let back = (flags & 1u) == 1u;
     let tabled = (flags & 2u) == 0u;
-    return Hit(t, src1[t], e, at, sum, dot(at, scene_v3(t + 5u)), back, false, src1[t + 17u], tabled);
+    return Hit(t, src1[t], entry, at, sum, dot(at, scene_v3(t + 5u)), back, false, src1[t + 17u], tabled);
 }
 
 fn scene_texel(m: u32, x: i32, y: i32, c: u32) -> f32 {
@@ -254,8 +258,8 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
         let iw = scene_v3(t + 2u);
         // The weights a pixel right and a pixel down, less these: worked out
         // as the change itself.
-        let px = vec3<f32>(scene_v(h.e + 5u), scene_v(h.e + 7u), scene_v(h.e + 9u)) * iw;
-        let py = vec3<f32>(scene_v(h.e + 6u), scene_v(h.e + 8u), scene_v(h.e + 10u)) * iw;
+        let px = vec3<f32>(scene_v(h.e + 4u), scene_v(h.e + 6u), scene_v(h.e + 8u)) * iw;
+        let py = vec3<f32>(scene_v(h.e + 5u), scene_v(h.e + 7u), scene_v(h.e + 9u)) * iw;
         let sx = px.x + px.y + px.z;
         let sy = py.x + py.y + py.z;
         let wx = (px - h.w * sx) / (h.sum + sx);
@@ -761,9 +765,9 @@ fn body(i: u32, x: i32, y: i32) {
     let corner = vec2<f32>(inner);
     // A tile's solid entries, then its blended ones.
     let list = scene_lists() + 2u * (tile.y * scene_across() + tile.x);
-    let first = scene_entries() + SCENE_ENTRY * src1[list];
-    let blended = scene_entries() + SCENE_ENTRY * src1[list + 1u];
-    let last = scene_entries() + SCENE_ENTRY * src1[list + 2u];
+    let first = src1[list];
+    let blended = src1[list + 1u];
+    let last = src1[list + 2u];
 
     let n = on.w * on.h;
     // The samples are added in order to what the views before left.
@@ -780,7 +784,7 @@ fn body(i: u32, x: i32, y: i32) {
         var nearest: vec4<u32>;
         var depth: vec4<f32>;
         var v: vec3<f32>;
-        for (var e = first; e < blended; e += SCENE_ENTRY) {
+        for (var e = first; e < blended; e++) {
             if (!scene_boxed(e, inner)) {
                 continue;
             }
@@ -825,12 +829,13 @@ fn body(i: u32, x: i32, y: i32) {
             // Lists are in scene order, so of equal depths the first entry not yet
             // laid is next.
             var laid_depth = 0.0;
+            // One past the entry last laid: 0 before any is.
             var laid = 0u;
             loop {
                 var some = false;
                 var next: Hit;
                 var next_entry = 0u;
-                for (var e = blended; e < last; e += SCENE_ENTRY) {
+                for (var e = blended; e < last; e++) {
                     if (!scene_boxed(e, inner) || !scene_covers(scene_edges(e), d, &v)) {
                         continue;
                     }
@@ -838,7 +843,7 @@ fn body(i: u32, x: i32, y: i32) {
                     if (solid && h.depth >= depth[s]) {
                         continue;
                     }
-                    let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e > laid);
+                    let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e >= laid);
                     if (waits && (!some || h.depth > next.depth)) {
                         next = h;
                         next_entry = e;
@@ -851,7 +856,7 @@ fn body(i: u32, x: i32, y: i32) {
                 let f = scene_fragment(next);
                 c = vec4<f32>(f.xyz * f.w, f.w) + c * (1.0 - f.w);
                 laid_depth = next.depth;
-                laid = next_entry;
+                laid = next_entry + 1u;
             }
             let share = c * scene_weight();
             if (scene_mode() == 2u && four + s == 0u) {

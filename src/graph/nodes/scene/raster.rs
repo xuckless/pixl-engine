@@ -1297,8 +1297,8 @@ pub(crate) struct DeviceMirror {
 /// The scene from one lens point: its lights, its triangles
 /// ([`TRIANGLE_WORDS`] each), the normals and texture points of the clipped
 /// ones, then for each tile where its solid entries start and where its blended
-/// ones do (and the last tile's end), and the entries ([`ENTRY_WORDS`] each);
-/// then, where shadows are thrown,
+/// ones do (and the last tile's end), the entries' boxes (a word each) and the
+/// entries ([`ENTRY_WORDS`] each); then, where shadows are thrown,
 /// each light's first map and how many it has, and each map's view
 /// ([`shadow::view_words`]); last, the world way through the rectangle's
 /// corner and what it gains a pixel right and a pixel down.
@@ -1306,6 +1306,7 @@ pub(crate) struct DeviceView {
     pub words: Vec<u32>,
     pub lights: u32,
     pub lists: u32,
+    pub boxes: u32,
     pub entries: u32,
     /// Where the lights' maps are listed; 0 where none is thrown.
     pub shadows: u32,
@@ -1323,10 +1324,10 @@ const MATERIAL_WORDS: usize = 14 + 5 * TEXTURE_WORDS;
 /// back is seen and whether it is clipped; 1 / w, depths and corners; where its
 /// normals and texture points are.
 const TRIANGLE_WORDS: usize = 18;
-/// A tile list's entry: the triangle; its box of pixels in the tile and which
-/// edges it owns; its edges' values at the tile's corner, then their slopes.
-/// A walk reads nothing else until a sample is covered.
-const ENTRY_WORDS: usize = 11;
+/// A tile list's entry: the triangle; its edges' values at the tile's corner,
+/// then their slopes. Its box of pixels in the tile and which edges it owns lie
+/// apart, so a walk reads only those until a pixel is in one.
+const ENTRY_WORDS: usize = 10;
 /// A traced triangle: its material, its number, whether only its front is met,
 /// its corners and [`SURFACE_WORDS`].
 const LEAF_WORDS: usize = 12 + SURFACE_WORDS;
@@ -1731,7 +1732,8 @@ fn device_view<T: Sync>(
         .count();
     let surfaces = lamps.len() + tris.len() * TRIANGLE_WORDS;
     let lists = surfaces + clipped * SURFACE_WORDS;
-    let entries = lists + bins.starts.len();
+    let boxes = lists + bins.starts.len();
+    let entries = boxes + bins.listed.len();
     let end = entries + bins.listed.len() * ENTRY_WORDS;
     if end + tail.len() > most {
         return Err(PixlError::invalid(
@@ -1744,7 +1746,8 @@ fn device_view<T: Sync>(
     let (to_lights, records) = head.split_at_mut(lamps.len());
     to_lights.copy_from_slice(&lamps);
     let (own, rest) = rest.split_at_mut(lists - surfaces);
-    let (starts, rest) = rest.split_at_mut(entries - lists);
+    let (starts, rest) = rest.split_at_mut(boxes - lists);
+    let (boxed, rest) = rest.split_at_mut(entries - boxes);
     let (listing, to_tail) = rest.split_at_mut(end - entries);
     to_tail.copy_from_slice(&tail);
 
@@ -1789,43 +1792,55 @@ fn device_view<T: Sync>(
     }
     starts.copy_from_slice(&bins.starts);
     let across = rect.width.div_ceil(TILE);
-    let starts = &bins.starts;
+    // `write` with the triangle of each entry of `n` on and its tile's corner.
+    let starts = bins.starts.as_chunks::<2>().0;
+    let each = |n: usize, count: usize, write: &mut dyn FnMut(usize, u32, [f64; 2])| {
+        // The tile the run begins in: the last that starts by its first entry.
+        let mut k = starts.partition_point(|t| t[0] as usize <= n) - 1;
+        for (to, n) in (n..n + count).enumerate() {
+            while n >= bins.starts[2 * k + 2] as usize {
+                k += 1;
+            }
+            let corner = [
+                (rect.x + i64::from(k as u32 % across * TILE)) as f64,
+                (rect.y + i64::from(k as u32 / across * TILE)) as f64,
+            ];
+            write(to, bins.listed[n], corner);
+        }
+    };
+    par::for_each_run_min(boxed, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
+        each(first, run.len(), &mut |to, i, tile| {
+            let t = &tris[i as usize];
+            let owns = (0..3).fold(0, |bits, k| {
+                bits | u32::from(Edge::of(t, EDGES[k]).owns()) << k
+            });
+            // The pixels `TileCx::seen` walks for it, kept to the tile.
+            let [x0, y0, x1, y1] = t.bounds();
+            let inside = |v: f64, from: f64| (v - from).clamp(0.0, f64::from(TILE - 1)) as u32;
+            run[to] = inside(x0.floor(), tile[0])
+                | inside(x1.ceil() - 1.0, tile[0]) << 4
+                | inside(y0.floor(), tile[1]) << 8
+                | inside(y1.ceil() - 1.0, tile[1]) << 12
+                | owns << 16;
+        });
+    });
     par::for_each_run_min(
         listing,
         ENTRY_WORDS,
         par::MIN_UNITS_PER_RUN,
         threads,
         |first, run| {
-            // The tile the run begins in: the last that starts by its first entry.
-            let tiles = starts.as_chunks::<2>().0;
-            let mut k = tiles.partition_point(|t| t[0] as usize <= first) - 1;
-            for (n, to) in (first..).zip(run.as_chunks_mut::<ENTRY_WORDS>().0) {
-                while n >= starts[2 * k + 2] as usize {
-                    k += 1;
-                }
-                let i = bins.listed[n];
-                let t = &tris[i as usize];
-                let tile = [
-                    (rect.x + i64::from(k as u32 % across * TILE)) as f64,
-                    (rect.y + i64::from(k as u32 / across * TILE)) as f64,
-                ];
-                let edges = EDGES.map(|e| Edge::of(t, e));
-                let owns = (0..3).fold(0, |bits, k| bits | u32::from(edges[k].owns()) << k);
-                // The pixels `TileCx::seen` walks for it, kept to the tile.
-                let [x0, y0, x1, y1] = t.bounds();
-                let inside = |v: f64, from: f64| (v - from).clamp(0.0, f64::from(TILE - 1)) as u32;
-                let held = inside(x0.floor(), tile[0])
-                    | inside(x1.ceil() - 1.0, tile[0]) << 4
-                    | inside(y0.floor(), tile[1]) << 8
-                    | inside(y1.ceil() - 1.0, tile[1]) << 12;
-                let entry = [i, held | owns << 16]
+            let places = run.as_chunks_mut::<ENTRY_WORDS>().0;
+            each(first, places.len(), &mut |to, i, tile| {
+                let edges = EDGES.map(|e| Edge::of(&tris[i as usize], e));
+                let entry = [i]
                     .into_iter()
                     .chain(floats(edges.iter().map(|e| e.at(tile))))
                     .chain(floats(edges.iter().flat_map(|e| [e.x, e.y])));
-                for (to, word) in to.iter_mut().zip(entry) {
+                for (to, word) in places[to].iter_mut().zip(entry) {
                     *to = word;
                 }
-            }
+            });
         },
     );
     let shadows = match thrown.is_empty() {
@@ -1834,13 +1849,14 @@ fn device_view<T: Sync>(
     };
     let rays = (end + ways) as u32;
     let lists = lists as u32;
-    let entries = entries as u32;
+    let (boxes, entries) = (boxes as u32, entries as u32);
     Ok(DeviceView {
         words,
         shadows,
         rays,
         lights: lights.len() as u32,
         lists,
+        boxes,
         entries,
         across,
         perspective: p.perspective,
@@ -2610,16 +2626,16 @@ mod tests {
                     let d = [(x % 16) as f32 + o[0] as f32, (y % 16) as f32 + o[1] as f32];
                     let covered = (words[list]..words[list + 2]).any(|n| {
                         let e = view.entries as usize + n as usize * ENTRY_WORDS;
-                        let held = words[e + 1];
+                        let held = words[view.boxes as usize + n as usize];
                         let within = |p: u32, from: u32| {
                             p >= (held >> from & 15) && p <= (held >> (from + 4) & 15)
                         };
                         within(x % 16, 0)
                             && within(y % 16, 8)
                             && (0..3).all(|k| {
-                                let v = float(e + 5 + 2 * k) * d[0]
-                                    + float(e + 6 + 2 * k) * d[1]
-                                    + float(e + 2 + k);
+                                let v = float(e + 4 + 2 * k) * d[0]
+                                    + float(e + 5 + 2 * k) * d[1]
+                                    + float(e + 1 + k);
                                 v > 0.0 || (v == 0.0 && held >> (16 + k) & 1 == 1)
                             })
                     });

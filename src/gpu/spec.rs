@@ -2289,6 +2289,7 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("across", FieldKind::U32),
         field("lights", FieldKind::U32),
         field("lists", FieldKind::U32),
+        field("boxes", FieldKind::U32),
         field("entries", FieldKind::U32),
         field("perspective", FieldKind::U32),
         field("to_eye", FieldKind::Vec3),
