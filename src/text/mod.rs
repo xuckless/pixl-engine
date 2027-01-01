@@ -37,6 +37,7 @@ pub use web_font::FontFormat;
 pub struct GlyphStyle {
     /// The `Resources::fonts` key.
     pub font: String,
+    /// Em size in pixels.
     pub size_px: f32,
     /// `(axis tag, value)` rows applied to the face (user-space values).
     pub variations: Vec<([u8; 4], f32)>,
@@ -54,6 +55,7 @@ pub struct GlyphStyle {
 /// A font's hyphen (U+2010, else U+002D) at a size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hyphen {
+    /// The hyphen's glyph index in the font.
     pub glyph_id: u16,
     /// Pixels.
     pub advance: f32,
@@ -62,6 +64,7 @@ pub struct Hyphen {
 /// How a glyph stands in its line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlyphTurn {
+    /// As the font draws it.
     Upright,
     /// Turned a quarter clockwise, as Latin runs down a vertical column.
     Sideways,
@@ -71,7 +74,9 @@ pub enum GlyphTurn {
 /// columns top to bottom (`Vertical`, columns advancing right to left).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
+    /// Lines run left to right, or right to left by level.
     Horizontal,
+    /// Columns run top to bottom.
     Vertical,
 }
 
@@ -81,12 +86,14 @@ pub enum Flow {
 pub struct Paragraph {
     /// Bytes of [`GlyphsValue::text`].
     pub text: Range<usize>,
+    /// The paragraph's base direction is right to left.
     pub rtl: bool,
 }
 
 /// One shaped glyph, in logical (text) order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Glyph {
+    /// The font's glyph index.
     pub glyph_id: u16,
     /// Index into [`GlyphsValue::styles`].
     pub style: usize,
@@ -100,6 +107,7 @@ pub struct Glyph {
     pub cluster: Range<usize>,
     /// UAX #9 embedding level (odd: right to left).
     pub level: u8,
+    /// Upright or turned.
     pub orientation: GlyphTurn,
 }
 
@@ -119,11 +127,15 @@ pub enum Stage {
 pub struct GlyphsValue {
     /// Every span's text concatenated; clusters are byte ranges into it.
     pub text: String,
+    /// One entry a run's font, size and variations.
     pub styles: Vec<GlyphStyle>,
+    /// Horizontal lines or vertical columns.
     pub flow: Flow,
+    /// The paragraphs of `text`, in order.
     pub paragraphs: Vec<Paragraph>,
     /// Logical order. Control characters that break lines have no glyph.
     pub glyphs: Vec<Glyph>,
+    /// Whether positions have been assigned.
     pub stage: Stage,
 }
 

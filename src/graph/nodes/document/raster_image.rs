@@ -18,6 +18,7 @@ use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RasterImage {
+    /// The picture file.
     pub source: RasterRef,
     /// `[width, height]` of the picture.
     pub size: [u32; 2],

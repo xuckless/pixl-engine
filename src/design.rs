@@ -41,9 +41,13 @@ use crate::expand::Margins;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TokenKind {
+    /// A linear PixlRGB triple.
     Colour,
+    /// A plain number, in the unit of the leaf it is bound to.
     Number,
+    /// A string.
     Text,
+    /// True or false.
     Boolean,
 }
 
@@ -76,9 +80,13 @@ impl TokenKind {
 pub enum TokenValue {
     /// A linear PixlRGB triple, like every colour in `document`.
     Colour([f32; 3]),
+    /// A finite number when it is bound, in the unit of the bound leaf.
     Number(f32),
+    /// A string value.
     Text(String),
+    /// A true or false value.
     Boolean(bool),
+    /// The name of another variable of the same kind.
     Alias(String),
 }
 
@@ -88,7 +96,9 @@ pub enum TokenValue {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModeDef {
+    /// The group's name, the key in a selection.
     pub group: String,
+    /// The option names a selection may choose for this group.
     pub options: Vec<String>,
 }
 
@@ -117,8 +127,11 @@ pub fn mode_key(selection: &ModeSelection) -> String {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Variable {
+    /// Unique across the token set; bindings and aliases name it.
     pub name: String,
+    /// The kind every entry must resolve to.
     pub value_type: TokenKind,
+    /// The value per canonical mode key (see [`mode_key`]).
     pub values: HashMap<String, TokenValue>,
     /// When set, resolution follows this variable name instead of `values`.
     pub alias: Option<String>,
@@ -132,7 +145,9 @@ pub struct Variable {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TokenSet {
+    /// The mode groups the variables vary over.
     pub modes: Vec<ModeDef>,
+    /// The tokens, each with its own name.
     pub variables: Vec<Variable>,
 }
 
@@ -339,8 +354,11 @@ fn follow_aliases(
 /// odd spare pixel to the far side (right, bottom).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CanvasAlign {
+    /// Flush with the left or top.
     Start,
+    /// In the middle.
     Centre,
+    /// Flush with the right or bottom.
     End,
 }
 
@@ -402,7 +420,9 @@ pub fn aspect_margins(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NetCurve {
+    /// The handle at the `from` end, in layer pixels.
     pub ctrl_a: [f32; 2],
+    /// The handle at the `to` end, in layer pixels.
     pub ctrl_b: [f32; 2],
 }
 
@@ -411,8 +431,11 @@ pub struct NetCurve {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NetSegment {
+    /// Index into `points` of the first end.
     pub from: usize,
+    /// Index into `points` of the second end, not equal to `from`.
     pub to: usize,
+    /// The cubic handles, or `None` for a straight segment.
     pub curve: Option<NetCurve>,
 }
 
@@ -422,7 +445,9 @@ pub struct NetSegment {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VectorNetwork {
+    /// The points in layer pixels, every coordinate finite.
     pub points: Vec<[f32; 2]>,
+    /// The connections between points.
     pub segments: Vec<NetSegment>,
 }
 
@@ -596,7 +621,9 @@ pub fn network_junction_path(net: &VectorNetwork, radius: f32) -> VectorPath {
 /// `ctrl_b` at `To`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SegmentEnd {
+    /// The end at the segment's `from` point.
     From,
+    /// The end at the segment's `to` point.
     To,
 }
 
@@ -608,9 +635,15 @@ pub enum HandleCoupling {
     Free,
     /// The other turns to point directly away, keeping its own length. A
     /// handle moved onto its point has no direction: the other stays.
-    Angle { with: usize },
+    Angle {
+        /// Index of another segment meeting the same point.
+        with: usize,
+    },
     /// The other becomes the moved one's reflection through the point.
-    AngleAndLength { with: usize },
+    AngleAndLength {
+        /// Index of another segment meeting the same point.
+        with: usize,
+    },
 }
 
 /// What becomes of the segments at a removed point.
@@ -630,23 +663,39 @@ pub enum PointRemoval {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NetworkChange {
     /// Move a point to `to`, the handles at it moving with it.
-    MovePoint { point: usize, to: [f32; 2] },
+    MovePoint {
+        /// Index into `points`.
+        point: usize,
+        /// The new position, in layer pixels.
+        to: [f32; 2],
+    },
     /// Move the handle at one end of `segment` to `to`; a straight segment
     /// becomes a curve.
     MoveHandle {
+        /// Index into `segments`.
         segment: usize,
+        /// Which end's handle moves.
         end: SegmentEnd,
+        /// The handle's new position, in layer pixels.
         to: [f32; 2],
+        /// What happens to another handle at the same point.
         coupling: HandleCoupling,
     },
     /// Split `segment` at `t` (strictly between 0 and 1: the curve parameter,
     /// or the fraction of a straight segment's length) without changing its
     /// shape. The new point is last in `points`, the segment to its far end
     /// last in `segments`.
-    InsertPoint { segment: usize, t: f32 },
+    InsertPoint {
+        /// Index into `segments`.
+        segment: usize,
+        /// Where to split, strictly between 0 and 1.
+        t: f32,
+    },
     /// Remove a point; later points move down one index.
     RemovePoint {
+        /// Index into `points`.
         point: usize,
+        /// What becomes of the segments at the point.
         segments: PointRemoval,
     },
 }
@@ -923,6 +972,7 @@ pub mod on_graph {
         pub path: String,
         /// The variable to resolve.
         pub token: String,
+        /// Which variable scopes the token may state.
         pub scope: ScopeRule,
     }
 
@@ -1171,7 +1221,9 @@ pub mod on_graph {
     /// overrides survive a main that changed).
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct OverrideReport {
+        /// How many overrides applied.
         pub applied: usize,
+        /// The overrides that did not apply, in the order stated.
         pub dangling: Vec<DanglingOverride>,
     }
 
@@ -1230,7 +1282,12 @@ pub mod on_graph {
         /// Every override on one inner node.
         Node(Uid),
         /// The overrides of one payload leaf (or curve) of one inner node.
-        Leaf { node: Uid, path: String },
+        Leaf {
+            /// The inner node.
+            node: Uid,
+            /// The leaf's JSON pointer into the node's payload.
+            path: String,
+        },
     }
 
     /// The overrides left once `scope` is reset to the main's values.

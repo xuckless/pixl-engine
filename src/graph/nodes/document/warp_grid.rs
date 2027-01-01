@@ -20,6 +20,7 @@ use crate::warp;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WarpGrid {
+    /// The node counts and displacements.
     pub grid: Grid,
     /// Nearest, Bilinear, CatmullRom or Lanczos3.
     pub resampler: Resampler,

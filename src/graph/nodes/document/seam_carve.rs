@@ -24,7 +24,9 @@ use crate::request::Depth;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SeamCarve {
+    /// Width in pixels to shrink to, at least 1 and at most the input's.
     pub target_width: u32,
+    /// Height in pixels to shrink to, at least 1 and at most the input's.
     pub target_height: u32,
 }
 

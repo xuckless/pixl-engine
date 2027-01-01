@@ -6,9 +6,13 @@ use crate::error::PixlError;
 /// One variation axis of a variable font.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontAxis {
+    /// The axis's four-byte OpenType tag, e.g. `wght`.
     pub tag: [u8; 4],
+    /// The least value, in the axis's own units.
     pub min: f32,
+    /// The value when none is set, in the axis's own units.
     pub default: f32,
+    /// The greatest value, in the axis's own units.
     pub max: f32,
 }
 
@@ -85,6 +89,7 @@ impl FontData {
         })
     }
 
+    /// Font design units per em.
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em
     }

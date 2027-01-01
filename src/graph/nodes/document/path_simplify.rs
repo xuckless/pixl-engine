@@ -14,6 +14,7 @@ use crate::error::PixlError;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathSimplify {
+    /// The furthest a dropped point may lie, in canvas pixels, above 0.
     pub tolerance: f32,
 }
 

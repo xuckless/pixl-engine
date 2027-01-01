@@ -20,6 +20,7 @@ const MAX_SIDES: u32 = 10_000;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathLiveShape {
+    /// The shape and its numbers, in canvas pixels.
     pub shape: LiveShape,
 }
 

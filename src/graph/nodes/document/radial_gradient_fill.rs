@@ -16,7 +16,9 @@ use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, Val
 pub struct RadialGradientFill {
     /// The document's `[width, height]`; the node's extent.
     pub canvas: [u32; 2],
+    /// At least one stop, positions strictly increasing.
     pub stops: Vec<GradientStopPaint>,
+    /// Position 0 of the ramp, in canvas pixels.
     pub centre: [f32; 2],
     /// Pixels, finite and not negative.
     pub radius: f32,

@@ -19,21 +19,33 @@ use crate::text::layout::{
 pub enum Frame {
     /// No wrapping; lines end at line-break characters. `origin` is the
     /// top-left of the first line (vertical text: its top-right).
-    Point { origin: [f32; 2] },
+    Point {
+        /// Canvas pixels, y down.
+        origin: [f32; 2],
+    },
     /// Wrapped at `width` (vertical: at a `Fixed` height) from `origin`,
     /// the top-left corner. A vertical box's `width` bounds its columns.
     Box {
+        /// The top left corner, in canvas pixels.
         origin: [f32; 2],
+        /// Pixels, above 0.
         width: f32,
+        /// Fixed, or as tall as the text needs.
         height: BoxHeight,
     },
     /// Boxes in order; text that fills one flows on into the next
     /// (threaded text).
-    Chain { boxes: Vec<TextBox> },
+    Chain {
+        /// The boxes, in flow order.
+        boxes: Vec<TextBox>,
+    },
     /// One line along the `path` input: the line's start, middle or end (by
     /// `align`) sits `start_offset` pixels of arc length from the path's
     /// start; each glyph turns with the tangent.
-    Path { start_offset: f32 },
+    Path {
+        /// Pixels of arc length from the path's start, finite.
+        start_offset: f32,
+    },
 }
 
 /// Lays shaped `glyphs` out: line breaks by UAX #14, reordering by UAX #9
@@ -55,17 +67,22 @@ pub enum Frame {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextLayout {
+    /// Where the text is set.
     pub frame: Frame,
+    /// Where each line sits along the flow.
     pub align: Alignment,
     /// Where the lines stand in their box: `Centre` and `End` need a `Box` or
     /// `Chain` whose height is `Fixed` (vertical text: its width).
     pub block_align: BlockAlign,
+    /// The distance from line to line.
     pub line_height: LineHeight,
     /// Pixels before every paragraph but a box's first; at least 0.
     pub paragraph_spacing: f32,
     /// Pixels the first line of every paragraph starts in; at least 0.
     pub first_line_indent: f32,
+    /// Where tab characters advance to.
     pub tabs: TabStops,
+    /// What text that does not fit does.
     pub overflow: Overflow,
 }
 

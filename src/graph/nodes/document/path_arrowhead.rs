@@ -10,8 +10,11 @@ use crate::error::PixlError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ArrowEnds {
+    /// The first knot of each open subpath.
     Start,
+    /// The last knot of each open subpath.
     End,
+    /// The first and last knots.
     Both,
 }
 
@@ -22,8 +25,11 @@ pub enum ArrowEnds {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PathArrowhead {
+    /// Which ends get a head.
     pub ends: ArrowEnds,
+    /// The head's length from tip to wing, in canvas pixels, above 0.
     pub size: f32,
+    /// The angle at the tip between shaft and wing, strictly between 0 and 180.
     pub wing_angle_degrees: f32,
 }
 

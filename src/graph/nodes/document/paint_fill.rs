@@ -21,6 +21,7 @@ use crate::graph::{
 pub struct PaintFill {
     /// The document's `[width, height]`.
     pub canvas: [u32; 2],
+    /// What colours the coverage.
     pub paint: VectorPaint,
 }
 

@@ -18,7 +18,10 @@ pub enum NetworkPart {
     /// segments meet: the joins, to be filled (a stroke's half width makes
     /// them round). A network with no such point makes a path with no
     /// subpaths.
-    Junctions { radius: f32 },
+    Junctions {
+        /// Disc radius in canvas pixels, finite and above 0.
+        radius: f32,
+    },
 }
 
 /// A vector network's paths. Refused by `network.…` as the network model
@@ -29,7 +32,9 @@ pub enum NetworkPart {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VectorNetworkPaths {
+    /// The points and segments.
     pub network: VectorNetwork,
+    /// Segments or junction discs.
     pub part: NetworkPart,
 }
 
