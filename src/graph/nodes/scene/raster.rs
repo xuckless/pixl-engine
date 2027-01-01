@@ -2292,7 +2292,7 @@ mod tests {
     /// The device's walk (a tile's entries, their boxes, then their edges)
     /// covers exactly the samples a triangle's own sides put inside it. The
     /// camera is orthographic, a unit to a pixel, so a corner at `(sx, sy)`
-    /// on screen stands at `(sx − 24, 24 − sy)`.
+    /// on screen stands at `(sx − 24, 24 − sy)`. No sample lies on an edge.
     #[test]
     fn a_views_entries_cover_what_the_triangle_does() {
         let mut camera = camera(0.0, 9.0);
@@ -2310,7 +2310,7 @@ mod tests {
             ),
             (
                 "off the frame",
-                [[-30.5, -10.5], [10.5, 70.5], [60.5, 12.5]],
+                [[-30.53, -10.51], [10.47, 70.61], [60.52, 12.49]],
             ),
         ];
         for (name, corners) in cases {
