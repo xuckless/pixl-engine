@@ -3331,6 +3331,94 @@ fn cut_to(v: &[u32], channels: usize, region: Rect) -> Vec<u32> {
         .collect()
 }
 
+/// A picture left on the device and pinned on a `Solid` of its size is moved where
+/// it lies, into the very bits its own graph moved gives, and nothing goes up: how
+/// a page is stretched while a hand moves it.
+#[test]
+fn a_kept_picture_is_moved_where_it_lies() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let moved = |mut request: RenderRequest, from: Uid| {
+        let Uid(from) = from;
+        request.graph.nodes.extend([
+            node(
+                900,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [-20.25, -9.5, 0.0],
+                    rotate: [0.0; 3],
+                    scale: [1.5; 3],
+                    anchor: [0.0; 3],
+                }),
+                &[],
+            ),
+            node(
+                901,
+                serde_json::from_value(json!({"Place": {"resampler": "Bilinear"}}))
+                    .expect("a kind"),
+                &[("image", from as u64), ("transform", 900)],
+            ),
+        ]);
+        request.graph.outputs[0].from = Uid(901);
+        request.roi = Some(Rect::new(0, 0, PW, PH));
+        pixl_engine::graph::render(request).expect("renders")
+    };
+    let layers = [0, 1, 2].map(|k: u32| Sprite {
+        source: u64::from(1 + k % 2),
+        at: [f64::from(20 * k) + 0.25, 10.5],
+        turn: f64::from(15 * k),
+        scale: 0.7,
+        mode: BlendMode::Normal,
+    });
+    let request = || sprite_request(&s, Resampler::Bilinear, &layers);
+    let bits = |report: &pixl_engine::graph::RenderReport| -> Vec<Vec<u32>> {
+        let Value::Image(i) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        [Some(&i.rgb), i.alpha.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                p.cpu()
+                    .expect("read back")
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect()
+            })
+            .collect()
+    };
+    let at = request().graph.outputs[0].from;
+    let want = bits(&moved(request(), at));
+
+    let mut whole = request();
+    let (Placement::Gpu(gpu) | Placement::PerNode { gpu, .. }) = &mut whole.placement else {
+        panic!("placed on the device");
+    };
+    gpu.device_outputs = whole.outputs.clone();
+    let mut kept = pixl_engine::graph::render(whole).expect("renders").outputs;
+    let cache = RenderCache::new(1 << 26);
+    cache.pin(Uid(1), kept.remove(0).1);
+    let mut held = request();
+    let solid = json!({"Solid": {"rect": {"x": 0, "y": 0, "width": PW, "height": PH},
+        "rgb": [0.0, 0.0, 0.0], "alpha": 1.0,
+        "colour": {"headroom_nits": 203.0, "referred": "Display", "unbounded": true}}});
+    held.graph.nodes = vec![node(1, serde_json::from_value(solid).expect("a kind"), &[])];
+    held.cache = Some(cache);
+    held.placement = on(&s);
+    let report = moved(held, Uid(1));
+    assert!(
+        bits(&report) == want,
+        "not the picture its graph gives, moved"
+    );
+    assert!(
+        report
+            .transfers
+            .iter()
+            .all(|t| matches!(t.direction, TransferDirection::Readback)),
+        "{:?}",
+        report.transfers
+    );
+}
+
 /// Thirty overlapping layers, turned and scaled, whose sources and blends
 /// change along the stack, are stamped (with validation off) into the very
 /// bits their places make when each is made by itself, being an output too;

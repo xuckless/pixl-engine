@@ -412,10 +412,13 @@ enum Place {
     Gpu {
         /// The fast paths its nodes may take; none for the exact picture.
         fast: Vec<FastPath>,
+        /// Those of `keep` whose picture stays on the `gpu`.
+        device_outputs: Vec<String>,
     },
     /// On the attached `gpu` but for these nodes.
     PerNode {
         fast: Vec<FastPath>,
+        device_outputs: Vec<String>,
         cpu_nodes: Vec<Uid>,
     },
 }
@@ -512,10 +515,17 @@ fn render_request(
             "is no output this render makes",
         ));
     }
-    let target = |fast: Vec<FastPath>| -> Result<GpuTarget, PixlError> {
+    let target = |fast: Vec<FastPath>, mut stay: Vec<String>| -> Result<GpuTarget, PixlError> {
+        if let Some(i) = stay.iter().position(|n| !r.keep.contains(n)) {
+            return Err(PixlError::invalid(
+                &format!("placement.device_outputs[{i}]"),
+                "is not in keep: its samples could not be handed back",
+            ));
+        }
+        stay.extend(textures.keys().cloned());
         Ok(GpuTarget {
             session: o.needed("gpu")?,
-            device_outputs: textures.keys().cloned().collect(),
+            device_outputs: stay,
             fast,
         })
     };
@@ -529,9 +539,16 @@ fn render_request(
             }
             Placement::Cpu
         }
-        Place::Gpu { fast } => Placement::Gpu(target(fast)?),
-        Place::PerNode { fast, cpu_nodes } => Placement::PerNode {
-            gpu: target(fast)?,
+        Place::Gpu {
+            fast,
+            device_outputs,
+        } => Placement::Gpu(target(fast, device_outputs)?),
+        Place::PerNode {
+            fast,
+            device_outputs,
+            cpu_nodes,
+        } => Placement::PerNode {
+            gpu: target(fast, device_outputs)?,
             cpu_nodes,
         },
     };

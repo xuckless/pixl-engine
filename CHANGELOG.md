@@ -148,8 +148,9 @@
 ### Breaking
 
 * `GpuTarget` has one more field, `fast`: empty for the exact picture. In the C interface a
-  render's `placement` is `{"Gpu": {"fast": []}}` in place of `"Gpu"`, and `PerNode` has the
-  same field.
+  render's `placement` is `{"Gpu": {"fast": [], "device_outputs": []}}` in place of `"Gpu"`,
+  and `PerNode` has the same two fields. `device_outputs` names kept outputs that stay on
+  the GPU.
 * `FrameProvider` has one more required method, `describes`: every frame's
   `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
   differs from it is refused by `key`.

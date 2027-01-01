@@ -1032,6 +1032,14 @@ is another than the exact picture's. The CPU has none.
 |---|---|---|---|
 | `HardwareEdges` | `SceneRender` | The card decides what an opaque triangle covers and hides: corners on a grid of 1/256 pixel, its own depth. The light is the exact path's | `the_hardwares_edges_are_nearly_ours` (tests/gpu.rs): fewer than 1 pixel in 1,000 away from the exact picture by more than 1/64 |
 
+**A page that stays smooth however much is on it** needs no path of its own. Leave
+the sharp picture on the device (`device_outputs`), `pin` it on a `Solid` of its size,
+and while the hand moves render that `Solid` under a `Transform3` and a `Place`: one
+resampling, whatever the page holds, soft only by as much as it is enlarged. Draw the
+page itself when the hand stops, or whenever a frame has time to spare. What the
+picture does not cover comes in clear, so draw it a margin larger than the view.
+`pdf_view` and `svg_view` in `examples/sessions.rs` time both ways.
+
 **Resident values** (`exec.rs`). One storage buffer of f32 per value
 (buffers, not textures: WebGPU has no f32 RGB texture and RGBA16F would
 round): an image's colour, `channels` a pixel, then its alpha plane when
