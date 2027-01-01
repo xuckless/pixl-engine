@@ -1,4 +1,5 @@
-//! The timed sessions of TODO.md M5, "Fast enough".
+//! The timed sessions of TODO.md M5, "Fast enough", and of what an app that
+//! is time critical asks: frames a second **and** time to respond.
 //!
 //! ```sh
 //! cargo run --release --features gpu --example sessions -- \
@@ -6,31 +7,56 @@
 //! ```
 //!
 //! Sessions: `raw_drag`, `brush`, `comp_4k`, `timeline_4k`, `voices`,
+//! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
 //! `catalogue`; none named is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
 //!
-//! **What is timed.** One frame is what an app does for it: the edit, the dab
-//! or the step in time, then `render`, with the caller's cache and GPU session
-//! kept. On the GPU every node is checked on the device and the checks are read
-//! back before `render` returns, so the time holds the device's work. `gpu`
-//! leaves the picture on the device; `gpu+read` reads it back. Warm-up frames
-//! are run first and not counted. A frame answered wholly from the cache fails
-//! its row.
+//! **What is timed.** One frame is what an app does for it: the edit, the dab,
+//! the key or the step in time, then `render` (or a block of the audio
+//! runtime), with the caller's cache and GPU session kept. **Response time**,
+//! from that input to its result being ready, is the same clock as the frame
+//! time: it is not timed twice. `render` returns with the picture made: the
+//! GPU checks every node and the checks are read back before it returns, and
+//! the engine holds no frame in flight. `gpu` is ready on the device;
+//! `gpu+read` is ready in host memory. Left out, and not added up: the host's
+//! window system and compositor, display scan-out, and an audio driver's
+//! buffers. A frame answered wholly from the cache fails its row. Opening the
+//! GPU session compiles its kernels; that is printed once and is in no row.
 //!
-//! **What the other columns are.** `peak` is the largest resident memory seen
-//! after a frame, of the whole process: run one session alone for its own.
-//! `cache` is what the `RenderCache` holds at the end. `on the CPU` names the
-//! kinds that ran there under a GPU placement. The costliest nodes are
-//! `NodeReport::micros` a frame; on the GPU that is the time to record a node,
-//! not the device's time to run it.
+//! **Two verdicts a budget.** *FPS holds*: the sustained rate (frames over the
+//! time they took) is at least one a budget. *Response holds*: the 99th
+//! percentile is inside the budget (a sound block's: the worst one). A row is
+//! time critical for a budget only when both hold. Pictures are judged at
+//! 120 Hz (8.33 ms) and 60 Hz (16.67 ms), M5's rows at their own budget;
+//! sound at half its block. `missed` counts the frames over 16.67 and
+//! 8.33 ms (sound: over the block, a dropout, and over half of it).
+//!
+//! **Sound's response** is the block's length plus the program's stated
+//! latency, printed beside the time to compute it and not judged against a
+//! budget of its own. A live edit is a program swap: heard from the next
+//! block, so compile, one block and the latency after it is asked for, and
+//! whole after the fade.
+//!
+//! **First response.** `open` is what the row does before its first frame
+//! (decoding, developing, compiling); `cold` is the first frame after it, with
+//! the row's cache empty of what frames make; `idle` is one frame after a
+//! second of nothing.
+//!
+//! **The second line.** `outside` is the median of a frame's time less the sum
+//! of its `NodeReport::micros`: edits, planning, cache keys, and on the GPU
+//! the wait for the device, since a node's micros there are the time to record
+//! it. `peak` is the largest resident memory seen after a frame, of the whole
+//! process: run one session alone for its own. `cache` is what the
+//! `RenderCache` holds at the end. `on the CPU` names the kinds that ran there
+//! under a GPU placement.
 
 #[path = "../tests/common/font.rs"]
 mod font;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pixl_engine::frame::{
     FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, YuvMatrix, YuvPlanes,
@@ -49,7 +75,8 @@ use pixl_engine::graph::{
     Value, apply_edits, render,
 };
 use pixl_engine::pixl_audio::{
-    Config, Edge, Event, EventKind, Patch, PatchNode, Program, Runtime, TempoChange, TempoMap, Unit,
+    Config, Edge, Event, EventKind, LoopRange, Patch, PatchNode, Pcm, Program, Runtime, Samples,
+    TempoChange, TempoMap, Unit,
 };
 use pixl_engine::{
     Between, Clip, ClipSource, ColorSpaceRef, Comp, CompLibrary, Dab, Document, FontData,
@@ -63,8 +90,10 @@ type Res<T> = Result<T, PixlError>;
 
 /// The cache an app keeps between frames, on whichever device.
 const CACHE: usize = 2 << 30;
-/// A warm-up frame slower than this makes its row count 8 frames, not 30.
-const SLOW_MS: f64 = 200.0;
+/// `(a warm-up frame slower than, ms; the frames its row counts)`.
+const COUNTS: [(f64, usize); 4] = [(2000.0, 3), (200.0, 8), (25.0, 60), (0.0, 300)];
+const HZ120: f64 = 1000.0 / 120.0;
+const HZ60: f64 = 1000.0 / 60.0;
 const FONT: &str = "made";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,54 +127,119 @@ const DEVICES: [(&str, &[Mode]); 3] = [
 #[derive(Clone, Copy)]
 enum Count {
     Fixed(usize),
-    /// 30, or 8 when a frame takes over [`SLOW_MS`].
+    /// By [`COUNTS`].
     BySpeed,
-}
-
-#[derive(Clone, Copy)]
-struct Budget {
-    ms: f64,
-    /// The quantile held to it: 0.95 for a frame, 1.0 for a deadline.
-    of: f64,
 }
 
 #[derive(Clone, Copy)]
 struct Spec {
     warm: usize,
     count: Count,
-    budget: Option<Budget>,
+    /// The periods in ms the row is judged at.
+    budgets: [Option<f64>; 2],
+    /// The quantile of the response held to a budget.
+    response_of: f64,
+    /// The times in ms whose misses are counted.
+    missed: [f64; 2],
 }
 
-const fn budgeted(ms: f64) -> Spec {
+const fn picture(budgets: [Option<f64>; 2]) -> Spec {
     Spec {
         warm: 2,
         count: Count::BySpeed,
-        budget: Some(Budget { ms, of: 0.95 }),
+        budgets,
+        response_of: 0.99,
+        missed: [HZ60, HZ120],
     }
 }
 
-const UNBUDGETED: Spec = Spec {
-    warm: 2,
-    count: Count::BySpeed,
-    budget: None,
-};
+const REALTIME: Spec = picture([Some(HZ120), Some(HZ60)]);
+
+const fn budgeted(ms: f64) -> Spec {
+    picture([Some(ms), None])
+}
+
+fn block_ms(block: usize) -> f64 {
+    block as f64 / f64::from(RATE) * 1e3
+}
+
+/// At least 22 s of blocks, each held to half its length, the worst one too.
+fn sound(block: usize) -> Spec {
+    Spec {
+        warm: 200,
+        count: Count::Fixed(22 * RATE as usize / block),
+        budgets: [Some(0.5 * block_ms(block)), None],
+        response_of: 1.0,
+        missed: [block_ms(block), 0.5 * block_ms(block)],
+    }
+}
 
 /// One frame of a session: what it reports of its nodes.
 type Step = Box<dyn FnMut(usize) -> Res<Vec<NodeReport>>>;
-/// A row made ready: its frame and the cache it keeps.
-type Ready = (Step, Option<Arc<RenderCache>>);
+
+/// A row made ready.
+struct Ready {
+    step: Step,
+    /// The cache it keeps.
+    cache: Option<Arc<RenderCache>>,
+    /// A sound row's.
+    heard: Option<Heard>,
+}
+
+/// When what an input to the audio runtime does is heard, in ms.
+#[derive(Clone, Copy, Serialize)]
+struct Heard {
+    /// A block's length plus the program's latency.
+    response_ms: f64,
+    swap: Option<Swap>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Swap {
+    compile_ms: f64,
+    /// From asking to the first block that has it.
+    heard_ms: f64,
+    /// The crossfade after that.
+    fade_ms: f64,
+}
+
+#[derive(Serialize)]
+struct Missed {
+    over_ms: f64,
+    frames: usize,
+    share: f64,
+}
+
+#[derive(Serialize)]
+struct Response {
+    median_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    p999_ms: f64,
+    worst_ms: f64,
+}
+
+#[derive(Serialize)]
+struct Verdict {
+    budget_ms: f64,
+    fps_holds: bool,
+    response_holds: bool,
+    time_critical: bool,
+}
 
 #[derive(Serialize)]
 struct Timing {
     frames: usize,
     warm_up: usize,
-    median_ms: f64,
-    p95_ms: f64,
-    p99_ms: f64,
-    max_ms: f64,
-    fps: f64,
-    budget_ms: Option<f64>,
-    met: Option<bool>,
+    open_ms: f64,
+    cold_ms: f64,
+    idle_ms: f64,
+    sustained_fps: f64,
+    missed: [Missed; 2],
+    response: Response,
+    verdicts: Vec<Verdict>,
+    heard: Option<Heard>,
+    outside_nodes_ms: Option<f64>,
     peak_resident_bytes: Option<usize>,
     cache_bytes: usize,
     on_cpu: BTreeSet<&'static str>,
@@ -156,7 +250,7 @@ struct Timing {
 #[derive(Serialize)]
 #[serde(tag = "outcome")]
 enum Outcome {
-    Measured(Timing),
+    Measured(Box<Timing>),
     Failed { error: String },
 }
 
@@ -173,26 +267,43 @@ fn elapsed_ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
 }
 
-fn measure(spec: Spec, mode: Mode, (mut step, cache): Ready) -> Res<Timing> {
-    let mut last = 0.0;
-    for i in 0..spec.warm {
-        let started = Instant::now();
-        step(i)?;
-        last = elapsed_ms(started);
+/// `step`'s frame `i`: its time and its nodes.
+fn timed(step: &mut Step, i: usize) -> Res<(f64, Vec<NodeReport>)> {
+    let started = Instant::now();
+    let nodes = step(i)?;
+    Ok((elapsed_ms(started), nodes))
+}
+
+fn measure(spec: Spec, mode: Mode, open_ms: f64, ready: Ready) -> Res<Timing> {
+    let Ready {
+        mut step,
+        cache,
+        heard,
+    } = ready;
+    let cold_ms = timed(&mut step, 0)?.0;
+    let mut last = cold_ms;
+    for i in 1..spec.warm {
+        last = timed(&mut step, i)?.0;
     }
     let frames = match spec.count {
         Count::Fixed(n) => n,
-        Count::BySpeed if last > SLOW_MS => 8,
-        Count::BySpeed => 30,
+        Count::BySpeed => COUNTS
+            .iter()
+            .find(|(over, _)| last > *over)
+            .map_or(300, |(_, n)| *n),
     };
     let mut times = Vec::with_capacity(frames);
+    let mut outside = Vec::new();
     let mut peak: Option<usize> = None;
     let mut on_cpu = BTreeSet::new();
     let mut micros: BTreeMap<&'static str, u64> = BTreeMap::new();
     for i in spec.warm..spec.warm + frames {
-        let started = Instant::now();
-        let nodes = step(i)?;
-        times.push(elapsed_ms(started));
+        let (ms, nodes) = timed(&mut step, i)?;
+        times.push(ms);
+        if !nodes.is_empty() {
+            let inside: u64 = nodes.iter().map(|n| n.micros).sum();
+            outside.push(ms - inside as f64 / 1e3);
+        }
         peak = peak.max(memory_stats::memory_stats().map(|m| m.physical_mem));
         for n in nodes.iter().filter(|n| !n.cache_hit) {
             *micros.entry(n.kind).or_default() += n.micros;
@@ -201,9 +312,36 @@ fn measure(spec: Spec, mode: Mode, (mut step, cache): Ready) -> Res<Timing> {
             }
         }
     }
+    std::thread::sleep(Duration::from_secs(1));
+    let idle_ms = timed(&mut step, spec.warm + frames)?.0;
+    let sustained_fps = 1e3 * frames as f64 / times.iter().sum::<f64>();
+    let missed = spec.missed.map(|over_ms| {
+        let over = times.iter().filter(|t| **t > over_ms).count();
+        Missed {
+            over_ms,
+            frames: over,
+            share: over as f64 / frames as f64,
+        }
+    });
     times.sort_by(f64::total_cmp);
+    outside.sort_by(f64::total_cmp);
     // Nearest rank.
     let at = |q: f64| times[((q * frames as f64).ceil() as usize).clamp(1, frames) - 1];
+    let verdicts = spec
+        .budgets
+        .into_iter()
+        .flatten()
+        .map(|budget_ms| {
+            let fps_holds = sustained_fps >= 1e3 / budget_ms;
+            let response_holds = at(spec.response_of) <= budget_ms;
+            Verdict {
+                budget_ms,
+                fps_holds,
+                response_holds,
+                time_critical: fps_holds && response_holds,
+            }
+        })
+        .collect();
     let mut costliest: Vec<(&'static str, f64)> = micros
         .into_iter()
         .map(|(kind, us)| (kind, us as f64 / 1e3 / frames as f64))
@@ -213,13 +351,21 @@ fn measure(spec: Spec, mode: Mode, (mut step, cache): Ready) -> Res<Timing> {
     Ok(Timing {
         frames,
         warm_up: spec.warm,
-        median_ms: at(0.5),
-        p95_ms: at(0.95),
-        p99_ms: at(0.99),
-        max_ms: at(1.0),
-        fps: 1e3 / at(0.5),
-        budget_ms: spec.budget.map(|b| b.ms),
-        met: spec.budget.map(|b| at(b.of) <= b.ms),
+        open_ms,
+        cold_ms,
+        idle_ms,
+        sustained_fps,
+        missed,
+        response: Response {
+            median_ms: at(0.5),
+            p95_ms: at(0.95),
+            p99_ms: at(0.99),
+            p999_ms: at(0.999),
+            worst_ms: at(1.0),
+        },
+        verdicts,
+        heard,
+        outside_nodes_ms: outside.get(outside.len() / 2).copied(),
         peak_resident_bytes: peak,
         cache_bytes: cache.map_or(0, |c| c.used()),
         on_cpu,
@@ -227,39 +373,72 @@ fn measure(spec: Spec, mode: Mode, (mut step, cache): Ready) -> Res<Timing> {
     })
 }
 
+/// A row's two lines: the verdicts, then what explains them.
 fn line(r: &Record) -> String {
     let head = format!("{:<12} {:<40} {:<8}", r.session, r.name, r.device);
-    match &r.outcome {
-        Outcome::Failed { error } => format!("{head} failed: {error}"),
-        Outcome::Measured(t) => {
-            let budget = match (t.budget_ms, t.met) {
-                (Some(ms), Some(true)) => format!("{ms:.2} met"),
-                (Some(ms), _) => format!("{ms:.2} MISSED"),
-                (None, _) => "-".into(),
-            };
-            let mib = |b: usize| b >> 20;
-            let costliest: Vec<String> = t
-                .costliest
-                .iter()
-                .map(|(k, ms)| format!("{k} {ms:.1}"))
-                .collect();
-            let on_cpu: Vec<&str> = t.on_cpu.iter().copied().collect();
-            format!(
-                "{head} {:>3} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>8.1}  {:<15} {:>6} {:>6}  {} | on the CPU: {}",
-                t.frames,
-                t.median_ms,
-                t.p95_ms,
-                t.p99_ms,
-                t.max_ms,
-                t.fps,
-                budget,
-                t.peak_resident_bytes.map_or(0, mib),
-                mib(t.cache_bytes),
-                costliest.join(", "),
-                on_cpu.join(" "),
-            )
+    let t = match &r.outcome {
+        Outcome::Failed { error } => return format!("{head} failed: {error}"),
+        Outcome::Measured(t) => t,
+    };
+    let held = |holds: fn(&Verdict) -> bool| {
+        let each: Vec<String> = t
+            .verdicts
+            .iter()
+            .map(|v| {
+                let word = if holds(v) { "yes" } else { "NO" };
+                format!("{:.2}:{word}", v.budget_ms)
+            })
+            .collect();
+        if each.is_empty() {
+            "-".into()
+        } else {
+            each.join(" ")
         }
-    }
+    };
+    let [slow, fast] = t
+        .missed
+        .each_ref()
+        .map(|m| format!("{} ({:.0}%)", m.frames, 100.0 * m.share));
+    let p = &t.response;
+    let mib = |b: usize| b >> 20;
+    let costliest: Vec<String> = t
+        .costliest
+        .iter()
+        .map(|(k, ms)| format!("{k} {ms:.1}"))
+        .collect();
+    let on_cpu: Vec<&str> = t.on_cpu.iter().copied().collect();
+    let outside = t
+        .outside_nodes_ms
+        .map_or(String::new(), |ms| format!("outside {ms:.2}; "));
+    let heard = t.heard.map_or(String::new(), |h| {
+        let swap = h.swap.map_or(String::new(), |s| {
+            format!(
+                ", a swap heard after {:.2} (compile {:.2}) and whole {:.2} later",
+                s.heard_ms, s.compile_ms, s.fade_ms
+            )
+        });
+        format!("an input heard after {:.2}{swap}; ", h.response_ms)
+    });
+    format!(
+        "{head} {:>5} {:>8.1} {slow:>12} {fast:>12} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}  {:<22} {:<22} {}\n    open {:.1}; cold {:.2}; idle {:.2}; {outside}{heard}peak {}; cache {}; {} | on the CPU: {}",
+        t.frames,
+        t.sustained_fps,
+        p.median_ms,
+        p.p95_ms,
+        p.p99_ms,
+        p.p999_ms,
+        p.worst_ms,
+        held(|v| v.fps_holds),
+        held(|v| v.response_holds),
+        held(|v| v.time_critical),
+        t.open_ms,
+        t.cold_ms,
+        t.idle_ms,
+        t.peak_resident_bytes.map_or(0, mib),
+        mib(t.cache_bytes),
+        costliest.join(", "),
+        on_cpu.join(" "),
+    )
 }
 
 struct Bench {
@@ -279,8 +458,11 @@ impl Bench {
         spec: Spec,
         setup: impl FnOnce() -> Res<Ready>,
     ) {
-        let outcome = match setup().and_then(|ready| measure(spec, mode, ready)) {
-            Ok(timing) => Outcome::Measured(timing),
+        let opened = Instant::now();
+        let outcome = match setup()
+            .and_then(|ready| measure(spec, mode, elapsed_ms(opened), ready))
+        {
+            Ok(timing) => Outcome::Measured(Box::new(timing)),
             Err(e) => Outcome::Failed {
                 error: e.to_string(),
             },
@@ -301,6 +483,7 @@ impl Bench {
             session: self.session.clone().filter(|_| mode != Mode::Cpu),
             threads: self.threads,
             cache: RenderCache::new(cache),
+            scale: Rational { num: 1, den: 1 },
             resources,
             cpu_nodes: Vec::new(),
         }
@@ -315,6 +498,8 @@ struct Host {
     session: Option<Arc<GpuSession>>,
     threads: u32,
     cache: Arc<RenderCache>,
+    /// The proxy scale every render states.
+    scale: Rational,
     resources: Resources,
     /// Nodes the engine has refused to run on the device, named to it.
     cpu_nodes: Vec<Uid>,
@@ -347,7 +532,7 @@ impl Host {
                 at,
                 span: RenderSpan::Instant,
                 roi,
-                scale: Rational { num: 1, den: 1 },
+                scale: self.scale,
                 placement,
                 threads: Threads::Scoped(self.threads),
                 limits: None,
@@ -392,19 +577,37 @@ impl Host {
 }
 
 /// What makes one frame differ from the last.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Change {
     /// The decoded pictures are new, so everything over them is made again.
     Inputs,
-    /// A slider: leaf `path` of node `uid` is `from + step × frame`.
-    Slider {
-        uid: Uid,
-        path: &'static str,
-        from: f64,
-        step: f64,
-    },
+    /// The edits an app makes for this frame.
+    Edits(Arc<dyn Fn(usize) -> Vec<Edit>>),
     /// Playback from frame `first` at `fps`.
     Play { first: i64, fps: u32 },
+    /// Pan and zoom: this frame's scale and viewport.
+    View(fn(usize) -> (Rational, Rect)),
+}
+
+fn set(uid: Uid, path: &str, value: Json) -> Edit {
+    Edit::SetParam {
+        uid,
+        path: path.into(),
+        value,
+    }
+}
+
+/// A place in `0..1` for frame `i`, never the same twice: a value seen before
+/// would come from the cache.
+fn place(i: usize) -> f64 {
+    (i as f64 * 0.618_033_988_749_895).fract()
+}
+
+/// A slider: leaf `path` of node `uid` moves over `from..from + 40 steps`.
+fn slider(uid: Uid, path: &'static str, from: f64, step: f64) -> Change {
+    Change::Edits(Arc::new(move |i: usize| {
+        vec![set(uid, path, json!(from + 40.0 * step * place(i)))]
+    }))
 }
 
 fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
@@ -447,19 +650,14 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
                 host.frame(&graph, Time::ZERO, None)
             })
         }
-        Change::Slider {
-            uid,
-            path,
-            from,
-            step,
-        } => Box::new(move |i| {
-            let edit = Edit::SetParam {
-                uid,
-                path: path.into(),
-                value: json!(from + step * i as f64),
-            };
-            graph = apply_edits(&graph, &[edit])?.0;
+        Change::Edits(edits) => Box::new(move |i| {
+            graph = apply_edits(&graph, &edits(i))?.0;
             host.frame(&graph, Time::ZERO, None)
+        }),
+        Change::View(view) => Box::new(move |i| {
+            let (scale, roi) = view(i);
+            host.scale = scale;
+            host.frame(&graph, Time::ZERO, Some(roi))
         }),
         Change::Play { first, fps } => Box::new(move |i| {
             let at = Time {
@@ -469,7 +667,11 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
             host.frame(&graph, at, None)
         }),
     };
-    Ok((step, Some(cache)))
+    Ok(Ready {
+        step,
+        cache: Some(cache),
+        heard: None,
+    })
 }
 
 // ── What graphs are made of ──────────────────────────────────────────────────
@@ -756,12 +958,7 @@ fn raw_frames(
     rows.push(json!([{"Resample": {"width": side(w), "height": side(h),
         "resampler": "Lanczos3"}}, [["image", FIRST + 1]]]));
     rows.push(json!([{"GradeOps": {"space": srgb(), "ops": [op]}}, [["image", FIRST + 2]]]));
-    let change = Change::Slider {
-        uid: Uid((FIRST + 3).into()),
-        path,
-        from,
-        step,
-    };
+    let change = slider(Uid((FIRST + 3).into()), path, from, step);
     frames(host, nodes(json!(rows))?, change)
 }
 
@@ -869,7 +1066,11 @@ fn brush_frames(mut host: Host) -> Res<Ready> {
         host.cache.pin(uid, Value::Image(Arc::new(update.image)));
         host.frame(&graph, Time::ZERO, Some(update.dirty))
     });
-    Ok((step, Some(cache)))
+    Ok(Ready {
+        step,
+        cache: Some(cache),
+        heard: None,
+    })
 }
 
 fn brush(b: &mut Bench) -> Res<()> {
@@ -1218,21 +1419,24 @@ fn chain() -> [Json; 7] {
     ]
 }
 
-/// One block of the runtime a frame, every voice held and one struck again.
-fn voice_frames() -> Res<Ready> {
-    let nodes = chain()
+/// A unit of a patch and what its ports read: `(port, uid)`.
+type UnitRow = (Json, Vec<(&'static str, u128)>);
+
+/// `rows` from uid 1 up compiled for blocks of `block`; the last is heard.
+fn program(rows: Vec<UnitRow>, samples: &Samples, block: usize) -> Res<Program> {
+    let nodes = rows
         .into_iter()
         .zip(1u128..)
-        .map(|(unit, id)| -> Res<PatchNode> {
+        .map(|((unit, inputs), id)| -> Res<PatchNode> {
             Ok(PatchNode {
                 id,
                 unit: stated::<Unit>(unit)?,
-                inputs: (id > 1)
-                    .then(|| Edge {
-                        port: "audio".into(),
-                        from: id - 1,
-                    })
+                inputs: inputs
                     .into_iter()
+                    .map(|(port, from)| Edge {
+                        port: port.into(),
+                        from,
+                    })
                     .collect(),
                 automation: Vec::new(),
             })
@@ -1244,54 +1448,596 @@ fn voice_frames() -> Res<Ready> {
         tempo: TempoMap {
             changes: vec![TempoChange {
                 beat: 0.0,
-                bpm: 120.0,
+                bpm: BPM,
             }],
         },
     };
     let config = Config {
         rate: RATE,
         channels: 2,
-        block: BLOCK as u32,
-        max_samples: 1 << 24,
+        block: block as u32,
+        max_samples: 1 << 28,
     };
-    let program = Program::compile(&patch, config, &HashMap::new(), &mut |_| None, &|| false)
-        .map_err(|e| PixlError::invalid_public("voices", format!("{e:?}")))?;
-    let mut runtime = Runtime::new(Box::new(program));
+    Program::compile(&patch, config, samples, &mut |_| None, &|| false)
+        .map_err(|e| PixlError::invalid_public("patch", format!("{e:?}")))
+}
+
+/// What a sound row plays and what its player does to it.
+struct Player {
+    block: usize,
+    samples: Samples,
+    /// Frames the timeline goes round in.
+    looped: i64,
+    /// The events of a block.
+    events: fn(usize) -> Vec<Event>,
+}
+
+const FADE: u32 = 256;
+
+/// One block of the runtime a frame. `patch(turn)` is the patch as the app
+/// has it after `turn` edits: with `edits`, one a second is swapped in, its
+/// program compiled beforehand and off the clock.
+fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> Res<Ready> {
+    let Player {
+        block,
+        samples,
+        looped,
+        events,
+    } = player;
+    let per_second = RATE as usize / block;
+    let spec = sound(block);
+    let Count::Fixed(blocks) = spec.count else {
+        return Err(PixlError::invalid_public("sound", "a count of blocks"));
+    };
+    // The idle block is one more.
+    let turns = if edits {
+        (spec.warm + blocks) / per_second
+    } else {
+        0
+    };
+    let mut compiled = Vec::with_capacity(turns + 1);
+    let mut compile_ms = Vec::with_capacity(turns + 1);
+    for turn in 0..=turns {
+        let started = Instant::now();
+        compiled.push(Box::new(program(patch(turn), &samples, block)?));
+        compile_ms.push(elapsed_ms(started));
+    }
+    compile_ms.sort_by(f64::total_cmp);
+    let compile_ms = compile_ms[compile_ms.len() / 2];
+    let mut next = compiled.into_iter();
+    let first = next
+        .next()
+        .ok_or_else(|| PixlError::invalid_public("sound", "no program"))?;
+    let mut runtime = Runtime::new(first);
+    let response_ms = block_ms(block) + block_ms(runtime.latency());
+    let heard = Heard {
+        response_ms,
+        swap: edits.then(|| Swap {
+            compile_ms,
+            heard_ms: compile_ms + response_ms,
+            fade_ms: block_ms(FADE as usize),
+        }),
+    };
+    runtime.set_loop(Some(LoopRange {
+        start: 0,
+        end: looped,
+    }));
     runtime.play();
-    let mut out = vec![0.0f32; BLOCK * 2];
-    let note = |voice: usize| {
-        let key = 36 + voice as u8;
-        let on = EventKind::NoteOn { key, velocity: 0.6 };
-        [EventKind::NoteOff { key }, on].map(|kind| Event {
-            at: 0,
-            channel: 0,
-            kind,
-        })
-    };
+    let mut out = vec![0.0f32; block * 2];
+    // Programs swapped out are dropped off the clock, with the row.
+    let mut retired = Vec::with_capacity(turns);
     let step: Step = Box::new(move |i| {
-        let events: Vec<Event> = match i {
-            0 => (0..VOICES).flat_map(note).collect(),
-            _ => note(i % VOICES).to_vec(),
-        };
-        runtime.process(&[], 0, &events, &mut out);
+        retired.extend(runtime.retired());
+        if i > 0 && i % per_second == 0 {
+            if let Some(program) = next.next() {
+                runtime
+                    .swap(program, FADE)
+                    .map_err(|e| PixlError::invalid_public("swap", format!("{:?}", e.why)))?;
+            }
+        }
+        runtime.process(&[], 0, &events(i), &mut out);
         std::hint::black_box(&out);
         Ok(Vec::new())
     });
-    Ok((step, None))
+    Ok(Ready {
+        step,
+        cache: None,
+        heard: Some(heard),
+    })
+}
+
+/// A synth through its effects, each unit reading the one before.
+fn synth_rows() -> Vec<UnitRow> {
+    chain()
+        .into_iter()
+        .zip(0u128..)
+        .map(|(unit, from)| {
+            let inputs = (from > 0).then_some(("audio", from));
+            (unit, inputs.into_iter().collect())
+        })
+        .collect()
+}
+
+/// A note struck again, as the host's keyboard sends it.
+fn note(voice: usize) -> [Event; 2] {
+    let key = 36 + voice as u8;
+    let on = EventKind::NoteOn { key, velocity: 0.6 };
+    [EventKind::NoteOff { key }, on].map(|kind| Event {
+        at: 0,
+        channel: 0,
+        kind,
+    })
 }
 
 fn voices(b: &mut Bench) -> Res<()> {
-    let spec = Spec {
-        warm: 400,
-        count: Count::Fixed(4000),
-        // Under half of the block's own time, every block.
-        budget: Some(Budget {
-            ms: 0.5 * BLOCK as f64 / f64::from(RATE) * 1e3,
-            of: 1.0,
-        }),
+    let player = Player {
+        block: BLOCK,
+        samples: Samples::new(),
+        // Notes are the host's: the timeline only runs on.
+        looped: 60 * i64::from(RATE),
+        // Every voice held, and one struck again each block.
+        events: |i| match i {
+            0 => (0..VOICES).flat_map(note).collect(),
+            _ => note(i % VOICES).to_vec(),
+        },
     };
     let name = "32 voices, 128 frames at 48 kHz".into();
-    b.row("voices", name, Mode::Cpu, spec, voice_frames);
+    b.row("voices", name, Mode::Cpu, sound(BLOCK), || {
+        play(player, false, |_| synth_rows())
+    });
+    Ok(())
+}
+
+// ── 6. A 2D game: sprites, every one moved every frame ───────────────────────
+
+const HD: [u32; 2] = [1920, 1080];
+const SPRITES: [u64; 3] = [100, 500, 1000];
+const SPRITE: u32 = 64;
+
+/// Where sprite `k` is at frame `i`.
+fn sprite_at(k: u64, i: usize) -> [f64; 3] {
+    let i = i as u64;
+    let [x, y] = [
+        (k * 137 + i * (3 + k % 5)) % u64::from(HD[0] - SPRITE),
+        (k * 89 + i * (2 + k % 3)) % u64::from(HD[1] - SPRITE),
+    ];
+    [x as f64, y as f64, 0.0]
+}
+
+/// A plain ground, then `count` placements of one small cached picture.
+fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
+    let half = SPRITE as f32 / 2.0;
+    let samples = (0..SPRITE * SPRITE)
+        .flat_map(|p| {
+            let (x, y) = ((p % SPRITE) as f32 - half, (p / SPRITE) as f32 - half);
+            [0.9, 0.6, 0.1, (half - x.hypot(y)).clamp(0.0, 1.0)]
+        })
+        .collect();
+    let disc = CallerPixels {
+        width: SPRITE,
+        height: SPRITE,
+        channels: 4,
+        samples: PixelSamples::F32(samples),
+    };
+    host.resources.pixels.insert("sprite".into(), Arc::new(disc));
+    let mut rows = vec![
+        json!([{"Solid": {"rect": {"x": 0, "y": 0, "width": HD[0], "height": HD[1]},
+            "rgb": [0.05, 0.08, 0.12], "alpha": 1.0, "colour": {"headroom_nits": null,
+            "referred": "Display", "unbounded": false}}}, []]),
+        json!([{"PixelSource": {"key": "sprite", "range": "Full", "alpha": "Straight",
+            "colour": {"WorkingLinear": {"peak_nits": 203.0}}}}, []]),
+    ];
+    let mut under = FIRST;
+    for k in 0..count {
+        let moved = FIRST + 2 + 3 * k;
+        rows.push(still_transform(sprite_at(k, 0), [0.0; 3], 1.0, [0.0; 3]));
+        rows.push(json!([{"Place": {"resampler": "Bilinear"}},
+            [["image", FIRST + 1], ["transform", moved]]]));
+        rows.push(json!([{"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+            "opacity": 1.0}}, [["under", under], ["over", moved + 1]]]));
+        under = moved + 2;
+    }
+    let change = Change::Edits(Arc::new(move |i: usize| {
+        (0..count)
+            .map(|k| {
+                let uid = Uid((FIRST + 2 + 3 * k).into());
+                set(uid, "/translate", json!(sprite_at(k, i)))
+            })
+            .collect()
+    }));
+    frames(host, nodes(Json::Array(rows))?, change)
+}
+
+fn game_2d(b: &mut Bench) -> Res<()> {
+    for count in SPRITES {
+        for &mode in b.modes {
+            let host = b.host(mode, CACHE, resources()?);
+            b.row(
+                "game_2d",
+                format!("{count} sprites 1920x1080"),
+                mode,
+                REALTIME,
+                move || game_2d_frames(host, count),
+            );
+        }
+    }
+    Ok(())
+}
+
+// ── 7. A 3D game: meshes seen by a moving camera ─────────────────────────────
+
+/// `(meshes, segments, rings, columns)`: about 100,000 triangles in all.
+const MESHES: [(u64, u32, u32, u64); 3] = [(1, 320, 160, 1), (10, 100, 51, 5), (100, 32, 17, 10)];
+
+fn game_3d_frames(
+    host: Host,
+    (count, segments, rings, columns): (u64, u32, u32, u64),
+    shadows: Json,
+) -> Res<Ready> {
+    let down = count.div_ceil(columns);
+    let apart = 5.0 / columns as f64;
+    let mut things = Vec::new();
+    let mut merged = Vec::new();
+    for m in 0..count {
+        let x = ((m % columns) as f64 - (columns - 1) as f64 / 2.0) * apart;
+        let y = ((m / columns) as f64 - (down - 1) as f64 / 2.0) * apart;
+        let moved = FIRST + 2 + 2 * m;
+        let sphere = json!({"Sphere": {"radius": 0.4 * apart, "segments": segments,
+            "rings": rings}});
+        things.push(still_transform([x, y, -8.0], [0.0; 3], 1.0, [0.0; 3]));
+        things.push(mesh(sphere, moved));
+        merged.push(moved + 1);
+    }
+    let graph = scene(HD[0], HD[1], things, &merged, [shadows, json!("None")])?;
+    let change = Change::Edits(Arc::new(|i: usize| {
+        let turn = i as f64 * 0.1;
+        let to = json!([0.5 * turn.sin(), 0.3 * turn.cos(), 0.0]);
+        vec![set(Uid(FIRST.into()), "/translate", to)]
+    }));
+    frames(host, graph, change)
+}
+
+fn game_3d(b: &mut Bench) -> Res<()> {
+    let shadowed = [
+        ("no shadows", json!("None")),
+        (
+            "shadows 2048",
+            json!({"Maps": {"size": 2048, "bias": 0.005, "softness": 1}}),
+        ),
+    ];
+    for meshes in MESHES {
+        for (name, shadows) in &shadowed {
+            for &mode in b.modes {
+                let host = b.host(mode, CACHE, resources()?);
+                let shadows = shadows.clone();
+                b.row(
+                    "game_3d",
+                    format!("{} meshes, {name}", meshes.0),
+                    mode,
+                    REALTIME,
+                    move || game_3d_frames(host, meshes, shadows),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// ── 8. An illustration being worked on ───────────────────────────────────────
+
+/// Twice the screen, so the whole of it at scale 1/2 fills 2560x1440.
+const BOARD: [u32; 2] = [5120, 2880];
+const PATHS: [u32; 3] = [50, 200, 1000];
+
+/// The centre and radius of path `k` of `count`, on a grid over the board.
+fn spot(k: u32, count: u32) -> [f32; 3] {
+    let columns = (count as f32 * 16.0 / 9.0).sqrt().ceil() as u32;
+    let cell = [
+        BOARD[0] as f32 / columns as f32,
+        BOARD[1] as f32 / count.div_ceil(columns) as f32,
+    ];
+    [
+        ((k % columns) as f32 + 0.5) * cell[0],
+        ((k / columns) as f32 + 0.5) * cell[1],
+        0.6 * cell[0].min(cell[1]),
+    ]
+}
+
+/// A viewport of the screen's size, zooming from about 0.52 to 0.98 of the
+/// board and drifting over it: every pixel is new.
+fn viewport(i: usize) -> (Rational, Rect) {
+    // Odd over 64: a reduced fraction.
+    let num = 33 + 2 * (i % 16) as i64;
+    let [x, y] = [(BOARD[0], 2560, 19), (BOARD[1], 1440, 17)]
+        .map(|(board, screen, drift)| (i64::from(board) * num / 64 - screen) / 2 + i as i64 % drift);
+    (Rational { num, den: 64 }, Rect::new(x, y, 2560, 1440))
+}
+
+/// What is done to path `uid`, which lies at `[x, y, r]`.
+type Gesture = fn(Uid, [f32; 3]) -> Change;
+
+const GESTURES: [(&str, Gesture); 2] = [
+    ("drag a point", |uid, [x, y, r]| {
+        Change::Edits(Arc::new(move |i: usize| {
+            let to = json!([x + r + 160.0 * place(i) as f32, y]);
+            vec![set(uid, "/path/subpaths/0/knots/0/anchor", to)]
+        }))
+    }),
+    ("pan and zoom", |_, _| Change::View(viewport)),
+];
+
+/// `count` filled paths, a layer each, as a document holds them.
+fn vector_frames(mut host: Host, count: u32, gesture: Gesture) -> Res<Ready> {
+    host.scale = Rational { num: 1, den: 2 };
+    let layers = (0..count)
+        .map(|k| {
+            let [x, y, r] = spot(k, count);
+            let colour = [(k % 7) as f32 / 7.0, (k % 5) as f32 / 5.0, 0.6];
+            let kind = json!({"Vector": {"path": path(vec![blob(x, y, r)]),
+                "fill": {"Solid": colour}, "stroke": null}});
+            layer(kind, json!({}))
+        })
+        .collect();
+    let graph = document(BOARD[0], BOARD[1], layers)?;
+    // The middle one: half the layers lie over it.
+    let middle = count / 2;
+    let uid = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::PathLiteral(_)))
+        .nth(middle as usize)
+        .map(|n| n.uid)
+        .ok_or_else(|| PixlError::invalid_public("vector", "no path node"))?;
+    frames(host, graph, gesture(uid, spot(middle, count)))
+}
+
+fn vector_live(b: &mut Bench) -> Res<()> {
+    for count in PATHS {
+        for (name, gesture) in GESTURES {
+            for &mode in b.modes {
+                let host = b.host(mode, CACHE, resources()?);
+                let spec = Spec {
+                    warm: 1,
+                    ..REALTIME
+                };
+                b.row(
+                    "vector_live",
+                    format!("{count} paths, {name}"),
+                    mode,
+                    spec,
+                    move || vector_frames(host, count, gesture),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// ── 9. A photo being graded ──────────────────────────────────────────────────
+
+/// 24 MP fitted to the screen, healed, twelve grade ops of which two are
+/// masked groups, and the exposure slider moving.
+fn photo_frames(mut host: Host, scale: Rational) -> Res<Ready> {
+    host.scale = scale;
+    let [(_, primary, ..), _] = sliders();
+    let band = json!({"hue": 5.0, "saturation": 0.1, "luminance": 0.05});
+    let bands = json!({"HslBands": {"red": band, "orange": band, "yellow": band, "green": band,
+        "aqua": band, "blue": band, "purple": band, "magenta": band, "smoothing": null}});
+    let masked = |op: Json| json!({"Masked": {"mask": radial_mask(), "opacity": 1.0, "ops": [op]}});
+    let slope = json!({"r": 1.1, "g": 1.05, "b": 1.0});
+    let offset = json!({"r": 0.01, "g": 0.01, "b": 0.01});
+    let spot = json!({"shape": {"Circle": {"centre": {"x": 0.4, "y": 0.4}, "radius": 0.02}},
+        "source_offset": {"x": 0.08, "y": 0.0}, "feather": {"radius": 0.01, "edge": "Zero"},
+        "refine": null, "opacity": 1.0});
+    let graph = nodes(json!([
+        [{"Resample": {"width": 2160, "height": 1440, "resampler": "Lanczos3"}}, [["image", A]]],
+        [{"Retouch": {"channels": 3, "retouch": {"space": "LinearWorking",
+            "steps": [{"Heal": spot}]}}}, [["image", FIRST]]],
+        [{"GradeOps": {"space": "LinearWorking", "ops": [
+            {"WhiteBalance": {"temperature_kelvin": 6800.0, "tint": 0.0}}, primary]}},
+            [["image", FIRST + 1]]],
+        [{"GradeOps": {"space": srgb(), "ops": [
+            {"Tone": {"highlights": -0.4, "shadows": 0.3, "whites": 0.0, "blacks": -0.1,
+                "smoothing": null, "base": null}},
+            {"Vibrance": {"amount": 0.3, "skin_protection": 0.8, "smoothing": null}},
+            bands,
+            {"Cdl": {"slope": slope, "offset": offset, "power": slope, "saturation": 1.1}},
+            {"LocalContrast": {"amount": 0.3, "radius": 0.02, "midtones": 0.5}},
+            {"Dehaze": {"amount": 0.2, "radius": 0.01, "smoothing": null}},
+            {"Sharpen": {"amount": 0.8, "radius": 1.0, "detail": 0.5, "masking": 0.3}},
+            {"Grain": {"amount": 0.2, "size": 0.001, "roughness": 0.5, "seed": 7,
+                "response": "Midtones", "chroma": {"amount": 0.2, "size": 2.0}}},
+            masked(json!({"GaussianBlur": {"sigma": 4.0}})),
+            masked(json!({"LocalContrast": {"amount": 0.4, "radius": 0.005, "midtones": 0.0}}))]}},
+            [["image", FIRST + 2]]],
+    ]))?;
+    let change = slider(
+        Uid((FIRST + 2).into()),
+        "/ops/1/Primary/exposure",
+        -0.5,
+        0.02,
+    );
+    frames(host, graph, change)
+}
+
+fn photo_live(b: &mut Bench) -> Res<()> {
+    let res = with_pictures(resources()?, PHOTO[0], PHOTO[1]);
+    let scales = [
+        ("full", Rational { num: 1, den: 1 }),
+        ("proxy 1/2", Rational { num: 1, den: 2 }),
+    ];
+    for (name, scale) in scales {
+        for &mode in b.modes {
+            let host = b.host(mode, CACHE, res.clone());
+            b.row(
+                "photo_live",
+                format!("24 MP, slider, {name}"),
+                mode,
+                REALTIME,
+                move || photo_frames(host, scale),
+            );
+        }
+    }
+    Ok(())
+}
+
+// ── 10 and 11. Two decks, and a mix ──────────────────────────────────────────
+
+const BPM: f64 = 128.0;
+
+/// `seconds` of a stereo tone under noise.
+fn tone(seconds: usize, hz: f32) -> Arc<Pcm> {
+    let samples = (0..seconds * RATE as usize)
+        .flat_map(|f| {
+            let turns = hz * (f as f32 / RATE as f32);
+            let hash = (f as u32).wrapping_mul(2_654_435_761) >> 24;
+            let v = 0.4 * (std::f32::consts::TAU * turns).sin() + 0.1 * (hash as f32 / 255.0 - 0.5);
+            [v, 0.8 * v]
+        })
+        .collect();
+    Arc::new(Pcm {
+        rate: RATE,
+        channels: 2,
+        samples,
+    })
+}
+
+/// A clip of `sample` from the start for `seconds`.
+fn clip_of(sample: &str, seconds: usize, speed: f64, pitch: &str, gain: f32) -> Json {
+    json!({"Clips": {"clips": [{"sample": sample, "start": 0.0, "duration": seconds,
+        "offset": 0.0, "speed": {"Constant": speed}, "pitch": pitch, "gain": gain,
+        "fade_in": 0.0, "fade_out": 0.0}]}})
+}
+
+fn three_bands() -> Json {
+    json!({"Eq": {"bands": [{"LowShelf": {"fc_hz": 200.0, "gain_db": 2.0, "q": 0.7}},
+        {"Peaking": {"fc_hz": 1200.0, "gain_db": -3.0, "q": 1.0}},
+        {"HighShelf": {"fc_hz": 6000.0, "gain_db": 1.5, "q": 0.7}}]}})
+}
+
+fn compressor(threshold_db: f32) -> Json {
+    json!({"Compressor": {"threshold_db": threshold_db, "ratio": 3.0, "knee_db": 6.0,
+        "attack": 0.01, "release": 0.1, "makeup_db": 2.0, "window": 0.01}})
+}
+
+fn limiter() -> Json {
+    json!({"Limiter": {"ceiling_db": -1.0, "lookahead": 0.005, "release": 0.05}})
+}
+
+const DECK_SECONDS: usize = 8;
+
+/// `(sample, its tempo, how its speed is matched)`: one deck time-stretched,
+/// one repitched.
+const DECKS: [(&str, f64, &str); 2] = [("a", 124.0, "Kept"), ("b", 130.0, "Follows")];
+
+/// Each deck at the master tempo through EQ, filter and echo, a crossfader
+/// that moves with `turn`, and a limiter.
+fn decks(turn: usize) -> Vec<UnitRow> {
+    let mut rows: Vec<UnitRow> = Vec::new();
+    let mut ends = Vec::new();
+    for (sample, bpm, pitch) in DECKS {
+        let first = rows.len() as u128 + 1;
+        rows.push((
+            clip_of(sample, DECK_SECONDS, BPM / bpm, pitch, 0.8),
+            Vec::new(),
+        ));
+        rows.push((three_bands(), vec![("audio", first)]));
+        rows.push((
+            json!({"Filter": {"kind": "LowPass", "cutoff_hz": 8000.0, "resonance": 0.2}}),
+            vec![("audio", first + 1)],
+        ));
+        rows.push((
+            json!({"Delay": {"time": {"Beats": 0.5}, "feedback": 0.3, "damping": 0.3,
+                "mix": 0.2}}),
+            vec![("audio", first + 2)],
+        ));
+        ends.push(("inputs", first + 3));
+    }
+    let across = 0.3 + 0.05 * (turn % 9) as f32;
+    rows.push((json!({"Mix": {"gains": [across, 1.0 - across]}}), ends));
+    let faded = rows.len() as u128;
+    rows.push((limiter(), vec![("audio", faded)]));
+    rows
+}
+
+/// `count` tracks with EQ and compressor, a reverb and a delay send, and a
+/// master chain. An edit moves the first track's threshold.
+fn tracks(count: u128, turn: usize) -> Vec<UnitRow> {
+    let mut rows: Vec<UnitRow> = Vec::new();
+    let mut ends = Vec::new();
+    for k in 0..count {
+        let first = 3 * k + 1;
+        let threshold = if k == 0 {
+            -18.0 - (turn % 4) as f32
+        } else {
+            -18.0
+        };
+        rows.push((clip_of("t", 1, 1.0, "Follows", 0.1), Vec::new()));
+        rows.push((three_bands(), vec![("audio", first)]));
+        rows.push((compressor(threshold), vec![("audio", first + 1)]));
+        ends.push(("inputs", first + 2));
+    }
+    let dry = 3 * count + 1;
+    let mix = |gain: f32| (json!({"Mix": {"gains": vec![gain; ends.len()]}}), ends.clone());
+    rows.push(mix(1.0));
+    rows.push(mix(0.3));
+    rows.push((
+        json!({"Reverb": {"size": 1.5, "decay": 2.5, "damping": 0.4, "predelay": 0.02,
+            "mix": 1.0}}),
+        vec![("audio", dry + 1)],
+    ));
+    rows.push(mix(0.3));
+    rows.push((
+        json!({"Delay": {"time": {"Beats": 0.75}, "feedback": 0.35, "damping": 0.3,
+            "mix": 1.0}}),
+        vec![("audio", dry + 3)],
+    ));
+    rows.push((
+        json!({"Mix": {"gains": [1.0, 0.5, 0.5]}}),
+        vec![("inputs", dry), ("inputs", dry + 2), ("inputs", dry + 4)],
+    ));
+    rows.push((three_bands(), vec![("audio", dry + 5)]));
+    rows.push((compressor(-12.0), vec![("audio", dry + 6)]));
+    rows.push((limiter(), vec![("audio", dry + 7)]));
+    rows
+}
+
+fn dj(b: &mut Bench) -> Res<()> {
+    for block in [64, 128] {
+        let name = format!("two decks, {block} frames at 48 kHz");
+        b.row("dj", name, Mode::Cpu, sound(block), move || {
+            // A second past the loop, for the faster deck.
+            let samples = [("a", 220.0), ("b", 330.0)]
+                .map(|(key, hz)| (key.to_string(), tone(DECK_SECONDS + 1, hz)))
+                .into_iter()
+                .collect();
+            let player = Player {
+                block,
+                samples,
+                looped: DECK_SECONDS as i64 * i64::from(RATE),
+                events: |_| Vec::new(),
+            };
+            play(player, true, decks)
+        });
+    }
+    Ok(())
+}
+
+fn mix(b: &mut Bench) -> Res<()> {
+    for count in [32, 64] {
+        for block in [64, 128, 512] {
+            let name = format!("{count} tracks, {block} frames at 48 kHz");
+            b.row("mix", name, Mode::Cpu, sound(block), move || {
+                let player = Player {
+                    block,
+                    samples: [("t".to_string(), tone(1, 220.0))].into_iter().collect(),
+                    looped: i64::from(RATE),
+                    events: |_| Vec::new(),
+                };
+                play(player, true, move |turn| tracks(count, turn))
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1667,19 +2413,20 @@ fn decode_frames(mut host: Host, input: &str, encode: Json) -> Res<Ready> {
 fn catalogue(b: &mut Bench) -> Res<()> {
     for [w, h] in SIZES {
         let res = with_pictures(resources()?, w, h);
-        for &(name, change, build) in CATALOGUE {
+        for (name, change, build) in CATALOGUE {
+            let build = *build;
             for &mode in b.modes {
                 let cache = match change {
-                    Change::Inputs | Change::Slider { .. } => 0,
+                    Change::Inputs | Change::Edits(_) | Change::View(_) => 0,
                     // A simulation keeps its states there.
                     Change::Play { .. } => CACHE,
                 };
-                let host = b.host(mode, cache, res.clone());
+                let (host, change) = (b.host(mode, cache, res.clone()), change.clone());
                 b.row(
                     "catalogue",
                     format!("{name} {w}x{h}"),
                     mode,
-                    UNBUDGETED,
+                    REALTIME,
                     move || frames(host, build(w, h)?, change),
                 );
             }
@@ -1688,7 +2435,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
     let res = with_pictures(resources()?, PHOTO[0], PHOTO[1]);
     let spec = Spec {
         warm: 1,
-        ..UNBUDGETED
+        ..picture([None, None])
     };
     // Codecs run on the CPU whatever `--device` says.
     for (format, input, encode) in codecs(b.threads) {
@@ -1709,12 +2456,18 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 6] = [
+const SESSIONS: [(&str, Session); 12] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
     ("timeline_4k", timeline_4k),
     ("voices", voices),
+    ("game_2d", game_2d),
+    ("game_3d", game_3d),
+    ("vector_live", vector_live),
+    ("photo_live", photo_live),
+    ("dj", dj),
+    ("mix", mix),
     ("catalogue", catalogue),
 ];
 
@@ -1759,27 +2512,33 @@ fn main() -> Res<()> {
             },
             adapter: GpuAdapter::HighPerformance,
         })?;
-        println!("# GPU: {}", session.adapter());
+        println!(
+            "# GPU: {}, opened in {:.0} ms",
+            session.adapter(),
+            session.open_ms()
+        );
         Some(session)
     } else {
         None
     };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
-    println!("# {threads} CPU threads; times in ms, peak and cache in MiB");
+    println!("# {threads} CPU threads; times in ms, peak and cache in MiB; verdicts per budget in ms");
     println!(
-        "{:<12} {:<40} {:<8} {:>3} {:>9} {:>9} {:>9} {:>9} {:>8}  {:<15} {:>6} {:>6}  costliest nodes",
+        "{:<12} {:<40} {:<8} {:>5} {:>8} {:>12} {:>12} {:>9} {:>9} {:>9} {:>9} {:>9}  {:<22} {:<22} time critical",
         "session",
         "row",
         "device",
         "n",
+        "fps",
+        ">16.7|block",
+        ">8.3|half",
         "median",
         "p95",
         "p99",
-        "max",
-        "fps",
-        "budget",
-        "peak",
-        "cache"
+        "p99.9",
+        "worst",
+        "FPS holds",
+        "response holds"
     );
     let mut bench = Bench {
         modes,
