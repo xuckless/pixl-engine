@@ -959,7 +959,17 @@ buffer that outlives it, go to the session, which keeps 256 MiB of them. An uplo
 the queue's writes run before the work submitted next, so an upload or a
 cleared buffer takes only one the queued work does not name, and a write to
 one it does name submits first. Past 64 MiB of writes since the last submit,
-the recording is submitted.
+the recording is submitted; a longer write goes in parts of that size, so the
+queue's staging stays bounded.
+
+**Uploads.** An upload's words are data with an owner (`kernels::Words`): a
+packer's own, or a caller's as they stand (a decoder's bytes, a host picture
+or plane). The host copies none of the second kind: the queue's one copy into
+its staging memory (`write_buffer`, on the render's thread) is the only one.
+Bytes go as they lie, little-endian, a tail short of a word padded with zeros.
+Only `FrameSourceRead` unpacks on the device; `PixelSource`, `Still`,
+`MemoryFrameRead` and `RasterImage` are the host's, and what reaches the
+device is their working-space `f32` picture.
 
 **Batching.** A render is one recording (`device::Recorder`), submitted
 only when something must come back (a wanted output, a CPU node's input, a

@@ -2,8 +2,8 @@
 //! warp, the gains on the corrected frame.
 
 use super::kernels::{
-    Basis, Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Reading, Shape, Step, Upload, cut,
-    gather, kernel_of, step,
+    Basis, Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Reading, Shape, Step, Upload, Words,
+    cut, gather, kernel_of, step,
 };
 use super::spec::{LENS, LENS_GAIN, Sampler};
 use crate::color::hdr::{Mat3, mul};
@@ -113,10 +113,11 @@ pub(crate) fn lens_correction(node: &LensCorrection, cx: &GpuCx) -> Result<GpuKe
                     basis: Basis::WORKING,
                 },
             },
-            words: rows
-                .flat_map(|y| &f.factor[y * stride..][across.clone()])
-                .map(|v| v.to_bits())
-                .collect(),
+            words: Words::Made(
+                rows.flat_map(|y| &f.factor[y * stride..][across.clone()])
+                    .map(|v| v.to_bits())
+                    .collect(),
+            ),
         });
     }
     let at_source = Gains {

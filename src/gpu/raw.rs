@@ -18,7 +18,7 @@
 //! is uploaded and the finish runs here, so the edits after it chain on the
 //! device.
 
-use super::kernels::{Basis, Threads, Upload, words};
+use super::kernels::{Basis, Threads, Upload, Words, words};
 use super::kernels::{Buf, Count, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Shape, Step};
 use super::spec::{
     MOSAIC_TILE_WORDS, OpSpec, Pack, RAW_AHD, RAW_BALANCE, RAW_CELLS, RAW_DIFFERENCE, RAW_DIFFUSED,
@@ -94,7 +94,10 @@ impl Develop<'_> {
     }
 
     fn upload(&mut self, shape: Shape, words: Vec<u32>) -> Buf {
-        self.work.uploads.push(Upload { shape, words });
+        self.work.uploads.push(Upload {
+            shape,
+            words: Words::Made(words),
+        });
         Buf::Upload(self.work.uploads.len() - 1)
     }
 

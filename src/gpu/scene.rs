@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::kernels::{
-    Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, blend_words, over,
-    painted, placed, step, table, words,
+    Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words, blend_words,
+    over, painted, placed, step, table, words,
 };
 use super::spec::{DEEP_FLATTEN, Pack, SCENE, SCENE_RESOLVE};
 use crate::error::PixlError;
@@ -60,7 +60,7 @@ fn upload(list: Vec<u32>) -> Upload {
     let list = if list.is_empty() { vec![0] } else { list };
     Upload {
         shape: words(list.len(), 1),
-        words: list,
+        words: Words::Made(list),
     }
 }
 
@@ -309,13 +309,9 @@ fn readied(
 }
 
 /// A picture's samples uploaded, colour then alpha.
-fn picture(p: &ImagePlane) -> Result<Upload, PixlError> {
+fn picture(p: &ImagePlane) -> Upload {
     let img = &p.image;
-    let alpha = match &img.alpha {
-        Some(a) => a.cpu()?,
-        None => &[],
-    };
-    Ok(Upload {
+    Upload {
         shape: Shape {
             rect: img.rect,
             layout: Layout::Image {
@@ -328,14 +324,8 @@ fn picture(p: &ImagePlane) -> Result<Upload, PixlError> {
                 },
             },
         },
-        words: img
-            .rgb
-            .cpu()?
-            .iter()
-            .chain(alpha)
-            .map(|v| v.to_bits())
-            .collect(),
-    })
+        words: Words::Image(img.clone()),
+    }
 }
 
 pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
@@ -346,7 +336,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
     let mut work = GpuWork::of(painted(colour, true));
     let (premultiplied, opacity, line) = match r.placed(scene, &camera)? {
         Some((p, map)) => {
-            let source = picture(p)?;
+            let source = picture(p);
             let (step, layout) = placed(
                 &map,
                 (Buf::Upload(0), source.shape),
