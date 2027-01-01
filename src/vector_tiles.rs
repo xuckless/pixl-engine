@@ -891,7 +891,9 @@ impl<'a> Stroke<'a> {
         let widest = widest(stroke);
         // No cap or band reaches further than the widest width and a pixel.
         let grid = Grid::of(flats, Some(stroke), view);
-        let runs = stroke_runs(flats, stroke, |f| meets(f.bounds, widest + 1.0, grid.area()))?;
+        let runs = stroke_runs(flats, stroke, |f| {
+            meets(f.bounds, widest + 1.0, grid.area())
+        })?;
         // A band beside its loop reaches the whole width from it.
         let band = match stroke.align {
             StrokeAlign::Centre => widest / 2.0,

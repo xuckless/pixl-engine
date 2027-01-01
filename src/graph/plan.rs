@@ -1593,9 +1593,8 @@ impl<'r> Run<'r> {
         // inside an octave and a pan find them.
         type Words = Result<(NodeKey, PathInk, Arc<Filed>), PixlError>;
         let mut words: Vec<Option<Words>> = std::iter::repeat_with(|| None).take(len).collect();
-        let held_words = |key: &NodeKey| -> Option<Arc<Filed>> {
-            cache?.state(key)?.downcast::<Filed>().ok()
-        };
+        let held_words =
+            |key: &NodeKey| -> Option<Arc<Filed>> { cache?.state(key)?.downcast::<Filed>().ok() };
         // At a proxy scale, each outline's and glyph run's key at 1/1.
         let mut canvas_keys: Vec<Option<NodeKey>> = vec![None; len];
         // The device's executor, when the placement names one and a value read

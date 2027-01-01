@@ -1327,11 +1327,11 @@ impl Recorder {
         cache: &RenderCache,
         entries: &[([u32; 4], Arc<PathInk>)],
     ) -> Result<Option<(Arc<Shelf>, Places)>, PixlError> {
-        let key = || NodeKey::shelf(self.session.id);
+        let id = self.session.id;
         let held = match self.shelf.take() {
             Some(shelf) => Some(shelf),
             None => cache
-                .state(&key())
+                .state(&NodeKey::shelf(id))
                 .and_then(|s| s.downcast::<Shelf>().ok()),
         };
         if let Some(shelf) = &held
@@ -1367,7 +1367,7 @@ impl Recorder {
             .place(entries)
             .ok_or_else(|| PixlError::invariant("gpu", "a new shelf too small for its paths"))?;
         let held_bytes = shelf.buffer.held_bytes() as usize;
-        cache.put_state(key(), shelf.clone(), held_bytes);
+        cache.put_state(NodeKey::shelf(id), shelf.clone(), held_bytes);
         self.shelf = Some(shelf.clone());
         Ok(Some((shelf, places)))
     }
@@ -1401,13 +1401,13 @@ impl Recorder {
             area,
             |of| {
                 matches!(of, RunOf::Paths { head: h, from }
-                    if *h == head && match (from, &shelved) {
-                        (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
-                        (PathSource::Table { table, .. }, None) => {
-                            (table.len() + more) as u64 <= bound
-                        }
-                        (PathSource::Shelf(_), None) | (PathSource::Table { .. }, Some(_)) => false,
-                    })
+                if *h == head && match (from, &shelved) {
+                    (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
+                    (PathSource::Table { table, .. }, None) => {
+                        (table.len() + more) as u64 <= bound
+                    }
+                    (PathSource::Shelf(_), None) | (PathSource::Table { .. }, Some(_)) => false,
+                })
             },
             || RunOf::Paths {
                 head,

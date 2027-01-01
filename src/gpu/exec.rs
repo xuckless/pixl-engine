@@ -932,9 +932,9 @@ impl Exec {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
-                    let bytes =
-                        self.rec
-                            .path(&dst.buffer, head, s, area, self.cache.as_deref())?;
+                    let bytes = self
+                        .rec
+                        .path(&dst.buffer, head, s, area, self.cache.as_deref())?;
                     // Words the device already holds do not move.
                     if bytes > 0 {
                         self.transfers.push(Transfer {

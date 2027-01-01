@@ -3997,7 +3997,10 @@ fn a_run_of_paths_uploads_only_what_moved() {
         }
     }
     // Validation makes every layer by itself, outside any run.
-    assert!(validated() || alone, "no frame uploaded the moved path alone");
+    assert!(
+        validated() || alone,
+        "no frame uploaded the moved path alone"
+    );
 }
 
 /// With a cache, a layer is stamped the first time it is seen, made and kept
