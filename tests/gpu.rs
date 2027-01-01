@@ -3081,10 +3081,37 @@ fn placed_layers_hold_parity() {
                 NodeKind::Place(place::Place { resampler }),
                 &[("image", 1), ("transform", 7)],
             );
+            // Seen on a ground: of a pixel all but clear, the straight colour
+            // is one tiny number over another, and is not seen.
+            let ground = node(
+                9,
+                NodeKind::Solid(solid::Solid {
+                    // Under all of a moved picture.
+                    rect: Rect::new(-200, -200, 600, 600),
+                    rgb: [0.2, 0.3, 0.4],
+                    alpha: 1.0,
+                    colour: ColourState {
+                        headroom_nits: Some(1000.0),
+                        ..sdr()
+                    },
+                }),
+                &[],
+            );
+            let laid = node(
+                10,
+                NodeKind::Composite(composite::Composite {
+                    blend: Blend {
+                        mode: BlendMode::Normal,
+                        space: GradeSpace::LinearWorking,
+                    },
+                    opacity: 1.0,
+                }),
+                &[("under", 9), ("over", 8)],
+            );
             cases.extend(over_pictures(
                 &s,
                 &format!("place_{name}_{resampler:?}"),
-                vec![transform, placed],
+                vec![transform, placed, ground, laid],
             ));
         }
     }
