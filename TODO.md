@@ -254,6 +254,7 @@ where it says "known".
 | 12 | Heal and clone brushes | 91 ms and 12.5 ms, more with each spot | Known: every spot is done again each frame | Keep the picture under the spot being moved |
 | 13 | A brush over a photo (`smudge`) | 105 ms | Known: the 24 MP source is read again for each new rectangle; the dab is under 2 ms | Read a source once |
 | 14 | A live grade of twelve ops (`photo_live`) | 114 ms at 2160x1440, 26 at half | Not known; half of it is outside the nodes | Profile |
+| 15 | Graphs of many nodes | Not timed apart yet | Known: every node is written as JSON on each render, changed or not, and hashed for its cache key; a node with a curve is turned to JSON again each frame, and an edit outside the typed core goes there and back | Time it, then keep a node's written form until an edit changes it. Another wire format (protobuf) would still do the work each frame; time the calls over the C interface before weighing one |
 
 **Written, not timed yet:** Photoshop's gestures (a mask painted, a layer moved, faded
 and reblended, liquify, heal, clone, smudge, type); video scrubbed, played under a
