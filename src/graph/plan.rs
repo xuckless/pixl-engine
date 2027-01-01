@@ -124,14 +124,25 @@ struct Extents {
     brought: Vec<Option<Rect>>,
 }
 
-/// What planning decided for a set of targets (see `Run::plan`).
+/// The rectangles planning decided for the instances of [`Extents`] (see
+/// `Run::plan`).
 struct Planned {
-    wanted: Vec<At>,
-    order: Vec<Rc<Inst>>,
-    idx: BTreeMap<At, usize>,
-    ext: Vec<Option<Rect>>,
-    brought: Vec<Option<Rect>>,
     rect: Vec<Option<Rect>>,
+    /// Of a node made whole, what was asked of it when that is less: what each
+    /// reader and a wanted output is given.
+    part: Vec<Option<Rect>>,
+    /// A node made whole whatever part is asked, by the key it is kept under.
+    whole: Vec<Option<NodeKey>>,
+}
+
+/// What an instance's keys are made of, wherever it is asked for.
+struct Stands {
+    varies: bool,
+    /// The device that makes it: 0 the CPU, else the session's number.
+    device_id: u64,
+    /// What its payload names outside itself (`RenderCache::outside`).
+    outside: Vec<u8>,
+    pinned: Option<(Value, NodeKey)>,
 }
 
 /// What planning alone says about one target: its extent and the rectangle
@@ -149,16 +160,17 @@ pub(crate) fn plan_only(
     roi: Option<Rect>,
 ) -> Result<PlanReport, PixlError> {
     let mut run = Run::new(req)?;
-    let p = run.plan(&[target], roi)?;
+    let e = run.extents(&[target])?;
+    let rect = run.plan(&e, roi, |_, _| None)?.rect;
     let mut rects: HashMap<Uid, Rect> = HashMap::new();
-    for (i, r) in p.order.iter().zip(&p.rect) {
+    for (i, r) in e.order.iter().zip(&rect) {
         if let Some(r) = r {
-            let e = rects.entry(i.at.0).or_insert(*r);
-            *e = e.union(*r);
+            let all = rects.entry(i.at.0).or_insert(*r);
+            *all = all.union(*r);
         }
     }
     Ok(PlanReport {
-        extent: p.idx.get(&p.wanted[0]).and_then(|&n| p.ext[n]),
+        extent: e.idx.get(&e.wanted[0]).and_then(|&n| e.ext[n]),
         rects,
     })
 }
@@ -702,24 +714,33 @@ impl<'r> Run<'r> {
         })
     }
 
-    /// Plan `targets` with `roi` on their raster outputs: [`Self::extents`],
-    /// then the rectangles they must make backward, checked against the
-    /// limits. Nothing is evaluated.
-    fn plan(&mut self, targets: &[At], roi: Option<Rect>) -> Result<Planned, PixlError> {
+    /// The rectangles `of`'s instances must make, backward from `roi` on the
+    /// wanted raster outputs, checked against the limits. Nothing is
+    /// evaluated. A node `whole_of` names a key for, given its place and what
+    /// is asked of it, is made over its extent, decided before its inputs'
+    /// rectangles are worked out.
+    fn plan(
+        &self,
+        of: &Extents,
+        roi: Option<Rect>,
+        whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
+    ) -> Result<Planned, PixlError> {
         let Extents {
             wanted,
             order,
             idx,
             ext,
-            brought,
-        } = self.extents(targets)?;
+            ..
+        } = of;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
 
         // Rectangles, backward.
         let mut rect: Vec<Option<Rect>> = vec![None; len];
-        for w in &wanted {
+        let mut part: Vec<Option<Rect>> = vec![None; len];
+        let mut whole: Vec<Option<NodeKey>> = vec![None; len];
+        for w in wanted {
             let n = idx[w];
             if let Some(e) = ext[n] {
                 let r = roi.map_or(e, |r| r.intersect(e));
@@ -728,12 +749,19 @@ impl<'r> Run<'r> {
         }
         for n in (0..len).rev() {
             let i = &order[n];
-            let own = ext[n].map(|e| rect[n].unwrap_or(e));
+            let mut own = ext[n].map(|e| rect[n].unwrap_or(e));
+            if let (Some(all), Some(asked)) = (ext[n], own)
+                && let Some(key) = whole_of(n, asked)
+            {
+                whole[n] = Some(key);
+                part[n] = Some(asked).filter(|a| *a != all);
+                own = Some(all);
+            }
             rect[n] = own;
             let c = plan_cx(
                 i,
-                &idx,
-                &ext,
+                idx,
+                ext,
                 ext[n],
                 scale,
                 req.span,
@@ -767,14 +795,7 @@ impl<'r> Run<'r> {
                 Cap::new(req.limits.as_ref(), &f).check(u64::from(r.width), u64::from(r.height))?;
             }
         }
-        Ok(Planned {
-            wanted,
-            order,
-            idx,
-            ext,
-            brought,
-            rect,
-        })
+        Ok(Planned { rect, part, whole })
     }
 
     fn render_done(
@@ -783,27 +804,20 @@ impl<'r> Run<'r> {
         roi: Option<Rect>,
         kept: &[bool],
     ) -> Result<Vec<Done>, PixlError> {
-        let Planned {
+        let e = self.extents(targets)?;
+        let Extents {
             wanted,
             order,
             idx,
             ext,
             brought,
-            mut rect,
-        } = self.plan(targets, roi)?;
+        } = &e;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
         let on_gpu =
             |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
-        // A source kept whole (below) makes more than was asked: this is what
-        // was, which each reader and a wanted output is given.
-        let mut part: Vec<Option<Rect>> = vec![None; len];
-
-        // Every node's key, which follows from the graph alone, and what the
-        // cache holds under it; then, from the wanted outputs back, the nodes
-        // whose value something still has to read.
         let cache = req.cache.as_deref();
         // A picture that only composites read is made only where it can be
         // anything but clear (`Op::ink`); an output is made as asked.
@@ -816,13 +830,13 @@ impl<'r> Run<'r> {
                 }
             }
         }
-        for w in &wanted {
+        for w in wanted {
             trim[idx[w]] = None;
         }
         // Where a node's scene may hold its pictures on the device: it is no
         // output, and every node that reads it takes them there.
         let mut there = vec![target.is_some(); len];
-        for w in &wanted {
+        for w in wanted {
             there[idx[w]] = false;
         }
         for (n, i) in order.iter().enumerate().rev() {
@@ -844,7 +858,7 @@ impl<'r> Run<'r> {
                 read.any(|s| carried(n, s.port))
             })
             .collect();
-        // Whether the cache has room for a source's whole picture `all`
+        // Whether the cache has room for a node's whole picture `all`
         // (beside its upload, on a device), the device binds it and the
         // caller's limits admit it.
         let holds_whole = |uid: Uid, all: Rect| {
@@ -856,22 +870,14 @@ impl<'r> Run<'r> {
                     .check(u64::from(all.width), u64::from(all.height))
                     .is_ok()
         };
-        let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
-        // At a proxy scale, the key of a source's picture at its own size:
-        // the one a full-size render gives it made whole.
-        let mut full_keys: Vec<Option<NodeKey>> = Vec::with_capacity(len);
-        let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
+        let mut stood: Vec<Stands> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
-            let (uid, t) = i.at;
-            let inputs: Vec<(usize, (NodeKey, bool))> = i
-                .srcs
-                .iter()
-                .map(|s| match &s.param {
-                    Some(d) => (s.port, (d.key, d.varies)),
-                    None => (s.port, keys[idx[&s.from]]),
-                })
-                .collect();
-            let varies = i.varies || inputs.iter().any(|(_, (_, v))| *v);
+            let uid = i.at.0;
+            let varies = i.varies
+                || i.srcs.iter().any(|s| match &s.param {
+                    Some(d) => d.varies,
+                    None => stood[idx[&s.from]].varies,
+                });
             let device_id = match (req.placement.of(uid, i.op.output()), target) {
                 (NodeDevice::Gpu, Some(t)) => t.session.id,
                 // A scene that holds a device's pictures is that session's.
@@ -879,68 +885,170 @@ impl<'r> Run<'r> {
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
             let pinned = cache.and_then(|c| c.pinned(uid));
-            // A source that reads its whole picture anyway makes it whole,
-            // under a key no asked rectangle changes, where `holds_whole`.
-            if i.op.brings() == Brings::Whole
-                && pinned.is_none()
-                && let (Some(all), Some(asked)) = (ext[n], rect[n])
-                && holds_whole(uid, all)
-            {
-                // A device output stays whole on the device, and a picture
-                // made there that the host reads would come back whole each
-                // time: both are made as asked.
-                let output = wanted.iter().enumerate().any(|(k, w)| {
-                    *w == i.at && (on_gpu(n) || kept.get(k).copied().unwrap_or(false))
-                });
-                let read_back = on_gpu(n)
-                    && order.iter().enumerate().any(|(k, r)| {
-                        !on_gpu(k) && r.srcs.iter().any(|s| s.param.is_none() && s.from == i.at)
-                    });
-                if !output && !read_back {
-                    part[n] = Some(asked).filter(|a| *a != all);
-                    rect[n] = Some(all);
+            let outside = cache
+                .filter(|_| pinned.is_none())
+                .map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res));
+            stood.push(Stands {
+                varies,
+                device_id,
+                outside,
+                pinned,
+            });
+        }
+        // `i`'s inputs' keys by their ports, a node's being `of` it.
+        let reads = |i: &Inst, of: &dyn Fn(usize) -> NodeKey| -> Vec<(usize, NodeKey)> {
+            i.srcs
+                .iter()
+                .map(|s| match &s.param {
+                    Some(d) => (s.port, d.key),
+                    None => (s.port, of(idx[&s.from])),
+                })
+                .collect()
+        };
+        let key_of = |i: &Inst,
+                      s: &Stands,
+                      read: &[(usize, NodeKey)],
+                      rect: Option<Rect>,
+                      scale: Rational,
+                      inked: bool| {
+            NodeKey::of(
+                i.kind,
+                &i.payload,
+                &s.outside,
+                read,
+                rect,
+                scale,
+                req.span,
+                s.varies.then_some(i.at.1),
+                s.device_id,
+                inked,
+            )
+        };
+        // With a cache, what each node is wherever it is asked for, its still
+        // key: its key but for its rectangle and its inputs' (their still
+        // keys), a pinned one's being its pin's. A pan or a dab leaves it.
+        let mut stills: Vec<NodeKey> = Vec::new();
+        if cache.is_some() {
+            for (i, s) in order.iter().zip(&stood) {
+                let still = match &s.pinned {
+                    Some((_, k)) => *k,
+                    None => key_of(i, s, &reads(i, &|m| stills[m]), None, scale, false),
+                };
+                stills.push(still);
+            }
+        }
+        // The composites each node's picture lies under.
+        let mut lies_under: Vec<Vec<usize>> = vec![Vec::new(); len];
+        for (r, i) in order.iter().enumerate() {
+            if stacks(r) {
+                for s in i.srcs.iter().filter(|s| s.param.is_none() && s.port == 0) {
+                    lies_under[idx[&s.from]].push(r);
                 }
             }
-            let (key, full) = match &pinned {
-                Some((_, k)) => (*k, None),
-                None => {
-                    let names = &self.g.written[i.node].names;
-                    let outside = cache.map_or_else(Vec::new, |c| c.outside(names, res));
-                    let read: Vec<_> = inputs.iter().map(|(p, (k, _))| (*p, *k)).collect();
-                    let of = |rect, scale, inked| {
-                        NodeKey::of(
-                            i.kind,
-                            &i.payload,
-                            &outside,
-                            &read,
-                            rect,
-                            scale,
-                            req.span,
-                            varies.then_some(t),
-                            device_id,
-                            inked,
-                        )
-                    };
-                    let full = brought[n]
-                        .filter(|&all| i.op.brings() == Brings::Whole && holds_whole(uid, all));
-                    (
-                        of(rect[n], scale, trim[n].is_some()),
-                        full.map(|all| of(Some(all), Rational::raw(1, 1), false)),
-                    )
-                }
+        }
+        // Whether the cache's last render asked for node `n`. A render with
+        // nothing layered or placed (a driver's) leaves what was remembered.
+        let now: HashSet<NodeKey> = stills
+            .iter()
+            .enumerate()
+            .filter(|&(n, _)| stacks(n) || order[n].kind == "Place" || !lies_under[n].is_empty())
+            .map(|(_, k)| *k)
+            .collect();
+        let before = cache
+            .filter(|_| !now.is_empty())
+            .map_or_else(HashSet::new, |c| c.asked(now));
+        let asked_before = |n: usize| stills.get(n).is_some_and(|k| before.contains(k));
+        // A node is made whole, under a key no asked rectangle changes, where
+        // `holds_whole`, when it is a source that reads its whole picture
+        // anyway, or the picture under the first layer that changed since the
+        // cache's last render, and then for as long as the cache holds it.
+        let whole_of = |n: usize, asked: Rect| -> Option<NodeKey> {
+            let (i, s, c, all) = (&order[n], &stood[n], cache?, ext[n]?);
+            if s.pinned.is_some() || !holds_whole(i.at.0, all) {
+                return None;
+            }
+            // A device output stays whole on the device, and a picture made
+            // there that the host reads would come back whole each time: both
+            // are made as asked.
+            let output = wanted.iter().enumerate().any(|(k, w)| {
+                *w == i.at && (on_gpu(n) || kept.get(k).copied().unwrap_or(false))
+            });
+            let read_back = on_gpu(n)
+                && order.iter().enumerate().any(|(k, r)| {
+                    !on_gpu(k) && r.srcs.iter().any(|s| s.param.is_none() && s.from == i.at)
+                });
+            if output || read_back {
+                return None;
+            }
+            let key = key_of(i, s, &reads(i, &|m| stills[m]), Some(all), scale, false);
+            let beneath = || {
+                !lies_under[n].is_empty()
+                    && (c.get(&key).is_some()
+                        || asked != all
+                            && asked_before(n)
+                            && lies_under[n].iter().any(|&r| !asked_before(r)))
             };
-            hits.push(cache.and_then(|c| c.get(&key)).or(pinned.map(|(v, _)| {
+            (i.op.brings() == Brings::Whole || beneath()).then_some(key)
+        };
+        let Planned {
+            mut rect,
+            part,
+            whole,
+        } = self.plan(&e, roi, whole_of)?;
+        // A picture kept whole is not cut to its ink: its readers are given
+        // parts of it.
+        for (ink, key) in trim.iter_mut().zip(&whole) {
+            if key.is_some() {
+                *ink = None;
+            }
+        }
+
+        // Every node's key, which follows from the graph alone, and what the
+        // cache holds under it; then, from the wanted outputs back, the nodes
+        // whose value something still has to read.
+        let mut keys: Vec<NodeKey> = Vec::with_capacity(len);
+        // At a proxy scale, the key of a source's picture at its own size:
+        // the one a full-size render gives it made whole.
+        let mut full_keys: Vec<Option<NodeKey>> = Vec::with_capacity(len);
+        let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
+        for (n, i) in order.iter().enumerate() {
+            let s = &stood[n];
+            let read = reads(i, &|m| keys[m]);
+            let key = match (&s.pinned, whole[n]) {
+                (Some((_, k)), _) => *k,
+                (None, Some(k)) => k,
+                // With no rectangle, and inputs that are their still keys, the
+                // key is the still one: hashed once.
+                (None, None) => match stills.get(n) {
+                    Some(&still)
+                        if rect[n].is_none()
+                            && trim[n].is_none()
+                            && read == reads(i, &|m| stills[m]) =>
+                    {
+                        still
+                    }
+                    Some(_) | None => key_of(i, s, &read, rect[n], scale, trim[n].is_some()),
+                },
+            };
+            let full = brought[n]
+                .filter(|&all| {
+                    s.pinned.is_none()
+                        && i.op.brings() == Brings::Whole
+                        && holds_whole(i.at.0, all)
+                })
+                .map(|all| key_of(i, s, &read, Some(all), Rational::raw(1, 1), false));
+            hits.push(cache.and_then(|c| c.get(&key)).or(s.pinned.as_ref().map(|(v, _)| {
                 let said = Said {
                     detail: None,
                     parity: ParityClass::Exact,
                 };
-                (Slot::Host(v), Verdict::Passed, said)
+                (Slot::Host(v.clone()), Verdict::Passed, said)
             })));
-            keys.push((key, varies));
+            keys.push(key);
             full_keys.push(full);
         }
         let mut uses = vec![0usize; len];
-        for w in &wanted {
+        for w in wanted {
             uses[idx[w]] += 1;
         }
         let mut reader = vec![None; len];
@@ -961,6 +1069,7 @@ impl<'r> Run<'r> {
                         && req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
                 };
                 uses[n] == 1
+                    && whole[n].is_none()
                     && reader[n].is_some_and(|r| {
                         grades_here(n) && grades_here(r) && rect[n].is_some() && rect[n] == rect[r]
                     })
@@ -968,23 +1077,19 @@ impl<'r> Run<'r> {
             .collect();
         // A composite read by one other alone, as what that one lies on: a step
         // of a stack of layers, drawn over by the next. None is kept, but the
-        // one under the first layer that changed since the cache's last render.
-        let before = cache.map_or_else(HashSet::new, |c| {
-            let drawn = (0..len).filter(|&n| stacks(n) || order[n].kind == "Place");
-            c.asked(drawn.map(|n| keys[n].0).collect())
-        });
+        // one under the first layer that changed since the cache's last render
+        // (made whole above, where the cache has room for that).
         let step_of_a_stack: Vec<bool> = (0..len)
             .map(|n| {
                 let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
                 uses[n] == 1
                     && stacks(n)
+                    && whole[n].is_none()
                     && reader[n].is_some_and(|r| {
-                        let under = |s: &Src| s.param.is_none() && s.port == 0 && idx[&s.from] == n;
-                        stacks(r)
+                        lies_under[n].contains(&r)
                             && on(n) == on(r)
                             && rect[n] == rect[r]
-                            && order[r].srcs.iter().any(under)
-                            && (!before.contains(&keys[n].0) || before.contains(&keys[r].0))
+                            && (!asked_before(n) || asked_before(r))
                     })
             })
             .collect();
@@ -997,10 +1102,10 @@ impl<'r> Run<'r> {
             vec![true; len]
         } else {
             let mut check = vec![false; len];
-            for w in &wanted {
+            for w in wanted {
                 check[idx[w]] = true;
             }
-            for consumer in &order {
+            for consumer in order {
                 if req.placement.of(consumer.at.0, consumer.op.output()) == NodeDevice::Cpu {
                     for s in consumer.srcs.iter().filter(|s| s.param.is_none()) {
                         check[idx[&s.from]] = true;
@@ -1022,15 +1127,15 @@ impl<'r> Run<'r> {
                     && port(1).is_some_and(|s| idx[&s.from] == n)
                     && port(2).is_none()
             };
-            let moved = hits[n].is_none() && uses[n] == 1 && !before.contains(&keys[n].0);
+            let moved = hits[n].is_none() && uses[n] == 1 && !asked_before(n);
             let read = reader[n]
                 .filter(|&r| moved && !validation_on() && on_gpu(n) && on_gpu(r) && lays(r));
             stamps.push(
                 if let (NodeKind::Place(p), Some(_), Some(rect)) = (self.kind(i), read, rect[n]) {
                     let cx = plan_cx(
                         i,
-                        &idx,
-                        &ext,
+                        idx,
+                        ext,
                         ext[n],
                         scale,
                         req.span,
@@ -1082,7 +1187,7 @@ impl<'r> Run<'r> {
             self.cancel.check(&field)?;
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
-            let (key, varies) = keys[n];
+            let (key, varies) = (keys[n], stood[n].varies);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();
             let mut detail = None;
@@ -1181,7 +1286,7 @@ impl<'r> Run<'r> {
                         ins.push((s.port, d));
                         spent.push(last);
                     }
-                    // A source kept whole is read by its part: copied out here
+                    // A node made whole is read by its part: copied out here
                     // for a CPU node, cut on the device below for a GPU one (a
                     // grade measures, and a resize walks, all it is handed).
                     let asked: Vec<Option<Rect>> = i
@@ -1219,8 +1324,8 @@ impl<'r> Run<'r> {
                     }
                     let mut pcx = plan_cx(
                         &i,
-                        &idx,
-                        &ext,
+                        idx,
+                        ext,
                         ext[n],
                         scale,
                         req.span,
@@ -1228,7 +1333,7 @@ impl<'r> Run<'r> {
                         req.limits.as_ref(),
                     );
                     let first = i.srcs.iter().find(|s| s.param.is_none());
-                    let first = first.map(|s| keys[idx[&s.from]].0);
+                    let first = first.map(|s| keys[idx[&s.from]]);
                     // A step of a pass is no value to keep, nor a stamp.
                     let mut keep = !step_of_a_stack[n] && stamps[n].is_none();
                     // The source's picture at its own size, made here to keep.
@@ -1576,7 +1681,7 @@ impl<'r> Run<'r> {
             if let Some(to) = part[idx[w]] {
                 let field = node_field(w.0);
                 let v = d.host().ok_or_else(|| {
-                    PixlError::invariant(&field, "a source's picture is not on the host")
+                    PixlError::invariant(&field, "a whole picture is not on the host")
                 })?;
                 d.slot = Slot::Host(part_of(v, to, &field)?);
             }
@@ -1703,10 +1808,10 @@ fn inked(
     }
 }
 
-/// The asked part of a source's whole picture.
+/// The asked part of a whole picture.
 fn part_of(v: &Value, part: Rect, field: &str) -> Result<Value, PixlError> {
     let Value::Image(img) = v else {
-        return Err(PixlError::invariant(field, "a source made no picture"));
+        return Err(PixlError::invariant(field, "a whole value is no picture"));
     };
     Ok(Value::Image(ImageValue::cut(img, part)?))
 }

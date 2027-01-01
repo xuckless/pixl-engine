@@ -34,6 +34,8 @@
 * **With a render cache, only what changed is made again:** a source's whole picture is
   kept and panned over; `Retouch` reruns the steps from the last change; a moved camera
   reuses the scene's faces, materials, shadow maps and reflection tree.
+* **A dab on a layer no longer redraws the layers under it:** with a render cache they
+  are drawn once, whole, and each dab's part is cut from that picture.
 * **Shapes, strokes, text and layers** that are only composited are made around their own
   outline, and a path is flattened once.
 * **3D:** a frame is prepared on the caller's threads, its tiles filled by runs of

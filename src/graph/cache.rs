@@ -113,7 +113,7 @@ struct Inner {
     /// twice. The `Weak` keeps the allocation, so an address held here is
     /// still the same value, and `Arc::get_mut` cannot change it in place.
     seen: HashMap<usize, (u64, Box<dyn Live>)>,
-    /// The layered and placed pictures the last render asked for
+    /// The still keys of what the last layered render asked for
     /// ([`RenderCache::asked`]).
     layered: HashSet<NodeKey>,
 }
@@ -318,10 +318,11 @@ impl RenderCache {
         }
     }
 
-    /// The layered and placed pictures this render asks for, given for the
-    /// ones the render before it did: a layered picture in both, under a layer
-    /// that changed, is the one worth keeping, and a placed one in both stands
-    /// still.
+    /// The still keys (a node's key but for rectangles) of the layered and
+    /// placed pictures this render asks for, and of what lies under its
+    /// layers, given for those the render before it did: a picture in both,
+    /// under a layer that is not, is the one worth keeping whole, and a placed
+    /// one in both stands still.
     pub(crate) fn asked(&self, now: HashSet<NodeKey>) -> HashSet<NodeKey> {
         std::mem::replace(&mut self.lock().layered, now)
     }

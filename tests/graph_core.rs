@@ -32,6 +32,9 @@ use pixl_engine::{
     FillRule, Knot, PathOp, PixlError, Rational, Resampler, Subpath, Threads, Time, VectorPath,
 };
 
+#[path = "common/under.rs"]
+mod under;
+
 const DISPLAY: ColourState = ColourState {
     headroom_nits: None,
     referred: Referred::Display,
@@ -790,6 +793,11 @@ fn a_cached_source_is_read_once_and_cut_to_what_is_asked() {
             }
         }
     }
+}
+
+#[test]
+fn the_layers_under_a_change_are_drawn_once() {
+    under::a_change_on_top_leaves_the_layers_under_it(&Placement::Cpu);
 }
 
 // ── A source over zooms ─────────────────────────────────────────────────────

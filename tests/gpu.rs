@@ -80,6 +80,8 @@ mod dng;
 mod documents;
 #[path = "common/font.rs"]
 mod font;
+#[path = "common/under.rs"]
+mod under;
 #[cfg(feature = "enhance")]
 #[path = "common/models.rs"]
 mod models;
@@ -3322,6 +3324,13 @@ fn a_still_layer_is_kept_and_a_moving_one_stamped() {
         let (fresh_rgb, fresh_alpha, _) = drawn(request());
         assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "render {k}");
     }
+}
+
+/// A change on a top layer draws what is under it once, whole, on the device.
+#[test]
+fn the_layers_under_a_change_are_drawn_once() {
+    let Some(s) = open() else { return };
+    under::a_change_on_top_leaves_the_layers_under_it(&on(&s));
 }
 
 /// One node a case: its name, itself, and its inputs by port.

@@ -210,6 +210,22 @@ another scale only the resize runs, to the same bits. It is checked as any
 kept value is, its report's `detail` says what it said when made, and
 `cache_hit` still speaks of the node's own output (the resized picture) alone.
 
+**The picture under a change.** A node's *still key* is its key but for its
+rectangle and its inputs' (their still keys): what it is, wherever it is asked
+for, so a pan or a dab leaves it. A picture that lies under a `Composite` (on
+`under`), is asked for over less than its extent, and whose still key the
+cache's last render asked for while it did not ask for that composite's, is the
+picture under the first layer that changed. It is made once over its extent,
+under a key of its still inputs and that extent, and its readers are handed
+their parts of it, by the same cut as a source's; while the cache holds it, it
+is read whatever was asked before. A region is the full render, cut, so no
+sample differs. It is admitted on the terms above (the budget, the device's
+binding, `limits`, no pin, not a device output, not made on a GPU and read by
+the host), and is otherwise made as asked. Painting on the top of a stack
+therefore draws the layers under the brush from one kept picture. What was
+asked for is remembered from the last render that had layers or placed
+pictures.
+
 `pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
 changes its key, so everything downstream recomputes.
@@ -1010,8 +1026,8 @@ counters come back with whatever is read next, never on their own.
   layer to layer. The taps and the source-over are `Place`'s and
   `Composite`'s own, so the bits are theirs. Any other dispatch, a write, a
   readback or a submit ends the run. With a cache only a layer that moved is
-  stamped: a `Place` whose key the render before also asked for is made, and
-  kept.
+  stamped: a `Place` whose still key ("The picture under a change.") the render
+  before also asked for is made, and kept.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;
