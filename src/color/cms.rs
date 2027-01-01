@@ -2199,6 +2199,20 @@ fn held(space: &ColourSpaceRef, channels: u8) -> Result<Option<[Analytic; 2]>, P
     Ok(*slot.get_or_init(|| parts))
 }
 
+/// The held space whose primaries and curve `cicp` states, where there is one.
+/// BT.709's curve has four code points.
+fn held_space(cicp: Cicp) -> Option<&'static ColourSpaceRef> {
+    let curve = |transfer: u8| match transfer {
+        6 | 14 | 15 => 1,
+        other => other,
+    };
+    HELD_SPACES.iter().find(|s| {
+        s.cicp().is_some_and(|c| {
+            c.primaries == cicp.primaries && curve(c.transfer) == curve(cicp.transfer)
+        })
+    })
+}
+
 /// What takes a source's pixels into the working space.
 pub(crate) enum Entry {
     /// A stated space PIXL defines: its [`held`] move, no profile built.
@@ -2226,6 +2240,26 @@ impl Entry {
             source_profile(resolved, channels == 1)?,
             known.cloned(),
         ))
+    }
+
+    /// The same way in as curves and a matrix, for the device; `None` where
+    /// Little CMS or a log curve does it. A CICP that states a held space's
+    /// primaries and curve is that space (the CPU stays on the profile, whose
+    /// bits it keeps).
+    pub(crate) fn parts(
+        resolved: &Resolved,
+        known: Option<&ColourSpaceRef>,
+        channels: u8,
+    ) -> Result<Option<AnalyticParts>, PixlError> {
+        let stated = match (&resolved.icc, &resolved.space, resolved.cicp) {
+            (None, None, Some(cicp)) => held_space(cicp),
+            _ => None,
+        };
+        let entry = match stated {
+            Some(space) => Entry::of(&Resolved::known(space.clone()), Some(space), channels)?,
+            None => Entry::of(resolved, known, channels)?,
+        };
+        Ok(entry.float_move(channels)?.ingest_parts())
     }
 
     /// Integer samples into `f32` working values: [`to_linear_f32`] of a

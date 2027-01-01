@@ -1970,8 +1970,7 @@ fn way_in(
                 field,
                 "state what the pixels are with SourceColour::Stated",
             )?;
-            let into = cms::Entry::of(&resolved, known, channels)?.float_move(channels)?;
-            let Some(parts) = into.ingest_parts() else {
+            let Some(parts) = cms::Entry::parts(&resolved, known, channels)? else {
                 return Ok(Err(LCMS_MOVE));
             };
             (parts, entered_planes(meta, primaries))
@@ -2203,8 +2202,8 @@ pub(crate) fn raster_image(r: &RasterImage, cx: &GpuCx) -> Result<GpuKernel, Pix
             sample_of(img.depth),
             SignalRange::Full,
         );
-        let into = cms::Entry::of(&resolved, resolved.space.as_ref(), u.channels)?;
-        let Some(parts) = into.float_move(u.channels)?.ingest_parts() else {
+        let known = resolved.space.as_ref();
+        let Some(parts) = cms::Entry::parts(&resolved, known, u.channels)? else {
             return Ok(Err(LCMS_MOVE));
         };
         // A layer's picture keeps no alpha plane when every alpha is 1: the

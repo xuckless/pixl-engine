@@ -378,6 +378,8 @@ var<workgroup> stretch: array<vec3<u32>, 256>;
 // adds the total of the blocks before its own. Every thread of the group
 // calls it, and may read the whole of `stretch` when it returns.
 fn prefix_stretch(j: u32) {
+    // Every thread's own sample is there before any is summed.
+    workgroupBarrier();
     if (j < 16u) {
         for (var k = 16u * j + 1u; k < 16u * j + 16u; k++) {
             stretch[k] = i96_add(stretch[k - 1u], stretch[k]);
