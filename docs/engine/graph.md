@@ -412,13 +412,19 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
 
 **A picture wholly under an opaque one is not made** (`Op::states`). A node may
 state, before it is made, its channel count, its colour state, and that every
-pixel's alpha is exactly 0 or 1, and 1 on a rectangle: `Solid` (alpha 1 or 0),
-`Still` and `PixelSource` without alpha (SDR), `Crop` and `Retime` of such a
-picture, a `Composite` laid plainly over such pictures, and a `Sequence` whose
-playing clips are all at full strength, unmoved and with no dip. No other node
-states anything (the default), nor does a pinned one. In particular
-`FrameSourceRead` does not: a `FrameProvider` says neither its frames' alpha nor
-their colour before it reads one.
+pixel's alpha is exactly 0 or 1, and 1 on a rectangle: `Solid` (alpha 1 or 0);
+`Still`, `PixelSource`, `MemoryFrameRead` and `GpuFrameRead` without alpha;
+`FrameSourceRead` whose provider describes such frames
+(`FrameProvider::describes`, held to: another frame is refused by `key`, its
+plane offsets and strides apart); `Crop` and `Retime` of such a picture; a
+`Composite` laid plainly over such pictures; and a `Sequence` whose playing clips
+are all at full strength, unmoved and with no dip. The colour state is the one
+ingest gives, HDR's too, from the description (`pipeline::entered`); an applied
+gain map's is not stated. No other node states anything (the default), so a
+timeline clip under `FlowFrames`, `Place` or a track grade covers nothing; nor
+does a pinned one. A statement is asked for only under a composite that is made,
+is Normal at opacity 1 and has `under`, `over` and no mask: `over`'s first, and
+`under`'s only when `over` is opaque over what is asked.
 
 A `Composite` does not read its `under` when it is Normal, at opacity exactly 1
 (a curve's value at the render's time), with no mask, its `over` is stated opaque

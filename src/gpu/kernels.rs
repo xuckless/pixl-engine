@@ -24,18 +24,18 @@ use crate::color::grade::{BLEND_MODES, BlendMode, GradeReport};
 use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
-use crate::color::master::{MAX_NITS, WHITE_NITS};
+use crate::color::master::WHITE_NITS;
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::nodes::document::liquify::warp_box;
-use crate::graph::nodes::pipeline::{SourceColour, carried, source_primaries};
-use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour};
+use crate::graph::nodes::pipeline::{carried, entered, source_primaries};
+use crate::graph::nodes::pixel_source::{PixelAlpha, PixelColour, raise};
 use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::planes::{Generator, one_shape};
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
     ColourState, Frame, ImagePlanes, ImageValue, NodeKey, PlanCx, PlaneRole, PlaneValue, Rect,
-    Referred, RenderCache,
+    RenderCache,
 };
 use crate::limits::Cap;
 use crate::metadata::Meta;
@@ -1710,19 +1710,16 @@ pub(crate) fn frame_source_read(
     let resolved = source.resolve(&Meta::default(), "colour")?;
     let grey = u.channels == 1;
     let known = resolved.space.as_ref();
-    let (parts, colour) = match resolved.cicp.filter(|c| c.is_hdr()) {
-        Some(cicp) => {
-            let peak = match source {
-                SourceColour::Hlg { display_peak_nits } => display_peak_nits,
-                SourceColour::Embedded | SourceColour::Stated { .. } => MAX_NITS,
-            };
+    let (mut colour, hdr) = entered(&resolved, &source, None, !u.integers, cx.field)?;
+    raise(&mut colour, headroom);
+    let parts = match hdr {
+        Some((cicp, peak)) => {
             let [_, leave] = AnalyticParts::signal(cicp.transfer, WHITE_NITS, peak)
                 .ok_or_else(|| PixlError::invariant(cx.field, "an HDR signal without a curve"))?;
-            let parts = AnalyticParts {
+            AnalyticParts {
                 matrix: leave.matrix.filter(|_| !grey),
                 ..leave
-            };
-            (parts, (Some(peak), true))
+            }
         }
         None => {
             let profile = cms::source_profile(&resolved, grey)?;
@@ -1736,19 +1733,14 @@ pub(crate) fn frame_source_read(
             let Some(parts) = into.ingest_parts() else {
                 return Ok(GpuKernel::none("a Little CMS move runs on the CPU"));
             };
-            (parts, (headroom, headroom.is_some() || !u.integers))
+            parts
         }
     };
     let alpha = frame.layout.alpha();
-    let (headroom_nits, unbounded) = colour;
     let output = Layout::Image {
         channels: u.channels,
         alpha: alpha != PixelAlpha::None,
-        colour: ColourState {
-            headroom_nits,
-            referred: Referred::Display,
-            unbounded,
-        },
+        colour,
         basis: Basis {
             planes: ImagePlanes::Frame,
             primaries: source_primaries(known, &resolved).map_or(Basis::WORKING.primaries, carried),

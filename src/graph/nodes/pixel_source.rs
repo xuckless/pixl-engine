@@ -276,7 +276,7 @@ impl PixelSource {
 }
 
 /// `colour` with the headroom its samples state.
-fn raise(colour: &mut ColourState, headroom: Option<f32>) {
+pub(crate) fn raise(colour: &mut ColourState, headroom: Option<f32>) {
     if let Some(nits) = headroom {
         colour.headroom_nits = Some(nits);
         colour.unbounded = true;

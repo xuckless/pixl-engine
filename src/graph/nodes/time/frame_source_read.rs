@@ -15,11 +15,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
-use crate::graph::nodes::memory_frame::memory_value;
+use crate::graph::nodes::memory_frame::{frame_states, memory_value};
 use crate::graph::nodes::pipeline::{Decoded, SourceColour, ingest, source_value};
 use crate::graph::{
     Brings, EvalCx, Frame, FrameProvider, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources,
-    Value, ValueType,
+    Stated, Value, ValueType,
 };
 use crate::time::Time;
 
@@ -43,8 +43,8 @@ impl FrameSourceRead {
         })
     }
 
-    /// The provider's frame at the plan's time, at the size it stated.
-    pub(crate) fn frame_at(&self, cx: &PlanCx) -> Result<Frame, PixlError> {
+    /// The provider, refused by `key` past what it holds.
+    fn holding<'a>(&self, cx: &PlanCx<'a>) -> Result<&'a Arc<dyn FrameProvider>, PixlError> {
         let provider = self.provider(cx.resources)?;
         let at: Time = cx.at;
         if at.to_rational().num < 0 || at > provider.duration() {
@@ -58,7 +58,14 @@ impl FrameSourceRead {
                 ),
             ));
         }
-        let frame = provider.frame(at)?;
+        Ok(provider)
+    }
+
+    /// The provider's frame at the plan's time, at the size it stated and, if
+    /// it describes its frames, as described.
+    pub(crate) fn frame_at(&self, cx: &PlanCx) -> Result<Frame, PixlError> {
+        let provider = self.holding(cx)?;
+        let frame = provider.frame(cx.at)?;
         let size = match &frame {
             Frame::Picture(picture) => (picture.width, picture.height),
             Frame::Memory { frame, .. } => (frame.width, frame.height),
@@ -73,6 +80,21 @@ impl FrameSourceRead {
                     size.1
                 ),
             ));
+        }
+        if let Some(said) = provider.describes() {
+            let as_said = match &frame {
+                Frame::Picture(_) => false,
+                Frame::Memory { frame, .. } => {
+                    (frame.width, frame.height, &frame.layout, &frame.colour)
+                        == (said.width, said.height, &said.layout, &said.colour)
+                }
+            };
+            if !as_said {
+                return Err(PixlError::invalid(
+                    "key",
+                    "the provider described its frames and handed another",
+                ));
+            }
         }
         Ok(frame)
     }
@@ -109,6 +131,11 @@ impl Op for FrameSourceRead {
             }
             Frame::Memory { frame, bytes } => memory_value(&frame, &bytes, "frame", cx),
         }
+    }
+
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        let said = self.holding(cx).ok()?.describes()?;
+        frame_states(&said, cx)
     }
 
     fn brings(&self) -> Brings {

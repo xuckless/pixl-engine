@@ -7,8 +7,10 @@ mod font;
 mod graph;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use pixl_engine::frame::{FrameLayout, FrameSample, MemoryFrame, PlaneAt, RgbOrder};
 use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
 use pixl_engine::graph::lower::comp::graph_from_comp;
 use pixl_engine::graph::lower::timeline::{
@@ -17,6 +19,7 @@ use pixl_engine::graph::lower::timeline::{
 use pixl_engine::graph::nodes::composite::Composite;
 use pixl_engine::graph::nodes::motion::flow_frames::FlowFrames;
 use pixl_engine::graph::nodes::motion::optical_flow::{FlowComponent, OpticalFlow};
+use pixl_engine::graph::nodes::pixel_source::{PixelAlpha, PixelColour, SignalRange};
 use pixl_engine::graph::nodes::place::Place;
 use pixl_engine::graph::nodes::retime::Retime;
 use pixl_engine::graph::nodes::solid::Solid;
@@ -33,8 +36,9 @@ use pixl_engine::graph::{
     render,
 };
 use pixl_engine::{
-    AnimLayer, AudioClip, AudioTrack, Between, Blend, Cicp, Clip, ClipSource, Comp, CompKind,
-    CompLayer, CompLibrary, Depth, Easing, FontData, FontFormat, FrameRate, FrameSource, Image,
+    AnimLayer, AudioClip, AudioTrack, Between, Blend, Cicp, Clip, ClipSource, ColourSpaceRef, Comp,
+    CompKind, CompLayer, CompLibrary, Depth, Easing, FontData, FontFormat, FrameRate, FrameSource,
+    Image,
     Keyframe, LayerOrdering, MatteMode, MatteRef, Meta, Param, PixlError, RasterRef, Rational,
     Resampler, Shutter, Side, Speed, SpeedKey, TextFont, Threads, Time, Timeline, Track,
     Transition, TransitionKind, VideoTrack,
@@ -691,6 +695,9 @@ impl FrameProvider for Recording {
     fn size(&self) -> (u32, u32) {
         (8, 8)
     }
+    fn describes(&self) -> Option<MemoryFrame> {
+        None
+    }
 }
 
 fn clip(source: ClipSource, start: Time, duration: Time) -> Clip {
@@ -1200,4 +1207,141 @@ fn an_empty_moment_renders_transparent_not_an_error() {
     assert_eq!(px(&frame_of(&tl, seconds(30, 1), None), 4, 4), [0.0; 4]);
     let manifest = export_manifest(&tl, seconds(30, 1), seconds(721, 24), 0).unwrap();
     assert!(manifest.entries[0].active_clips.is_empty());
+}
+
+// ── Covered tracks ─────────────────────────────────────────────────────────
+
+/// A source of one 8×8 sRGB-coded frame of `code` in memory, which says so
+/// beforehand if `describes`, and counts the frames asked of it.
+struct Decoder {
+    code: u8,
+    describes: bool,
+    asked: AtomicUsize,
+}
+
+impl Decoder {
+    fn frame_of(&self) -> MemoryFrame {
+        MemoryFrame {
+            width: 8,
+            height: 8,
+            layout: FrameLayout::Rgb {
+                order: RgbOrder::Rgb,
+                sample: FrameSample::U8,
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            },
+            planes: vec![PlaneAt {
+                offset: 0,
+                stride: 24,
+            }],
+            colour: PixelColour::Space {
+                space: ColourSpaceRef::Srgb,
+            },
+        }
+    }
+}
+
+impl FrameProvider for Decoder {
+    fn frame(&self, _at: Time) -> Result<Frame, PixlError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(Frame::Memory {
+            frame: self.frame_of(),
+            bytes: Arc::new(vec![self.code; 8 * 8 * 3]),
+        })
+    }
+    fn duration(&self) -> Time {
+        seconds(10, 1)
+    }
+    fn size(&self) -> (u32, u32) {
+        (8, 8)
+    }
+    fn describes(&self) -> Option<MemoryFrame> {
+        self.describes.then(|| self.frame_of())
+    }
+}
+
+/// The timeline's own type asks for a source; the graph reads the frames
+/// through [`FrameProvider`].
+impl FrameSource for Decoder {
+    fn frame(&self, _at: Time) -> Result<Image, PixlError> {
+        Err(PixlError::invalid("frame", "read through frame_sources"))
+    }
+    fn duration(&self) -> Time {
+        seconds(10, 1)
+    }
+}
+
+/// Of two tracks of frames, the lower is asked for none while the upper one
+/// hides it: at full size, unmoved, unfaded, and saying its frames are opaque.
+/// The picture is the one of sources that say nothing.
+#[test]
+fn a_track_under_an_opaque_one_is_not_decoded() {
+    let decoder = |code, describes| {
+        Arc::new(Decoder {
+            code,
+            describes,
+            asked: AtomicUsize::new(0),
+        })
+    };
+    let crossfade = Some(Transition {
+        kind: TransitionKind::Crossfade,
+        duration: seconds(1, 1),
+    });
+    // The name; the upper clip's opacity, offset and head; the time; and
+    // whether the lower source is asked.
+    let cases = [
+        ("covered", 1.0, [0.0, 0.0], None, seconds(1, 1), false),
+        ("after the fade", 1.0, [0.0, 0.0], crossfade, seconds(2, 1), false),
+        ("in the fade", 1.0, [0.0, 0.0], crossfade, seconds(1, 2), true),
+        ("moved", 1.0, [1.0, 0.0], None, seconds(1, 1), true),
+        ("faded", 0.9, [0.0, 0.0], None, seconds(1, 1), true),
+    ];
+    for (name, opacity, offset, head, at, asked) in cases {
+        let drawn = |describes| {
+            let (low, high) = (decoder(40, describes), decoder(200, describes));
+            let mut resources = Resources::empty();
+            let tracks = [&low, &high].into_iter().enumerate().map(|(t, source)| {
+                let shown = ClipSource::Frames(source.clone());
+                let mut of = clip(shown, seconds(0, 1), seconds(4, 1));
+                if t == 1 {
+                    of.opacity = Param::Constant(opacity);
+                    of.offset = Param::Constant(offset);
+                    of.transition_in = head;
+                }
+                let provider: Arc<dyn FrameProvider> = source.clone();
+                resources
+                    .frame_sources
+                    .insert(frame_source_key(t, 0), provider);
+                video_track("v", vec![of])
+            });
+            let tl = timeline(tracks.collect());
+            let report = render(RenderRequest {
+                graph: graph_from_timeline(&tl, Uid(0)).unwrap(),
+                outputs: vec!["image".into()],
+                at,
+                span: RenderSpan::Instant,
+                roi: None,
+                scale: Rational { num: 1, den: 1 },
+                placement: Placement::Cpu,
+                threads: Threads::Scoped(2),
+                limits: None,
+                cancel: None,
+                cache: None,
+                resources,
+            })
+            .unwrap();
+            let Value::Image(image) = &report.outputs[0].1 else {
+                panic!("an image");
+            };
+            let pixels: Vec<[u32; 4]> = (0..64)
+                .map(|i| px(image, i % 8, i / 8).map(f32::to_bits))
+                .collect();
+            (pixels, low.asked.load(Ordering::SeqCst))
+        };
+        let (pixels, reads) = drawn(true);
+        let (said_nothing, all_reads) = drawn(false);
+        assert_eq!(reads, usize::from(asked), "{name}");
+        assert_eq!(all_reads, 1, "{name}");
+        assert_eq!(pixels, said_nothing, "{name}");
+    }
 }

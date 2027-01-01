@@ -44,8 +44,8 @@
   back to the host.
 * **A run of moved layers is drawn by one GPU command.**
 * **A picture wholly under an opaque one is not made:** a layer or a track laid plainly
-  over all that is asked of it hides what is under it, where the sources say they are
-  opaque.
+  over all that is asked of it hides what is under it, where the source states its
+  frames: the lower track of a timeline is not decoded.
 * **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
   GPU feather is now the CPU's bit for bit.
 * **GPU layers** hold six weights an axis where nothing is made smaller.
@@ -68,6 +68,9 @@
 
 ### Breaking
 
+* `FrameProvider` has a second required method, `describes`: every frame's
+  `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
+  differs from it is refused by `key`.
 * `Op::brings_picture` is `Op::brings`, which says whether the picture comes `Whole` or
   in `Part`; `Op::pictures` says what a node does with the samples of one.
 * `Node::kind` is a `graph::Kind`: build it with `.into()` and match on `&*node.kind`.

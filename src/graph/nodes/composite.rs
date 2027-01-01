@@ -43,8 +43,8 @@ pub struct Composite {
 }
 
 pub(crate) const UNDER: usize = 0;
-const OVER: usize = 1;
-const MASK: usize = 2;
+pub(crate) const OVER: usize = 1;
+pub(crate) const MASK: usize = 2;
 
 fn check_opacity(opacity: f32) -> Result<(), PixlError> {
     if !(0.0..=1.0).contains(&opacity) {
@@ -95,16 +95,21 @@ pub(crate) fn joined_colour(
 }
 
 impl Composite {
-    /// Of one laid plainly (Normal, opacity 1, no mask): what its `under`, if
-    /// it has one, and its `over` state, and the colour state they join in.
-    /// `None` unless both are stated, with one channel count and colours that
-    /// join.
-    fn plain(
+    /// Laid plainly: Normal at opacity 1. Only such a one states anything, or
+    /// hides its `under`; neither with a mask.
+    pub(crate) fn plain(&self) -> bool {
+        self.blend.mode == BlendMode::Normal && self.opacity == 1.0
+    }
+
+    /// Of one laid plainly with no mask: what its `under`, if it has one, and
+    /// its `over` state, and the colour state they join in. `None` unless both
+    /// are stated, with one channel count and colours that join.
+    fn joined(
         &self,
         cx: &PlanCx,
         inputs: &[Option<Stated>],
     ) -> Option<(Option<Stated>, Stated, ColourState)> {
-        if self.blend.mode != BlendMode::Normal || self.opacity != 1.0 {
+        if !self.plain() {
             return None;
         }
         let (mut under, mut over) = (None, None);
@@ -133,7 +138,7 @@ impl Composite {
     /// away from `Cover`.
     pub(crate) fn covers(&self, cx: &PlanCx, inputs: &[Option<Stated>], asked: Rect) -> bool {
         matches!(
-            self.plain(cx, inputs),
+            self.joined(cx, inputs),
             Some((Some(_), over, colour))
                 if colour == over.colour && over.opaque.intersect(asked) == asked
         )
@@ -175,7 +180,7 @@ impl Op for Composite {
     // `s` and `ab` are each 0 or 1, and so is `αout`; it is 1 where either
     // picture is opaque.
     fn states(&self, cx: &PlanCx, inputs: &[Option<Stated>]) -> Option<Stated> {
-        let (under, over, colour) = self.plain(cx, inputs)?;
+        let (under, over, colour) = self.joined(cx, inputs)?;
         let opaque = [under.map(|u| u.opaque), Some(over.opaque)]
             .into_iter()
             .flatten()

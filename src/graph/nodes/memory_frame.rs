@@ -7,12 +7,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::pipeline::encode_file::{OutputSignal, egress};
-use super::pipeline::{cut_to, image_in};
-use super::pixel_source::PixelSource;
+use super::pipeline::{cut_to, image_in, stated_colour};
+use super::pixel_source::{PixelAlpha, PixelSource, raise};
 use crate::error::PixlError;
 use crate::frame::{Encoded, FrameLayout, MemoryFrame};
 use crate::graph::{
-    Arity, Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Value, ValueType,
+    Arity, Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value,
+    ValueType,
 };
 use crate::limits::Cap;
 use crate::request::{Depth, Dither};
@@ -46,6 +47,35 @@ pub(crate) fn memory_value(
         alpha: frame.layout.alpha(),
     };
     described.enter(&pixels, cx)
+}
+
+/// What a frame described as `frame` states of its picture before its bytes
+/// are read: opaque over the node's extent, where the layout has no alpha.
+/// `None` where it has, and where the description or the limits would refuse
+/// it. Its `planes` only say where the bytes lie.
+pub(crate) fn frame_states(frame: &MemoryFrame, cx: &PlanCx) -> Option<Stated> {
+    if frame.layout.alpha() != PixelAlpha::None {
+        return None;
+    }
+    frame.colour.validate("colour").ok()?;
+    frame.validate("frame", None).ok()?;
+    Cap::new(cx.limits, "frame")
+        .check(u64::from(frame.width), u64::from(frame.height))
+        .ok()?;
+    let unpacking = frame.unpacking();
+    let (source, headroom) = frame.colour.entry();
+    let mut colour = stated_colour(
+        &source,
+        &Default::default(),
+        unpacking.channels,
+        !unpacking.integers,
+    )?;
+    raise(&mut colour, headroom);
+    Some(Stated {
+        channels: unpacking.channels,
+        colour,
+        opaque: cx.extent?,
+    })
 }
 
 impl MemoryFrameRead {
@@ -84,6 +114,10 @@ impl Op for MemoryFrameRead {
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let bytes = self.bytes(cx.plan.resources)?;
         memory_value(&self.frame, bytes, "frame", cx)
+    }
+
+    fn states(&self, cx: &PlanCx, _inputs: &[Option<Stated>]) -> Option<Stated> {
+        frame_states(&self.frame, cx)
     }
 
     fn brings(&self) -> Brings {

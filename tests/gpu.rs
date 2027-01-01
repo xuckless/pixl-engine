@@ -6401,6 +6401,13 @@ impl FrameProvider for Held {
             Frame::Memory { frame, .. } => (frame.width, frame.height),
         }
     }
+
+    fn describes(&self) -> Option<MemoryFrame> {
+        match &self.0 {
+            Frame::Picture(_) => None,
+            Frame::Memory { frame, .. } => Some(frame.clone()),
+        }
+    }
 }
 
 /// [`Held`], counting what is asked of it.
@@ -6418,6 +6425,10 @@ impl FrameProvider for Asked {
 
     fn size(&self) -> (u32, u32) {
         self.0.size()
+    }
+
+    fn describes(&self) -> Option<MemoryFrame> {
+        self.0.describes()
     }
 }
 

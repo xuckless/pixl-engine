@@ -1274,6 +1274,9 @@ impl FrameProvider for Decoded {
     fn size(&self) -> (u32, u32) {
         (self.layout.width, self.layout.height)
     }
+    fn describes(&self) -> Option<MemoryFrame> {
+        Some(self.layout.clone())
+    }
 }
 
 /// What the timeline's own type asks of a source; the graph reads frames

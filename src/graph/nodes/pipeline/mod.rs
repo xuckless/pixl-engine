@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::apply::FloatFrame;
 use crate::color::hdr::primaries_of_space;
 use crate::color::master::WHITE_NITS;
-use crate::color::{ColourSource, ColourSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
+use crate::color::{Cicp, ColourSource, ColourSpaceRef, RenderingIntent, Resolved, cms, pixlrgb};
 use crate::error::PixlError;
 use crate::graph::{
     ColourState, EvalCx, ImagePlanes, ImageValue, Inputs, Pixels, PlanCx, Rect, Referred,
@@ -224,11 +224,54 @@ pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
     pixlrgb::from_primaries(p).map(|r| r.map(|v| v as f32))
 }
 
-/// The colour state [`ingest`] gives SDR samples of `channels` (1 or 3)
-/// entered as `colour` says over `meta`, `float` when they are `f32`: what a
-/// source states of its picture before making it. `None` when ingest would
-/// refuse the description, and for HDR (PQ, HLG, an applied gain map), which
-/// is not stated.
+/// The colour state [`ingest`] gives a signal described by `resolved` and
+/// entered as `colour` says, `float` when its samples are `f32`, `peak_nits`
+/// the file's own MaxCLL; of an HDR signal, also its CICP and the peak it is
+/// decoded at. An HLG signal with no display peak is refused by `field`.
+pub(crate) fn entered(
+    resolved: &Resolved,
+    colour: &SourceColour,
+    peak_nits: Option<f32>,
+    float: bool,
+    field: &str,
+) -> Result<(ColourState, Option<(Cicp, f32)>), PixlError> {
+    let display = |headroom_nits, unbounded| ColourState {
+        headroom_nits,
+        referred: Referred::Display,
+        unbounded,
+    };
+    if !resolved.is_hdr() {
+        return Ok((display(None, float), None));
+    }
+    let cicp = resolved
+        .cicp
+        .ok_or_else(|| PixlError::invariant(field, "an HDR description without CICP"))?;
+    let hlg = cicp.transfer == 18;
+    let peak = match (hlg, colour) {
+        (true, SourceColour::Hlg { display_peak_nits }) => *display_peak_nits,
+        (true, SourceColour::Embedded | SourceColour::Stated { .. }) => {
+            return Err(PixlError::invalid(
+                field,
+                "the source is HLG, whose OOTF is evaluated for a display peak — state SourceColour::Hlg",
+            ));
+        }
+        // PQ's range: 10 000 cd/m².
+        (
+            false,
+            SourceColour::Embedded | SourceColour::Stated { .. } | SourceColour::Hlg { .. },
+        ) => crate::color::master::MAX_NITS,
+    };
+    let headroom = if hlg {
+        peak
+    } else {
+        peak_nits.unwrap_or(peak)
+    };
+    Ok((display(Some(headroom), true), Some((cicp, peak))))
+}
+
+/// [`entered`]'s state, from a picture's description alone: what a source of
+/// `channels` (1 or 3) states of it before making it. `None` when ingest would
+/// refuse the description, and for an applied gain map, which is not stated.
 pub(crate) fn stated_colour(
     colour: &SourceColour,
     meta: &crate::metadata::Meta,
@@ -239,15 +282,11 @@ pub(crate) fn stated_colour(
         return None;
     }
     let resolved = colour.resolve(meta, "colour").ok()?;
-    if resolved.is_hdr() {
-        return None;
+    if !resolved.is_hdr() {
+        cms::check_embedded(&resolved, channels, "colour", "").ok()?;
     }
-    cms::check_embedded(&resolved, channels, "colour", "").ok()?;
-    Some(ColourState {
-        headroom_nits: None,
-        referred: Referred::Display,
-        unbounded: float,
-    })
+    let (state, _) = entered(&resolved, colour, meta.peak_nits, float, "colour").ok()?;
+    Some(state)
 }
 
 /// The one way into the graph: decoded samples → linear PixlRGB with
@@ -350,35 +389,19 @@ pub(crate) fn ingest(
         }),
         (Some(_), None) | (None, _) => ImagePlanes::Frame,
     };
-    if resolved.is_hdr() {
-        let cicp = resolved
-            .cicp
-            .ok_or_else(|| PixlError::invariant(field, "an HDR description without CICP"))?;
-        let hlg = cicp.transfer == 18;
-        let peak = match (hlg, colour) {
-            (true, SourceColour::Hlg { display_peak_nits }) => *display_peak_nits,
-            (true, SourceColour::Embedded | SourceColour::Stated { .. }) => {
-                return Err(PixlError::invalid(
-                    field,
-                    "the source is HLG, whose OOTF is evaluated for a display peak — state SourceColour::Hlg",
-                ));
-            }
-            // PQ's range: 10 000 cd/m².
-            (
-                false,
-                SourceColour::Embedded | SourceColour::Stated { .. } | SourceColour::Hlg { .. },
-            ) => crate::color::master::MAX_NITS,
-        };
+    let float = match &decoded {
+        Decoded::Image(img) => img.depth == Depth::F32,
+        Decoded::Float(f) => f.source_depth == Depth::F32,
+    };
+    // A float file is unbounded; a reconstructed JPEG is 8-bit picture data
+    // made in float, and any step takes it.
+    let (state, hdr) = entered(&resolved, colour, meta.peak_nits, float, field)?;
+    if let Some((cicp, peak)) = hdr {
         let Decoded::Image(img) = decoded else {
             return Err(PixlError::unsupported(
                 "a float frame from an hdr source",
                 "a PQ/HLG source enters from its decoded signal",
             ));
-        };
-        let headroom = if hlg {
-            peak
-        } else {
-            img.meta.peak_nits.unwrap_or(peak)
         };
         let (samples, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);
         let lin = crate::color::apply::hdr_signal_to_working(
@@ -389,7 +412,7 @@ pub(crate) fn ingest(
             colour_ch,
             Pixels::Cpu(lin),
             alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
-            display(Some(headroom), true),
+            state,
         )
         .on_primaries(frame_primaries.unwrap_or([
             [1.0, 0.0, 0.0],
@@ -437,7 +460,7 @@ pub(crate) fn ingest(
                     colour_ch,
                     Pixels::Cpu(lin),
                     alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
-                    display(None, false),
+                    state,
                 )
                 .on_planes(planes)
                 .on_primaries(frame_primaries.unwrap_or([
@@ -448,9 +471,6 @@ pub(crate) fn ingest(
             }
             Decoded::Float(f) => f,
         };
-    // A float file is unbounded; a reconstructed JPEG is 8-bit picture data
-    // made in float, and any step takes it.
-    let unbounded = frame.source_depth == Depth::F32;
     let mut lin = frame.colour;
     cms::SpaceMove::out_of_space(
         known.as_ref(),
@@ -465,7 +485,7 @@ pub(crate) fn ingest(
         colour_ch,
         Pixels::Cpu(lin),
         frame.alpha.map(Pixels::Cpu),
-        display(None, unbounded),
+        state,
     )
     .on_planes(planes)
     .on_primaries(frame_primaries.unwrap_or([

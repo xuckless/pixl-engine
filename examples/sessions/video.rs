@@ -265,6 +265,9 @@ impl FrameProvider for Jpegs {
     fn size(&self) -> (u32, u32) {
         (self.layout.width, self.layout.height)
     }
+    fn describes(&self) -> Option<MemoryFrame> {
+        Some(self.layout.clone())
+    }
 }
 
 impl FrameSource for Jpegs {

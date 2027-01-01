@@ -1058,59 +1058,100 @@ impl<'r> Run<'r> {
             keys.push(key);
             full_keys.push(full);
         }
-        // A composite whose `over` hides its `under` (`Composite::covers`, by
-        // what each node states of its picture) does not read it: what lies
-        // only under it is not made.
-        let mut stated: Vec<Option<Stated>> = Vec::with_capacity(len);
-        let mut hides = vec![false; len];
-        let mut seen: Vec<Rc<Inst>> = Vec::with_capacity(len);
-        for (n, i) in order.iter().enumerate() {
-            let cx = plan_cx(
-                i,
-                idx,
-                ext,
-                ext[n],
-                scale,
-                req.span,
-                res,
-                req.limits.as_ref(),
-            );
-            let of: Vec<Option<Stated>> = i
-                .srcs
-                .iter()
-                .map(|s| match s.param {
-                    Some(_) => None,
-                    None => stated[idx[&s.from]],
-                })
-                .collect();
-            hides[n] = matches!(
-                (self.kind(i), rect[n]),
-                (NodeKind::Composite(c), Some(asked)) if c.covers(&cx, &of, asked)
-            );
-            // A pinned value is the caller's, whatever the node would state.
-            stated.push(match stood[n].pinned {
-                Some(_) => None,
-                None => i.op.states(&cx, &of),
-            });
-            seen.push(if hides[n] {
-                let mut over = Inst::clone(i);
-                over.srcs.retain(|s| s.port != composite::UNDER);
-                Rc::new(over)
-            } else {
-                i.clone()
-            });
-        }
+        // Whose value is still read, from the wanted outputs back. A composite
+        // that is made, and whose `over` hides its `under`
+        // (`Composite::covers`), does not read it: what lies only under it is
+        // not made. What each node states of its picture (`Op::states`) is
+        // asked for only here, for such a composite, once a node.
         let mut uses = vec![0usize; len];
         for w in wanted {
             uses[idx[w]] += 1;
         }
         let mut reader = vec![None; len];
-        for (n, i) in seen.iter().enumerate().rev() {
-            if uses[n] > 0 && hits[n].is_none() {
-                for s in i.srcs.iter().filter(|s| s.param.is_none()) {
-                    uses[idx[&s.from]] += 1;
-                    reader[idx[&s.from]] = Some(n);
+        let mut hides = vec![false; len];
+        let mut seen = order.clone();
+        let mut stated: Vec<Option<Option<Stated>>> = vec![None; len];
+        for n in (0..len).rev() {
+            if uses[n] == 0 || hits[n].is_some() {
+                continue;
+            }
+            let i = &order[n];
+            let port = |p: usize| i.srcs.iter().find(|s| s.port == p).map(|s| idx[&s.from]);
+            if let NodeKind::Composite(c) = self.kind(i)
+                && c.plain()
+                && let (Some(asked), Some(under), Some(over), None) = (
+                    rect[n],
+                    port(composite::UNDER),
+                    port(composite::OVER),
+                    port(composite::MASK),
+                )
+            {
+                let cx_of = |m: usize| {
+                    plan_cx(
+                        &order[m],
+                        idx,
+                        ext,
+                        ext[m],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    )
+                };
+                // `over` first: unless it is opaque over all that is asked,
+                // nothing under it is asked what it states.
+                for root in [over, under] {
+                    // Inputs first, off a work stack: a chain of layers is as
+                    // long as the caller likes.
+                    let mut stack = vec![root];
+                    while let Some(&m) = stack.last() {
+                        let reads = order[m].srcs.iter().filter(|s| s.param.is_none());
+                        let unasked: Vec<usize> = reads
+                            .map(|s| idx[&s.from])
+                            .filter(|&k| stated[k].is_none())
+                            .collect();
+                        if stated[m].is_none() && !unasked.is_empty() {
+                            stack.extend(unasked);
+                            continue;
+                        }
+                        if stated[m].is_none() {
+                            let of: Vec<Option<Stated>> = order[m]
+                                .srcs
+                                .iter()
+                                .map(|s| match s.param {
+                                    Some(_) => None,
+                                    None => stated[idx[&s.from]].flatten(),
+                                })
+                                .collect();
+                            // A pinned value is the caller's, whatever the
+                            // node would state.
+                            stated[m] = Some(match stood[m].pinned {
+                                Some(_) => None,
+                                None => order[m].op.states(&cx_of(m), &of),
+                            });
+                        }
+                        stack.pop();
+                    }
+                    let opaque = stated[over].flatten().map(|o| o.opaque);
+                    if opaque.is_none_or(|o| o.intersect(asked) != asked) {
+                        break;
+                    }
                 }
+                let of: Vec<Option<Stated>> = i
+                    .srcs
+                    .iter()
+                    .map(|s| stated[idx[&s.from]].flatten())
+                    .collect();
+                hides[n] = c.covers(&cx_of(n), &of, asked);
+            }
+            if hides[n] {
+                let mut over = Inst::clone(i);
+                over.srcs.retain(|s| s.port != composite::UNDER);
+                seen[n] = Rc::new(over);
+            }
+            for s in seen[n].srcs.iter().filter(|s| s.param.is_none()) {
+                uses[idx[&s.from]] += 1;
+                reader[idx[&s.from]] = Some(n);
             }
         }
         // A grade read by one other grade alone, both on the device over one

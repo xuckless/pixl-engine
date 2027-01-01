@@ -163,6 +163,14 @@ pub trait FrameProvider: Send + Sync {
     /// Every frame's `(width, height)` in pixels, known before a frame is
     /// decoded so the plan can state the node's extent.
     fn size(&self) -> (u32, u32);
+    /// Every frame's description, when all of them share one and it is known
+    /// before any is decoded; `None`: not known, so every frame a render could
+    /// show is asked for. With it, a frame under an opaque one is not asked
+    /// for. As [`Self::size`] is, it is held to: a [`Frame::Picture`], or a
+    /// [`Frame::Memory`] of another size, layout or colour, is refused by
+    /// `key`. Its `planes` only say where bytes lie, and may differ from frame
+    /// to frame.
+    fn describes(&self) -> Option<crate::frame::MemoryFrame>;
 }
 
 /// What a render makes in time: one instant, or the interval starting at it.
