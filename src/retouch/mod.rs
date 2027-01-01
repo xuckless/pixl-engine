@@ -158,6 +158,7 @@ pub enum RetouchStep {
     /// edge. Source fitting is unchanged (the same `heal::solve`, reported as
     /// a heal); there is no second, Photoshop-exact blend-mode maths.
     Patch {
+        /// The destination to fill, and where its texture comes from.
         spot: Spot,
         /// The extra blend band past the spot's own feather, a fraction of
         /// the frame's shorter side, `0..=0.5`. Combined with
@@ -188,8 +189,11 @@ pub enum RetouchStep {
     /// `0..=0.5`, at the frame edge [`FeatherEdge::Extend`]. There is no
     /// opacity or refine on a move.
     Move {
+        /// The pixels to move.
         shape: SpotShape,
+        /// How far they move, as fractions of the frame's width and height, `-1..=1`.
         offset: Point,
+        /// Softens the destination and the origin hole; `0..=0.5` of the shorter side.
         feather: f32,
     },
     /// Rebuild the spot from patches of the rest of the frame.
@@ -207,11 +211,13 @@ pub enum RetouchStep {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spot {
+    /// The area written over.
     pub shape: SpotShape,
     /// The source, as the destination moved by this much: `x` a fraction of
     /// the frame's width, `y` of its height, each `-1..=1`, rounded to whole
     /// pixels. The moved spot must lie inside the frame.
     pub source_offset: Point,
+    /// Softens the spot's edge; radius as a fraction of the frame's shorter side.
     pub feather: Feather,
     /// Snap the hole's edge to the picture's after the feather (Pass 127b):
     /// any of [`Refine`]'s methods, reading the picture as the step receives
@@ -233,6 +239,7 @@ pub struct ContentFill {
     /// The hole. Every pixel the shape and its feather reach is rebuilt;
     /// the feather then blends the rebuilt pixels with the original.
     pub shape: SpotShape,
+    /// Blends the rebuilt pixels into the original at the hole's edge.
     pub feather: Feather,
     /// Snap the hole's edge to the picture's after the feather (Pass 127b):
     /// any of [`Refine`]'s methods, reading the picture as the step receives
@@ -273,6 +280,7 @@ pub struct AiRemove {
     /// The hole. The model fills every pixel the shape and its feather
     /// reach; the feather then blends its answer with the original.
     pub shape: SpotShape,
+    /// Blends the model's answer into the original at the hole's edge.
     pub feather: Feather,
     /// Snap the hole's edge to the picture's after the feather (Pass 127b):
     /// any of [`Refine`]'s methods, reading the picture as the step receives
@@ -291,6 +299,7 @@ pub struct AiRemove {
     /// the frame. A crop larger than the grid is shown shrunk onto it, and
     /// the answer enlarged back: context costs the fill resolution.
     pub context: f32,
+    /// The inpainting model the caller brings.
     pub model: crate::ai::inpaint::InpainterRef,
 }
 
@@ -302,11 +311,21 @@ pub enum SpotShape {
     /// A disc: `centre` in fractions of the frame (`0..=1` each), `radius`
     /// a fraction of the shorter side, `0 < radius ≤ 0.5`. Round on the
     /// frame; it may run off the frame's edge.
-    Circle { centre: Point, radius: f32 },
+    Circle {
+        /// The disc's centre, as fractions of the frame, `0..=1` each.
+        centre: Point,
+        /// A fraction of the shorter side, `0 < radius ≤ 0.5`.
+        radius: f32,
+    },
     /// A brush stroke: the union of discs of `radius` swept along the
     /// polyline through `points` (`1..=4096` of them, each `0..=1`; one
     /// point is a disc).
-    Stroke { points: Vec<Point>, radius: f32 },
+    Stroke {
+        /// The path swept, `1..=4096` points as fractions of the frame.
+        points: Vec<Point>,
+        /// The brush radius, a fraction of the shorter side, `0 < radius ≤ 0.5`.
+        radius: f32,
+    },
     /// A lasso: the polygon through `points` (fractions of the frame like a
     /// circle's centre, `3..=4096` of them, each `0..=1`), closed from the
     /// last point back to the first and filled under the non-zero rule, as
@@ -316,7 +335,10 @@ pub enum SpotShape {
     /// `shape.points[i].x`/`.y`, because the caller drew it there and PIXL
     /// will not silently cut it. (The feather past the outline and a moved
     /// source follow the usual rules for their step.)
-    Polygon { points: Vec<Point> },
+    Polygon {
+        /// The lasso's corners, `3..=4096` of them, as fractions of the frame.
+        points: Vec<Point>,
+    },
 }
 
 /// An ellipse on the frame.
@@ -329,6 +351,7 @@ pub struct Ellipse {
     /// The half-axes before rotation, fractions of the shorter side,
     /// `0 < r ≤ 0.5`.
     pub radius_x: f32,
+    /// The second half-axis, before rotation, as `radius_x`.
     pub radius_y: f32,
     /// Degrees, clockwise on screen, `-360..=360`.
     pub rotate_degrees: f32,
@@ -341,6 +364,7 @@ pub struct Ellipse {
 pub struct RedEye {
     /// `1..=16` of them.
     pub pupils: Vec<Ellipse>,
+    /// Softens the pupils' edges; radius as a fraction of the shorter side.
     pub feather: Feather,
     /// Snap the pupils' edge to the picture's after the feather (Pass 127b):
     /// any of [`Refine`]'s methods, reading the picture as the step receives
@@ -362,6 +386,7 @@ pub struct RedEye {
 pub struct PetEye {
     /// `1..=16` of them.
     pub pupils: Vec<Ellipse>,
+    /// Softens the pupils' edges; radius as a fraction of the shorter side.
     pub feather: Feather,
     /// Snap the pupils' edge to the picture's after the feather (Pass 127b),
     /// as [`RedEye::refine`]; the catchlights are not refined.

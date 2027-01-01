@@ -76,7 +76,7 @@ pub struct Cicp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SignalTransfer {
-    /// A display-referred transfer that is neither PQ nor HLG.
+    /// Every transfer that is neither PQ nor HLG.
     Sdr,
     /// SMPTE ST 2084, code 16: absolute luminance up to 10 000 cd/m².
     Pq,

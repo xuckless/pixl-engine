@@ -202,9 +202,13 @@ pub enum Outside {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CropRect {
+    /// The left edge, `0.0..1.0` of the canvas width; refused by `framing.crop`.
     pub x: f32,
+    /// The top edge, `0.0..1.0` of the canvas height.
     pub y: f32,
+    /// The width as a fraction of the canvas, above 0; `x + width` at most 1.
     pub width: f32,
+    /// The height as a fraction of the canvas, above 0; `y + height` at most 1.
     pub height: f32,
 }
 
@@ -508,10 +512,15 @@ pub(crate) fn invert3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Region {
+    /// Left edge in pixels of the output (the framed output on a framed photo).
     pub x: u32,
+    /// Top edge in the same pixels as `x`.
     pub y: u32,
+    /// Width in pixels, at least 1; 0 is refused by `region`.
     pub width: u32,
+    /// Height in pixels, at least 1; 0 is refused by `region`.
     pub height: u32,
+    /// Context rendered around the rectangle, in frame pixels; 0 is allowed.
     pub margin: u32,
 }
 
