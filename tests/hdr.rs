@@ -1266,7 +1266,7 @@ fn every_wrong_hdr_pairing_is_refused_by_name() {
             &scratch("hdr_pairing.jpg"),
             Encode::Jpeg {
                 quality: 90,
-                subsampling: Subsampling::None,
+                subsampling: Subsampling::Yuv444,
                 optimize: false,
                 gain_map: None,
             },
@@ -1822,7 +1822,7 @@ fn headroom_is_refused_on_an_sdr_pipeline_and_named_sinks() {
             },
             encode: Encode::Jpeg {
                 quality: 90,
-                subsampling: Subsampling::None,
+                subsampling: Subsampling::Yuv444,
                 optimize: false,
                 gain_map: None,
             },
@@ -2494,7 +2494,7 @@ fn sdr_is_refused_by_name() {
     let ok = convert(ConvertRequest {
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: false,
             gain_map: None,
         },
@@ -2740,7 +2740,7 @@ fn a_pq_jxl_copied_into_avif_carries_nclx_and_no_icc() {
                 quality: 90,
                 lossless: false,
                 bit_depth: 10,
-                chroma: Chroma::Full,
+                chroma: Chroma::Yuv444,
                 speed: 9,
                 matrix: YCbCrMatrix::Bt2020Ncl,
                 gain_map: None,

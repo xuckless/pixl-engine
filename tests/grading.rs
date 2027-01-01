@@ -1040,7 +1040,7 @@ fn the_loss_report_says_what_each_path_actually_cost() {
             &scratch("loss_c.jpg"),
             Encode::Jpeg {
                 quality: 80,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },
@@ -1450,7 +1450,7 @@ fn a_full_consumer_look_runs_every_operation_and_reports_each_line() {
             &out,
             Encode::Jpeg {
                 quality: 92,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },

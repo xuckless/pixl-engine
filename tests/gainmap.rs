@@ -876,7 +876,7 @@ fn map_spec(scale: u8, channels: u8, quality: u8) -> GainMapEncode {
 fn jpeg_with(map: GainMapEncode) -> Encode {
     Encode::Jpeg {
         quality: 100,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: Some(map),
     }
@@ -887,7 +887,7 @@ fn avif_with(map: GainMapEncode) -> Encode {
         quality: 100,
         lossless: true,
         bit_depth: 8,
-        chroma: Chroma::Full,
+        chroma: Chroma::Yuv444,
         speed: 9,
         matrix: YCbCrMatrix::Identity,
         gain_map: Some(map),
@@ -973,7 +973,7 @@ fn the_base_of_a_written_file_is_the_sdr_rendition() {
     let (with, _) = written(master(jpeg_with(map_spec(4, 1, 90))));
     let (without, _) = written(master(Encode::Jpeg {
         quality: 100,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: None,
     }));
@@ -1246,7 +1246,7 @@ fn a_two_level_pictures_map_is_its_log_ratios() {
     let write = NodeKind::EncodeGainMapFile(EncodeGainMapFile {
         encode: Encode::Jpeg {
             quality: 100,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: true,
             gain_map: None,
         },

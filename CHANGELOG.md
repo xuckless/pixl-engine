@@ -38,6 +38,9 @@
 * `SceneRender` and `SceneDeep` state `background` and `reflections`; a texture's
   sampler states `coordinates`, and a mesh `second_uvs`.
 * Two variables of one name in a set of tokens are refused.
+* `Subsampling::None`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `Chroma::Full`, `Wide`, `Half` are `Yuv444`, `Yuv422`, `Yuv420`.
+* `FrameChroma::Full`, `Half`, `Quarter` are `Yuv444`, `Yuv422`, `Yuv420`.
 
 ## 0.23.0 (2026-12-30)
 

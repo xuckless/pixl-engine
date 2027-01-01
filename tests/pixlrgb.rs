@@ -114,7 +114,7 @@ fn avif(bit_depth: u8, lossless: bool, matrix: YCbCrMatrix) -> Encode {
         quality: 90,
         lossless,
         bit_depth,
-        chroma: Chroma::Full,
+        chroma: Chroma::Yuv444,
         speed: 9,
         matrix,
         gain_map: None,

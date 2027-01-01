@@ -1188,10 +1188,10 @@ mod tests {
     #[test]
     fn high_depth_is_libheifs_exactly_in_either_range() {
         for (bits, chroma, matrix, channels) in [
-            (10, Chroma::Half, YCbCrMatrix::Bt601, 3),
-            (10, Chroma::Wide, YCbCrMatrix::Bt709, 4),
-            (12, Chroma::Half, YCbCrMatrix::Bt2020Ncl, 4),
-            (12, Chroma::Wide, YCbCrMatrix::Bt601, 3),
+            (10, Chroma::Yuv420, YCbCrMatrix::Bt601, 3),
+            (10, Chroma::Yuv422, YCbCrMatrix::Bt709, 4),
+            (12, Chroma::Yuv420, YCbCrMatrix::Bt2020Ncl, 4),
+            (12, Chroma::Yuv422, YCbCrMatrix::Bt601, 3),
         ] {
             let mut file = avif((33, 21), bits, chroma, matrix, channels);
             let name = format!("{bits}-bit {chroma:?} {matrix:?}");
@@ -1214,7 +1214,7 @@ mod tests {
     /// on a 10-bit picture in either range, at one thread and seven.
     #[test]
     fn the_rows_are_the_per_pixel_conversion_at_any_thread_count() {
-        let deep = avif((301, 199), 10, Chroma::Half, YCbCrMatrix::Bt709, 3);
+        let deep = avif((301, 199), 10, Chroma::Yuv420, YCbCrMatrix::Bt709, 3);
         let mut limited = deep.clone();
         for (at, w) in deep.windows(4).enumerate() {
             if w == b"nclx" {

@@ -154,7 +154,7 @@ fn preview(tiff: &[u8], threads: u32) -> Result<Preview, PixlError> {
         },
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::Quarter,
+            subsampling: Subsampling::Yuv420,
             optimize: false,
             gain_map: None,
         },

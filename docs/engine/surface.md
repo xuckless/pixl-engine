@@ -87,7 +87,7 @@ convert(ConvertRequest {
     resize:    Resize::None,                          // Exact { width, height } | Scale { factor }
     resampler: Resampler::Lanczos3,                   // Nearest|Bilinear|CatmullRom|Lanczos3|Ai
     pixel:     PixelSpec { depth: Some(Depth::Eight), channels: None },
-    encode:    Encode::Jpeg { quality: 92, subsampling: Subsampling::Quarter, optimize: true, gain_map: None },
+    encode:    Encode::Jpeg { quality: 92, subsampling: Subsampling::Yuv420, optimize: true, gain_map: None },
     metadata:  MetadataPolicy::preserve_all(),        // exif, icc (+cicp), xmp, iptc
     color:     ColorPolicy::ConvertTo {
                    to: ColorSpaceRef::Srgb,

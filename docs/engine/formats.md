@@ -276,7 +276,7 @@ effort 1.*
 | DNG | lossless always | `predictor` 1–7 | RAW source only |
 | Linear DNG | lossless always | `compression` Uncompressed / Lossless { predictor } / Deflate | the rendered frame |
 
-Lossless AVIF requires `Chroma::Full` — subsampling discards chroma, so the
+Lossless AVIF requires `Chroma::Yuv444` — subsampling discards chroma, so the
 combination is refused rather than silently producing something that is not
 lossless. It is lossless *of the decoded pixels* only with `matrix:
 YCbCrMatrix::Identity`: any other matrix rounds RGB → Y/Cb/Cr before the codec.

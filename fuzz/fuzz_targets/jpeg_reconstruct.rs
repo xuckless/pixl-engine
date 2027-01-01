@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
     // probe cannot read is tried both ways.
     let subsampled = match probe(Source::Bytes(data.to_vec())) {
         Ok(info) => match info.jpeg.and_then(|j| j.subsampling) {
-            Some(Subsampling::Half | Subsampling::Quarter) => vec![true],
+            Some(Subsampling::Yuv422 | Subsampling::Yuv420) => vec![true],
             Some(_) => vec![false],
             None => vec![true, false],
         },

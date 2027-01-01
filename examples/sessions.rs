@@ -1198,7 +1198,7 @@ fn decoded(sample: FrameSample) -> Decoded {
     let [width, height] = UHD;
     let layout = FrameLayout::Yuv {
         planes: YuvPlanes::CbCr {
-            chroma: FrameChroma::Quarter {
+            chroma: FrameChroma::Yuv420 {
                 siting: FrameSiting::Left,
             },
         },
@@ -2361,7 +2361,7 @@ fn codecs(threads: u32) -> [(&'static str, &'static str, Json); 7] {
         (
             "jpeg",
             "Jpeg",
-            json!({"Jpeg": {"quality": 90, "subsampling": "Quarter", "optimize": false,
+            json!({"Jpeg": {"quality": 90, "subsampling": "Yuv420", "optimize": false,
                 "gain_map": null}}),
         ),
         (
@@ -2388,7 +2388,7 @@ fn codecs(threads: u32) -> [(&'static str, &'static str, Json); 7] {
         (
             "avif",
             "Heif",
-            json!({"Avif": {"quality": 80, "lossless": false, "bit_depth": 8, "chroma": "Half",
+            json!({"Avif": {"quality": 80, "lossless": false, "bit_depth": 8, "chroma": "Yuv420",
                 "speed": 8, "matrix": "Bt709", "gain_map": null, "threads": threads,
                 "tune": "Ssim", "tiling": "Single"}}),
         ),

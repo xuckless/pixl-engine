@@ -97,10 +97,10 @@ fn encode_file_oriented(
 
     // Lossless AV1 has to keep full chroma resolution. Saying so beats
     // emitting something that is not lossless.
-    if params.lossless && params.chroma != Chroma::Full {
+    if params.lossless && params.chroma != Chroma::Yuv444 {
         return Err(PixlError::unsupported(
             "lossless heif with subsampled chroma",
-            "lossless output must keep full chroma resolution — set encode.chroma to Chroma::Full",
+            "lossless output must keep full chroma resolution — set encode.chroma to Chroma::Yuv444",
         ));
     }
 
@@ -515,7 +515,7 @@ mod tests {
             quality: 100,
             lossless: true,
             bit_depth: 8,
-            chroma: Chroma::Full,
+            chroma: Chroma::Yuv444,
             speed: 9,
             threads: 2,
             tune: AvifTune::Ssim,
@@ -550,7 +550,7 @@ mod tests {
             quality: 100,
             lossless: true,
             bit_depth: 8,
-            chroma: Chroma::Full,
+            chroma: Chroma::Yuv444,
             speed: 9,
             matrix: YCbCrMatrix::Identity,
             gain_map: None,
@@ -564,7 +564,7 @@ mod tests {
         };
         let jpeg = Encode::Jpeg {
             quality: 95,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         };

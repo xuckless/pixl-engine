@@ -518,7 +518,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
         },
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         },
@@ -536,7 +536,7 @@ fn framing_resets_the_exif_orientation_the_pixels_no_longer_need() {
         input: InputFormat::Jpeg,
         encode: Encode::Jpeg {
             quality: 90,
-            subsampling: Subsampling::None,
+            subsampling: Subsampling::Yuv444,
             optimize: false,
             gain_map: None,
         },

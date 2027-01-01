@@ -1081,11 +1081,11 @@ pub enum ProfileLight {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Subsampling {
     /// 4:4:4 — no chroma subsampling.
-    None,
+    Yuv444,
     /// 4:2:2
-    Half,
+    Yuv422,
     /// 4:2:0
-    Quarter,
+    Yuv420,
     /// Greyscale — chroma discarded.
     Grey,
 }
@@ -1187,19 +1187,19 @@ pub enum AvifTiling {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Chroma {
     /// 4:2:0 — smallest, and what most HEIC/AVIF files use.
-    Half,
+    Yuv420,
     /// 4:2:2
-    Wide,
+    Yuv422,
     /// 4:4:4 — full chroma resolution. Required for lossless.
-    Full,
+    Yuv444,
 }
 
 impl Chroma {
     pub(crate) fn as_param(self) -> &'static str {
         match self {
-            Chroma::Half => "420",
-            Chroma::Wide => "422",
-            Chroma::Full => "444",
+            Chroma::Yuv420 => "420",
+            Chroma::Yuv422 => "422",
+            Chroma::Yuv444 => "444",
         }
     }
 }
@@ -1225,7 +1225,7 @@ pub enum YCbCrMatrix {
     /// Rec.2100 primaries, sparing wide-gamut chroma a BT.601 round trip.
     Bt2020Ncl,
     /// Identity / GBR (code 0): no matrix at all — the codec's three planes
-    /// hold G, B and R. Needs `Chroma::Full` (a subsampled plane would be a
+    /// hold G, B and R. Needs `Chroma::Yuv444` (a subsampled plane would be a
     /// subsampled primary). With `lossless` it is the one lossless HEIF of the
     /// decoded pixels: nothing is converted, so the round trip is exact.
     Identity,
@@ -2842,10 +2842,10 @@ fn check_effort(effort: u8) -> Result<(), PixlError> {
 /// The identity matrix stores G, B and R in the codec's three planes; a
 /// subsampled plane would be a subsampled primary.
 fn check_matrix(matrix: YCbCrMatrix, chroma: Chroma) -> Result<(), PixlError> {
-    if matrix == YCbCrMatrix::Identity && chroma != Chroma::Full {
+    if matrix == YCbCrMatrix::Identity && chroma != Chroma::Yuv444 {
         return Err(PixlError::invalid(
             "encode.matrix",
-            "the identity matrix puts G, B and R in the codec's planes, and subsampling one would subsample a primary — set encode.chroma to Chroma::Full, or name a Y/Cb/Cr matrix",
+            "the identity matrix puts G, B and R in the codec's planes, and subsampling one would subsample a primary — set encode.chroma to Chroma::Yuv444, or name a Y/Cb/Cr matrix",
         ));
     }
     Ok(())
@@ -2911,13 +2911,13 @@ pub(crate) fn check_avif_tiling(
                     ),
                 ));
             }
-            let odd_width = chroma != Chroma::Full && !width.is_multiple_of(2);
-            let odd_height = chroma == Chroma::Half && !height.is_multiple_of(2);
+            let odd_width = chroma != Chroma::Yuv444 && !width.is_multiple_of(2);
+            let odd_height = chroma == Chroma::Yuv420 && !height.is_multiple_of(2);
             if odd_width || odd_height {
                 return Err(PixlError::invalid(
                     "encode.tiling",
                     format!(
-                        "a grid of {chroma:?}-chroma tiles needs an even {} (MIAF), and the picture is {width}x{height} — crop or resize it by a pixel, set encode.chroma to Chroma::Full, or set encode.tiling to AvifTiling::Single",
+                        "a grid of {chroma:?} tiles needs an even {} (MIAF), and the picture is {width}x{height} — crop or resize it by a pixel, set encode.chroma to Chroma::Yuv444, or set encode.tiling to AvifTiling::Single",
                         match (odd_width, odd_height) {
                             (true, true) => "width and height",
                             (true, false) => "width",
@@ -4381,11 +4381,11 @@ impl ConvertRequest {
                 check_matrix(*matrix, *chroma)?;
                 if let AvifTiling::Grid { tile } = *tiling {
                     check_range("encode.tiling.tile", tile as u64, 64, AVIF_TILE_MAX as u64)?;
-                    if *chroma != Chroma::Full && !tile.is_multiple_of(2) {
+                    if *chroma != Chroma::Yuv444 && !tile.is_multiple_of(2) {
                         return Err(PixlError::invalid(
                             "encode.tiling.tile",
                             format!(
-                                "a tile of {tile} pixels cannot hold subsampled chroma: MIAF requires an even tile size at {chroma:?} chroma — name an even one, or set encode.chroma to Chroma::Full"
+                                "a tile of {tile} pixels cannot hold subsampled chroma: MIAF requires an even tile size at {chroma:?} chroma — name an even one, or set encode.chroma to Chroma::Yuv444"
                             ),
                         ));
                     }
@@ -5118,7 +5118,7 @@ mod tests {
             InputFormat::Png,
             Encode::Jpeg {
                 quality: 90,
-                subsampling: Subsampling::Quarter,
+                subsampling: Subsampling::Yuv420,
                 optimize: true,
                 gain_map: None,
             },
@@ -5157,7 +5157,7 @@ mod tests {
                 quality: 80,
                 lossless: false,
                 bit_depth: 11,
-                chroma: Chroma::Half,
+                chroma: Chroma::Yuv420,
                 speed: 6,
                 matrix: YCbCrMatrix::Bt709,
                 gain_map: None,

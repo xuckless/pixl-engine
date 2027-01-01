@@ -295,7 +295,7 @@ fn png() -> Encode {
 fn jpeg() -> Encode {
     Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::None,
+        subsampling: Subsampling::Yuv444,
         optimize: true,
         gain_map: None,
     }
@@ -1330,7 +1330,7 @@ fn preview_times_at_2048_measured() {
         quality,
         lossless: false,
         bit_depth: 10,
-        chroma: Chroma::Half,
+        chroma: Chroma::Yuv420,
         speed,
         matrix: YCbCrMatrix::Bt2020Ncl,
         gain_map: None,

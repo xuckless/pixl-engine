@@ -76,7 +76,7 @@ static PixlObject *first(PixlReply *reply, const char *what) {
 #define LIMITED_709(planes, sample)                                                     \
     "{\"Yuv\":{\"planes\":" planes ",\"sample\":" sample                                \
     ",\"range\":\"Limited\",\"matrix\":\"Bt709\",\"alpha\":\"None\"}}"
-#define QUARTER "{\"CbCr\":{\"chroma\":{\"Quarter\":{\"siting\":\"Left\"}}}}"
+#define QUARTER "{\"CbCr\":{\"chroma\":{\"Yuv420\":{\"siting\":\"Left\"}}}}"
 
 static const char SPEC[] =
     "{\"width\":6,\"height\":4,\"layout\":" LIMITED_709(QUARTER, "\"U8\"")

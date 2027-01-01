@@ -154,7 +154,7 @@ fn grade() -> Grade {
 fn jpeg() -> Encode {
     Encode::Jpeg {
         quality: 90,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     }

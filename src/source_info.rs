@@ -903,9 +903,9 @@ pub(crate) fn parse_hvcc(payload: &[u8]) -> Result<(Option<Chroma>, u8), PixlErr
     };
     // chroma_format_idc 0 is monochrome, which neither HEIF encoder writes.
     let chroma = match fmt & 0b11 {
-        1 => Some(Chroma::Half),
-        2 => Some(Chroma::Wide),
-        3 => Some(Chroma::Full),
+        1 => Some(Chroma::Yuv420),
+        2 => Some(Chroma::Yuv422),
+        3 => Some(Chroma::Yuv444),
         _ => None,
     };
     Ok((chroma, (depth & 0b111) + 8))
@@ -933,9 +933,9 @@ pub(crate) fn parse_av1c(payload: &[u8]) -> Result<(Option<Chroma>, u8), PixlErr
     // mono_chrome is a layout neither HEIF encoder writes.
     let chroma = match (monochrome, sub_x, sub_y) {
         (true, _, _) => None,
-        (false, true, true) => Some(Chroma::Half),
-        (false, true, false) => Some(Chroma::Wide),
-        (false, false, false) => Some(Chroma::Full),
+        (false, true, true) => Some(Chroma::Yuv420),
+        (false, true, false) => Some(Chroma::Yuv422),
+        (false, false, false) => Some(Chroma::Yuv444),
         (false, false, true) => {
             return Err(PixlError::decode(
                 crate::request::InputFormat::Heif,
@@ -1019,13 +1019,13 @@ mod tests {
         let mut hvcc = [0xFFu8; 23];
         hvcc[16] = 0xFC | 1; // reserved bits set, chroma_format_idc 1
         hvcc[17] = 0xF8 | 2; // bitDepthLumaMinus8 = 2
-        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Half), 10));
+        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Yuv420), 10));
         hvcc[16] = 0xFC | 2;
         hvcc[17] = 0xF8;
-        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Wide), 8));
+        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Yuv422), 8));
         hvcc[16] = 0xFC | 3;
         hvcc[17] = 0xF8 | 4;
-        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Full), 12));
+        assert_eq!(parse_hvcc(&hvcc).unwrap(), (Some(Chroma::Yuv444), 12));
         hvcc[16] = 0xFC;
         assert_eq!(
             parse_hvcc(&hvcc).unwrap(),
@@ -1042,15 +1042,15 @@ mod tests {
         // high_bitdepth, 4:2:0.
         assert_eq!(
             parse_av1c(&av1c(0x40 | 0x08 | 0x04)).unwrap(),
-            (Some(Chroma::Half), 10)
+            (Some(Chroma::Yuv420), 10)
         );
         // twelve_bit with high_bitdepth, 4:2:2.
         assert_eq!(
             parse_av1c(&av1c(0x40 | 0x20 | 0x08)).unwrap(),
-            (Some(Chroma::Wide), 12)
+            (Some(Chroma::Yuv422), 12)
         );
         // 8-bit 4:4:4.
-        assert_eq!(parse_av1c(&av1c(0x00)).unwrap(), (Some(Chroma::Full), 8));
+        assert_eq!(parse_av1c(&av1c(0x00)).unwrap(), (Some(Chroma::Yuv444), 8));
         // Monochrome is reported as no chroma.
         assert_eq!(parse_av1c(&av1c(0x10)).unwrap(), (None, 8));
         // sub_x 0 with sub_y 1 is not a layout AV1 defines.

@@ -94,19 +94,19 @@ usually `TopLeft`, JPEG is `Center`. Read it from the stream.
 
 | Elsewhere | `planes` | `sample` |
 |---|---|---|
-| I420, `yuv420p`, `X264_CSP_I420` | `Planar`, `Quarter` | `U8` |
-| NV12, `420v` (`Limited`), `420f` (`Full`) | `CbCr`, `Quarter` | `U8` |
-| NV21 | `CrCb`, `Quarter` | `U8` |
-| P010, `x420`, `YUV420_10BIT` | `CbCr`, `Quarter` | `High { bits: 10 }` |
-| `yuv420p10le`, dav1d and SVT-AV1 at 10 bits | `Planar`, `Quarter` | `Low { bits: 10 }` |
-| `yuv422p10le` (ProRes 422 in FFmpeg) | `Planar`, `Half` | `Low { bits: 10 }` |
-| NV16; P210, `x422` | `CbCr`, `Half` | `U8`; `High { bits: 10 }` |
+| I420, `yuv420p`, `X264_CSP_I420` | `Planar`, `Yuv420` | `U8` |
+| NV12, `420v` (`Limited`), `420f` (`Full`) | `CbCr`, `Yuv420` | `U8` |
+| NV21 | `CrCb`, `Yuv420` | `U8` |
+| P010, `x420`, `YUV420_10BIT` | `CbCr`, `Yuv420` | `High { bits: 10 }` |
+| `yuv420p10le`, dav1d and SVT-AV1 at 10 bits | `Planar`, `Yuv420` | `Low { bits: 10 }` |
+| `yuv422p10le` (ProRes 422 in FFmpeg) | `Planar`, `Yuv422` | `Low { bits: 10 }` |
+| NV16; P210, `x422` | `CbCr`, `Yuv422` | `U8`; `High { bits: 10 }` |
 | `v216` | `Uyvy` | `High { bits: 16 }` |
 | YUY2; Y210 | `Yuyv` | `U8`; `High { bits: 10 }` |
 | UYVY, `2vuy` | `Uyvy` | `U8` |
 | v210 | `V210` | `Low { bits: 10 }` |
-| `yuv444p`, and its 10-, 12- and 16-bit forms | `Planar`, `Full` | `U8`, `Low { bits }` |
-| `yuva444p10le` (ProRes 4444) | `Planar`, `Full`, `alpha: Straight` | `Low { bits: 10 }` |
+| `yuv444p`, and its 10-, 12- and 16-bit forms | `Planar`, `Yuv444` | `U8`, `Low { bits }` |
+| `yuva444p10le` (ProRes 4444) | `Planar`, `Yuv444`, `alpha: Straight` | `Low { bits: 10 }` |
 | Y416 | `Uyva`, `alpha: Straight` | `High { bits: 16 }` |
 
 RGB is `Rgb` with an `order` (`Rgb`, `Bgr`, `Rgba`, `Bgra`, `Argb`, `Abgr`), a

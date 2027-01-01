@@ -588,7 +588,7 @@ mod tests {
     fn a_header_with_standard_tables_reports_its_quality_and_restart_interval() {
         let info = jpeg_info(&synthetic(85, Some(4))).unwrap();
         assert_eq!(info.quality, Some(85));
-        assert_eq!(info.subsampling, Some(Subsampling::Quarter));
+        assert_eq!(info.subsampling, Some(Subsampling::Yuv420));
         assert!(!info.progressive);
         assert!(!info.optimized_huffman);
         assert_eq!(info.restart_interval, 4);

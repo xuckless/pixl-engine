@@ -97,7 +97,7 @@ fn encode_jpeg(img: &Image, quality: u8) -> Vec<u8> {
                     direct: None,
                     encode: Encode::Jpeg {
                         quality,
-                        subsampling: Subsampling::Quarter,
+                        subsampling: Subsampling::Yuv420,
                         optimize: true,
                         gain_map: None,
                     },

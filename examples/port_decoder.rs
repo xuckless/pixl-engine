@@ -60,7 +60,7 @@ impl FrameProvider for Y4m {
                 height: HEIGHT,
                 layout: FrameLayout::Yuv {
                     planes: YuvPlanes::Planar {
-                        chroma: FrameChroma::Quarter {
+                        chroma: FrameChroma::Yuv420 {
                             siting: FrameSiting::Center,
                         },
                     },

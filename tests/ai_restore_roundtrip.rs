@@ -127,7 +127,7 @@ fn small_jpeg() -> Vec<u8> {
     };
     r.encode = Encode::Jpeg {
         quality: 85,
-        subsampling: Subsampling::Quarter,
+        subsampling: Subsampling::Yuv420,
         optimize: false,
         gain_map: None,
     };

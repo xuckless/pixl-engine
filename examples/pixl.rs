@@ -4184,9 +4184,9 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
     let lossless = present(args, "--lossless");
     let bit_depth: u8 = num(args, "--bit-depth", 8);
     let chroma = match flag(args, "--chroma").unwrap_or("420") {
-        "444" => Chroma::Full,
-        "422" => Chroma::Wide,
-        _ => Chroma::Half,
+        "444" => Chroma::Yuv444,
+        "422" => Chroma::Yuv422,
+        _ => Chroma::Yuv420,
     };
 
     let gain_map_out = gain_map_out_from_flags(args)?;
@@ -4206,9 +4206,9 @@ fn run_convert(args: &[String]) -> Result<(), PixlError> {
         "jpeg" => Encode::Jpeg {
             quality,
             subsampling: match flag(args, "--subsampling").unwrap_or("420") {
-                "444" => Subsampling::None,
-                "422" => Subsampling::Half,
-                "420" => Subsampling::Quarter,
+                "444" => Subsampling::Yuv444,
+                "422" => Subsampling::Yuv422,
+                "420" => Subsampling::Yuv420,
                 other => {
                     return Err(bad_flag(&format!(
                         "--subsampling: 444, 422 or 420, not `{other}`"

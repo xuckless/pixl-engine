@@ -334,7 +334,7 @@ mod tests {
             quality,
             luma_quant_table: vec![1; 64],
             chroma_quant_table: None,
-            subsampling: Some(Subsampling::Half),
+            subsampling: Some(Subsampling::Yuv422),
             progressive: true,
             optimized_huffman: true,
             restart_interval: 0,
@@ -383,7 +383,7 @@ mod tests {
             suggest_encode(jpeg(Some(90)), 1).unwrap(),
             Encode::Jpeg {
                 quality: 90,
-                subsampling: Subsampling::Half,
+                subsampling: Subsampling::Yuv422,
                 optimize: true,
                 gain_map: None,
             }
@@ -398,7 +398,7 @@ mod tests {
         };
         assert_eq!(operation, OPERATION);
         assert!(detail.contains("quant") && detail.contains("encode.quality"));
-        assert!(detail.contains("Subsampling::Half"));
+        assert!(detail.contains("Subsampling::Yuv422"));
     }
 
     #[test]
@@ -406,7 +406,7 @@ mod tests {
         let mut s = info(InputFormat::Heif);
         s.heif = Some(HeifInfo {
             codec: HeifCodec::Av1,
-            chroma: Some(Chroma::Full),
+            chroma: Some(Chroma::Yuv444),
             bit_depth: 12,
             matrix: Some(crate::request::YCbCrMatrix::Bt709),
             grid: None,
@@ -418,7 +418,7 @@ mod tests {
         };
         assert!(detail.contains("Encode::Avif"));
         assert!(detail.contains("bit_depth: 12"));
-        assert!(detail.contains("Chroma::Full"));
+        assert!(detail.contains("Chroma::Yuv444"));
         assert!(detail.contains("speed: 0"));
         assert!(detail.contains("matrix: YCbCrMatrix::Bt709"));
         // A file with no nclx states no matrix: the caller names it.

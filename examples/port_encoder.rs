@@ -76,7 +76,7 @@ fn graph() -> Graph {
     let frame = NodeKind::EncodeFrame(EncodeFrame {
         layout: FrameLayout::Yuv {
             planes: YuvPlanes::Planar {
-                chroma: FrameChroma::Quarter {
+                chroma: FrameChroma::Yuv420 {
                     siting: FrameSiting::Left,
                 },
             },

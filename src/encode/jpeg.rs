@@ -205,7 +205,7 @@ mod tests {
             exif: Some(exif),
             ..Meta::default()
         };
-        match encode(&img, 90, Subsampling::None, false, &meta) {
+        match encode(&img, 90, Subsampling::Yuv444, false, &meta) {
             Err(PixlError::Metadata { kind, .. }) => assert_eq!(kind, "exif"),
             other => panic!("expected a Metadata error naming exif, got {other:?}"),
         }
@@ -214,7 +214,7 @@ mod tests {
             exif: Some(b"II\x2a\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()),
             ..Meta::default()
         };
-        assert!(encode(&img, 90, Subsampling::None, false, &meta).is_ok());
+        assert!(encode(&img, 90, Subsampling::Yuv444, false, &meta).is_ok());
     }
 
     /// Every APPn segment before the scan, as (marker, contents), read off
@@ -253,7 +253,7 @@ mod tests {
             icc: Some(icc.clone()),
             ..Meta::default()
         };
-        let jpeg = encode(&img, 90, Subsampling::None, false, &meta).unwrap();
+        let jpeg = encode(&img, 90, Subsampling::Yuv444, false, &meta).unwrap();
         let segments = app_segments(&jpeg);
         let chunks: Vec<&Vec<u8>> = segments
             .iter()
@@ -291,7 +291,7 @@ mod tests {
                 exif: Some(tiff.clone()),
                 ..Meta::default()
             };
-            let jpeg = encode(&img, 90, Subsampling::None, false, &meta).unwrap();
+            let jpeg = encode(&img, 90, Subsampling::Yuv444, false, &meta).unwrap();
             let exif: Vec<_> = app_segments(&jpeg)
                 .into_iter()
                 .filter(|(m, c)| *m == 0xE1 && c.starts_with(metadata::JPEG_EXIF_PREFIX))

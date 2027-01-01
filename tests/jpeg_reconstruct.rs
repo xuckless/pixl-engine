@@ -570,16 +570,16 @@ fn node_count(r: &ConvertGraphReport, kind: &str) -> usize {
 fn iterations_zero_is_the_exact_float_decode_of_every_layout() {
     let truth = truth_png();
     let cases = [
-        ("4:4:4", Subsampling::None, false, None),
+        ("4:4:4", Subsampling::Yuv444, false, None),
         (
             "4:2:2",
-            Subsampling::Half,
+            Subsampling::Yuv422,
             false,
             Some(ChromaUpsample::Triangle),
         ),
         (
             "4:2:0",
-            Subsampling::Quarter,
+            Subsampling::Yuv420,
             false,
             Some(ChromaUpsample::Triangle),
         ),
@@ -652,7 +652,7 @@ fn the_camera_file_rebuilds_with_its_own_colour_description() {
 
 #[test]
 fn a_progressive_copy_rebuilds_bit_identically() {
-    let jpeg = make_jpeg(truth_png(), 60, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_png(), 60, Subsampling::Yuv420, false);
     let mut t = turbojpeg::Transform::op(turbojpeg::TransformOp::None);
     t.progressive = true;
     let progressive = turbojpeg::transform(&t, &jpeg).unwrap().to_vec();
@@ -673,7 +673,7 @@ fn the_reconstruction_re_quantises_to_the_file_and_beats_the_plain_decode() {
     let truth = decode(truth_bytes, InputFormat::Png);
     let truth16 = samples16(&truth);
     let (w, h) = (truth.width as usize, truth.height as usize);
-    let jpeg = make_jpeg(truth_bytes, 40, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_bytes, 40, Subsampling::Yuv420, false);
     let plain = samples16(&decode(&jpeg, InputFormat::Jpeg));
     let (report, rebuilt) = rebuild(
         &jpeg,
@@ -742,7 +742,7 @@ fn a_banded_gradient_comes_back_as_a_ramp() {
     // At q50 the luma DC step is 16, so block means come in steps of two
     // code values: the plain decode is a staircase, and a ramp is among the
     // images the file allows.
-    let jpeg = make_jpeg(&truth_bytes, 50, Subsampling::None, false);
+    let jpeg = make_jpeg(&truth_bytes, 50, Subsampling::Yuv444, false);
     let plain = samples16(&decode(&jpeg, InputFormat::Jpeg));
     let (r0, first_order) = rebuild(&jpeg, step(200, 0.0, 0.0, None), 4);
     let (r1, second) = rebuild(&jpeg, step(200, 0.5, 500.0, None), 4);
@@ -792,7 +792,7 @@ fn edge_png() -> Vec<u8> {
 fn luma_guided_chroma_follows_the_luminance_edge() {
     let truth_bytes = edge_png();
     let truth = samples16(&decode(&truth_bytes, InputFormat::Png));
-    let jpeg = make_jpeg(&truth_bytes, 95, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(&truth_bytes, 95, Subsampling::Yuv420, false);
     let (_, tri) = rebuild(
         &jpeg,
         step(0, 0.0, 500.0, Some(ChromaUpsample::Triangle)),
@@ -834,7 +834,7 @@ fn luma_guided_chroma_follows_the_luminance_edge() {
 
 #[test]
 fn threads_never_change_a_sample() {
-    let jpeg = make_jpeg(truth_png(), 40, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_png(), 40, Subsampling::Yuv420, false);
     for s in [
         step(0, 0.0, 500.0, Some(ChromaUpsample::Triangle)),
         step(
@@ -855,7 +855,7 @@ fn threads_never_change_a_sample() {
 
 #[test]
 fn the_rebuilt_frame_composes_with_orientation_grade_crop_and_resize() {
-    let jpeg = make_jpeg(truth_png(), 70, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_png(), 70, Subsampling::Yuv420, false);
     let s = step(4, 0.5, 500.0, Some(ChromaUpsample::Triangle));
     let (_, upright) = rebuild(&jpeg, s.clone(), 4);
 
@@ -936,8 +936,8 @@ fn the_rebuilt_frame_composes_with_orientation_grade_crop_and_resize() {
 
 #[test]
 fn every_refusal_names_its_field() {
-    let jpeg = make_jpeg(truth_png(), 70, Subsampling::Quarter, false);
-    let jpeg444 = make_jpeg(truth_png(), 70, Subsampling::None, false);
+    let jpeg = make_jpeg(truth_png(), 70, Subsampling::Yuv420, false);
+    let jpeg444 = make_jpeg(truth_png(), 70, Subsampling::Yuv444, false);
     let base = |bytes: &[u8], steps: Vec<EnhanceStep>| {
         let mut r = request(Source::Bytes(bytes.to_vec()), InputFormat::Jpeg, png16());
         r.enhance = Some(steps);
@@ -1131,7 +1131,7 @@ fn every_refusal_names_its_field() {
 /// is the full render cut, byte for byte.
 #[test]
 fn a_region_of_a_reconstruction_is_the_full_render_cut() {
-    let jpeg = make_jpeg(truth_png(), 50, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_png(), 50, Subsampling::Yuv420, false);
     let rebuild_at = |region: Option<Region>| {
         let mut r = request(Source::Bytes(jpeg.clone()), InputFormat::Jpeg, png16());
         r.pixel = PixelSpec {
@@ -1173,7 +1173,7 @@ fn a_region_of_a_reconstruction_is_the_full_render_cut() {
 /// alpha is added opaque.
 #[test]
 fn a_reconstruction_changes_channels_unrounded() {
-    let jpeg = make_jpeg(truth_png(), 75, Subsampling::Quarter, false);
+    let jpeg = make_jpeg(truth_png(), 75, Subsampling::Yuv420, false);
     let floats = |channels: Option<u8>| {
         let mut r = request(
             Source::Bytes(jpeg.clone()),
