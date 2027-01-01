@@ -213,7 +213,10 @@ impl Template {
             Template::Grade | Template::Runs => "",
             Template::Pointwise => include_str!("tpl_pointwise.wgsl"),
             Template::Composite => {
-                concat!(include_str!("over.wgsl"), include_str!("tpl_composite.wgsl"))
+                concat!(
+                    include_str!("over.wgsl"),
+                    include_str!("tpl_composite.wgsl")
+                )
             }
             Template::Separable => include_str!("tpl_separable.wgsl"),
             Template::Reduce => include_str!("tpl_reduce.wgsl"),

@@ -3234,8 +3234,7 @@ fn stamped_layers_are_the_placed_ones() {
             at: [f64::from(k * 29 % PW) + 0.25, f64::from(k * 17 % PH) + 0.5],
             turn: f64::from(k * 37 % 360),
             scale: 0.3 + 0.15 * f64::from(k % 7),
-            mode: [BlendMode::Normal, BlendMode::Multiply, BlendMode::Dissolve]
-                [(k / 10) as usize],
+            mode: [BlendMode::Normal, BlendMode::Multiply, BlendMode::Dissolve][(k / 10) as usize],
         })
         .collect();
     let (canvas, region) = (Rect::new(0, 0, PW, PH), Rect::new(31, 14, 40, 29));

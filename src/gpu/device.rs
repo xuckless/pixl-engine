@@ -920,11 +920,11 @@ impl Recorder {
                 if Arc::ptr_eq(&s.on, on)
                     && Arc::ptr_eq(&s.from, from)
                     && s.head == head
-                    // At most: a tile and its start for each entry.
+                    // At most: a tile and its start for each entry, and one
+                    // start more.
                     && (HEADER + head.len() + 2 + s.records.len() + record.len()) as u64
                         + 3 * (s.entries + touched)
-                        + 1
-                        <= most =>
+                        < most =>
             {
                 s
             }
