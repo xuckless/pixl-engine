@@ -69,7 +69,7 @@
 
 ### Breaking
 
-* `FrameProvider` has a second required method, `describes`: every frame's
+* `FrameProvider` has one more required method, `describes`: every frame's
   `MemoryFrame` where it is known before any is decoded, else `None`. A frame that
   differs from it is refused by `key`.
 * `Op::brings_picture` is `Op::brings`, which says whether the picture comes `Whole` or
