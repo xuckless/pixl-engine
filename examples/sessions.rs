@@ -2167,7 +2167,7 @@ fn scene(
         .collect();
     rows.push(json!([{"SceneMerge": {}}, all]));
     rows.push(json!([{"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows, "reflections": reflections,
-        "exposure_stops": 0.0, "colour": {"headroom_nits": 406.0, "referred": "Display",
+        "exposure_stops": 0.0, "colour": {"headroom_nits": 1000.0, "referred": "Display",
         "unbounded": false}}}, [["scene", aim + 3], ["camera", FIRST + 1]]]));
     nodes(Json::Array(rows))
 }

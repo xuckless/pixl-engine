@@ -864,9 +864,8 @@ fn a_track_under_an_opaque_one_is_not_made() {
         }
         res
     };
-    let run = |out, cache| {
-        covered::drawn(graph(), out, canvas, resources(), &Placement::Cpu, cache)
-    };
+    let run =
+        |out, cache| covered::drawn(graph(), out, canvas, resources(), &Placement::Cpu, cache);
     let (_, bits, nodes) = run(7, None);
     let mut made: Vec<u128> = nodes.iter().map(|n| n.uid.0).collect();
     made.sort_unstable();

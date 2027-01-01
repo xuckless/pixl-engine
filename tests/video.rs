@@ -38,9 +38,8 @@ use pixl_engine::graph::{
 use pixl_engine::{
     AnimLayer, AudioClip, AudioTrack, Between, Blend, Cicp, Clip, ClipSource, ColourSpaceRef, Comp,
     CompKind, CompLayer, CompLibrary, Depth, Easing, FontData, FontFormat, FrameRate, FrameSource,
-    Image,
-    Keyframe, LayerOrdering, MatteMode, MatteRef, Meta, Param, PixlError, RasterRef, Rational,
-    Resampler, Shutter, Side, Speed, SpeedKey, TextFont, Threads, Time, Timeline, Track,
+    Image, Keyframe, LayerOrdering, MatteMode, MatteRef, Meta, Param, PixlError, RasterRef,
+    Rational, Resampler, Shutter, Side, Speed, SpeedKey, TextFont, Threads, Time, Timeline, Track,
     Transition, TransitionKind, VideoTrack,
 };
 
@@ -1291,8 +1290,22 @@ fn a_track_under_an_opaque_one_is_not_decoded() {
     // whether the lower source is asked.
     let cases = [
         ("covered", 1.0, [0.0, 0.0], None, seconds(1, 1), false),
-        ("after the fade", 1.0, [0.0, 0.0], crossfade, seconds(2, 1), false),
-        ("in the fade", 1.0, [0.0, 0.0], crossfade, seconds(1, 2), true),
+        (
+            "after the fade",
+            1.0,
+            [0.0, 0.0],
+            crossfade,
+            seconds(2, 1),
+            false,
+        ),
+        (
+            "in the fade",
+            1.0,
+            [0.0, 0.0],
+            crossfade,
+            seconds(1, 2),
+            true,
+        ),
         ("moved", 1.0, [1.0, 0.0], None, seconds(1, 1), true),
         ("faded", 0.9, [0.0, 0.0], None, seconds(1, 1), true),
     ];

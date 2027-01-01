@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
 use crate::error::PixlError;
 use crate::graph::{
-    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value,
-    ValueType,
+    Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value, ValueType,
 };
 use crate::image::Image;
 use crate::request::Depth;
