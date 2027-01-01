@@ -1,14 +1,16 @@
 // The coverage and paint of a document path, shared by `vector.wgsl` and the
 // run of paths (`tpl_paths.wgsl`): the path's header is loaded into `ink` from
-// its 22 words in `p` (`kernels::PathInk::shape`), and the includer gives
+// its 26 words in `p` (`kernels::PathInk::shape`), and the includer gives
 // `list_word(i)`, the words of its lists, and `shape_data(i)`, its stops (four
 // words each) and then a stroke's width profile (position and multiplier).
 //
-// The lists are `vector_tiles`': for each tile of `ink.side` pixels of the
-// picture where its entries begin and end, the entries (a group, the winding of
-// what is not listed, a count of segments and one of steps, the segments, the
-// steps: `2 segment + end`, the top bit for -1), at `ink.groups` the groups and
-// at `ink.segments` the segments. A fill's group is its op (`fold`), its segment
+// The lists are `vector_tiles`': for each tile (a square of the canvas
+// `ink.side` canvas pixels long on whole multiples of it, `ink.tile_count` of
+// them from `ink.tile_first`) where its entries begin and end, the entries (a
+// group, the winding of what is not listed, a count of segments and one of
+// steps, the segments, the steps: `2 segment + end`, the top bit for -1), at
+// `ink.groups` the groups and at `ink.segments` the segments. A fill's group is
+// its op (`fold`), its segment
 // two points. A stroke's group is a run (a loop, the caps at its start and end
 // (0 Butt, 1 Round, 2 Square), the arc length where it begins and its
 // subpath's whole), its segment two points, the arc length where it begins,
@@ -30,7 +32,9 @@ struct Ink {
     opacity: f32,
     aligned: u32,
     profile_count: u32,
-    side: u32,
+    side: f32,
+    tile_first: vec2<i32>,
+    tile_count: vec2<i32>,
     groups: u32,
     segments: u32,
 }
@@ -53,9 +57,11 @@ fn load_ink(at: u32) {
         word(at + 16u),
         p[at + 17u],
         p[at + 18u],
-        p[at + 19u],
-        p[at + 20u],
-        p[at + 21u],
+        word(at + 19u),
+        bitcast<vec2<i32>>(vec2<u32>(p[at + 20u], p[at + 21u])),
+        vec2<i32>(i32(p[at + 22u]), i32(p[at + 23u])),
+        p[at + 24u],
+        p[at + 25u],
     );
 }
 
@@ -68,12 +74,13 @@ fn flat_data(i: u32) -> f32 {
     return bitcast<f32>(list_word(i));
 }
 
-// Where the entries of the tile of pixel (px, py) of a picture `w` wide begin
-// and end.
-fn tile_entries(px: u32, py: u32, w: u32) -> vec2<u32> {
-    let side = ink.side;
-    let t = py / side * ((w + side - 1u) / side) + px / side;
-    return vec2<u32>(list_word(t), list_word(t + 1u));
+// Where the entries of the tile the canvas point `p` lies in, or of the nearest
+// one of the region, begin and end.
+fn tile_entries(p: vec2<f32>) -> vec2<u32> {
+    let last = ink.tile_count - vec2<i32>(1);
+    let t = clamp(vec2<i32>(floor(p / ink.side)) - ink.tile_first, vec2<i32>(0), last);
+    let k = u32(t.y * ink.tile_count.x + t.x);
+    return vec2<u32>(list_word(k), list_word(k + 1u));
 }
 
 // What the `count` steps at `at` add to the winding at height `y`.
@@ -312,10 +319,10 @@ fn paint_at(p: vec2<f32>) -> vec3<f32> {
     }
 }
 
-// The path's coverage at `p`, pixel (px, py) of its picture `w` wide: a fill's
-// (`ink.cover` 2) or a stroke's.
-fn path_cover(p: vec2<f32>, px: u32, py: u32, w: u32) -> f32 {
-    let entries = tile_entries(px, py, w);
+// The path's coverage at the canvas point `p`: a fill's (`ink.cover` 2) or a
+// stroke's.
+fn path_cover(p: vec2<f32>) -> f32 {
+    let entries = tile_entries(p);
     if (ink.cover == 2u) {
         return fill_tiled(p, entries);
     }

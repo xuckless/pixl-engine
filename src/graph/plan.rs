@@ -33,7 +33,7 @@ use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, Drawn, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
+    Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
     cut_layout, draws_path, grades, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
@@ -43,6 +43,7 @@ use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
 use crate::sanity::Checks;
 use crate::time::{Rational, Time};
+use crate::vector_tiles::Grid;
 
 type At = (Uid, Time);
 
@@ -1586,12 +1587,14 @@ impl<'r> Run<'r> {
         }
         // Each leaf's words, once its turn has come.
         let mut inks: Vec<Option<Inked>> = vec![None; len];
-        // Those words before that: held by the cache, or made side by side
-        // with their refusals, for its turn to take.
-        let mut words: Vec<Option<Result<Arc<PathInk>, PixlError>>> =
-            std::iter::repeat_with(|| None).take(len).collect();
-        let held_ink = |key: &NodeKey| -> Option<Arc<PathInk>> {
-            cache?.state(key)?.downcast::<PathInk>().ok()
+        // Those words before that: filed, or found in the cache, side by side,
+        // with their refusals, for its turn to take; each under the key of its
+        // node at no scale or rectangle and of its tiles, so that a zoom
+        // inside an octave and a pan find them.
+        type Words = Result<(NodeKey, PathInk, Arc<Filed>), PixlError>;
+        let mut words: Vec<Option<Words>> = std::iter::repeat_with(|| None).take(len).collect();
+        let held_words = |key: &NodeKey| -> Option<Arc<Filed>> {
+            cache?.state(key)?.downcast::<Filed>().ok()
         };
         // At a proxy scale, each outline's and glyph run's key at 1/1.
         let mut canvas_keys: Vec<Option<NodeKey>> = vec![None; len];
@@ -1730,11 +1733,11 @@ impl<'r> Run<'r> {
                     }
                 }
                 // Every leaf's words, now its rectangle and its outline are
-                // known: those the cache does not hold, side by side.
+                // known: filed where the cache does not hold them, side by
+                // side, and each one's header.
                 let (mut of_job, mut jobs) = (Vec::new(), Vec::new());
                 for m in (0..len).filter(|&m| leaf[m] && uses[m] > 0) {
-                    words[m] = held_ink(&keys[m]).map(Ok);
-                    let (None, Some(out)) = (&words[m], rect[m]) else {
+                    let Some(out) = rect[m] else {
                         continue;
                     };
                     let (i, of) = &seen[m];
@@ -1752,22 +1755,39 @@ impl<'r> Run<'r> {
                         let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
                         pi.value = value.or(pi.value);
                     }
-                    match InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0)) {
-                        Ok(job) => {
-                            of_job.push(m);
-                            jobs.push(job);
+                    reads(m, &|k| canvas_keys[k].unwrap_or(keys[k]), &mut read);
+                    let full = Rational::raw(1, 1);
+                    let path = key_of(i, &stood[m], &read, None, full, None);
+                    let job = InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0));
+                    match job.and_then(|job| Ok((Grid::key(path, job.grid()?), job))) {
+                        Ok((key, job)) => {
+                            of_job.push((m, key));
+                            jobs.push((job, held_words(&key)));
                         }
                         Err(e) => words[m] = Some(Err(e)),
                     }
                 }
-                let work = jobs.iter().map(InkJob::knots).sum();
+                let work = jobs
+                    .iter()
+                    .filter(|(_, held)| held.is_none())
+                    .map(|(job, _)| job.knots())
+                    .sum();
                 let cancel = self.cancel;
-                let made =
-                    par::map_shared(&jobs, work, LEAF_KNOTS, threads, |job, scratch, within| {
-                        job.ink(within, cancel, scratch)
-                    });
-                for (m, ink) in of_job.into_iter().zip(made) {
-                    words[m] = Some(ink.map(Arc::new));
+                let made = par::map_shared(
+                    &jobs,
+                    work,
+                    LEAF_KNOTS,
+                    threads,
+                    |(job, held), scratch, within| {
+                        let filed = match held {
+                            Some(filed) => filed.clone(),
+                            None => Arc::new(job.file(within, cancel, scratch)?),
+                        };
+                        Ok::<_, PixlError>((job.ink(&filed)?, filed))
+                    },
+                );
+                for ((m, key), made) in of_job.into_iter().zip(made) {
+                    words[m] = Some(made.map(|(ink, filed)| (key, ink, filed)));
                 }
             }
             let (i, of) = &seen[n];
@@ -2058,27 +2078,28 @@ impl<'r> Run<'r> {
                                         };
                                         let kind = self.kind(i);
                                         if leaf[n] {
+                                            let (key, ink, filed) = words[n]
+                                                .take()
+                                                .ok_or_else(|| {
+                                                    PixlError::invariant(
+                                                        &field,
+                                                        "a path with no words",
+                                                    )
+                                                })?
+                                                .map_err(|e| under(e, &field))?;
                                             // The cache's first: a path drawn
                                             // twice shares one.
-                                            let ink = match held_ink(&keys[n]) {
-                                                Some(ink) => ink,
+                                            let ink = match held_words(&key) {
+                                                Some(first) => ink.sharing(&first),
                                                 None => {
-                                                    let ink = words[n]
-                                                        .take()
-                                                        .ok_or_else(|| {
-                                                            PixlError::invariant(
-                                                                &field,
-                                                                "a path with no words",
-                                                            )
-                                                        })?
-                                                        .map_err(|e| under(e, &field))?;
                                                     if let Some(c) = cache {
-                                                        let bytes = ink.bytes();
-                                                        c.put_state(keys[n], ink.clone(), bytes);
+                                                        let bytes = filed.bytes();
+                                                        c.put_state(key, filed, bytes);
                                                     }
                                                     ink
                                                 }
                                             };
+                                            let ink = Arc::new(ink);
                                             inks[n] = Some(Inked { ink, rect: out });
                                         }
                                         if unmade[n] {

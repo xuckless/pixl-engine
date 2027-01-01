@@ -1334,7 +1334,7 @@ pub(crate) static POLYGON: OpSpec = OpSpec {
 };
 
 /// The words of a path's header (`vector_parts.wgsl`'s `load_ink`).
-pub(crate) const PATH_SHAPE_WORDS: u32 = 22;
+pub(crate) const PATH_SHAPE_WORDS: u32 = 26;
 
 /// The document's vector nodes (`vector.wgsl`): a paint times a coverage.
 /// `VectorFill`, `VectorStroke`, `PaintFill`, `LinearGradientFill`,

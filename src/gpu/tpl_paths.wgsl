@@ -10,13 +10,12 @@
 // words each), its first entry, and how many of them paint and clip. The
 // entries follow the run's tile lists: a record's paints, bottom first, each
 // laid Normal on the one before (a group at full opacity), then the paths whose
-// coverage multiplies into its mask (clips). An entry is 28 words: a path's
-// header (`load_ink`, 22) or a ramp's (`load_ramp`), where its lists and its
-// data begin in source 0, and its picture's corner, width and height (canvas
-// pixels, what its tiles count in).
+// coverage multiplies into its mask (clips). An entry is 32 words: a path's
+// header (`load_ink`, 26) or a ramp's (`load_ramp`), where its lists and its
+// data begin in source 0, and its picture's corner, width and height (pixels).
 
 const RECORD_WORDS: u32 = 49u;
-const ENTRY_WORDS: u32 = 28u;
+const ENTRY_WORDS: u32 = 32u;
 // A header's first word (`load_ink`'s `cover`) where the paint is a ramp.
 const RAMP_COVER: u32 = 4u;
 
@@ -72,12 +71,12 @@ fn load_ramp(at: u32) {
 // pixel (x, y): zeros outside its picture and where a path covers nothing, as
 // its vector node writes them. A clip asks for no paint.
 fn entry_at(at: u32, x: i32, y: i32, paint: bool) -> vec4<f32> {
-    let px = x - bitcast<i32>(p[at + 24u]);
-    let py = y - bitcast<i32>(p[at + 25u]);
-    if (px < 0 || py < 0 || u32(px) >= p[at + 26u] || u32(py) >= p[at + 27u]) {
+    let px = x - bitcast<i32>(p[at + 28u]);
+    let py = y - bitcast<i32>(p[at + 29u]);
+    if (px < 0 || py < 0 || u32(px) >= p[at + 30u] || u32(py) >= p[at + 31u]) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
-    data_at = p[at + 23u];
+    data_at = p[at + 27u];
     let centre = vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5, 0.5);
     if (p[at] == RAMP_COVER) {
         load_ramp(at);
@@ -89,13 +88,13 @@ fn entry_at(at: u32, x: i32, y: i32, paint: bool) -> vec4<f32> {
         return c;
     }
     load_ink(at);
-    lists_at = p[at + 22u];
+    lists_at = p[at + 26u];
     let q = centre / ink.per_canvas;
     // A gradient over the canvas covers all of its picture.
     if (ink.cover == 0u) {
         return vec4<f32>(paint_at(q), 1.0);
     }
-    let cov = path_cover(q, u32(px), u32(py), p[at + 26u]);
+    let cov = path_cover(q);
     if (cov <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }

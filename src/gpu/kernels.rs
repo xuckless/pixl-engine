@@ -52,6 +52,7 @@ use crate::limits::Cap;
 use crate::metadata::Meta;
 use crate::request::Depth;
 use crate::time::Rational;
+use crate::vector_tiles::{Grid, TILE_WORDS};
 
 /// Whether a node runs on the GPU, and how.
 #[allow(clippy::large_enum_variant)]
@@ -436,9 +437,26 @@ impl PathWords {
 }
 
 impl PathInk {
+    /// This header over `of`'s words, which are its own filed once before.
+    pub(crate) fn sharing(self, of: &Filed) -> PathInk {
+        PathInk {
+            words: of.words.clone(),
+            ..self
+        }
+    }
+}
+
+/// A path's words and the header's words of the tiles they are filed by
+/// ([`InkJob::file`]): what a zoom inside one octave and a pan keep.
+pub(crate) struct Filed {
+    tiles: [u32; TILE_WORDS],
+    words: Arc<PathWords>,
+}
+
+impl Filed {
     /// What the caller's cache is charged for it.
     pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of::<PathInk>() + std::mem::size_of::<PathWords>() + 4 * self.words.len()
+        std::mem::size_of::<Filed>() + std::mem::size_of::<PathWords>() + 4 * self.words.len()
     }
 }
 
@@ -2785,6 +2803,44 @@ enum Cover<'a> {
     Stroke(&'a crate::document::VectorStroke),
 }
 
+impl Cover<'_> {
+    /// A stroke's width profile; empty for the rest.
+    fn profile(&self) -> &[(f32, f32)] {
+        match self {
+            Cover::Stroke(s) => s.width_profile.as_ref().map_or(&[][..], |p| &p.points),
+            Cover::Opaque | Cover::Plane | Cover::Fill => &[],
+        }
+    }
+}
+
+/// A paint's kind (`paint_at`), its two points, radius and colour, and its
+/// stops.
+type PaintWords<'a> = (
+    u32,
+    [f32; 2],
+    [f32; 2],
+    f32,
+    [f32; 3],
+    &'a [crate::document::GradientStopPaint],
+);
+
+fn paint_words(paint: &crate::document::VectorPaint) -> PaintWords<'_> {
+    use crate::document::VectorPaint;
+    match paint {
+        VectorPaint::Solid(c) => (0, [0.0; 2], [0.0; 2], 0.0, *c, &[]),
+        VectorPaint::LinearGradient { stops, start, end } => {
+            (1, *start, *end, 0.0, [0.0; 3], &stops[..])
+        }
+        VectorPaint::RadialGradient {
+            stops,
+            centre,
+            radius,
+        } => (2, *centre, [0.0; 2], *radius, [0.0; 3], &stops[..]),
+        // Its tile is the node's own upload ([`vector`]).
+        VectorPaint::Pattern { .. } => (3, [0.0; 2], [0.0; 2], 0.0, [0.0; 3], &[]),
+    }
+}
+
 /// Flattened paths as `ops/flats.wgsl` reads them.
 pub(super) fn flat_words(flats: &[crate::document::Flat]) -> Vec<f32> {
     flats
@@ -2855,112 +2911,138 @@ impl<'a> InkJob<'a> {
         }
     }
 
+    /// The path its cover draws, its stroke, and the canvas's scale; none
+    /// where nothing is drawn from a path.
+    #[allow(clippy::type_complexity)]
+    fn path(
+        &self,
+    ) -> Result<
+        Option<(
+            &crate::graph::Geometry,
+            Option<&crate::document::VectorStroke>,
+            [f64; 2],
+        )>,
+        PixlError,
+    > {
+        match &self.made {
+            InkOf::Painted {
+                per_canvas,
+                cover,
+                geometry,
+                ..
+            } => match (cover, *geometry) {
+                (Cover::Opaque | Cover::Plane, _) => Ok(None),
+                (Cover::Fill, Some(p)) => Ok(Some((p, None, *per_canvas))),
+                (Cover::Stroke(s), Some(p)) => Ok(Some((p, Some(*s), *per_canvas))),
+                (Cover::Fill | Cover::Stroke(_), None) => {
+                    Err(PixlError::invariant(&self.field, "no geometry to draw"))
+                }
+            },
+            InkOf::Ramp(_) => Ok(None),
+        }
+    }
+
+    /// The tiles its words are filed by; none without a path.
+    pub(crate) fn grid(&self) -> Result<Option<Grid>, PixlError> {
+        Ok(self.path()?.map(|(path, stroke, per_canvas)| {
+            Grid::of(path.outline(), stroke, (self.out, per_canvas))
+        }))
+    }
+
     /// The words, the lists filed on `threads` threads and in `scratch`.
-    pub(crate) fn ink(
+    pub(crate) fn file(
         &self,
         threads: usize,
         cancel: Cancel,
         scratch: &mut crate::vector_tiles::Scratch,
-    ) -> Result<PathInk, PixlError> {
-        use crate::document::{FillRule, StrokeAlign, VectorPaint};
+    ) -> Result<Filed, PixlError> {
         use crate::vector_tiles::{Fill, Stroke};
-        let (per_canvas, paint, cover, geometry) = match &self.made {
+        let field = self.field.as_str();
+        cancel.check(field)?;
+        let data: Vec<f32> = match &self.made {
+            InkOf::Painted { paint, cover, .. } => paint_words(paint)
+                .5
+                .iter()
+                .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2]])
+                .chain(cover.profile().iter().flat_map(|&(t, times)| [t, times]))
+                .collect(),
+            InkOf::Ramp(ramp) => ramp.stops.clone(),
+        };
+        let lists = match self.path()? {
+            Some((path, stroke, per_canvas)) => {
+                let view = (self.out, per_canvas);
+                let threads = crate::par::Threads::Scoped(threads as u32);
+                let flats = path.outline();
+                Some(match stroke {
+                    Some(s) => Stroke::new(flats, s, view, &threads, cancel, field, scratch)?
+                        .packed(field)?,
+                    None => Fill::new(
+                        flats,
+                        path.fill_rule,
+                        path.inverted,
+                        view,
+                        &threads,
+                        cancel,
+                        field,
+                        scratch,
+                    )?
+                    .packed(field)?,
+                })
+            }
+            None => None,
+        };
+        let (tiles, lists) = lists.map_or(([0; TILE_WORDS], Vec::new()), |l| (l.tiles, l.words));
+        Ok(Filed {
+            tiles,
+            words: Arc::new(PathWords {
+                data: data.into_iter().map(f32::to_bits).collect(),
+                lists,
+            }),
+        })
+    }
+
+    /// The header over `filed`, its words.
+    pub(crate) fn ink(&self, filed: &Filed) -> Result<PathInk, PixlError> {
+        use crate::document::{FillRule, StrokeAlign};
+        let words = filed.words.clone();
+        let (per_canvas, paint, cover) = match &self.made {
             InkOf::Painted {
                 per_canvas,
                 paint,
                 cover,
-                geometry,
-            } => (*per_canvas, &**paint, cover, *geometry),
-            InkOf::Ramp(ramp) => return Ok(ramp.ink()),
-        };
-        let field = self.field.as_str();
-        cancel.check(field)?;
-        let (kind, a, b, radius, solid, stops) = match paint {
-            VectorPaint::Solid(c) => (0, [0.0; 2], [0.0; 2], 0.0, *c, &[][..]),
-            VectorPaint::LinearGradient { stops, start, end } => {
-                (1, *start, *end, 0.0, [0.0; 3], &stops[..])
-            }
-            VectorPaint::RadialGradient {
-                stops,
-                centre,
-                radius,
-            } => (2, *centre, [0.0; 2], *radius, [0.0; 3], &stops[..]),
-            // Its tile is the node's own upload ([`vector`]).
-            VectorPaint::Pattern { .. } => (3, [0.0; 2], [0.0; 2], 0.0, [0.0; 3], &[][..]),
-        };
-        let (mode, path) = match (cover, geometry) {
-            (Cover::Opaque, _) => (0, None),
-            (Cover::Plane, _) => (1, None),
-            (Cover::Fill, Some(p)) => (2, Some(p)),
-            (Cover::Stroke(_), Some(p)) => (3, Some(p)),
-            (Cover::Fill | Cover::Stroke(_), None) => {
-                return Err(PixlError::invariant(field, "no geometry to draw"));
+                ..
+            } => (*per_canvas, &**paint, cover),
+            InkOf::Ramp(ramp) => {
+                let shape = ramp.shape();
+                return Ok(PathInk { shape, words });
             }
         };
-        let view = (self.out, per_canvas);
-        let threads = crate::par::Threads::Scoped(threads as u32);
-        let (width, opacity, align, profile, lists) = match *cover {
+        let (kind, a, b, radius, solid, stops) = paint_words(paint);
+        let (mode, width, opacity, align) = match *cover {
+            Cover::Opaque => (0, 0.0, 1.0, 0),
+            Cover::Plane => (1, 0.0, 1.0, 0),
+            Cover::Fill => (2, 0.0, 1.0, 0),
             Cover::Stroke(s) => {
-                let lists = match path {
-                    Some(p) => {
-                        let flats = p.outline();
-                        let tiled = Stroke::new(flats, s, view, &threads, cancel, field, scratch)?;
-                        Some(tiled.packed(field)?)
-                    }
-                    None => None,
+                let align = match s.align {
+                    StrokeAlign::Inside => 0,
+                    StrokeAlign::Centre => 1,
+                    StrokeAlign::Outside => 2,
                 };
-                (
-                    s.width,
-                    s.opacity,
-                    match s.align {
-                        StrokeAlign::Inside => 0,
-                        StrokeAlign::Centre => 1,
-                        StrokeAlign::Outside => 2,
-                    },
-                    s.width_profile.as_ref().map_or(&[][..], |p| &p.points),
-                    lists,
-                )
-            }
-            Cover::Opaque | Cover::Plane | Cover::Fill => {
-                let lists = match path {
-                    Some(p) => {
-                        let (rule, inverted) = (p.fill_rule, p.inverted);
-                        let tiled = Fill::new(
-                            p.outline(),
-                            rule,
-                            inverted,
-                            view,
-                            &threads,
-                            cancel,
-                            field,
-                            scratch,
-                        )?;
-                        Some(tiled.packed(field)?)
-                    }
-                    None => None,
-                };
-                (0.0, 1.0, 0, &[][..], lists)
+                (3, s.width, s.opacity, align)
             }
         };
-        let data = stops
-            .iter()
-            .flat_map(|s| [s.position, s.colour[0], s.colour[1], s.colour[2]])
-            .chain(profile.iter().flat_map(|&(t, times)| [t, times]))
-            .map(f32::to_bits)
-            .collect();
-        let (side, groups, segments, lists) = match lists {
-            Some(l) => (l.side, l.groups, l.segments, l.words),
-            None => (0, 0, 0, Vec::new()),
-        };
-        let words = |n: usize| {
+        let path = self.path()?.map(|(path, ..)| path);
+        let count = |n: usize| {
             u32::try_from(n)
-                .map_err(|_| PixlError::invalid(field, "more entries than a GPU word counts"))
+                .map_err(|_| PixlError::invalid(&self.field, "more entries than a GPU word counts"))
         };
         let [px, py] = per_canvas.map(|v| (v as f32).to_bits());
         let [ax, ay] = a.map(f32::to_bits);
         let [bx, by] = b.map(f32::to_bits);
         let [r, g, blue] = solid.map(f32::to_bits);
-        let shape = [
+        let mut shape = [0; PATH_SHAPE_WORDS as usize];
+        let (painted, tiles) = shape.split_at_mut(PATH_SHAPE_WORDS as usize - TILE_WORDS);
+        painted.copy_from_slice(&[
             mode,
             kind,
             px,
@@ -2973,21 +3055,16 @@ impl<'a> InkJob<'a> {
             r,
             g,
             blue,
-            words(stops.len())?,
+            count(stops.len())?,
             u32::from(path.is_some_and(|p| p.fill_rule == FillRule::EvenOdd)),
             u32::from(path.is_some_and(|p| p.inverted)),
             width.to_bits(),
             opacity.to_bits(),
             align,
-            words(profile.len())?,
-            side,
-            groups,
-            segments,
-        ];
-        Ok(PathInk {
-            shape,
-            words: Arc::new(PathWords { data, lists }),
-        })
+            count(cover.profile().len())?,
+        ]);
+        tiles.copy_from_slice(&filed.tiles);
+        Ok(PathInk { shape, words })
     }
 }
 
@@ -3042,7 +3119,8 @@ fn vector(
         out: cx.out,
         field: cx.field.to_string(),
     };
-    let ink = job.ink(cx.threads, cx.cancel, &mut Default::default())?;
+    let filed = job.file(cx.threads, cx.cancel, &mut Default::default())?;
+    let ink = job.ink(&filed)?;
     let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     // The lists, on source 2, after a pattern's tile.
     let lists = (!ink.words.lists.is_empty()).then(|| {
@@ -3199,7 +3277,7 @@ impl Ramp {
     }
 
     /// The same numbers as a run of paths reads them (`load_ramp`).
-    fn ink(&self) -> PathInk {
+    fn shape(&self) -> [u32; PATH_SHAPE_WORDS as usize] {
         let mut shape = [0; PATH_SHAPE_WORDS as usize];
         // 4: `tpl_paths.wgsl`'s `RAMP_COVER`.
         shape[..2].copy_from_slice(&[4, u32::from(self.opaque)]);
@@ -3214,13 +3292,7 @@ impl Ramp {
             *word = v.to_bits();
         }
         shape[19] = self.stop_count;
-        PathInk {
-            shape,
-            words: Arc::new(PathWords {
-                data: self.stops.iter().map(|v| v.to_bits()).collect(),
-                lists: Vec::new(),
-            }),
-        }
+        shape
     }
 }
 
@@ -3352,17 +3424,16 @@ mod tests {
         let made = |threads: u32| {
             let threads = crate::par::Threads::Scoped(threads);
             crate::par::map_shared(&jobs, work, 64, &threads, |job, scratch, within| {
-                job.ink(within, Cancel::NONE, scratch)
+                job.file(within, Cancel::NONE, scratch)
+                    .and_then(|filed| job.ink(&filed))
             })
         };
         let words = |ink: &PathInk| (ink.shape, ink.words.data.clone(), ink.words.lists.clone());
         let alone: Vec<_> = jobs
             .iter()
             .map(|job| {
-                words(
-                    &job.ink(1, Cancel::NONE, &mut Default::default())
-                        .expect("words"),
-                )
+                let filed = job.file(1, Cancel::NONE, &mut Default::default());
+                words(&job.ink(&filed.expect("words")).expect("a header"))
             })
             .collect();
         for threads in [1, 8] {
@@ -3371,6 +3442,52 @@ mod tests {
                 .map(|ink| words(&ink.expect("words")))
                 .collect();
             assert!(together == alone, "{threads} threads");
+        }
+    }
+
+    /// A zoom inside an octave and a pan file the same words by the same
+    /// tiles: of the header only the canvas scale differs.
+    #[test]
+    fn a_zoom_inside_an_octave_keeps_the_words() {
+        // A fill and a stroke, asked for parts that show canvas 0..32: at 3/2,
+        // at 7/4 and panned, each with tiles of 8 canvas pixels.
+        let (kinds, paths) = drawing(2);
+        let resources = crate::graph::Resources::empty();
+        for (kind, path) in kinds.iter().zip(&paths) {
+            let made = |(num, den): (i64, i64), rect: Rect| {
+                let plan = PlanCx {
+                    at: crate::time::Time::ZERO,
+                    scale: Rational::raw(num, den),
+                    span: crate::graph::RenderSpan::Instant,
+                    inputs: vec![crate::graph::PlanIn {
+                        port: 0,
+                        extent: None,
+                        value: Some(path),
+                    }],
+                    extent: None,
+                    resources: &resources,
+                    limits: None,
+                };
+                let job = InkJob::of(kind, &plan, rect, "ink".to_string()).expect("a job");
+                let grid = job.grid().expect("a grid");
+                let filed = job
+                    .file(1, Cancel::NONE, &mut Default::default())
+                    .expect("words");
+                let mut shape = job.ink(&filed).expect("a header").shape;
+                let scale = [shape[2], shape[3]];
+                shape[2..4].fill(0);
+                let words = (filed.words.data.clone(), filed.words.lists.clone());
+                ((grid, shape, words), scale)
+            };
+            let (first, scale) = made((3, 2), Rect::new(0, 0, 48, 48));
+            for (ratio, rect) in [
+                ((7, 4), Rect::new(0, 0, 56, 56)),
+                ((3, 2), Rect::new(10, 8, 20, 20)),
+            ] {
+                let (next, next_scale) = made(ratio, rect);
+                assert!(next == first, "{ratio:?} {rect:?}");
+                assert_eq!(next_scale == scale, ratio == (3, 2), "{ratio:?}");
+            }
         }
     }
 

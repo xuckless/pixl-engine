@@ -20,8 +20,7 @@ fn body(i: u32, x: i32, y: i32) {
             cov = src_sample(0u, x, y, 0u);
         }
         case 2u, 3u: {
-            let w = out_desc().w;
-            cov = path_cover(p, i % w, i / w, w);
+            cov = path_cover(p);
         }
         default: {}
     }
