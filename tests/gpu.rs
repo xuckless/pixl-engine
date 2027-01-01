@@ -2496,6 +2496,79 @@ fn a_render_passes_through_a_texture() {
     }
 }
 
+/// A retouch starts from the picture the device kept: every render equals the
+/// same render with no cache, and the steps that picture has had are not run
+/// again.
+#[test]
+fn a_retouch_starts_from_the_picture_the_device_kept() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let step = |kind: &str, x: f32| {
+        json!({kind: {
+            "shape": {"Circle": {"centre": {"x": x, "y": 0.5}, "radius": 0.08}},
+            "source_offset": {"x": 0.1, "y": 0.0},
+            "feather": {"radius": 0.02, "edge": "Extend"},
+            "refine": null,
+            "opacity": 1.0,
+        }})
+    };
+    let all = [
+        step("Clone", 0.3),
+        step("Heal", 0.4),
+        step("Clone", 0.5),
+        step("Clone", 0.6),
+    ];
+    let run = |count: usize, cache: Option<Arc<RenderCache>>| {
+        let source = node(
+            1,
+            NodeKind::PixelSource(PixelSource {
+                key: "in".into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            }),
+            &[],
+        );
+        let retouch: NodeKind = serde_json::from_value(json!({"Retouch": {
+            "retouch": {"space": "LinearWorking", "steps": &all[..count]}, "channels": 3}}))
+        .expect("a retouch");
+        let nodes = vec![source, node(2, retouch, &[("image", 1)])];
+        let Placement::Gpu(gpu) = on(&s) else {
+            panic!("on() is a whole-GPU placement");
+        };
+        let placement = Placement::PerNode {
+            gpu,
+            cpu_nodes: vec![Uid(1)],
+        };
+        let mut req = request_at(graph(nodes, 2), placement, Time::ZERO);
+        req.resources.pixels.insert("in".into(), picture(3, 0.0));
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let reused = report
+            .nodes
+            .iter()
+            .filter_map(|n| n.detail.as_deref())
+            .map(|d| d.matches("the cache kept").count())
+            .sum::<usize>();
+        (bits, reused)
+    };
+    let cache = RenderCache::new(1 << 28);
+    for (count, want) in [(2, 0), (3, 0), (4, 2)] {
+        let (got, reused) = run(count, Some(Arc::clone(&cache)));
+        assert_eq!((reused, got), (want, run(count, None).0), "{count} steps");
+    }
+}
+
 // ── Kinds over textured pictures ────────────────────────────────────────────
 
 const PW: u32 = 97;

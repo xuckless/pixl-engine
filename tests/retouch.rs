@@ -10,7 +10,12 @@ use pixl_engine::graph::Placement;
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAnalysisKind};
+use pixl_engine::graph::nodes::pipeline::retouch::Retouch as RetouchNode;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
+use pixl_engine::graph::nodes::pixel_source::{
+    CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
+};
+use pixl_engine::graph::render::{RenderRequest, RenderSpan, Resources};
 use pixl_engine::graph::*;
 use pixl_engine::*;
 use std::io::Write;
@@ -2783,5 +2788,124 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
         let shared = run(&[("part", cropped), ("source", decode)], threads);
         assert_eq!(samples(&shared[0]), want, "{threads} threads");
         assert_eq!(samples(&shared[1]), samples(&straight[1]));
+    }
+}
+
+// ── The kept picture ─────────────────────────────────────────────────────────
+
+/// With a cache a retouch starts from the picture the cache kept: every render
+/// equals the one without a cache, and the steps that picture has had are not
+/// run again. The counts follow from the rule: a render keeps the picture
+/// before the first step that changed since the last one.
+#[test]
+fn a_retouch_with_a_cache_redoes_only_what_changed() {
+    let (w, h) = (64u32, 48u32);
+    let samples: Vec<f32> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (f64::from(i % w), f64::from(i / w));
+            [0, 1, 2].map(|c| (0.2 + 0.6 * noise(x, y, c)) as f32)
+        })
+        .collect();
+    // Each step copies from where the next one writes, so order shows; the
+    // second solves a membrane.
+    let step = |k: usize| {
+        let x = 0.2 + 0.15 * k as f32;
+        let dx = if k == 4 { -0.15 } else { 0.15 };
+        let s = spot(circle(x, 0.5, 0.08), dx, 0.0, 0.02);
+        match k {
+            1 => RetouchStep::Heal(s),
+            _ => RetouchStep::Clone(s),
+        }
+    };
+    let run = |steps: &[usize], roi: Option<Rect>, cache: Option<Arc<RenderCache>>| {
+        let node = |uid, kind, inputs| Node {
+            uid: Uid(uid),
+            name: format!("n{uid}"),
+            kind,
+            curves: Vec::new(),
+            inputs,
+        };
+        let source = NodeKind::PixelSource(PixelSource {
+            key: "px".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::None,
+        });
+        let retouch = NodeKind::Retouch(RetouchNode {
+            retouch: Retouch {
+                space: srgb(),
+                steps: steps.iter().map(|&k| step(k)).collect(),
+            },
+            channels: 3,
+        });
+        let image = Input {
+            port: "image".into(),
+            from: Uid(1),
+        };
+        let mut resources = Resources::empty();
+        resources.pixels.insert(
+            "px".into(),
+            Arc::new(CallerPixels {
+                width: w,
+                height: h,
+                channels: 3,
+                samples: PixelSamples::F32(samples.clone()),
+            }),
+        );
+        let report = pixl_engine::graph::render(RenderRequest {
+            graph: Graph {
+                nodes: vec![
+                    node(1, source, Vec::new()),
+                    node(2, retouch, vec![image]),
+                ],
+                outputs: vec![Output {
+                    name: "out".into(),
+                    from: Uid(2),
+                }],
+            },
+            outputs: vec!["out".into()],
+            at: Time::ZERO,
+            span: RenderSpan::Instant,
+            roi,
+            scale: Rational { num: 1, den: 1 },
+            placement: Placement::Cpu,
+            threads: pixl_engine::Threads::Scoped(2),
+            limits: None,
+            cancel: None,
+            cache,
+            resources,
+        })
+        .expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img.rgb.cpu().unwrap().iter().map(|v| v.to_bits()).collect();
+        let reused = report
+            .nodes
+            .iter()
+            .filter_map(|n| n.detail.as_deref())
+            .map(|d| d.matches("the cache kept").count())
+            .sum::<usize>();
+        (bits, reused)
+    };
+    let cache = RenderCache::new(1 << 26);
+    let left = Some(Rect::new(0, 0, 24, 48));
+    let renders: [(&str, &[usize], Option<Rect>, Option<usize>); 9] = [
+        ("first", &[0, 1], None, Some(0)),
+        ("added", &[0, 1, 2], None, Some(0)),
+        ("added again", &[0, 1, 2, 3], None, Some(2)),
+        ("and again", &[0, 1, 2, 3, 4], None, Some(3)),
+        ("removed", &[0, 1, 3, 4], None, Some(2)),
+        ("moved", &[3, 0, 1, 4], None, Some(0)),
+        ("back to an earlier list", &[0, 1, 2, 3, 0], None, Some(4)),
+        ("a region", &[0, 1, 2], left, None),
+        ("a region, added", &[0, 1, 2, 0], left, None),
+    ];
+    for (name, steps, roi, want) in renders {
+        let (got, reused) = run(steps, roi, Some(Arc::clone(&cache)));
+        assert_eq!(got, run(steps, roi, None).0, "{name}");
+        if let Some(want) = want {
+            assert_eq!(reused, want, "{name}");
+        }
     }
 }

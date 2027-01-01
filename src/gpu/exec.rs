@@ -21,7 +21,7 @@ use super::kernels::{Basis, Buf, GpuWork, Layout, Shape, Step, Threads};
 use super::spec::{CHECK, FRAME_EGRESS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
-use crate::graph::{ImageValue, Pixels, PlaneValue, Rect, Uid, Value, under};
+use crate::graph::{ImageValue, NodeKey, Pixels, PlaneValue, Rect, Uid, Value, under};
 
 #[cfg(feature = "gpu")]
 use super::device as dev;
@@ -451,6 +451,9 @@ pub(crate) struct Exec {
     /// The report lines the counts read so far made, by their nodes' places
     /// in the evaluation order.
     pub(crate) details: Vec<(usize, String)>,
+    /// The values nodes keep of their own ([`Step::Keep`]), for the caller's
+    /// cache once [`Exec::finish`] has passed.
+    pub(crate) keeps: Vec<(NodeKey, Resident)>,
 }
 
 /// A node's counts on the device: `len` words of `counters` from word `at`,
@@ -525,6 +528,7 @@ impl Exec {
             checks,
             pending: Vec::new(),
             details: Vec::new(),
+            keeps: Vec::new(),
         })
     }
 
@@ -753,6 +757,7 @@ impl Exec {
                     PixlError::invariant(field, "a step names an input the node has not")
                 }),
                 Buf::Frame(_) => Err(PixlError::invariant(field, "a frame is no value")),
+                Buf::Held(_) => Err(PixlError::invariant(field, "a held value is only read")),
             }
         };
         let mut parity = ParityClass::Exact;
@@ -782,6 +787,10 @@ impl Exec {
                             Some(Buf::Frame(f)) => {
                                 words.extend(desc(dst_shape.rect, dst_shape.layout, field)?);
                                 sources[slot] = Some(dev::Bound::Frame(f));
+                            }
+                            Some(Buf::Held(r)) => {
+                                words.extend(desc(r.shape.rect, r.shape.layout, field)?);
+                                sources[slot] = Some(dev::Bound::Value(&r.buffer));
                             }
                             Some(b) => {
                                 let (buf, shape) = pick(b)?;
@@ -848,6 +857,15 @@ impl Exec {
                     self.details.push((n, line));
                 }
                 Step::Line(line) => self.details.push((n, line)),
+                Step::Keep(b, key) => {
+                    let (buffer, shape) = pick(&b)?;
+                    let kept = Resident {
+                        buffer: buffer.clone(),
+                        shape,
+                    };
+                    self.check((n, uid), &kept, &tmp, field)?;
+                    self.keeps.push((key, kept));
+                }
             }
         }
         if let Some(c) = work.count {
@@ -860,34 +878,49 @@ impl Exec {
                 line: Box::new(move |w| (c.line)(w).map(Some).map_err(|e| under(e, &field))),
             });
         }
-        // The check (Pass 98), on the device, into this node's counter,
-        // only where this node's flag says its output is wanted or read
-        // back by a CPU node (every node, when validation is on).
-        if self.checks.get(n).copied().unwrap_or(false) {
-            let mut words = vec![samples as u32];
-            words.extend(desc(out, output.layout, field)?);
-            words.extend([0; 21]);
-            words.push(0);
-            words.extend(
-                CHECK
-                    .pack()
-                    .u("samples", samples as u32)
-                    .u("bounded_from", output.layout.bounded_from(pixels) as u32)
-                    .u("counter", 2 * n as u32)
-                    .done()?,
-            );
-            self.rec.dispatch(&dev::Dispatch {
-                spec: &CHECK,
-                entry: "main",
-                words,
-                dst: dev::Bound::Value(&dst.buffer),
-                sources: [None, None, None],
-                tmp: &tmp,
-                flags: &self.flags,
-            })?;
-            self.checked.push((n, uid, output));
-        }
+        self.check((n, uid), &dst, &tmp, field)?;
         Ok((dst, parity))
+    }
+
+    /// The check (Pass 98) of `of`, made by node `n`, on the device, into
+    /// that node's counter: only where the node's flag says its output is
+    /// wanted, kept or read back by a CPU node (every node, when validation
+    /// is on).
+    fn check(
+        &mut self,
+        (n, uid): (usize, Uid),
+        of: &Resident,
+        tmp: &Arc<GpuBuffer>,
+        field: &str,
+    ) -> Result<(), PixlError> {
+        if !self.checks.get(n).copied().unwrap_or(false) {
+            return Ok(());
+        }
+        let pixels = of.pixels();
+        let samples = of.shape.layout.samples(pixels);
+        let mut words = vec![samples as u32];
+        words.extend(desc(of.shape.rect, of.shape.layout, field)?);
+        words.extend([0; 21]);
+        words.push(0);
+        words.extend(
+            CHECK
+                .pack()
+                .u("samples", samples as u32)
+                .u("bounded_from", of.shape.layout.bounded_from(pixels) as u32)
+                .u("counter", 2 * n as u32)
+                .done()?,
+        );
+        self.rec.dispatch(&dev::Dispatch {
+            spec: &CHECK,
+            entry: "main",
+            words,
+            dst: dev::Bound::Value(&of.buffer),
+            sources: [None, None, None],
+            tmp,
+            flags: &self.flags,
+        })?;
+        self.checked.push((n, uid, of.shape));
+        Ok(())
     }
 
     /// What waits on the device, read back behind one wait: the checks so

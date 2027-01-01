@@ -303,6 +303,19 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   over that window, and cuts its output to the asked rectangle. An input that
   covers more (another reader of the same node widened it) is cut to that
   rectangle first. Steps a region does not need report `ran: false`.
+- **The kept picture** (with a `RenderCache`): a step reads the picture as the
+  steps before it left it, so the picture after `k` steps depends only on the
+  input, the space, those steps and the rectangle. A render keeps one: the one
+  before the first step that changed since the node's last render, keyed by
+  the input's key and those `k` steps, in the cache's budget. The next render
+  starts from the longest kept one that covers what it needs; the steps in it
+  report `ran: false` ("in the picture the cache kept"). It is kept only when
+  every step writing inside its rectangle ran, and is checked for numbers that
+  are not finite like an output. On a device it stays on the device. The first
+  render keeps none, so the second dab still runs every step; after that a
+  dab runs the last step and the new one. The input's key holds the input's
+  rectangle: a region whose needed rectangle grows starts from the input.
+  Without a cache nothing changes, and the samples never differ.
 - **Lasso and ring**: `suggest_heal_source` takes "inside" by the non-zero
   rule, as the spot is filled.
 - **Refused**: a key a step or a shape does not have; numbers by field (`retouch.steps`, `….shape.radius`,

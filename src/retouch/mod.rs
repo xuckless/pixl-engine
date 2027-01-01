@@ -866,6 +866,10 @@ pub(crate) struct RetouchStage<'a> {
     /// Which steps run: all of them over the whole frame, the ones a
     /// region's context needs over a region.
     pub live: Vec<bool>,
+    /// The steps the buffer has had already (a kept picture): not run again.
+    pub done: usize,
+    /// The step count after which the picture is wanted back, above `done`.
+    pub keep: Option<usize>,
 }
 
 /// Plan `retouch` for a `width × height` frame of `colour_ch` colour
@@ -1274,12 +1278,18 @@ impl RetouchGeometry {
         let mut need = wanted;
         let mut live = vec![false; self.steps.len()];
         for (k, step) in self.steps.iter().enumerate().rev() {
-            if step.identity.is_none() && intersects(step.writes, need) {
+            if self.touches(k, need) {
                 live[k] = true;
                 need = union(need, step.reads);
             }
         }
         (need, live)
+    }
+
+    /// Whether step `k` changes anything, and does so inside `within`.
+    pub(crate) fn touches(&self, k: usize, within: MaskBounds) -> bool {
+        let step = &self.steps[k];
+        step.identity.is_none() && intersects(step.writes, within)
     }
 
     /// Add the space: planned as a grade stage in it would be, with its
@@ -1614,14 +1624,18 @@ fn union(a: MaskBounds, b: MaskBounds) -> MaskBounds {
 
 impl StepPlan {
     /// The line of a step that does not run; `None` for one that does.
-    fn idle(&self, live: bool) -> Option<String> {
-        match (self.identity, live) {
-            (Some(why), _) => Some(format!("{}: {why}, not run", self.describe)),
-            (None, false) => Some(format!(
+    fn idle(&self, done: bool, live: bool) -> Option<String> {
+        match (self.identity, done, live) {
+            (Some(why), _, _) => Some(format!("{}: {why}, not run", self.describe)),
+            (None, true, _) => Some(format!(
+                "{}: in the picture the cache kept, not run",
+                self.describe
+            )),
+            (None, false, false) => Some(format!(
                 "{}: outside what the region's context needs, not run",
                 self.describe
             )),
-            (None, true) => None,
+            (None, false, true) => None,
         }
     }
 }
@@ -1669,14 +1683,22 @@ impl RetouchPlan {
     }
 
     /// The steps as the device runs them, `live` as
-    /// [`RetouchGeometry::needs`] says; a picture of `ch` channels.
-    pub(crate) fn on_device(&self, live: &[bool], ch: u8, threads: usize) -> Vec<DeviceStep> {
+    /// [`RetouchGeometry::needs`] says, after the `done` the picture has had;
+    /// a picture of `ch` channels.
+    pub(crate) fn on_device(
+        &self,
+        live: &[bool],
+        done: usize,
+        ch: u8,
+        threads: usize,
+    ) -> Vec<DeviceStep> {
         let moves = ch == 3 && self.space.device_moves().is_some();
         self.geometry
             .steps
             .iter()
             .zip(live)
-            .map(|(step, &live)| match step.idle(live) {
+            .enumerate()
+            .map(|(k, (step, &live))| match step.idle(k < done, live) {
                 Some(line) => DeviceStep::Idle(line),
                 None => step
                     .blend(self.geometry.frame, threads)
@@ -1814,7 +1836,8 @@ impl StepPlan {
 }
 
 /// Run every live step over `buf` (`ch` colour channels per pixel, the
-/// working space, covering `stage.window` of the frame).
+/// working space, covering `stage.window` of the frame). Also returns the
+/// buffer as it stood after `stage.keep` steps.
 pub(crate) fn run(
     buf: &mut [f32],
     ch: usize,
@@ -1822,13 +1845,14 @@ pub(crate) fn run(
     threads: usize,
     cancel: Cancel,
     sessions: Sessions,
-) -> Result<RetouchReport, PixlError> {
+) -> Result<(RetouchReport, Option<Vec<f32>>), PixlError> {
     let plan = stage.plan;
+    let mut kept = None;
     let mut steps = Vec::with_capacity(plan.geometry.steps.len());
     for (k, (step, &live)) in plan.geometry.steps.iter().zip(&stage.live).enumerate() {
         cancel.check("retouch")?;
-        if let Some(line) = step.idle(live) {
-            steps.push(RetouchStepReport {
+        steps.push(match step.idle(k < stage.done, live) {
+            Some(line) => RetouchStepReport {
                 ran: false,
                 pixels: 0,
                 bounds: None,
@@ -1836,26 +1860,29 @@ pub(crate) fn run(
                 fill: None,
                 remove: None,
                 line,
-            });
-            continue;
+            },
+            None => run_step(
+                buf,
+                ch,
+                &stage.window,
+                plan,
+                step,
+                plan.models.get(k).and_then(Option::as_ref),
+                threads,
+                cancel,
+                sessions,
+            )?,
+        });
+        if stage.keep == Some(k + 1) {
+            kept = Some(buf.to_vec());
         }
-        steps.push(run_step(
-            buf,
-            ch,
-            &stage.window,
-            plan,
-            step,
-            plan.models.get(k).and_then(Option::as_ref),
-            threads,
-            cancel,
-            sessions,
-        )?);
     }
     cancel.check("retouch")?;
-    Ok(RetouchReport {
+    let report = RetouchReport {
         space: plan.space.space.name(),
         steps,
-    })
+    };
+    Ok((report, kept))
 }
 
 /// The step's coverage over its raster rectangle: shape, feather, opacity.

@@ -167,7 +167,9 @@ anything upstream varies. A resource key is hashed, not what it holds: a
 changed still, file or picture needs a new key. A GPU frame is the
 exception, known by itself, so one key may name each video frame in turn.
 A value made on a GPU is kept only once the whole render's checks and
-counts have passed. `pin(uid, value)` / `unpin(uid)`: a pinned value
+counts have passed. A node may keep values of its own in the same budget and
+eviction: a simulation its states, `Retouch` the picture after its first steps
+([geometry.md](geometry.md#retouch-srcretouch)). `pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
 changes its key, so everything downstream recomputes.
 
