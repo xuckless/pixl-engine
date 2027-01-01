@@ -202,8 +202,9 @@ pub struct GpuCx<'a> {
     /// runs on the host (a learned demosaic).
     pub threads: usize,
     pub cancel: Cancel<'a>,
-    /// The caller's cache and the first raster input's key, for a node that
-    /// keeps values of its own (a retouch).
+    /// The caller's cache and the key of the first input that is no
+    /// parameter, for a node that keeps values of its own (a retouch, a
+    /// scene's tables).
     pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
 }
 

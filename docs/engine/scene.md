@@ -166,6 +166,22 @@ neither the tree's order nor the thread count changes a sample. The GPU's
 points are all relative to one origin, the camera's eye (a flat view's first
 corner).
 
+**What a frame prepares.** The host's work for a view (project, clip, cull,
+bin, write the words) runs on the caller's threads, in runs joined in scene
+order, and allocates nothing for a triangle the near and far planes leave
+whole; the CPU renderer shares the projecting and binning. A view's record is
+24 words a triangle. Its normals and texture points hold no camera: they stand
+once a render in a table of 21 words a triangle, which a whole triangle's
+record refers to (a clipped one carries its own). Corners stay with each view,
+relative to its origin: f32 holds what is near the eye, which one fixed origin
+would not do for a camera far from it. A tile's solid triangles are listed
+apart from its blended ones, so a pixel walks the blended list only for what
+is blended. With a `RenderCache`, three things are kept under the scene input's
+key (and the scale, span and session), so a camera that moves does not make
+them again: the table and the shadow maps on the device, and the reflections'
+tree on the host (its words are written relative to the view's origin every
+frame). Any change upstream of the scene, a light's too, makes all three anew.
+
 **Working memory** is bounded, refused by the node's `scene`: at most 2^24
 triangles to draw, 2^27 entries in one view's tile lists, and 2^24 samples
 under blended surfaces' boxes in one tile. A texture is held and uploaded once

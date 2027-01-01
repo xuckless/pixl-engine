@@ -2,10 +2,13 @@
 // A triangle's edges are planes over the pixel's offset inside its 16-pixel
 // tile, their constants made for the tile in f64, so an f32 edge near a
 // sample is told from it as f64 tells it. The nearest `Opaque` or `Mask`
-// fragment is found first; the `Blend` ones in front of it are then taken
-// farthest first (equal depths in scene order), each found by a pass over the
-// tile's list, so no fragment is stored. A shadow map is drawn the same way,
-// its depths kept in `tmp`, map after map.
+// fragment is found first, in the tile's solid list; the `Blend` ones in front
+// of it are then taken farthest first (equal depths in scene order), each
+// found by a pass over the tile's blended list, so no fragment is stored. A
+// shadow map is drawn the same way, its depths kept in `tmp`, map after map;
+// kept maps are copied there (mode 4) from `src2`, and copied out (mode 5).
+// A triangle's normals and texture points are in `src2`, the scene's table,
+// but for a clipped one's, which are with the view's words.
 //
 // A traced reflection is `reflections.rs` and `TileCx::along`, the tree and its
 // triangles in `src0`. A ray's hit is shaded as a fragment but traces nothing:
@@ -28,7 +31,7 @@ const SCENE_AROUND: u32 = 43u;
 const SCENE_BOX: u32 = 8u;
 const SCENE_FACE: u32 = 33u;
 const SCENE_LIGHT: u32 = 16u;
-const SCENE_TRIANGLE: u32 = 44u;
+const SCENE_TRIANGLE: u32 = 24u;
 const SCENE_PI: f32 = 3.14159265358979;
 
 fn scene_m(i: u32) -> f32 {
@@ -53,6 +56,8 @@ struct Hit {
     back: bool, // its back is seen
     // Met by a ray: the record is in `src0`, its corners where a view's are.
     traced: bool,
+    normals: u32, // their first word; its texture points follow them
+    tabled: bool, // they are in the scene's table, `src2`
 }
 
 fn scene_t(h: Hit, k: u32) -> f32 {
@@ -64,6 +69,22 @@ fn scene_t(h: Hit, k: u32) -> f32 {
 
 fn scene_t3(h: Hit, k: u32) -> vec3<f32> {
     return vec3<f32>(scene_t(h, k), scene_t(h, k + 1u), scene_t(h, k + 2u));
+}
+
+// Word `k` of the hit's normals and texture points.
+fn scene_f(h: Hit, k: u32) -> f32 {
+    if (h.traced) {
+        return scene_m(h.normals + k);
+    }
+    if (h.tabled) {
+        return bitcast<f32>(src2[h.normals + k]);
+    }
+    return scene_v(h.normals + k);
+}
+
+// The normal of corner `k`.
+fn scene_n(h: Hit, k: u32) -> vec3<f32> {
+    return vec3<f32>(scene_f(h, 3u * k), scene_f(h, 3u * k + 1u), scene_f(h, 3u * k + 2u));
 }
 
 // The triangle of list entry `e` at `d`, the sample's offset in its tile.
@@ -79,7 +100,9 @@ fn scene_hit(e: u32, d: vec2<f32>) -> Hit {
     let w = v * scene_v3(t + 8u);
     let sum = w.x + w.y + w.z;
     let at = w / sum;
-    return Hit(t, src1[t], covered, at, sum, dot(at, scene_v3(t + 11u)), ((owns >> 3u) & 1u) == 1u, false);
+    let back = ((owns >> 3u) & 1u) == 1u;
+    let tabled = ((owns >> 4u) & 1u) == 0u;
+    return Hit(t, src1[t], covered, at, sum, dot(at, scene_v3(t + 11u)), back, false, src1[t + 23u], tabled);
 }
 
 fn scene_texel(m: u32, x: i32, y: i32, c: u32) -> f32 {
@@ -160,8 +183,8 @@ fn scene_wrap(v: f32, len: f32, mode: u32) -> f32 {
 // Corner `k` of the hit's triangle in the set the texture at `m` reads, scaled and
 // turned into its texels but not yet moved.
 fn scene_turned(h: Hit, m: u32, k: u32) -> vec2<f32> {
-    let at = 32u + 4u * k + 2u * src0[m + 14u];
-    let p = vec2<f32>(scene_t(h, at), scene_t(h, at + 1u));
+    let at = 9u + 4u * k + 2u * src0[m + 14u];
+    let p = vec2<f32>(scene_f(h, at), scene_f(h, at + 1u));
     return vec2<f32>(
         scene_m(m + 8u) * p.x + scene_m(m + 9u) * p.y,
         scene_m(m + 11u) * p.x + scene_m(m + 12u) * p.y,
@@ -398,7 +421,7 @@ fn scene_around_light(e: u32, n: vec3<f32>, off: vec3<f32>, roughness: f32, diff
 fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> SceneSurface {
     let m = h.mat;
     let at = h.w.x * scene_t3(h, 14u) + h.w.y * scene_t3(h, 17u) + h.w.z * scene_t3(h, 20u);
-    var n = scene_unit(h.w.x * scene_t3(h, 23u) + h.w.y * scene_t3(h, 26u) + h.w.z * scene_t3(h, 29u));
+    var n = scene_unit(h.w.x * scene_n(h, 0u) + h.w.y * scene_n(h, 1u) + h.w.z * scene_n(h, 2u));
     if (src0[m + SCENE_NORMAL + 1u] != 0u) {
         n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
@@ -603,9 +626,9 @@ fn scene_along(origin: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
             }
             break;
         }
-        // A leaf's corners, normals and texture points lie 11 words before
-        // where a view's record has them.
-        let h = Hit(met.record - 11u, src0[met.record], true, met.w, 1.0, met.t, met.back, true);
+        // A leaf's corners lie 11 words before where a view's record has
+        // them; its normals and texture points follow them.
+        let h = Hit(met.record - 11u, src0[met.record], true, met.w, 1.0, met.t, met.back, true, met.record + 12u, false);
         let mode = src0[h.mat + 4u];
         let c = scene_colour(h);
         if (mode == 1u && c.w < scene_m(h.mat + 5u)) {
@@ -682,6 +705,14 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
 }
 
 fn body(i: u32, x: i32, y: i32) {
+    if (scene_mode() == 4u) {
+        tmp[i] = bitcast<f32>(src2[i]);
+        return;
+    }
+    if (scene_mode() == 5u) {
+        dst[i] = tmp[i];
+        return;
+    }
     let on = out_desc();
     var px = vec2<u32>(u32(x - on.x), u32(y - on.y));
     if (scene_mode() == 3u) {
@@ -689,19 +720,20 @@ fn body(i: u32, x: i32, y: i32) {
     }
     let tile = px / SCENE_TILE;
     let d = vec2<f32>(px - tile * SCENE_TILE) + scene_offset();
-    let list = scene_lists() + tile.y * scene_across() + tile.x;
+    // A tile's solid entries, then its blended ones.
+    let list = scene_lists() + 2u * (tile.y * scene_across() + tile.x);
     let first = scene_entries() + 4u * src1[list];
-    let last = scene_entries() + 4u * src1[list + 1u];
+    let blended = scene_entries() + 4u * src1[list + 1u];
+    let last = scene_entries() + 4u * src1[list + 2u];
 
     var found = false;
     var nearest: Hit;
-    for (var e = first; e < last; e += 4u) {
+    for (var e = first; e < blended; e += 4u) {
         let h = scene_hit(e, d);
-        let mode = src0[h.mat + 4u];
-        if (!h.covered || mode == 2u || (found && h.depth >= nearest.depth)) {
+        if (!h.covered || (found && h.depth >= nearest.depth)) {
             continue;
         }
-        if (mode == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
+        if (src0[h.mat + 4u] == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
             continue;
         }
         nearest = h;
@@ -730,9 +762,9 @@ fn body(i: u32, x: i32, y: i32) {
         var some = false;
         var next: Hit;
         var next_entry = 0u;
-        for (var e = first; e < last; e += 4u) {
+        for (var e = blended; e < last; e += 4u) {
             let h = scene_hit(e, d);
-            if (!h.covered || src0[h.mat + 4u] != 2u || (found && h.depth >= nearest.depth)) {
+            if (!h.covered || (found && h.depth >= nearest.depth)) {
                 continue;
             }
             let waits = laid == 0u || h.depth < laid_depth || (h.depth == laid_depth && e > laid);
