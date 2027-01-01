@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Content, LiquifyStroke, VectorPath, liquify_displacement, validate_liquify};
 use crate::error::PixlError;
 use crate::graph::nodes::place::warp_image;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::request::Resampler;
 use crate::warp;
 
@@ -106,6 +108,16 @@ impl Op for Liquify {
     }
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out.grow(self.bound() + kernel_reach(self.resampler)))
+    }
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Moved(0))
+    }
+    // No mark moves farther than the push, and no tap reads past the kernel.
+    fn moved(&self, from: Rect, _cx: &PlanCx) -> Option<Rect> {
+        Some(from.grow(self.bound() + kernel_reach(self.resampler)))
+    }
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == 0).then_some(0)
     }
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         self.strokes.iter().all(|s| s.dabs.is_empty()).then_some(0)

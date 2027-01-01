@@ -7,15 +7,17 @@ mod graph;
 use pixl_engine::graph::lower::comp::{CompOptions, graph_from_comp_with};
 use pixl_engine::graph::nodes::comp::matrix4::Matrix4;
 use pixl_engine::graph::{
-    ImageValue, NodeKind, Placement, RenderRequest, RenderSpan, Resources, Uid, Value, render,
+    Graph, ImageValue, Node, NodeKind, Output, Placement, RenderRequest, RenderSpan, Resources,
+    Uid, Value, render,
 };
 use pixl_engine::{
     AnimLayer, Blend, Camera, Comp, CompKind, CompLayer, CompLibrary, DocumentLayer,
     DocumentLayerKind, Easing, Feather, FeatherEdge, FillRule, Keyframe, Knot, LayerOrdering,
     LayerTransform, LinearGradient, Mask, MaskComponent, MaskMode, MaskShape, MatteMode, MatteRef,
-    Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, Rational, Shutter, Subpath,
-    Threads, Time, Track, VectorPaint, VectorPath,
+    Param, ParamBinding, ParamTarget, PathOp, PixlError, Point, Ramp, RasterRef, Rational, Shutter,
+    Subpath, Threads, Time, Track, VectorPaint, VectorPath,
 };
+use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
@@ -458,5 +460,283 @@ fn a_matrix_places_a_point_under_its_parent() {
         let got: [f64; 3] =
             std::array::from_fn(|r| m[r] + 2.0 * m[4 + r] + 3.0 * m[8 + r] + m[12 + r]);
         assert_eq!(got, want, "{edges:?}");
+    }
+}
+
+/// A node from its JSON, and its edges.
+fn node(uid: u64, kind: Json, edges: &[(&str, u64)]) -> Node {
+    let edges: Vec<(&str, u128)> = edges.iter().map(|&(port, from)| (port, from.into())).collect();
+    let kind: NodeKind =
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"));
+    graph::node(uid.into(), kind, &edges)
+}
+
+/// A few pixels of paint on a large page are made round themselves alone, by
+/// every node that paints, mixes or moves them, and the page composited from
+/// them is the one made from whole pictures: asked for by name, a node is made
+/// as asked.
+#[test]
+fn a_picture_is_made_where_it_has_paint() {
+    const PAGE: u32 = 256;
+    let canvas = [PAGE, PAGE];
+    let colour = json!({"headroom_nits": null, "referred": "Display", "unbounded": false});
+    let solid = |uid: u64, rgb: [f32; 3], alpha: f32| {
+        node(
+            uid,
+            json!({"Solid": {"rect": {"x": 0, "y": 0, "width": PAGE, "height": PAGE},
+                "rgb": rgb, "alpha": alpha, "colour": colour}}),
+            &[],
+        )
+    };
+    let strokes = |x: f32, y: f32| {
+        let dab = |x: f32| json!({"x": x, "y": y, "radius": 0.03, "pressure": 1.0});
+        json!({"strokes": [{"dabs": [dab(x), dab(x + 0.08)], "softness": 0.5, "flow": 1.0}]})
+    };
+    let paint = |uid: u64, x: f32, tip: Json| {
+        node(
+            uid,
+            json!({"PaintStrokes": {"canvas": canvas, "colour": [0.8, 0.3, 0.1],
+                "strokes": strokes(x, 0.4), "pen": "Unstated",
+                "dynamics": {"seed": 3, "size_jitter": 0.5, "opacity_jitter": 0.2,
+                    "scatter": 0.02},
+                "tip": tip}}),
+            &[],
+        )
+    };
+    let round = || paint(20, 0.5, json!("Round"));
+    let tile = {
+        let mut bytes = Vec::new();
+        let mut e = png::Encoder::new(&mut bytes, 4, 4);
+        e.set_color(png::ColorType::Grayscale);
+        e.set_depth(png::BitDepth::Eight);
+        let mut writer = e.write_header().unwrap();
+        writer.write_image_data(&[200; 16]).unwrap();
+        writer.finish().unwrap();
+        bytes
+    };
+    let primary = json!({"Primary": {"exposure": 0.5, "lift": {"r": 0.0, "g": 0.0, "b": 0.0},
+        "gamma": {"r": 1.0, "g": 1.0, "b": 1.0}, "gain": {"r": 1.0, "g": 1.0, "b": 1.0},
+        "contrast": 1.0, "contrast_pivot": 0.4, "saturation": 1.2, "hue_shift": 0.0}});
+    let read = |uid: u64, kind: Json| node(uid, kind, &[("image", 20)]);
+    // What the page is composited from is node 10; `listed` are the nodes that
+    // are made small.
+    let cases: Vec<(&str, Vec<Node>, Vec<u64>)> = vec![
+        ("round paint", vec![paint(10, 0.5, json!("Round"))], vec![10]),
+        (
+            "square paint",
+            vec![paint(10, 0.5, json!({"Square": {"angle_degrees": 45.0}}))],
+            vec![10],
+        ),
+        (
+            "pattern",
+            vec![node(
+                10,
+                json!({"PatternPaint": {"canvas": canvas, "source": RasterRef::PngBytes(tile),
+                    "strokes": strokes(0.5, 0.4), "scale": 1.0}}),
+                &[],
+            )],
+            vec![10],
+        ),
+        (
+            "smudge",
+            vec![
+                solid(30, [0.2, 0.5, 0.9], 1.0),
+                node(
+                    10,
+                    json!({"Smudge": {"canvas": canvas, "strokes": strokes(0.5, 0.4),
+                        "strength": 0.5}}),
+                    &[("backdrop", 30)],
+                ),
+            ],
+            vec![10],
+        ),
+        (
+            "erase",
+            vec![
+                round(),
+                node(
+                    10,
+                    json!({"EraseStrokes": {"canvas": canvas, "strokes": strokes(0.52, 0.41),
+                        "opacity": 0.6}}),
+                    &[("backdrop", 20)],
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "mix",
+            vec![
+                round(),
+                paint(21, 0.3, json!("Round")),
+                node(
+                    10,
+                    json!({"Mix": {"opacity": 0.3}}),
+                    &[("under", 20), ("over", 21)],
+                ),
+            ],
+            vec![10, 20, 21],
+        ),
+        (
+            "grade",
+            vec![
+                round(),
+                read(
+                    10,
+                    json!({"GradeOps": {"space": "LinearWorking", "ops": [primary]}}),
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "shutter",
+            vec![
+                round(),
+                node(
+                    10,
+                    json!({"ShutterIntegrate": {"span": 1.0, "samples": 4}}),
+                    &[("source", 20)],
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "liquify",
+            vec![
+                round(),
+                read(
+                    10,
+                    json!({"Liquify": {"strokes": [{"dabs": [{"x": 0.52, "y": 0.4,
+                        "radius": 0.1, "push": [6.0, -4.0]}]}], "resampler": "Lanczos3"}}),
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "warp grid",
+            vec![
+                round(),
+                read(
+                    10,
+                    json!({"WarpGrid": {"grid": {"cols": 2, "rows": 2, "offsets":
+                        [[0.0, 0.0], [4.0, 0.0], [0.0, -3.0], [2.0, 2.0]]},
+                        "resampler": "Bilinear"}}),
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "displacement",
+            vec![
+                round(),
+                solid(30, [1.0, 0.3, 0.0], 1.0),
+                node(
+                    10,
+                    json!({"Displacement": {"scale": 7.0}}),
+                    &[("image", 20), ("map", 30)],
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "corner pin",
+            vec![
+                round(),
+                read(
+                    10,
+                    json!({"CornerPin": {
+                        "src": [[0.0, 0.0], [255.0, 0.0], [255.0, 255.0], [0.0, 255.0]],
+                        "dst": [[10.0, 6.0], [250.0, 2.0], [246.0, 250.0], [4.0, 244.0]]}}),
+                ),
+            ],
+            vec![10, 20],
+        ),
+        (
+            "tile",
+            vec![
+                round(),
+                read(
+                    10,
+                    json!({"TileImage": {"canvas": canvas, "origin": [0.0, 0.0],
+                        "steps": [[256.0, 0.0], [0.0, 256.0]], "resampler": "Bilinear"}}),
+                ),
+            ],
+            vec![20],
+        ),
+        // The alpha is the plane's, which lies where the picture's own does
+        // not.
+        (
+            "set alpha",
+            vec![
+                round(),
+                paint(21, 0.2, json!("Round")),
+                node(11, json!({"AlphaToPlane": {}}), &[("image", 21)]),
+                node(10, json!({"SetAlpha": {}}), &[("image", 20), ("plane", 11)]),
+            ],
+            vec![10, 11, 20, 21],
+        ),
+    ];
+    for (what, mut nodes, listed) in cases {
+        nodes.push(solid(1, [0.0; 3], 0.0));
+        nodes.push(node(
+            2,
+            json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 1.0}}),
+            &[("under", 1), ("over", 10)],
+        ));
+        let run = |whole: bool| {
+            let mut outputs = vec![Output {
+                name: "image".into(),
+                from: Uid(2),
+            }];
+            if whole {
+                outputs.extend(listed.iter().map(|&uid| Output {
+                    name: format!("whole{uid}"),
+                    from: Uid(uid.into()),
+                }));
+            }
+            let report = render(RenderRequest {
+                outputs: outputs.iter().map(|o| o.name.clone()).collect(),
+                graph: Graph {
+                    nodes: nodes.clone(),
+                    outputs,
+                },
+                at: Time::ZERO,
+                span: RenderSpan::Instant,
+                roi: None,
+                scale: Rational { num: 1, den: 1 },
+                placement: Placement::Cpu,
+                threads: Threads::Scoped(2),
+                limits: None,
+                cancel: None,
+                cache: None,
+                resources: Resources::empty(),
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let Value::Image(image) = &report.outputs[0].1 else {
+                panic!("{what}: a picture");
+            };
+            let alpha = image.alpha.as_ref().unwrap().cpu().unwrap();
+            let samples = [image.rgb.cpu().unwrap(), alpha].concat();
+            let made: Vec<usize> = report
+                .nodes
+                .iter()
+                .filter(|n| listed.iter().any(|&uid| n.uid == Uid(uid.into())))
+                .filter_map(|n| Some(n.rect?.pixels()))
+                .collect();
+            (samples, made)
+        };
+        let (got, made) = run(false);
+        let (want, full) = run(true);
+        let page = (PAGE * PAGE) as usize;
+        assert!(
+            got[page * 3..].iter().any(|a| *a > 0.25),
+            "{what}: nothing is drawn"
+        );
+        // Of 65,536: the dabs, what moves them, and the clear pixels kept.
+        assert!(made.iter().all(|n| *n <= 120 * 60), "{what}: {made:?}");
+        assert!(full.contains(&page), "{what}: {full:?}");
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!((a - b).abs() <= 2e-6, "{what}, sample {i}: {a} for {b}");
+        }
     }
 }

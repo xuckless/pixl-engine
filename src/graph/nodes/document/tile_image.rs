@@ -73,6 +73,11 @@ impl Op for TileImage {
         Reach::Whole
     }
 
+    // A clear pixel of the cell lays nothing.
+    fn takes_short(&self, _port: usize) -> Option<usize> {
+        Some(0)
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(cell), Some(out)) = (inputs.image(0), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no cell to tile"));

@@ -1856,6 +1856,28 @@ pub(crate) fn paint_plan(
     tip: &PaintTip,
     ctx: &RunCtx<'_>,
 ) -> Result<StrokePlan, PixlError> {
+    let (strokes, turns) = paint_dabs(strokes, pen, dynamics, tip, (ctx.width, ctx.height));
+    mask_stroke::plan(
+        &strokes,
+        "strokes",
+        ctx.width,
+        ctx.height,
+        Brush {
+            stamp: read_tip(tip, ctx)?,
+            turns: Turns::PerDab(turns),
+        },
+    )
+}
+
+/// The dabs as they are laid on a `width × height` frame (the pen, then the
+/// dynamics), and the way the tip faces at each, by stroke then dab.
+pub(crate) fn paint_dabs(
+    strokes: &BrushStrokes,
+    pen: &Pen,
+    dynamics: &PaintDynamics,
+    tip: &PaintTip,
+    (width, height): (u32, u32),
+) -> (BrushStrokes, Vec<Vec<[f64; 2]>>) {
     let mut index = 0;
     let (strokes, turns) = strokes
         .strokes
@@ -1871,9 +1893,9 @@ pub(crate) fn paint_plan(
                         k,
                         &pen.at(i, k),
                         tip.angle_degrees(),
-                        (ctx.width, ctx.height),
+                        (width, height),
                     );
-                    let dab = jittered(&dab, first + k as u64, dynamics, ctx.width, ctx.height);
+                    let dab = jittered(&dab, first + k as u64, dynamics, width, height);
                     (dab, turn)
                 })
                 .unzip();
@@ -1887,16 +1909,7 @@ pub(crate) fn paint_plan(
             )
         })
         .unzip();
-    mask_stroke::plan(
-        &BrushStrokes { strokes },
-        "strokes",
-        ctx.width,
-        ctx.height,
-        Brush {
-            stamp: read_tip(tip, ctx)?,
-            turns: Turns::PerDab(turns),
-        },
-    )
+    (BrushStrokes { strokes }, turns)
 }
 
 // ── Paint dynamics, tips, pickup and pattern painting ────────────────────────

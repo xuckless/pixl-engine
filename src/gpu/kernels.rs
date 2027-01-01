@@ -2542,7 +2542,7 @@ pub(crate) fn corner_pin(
     c: &crate::graph::nodes::motion::corner_pin::CornerPin,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let (k, s, _, _, colour) = cx.image(0)?;
+    let (k, _, _, _, colour) = cx.image(0)?;
     for (i, p) in c.src.iter().chain(&c.dst).enumerate() {
         if !p.iter().all(|v| v.is_finite()) {
             let side = if i < 4 { "src" } else { "dst" };
@@ -2553,7 +2553,12 @@ pub(crate) fn corner_pin(
         }
     }
     let h = crate::tracking::pin_homography(c.src, c.dst)?;
-    let origin = (i32_of(s.rect.x)?, i32_of(s.rect.y)?);
+    // The corners are pixels of the extent; the input may be given on less,
+    // which the reads see as clear.
+    let Some(frame) = cx.plan.input_extent(0) else {
+        return Err(PixlError::invariant(cx.field, "no image"));
+    };
+    let origin = (i32_of(frame.x)?, i32_of(frame.y)?);
     Ok(GpuWork::one(
         painted(colour, true),
         gather(
@@ -2561,7 +2566,7 @@ pub(crate) fn corner_pin(
             Reading {
                 sampler: Sampler::BilinearTransparent,
                 kernel: 1,
-                bounds: inner(s.rect),
+                bounds: inner(frame),
                 alpha_in: true,
             },
             Buf::Output,

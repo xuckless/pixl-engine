@@ -463,7 +463,8 @@ a colour profile that does not parse) is not raised.
 takes extents and rectangles from the payloads as before. A render first runs
 what makes geometry, and what only that needs (nothing that reads a picture),
 then works out forward, once, where every picture lies: a node that only
-`Composite`s read (never an output) has its rectangle cut to its ink:
+readers which take a short picture (`Op::takes_short`) read (never an output)
+has its rectangle cut to its ink:
 
 - `VectorFill`, `VectorStroke`: the flattened path's box, cut to the canvas,
   grown by a canvas pixel for a fill and by the stroke's widest width and a
@@ -472,15 +473,26 @@ then works out forward, once, where every picture lies: a node that only
 - `Composite`: where its `under` lies, and where its `over` and its mask (if
   any) both do, so a fill under a stroke stays the size of the two.
 - `AlphaToPlane`, `EncodedLumaToPlane`: where the picture lies. `SetAlpha`:
-  where the picture and the plane both do. `PlaneCombine` `Intersect`: where
-  both planes do.
+  where the plane does. `PlaneCombine` `Intersect`: where both planes do.
+- `PaintStrokes` (after pen and dynamics; 1.5 radii for a tip that is not
+  round), `PatternPaint`, `Smudge`: the strokes' box on the canvas.
+- `EraseStrokes`, `GradeOps`: where the input lies (its alpha passes, or
+  falls). `Mix`, `ShutterIntegrate`: where any picture it mixes lies.
+- `Place`, `Liquify`, `WarpGrid`, `Displacement`, `CornerPin`: where the
+  input's marks are carried to.
 - A clear `Solid` (alpha 0): nowhere. It is not itself cut.
 - Nothing there at all (an empty path, a shape off the canvas or outside the
   region) is one clear pixel: no rectangle is empty.
 
-Outside the ink the picture is colour 0 and alpha 0, which is what a cut pads
-with and where a composite keeps `under`, so no sample differs. Every other
-reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
+Outside the ink a picture's alpha is 0. A cut pads it with colour 0, where the
+node may have painted a colour under the clear alpha (`PaintStrokes` paints its
+colour everywhere): only clear pixels differ. The readers that take a short
+picture are `Composite`, `Place`, `EraseStrokes`, `Liquify`, `WarpGrid`,
+`TileImage`, `Mix`, `ShutterIntegrate`, `Displacement`'s image and `CornerPin`
+(each of the last two keeps one clear pixel round the marks, as it mixes
+straight colour), and `GradeOps` of ops that read only their own pixel. Every
+other reader (styles, masks, crops, measured effects, plug-ins, `Smudge`'s
+backdrop, `Displacement`'s map, which read colour whether clear or not) is
 handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
 

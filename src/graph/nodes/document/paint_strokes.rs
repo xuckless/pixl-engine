@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{DOCUMENT_COLOUR, canvas_rect, check_canvas, run_ctx};
+use super::{DOCUMENT_COLOUR, canvas_rect, check_canvas, run_ctx, strokes_ink};
 use crate::color::mask::BrushStrokes;
+use crate::color::mask_stroke::Stamp;
 use crate::document::{PaintDynamics, PaintTip, Pen};
 use crate::document::{
-    paint_coverage, validate_dynamics, validate_pen, validate_strokes, validate_tip,
+    paint_coverage, paint_dabs, validate_dynamics, validate_pen, validate_strokes, validate_tip,
 };
 use crate::error::PixlError;
 use crate::graph::{
-    EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
 
 /// The `BrushStrokes` coverage (dabs in fractions of the canvas, flow per
@@ -62,6 +63,23 @@ impl Op for PaintStrokes {
     }
     fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Whole
+    }
+    // Where the dabs lie once the pen and the dynamics have moved them.
+    fn ink(&self) -> Option<Ink> {
+        let [w, h] = self.canvas;
+        let (dabs, _) = paint_dabs(
+            &self.strokes,
+            &self.pen,
+            &self.dynamics,
+            &self.tip,
+            (w, h),
+        );
+        let stamp = match self.tip {
+            PaintTip::Round => Stamp::Round,
+            // A turned square's corner, and a bitmap's, is past its radius.
+            PaintTip::Square { .. } | PaintTip::Flat { .. } | PaintTip::Bitmap(_) => Stamp::Square,
+        };
+        Some(strokes_ink(&dabs, self.canvas, stamp.extent()))
     }
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let rect = cx

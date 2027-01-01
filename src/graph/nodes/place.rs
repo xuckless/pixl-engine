@@ -186,7 +186,7 @@ fn apply(m: &[f64; 9], x: f64, y: f64) -> Option<(f64, f64)> {
 /// The box `m` maps `r`'s corners into, `None` when one is behind the eye.
 /// (A homography maps a rectangle in front of the eye to a convex
 /// quadrilateral, so its corners bound it.)
-fn mapped_box(m: &[f64; 9], r: Rect) -> Option<[f64; 4]> {
+pub(crate) fn mapped_box(m: &[f64; 9], r: Rect) -> Option<[f64; 4]> {
     let (x0, y0, x1, y1) = (r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {

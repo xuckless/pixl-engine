@@ -38,9 +38,9 @@ impl Op for SetAlpha {
         Reach::Rect(out)
     }
 
-    // The alpha is the plane's, on the picture.
+    // The alpha is the plane's; the picture's own does not bound it.
     fn ink(&self) -> Option<Ink> {
-        Some(Ink::All(&[0, 1]))
+        Some(Ink::All(&[1]))
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
