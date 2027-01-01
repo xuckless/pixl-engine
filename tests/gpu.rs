@@ -3319,7 +3319,9 @@ fn a_still_layer_is_kept_and_a_moving_one_stamped() {
     } else {
         [(true, false), (false, false), (false, true)]
     };
-    let pixels = sprite_request(&s, Resampler::Bilinear, &[]).resources.pixels;
+    let pixels = sprite_request(&s, Resampler::Bilinear, &[])
+        .resources
+        .pixels;
     for (k, want) in still.into_iter().enumerate() {
         let layers = [sprite(1, 20.0 + 5.0 * k as f64), sprite(2, 60.0)];
         let request = || {
