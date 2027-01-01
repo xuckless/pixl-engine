@@ -1580,9 +1580,8 @@ impl<'r> Run<'r> {
                                         // A composite copies `under` to its
                                         // own rectangle itself: no copy of the
                                         // part first.
-                                        let to = to.filter(|_| {
-                                            !(stacks(n) && port == composite::UNDER)
-                                        });
+                                        let to =
+                                            to.filter(|_| !(stacks(n) && port == composite::UNDER));
                                         pieces.push(match (to, &d.slot) {
                                             (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
                                                 let step = cut(Buf::Input(0), Buf::Output)?;
@@ -1654,8 +1653,9 @@ impl<'r> Run<'r> {
                                         if stamps[n].is_some() {
                                             // A path, not run either: its
                                             // reader is handed its words.
-                                            let ink = ink_path(kind, &gcx, cache.zip(Some(keys[n])))
-                                                .map_err(|e| under(e, &field))?;
+                                            let ink =
+                                                ink_path(kind, &gcx, cache.zip(Some(keys[n])))
+                                                    .map_err(|e| under(e, &field))?;
                                             stamps[n] = Some(Drawn::Inked(ink));
                                             detail = Some("drawn with its reader".to_string());
                                             (x.unmade(out), PATHS.parity)

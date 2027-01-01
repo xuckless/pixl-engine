@@ -420,7 +420,14 @@ fn readied(
     let key = maps_key.map(|(_, key)| key);
     let tables = [materials, faces];
     let thrown = bufs.split_off(on.views.len());
-    maps(&on, shadows, (drawn, &thrown, &tables), drawn_maps, key, work)?;
+    maps(
+        &on,
+        shadows,
+        (drawn, &thrown, &tables),
+        drawn_maps,
+        key,
+        work,
+    )?;
     Ok((on, tables, bufs))
 }
 
@@ -503,8 +510,13 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 };
                 let fields = fields(&on, view, &on.offsets, how, weight, shadows);
                 let n = threads(view, cx.out.height);
-                work.steps
-                    .push(over(n, &SCENE, drawn.clone(), sources(buf, &tables), fields)?);
+                work.steps.push(over(
+                    n,
+                    &SCENE,
+                    drawn.clone(),
+                    sources(buf, &tables),
+                    fields,
+                )?);
             }
             (true, 1.0, SceneRender::line(scene, on.views.len()))
         }

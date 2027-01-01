@@ -898,11 +898,7 @@ pub(crate) fn laid(
             }
             record.push(frame.width);
             record.extend(words);
-            Step::Path(PathStep {
-                record,
-                ink,
-                area,
-            })
+            Step::Path(PathStep { record, ink, area })
         }
         Some(Drawn::Stamp { map, resampler, .. }) => {
             let words = match blend_words(&c.blend, "blend", ch == 1, &colour)? {

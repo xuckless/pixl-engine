@@ -4935,7 +4935,10 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             targets: Vec::new(),
         });
         over_pictures(session, "scene_halves", nodes).map(|(name, mut request)| {
-            request.resources.meshes.insert("halves".into(), mesh.clone());
+            request
+                .resources
+                .meshes
+                .insert("halves".into(), mesh.clone());
             (name, request)
         })
     };

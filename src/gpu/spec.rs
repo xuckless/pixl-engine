@@ -2376,7 +2376,10 @@ pub(crate) static SCENE: OpSpec = OpSpec {
 pub(crate) static SCENE_EXPAND: OpSpec = OpSpec {
     name: "scene_expand",
     template: Template::Pointwise,
-    body: concat!(include_str!("ds.wgsl"), include_str!("ops/scene_expand.wgsl")),
+    body: concat!(
+        include_str!("ds.wgsl"),
+        include_str!("ops/scene_expand.wgsl")
+    ),
     fields: &[
         field("tiles", FieldKind::U32),
         field("across", FieldKind::U32),
