@@ -3,6 +3,7 @@
 //! function it names, its planes the rectangle's, laid out from 0 in the
 //! program's scratch.
 
+use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
 use sha2::{Digest, Sha256};
@@ -206,6 +207,23 @@ pub(super) fn estimates<'a>(
         h.update(part);
     }
     Ok(Some((cache, h.finalize().into())))
+}
+
+/// The value a render cache holds under `key`, filled by the first render that
+/// makes it and empty until then; `bytes` is what it will take.
+pub(super) fn slot<T: Any + Send + Sync>(
+    cache: &RenderCache,
+    key: NodeKey,
+    bytes: usize,
+) -> Arc<OnceLock<T>> {
+    let there = cache
+        .state(&key)
+        .and_then(|s| s.downcast::<OnceLock<T>>().ok());
+    there.unwrap_or_else(|| {
+        let slot = Arc::new(OnceLock::new());
+        cache.put_state(key, slot.clone(), bytes);
+        slot
+    })
 }
 
 /// Denoise over `window` with its noise known (`denoise::denoise_pixels`), on
@@ -750,17 +768,10 @@ impl Planner<'_> {
                     .finalize()
                     .into(),
             );
-            let there = cache
-                .state(&key)
-                .and_then(|s| s.downcast::<OnceLock<Curves>>().ok());
-            there.unwrap_or_else(|| {
-                let slot = Arc::new(OnceLock::new());
-                // At most: three planes' indices of the flat tiles and their
-                // few numbers.
-                let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
-                cache.put_state(key, slot.clone(), bytes);
-                slot
-            })
+            // At most: three planes' indices of the flat tiles and their few
+            // numbers.
+            let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
+            slot::<Curves>(cache, key, bytes)
         });
         if let Some(curves) = kept.as_deref().and_then(OnceLock::get) {
             self.program

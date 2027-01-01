@@ -528,13 +528,7 @@ impl Pending {
             at: g.at,
             len: g.len,
             line: Box::new(move |w| {
-                let ops: Vec<String> = g
-                    .settle(w)
-                    .layers
-                    .into_iter()
-                    .flat_map(|l| l.stages)
-                    .flat_map(|s| s.ops)
-                    .collect();
+                let ops = super::lines(&g.settle(w));
                 Ok((!ops.is_empty()).then(|| ops.join("; ")))
             }),
         }

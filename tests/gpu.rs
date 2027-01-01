@@ -2829,6 +2829,94 @@ fn a_retouch_starts_from_the_picture_the_device_kept() {
     }
 }
 
+/// A `GradeOps` with a cache keeps its picture before the op being dragged
+/// and starts there the next time, bit for bit what an uncached render makes;
+/// a change to an op before it makes it again.
+#[test]
+fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    // One picture: another of the same samples is another input.
+    let given = picture(3, 0.0);
+    let primary = |exposure: f32, saturation: f32| {
+        json!({"Primary": {"exposure": exposure, "lift": {"r": 0.0, "g": 0.0, "b": 0.0},
+            "gamma": {"r": 1.0, "g": 1.0, "b": 1.0}, "gain": {"r": 1.0, "g": 1.0, "b": 1.0},
+            "contrast": 1.0, "contrast_pivot": 0.4, "saturation": saturation,
+            "hue_shift": 0.0}})
+    };
+    let blur = json!({"GaussianBlur": {"sigma": 1.5}});
+    let mask = json!({"edge": null, "invert": false, "components": [{"mode": "Add",
+        "opacity": 1.0, "invert": false, "refine": null, "smooth": 0.0, "contrast": 0.0,
+        "shift": 0.0, "feather": {"radius": 0.05, "edge": "Zero"},
+        "shape": {"RadialGradient": {"centre": {"x": 0.5, "y": 0.5},
+            "radii": {"x": 0.7, "y": 0.4}, "rotation": 15.0, "feather": 0.4,
+            "ramp": "Smoothstep"}}}]});
+    let masked = json!({"Masked": {"mask": mask, "opacity": 1.0, "ops": [blur]}});
+    let dehaze = json!({"Dehaze": {"amount": 0.4, "radius": 0.05, "smoothing": null}});
+    let run = |exposure: f32, saturation: f32, cache: Option<Arc<RenderCache>>| {
+        let source = node(
+            1,
+            NodeKind::PixelSource(PixelSource {
+                key: "in".into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            }),
+            &[],
+        );
+        let ops = json!([
+            primary(exposure, 1.0),
+            blur,
+            masked,
+            dehaze,
+            primary(0.0, saturation)
+        ]);
+        let grade: NodeKind = serde_json::from_value(
+            json!({"GradeOps": {"space": "LinearWorking", "ops": ops}}),
+        )
+        .expect("grade ops");
+        let nodes = vec![source, node(2, grade, &[("image", 1)])];
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.resources.pixels.insert("in".into(), Arc::clone(&given));
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let resumed = report
+            .nodes
+            .iter()
+            .filter_map(|n| n.detail.as_deref())
+            .any(|d| d.contains("the cache kept"));
+        (bits, resumed)
+    };
+    let cache = RenderCache::new(1 << 28);
+    // The first render, the drag's first frame (which keeps), its second
+    // (which starts there), an early op changed, and the drag again.
+    for (k, (exposure, saturation, want)) in [
+        (0.2, 1.0, false),
+        (0.2, 1.1, false),
+        (0.2, 1.2, true),
+        (0.5, 1.2, false),
+        (0.5, 1.3, false),
+        (0.5, 1.4, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (got, resumed) = run(exposure, saturation, Some(Arc::clone(&cache)));
+        assert_eq!(resumed, want, "render {k}");
+        assert_eq!(got, run(exposure, saturation, None).0, "render {k}");
+    }
+}
+
 /// A camera that moved draws what it draws with no cache, and does not send
 /// the scene's table of faces (nor, with shadows, its maps' views) again.
 #[test]

@@ -475,7 +475,9 @@ impl Kernel {
     /// How it runs. A new pixel kernel is a `fn <name>(i: u32)` on `pixel` in
     /// WGSL and a name in a `Pixel` arm here; the chain picks it up.
     pub(crate) fn way(self) -> Way {
-        let own = |reads, writes| Way::Pixel(Touch::Own { reads, writes });
+        let own = |reads: &'static [usize], writes: &'static [usize]| {
+            Way::Pixel(Touch::Own { reads, writes })
+        };
         match self {
             Kernel::SpaceMove
             | Kernel::Primary
@@ -910,6 +912,16 @@ impl Graded {
     }
 }
 
+/// A report's lines, its ops' in order.
+pub(crate) fn lines(report: &crate::color::grade::GradeReport) -> Vec<String> {
+    report
+        .layers
+        .iter()
+        .flat_map(|l| &l.stages)
+        .flat_map(|s| s.ops.iter().cloned())
+        .collect()
+}
+
 /// A report's line at `op` replaced.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub(crate) fn reword(
@@ -1139,7 +1151,8 @@ fn read_held(words: &[u32], want: u64, field: &str) -> Result<(), PixlError> {
 /// region that measures holds only its part, as on the CPU, and keeps
 /// nothing. Where more pixels reach the cut than the list holds (a flat sky),
 /// the working buffer (the op's input) is read back instead and measured
-/// whole.
+/// whole. `kept` takes the light and where it came from, for later renders of
+/// the same input ([`plan::Planner::light`]).
 #[allow(clippy::too_many_arguments)]
 fn dehaze_read(
     d: crate::color::grade::Dehaze,
@@ -1150,6 +1163,7 @@ fn dehaze_read(
     luma: [f32; 3],
     field: String,
     held: &HeldCtx<'_>,
+    kept: Option<Arc<std::sync::OnceLock<([f32; 3], String)>>>,
 ) -> Result<Read, PixlError> {
     let window = *window;
     let whole = (window.width, window.height) == (window.frame_width, window.frame_height);
@@ -1163,6 +1177,9 @@ fn dehaze_read(
     let path = field.clone();
     let lit = move |a: [f32; 3], from: String| -> Result<Then, PixlError> {
         let planned = dehaze::plan(&d, a, &from, &window, luma, &path)?;
+        if let Some(slot) = kept {
+            slot.get_or_init(|| (a, from));
+        }
         if whole {
             made.lock()
                 .unwrap_or_else(|e| e.into_inner())

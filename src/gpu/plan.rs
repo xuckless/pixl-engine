@@ -2,10 +2,14 @@
 //! kernels in order, the scratch and the counters they take. `Planner` plans
 //! one op after another; the ops that read past a pixel are `spatial.rs`'s.
 
+use std::sync::OnceLock;
+
+use sha2::{Digest, Sha256};
+
 use super::spec::{self, Pack};
 use super::{
     COUNTER_WORDS, HeldCtx, Kernel, Program, SPARE_COUNTERS, Step, Tally, dehaze, dehaze_read,
-    effects, laplacian, spline_words, tone_words, with_count,
+    effects, laplacian, spatial, spline_words, tone_words, with_count,
 };
 use crate::color::detail;
 use crate::color::grade::Primary;
@@ -14,6 +18,7 @@ use crate::color::grade_run::{
 };
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::{NodeKey, RenderCache};
 
 /// A program as it is planned over `window`.
 pub(super) struct Planner<'a> {
@@ -21,6 +26,9 @@ pub(super) struct Planner<'a> {
     pub pixels: u32,
     pub held: &'a HeldCtx<'a>,
     pub program: Program,
+    /// The caller's cache and the key of the picture before the op being
+    /// planned, where a Dehaze's measured light is kept.
+    pub light: Option<(&'a RenderCache, NodeKey)>,
 }
 
 /// Where an op's line stands in the report: its layer and its stage.
@@ -62,6 +70,7 @@ impl<'a> Planner<'a> {
                 counters: SPARE_COUNTERS + 2,
                 ..Program::steps(Vec::new())
             },
+            light: None,
         })
     }
 
@@ -194,16 +203,31 @@ impl<'a> Planner<'a> {
             }
             PlannedOp::Dehaze(d) => {
                 let luma = stage.luma;
-                match self.held.given {
+                let r = dehaze::radius_px(d, self.window);
+                let slot = self.light.map(|(cache, before)| {
+                    let key = NodeKey(
+                        Sha256::new()
+                            .chain_update(b"dehaze light")
+                            .chain_update(before.0)
+                            .chain_update((r as u64).to_le_bytes())
+                            .finalize()
+                            .into(),
+                    );
+                    spatial::slot::<([f32; 3], String)>(cache, key, 512)
+                });
+                let known = match self.held.given {
                     Some(h) => {
-                        let a = held_dehaze(
-                            h,
-                            field,
-                            (self.window.frame_width, self.window.frame_height),
-                            dehaze::radius_px(d, self.window),
-                            d,
-                        )?;
-                        let planned = dehaze::plan(d, a, "held", self.window, luma, field)?;
+                        let frame = (self.window.frame_width, self.window.frame_height);
+                        Some((held_dehaze(h, field, frame, r, d)?, "held".to_string()))
+                    }
+                    None => slot
+                        .as_deref()
+                        .and_then(OnceLock::get)
+                        .map(|(a, from)| (*a, format!("{from}, kept from an earlier render"))),
+                };
+                match known {
+                    Some((a, from)) => {
+                        let planned = dehaze::plan(d, a, &from, self.window, luma, field)?;
                         self.program.steps.extend(planned.steps);
                         self.program.planes = self.program.planes.max(planned.planes);
                         own_line = Some(planned.line);
@@ -223,6 +247,7 @@ impl<'a> Planner<'a> {
                             luma,
                             field.to_string(),
                             self.held,
+                            slot,
                         )?);
                         own_line = Some(
                             "dehaze: its light measured at a readback (this line is replaced when it is)"
