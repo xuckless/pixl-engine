@@ -14,7 +14,7 @@ use super::mirror::{self, Pipe};
 use super::spec::{self, GRAPH_HEADER, GRAPH_SPECS, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
-    Graded, Kernel, Program, Scratchpad, Step, Touch, Way, grid, reword,
+    Graded, Kernel, Program, Scratchpad, Step, Then, Touch, Way, grid, reword,
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
@@ -1331,22 +1331,33 @@ impl Recorder {
             self.step(on, pixels, tally, step)?;
         }
         for (read, run) in reads.into_iter().zip(runs) {
-            cancel.check("grade")?;
-            let (source, at) = match read.from {
-                Scratchpad::Working => (on.clone(), read.at),
-                Scratchpad::Planes => (self.scratch[1].clone(), read.at),
-                Scratchpad::Words => (self.scratch[2].clone(), read.at),
-                Scratchpad::Counters => (counters.clone(), tally + read.at),
+            let (mut pad, mut at, mut len, mut then) = (read.from, read.at, read.len, read.then);
+            let (steps, line) = loop {
+                cancel.check("grade")?;
+                let (source, first) = match pad {
+                    Scratchpad::Working => (on.clone(), at),
+                    Scratchpad::Planes => (self.scratch[1].clone(), at),
+                    Scratchpad::Words => (self.scratch[2].clone(), at),
+                    Scratchpad::Counters => (counters.clone(), tally + at),
+                };
+                let got = self
+                    .read(&[(&*source, first, len)])?
+                    .pop()
+                    .unwrap_or_default();
+                match then(&got)? {
+                    Then::Steps { steps, line } => break (steps, line),
+                    Then::Again {
+                        from,
+                        at: next,
+                        len: more,
+                        then: after,
+                    } => (pad, at, len, then) = (from, next, more, after),
+                }
             };
-            let got = self
-                .read(&[(&*source, at, read.len)])?
-                .pop()
-                .unwrap_or_default();
-            let then = (read.then)(&got)?;
-            if let (Some(line), Some(op)) = (then.line, read.op) {
+            if let (Some(line), Some(op)) = (line, read.op) {
                 reword(&mut report, op, line);
             }
-            for step in then.steps.into_iter().chain(run) {
+            for step in steps.into_iter().chain(run) {
                 self.step(on, pixels, tally, step)?;
             }
         }
@@ -1721,6 +1732,115 @@ mod tests {
                 .collect();
             let got = rec.read(&[(&buffer, 0, words)]).expect("read");
             assert!(got == [want], "{len} bytes");
+        }
+    }
+
+    /// Dehaze's light from the device's list is the CPU's over the whole
+    /// picture, bit for bit: a hazy picture, a flat sky past the list (the
+    /// picture read back instead), negative samples and samples past 1, signed
+    /// zeros at the cut, and tiny pictures.
+    #[test]
+    fn the_devices_atmospheric_light_is_the_cpus() {
+        use crate::color::grade::{Blend, Dehaze, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage};
+        use crate::gpu::{GuardSums, HeldCtx, plan_grade_held};
+
+        let Some(session) = session() else { return };
+        let noise = |i: usize| {
+            let x = (i as u32).wrapping_mul(2_654_435_761) ^ 0x9E37_79B9;
+            (x >> 8) as f32 / (1u32 << 24) as f32
+        };
+        type Picture<'a> = &'a dyn Fn(usize, usize, usize) -> f32;
+        // Haze thickening toward the top.
+        let hazy = |x: usize, y: usize, c: usize| {
+            0.8 - 0.5 * (y as f32 / 360.0) + 0.2 * noise((y * 480 + x) * 3 + c)
+        };
+        // Most of it one bright value: 90 000 px reach the cut, past the list.
+        let sky = |x: usize, y: usize, c: usize| match y < 225 {
+            true => [0.7, 0.75, 0.9][c],
+            false => 0.3 * noise((y * 400 + x) * 3 + c),
+        };
+        let wild = |x: usize, y: usize, c: usize| 3.0 * noise((y * 301 + x) * 3 + c) - 1.0;
+        // The dark channel is a zero of either sign almost everywhere.
+        let zeros = |x: usize, y: usize, c: usize| match (c, (x + y) % 3) {
+            (0, 0) => -0.0,
+            (0, _) => 0.0,
+            _ => noise((y * 64 + x) * 3 + c),
+        };
+        let cases: [(&str, u32, u32, Picture<'_>, &str); 6] = [
+            ("hazy", 480, 360, &hazy, "the device listed"),
+            ("flat sky", 400, 300, &sky, "whole picture read back"),
+            ("negative and past 1", 301, 203, &wild, "the device listed"),
+            ("signed zeros", 64, 48, &zeros, "the device listed"),
+            ("one pixel", 1, 1, &hazy, "the device listed"),
+            ("3 by 2", 3, 2, &hazy, "the device listed"),
+        ];
+        let dehaze = Dehaze {
+            amount: 0.5,
+            radius: 0.02,
+            smoothing: None,
+        };
+        let grade = Grade {
+            layers: vec![GradeLayer {
+                name: "look".into(),
+                enabled: true,
+                opacity: 1.0,
+                mask: None,
+                blend: Blend::NORMAL,
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops: vec![GradeOp::Dehaze(dehaze)],
+                }],
+            }],
+        };
+        for (name, w, h, at, read) in cases {
+            let samples: Vec<f32> = (0..(w * h) as usize)
+                .flat_map(|i| {
+                    let (x, y) = (i % w as usize, i / w as usize);
+                    [at(x, y, 0), at(x, y, 1), at(x, y, 2)]
+                })
+                .collect();
+            let plan = crate::color::grade_run::plan(
+                &grade,
+                false,
+                None,
+                w,
+                h,
+                crate::limits::Cap::NONE,
+            )
+            .expect("planned");
+            let window = crate::framing::Window::full(w, h);
+            let ctx = HeldCtx::off();
+            let (program, report) =
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
+            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let picture = rec
+                .for_writing(samples.len() as u64, "picture")
+                .expect("a buffer");
+            let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+            rec.write(&picture, 0, &bytes).expect("written");
+            let graded = rec
+                .grade(
+                    &picture,
+                    None,
+                    w * h,
+                    program,
+                    report,
+                    crate::cancel::Cancel::NONE,
+                )
+                .expect("graded");
+            let r = crate::color::detail::dehaze_radius_px(&dehaze, &window);
+            let (want, _) =
+                crate::color::detail::dehaze_light(&samples, w as usize, h as usize, r, 4);
+            let made = ctx.made.lock().unwrap();
+            let Some(crate::held::Held::Dehaze { light, .. }) = made.first().map(|m| &m.value)
+            else {
+                panic!("{name}: a light");
+            };
+            assert_eq!(light.map(f32::to_bits), want.map(f32::to_bits), "{name}");
+            let line = &graded.report.layers[0].stages[0].ops[0];
+            // Too dark a light models no haze, and says where it came from all
+            // the same.
+            assert!(line.contains(read), "{name}: {line}");
         }
     }
 

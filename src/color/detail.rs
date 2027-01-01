@@ -1038,7 +1038,7 @@ fn atmospheric_light(
     if n == 0 {
         return ([0.0; 3], 0);
     }
-    let take = ((n as f64 * DEHAZE_BRIGHTEST).ceil() as usize).clamp(1, n);
+    let take = haziest_count(n);
 
     // A histogram of the top 16 bits of each value's order-preserving key.
     // Integer counts, so the merge is exact in any order.
@@ -1069,68 +1069,61 @@ fn atmospheric_light(
         above += c;
     }
 
-    // Inside that bucket, rank by value (largest first) then by index.
-    let mut candidates: Vec<(u32, usize)> = map_lines(h, w, threads, |y0, rows| {
+    // Every pixel of that bucket and above, in pixel order.
+    let listed: Vec<(u32, usize)> = map_lines(h, w, threads, |y0, rows| {
         let mut found = Vec::new();
         let base = y0 * w;
         for (i, &v) in dark[base..(y0 + rows) * w].iter().enumerate() {
             let k = order_key(v);
-            if (k >> 16) as usize == bucket {
+            if (k >> 16) as usize >= bucket {
                 found.push((k, base + i));
             }
         }
         found
     })
     .concat();
-    let rank = |a: &(u32, usize), b: &(u32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
-    let need = take - above;
-    let cut = if need == 0 || candidates.is_empty() {
-        // Unreachable: the histogram counted every pixel, so the cut's
-        // bucket holds at least `need ≥ 1` of them. Were it ever not so,
-        // nothing would be chosen and `A` would read as black, which the
-        // caller reports rather than dividing by.
-        (u32::MAX, 0)
-    } else {
-        let at = (need - 1).min(candidates.len() - 1);
-        *candidates.select_nth_unstable_by(at, rank).1
-    };
-    drop(candidates);
-
-    // Everything at or before the cut, in pixel order.
-    let chosen: Vec<usize> = map_lines(h, w, threads, |y0, rows| {
-        let mut found = Vec::new();
-        let base = y0 * w;
-        for (i, &v) in dark[base..(y0 + rows) * w].iter().enumerate() {
-            let (k, p) = (order_key(v), base + i);
-            if k > cut.0 || (k == cut.0 && p <= cut.1) {
-                found.push(p);
-            }
-        }
-        found
-    })
-    .concat();
-    let mut sum = [0f64; 3];
-    for &p in &chosen {
-        for c in 0..3 {
-            sum[c] += buf[p * 3 + c] as f64;
-        }
-    }
-    let count = chosen.len().max(1) as f64;
-    (
-        [
-            (sum[0] / count) as f32,
-            (sum[1] / count) as f32,
-            (sum[2] / count) as f32,
-        ],
-        chosen.len(),
-    )
+    haziest_mean(listed, take, |p| [buf[p * 3], buf[p * 3 + 1], buf[p * 3 + 2]])
 }
 
-/// A `u32` that orders like the float it came from (negative below positive,
-/// `-0.0` just below `0.0`).
+/// How many of `n` pixels Dehaze's atmospheric light is the mean of:
+/// `⌈0.1% × n⌉`, at least one where there is a pixel.
+pub(crate) fn haziest_count(n: usize) -> usize {
+    ((n as f64 * DEHAZE_BRIGHTEST).ceil() as usize).min(n)
+}
+
+/// What follows the candidates for Dehaze's atmospheric light, on the CPU and
+/// for the device's list: the mean colour of the `take` first of `listed` —
+/// `(order key of the dark channel, index)`, every pixel whose key's top 16
+/// bits reach the cut's — by key (largest first) then index, summed in index
+/// order; and how many that was. `colour` answers an index; indexes are in
+/// pixel order.
+pub(crate) fn haziest_mean(
+    mut listed: Vec<(u32, usize)>,
+    take: usize,
+    colour: impl Fn(usize) -> [f32; 3],
+) -> ([f32; 3], usize) {
+    let rank = |a: &(u32, usize), b: &(u32, usize)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+    if take < listed.len() {
+        listed.select_nth_unstable_by(take, rank);
+        listed.truncate(take);
+    }
+    listed.sort_unstable_by_key(|&(_, i)| i);
+    let mut sum = [0f64; 3];
+    for &(_, i) in &listed {
+        for (s, v) in sum.iter_mut().zip(colour(i)) {
+            *s += v as f64;
+        }
+    }
+    let count = listed.len().max(1) as f64;
+    (sum.map(|s| (s / count) as f32), listed.len())
+}
+
+/// A `u32` that orders like the float it came from (negative below positive),
+/// with one zero: the minima that make a dark channel may answer either zero,
+/// so both have `+0.0`'s key. `dehaze.wgsl`'s `light_key`.
 #[inline]
-fn order_key(v: f32) -> u32 {
-    let b = v.to_bits();
+pub(crate) fn order_key(v: f32) -> u32 {
+    let b = if v == 0.0 { 0 } else { v.to_bits() };
     if b & 0x8000_0000 != 0 {
         !b
     } else {
@@ -3509,10 +3502,11 @@ mod tests {
 
     #[test]
     fn the_order_key_orders_like_the_floats() {
-        let vals = [-3.0f32, -0.5, -0.0, 0.0, 1e-8, 0.5, 1.0, 7.0];
+        let vals = [-3.0f32, -0.5, -1e-40, 0.0, 1e-40, 1e-8, 0.5, 1.0, 7.0];
         for pair in vals.windows(2) {
             assert!(order_key(pair[0]) < order_key(pair[1]), "{pair:?}");
         }
+        assert_eq!(order_key(-0.0), order_key(0.0));
     }
 
     #[test]

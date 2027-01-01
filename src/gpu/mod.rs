@@ -311,6 +311,13 @@ pub(crate) enum Kernel {
     ChannelPlane,
     DehazeRecover,
     DehazeVeil,
+    /// The atmospheric light's candidates (`dehaze.wgsl`): the dark channel,
+    /// its patch minimum's histogram, the cut's bucket, and the pixels at or
+    /// above it listed.
+    LightDark,
+    LightHist,
+    LightCut,
+    LightList,
     /// Tone's local Laplacian base (Pass 118b, `laplacian.wgsl`): the
     /// stage's luma into a plane, its range, a plane filled, a level's
     /// remap, REDUCE across and down, EXPAND across and down (the down pass
@@ -352,7 +359,7 @@ pub(crate) enum Kernel {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl Kernel {
     /// Every kernel, in the order the device compiles them.
-    pub(crate) const ALL: [Kernel; 78] = [
+    pub(crate) const ALL: [Kernel; 82] = [
         Kernel::SpaceMove,
         Kernel::Primary,
         Kernel::Tone,
@@ -396,6 +403,10 @@ impl Kernel {
         Kernel::ChannelPlane,
         Kernel::DehazeRecover,
         Kernel::DehazeVeil,
+        Kernel::LightDark,
+        Kernel::LightHist,
+        Kernel::LightCut,
+        Kernel::LightList,
         Kernel::LlLuma,
         Kernel::LlRange,
         Kernel::LlFill,
@@ -499,6 +510,10 @@ impl Kernel {
             | Kernel::SignedLuma
             | Kernel::SmoothField => Way::Pixel(Touch::Writes),
             Kernel::ZeroWords
+            | Kernel::LightDark
+            | Kernel::LightHist
+            | Kernel::LightCut
+            | Kernel::LightList
             | Kernel::BoxRuns
             | Kernel::MinBlocks
             | Kernel::MinOut
@@ -575,6 +590,10 @@ impl Kernel {
             Kernel::ChannelPlane => "channel_plane",
             Kernel::DehazeRecover => "dehaze_recover",
             Kernel::DehazeVeil => "dehaze_veil",
+            Kernel::LightDark => "light_dark",
+            Kernel::LightHist => "light_hist",
+            Kernel::LightCut => "light_cut",
+            Kernel::LightList => "light_list",
             Kernel::LlLuma => "ll_luma",
             Kernel::LlRange => "ll_range",
             Kernel::LlFill => "ll_fill",
@@ -748,13 +767,23 @@ pub(crate) enum Scratchpad {
     Counters,
 }
 
-/// What a [`Read`] makes of what it read: the steps that go in at its
-/// place, and the line of the op it was read for, when only the reading
-/// can say it (Dehaze's light).
+/// What a [`Read`] makes of what it read.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // read by the device only
-pub(crate) struct Then {
-    pub steps: Vec<Step>,
-    pub line: Option<String>,
+pub(crate) enum Then {
+    /// The steps that go in at the read's place, and the line of the op it
+    /// was read for, when only the reading can say it (Dehaze's light).
+    Steps {
+        steps: Vec<Step>,
+        line: Option<String>,
+    },
+    /// What was read could not say it: another read at the same place, as a
+    /// [`Read`]'s fields.
+    Again {
+        from: Scratchpad,
+        at: u64,
+        len: u64,
+        then: ThenFn,
+    },
 }
 
 /// A [`Read`]'s continuation.
@@ -763,9 +792,10 @@ pub(crate) type ThenFn = Box<dyn FnOnce(&[u32]) -> Result<Then, PixlError> + Sen
 /// A pause in a render: before `steps[before]`, submit what is queued,
 /// wait, read `len` elements of `from` from element `at` (as `u32`;
 /// `f32::from_bits` for floats), and run the steps `then` makes of them
-/// there, exactly before `steps[before]`. `then`'s steps don't pause again
-/// and fit the program's scratch; its line, if any, replaces the report's
-/// line at `op` (`layers[l].stages[s].ops[o]`).
+/// there, exactly before `steps[before]`, or read again there
+/// ([`Then::Again`]). The steps don't pause and fit the program's scratch;
+/// their line, if any, replaces the report's line at `op`
+/// (`layers[l].stages[s].ops[o]`).
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // read by the device only
 pub(crate) struct Read {
     pub before: usize,
@@ -1002,14 +1032,32 @@ fn tone_words(
     )
 }
 
-/// A Dehaze's pause: before `before`, the working buffer (the op's input)
-/// read back, the light measured on it as the CPU measures it, and the
-/// op's steps planned from that light; on the whole frame the light is
-/// kept in the run's record ([`crate::held`]). A region that measures holds only its
-/// part, as on the CPU, and keeps nothing.
+/// `words` hold the `want` a read asked for.
+fn read_held(words: &[u32], want: u64, field: &str) -> Result<(), PixlError> {
+    match words.len() as u64 == want {
+        true => Ok(()),
+        false => Err(PixlError::Invariant {
+            stage: "grade (gpu)".to_string(),
+            detail: format!(
+                "{field}: the readback held {} words, {want} were asked for",
+                words.len()
+            ),
+        }),
+    }
+}
+
+/// A Dehaze's pause: before `before`, the device's list of the pixels its
+/// light can be made of ([`dehaze::light`]) read back, the light chosen from
+/// them by the CPU's own code, and the op's steps planned from that light; on
+/// the whole frame the light is kept in the run's record ([`crate::held`]). A
+/// region that measures holds only its part, as on the CPU, and keeps
+/// nothing. Where more pixels reach the cut than the list holds (a flat sky),
+/// the working buffer (the op's input) is read back instead and measured
+/// whole.
 #[allow(clippy::too_many_arguments)]
 fn dehaze_read(
     d: crate::color::grade::Dehaze,
+    light: &dehaze::Light,
     before: usize,
     op: (usize, usize, usize),
     window: &crate::framing::Window,
@@ -1020,36 +1068,20 @@ fn dehaze_read(
     let window = *window;
     let whole = (window.width, window.height) == (window.frame_width, window.frame_height);
     let (w, h) = (window.width as usize, window.height as usize);
-    let len = (w as u64) * (h as u64) * 3;
+    let picture = (w as u64) * (h as u64) * 3;
+    let (take, cap) = (light.take, light.cap);
+    let list = (dehaze::LIGHT_HEAD + dehaze::LIGHT_ENTRY * cap) as u64;
     let made = held.made.clone();
     let threads = held.threads;
-    let then: ThenFn = Box::new(move |words: &[u32]| {
-        if words.len() as u64 != len {
-            return Err(PixlError::Invariant {
-                stage: "grade (gpu)".to_string(),
-                detail: format!(
-                    "{field}: the readback held {} samples, the rectangle {len}",
-                    words.len()
-                ),
-            });
-        }
-        let buf: Vec<f32> = words.iter().map(|&v| f32::from_bits(v)).collect();
-        let r = dehaze::radius_px(&d, &window);
-        let (a, taken) = crate::color::detail::dehaze_light(&buf, w, h, r, threads);
-        drop(buf);
-        let planned = dehaze::plan(
-            &d,
-            a,
-            &format!("from the {taken} haziest px, measured on the CPU"),
-            &window,
-            luma,
-            &field,
-        )?;
+    let r = dehaze::radius_px(&d, &window);
+    let path = field.clone();
+    let lit = move |a: [f32; 3], from: String| -> Result<Then, PixlError> {
+        let planned = dehaze::plan(&d, a, &from, &window, luma, &path)?;
         if whole {
             made.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(crate::held::HeldEntry {
-                    path: field,
+                    path,
                     frame: (window.frame_width, window.frame_height),
                     value: crate::held::Held::Dehaze {
                         radius_px: r,
@@ -1057,16 +1089,58 @@ fn dehaze_read(
                     },
                 });
         }
-        Ok(Then {
+        Ok(Then::Steps {
             steps: planned.steps,
             line: Some(planned.line),
         })
+    };
+    let then: ThenFn = Box::new(move |words: &[u32]| {
+        read_held(words, list, &field)?;
+        let count = words[1] as usize;
+        if count > cap {
+            return Ok(Then::Again {
+                from: Scratchpad::Working,
+                at: 0,
+                len: picture,
+                then: Box::new(move |words: &[u32]| {
+                    read_held(words, picture, &field)?;
+                    let buf: Vec<f32> = words.iter().map(|&v| f32::from_bits(v)).collect();
+                    let (a, taken) = crate::color::detail::dehaze_light(&buf, w, h, r, threads);
+                    drop(buf);
+                    lit(
+                        a,
+                        format!(
+                            "from the {taken} haziest px, measured on the CPU from the whole picture read back ({count} px reach the cut, past the device's list of {cap})"
+                        ),
+                    )
+                }),
+            });
+        }
+        // The list in pixel order, so an entry's place ranks and sums as its
+        // pixel does.
+        let mut listed = words[dehaze::LIGHT_HEAD..][..dehaze::LIGHT_ENTRY * count]
+            .as_chunks::<{ dehaze::LIGHT_ENTRY }>()
+            .0
+            .to_vec();
+        listed.sort_unstable_by_key(|e| e[0]);
+        let keys = listed.iter().enumerate().map(|(i, e)| (e[1], i)).collect();
+        let (a, taken) = crate::color::detail::haziest_mean(keys, take, |i| {
+            let [_, _, r, g, b] = listed[i];
+            [r, g, b].map(f32::from_bits)
+        });
+        lit(
+            a,
+            format!(
+                "from the {taken} haziest px, measured on the CPU from the {count} the device listed ({} KiB read back)",
+                (list * 4).div_ceil(1024)
+            ),
+        )
     });
     Ok(Read {
         before,
-        from: Scratchpad::Working,
+        from: Scratchpad::Words,
         at: 0,
-        len,
+        len: list,
         op: Some(op),
         then,
     })
@@ -1640,11 +1714,31 @@ mod tests {
         })
     }
 
-    /// Pass 116e: a Dehaze without held pauses at its input (after the
-    /// guard's mark and the ops before it), measures there and plans its
-    /// steps from the light, keeping it on the whole frame only; with its
-    /// light held it plans the steps at once; at amount 0 nothing, and a
-    /// negative amount is the veil alone.
+    /// The words a light's read holds (`len` of them) for a device that
+    /// listed `listed` (`index`, dark value, colour) and counted `count`.
+    fn light_list(len: u64, count: u32, listed: &[(u32, f32, [f32; 3])]) -> Vec<u32> {
+        let mut words = vec![0, count];
+        for &(i, dark, rgb) in listed {
+            words.extend([i, crate::color::detail::order_key(dark)]);
+            words.extend(rgb.map(f32::to_bits));
+        }
+        words.resize(len as usize, 0);
+        words
+    }
+
+    fn planned_by(then: ThenFn, words: &[u32]) -> (Vec<Step>, String) {
+        let Then::Steps { steps, line } = then(words).unwrap() else {
+            panic!("the light is measured");
+        };
+        (steps, line.unwrap_or_default())
+    }
+
+    /// Pass 116e: a Dehaze without held lists its light's candidates and
+    /// pauses after them (after the guard's mark and the ops before it),
+    /// chooses from the list and plans its steps from the light, keeping it
+    /// on the whole frame only; a list past its length reads the picture;
+    /// with its light held it plans the steps at once; at amount 0 nothing,
+    /// and a negative amount is the veil alone.
     #[test]
     fn dehaze_pauses_to_measure_or_runs_from_its_held_light() {
         let (w, h) = (64u32, 48u32);
@@ -1659,31 +1753,61 @@ mod tests {
         let kernels = |steps: &[Step]| steps.iter().map(|s| s.kernel).collect::<Vec<_>>();
         assert_eq!(
             kernels(&program.steps),
-            [Kernel::GuardMark, Kernel::Primary, Kernel::GuardStep]
+            [
+                Kernel::GuardMark,
+                Kernel::Primary,
+                Kernel::ZeroWords,
+                Kernel::ZeroWords,
+                Kernel::LightDark,
+                Kernel::MinBlocks,
+                Kernel::MinOut,
+                Kernel::MinBlocks,
+                Kernel::MinOut,
+                Kernel::LightHist,
+                Kernel::LightCut,
+                Kernel::LightList,
+                Kernel::GuardStep
+            ]
         );
         assert_eq!(program.reads.len(), 1);
         assert!(program.planes >= 3 * u64::from(w * h));
         let read = program.reads.into_iter().next().unwrap();
+        // The picture is smaller than the list's floor: it lists all of it.
+        let len = 2 + 5 * u64::from(w * h);
         assert_eq!(
-            (read.before, read.op, read.len),
-            (2, Some((0, 0, 1)), u64::from(w * h * 3))
+            (read.before, read.from, read.op, read.len),
+            (12, Scratchpad::Words, Some((0, 0, 1)), len)
         );
+        assert!(program.words > len);
         assert!(report.layers[0].stages[0].ops[1].contains("readback"));
-        // A picture with haze in it: brighter, flatter toward the top.
-        let words: Vec<u32> = (0..w * h * 3)
-            .map(|i| {
-                let y = (i / 3 / w) as f32 / h as f32;
-                (0.2 + 0.6 * (1.0 - y) + 0.01 * (i % 7) as f32).to_bits()
-            })
-            .collect();
-        let then = (read.then)(&words).unwrap();
-        let k = kernels(&then.steps);
+        // 3072 px take 4: of five with one dark value, the four lowest
+        // indices, whatever order the device listed them in.
+        let listed = [9u32, 2, 3000, 40, 7].map(|i| {
+            let v = 0.25 + i as f32 / 8000.0;
+            (i, 0.5, [v, v + 0.1, v + 0.2])
+        });
+        let (steps, line) = planned_by(read.then, &light_list(len, 5, &listed));
+        let k = kernels(&steps);
         assert_eq!(k.first(), Some(&Kernel::DehazeDark));
         assert_eq!(k.last(), Some(&Kernel::DehazeRecover));
-        assert!(then.line.unwrap().contains("measured on the CPU"));
+        assert!(line.contains("measured on the CPU"));
+        let mean = |c: usize| {
+            let sum: f64 = [2u32, 7, 9, 40]
+                .iter()
+                .map(|&i| {
+                    let v = 0.25 + i as f32 / 8000.0;
+                    f64::from([v, v + 0.1, v + 0.2][c])
+                })
+                .sum();
+            (sum / 4.0) as f32
+        };
         let made = ctx.made.lock().unwrap().clone();
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].path, "grade.layers[0].stages[0].ops[1]");
+        let crate::held::Held::Dehaze { light, .. } = made[0].value else {
+            panic!("a Dehaze's light");
+        };
+        assert_eq!(light.map(f32::to_bits), [0, 1, 2].map(|c| mean(c).to_bits()));
 
         // The same light, held: the steps at once, the same ones.
         let held = crate::held::HeldMeasurements::new(made);
@@ -1697,7 +1821,8 @@ mod tests {
         assert_eq!(kernels(&program.steps)[2..program.steps.len() - 1], k[..]);
         assert!(report.layers[0].stages[0].ops[1].contains(") held,"));
 
-        // A region measures its own part and keeps nothing.
+        // A region measures its own part and keeps nothing; where more
+        // pixels reach the cut than the list holds, from the part read back.
         let part = crate::framing::Window {
             x: 8,
             y: 4,
@@ -1708,8 +1833,18 @@ mod tests {
         let ctx = HeldCtx::off();
         let (program, _) = plan_grade_held(&plan, &part, GuardSums::DoubleSingle, &ctx).unwrap();
         let read = program.reads.into_iter().next().unwrap();
-        let words: Vec<u32> = vec![0.5f32.to_bits(); 32 * 20 * 3];
-        (read.then)(&words).unwrap();
+        let Then::Again {
+            from,
+            at,
+            len,
+            then,
+        } = (read.then)(&light_list(read.len, 32 * 20 + 1, &[])).unwrap()
+        else {
+            panic!("the picture is read");
+        };
+        assert_eq!((from, at, len), (Scratchpad::Working, 0, 32 * 20 * 3));
+        let (_, line) = planned_by(then, &vec![0.5f32.to_bits(); 32 * 20 * 3]);
+        assert!(line.contains("whole picture read back"));
         assert!(ctx.made.lock().unwrap().is_empty());
 
         // Amount 0: nothing; a negative amount: the veil.
@@ -1722,8 +1857,9 @@ mod tests {
                 assert!(program.steps.is_empty() && program.reads.is_empty());
             } else {
                 let read = program.reads.into_iter().next().unwrap();
-                let then = (read.then)(&vec![0.5f32.to_bits(); (w * h * 3) as usize]).unwrap();
-                assert_eq!(kernels(&then.steps), want);
+                let listed = [(0, 0.5, [0.5; 3])];
+                let (steps, _) = planned_by(read.then, &light_list(read.len, 1, &listed));
+                assert_eq!(kernels(&steps), want);
             }
         }
     }
@@ -2132,7 +2268,7 @@ mod tests {
             len: 2,
             op: None,
             then: Box::new(|_| {
-                Ok(Then {
+                Ok(Then::Steps {
                     steps: Vec::new(),
                     line: None,
                 })

@@ -408,7 +408,7 @@ pub(crate) fn headroom_ceiling(h: &HeadroomCeiling, cx: &GpuCx) -> Result<GpuKer
                         let peak = peak_of(w);
                         let ceiling = master::ceiling_nits(stated_ceiling, peak);
                         let limit = master::ceiling_limit(peak, ceiling);
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: vec![hold_step(pixels, &limit, rec2020)?],
                             line: Some(format!("peak {peak} cd/m² (measured), ceiling {ceiling}")),
                         })
@@ -455,7 +455,7 @@ pub(crate) fn display_tone_map(d: &DisplayToneMap, cx: &GpuCx) -> Result<GpuKern
                     steps.push(guard_clip(pixels));
                     let then: ThenFn = Box::new(move |w: &[u32]| {
                         let peak = peak_of(w);
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: hold(peak)?,
                             line: Some(format!("from {peak} cd/m² (measured)")),
                         })
@@ -551,7 +551,7 @@ pub(crate) fn gamut_compression(g: &GamutCompression, cx: &GpuCx) -> Result<GpuK
                         let reach = master::nearest_rank(&bins_of(w), master::REACH_PERCENTILE)
                             .map_or(1.0, master::reach_of_bin)
                             as f32;
-                        Ok(Then {
+                        Ok(Then::Steps {
                             steps: compress_steps(pixels, target, f64::from(reach))?,
                             line: Some(format!("reach {reach} (measured)")),
                         })

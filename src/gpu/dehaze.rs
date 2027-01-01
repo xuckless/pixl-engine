@@ -1,11 +1,12 @@
 //! Dehaze on the device (Pass 116e, part 2): `detail::dehaze_held` with its
 //! atmospheric light given, planned as the device's steps (`dehaze.wgsl`).
-//! The light is held ([`crate::held`]) or measured on the CPU from a
-//! readback of the op's input; either way the arithmetic after it is the
-//! CPU's, transcribed, and the box means are the CPU's exactly (integer
-//! sums; the tests below emulate them in Rust's `u32`).
+//! The light is held ([`crate::held`]) or measured: the device lists the
+//! pixels it can be made of ([`light`]) and the CPU reads only those back and
+//! chooses. Either way the arithmetic after it is the CPU's, transcribed, and
+//! the box means are the CPU's exactly (integer sums; the tests below emulate
+//! them in Rust's `u32`).
 
-use super::{Kernel, Step};
+use super::{Kernel, Step, spec, with_count};
 use crate::color::detail::{
     self, DEHAZE_EPSILON, DEHAZE_GUIDE_SCALE, DEHAZE_KNEE, DEHAZE_MIN_LIGHT, DEHAZE_OMEGA,
     DEHAZE_T0, DEHAZE_VEIL,
@@ -32,6 +33,131 @@ pub(crate) fn radius_px(d: &Dehaze, window: &Window) -> usize {
 pub(crate) fn planes_for(d: &Dehaze, window: &Window) -> u64 {
     let n = u64::from(window.width) * u64::from(window.height);
     3 * n + guided_planes(guide_radius(d, window), window)
+}
+
+/// The u32 scratch `light_cut` and `light_list` share (`dehaze.wgsl`): the
+/// cut's bucket, how many pixels reach it, then the list, `LIGHT_ENTRY`
+/// words a pixel (its index, its key, r, g, b).
+pub(crate) const LIGHT_HEAD: usize = 2;
+pub(crate) const LIGHT_ENTRY: usize = 5;
+/// The fewest entries the device's list holds where the picture has them.
+const LIGHT_FLOOR: usize = 1 << 16;
+
+/// The device's half of measuring the atmospheric light: its steps, which
+/// leave the pixels at or above the cut listed, and what their pause reads.
+pub(crate) struct Light {
+    pub steps: Vec<Step>,
+    /// How many pixels the light is the mean of.
+    pub take: usize,
+    /// How many entries the list holds.
+    pub cap: usize,
+    /// The u32 scratch the steps use.
+    pub words: u64,
+}
+
+/// `len` words a kernel addresses, or the render's rectangle is refused.
+fn addressed(len: u64) -> Result<u32, PixlError> {
+    u32::try_from(len).map_err(|_| {
+        PixlError::invalid(
+            "region",
+            "Dehaze's planes on this rectangle are past what a GPU word addresses; render a smaller frame",
+        )
+    })
+}
+
+/// The steps that list, from the working buffer, every pixel the light of
+/// `d` over `window` can be made of: `detail::atmospheric_light`'s dark
+/// channel, patch minimum and histogram of keys, all in integers or exact
+/// minima. The list holds four times what the light takes, and at least
+/// `LIGHT_FLOOR` (no more than the picture).
+pub(crate) fn light(d: &Dehaze, window: &Window) -> Result<Light, PixlError> {
+    let (w, h) = (window.width as usize, window.height as usize);
+    // The three planes of the rectangle the patch minimum works in.
+    addressed(3 * u64::from(window.width) * u64::from(window.height))?;
+    let n = w * h;
+    let take = detail::haziest_count(n);
+    let cap = take.saturating_mul(4).max(LIGHT_FLOOR).min(n);
+    let list = LIGHT_HEAD + LIGHT_ENTRY * cap;
+    // The histogram past the list: 256 bins of a key's top 8 bits, then
+    // 65536 of its top 16.
+    let (heads, bins) = (list, list + 256);
+    let u = |v: usize| v as u32;
+    let (n, pt) = (u(n), 0);
+    let zero = |count: u32, at: usize| -> Result<Step, PixlError> {
+        Ok(Step {
+            kernel: Kernel::ZeroWords,
+            words: with_count(count, spec::ZERO_WORDS.pack().u("at", u(at)))?,
+        })
+    };
+    let mut steps = vec![
+        zero(1, 1)?,
+        zero(256 + (1 << 16), heads)?,
+        Step {
+            kernel: Kernel::LightDark,
+            words: vec![n, pt],
+        },
+    ];
+    patch_min(&mut steps, (w, h), radius_px(d, window), n);
+    steps.extend([
+        Step {
+            kernel: Kernel::LightHist,
+            words: vec![n, pt, u(heads), u(bins)],
+        },
+        Step {
+            kernel: Kernel::LightCut,
+            words: vec![1, u(heads), u(bins), u(take)],
+        },
+        Step {
+            kernel: Kernel::LightList,
+            words: vec![n, pt, u(cap)],
+        },
+    ]);
+    Ok(Light {
+        steps,
+        take,
+        cap,
+        words: (bins + (1 << 16)) as u64,
+    })
+}
+
+/// The minimum over a patch of radius `r` of the `w × h` plane at 0, rows
+/// then columns, in place through the block minima in the two planes of `n`
+/// after it (`min_blocks`, `min_out`).
+fn patch_min(steps: &mut Vec<Step>, (w, h): (usize, usize), r: usize, n: u32) {
+    let u = |v: usize| v as u32;
+    let (pt, pl, ps) = (0, n, 2 * n);
+    let k = 2 * r + 1;
+    for (len, lines, line_step, along) in [(w, h, w, 1), (h, w, 1, w)] {
+        steps.push(Step {
+            kernel: Kernel::MinBlocks,
+            words: vec![
+                u(lines * len.div_ceil(k)),
+                pt,
+                pl,
+                ps,
+                u(len),
+                u(lines),
+                u(line_step),
+                u(along),
+                u(k),
+            ],
+        });
+        steps.push(Step {
+            kernel: Kernel::MinOut,
+            words: vec![
+                n,
+                pl,
+                ps,
+                pt,
+                u(len),
+                u(lines),
+                u(line_step),
+                u(along),
+                u(r),
+                u(k),
+            ],
+        });
+    }
 }
 
 /// The radius of the filter that refines the transmission.
@@ -278,13 +404,7 @@ pub(crate) fn plan(
     let (s, coarse) = detail::fast_guided_geometry(rg);
     counts(rg, window, field)?;
     let total = planes_for(d, window);
-    if total > u64::from(u32::MAX) {
-        return Err(PixlError::invalid(
-            "region",
-            "Dehaze's planes on this rectangle are past what a GPU word addresses; render a smaller frame",
-        ));
-    }
-    let u = |v: usize| v as u32;
+    addressed(total)?;
     let (pt, pl, ps) = (0, n, 2 * n);
     let mut steps = Vec::new();
     // The raw transmission: the dark channel of I / Y_A, its minimum over
@@ -293,40 +413,9 @@ pub(crate) fn plan(
         kernel: Kernel::DehazeDark,
         words: vec![n, pt, (1.0 / ya).to_bits()],
     });
-    // Its minimum over the patch, rows then columns, in place through the
-    // block minima in L and S (free until the guide is made).
-    let k = 2 * r + 1;
-    for (len, lines, line_step, along) in [(w, h, w, 1), (h, w, 1, w)] {
-        steps.push(Step {
-            kernel: Kernel::MinBlocks,
-            words: vec![
-                u(lines * len.div_ceil(k)),
-                pt,
-                pl,
-                ps,
-                u(len),
-                u(lines),
-                u(line_step),
-                u(along),
-                u(k),
-            ],
-        });
-        steps.push(Step {
-            kernel: Kernel::MinOut,
-            words: vec![
-                n,
-                pl,
-                ps,
-                pt,
-                u(len),
-                u(lines),
-                u(line_step),
-                u(along),
-                u(r),
-                u(k),
-            ],
-        });
-    }
+    // Its minimum over the patch, through L and S (free until the guide is
+    // made).
+    patch_min(&mut steps, (w, h), r, n);
     steps.push(Step {
         kernel: Kernel::DehazeT,
         words: vec![n, pt, DEHAZE_OMEGA.to_bits()],
@@ -567,6 +656,36 @@ mod tests {
         box_pass(&scratch, plane, h, w, 1, w, r);
     }
 
+    fn light_key(b: u32) -> u32 {
+        let z = if b == 0x8000_0000 { 0 } else { b };
+        if z & 0x8000_0000 != 0 {
+            !z
+        } else {
+            z | 0x8000_0000
+        }
+    }
+
+    fn exact_min(a: f32, b: f32) -> f32 {
+        if light_key(b.to_bits()) < light_key(a.to_bits()) {
+            b
+        } else {
+            a
+        }
+    }
+
+    /// The device's keys are the CPU's, on every kind of sample, and one of
+    /// either zero.
+    #[test]
+    fn the_devices_keys_are_the_cpus() {
+        let mut s = 5u64;
+        for v in (0..100_000)
+            .map(|_| sample(&mut s))
+            .chain([0.0, -0.0, f32::MIN_POSITIVE, -f32::MIN_POSITIVE])
+        {
+            assert_eq!(light_key(v.to_bits()), detail::order_key(v), "{v:e}");
+        }
+    }
+
     /// One pass of the device's patch minimum, as `min_blocks` and
     /// `min_out` run it.
     fn min_pass(t: &mut [f32], len: usize, lines: usize, line_step: usize, along: usize, r: usize) {
@@ -579,13 +698,13 @@ mod tests {
                 let mut m = t[base + first * along];
                 g[base + first * along] = m;
                 for i in first + 1..=last {
-                    m = m.min(t[base + i * along]);
+                    m = exact_min(m, t[base + i * along]);
                     g[base + i * along] = m;
                 }
                 m = t[base + last * along];
                 h[base + last * along] = m;
                 for i in (first + 1..=last).rev() {
-                    m = m.min(t[base + (i - 1) * along]);
+                    m = exact_min(m, t[base + (i - 1) * along]);
                     h[base + (i - 1) * along] = m;
                 }
             }
@@ -594,7 +713,7 @@ mod tests {
             let (i, base) = (tt / lines, (tt % lines) * line_step);
             let (a, b) = (i.saturating_sub(r), (i + r).min(len - 1));
             t[base + i * along] = if a / k != b / k {
-                h[base + a * along].min(g[base + b * along])
+                exact_min(h[base + a * along], g[base + b * along])
             } else if a.is_multiple_of(k) {
                 g[base + b * along]
             } else {
@@ -716,12 +835,9 @@ mod tests {
                 .iter()
                 .zip(&dev)
                 // Equal values, not bits: the minimum of +0 and −0 may be
-                // either (f32::min and WGSL's min leave it open), and that
-                // can't reach an output. The device's only use of the
-                // minimum is `dehaze_t`'s `1 − ω·m`: ω·(±0) is ±0, and
-                // 1 − (±0) is exactly 1 either way, so t̃'s bits, and
-                // everything after them, are the same. (The light is
-                // measured on the CPU, from its own minimum.)
+                // either (f32::min leaves it open), and that can't reach an
+                // output. `dehaze_t`'s `1 − ω·m` is exactly 1 for either,
+                // and the light's keys give both zeros one key.
                 .filter(|(c, d)| c != d)
                 .count();
             assert_eq!(apart, 0, "{w}×{h} r {r}: {apart} apart");

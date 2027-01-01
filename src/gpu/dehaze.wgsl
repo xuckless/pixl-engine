@@ -12,6 +12,107 @@
 // whole window. The CPU's own last step (an f64 product rounded to f32) is
 // the correctly rounded mean but within about 2^-29 of a tie.
 
+// ── The atmospheric light's candidates ───────────────────────────────────────
+//
+// `detail::atmospheric_light` up to the choosing, which the CPU does over what
+// is listed here. The dark channel and its patch minimum are exact minima by
+// key (`exact_min`), so no float arithmetic, flush or fast math touches a key
+// (item 83). No NaN reaches them: every written sample is a number.
+//
+// The u32 scratch: the cut's bucket at 0, how many pixels reach it at 1, the
+// list from 2 (five words a pixel: index, key, r, g, b), then the histograms.
+
+// `detail::order_key`, from the float's bits: a `u32` that orders like the
+// float, one key for both zeros.
+fn light_key(b: u32) -> u32 {
+    let z = select(b, 0u, b == 0x80000000u);
+    return select(z | 0x80000000u, ~z, (z & 0x80000000u) != 0u);
+}
+
+// The smaller of two samples by key: one of the two, bit for bit.
+fn exact_min(a: f32, b: f32) -> f32 {
+    return select(a, b, light_key(bitcast<u32>(b)) < light_key(bitcast<u32>(a)));
+}
+
+// Each pixel's smallest channel. p: [n, T].
+@compute @workgroup_size(256)
+fn light_dark(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let c = 3u * i;
+    planes[p[1] + i] = exact_min(exact_min(px[c], px[c + 1u]), px[c + 2u]);
+}
+
+// The patch minimum's keys counted by their top 8 and top 16 bits.
+// p: [n, T, heads, bins].
+@compute @workgroup_size(256)
+fn light_hist(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let key = light_key(bitcast<u32>(planes[p[1] + i]));
+    atomicAdd(&words[p[2] + (key >> 24u)], 1u);
+    atomicAdd(&words[p[3] + (key >> 16u)], 1u);
+}
+
+// The bucket of the top 16 bits the cut falls in: the highest from which
+// `take` pixels are at or above, found in its top 8 bits first.
+// p: [1, heads, bins, take].
+@compute @workgroup_size(256)
+fn light_cut(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    if (pixel_index(gid, groups) >= p[0]) {
+        return;
+    }
+    var above = 0u;
+    var head = 255u;
+    for (; head > 0u; head--) {
+        let n = atomicLoad(&words[p[1] + head]);
+        if (above + n >= p[3]) {
+            break;
+        }
+        above += n;
+    }
+    var bucket = head * 256u + 255u;
+    for (; bucket > head * 256u; bucket--) {
+        let n = atomicLoad(&words[p[2] + bucket]);
+        if (above + n >= p[3]) {
+            break;
+        }
+        above += n;
+    }
+    atomicStore(&words[0], bucket);
+}
+
+// Every pixel at or above the cut's bucket, counted and, while the list
+// holds, listed with its colour's bits, in whatever order the threads come.
+// p: [n, T, cap].
+@compute @workgroup_size(256)
+fn light_list(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = pixel_index(gid, groups);
+    if (i >= p[0]) {
+        return;
+    }
+    let key = light_key(bitcast<u32>(planes[p[1] + i]));
+    if ((key >> 16u) < atomicLoad(&words[0])) {
+        return;
+    }
+    let place = atomicAdd(&words[1], 1u);
+    if (place >= p[2]) {
+        return;
+    }
+    let at = 2u + 5u * place;
+    atomicStore(&words[at], i);
+    atomicStore(&words[at + 1u], key);
+    for (var c = 0u; c < 3u; c++) {
+        atomicStore(&words[at + 2u + c], bitcast<u32>(px[3u * i + c]));
+    }
+}
+
+// ── The fixed-point sums ─────────────────────────────────────────────────────
+
 // `a + b`.
 fn i96_add(a: vec3<u32>, b: vec3<u32>) -> vec3<u32> {
     let lo = a.x + b.x;
@@ -243,8 +344,8 @@ fn dehaze_dark(i: u32) {
 // spans at most two blocks: one, from its start, is `g` at its end; two
 // are `h` at its start with `g` at its end. A window the line clips is
 // shorter, inside one block, and starts at the block's start (the line's
-// first) or ends at its end (the line's last). Minima are exact in any
-// order, so the CPU's, bit for bit.
+// first) or ends at its end (the line's last). Minima by key (`exact_min`)
+// are exact in any order, so the CPU's, bit for bit (but for which zero).
 // p: [lines · blocks, src, g, h, len, lines, line_step, along, k].
 @compute @workgroup_size(256)
 fn min_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
@@ -263,13 +364,13 @@ fn min_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var m = planes[p[1] + base + first * along];
     planes[p[2] + base + first * along] = m;
     for (var i = first + 1u; i <= last; i++) {
-        m = min(m, planes[p[1] + base + i * along]);
+        m = exact_min(m, planes[p[1] + base + i * along]);
         planes[p[2] + base + i * along] = m;
     }
     m = planes[p[1] + base + last * along];
     planes[p[3] + base + last * along] = m;
     for (var i = last; i > first; i--) {
-        m = min(m, planes[p[1] + base + (i - 1u) * along]);
+        m = exact_min(m, planes[p[1] + base + (i - 1u) * along]);
         planes[p[3] + base + (i - 1u) * along] = m;
     }
 }
@@ -292,7 +393,7 @@ fn min_out(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let b = min(i + r, len - 1u);
     var m: f32;
     if (a / k != b / k) {
-        m = min(planes[p[2] + base + a * along], planes[p[1] + base + b * along]);
+        m = exact_min(planes[p[2] + base + a * along], planes[p[1] + base + b * along]);
     } else if (a % k == 0u) {
         m = planes[p[1] + base + b * along];
     } else {

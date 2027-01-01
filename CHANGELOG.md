@@ -50,6 +50,7 @@
   frames: the lower track of a timeline is not decoded.
 * **GPU blurs cost the same at any radius:** a feather and dehaze's means slide a sum. A
   GPU feather is now the CPU's bit for bit.
+* **Dehaze on the GPU reads back the pixels it measures, not the picture.**
 * **GPU layers** hold six weights an axis where nothing is made smaller.
 * **GPU memory:** a render reuses its buffers by size, and an upload neither submits nor
   copies twice.
