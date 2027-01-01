@@ -3086,7 +3086,8 @@ fn placed_layers_hold_parity() {
             let ground = node(
                 9,
                 NodeKind::Solid(solid::Solid {
-                    rect: Rect::new(0, 0, PW, PH),
+                    // Under all of a moved picture.
+                    rect: Rect::new(-200, -200, 600, 600),
                     rgb: [0.2, 0.3, 0.4],
                     alpha: 1.0,
                     colour: ColourState {
