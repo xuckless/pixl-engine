@@ -113,6 +113,7 @@ use crate::color::mask::{Feather, FeatherEdge, FillRule, MaskBounds, Point, Refi
 use crate::color::{mask_raster, mask_run};
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::RenderCache;
 
 /// The steps, and the space they blend and solve in.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1725,6 +1726,7 @@ impl RetouchPlan {
         threads: usize,
         cancel: Cancel,
         sessions: Sessions,
+        cache: Option<&RenderCache>,
     ) -> Result<RetouchStepReport, PixlError> {
         let step = self
             .geometry
@@ -1741,7 +1743,7 @@ impl RetouchPlan {
         };
         let moves = self.models.get(k).and_then(Option::as_ref);
         run_step(
-            buf, ch, &window, self, step, moves, threads, cancel, sessions,
+            buf, ch, &window, self, step, moves, threads, cancel, sessions, cache,
         )
     }
 }
@@ -1845,6 +1847,7 @@ pub(crate) fn run(
     threads: usize,
     cancel: Cancel,
     sessions: Sessions,
+    cache: Option<&RenderCache>,
 ) -> Result<(RetouchReport, Option<Vec<f32>>), PixlError> {
     let plan = stage.plan;
     let mut kept = None;
@@ -1871,6 +1874,7 @@ pub(crate) fn run(
                 threads,
                 cancel,
                 sessions,
+                cache,
             )?,
         });
         if stage.keep == Some(k + 1) {
@@ -2021,6 +2025,7 @@ fn run_step(
     threads: usize,
     cancel: Cancel,
     sessions: Sessions,
+    cache: Option<&RenderCache>,
 ) -> Result<RetouchStepReport, PixlError> {
     let frame = plan.geometry.frame;
     let plane = coverage(
@@ -2153,55 +2158,50 @@ fn run_step(
                     && at_plane(x, y) > 0.0
             };
             let mut kind = vec![heal::ABSENT; bw * bh];
-            for j in 0..bh {
-                for i in 0..bw {
-                    let (x, y) = (b.x + i as u32, b.y + j as u32);
-                    kind[j * bw + i] = if inside(x, y) {
-                        heal::UNKNOWN
-                    } else {
-                        let near = (x > b.x && inside(x - 1, y))
-                            || (x + 1 < b.x + b.width && inside(x + 1, y))
-                            || (y > b.y && inside(x, y - 1))
-                            || (y + 1 < b.y + b.height && inside(x, y + 1));
-                        if near { heal::FIXED } else { heal::ABSENT }
-                    };
+            for (j, row) in kind.chunks_exact_mut(bw).enumerate() {
+                let y = b.y + j as u32;
+                for (i, k) in row.iter_mut().enumerate() {
+                    if inside(b.x + i as u32, y) {
+                        *k = heal::UNKNOWN;
+                    }
                 }
             }
-            // Destination and source over the spot and its ring, in the
-            // space: unknowns and ring cells in the box's scan order.
-            let used: Vec<usize> = (0..bw * bh).filter(|&k| kind[k] != heal::ABSENT).collect();
-            let frame_of = |k: usize| {
-                (
-                    (b.x as usize + k % bw) as i64,
-                    (b.y as usize + k / bw) as i64,
-                )
-            };
-            let mut dest_s: Vec<f32> = used
+            for j in 0..bh {
+                for i in 0..bw {
+                    let k = j * bw + i;
+                    let near = || {
+                        (i > 0 && kind[k - 1] == heal::UNKNOWN)
+                            || (i + 1 < bw && kind[k + 1] == heal::UNKNOWN)
+                            || (j > 0 && kind[k - bw] == heal::UNKNOWN)
+                            || (j + 1 < bh && kind[k + bw] == heal::UNKNOWN)
+                    };
+                    if kind[k] != heal::UNKNOWN && near() {
+                        kind[k] = heal::FIXED;
+                    }
+                }
+            }
+            // The spot and its ring, in the box's scan order: where each
+            // pixel is in the frame, its destination and source in the space.
+            let used: Vec<(u32, u32, u8)> = kind
                 .iter()
-                .flat_map(|&k| {
-                    let (x, y) = frame_of(k);
-                    let i = at_buf(x, y);
-                    &buf[i..i + ch]
-                })
-                .copied()
+                .enumerate()
+                .filter(|&(_, &kd)| kd != heal::ABSENT)
+                .map(|(k, &kd)| (b.x + (k % bw) as u32, b.y + (k / bw) as u32, kd))
                 .collect();
-            let mut src_s: Vec<f32> = used
-                .iter()
-                .flat_map(|&k| {
-                    let (x, y) = frame_of(k);
-                    let i = at_buf(x + dx, y + dy);
-                    &buf[i..i + ch]
-                })
-                .copied()
-                .collect();
+            let mut dest_s = Vec::with_capacity(used.len() * ch);
+            let mut src_s = Vec::with_capacity(used.len() * ch);
+            for &(x, y, _) in &used {
+                let (x, y) = (x as i64, y as i64);
+                let (d, s) = (at_buf(x, y), at_buf(x + dx, y + dy));
+                dest_s.extend_from_slice(&buf[d..d + ch]);
+                src_s.extend_from_slice(&buf[s..s + ch]);
+            }
             grade_run::enter_stage(space, &mut dest_s, chu, threads)?;
             grade_run::enter_stage(space, &mut src_s, chu, threads)?;
             let mut ring = Vec::new();
-            for (j, &k) in used.iter().enumerate() {
-                if kind[k] == heal::FIXED {
-                    for c in 0..ch {
-                        ring.push(dest_s[j * ch + c] as f64 - src_s[j * ch + c] as f64);
-                    }
+            for (j, _) in used.iter().enumerate().filter(|(_, u)| u.2 == heal::FIXED) {
+                for c in 0..ch {
+                    ring.push(dest_s[j * ch + c] as f64 - src_s[j * ch + c] as f64);
                 }
             }
             if ring.is_empty() {
@@ -2216,27 +2216,27 @@ fn run_step(
                 b.y == 0,
                 b.y + b.height == frame.1,
             ];
-            let solved = heal::solve(&kind, (bw, bh), edges, ch, &ring, threads, cancel)?;
-            // The healed values, the lerp, and the pixels that moved.
-            let unknown: Vec<usize> = (0..used.len())
-                .filter(|&j| kind[used[j]] == heal::UNKNOWN)
-                .collect();
-            let mut healed = Vec::with_capacity(unknown.len() * ch);
-            let mut dest_u = Vec::with_capacity(unknown.len() * ch);
-            let mut weights = Vec::with_capacity(unknown.len());
-            for (n, &j) in unknown.iter().enumerate() {
+            let solved = heal::solve(&kind, (bw, bh), edges, ch, &ring, threads, cancel, cache)?;
+            // The healed values, the lerp, and the pixels that moved. The
+            // unknowns' destinations are packed to the front of `dest_s`.
+            let unknowns = solved.m.len() / ch;
+            let mut healed = Vec::with_capacity(solved.m.len());
+            let mut weights = Vec::with_capacity(unknowns);
+            let mut at = Vec::with_capacity(unknowns);
+            for (j, &(x, y, kd)) in used.iter().enumerate() {
+                if kd != heal::UNKNOWN {
+                    continue;
+                }
+                let n = at.len();
                 for c in 0..ch {
                     healed.push((src_s[j * ch + c] as f64 + solved.m[n * ch + c]) as f32);
-                    dest_u.push(dest_s[j * ch + c]);
                 }
-                let (x, y) = frame_of(used[j]);
-                weights.push(at_plane(x as u32, y as u32));
+                dest_s.copy_within(j * ch..(j + 1) * ch, n * ch);
+                weights.push(at_plane(x, y));
+                at.push(at_buf(x as i64, y as i64));
             }
-            let (out, changed) = blend(&dest_u, &healed, &weights, ch);
-            write_back(buf, space, out, &changed, chu, threads, |n| {
-                let (x, y) = frame_of(used[unknown[n]]);
-                at_buf(x, y)
-            })?;
+            let (out, changed) = blend(&dest_s[..at.len() * ch], &healed, &weights, ch);
+            write_back(buf, space, out, &changed, chu, threads, |n| at[n])?;
             heal_report = Some(HealReport {
                 ring_pixels: (ring.len() / ch) as u64,
                 cycles: solved.cycles,

@@ -150,6 +150,7 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                     .push(Step::Kernel(cut(picture.clone(), from.clone())?));
                 let (plan, threads) = (plan.clone(), cx.threads);
                 let sessions = cx.plan.resources.model_sessions.clone();
+                let cache = cx.cache.cloned();
                 let ch = usize::from(ch);
                 work.steps.push(Step::Host(HostStep {
                     from: vec![from],
@@ -157,7 +158,9 @@ pub(crate) fn retouch(node: &Retouch, cx: &GpuCx) -> Result<GpuKernel, PixlError
                     make: Box::new(move |read, cancel| {
                         let mut px = read.into_iter().next().unwrap_or_default();
                         let sessions = Sessions::of(&sessions);
-                        let report = plan.step(n, &mut px, ch, reads, threads, cancel, sessions)?;
+                        let cache = cache.as_deref();
+                        let report =
+                            plan.step(n, &mut px, ch, reads, threads, cancel, sessions, cache)?;
                         let row = reads.width as usize * ch;
                         let x = (writes.x - reads.x) as usize * ch;
                         let made = px

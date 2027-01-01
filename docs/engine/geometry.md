@@ -248,13 +248,18 @@ the grade on the linear PixlRGB image; its reach is exact (below).
   `.radius`, `.level`, `.feather.radius`. CLI `--catchlight
   cx,cy,r[,level,feather]` after a `--pet-eye`.
 - **Heal** (`retouch/heal.rs`): `r = source + m`, `m` harmonic on `w > 0`, `m =
-  dest − source` on the 4-adjacent ring, Neumann at the frame's edge; `f64`,
-  started from a row/column interpolation of the ring, then conjugate gradients
-  (the flexible form, each channel its own α and β) preconditioned by one
-  geometric multigrid V(2,2) cycle (red-black Gauss–Seidel, mirrored after the
-  correction; a coarse cell is solved only when all four of its cells are — item
-  34) to a largest `|r|/a` of 1e-11, at most 60 cycles
-  (`HealReport { ring_pixels, cycles, residual, converged }`).
+  dest − source` on the 4-adjacent ring, Neumann at the frame's edge; started
+  from a row/column interpolation of the ring, then conjugate gradients in
+  `f64` (the flexible form, each channel its own α and β) preconditioned by one
+  geometric multigrid V(2,2) cycle in `f32`, its residual scaled by each
+  channel's largest (red-black Gauss–Seidel, mirrored after the correction; a
+  coarse cell is solved only when all four of its cells are — item 34; the
+  coarsest takes 32 sweeps), to a largest `|r|/a` of 1e-11, at most 60 cycles
+  (`HealReport { ring_pixels, cycles, residual, converged }`). Unbroken rows
+  are walked as slices. With a render cache the levels' shape is kept under
+  the spot's rasterised mask, its box and the frame's edges, so a spot moved
+  without changing them only solves; no solved value is kept, and the bits are
+  the same with or without it.
   Thread-invariant: dot products are summed over fixed blocks. One set of scoped workers
   (`par::with_team`) serves the whole solve, waiting between passes; a pass
   under 4096 cells a worker stays on the calling thread. A caller's

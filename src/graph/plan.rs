@@ -1663,6 +1663,7 @@ impl<'r> Run<'r> {
                                                     key_of(i, &stood[n], &[], None, full, false)
                                                 })
                                             })),
+                                            cache: req.cache.as_ref(),
                                         };
                                         let kind = self.kind(i);
                                         if stamps[n].is_some() {

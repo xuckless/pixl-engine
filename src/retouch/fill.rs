@@ -649,7 +649,7 @@ fn membrane(
         g.y == 0,
         g.y + g.height == level.h,
     ];
-    let solved = heal::solve(&kind, (gw, gh), edges, ch, &ring, threads, cancel)?;
+    let solved = heal::solve(&kind, (gw, gh), edges, ch, &ring, threads, cancel, None)?;
     let mut n = 0;
     for j in 0..gh {
         for i in 0..gw {
