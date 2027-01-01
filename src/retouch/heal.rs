@@ -522,7 +522,8 @@ fn multigrid<const CH: usize>(
             cancel.check("retouch")?;
             // The cycle's right-hand side: `r` over its largest.
             let largest = most.1;
-            let down = largest.map(|s| if s > 0.0 { 1.0 / s } else { 0.0 });
+            // (One so small that its inverse overflows is 0.)
+            let down = largest.map(|s| if s >= f64::MIN_POSITIVE { 1.0 / s } else { 0.0 });
             if let Some(finest) = levels.first_mut() {
                 for (f, r) in finest.f.iter_mut().zip(&r) {
                     team.max_over(f, MIN_PER_RUN, |first, run| {
