@@ -3,7 +3,7 @@
 //! values (held measurements) by node.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
 
@@ -98,6 +98,8 @@ pub struct RenderCache {
 
 struct Inner {
     map: HashMap<NodeKey, Entry>,
+    /// Every entry by its `used_at`, the least recently used first.
+    ages: BTreeMap<u64, NodeKey>,
     pins: HashMap<Uid, (Value, NodeKey)>,
     used: usize,
     tick: u64,
@@ -122,6 +124,18 @@ impl<T: ?Sized + Send + Sync> Live for Weak<T> {
 }
 
 impl Inner {
+    /// Evict the least recently used entries until `most` bytes are held.
+    fn shrink(&mut self, most: usize) {
+        while self.used > most {
+            let Some((_, oldest)) = self.ages.pop_first() else {
+                break;
+            };
+            if let Some(e) = self.map.remove(&oldest) {
+                self.used -= e.bytes;
+            }
+        }
+    }
+
     /// Append which resource `map[name]` is, if there is one, tagged by table.
     fn identify<T: ?Sized + Send + Sync + 'static>(
         &mut self,
@@ -194,6 +208,7 @@ impl RenderCache {
             budget: budget_bytes,
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
+                ages: BTreeMap::new(),
                 pins: HashMap::new(),
                 used: 0,
                 tick: 0,
@@ -276,6 +291,7 @@ impl RenderCache {
     pub fn clear(&self) {
         let mut g = self.lock();
         g.map.clear();
+        g.ages.clear();
         g.pins.clear();
         g.used = 0;
     }
@@ -307,13 +323,14 @@ impl RenderCache {
     }
 
     fn held(&self, key: &NodeKey) -> Option<Held> {
-        let mut g = self.lock();
+        let mut guard = self.lock();
+        let g = &mut *guard;
+        let e = g.map.get_mut(key)?;
         g.tick += 1;
-        let tick = g.tick;
-        g.map.get_mut(key).map(|e| {
-            e.used_at = tick;
-            e.value.clone()
-        })
+        g.ages.remove(&e.used_at);
+        g.ages.insert(g.tick, *key);
+        e.used_at = g.tick;
+        Some(e.value.clone())
     }
 
     /// Keep `value` under `key`, evicting the least recently used entries
@@ -343,28 +360,39 @@ impl RenderCache {
             },
         ) {
             g.used -= old.bytes;
+            g.ages.remove(&old.used_at);
         }
+        g.ages.insert(tick, key);
         g.used += bytes;
-        while g.used > self.budget {
-            let Some(oldest) = g
-                .map
-                .iter()
-                .filter(|(k, _)| **k != key)
-                .min_by_key(|(_, e)| e.used_at)
-                .map(|(k, _)| *k)
-            else {
-                break;
-            };
-            if let Some(e) = g.map.remove(&oldest) {
-                g.used -= e.bytes;
-            }
-        }
+        // The entry just kept is the last that could go, and it fits.
+        g.shrink(self.budget);
+    }
+
+    /// Evict until `bytes` more would fit the budget.
+    pub(crate) fn room(&self, bytes: usize) {
+        self.lock().shrink(self.budget.saturating_sub(bytes));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two of three fit: the one read last stays, whatever the order kept.
+    #[test]
+    fn the_least_recently_used_entry_goes_first() {
+        let cache = RenderCache::new(20);
+        let key = |k: u8| NodeKey([k; 32]);
+        let put = |k| cache.put_state(key(k), Arc::new(k), 10);
+        let held = || [1, 2, 3].map(|k| cache.inner.lock().expect("held").map.contains_key(&key(k)));
+        put(1);
+        put(2);
+        assert!(cache.state(&key(1)).is_some());
+        put(3);
+        assert_eq!((held(), cache.used()), ([true, false, true], 20));
+        cache.room(10);
+        assert_eq!((held(), cache.used()), ([false, false, true], 10));
+    }
 
     #[test]
     fn a_rewritten_file_under_a_path_changes_the_key() {

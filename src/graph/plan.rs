@@ -7,7 +7,7 @@
 //! still needs past the cache, with each value dropped after its last
 //! consumer.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -95,8 +95,6 @@ struct Inst {
 struct Checked<'g> {
     graph: &'g Graph,
     index: HashMap<Uid, usize>,
-    /// Topological position of each node (producers first).
-    pos: Vec<usize>,
     /// Each node's op from its stated payload (its ports and output type).
     base: Vec<Arc<dyn Op>>,
     /// The serialised payload of a node with no curves.
@@ -297,7 +295,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             ));
         }
     }
-    let pos = topological(&deps).map_err(|cycle| {
+    acyclic(&deps).map_err(|cycle| {
         PixlError::invalid(
             "nodes",
             format!(
@@ -313,20 +311,16 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
     Ok(Checked {
         graph,
         index,
-        pos,
         base,
         json,
         ports,
     })
 }
 
-/// Each node's position in an order with producers first, or the nodes of
-/// a cycle (iterative depth-first search).
-fn topological(deps: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
+/// Refuses a cycle, by its nodes (iterative depth-first search).
+fn acyclic(deps: &[Vec<usize>]) -> Result<(), Vec<usize>> {
     let n = deps.len();
     let mut state = vec![0u8; n]; // 0 new, 1 on the path, 2 placed
-    let mut pos = vec![0usize; n];
-    let mut next = 0;
     for root in 0..n {
         if state[root] != 0 {
             continue;
@@ -352,13 +346,11 @@ fn topological(deps: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
                 }
             } else {
                 state[v] = 2;
-                pos[v] = next;
-                next += 1;
                 path.pop();
             }
         }
     }
-    Ok(pos)
+    Ok(())
 }
 
 impl<'r> Run<'r> {
@@ -589,25 +581,30 @@ impl<'r> Run<'r> {
             wanted.push(self.target(t)?);
         }
 
-        // Expand: every instance the targets reach through non-parameter
-        // edges (parameters are values already).
-        let mut set: BTreeMap<At, Rc<Inst>> = BTreeMap::new();
-        let mut stack: Vec<At> = wanted.clone();
-        while let Some(at) = stack.pop() {
-            if set.contains_key(&at) {
+        // Every instance the targets reach through non-parameter edges
+        // (parameters are values already), each just before what first reads
+        // it: a stack of layers holds the picture so far and one layer, never
+        // all of them. The check has refused a cycle.
+        let mut order: Vec<Rc<Inst>> = Vec::new();
+        let mut seen: BTreeSet<At> = BTreeSet::new();
+        for &at in &wanted {
+            if !seen.insert(at) {
                 continue;
             }
-            let inst = self.instance(at)?;
-            stack.extend(
-                inst.srcs
-                    .iter()
-                    .filter(|s| s.param.is_none())
-                    .map(|s| s.from),
-            );
-            set.insert(at, inst);
+            let mut path = vec![(self.instance(at)?, 0)];
+            while let Some((inst, next)) = path.last_mut() {
+                match inst.srcs.get(*next) {
+                    Some(s) => {
+                        *next += 1;
+                        let (from, reached) = (s.from, s.param.is_none());
+                        if reached && seen.insert(from) {
+                            path.push((self.instance(from)?, 0));
+                        }
+                    }
+                    None => order.extend(path.pop().map(|(inst, _)| inst)),
+                }
+            }
         }
-        let mut order: Vec<Rc<Inst>> = set.into_values().collect();
-        order.sort_by_key(|i| (self.g.pos[i.node], i.at.1));
         let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
@@ -1111,6 +1108,8 @@ impl<'r> Run<'r> {
                                     };
                                     unchecked_bytes -= old.bytes();
                                 }
+                                // Both are in memory now, not one after the other.
+                                c.room(unchecked_bytes);
                             }
                             Slot::Device(_) => {}
                             Slot::Host(_) | Slot::Both(..) => c.put(key, &slot),

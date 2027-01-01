@@ -1582,6 +1582,24 @@ fn styles_grids_and_layer_kinds_are_refused_by_field() {
 
 // ── Edits, the cache and bounds ──────────────────────────────────────────
 
+/// A layer is drawn just before it is laid down, so a page of many layers
+/// holds the picture so far and one layer, never all of them.
+#[test]
+fn a_layer_is_drawn_just_before_it_is_laid_down() {
+    let layers = (0..6)
+        .map(|k| solid([0.1 * k as f32, 0.5, 0.25], json!({"opacity": 0.5})))
+        .collect();
+    let mut graph = lower([8, 8], layers).expect("lowers");
+    // The order a graph lists its nodes in says nothing.
+    graph.nodes.sort_by_key(|n| matches!(n.kind, NodeKind::Composite(_)));
+    let made = report(graph, None, None).expect("renders").nodes;
+    let waiting = made.iter().scan(0i32, |drawn, n| {
+        *drawn += if n.kind == "Composite" { -1 } else { 1 };
+        Some(*drawn)
+    });
+    assert!(waiting.max() <= Some(2), "{made:?}");
+}
+
 /// A layer dragged in a stack: what lies under it is made once more at most,
 /// whatever its depth, and the picture is the one no cache gives.
 #[test]

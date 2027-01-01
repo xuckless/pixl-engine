@@ -1372,15 +1372,20 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
         audio_tracks: Vec::new(),
     };
     let graph = out_of(graph_from_timeline(&timeline, Uid(0))?, "image");
-    // From 0.5 s, where the first fade begins.
-    frames(
-        host,
-        graph,
-        Change::Play {
-            first: 12,
-            fps: FPS,
-        },
-    )
+    // From 0.5 s, where the first fade begins, and round again at 2 s, where
+    // the last clip ends.
+    let cache = host.cache.clone();
+    Ok(Ready {
+        step: Box::new(move |i| {
+            let at = Time {
+                ticks: 12 + i as i64 % 36,
+                timescale: FPS,
+            };
+            host.frame(&graph, at, None)
+        }),
+        cache: Some(cache),
+        heard: None,
+    })
 }
 
 fn timeline_4k(b: &mut Bench) -> Res<()> {
