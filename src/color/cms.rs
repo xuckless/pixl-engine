@@ -41,6 +41,13 @@
 //! (`_MultiplyMatrix` joins only 3×3), and that is what [`Stage::Grey`]
 //! evaluates. A caller's ICC profile and every integer-to-integer transform
 //! stay on lcms2.
+//!
+//! **What is held.** A space PIXL defines has one analytic move each way, a
+//! constant of the space: it is made from its profiles once a process
+//! ([`held`]) and read after that, so a frame builds no profile for it.
+//! Nothing a caller passes is held.
+
+use std::sync::OnceLock;
 
 use lcms2::{
     CIExyY, CIExyYTRIPLE, DisallowCache, Flags, GlobalContext, Intent, PixelFormat, Profile, Tag,
@@ -834,12 +841,10 @@ pub fn to_linear_f32(
     let out_format = float_format(channels)?;
     let stride = channels as usize * depth.bytes();
     let count = pixel_count(src.len(), stride, "linearise")?;
-    let working = linear_working(channels == 1)?;
-    if let Some(a) = analytic_out_of(known, from, channels, &working)? {
-        let mut out = vec![0f32; count * channels as usize];
-        analytic_ingest(&a, src, depth, &mut out, threads);
-        return Ok(out);
+    if let Some(a) = analytic_out_of(known, from, channels)? {
+        return Ok(analytic_linear(&a, src, depth, count, threads));
     }
+    let working = linear_working(channels == 1)?;
 
     // Relative colorimetric with black point compensation: this is a working-space
     // move, not a rendering decision, so nothing should be reshaped on the way in.
@@ -1272,12 +1277,12 @@ pub fn from_linear_f32(
     float_format(channels)?;
     int_format(channels, depth)?;
     let count = pixel_count(src.len(), channels as usize, "delinearise")?;
-    let working = linear_working(channels == 1)?;
-    if let Some(a) = analytic_into(known, to, channels, &working)? {
+    if let Some(a) = analytic_into(known, to, channels)? {
         let mut out = vec![0u8; count * channels as usize * depth.bytes()];
         analytic_egress(&a, src, depth, &mut out, threads);
         return Ok(out);
     }
+    let working = linear_working(channels == 1)?;
     let lcms = |src: &[f32]| {
         from_linear_f32_lcms(
             src,
@@ -1392,17 +1397,10 @@ impl SpaceMove {
         intent: RenderingIntent,
         black_point_compensation: bool,
     ) -> Result<SpaceMove, PixlError> {
-        let working = linear_working(channels == 1)?;
-        if let Some(a) = analytic_into(known, profile, channels, &working)? {
-            return Ok(SpaceMove {
-                channels: channels as usize,
-                how: if a.is_identity_move() {
-                    How::Identity
-                } else {
-                    How::Analytic(a)
-                },
-            });
+        if let Some(a) = analytic_into(known, profile, channels)? {
+            return Ok(SpaceMove::analytic(channels, a));
         }
+        let working = linear_working(channels == 1)?;
         let format = float_format(channels)?;
         Ok(SpaceMove {
             channels: channels as usize,
@@ -1427,17 +1425,10 @@ impl SpaceMove {
         intent: RenderingIntent,
         black_point_compensation: bool,
     ) -> Result<SpaceMove, PixlError> {
-        let working = linear_working(channels == 1)?;
-        if let Some(a) = analytic_out_of(known, profile, channels, &working)? {
-            return Ok(SpaceMove {
-                channels: channels as usize,
-                how: if a.is_identity_move() {
-                    How::Identity
-                } else {
-                    How::Analytic(a)
-                },
-            });
+        if let Some(a) = analytic_out_of(known, profile, channels)? {
+            return Ok(SpaceMove::analytic(channels, a));
         }
+        let working = linear_working(channels == 1)?;
         let format = float_format(channels)?;
         Ok(SpaceMove {
             channels: channels as usize,
@@ -1453,9 +1444,22 @@ impl SpaceMove {
         })
     }
 
+    /// The move `a` describes; one that touches no sample is the identity.
+    fn analytic(channels: u8, a: Analytic) -> SpaceMove {
+        SpaceMove {
+            channels: channels as usize,
+            how: if a.is_identity_move() {
+                How::Identity
+            } else {
+                How::Analytic(a)
+            },
+        }
+    }
+
     /// Working space → a space the caller named, with no profile in hand:
-    /// a log grading space (E73) analytically, any other through
-    /// [`profile_for`] and [`SpaceMove::into_space`].
+    /// a log grading space (E73) analytically, a space PIXL defines from
+    /// what is [`held`] for it, any other through [`profile_for`] and
+    /// [`SpaceMove::into_space`].
     pub fn into_named(
         space: &ColourSpaceRef,
         channels: u8,
@@ -1471,6 +1475,13 @@ impl SpaceMove {
                     true,
                 )),
             });
+        }
+        // Only where `profile_for` describes pixels of `channels`: any other
+        // pairing is refused below, as before.
+        if (channels == 1) == space.is_grey()
+            && let Some([into, _]) = held(space, channels)?
+        {
+            return Ok(SpaceMove::analytic(channels, into));
         }
         let profile = profile_for(space)?;
         SpaceMove::into_space(
@@ -1498,6 +1509,13 @@ impl SpaceMove {
                     false,
                 )),
             });
+        }
+        // Only where `profile_for` describes pixels of `channels`: any other
+        // pairing is refused below, as before.
+        if (channels == 1) == space.is_grey()
+            && let Some([_, out_of]) = held(space, channels)?
+        {
+            return Ok(SpaceMove::analytic(channels, out_of));
         }
         let profile = profile_for(space)?;
         SpaceMove::out_of_space(
@@ -1751,6 +1769,7 @@ impl Curve {
 /// The three stages of a float matrix-shaper pipeline once lcms2 has joined
 /// its two matrices — curves, matrix (absent when the join is the identity),
 /// curves — or of a grey one: curve, the two grey matrices, curve.
+#[derive(Debug, Clone, Copy)]
 struct Analytic {
     decode: Curve,
     matrix: Stage,
@@ -2059,15 +2078,26 @@ fn per(a: &Mat3, b: &Mat3) -> Mat3 {
     r
 }
 
+/// The working space's [`colorants`], held: a constant of PIXL's own.
+fn working_colorants() -> Result<Mat3, PixlError> {
+    static HELD: OnceLock<Mat3> = OnceLock::new();
+    if let Some(m) = HELD.get() {
+        return Ok(*m);
+    }
+    let m = colorants(&pixlrgb_profile(true)?)?;
+    Ok(*HELD.get_or_init(|| m))
+}
+
 /// The one matrix of a `from` → `to` float pipeline between two matrix-shaper
-/// profiles: `from`'s matrix into the PCS and `to`'s inverse out of it, joined
-/// as `_MultiplyMatrix` joins them, and dropped (`None`) when the join is the
-/// identity. The conversion between them is empty for these spaces — the same
-/// D50 media white on both sides, blacks at zero — which is why intent and
-/// black-point compensation do not enter.
-fn joined_matrix(from: &Profile, to: &Profile) -> Result<Option<Mat3>, PixlError> {
-    let into_pcs = colorants(from)?.map(|row| row.map(|v| v * lcms::INP_ADJ));
-    let out_of_pcs = invert(&colorants(to)?)
+/// profiles (here by their [`colorants`]): `from`'s matrix into the PCS and
+/// `to`'s inverse out of it, joined as `_MultiplyMatrix` joins them, and
+/// dropped (`None`) when the join is the identity. The conversion between
+/// them is empty for these spaces — the same D50 media white on both sides,
+/// blacks at zero — which is why intent and black-point compensation do not
+/// enter.
+fn joined_matrix(from: Mat3, to: Mat3) -> Result<Option<Mat3>, PixlError> {
+    let into_pcs = from.map(|row| row.map(|v| v * lcms::INP_ADJ));
+    let out_of_pcs = invert(&to)
         .ok_or_else(|| PixlError::color("space move", "the destination's matrix is singular"))?
         .map(|row| row.map(|v| v * lcms::OUTP_ADJ));
     let joined = per(&out_of_pcs, &into_pcs);
@@ -2086,14 +2116,13 @@ fn analytic_into(
     known: Option<&ColourSpaceRef>,
     profile: &Profile,
     channels: u8,
-    working: &Profile,
 ) -> Result<Option<Analytic>, PixlError> {
     let Some(transfer) = builtin(known, profile, channels) else {
         return Ok(None);
     };
     let matrix = match channels {
         1 => Stage::Grey,
-        _ => Stage::Joined(joined_matrix(working, profile)?),
+        _ => Stage::Joined(joined_matrix(working_colorants()?, colorants(profile)?)?),
     };
     Ok(Some(Analytic {
         decode: Curve::LINEAR,
@@ -2107,14 +2136,13 @@ fn analytic_out_of(
     known: Option<&ColourSpaceRef>,
     profile: &Profile,
     channels: u8,
-    working: &Profile,
 ) -> Result<Option<Analytic>, PixlError> {
     let Some(transfer) = builtin(known, profile, channels) else {
         return Ok(None);
     };
     let matrix = match channels {
         1 => Stage::Grey,
-        _ => Stage::Joined(joined_matrix(profile, working)?),
+        _ => Stage::Joined(joined_matrix(colorants(profile)?, working_colorants()?)?),
     };
     Ok(Some(Analytic {
         decode: transfer.forward(),
@@ -2123,15 +2151,142 @@ fn analytic_out_of(
     }))
 }
 
+/// The spaces with an analytic move: those [`Transfer::of`] names.
+static HELD_SPACES: [ColourSpaceRef; 10] = [
+    ColourSpaceRef::Srgb,
+    ColourSpaceRef::LinearSrgb,
+    ColourSpaceRef::DisplayP3,
+    ColourSpaceRef::LinearDisplayP3,
+    ColourSpaceRef::AdobeRgb,
+    ColourSpaceRef::Rec2020,
+    ColourSpaceRef::Rec709,
+    ColourSpaceRef::PixlRgb,
+    ColourSpaceRef::LinearPixlRgb,
+    ColourSpaceRef::GenericGray22,
+];
+
+/// `[into, out_of]` of each of [`HELD_SPACES`], for three channels and for
+/// one: constants of the space, no caller's data. The inner `None` is a
+/// pairing with no analytic move (`GenericGray22` over three channels).
+static HELD_PARTS: [[OnceLock<Option<[Analytic; 2]>>; 2]; HELD_SPACES.len()] =
+    [const { [OnceLock::new(), OnceLock::new()] }; HELD_SPACES.len()];
+
+/// The analytic moves between the working space and what describes
+/// `channels`-channel pixels of `space` ([`source_profile`]'s choice of
+/// profile): made once a process, `None` where Little CMS or a log curve
+/// does the move.
+fn held(space: &ColourSpaceRef, channels: u8) -> Result<Option<[Analytic; 2]>, PixlError> {
+    let grey = match channels {
+        1 => true,
+        3 => false,
+        _ => return Ok(None),
+    };
+    let Some(at) = HELD_SPACES.iter().position(|s| s == space) else {
+        return Ok(None);
+    };
+    let slot = &HELD_PARTS[at][usize::from(grey)];
+    if let Some(parts) = slot.get() {
+        return Ok(*parts);
+    }
+    let profile = match grey && !space.is_grey() {
+        true => grey_profile_for(space)?,
+        false => profile_for(space)?,
+    };
+    let into = analytic_into(Some(space), &profile, channels)?;
+    let out_of = analytic_out_of(Some(space), &profile, channels)?;
+    let parts = into.zip(out_of).map(|(a, b)| [a, b]);
+    // Two threads may both make it; they make the same.
+    Ok(*slot.get_or_init(|| parts))
+}
+
+/// What takes a source's pixels into the working space.
+pub(crate) enum Entry {
+    /// A stated space PIXL defines: its [`held`] move, no profile built.
+    Held(Analytic),
+    /// Anything else: the profile describing the pixels ([`source_profile`])
+    /// and the space it was built from, when PIXL can name one.
+    Profile(Profile, Option<ColourSpaceRef>),
+}
+
+impl Entry {
+    /// The way in for `channels`-channel pixels described by `resolved`;
+    /// `known` is the built-in space its profile is, when it is one.
+    pub(crate) fn of(
+        resolved: &Resolved,
+        known: Option<&ColourSpaceRef>,
+        channels: u8,
+    ) -> Result<Entry, PixlError> {
+        if resolved.icc.is_none()
+            && let Some(space) = &resolved.space
+            && let Some([_, out_of]) = held(space, channels)?
+        {
+            return Ok(Entry::Held(out_of));
+        }
+        Ok(Entry::Profile(
+            source_profile(resolved, channels == 1)?,
+            known.cloned(),
+        ))
+    }
+
+    /// Integer samples into `f32` working values: [`to_linear_f32`] of a
+    /// space PIXL names, [`embedded_to_linear_f32`] of any other profile.
+    pub(crate) fn linearise(
+        &self,
+        src: &[u8],
+        channels: u8,
+        depth: Depth,
+        threads: usize,
+    ) -> Result<Vec<f32>, PixlError> {
+        match self {
+            Entry::Held(a) => {
+                int_format(channels, depth)?;
+                let stride = channels as usize * depth.bytes();
+                let count = pixel_count(src.len(), stride, "linearise")?;
+                Ok(analytic_linear(a, src, depth, count, threads))
+            }
+            Entry::Profile(profile, Some(known)) => {
+                to_linear_f32(src, channels, depth, profile, Some(known), threads)
+            }
+            Entry::Profile(profile, None) => {
+                embedded_to_linear_f32(src, channels, depth, profile, threads)
+            }
+        }
+    }
+
+    /// The float move into the working space: relative colorimetric with
+    /// black point compensation.
+    pub(crate) fn float_move(&self, channels: u8) -> Result<SpaceMove, PixlError> {
+        match self {
+            Entry::Held(a) => Ok(SpaceMove::analytic(channels, *a)),
+            Entry::Profile(profile, known) => SpaceMove::out_of_space(
+                known.as_ref(),
+                profile,
+                channels,
+                RenderingIntent::RelativeColorimetric,
+                true,
+            ),
+        }
+    }
+}
+
+/// [`analytic_ingest`] of `count` pixels into a buffer of their own.
+fn analytic_linear(
+    a: &Analytic,
+    src: &[u8],
+    depth: Depth,
+    count: usize,
+    threads: usize,
+) -> Vec<f32> {
+    let mut out = vec![0f32; count * a.channels()];
+    analytic_ingest(a, src, depth, &mut out, threads);
+    out
+}
+
 /// `to_linear_f32` without lcms2: integer samples unrolled as lcms2 unrolls
 /// them (`v as f32 / max`), the input curve read from a table of every code
 /// value's result, then the matrix and the output curve.
 fn analytic_ingest(a: &Analytic, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
-    let mut a = Analytic {
-        decode: a.decode,
-        matrix: a.matrix,
-        encode: a.encode,
-    };
+    let mut a = *a;
     // For 8-bit RGB input lcms2's matrix-shaper optimisation rebuilds the
     // pipeline, and drops a joined matrix within 1/65535 of the identity
     // (`_cmsMAT3isIdentity`) where the float pipeline alone keeps anything
@@ -2513,7 +2668,7 @@ fn matrix_stage(
     if channels == 1 {
         return Ok(Stage::Grey);
     }
-    let mut matrix = joined_matrix(from, to)?;
+    let mut matrix = joined_matrix(colorants(from)?, colorants(to)?)?;
     if depth == Depth::Eight
         && let Some(m) = matrix
     {
@@ -2976,7 +3131,7 @@ fn embedded_egress8(
     }
     let matrix = match channels {
         1 => Stage::Grey,
-        _ => match joined_matrix(working, to) {
+        _ => match colorants(working).and_then(|w| joined_matrix(w, colorants(to)?)) {
             Ok(m) => Stage::Joined(m),
             Err(_) => return Ok(None),
         },
@@ -3341,12 +3496,12 @@ mod tests {
             let name = space.name();
             let profile = profile_for(&space).unwrap();
             assert!(
-                analytic_into(Some(&space), &profile, 3, &working)
+                analytic_into(Some(&space), &profile, 3)
                     .unwrap()
                     .is_some(),
                 "{name} left the analytic path"
             );
-            let joined = joined_matrix(&working, &profile)
+            let joined = joined_matrix(colorants(&working).unwrap(), colorants(&profile).unwrap())
                 .unwrap()
                 .unwrap_or(IDENTITY);
             let worst = (0..9)
@@ -3727,6 +3882,65 @@ mod tests {
             out.push((space, profile));
         }
         out
+    }
+
+    /// A move made from what is held for a space is the move its profiles
+    /// give: the same stages (`Debug` writes a float exactly), and the same
+    /// floats from integer samples.
+    #[test]
+    fn what_is_held_is_what_the_profiles_give() {
+        let stages = |m: SpaceMove| match m.how {
+            How::Identity => "identity".to_string(),
+            How::Analytic(a) => format!("{a:?}"),
+            How::Lcms(_) | How::Log(_) => panic!("not an analytic move"),
+        };
+        let intent = RenderingIntent::RelativeColorimetric;
+        for space in &HELD_SPACES {
+            // Three channels of an RGB space, and one of any of them.
+            let rgb = (!space.is_grey()).then(|| (3u8, profile_for(space).unwrap()));
+            let grey = (1u8, grey_profile_for(space).unwrap());
+            for (channels, profile) in rgb.into_iter().chain([grey]) {
+                let name = format!("{} over {channels}", space.name());
+                let known = Some(space);
+                let into = SpaceMove::into_space(known, &profile, channels, intent, true);
+                let out_of = SpaceMove::out_of_space(known, &profile, channels, intent, true);
+                let [a, b] = held(space, channels).unwrap().expect(&name);
+                let (a, b) = (
+                    SpaceMove::analytic(channels, a),
+                    SpaceMove::analytic(channels, b),
+                );
+                assert_eq!(stages(a), stages(into.unwrap()), "{name}, into");
+                assert_eq!(stages(b), stages(out_of.unwrap()), "{name}, out of");
+                // `into_named` takes the pairings `profile_for` describes.
+                if (channels == 1) == space.is_grey() {
+                    let named = SpaceMove::into_named(space, channels, intent, true).unwrap();
+                    let made = SpaceMove::into_space(known, &profile, channels, intent, true);
+                    assert_eq!(stages(named), stages(made.unwrap()), "{name}, named");
+                } else {
+                    assert!(
+                        SpaceMove::into_named(space, channels, intent, true).is_err(),
+                        "{name}"
+                    );
+                }
+                let resolved = crate::color::resolve(None, None, space.clone());
+                let entry = Entry::of(&resolved, known, channels).unwrap();
+                assert!(matches!(entry, Entry::Held(_)), "{name}");
+                for depth in [Depth::Eight, Depth::Sixteen] {
+                    let src = codes(1000, depth, 7);
+                    assert_eq!(
+                        bits(&entry.linearise(&src, channels, depth, 2).unwrap()),
+                        bits(&to_linear_f32(&src, channels, depth, &profile, known, 1).unwrap()),
+                        "{name} at {depth:?}"
+                    );
+                }
+            }
+        }
+        // A pairing with no analytic move is held as none.
+        assert!(
+            held(&ColourSpaceRef::GenericGray22, 3)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

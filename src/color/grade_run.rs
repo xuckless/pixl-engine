@@ -215,6 +215,15 @@ impl SpaceMoves {
         black_point_compensation: bool,
     ) -> Result<SpaceMoves, PixlError> {
         let channels = if grey { 1 } else { 3 };
+        // A caller's profile is built once for both ways.
+        if matches!(space, ColourSpaceRef::Icc(_)) {
+            let profile = cms::profile_for(space)?;
+            let (known, bpc) = (Some(space), black_point_compensation);
+            return Ok(SpaceMoves {
+                enter: cms::SpaceMove::into_space(known, &profile, channels, intent, bpc)?,
+                leave: cms::SpaceMove::out_of_space(known, &profile, channels, intent, bpc)?,
+            });
+        }
         Ok(SpaceMoves {
             enter: cms::SpaceMove::into_named(space, channels, intent, black_point_compensation)?,
             leave: cms::SpaceMove::out_of_named(space, channels, intent, black_point_compensation)?,

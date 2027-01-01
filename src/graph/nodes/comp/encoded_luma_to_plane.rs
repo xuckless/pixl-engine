@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::color::cms::{self, SpaceMove};
+use crate::color::cms::SpaceMove;
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::{
@@ -30,10 +30,8 @@ pub struct EncodedLumaToPlane {
 impl EncodedLumaToPlane {
     /// Linear PixlRGB into encoded sRGB.
     pub(crate) fn encode(&self) -> Result<SpaceMove, PixlError> {
-        let srgb = ColourSpaceRef::Srgb;
-        SpaceMove::into_space(
-            Some(&srgb),
-            &cms::profile_for(&srgb)?,
+        SpaceMove::into_named(
+            &ColourSpaceRef::Srgb,
             3,
             RenderingIntent::RelativeColorimetric,
             true,
