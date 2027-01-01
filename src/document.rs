@@ -121,7 +121,9 @@ pub(crate) struct RunCtx<'a> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Document {
+    /// Canvas width in pixels, at least 1.
     pub width: u32,
+    /// Canvas height in pixels, at least 1 (0 is refused by `width`).
     pub height: u32,
     /// At least one. Painting order: the first layer is at the bottom.
     pub layers: Vec<DocumentLayer>,
@@ -152,6 +154,7 @@ pub struct DocumentLayer {
     /// Where the layer's own picture sits in the document (see
     /// [`LayerTransform`]). All stated by the caller; there is no default.
     pub transform: LayerTransform,
+    /// What the layer paints.
     pub kind: DocumentLayerKind,
     /// Layer styles (drop shadow, glows, stroke, bevel, overlay fill),
     /// stated in listed order. Empty is none — there is no default style.
@@ -179,9 +182,13 @@ pub struct DocumentLayer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LayerTransform {
+    /// Where the result moves, `[x, y]` in document pixels.
     pub offset: [f32; 2],
+    /// Factors along `[x, y]`; negative mirrors.
     pub scale: [f32; 2],
+    /// Degrees about `anchor`; positive turns clockwise on screen.
     pub rotation_degrees: f32,
+    /// The pivot of scale and rotation, in layer pixels.
     pub anchor: [f32; 2],
     /// A warp grid over the layer content's bounding box, or `None` for the
     /// affine alone. A stated warp is part of the transform: a PassThrough
@@ -203,8 +210,12 @@ pub struct LayerTransform {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WarpGrid {
+    /// Nodes across, at least 2.
     pub cols: u32,
+    /// Nodes down, at least 2.
     pub rows: u32,
+    /// One `[x, y]` displacement a node in layer pixels, row-major, `cols * rows` of them, all
+    /// finite.
     pub offsets: Vec<[f32; 2]>,
 }
 
@@ -214,6 +225,7 @@ pub struct WarpGrid {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiquifyStroke {
+    /// At least one dab.
     pub dabs: Vec<LiquifyDab>,
 }
 
@@ -231,9 +243,13 @@ pub struct LiquifyStroke {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LiquifyDab {
+    /// Along the content box's width, as a fraction, `-1..=2`.
     pub x: f32,
+    /// Along the content box's height, as a fraction, `-1..=2`.
     pub y: f32,
+    /// A fraction of the box's shorter side, above 0 and at most 2.
     pub radius: f32,
+    /// Displacement at the centre, `[x, y]` in layer pixels, within ±1000000.
     pub push: [f32; 2],
 }
 
@@ -260,24 +276,34 @@ pub enum LayerStyle {
     /// The blurred alpha silhouette, shifted by `offset` layer pixels and
     /// painted in `colour` at `opacity`, under the content.
     DropShadow {
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// `0..=1`.
         opacity: f32,
+        /// `[x, y]` in layer pixels, each within ±4096.
         offset: [f32; 2],
+        /// The blur's sigma in layer pixels, `0..=1000`.
         radius: f32,
     },
     /// The blurred alpha dilation, painted in `colour` at `opacity`, under
     /// the content.
     OuterGlow {
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// `0..=1`.
         opacity: f32,
+        /// The blur's sigma in layer pixels, `0..=1000`.
         radius: f32,
     },
     /// A glow inside the silhouette's edge: at each pixel,
     /// `opacity · alpha · (1 − blurred alpha)`, painted in `colour` over
     /// the content. `radius` 0 (no blur) gives no inner glow.
     InnerGlow {
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// `0..=1`.
         opacity: f32,
+        /// The blur's sigma in layer pixels, `0..=1000`.
         radius: f32,
     },
     /// A band against the alpha silhouette's edge, at `width` layer pixels,
@@ -289,8 +315,11 @@ pub enum LayerStyle {
     /// coverage at the band's edges. The paint's alpha (1 for a solid or
     /// gradient, a pattern texel's own for a pattern) multiplies the band.
     Stroke {
+        /// Band width in layer pixels, `0..=1000`.
         width: f32,
+        /// What fills the band.
         paint: VectorPaint,
+        /// Which side of the silhouette's edge the band takes.
         align: StrokeAlign,
     },
     /// A simplified bevel (emboss) from the blurred alpha (σ = `size`):
@@ -302,15 +331,22 @@ pub enum LayerStyle {
     /// `clamp(|∇h| · (2·size + 1), 0, 1) · |t|`, clipped to the content
     /// alpha. Flat interiors (no gradient) are unchanged.
     Bevel {
+        /// The blur's sigma in layer pixels, `0..=1000`, which sets the bevel's breadth.
         size: f32,
+        /// Linear PixlRGB toward the light.
         highlight: [f32; 3],
+        /// Linear PixlRGB away from the light.
         shadow: [f32; 3],
+        /// The light's direction in degrees, x right and y down; 270 is from above.
         angle_degrees: f32,
     },
     /// `paint` clipped to the alpha silhouette and composited over the
     /// content. A solid or gradient paint is opaque (alpha 1); a pattern
     /// paint contributes its texels' alpha.
-    OverlayFill { paint: VectorPaint },
+    OverlayFill {
+        /// What fills the silhouette.
+        paint: VectorPaint,
+    },
 }
 
 impl LayerTransform {}
@@ -327,7 +363,9 @@ pub enum DocumentLayerKind {
     /// kernel the transform sampling runs in; `Ai` is refused by
     /// `kind.resampler`.
     Image {
+        /// The picture file.
         source: RasterRef,
+        /// The kernel the transform samples with; `Ai` is refused.
         resampler: Resampler,
     },
     /// An image with a grade on it: read and linearised exactly as
@@ -337,28 +375,41 @@ pub enum DocumentLayerKind {
     /// then placed as an image layer's content is. An empty `filters` list
     /// is the picture unfiltered.
     SmartImage {
+        /// The picture file.
         source: RasterRef,
+        /// The kernel the transform samples with; `Ai` is refused.
         resampler: Resampler,
+        /// Grade stages applied to the picture, in order.
         filters: Vec<GradeStage>,
     },
     /// One linear PixlRGB colour at alpha 1. Layer space is the document's
     /// size.
-    Solid { colour: [f32; 3] },
+    Solid {
+        /// Linear PixlRGB.
+        colour: [f32; 3],
+    },
     /// A straight linear ramp, in linear PixlRGB, between two layer-space
     /// pixel points, clamped at the ends, at alpha 1. Layer space is the
     /// document's size. Coincident ends paint `from`.
     Gradient {
+        /// Linear PixlRGB at `start`.
         from: [f32; 3],
+        /// Linear PixlRGB at `end`.
         to: [f32; 3],
+        /// Where the ramp starts, in layer pixels.
         start: [f32; 2],
+        /// Where the ramp ends, in layer pixels.
         end: [f32; 2],
     },
     /// A filled and/or stroked vector path, in layer-space pixels. Fill is
     /// painted first, the stroke over it (see the module's approximations).
     /// At least one of `fill`/`stroke` must be stated.
     Vector {
+        /// The shape, in layer pixels.
         path: VectorPath,
+        /// The fill paint, or `None` for none.
         fill: Option<VectorPaint>,
+        /// The stroke, or `None` for none.
         stroke: Option<VectorStroke>,
     },
     /// One path with an appearance stack: `fills` are painted in order
@@ -368,8 +419,11 @@ pub enum DocumentLayerKind {
     /// paint order here; it is not a claim about any other editor's
     /// appearance stack.
     VectorStack {
+        /// The shape all fills and strokes share.
         path: VectorPath,
+        /// Fills, bottom first.
         fills: Vec<VectorPaint>,
+        /// Strokes, over the fills, bottom first.
         strokes: Vec<VectorStroke>,
     },
     /// Text in a single-stroke font (see [`TextFont`]), `at` the top-left
@@ -390,11 +444,17 @@ pub enum DocumentLayerKind {
     /// clipped (stated; Illustrator shows a red overflow mark instead).
     /// See [`TextFrame`] and the crate-private `layout_text`.
     Text {
+        /// The characters; `\n` breaks the line.
         text: String,
+        /// The first glyph's top left, in layer pixels.
         at: [f32; 2],
+        /// The font size in layer pixels, above 0.
         size_px: f32,
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// The font, which must be a `Resource`.
         font: TextFont,
+        /// The boxes the text flows through, or empty for one unwrapped run.
         frames: Vec<TextFrame>,
     },
     /// Text along a path: glyphs are placed by arc length along the
@@ -409,11 +469,17 @@ pub enum DocumentLayerKind {
     /// by `kind.path.subpaths[i].closed`. `'\n'` is refused by
     /// `kind.text`: a path has no lines to break.
     TextOnPath {
+        /// The characters, with no `\n`.
         text: String,
+        /// The path the glyphs follow, every subpath open.
         path: VectorPath,
+        /// The font size in layer pixels, above 0.
         size_px: f32,
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// The font, which must be a `Resource`.
         font: TextFont,
+        /// Pixels along the path where the first glyph sits.
         start_offset: f32,
     },
     /// Brush strokes with a colour: the [`BrushStrokes`] coverage (placed in
@@ -426,10 +492,15 @@ pub enum DocumentLayerKind {
     /// (see [`Pen`]). Under a [`PaintTip::Bitmap`] a stroke's `softness`
     /// must be `0`: the picture is the falloff.
     Paint {
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// The strokes, in fractions of the document frame.
         strokes: BrushStrokes,
+        /// What the stylus reported.
         pen: Pen,
+        /// Per-dab jitter and scatter.
         dynamics: PaintDynamics,
+        /// The shape of every dab.
         tip: PaintTip,
     },
     /// Smudge: drag the backdrop's colour along `strokes` (document-space
@@ -454,7 +525,9 @@ pub enum DocumentLayerKind {
     /// by `transform`) and it may not carry liquify (refused by
     /// `liquify`); layer styles still apply.
     Smudge {
+        /// The drag paths, in fractions of the document frame.
         strokes: BrushStrokes,
+        /// How far the carried colour takes up the backdrop at each dab, `0..=1`.
         strength: f32,
     },
     /// Mixer brush: like [`DocumentLayerKind::Smudge`]'s pickup model,
@@ -469,8 +542,11 @@ pub enum DocumentLayerKind {
     /// segment on). Same document-space identity restriction as Smudge,
     /// refused by the same fields.
     Mixer {
+        /// The loaded paint, linear PixlRGB.
         colour: [f32; 3],
+        /// The brush paths, in fractions of the document frame.
         strokes: BrushStrokes,
+        /// How far the loaded colour takes up the backdrop at each dab, `0..=1`.
         mix_strength: f32,
     },
     /// Eraser: destination-out. After the layers below composite, the
@@ -483,7 +559,10 @@ pub enum DocumentLayerKind {
     /// the erasure; its blend must be `Normal`, destination-out having no
     /// blend (refused by `blend.mode`). Same document-space identity
     /// restriction as Smudge, refused by the same fields.
-    Erase { strokes: BrushStrokes },
+    Erase {
+        /// Where to erase, in fractions of the document frame.
+        strokes: BrushStrokes,
+    },
     /// Pattern painting: the tile `source` (read and linearised exactly
     /// as an image layer's), repeated in layer space at `scale` times the
     /// source's pixel size and sampled nearest at document coordinates
@@ -492,8 +571,11 @@ pub enum DocumentLayerKind {
     /// the texel's, content alpha is `coverage × texel alpha`. Strokes a
     /// tile-period apart therefore stamp the same texel.
     PatternPaint {
+        /// The tile picture.
         source: RasterRef,
+        /// Where the tile shows, in fractions of the document frame.
         strokes: BrushStrokes,
+        /// Tile size as a multiple of the picture's pixels.
         scale: f32,
     },
     /// A nested stack. `Isolated` renders the children onto transparency
@@ -503,7 +585,9 @@ pub enum DocumentLayerKind {
     /// a non-`Normal` blend, a transform, styles and liquify, each by its
     /// own field.
     Group {
+        /// Whether the children composite onto their own buffer first.
         isolation: GroupIsolation,
+        /// The nested layers, bottom first.
         children: Vec<DocumentLayer>,
     },
     /// An adjustment: the backdrop's colour run through a [`GradeLayer`]
@@ -511,7 +595,10 @@ pub enum DocumentLayerKind {
     /// composited colour-only under this layer's opacity, blend and mask;
     /// the backdrop's alpha is untouched. A transform, styles or liquify are
     /// refused.
-    Adjustment { layer: GradeLayer },
+    Adjustment {
+        /// The grade run on the backdrop.
+        layer: GradeLayer,
+    },
 }
 
 /// Per-dab brush dynamics for a [`DocumentLayerKind::Paint`] layer, after
@@ -589,9 +676,15 @@ pub enum PaintTip {
     /// The disc of [`BrushStrokes`], via the mask-stroke plan.
     Round,
     /// The swept square above (`ρ = max(|u|, |v|)/r` in the angle frame).
-    Square { angle_degrees: f32 },
+    Square {
+        /// The square's turn in degrees, x right and y down.
+        angle_degrees: f32,
+    },
     /// The swept bar above: length `2r` along the angle, width `r/2`.
-    Flat { angle_degrees: f32 },
+    Flat {
+        /// The way the bar's length runs, degrees, x right and y down.
+        angle_degrees: f32,
+    },
     /// A picture stamped at each dab.
     Bitmap(BitmapTip),
 }
@@ -604,7 +697,9 @@ pub enum PaintTip {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BitmapTip {
+    /// The tip picture.
     pub source: RasterRef,
+    /// Which samples of it are ink.
     pub ink: TipInk,
     /// Degrees, x right and y down.
     pub angle_degrees: f32,
@@ -631,7 +726,9 @@ pub enum TipInk {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TipGrain {
+    /// The paper picture.
     pub source: RasterRef,
+    /// Which samples of it hold ink.
     pub ink: TipInk,
     /// Document pixels a texel, `0.01..=100`.
     pub scale: f32,
@@ -649,7 +746,9 @@ pub enum Pen {
     Unstated,
     /// One state for each dab of each stroke, and what they do.
     Stated {
+        /// One row a stroke, one state a dab.
         states: Vec<Vec<PenState>>,
+        /// What the states do to a dab.
         response: PenResponse,
     },
 }
@@ -683,6 +782,7 @@ pub struct PenState {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PenResponse {
+    /// How the tip turns.
     pub turn: TipTurn,
     /// `-1..=4`.
     pub tilt_size: f32,
@@ -716,7 +816,9 @@ pub enum TipTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum GroupIsolation {
+    /// The children are composited together first, then as one layer.
     Isolated,
+    /// The children composite straight onto the backdrop.
     PassThrough,
 }
 
@@ -732,8 +834,11 @@ pub enum GroupIsolation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VectorPath {
+    /// The shapes, folded in order; at least one.
     pub subpaths: Vec<Subpath>,
+    /// How each shape's interior is decided.
     pub fill_rule: FillRule,
+    /// Fills the area outside the shape instead.
     pub inverted: bool,
 }
 
@@ -742,8 +847,11 @@ pub struct VectorPath {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Subpath {
+    /// Whether the last knot joins back to the first.
     pub closed: bool,
+    /// The knots in order; at least one.
     pub knots: Vec<Knot>,
+    /// How this subpath combines with those before it.
     pub op: PathOp,
 }
 
@@ -765,8 +873,11 @@ impl Subpath {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Knot {
+    /// The point on the curve, in layer pixels.
     pub anchor: [f32; 2],
+    /// The handle of the segment arriving, in layer pixels.
     pub in_ctrl: [f32; 2],
+    /// The handle of the segment leaving, in layer pixels.
     pub out_ctrl: [f32; 2],
 }
 
@@ -796,7 +907,9 @@ pub enum PathOp {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GradientStopPaint {
+    /// Along the gradient, `0..=1`.
     pub position: f32,
+    /// Linear PixlRGB.
     pub colour: [f32; 3],
 }
 
@@ -810,17 +923,24 @@ pub struct GradientStopPaint {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum VectorPaint {
+    /// One linear PixlRGB colour.
     Solid([f32; 3]),
     /// A straight ramp through `stops` between `start` and `end`.
     LinearGradient {
+        /// At least one stop, positions strictly increasing.
         stops: Vec<GradientStopPaint>,
+        /// Position 0 of the ramp, in layer pixels.
         start: [f32; 2],
+        /// Position 1 of the ramp, in layer pixels.
         end: [f32; 2],
     },
     /// A ramp through `stops` from `centre` out to `radius` pixels.
     RadialGradient {
+        /// At least one stop, positions strictly increasing.
         stops: Vec<GradientStopPaint>,
+        /// Position 0 of the ramp, in layer pixels.
         centre: [f32; 2],
+        /// Where position 1 falls, in pixels from `centre`, above 0 and at most 1000000.
         radius: f32,
     },
     /// A tiled picture, repeating every `source` pixel-size × `scale`
@@ -828,7 +948,9 @@ pub enum VectorPaint {
     /// is read and linearised exactly as an image layer's is; its alpha
     /// multiplies the fill/stroke coverage.
     Pattern {
+        /// The tile picture.
         source: RasterRef,
+        /// `[x, y]` multiples of the picture's pixel size, each above 0 and at most 1000000.
         scale: [f32; 2],
     },
 }
@@ -856,11 +978,15 @@ pub enum VectorPaint {
 pub struct VectorStroke {
     /// Stroke width in layer-space pixels, finite and `> 0`.
     pub width: f32,
+    /// What the stroke is painted with.
     pub paint: VectorPaint,
     /// `0.0..=1.0`, multiplying the stroke's coverage.
     pub opacity: f32,
+    /// Which side of the path the band sits.
     pub align: StrokeAlign,
+    /// The shape of open ends.
     pub cap: LineCap,
+    /// The shape of corners.
     pub join: LineJoin,
     /// The miter limit as a multiple of the width, `1.0..=500.0`. Validated;
     /// joins render round in this version (see the module documentation).
@@ -884,8 +1010,11 @@ pub struct VectorStroke {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum StrokeAlign {
+    /// The band lies inside a closed subpath.
     Inside,
+    /// The band is centred on the path.
     Center,
+    /// The band lies outside a closed subpath.
     Outside,
 }
 
@@ -893,8 +1022,11 @@ pub enum StrokeAlign {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum LineCap {
+    /// Ends flat at the end point.
     Butt,
+    /// A half disc past the end.
     Round,
+    /// A half square past the end.
     Square,
 }
 
@@ -903,8 +1035,11 @@ pub enum LineCap {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum LineJoin {
+    /// A pointed corner, up to `miter_limit`.
     Miter,
+    /// A rounded corner.
     Round,
+    /// A cut-off corner.
     Bevel,
 }
 
@@ -916,12 +1051,16 @@ pub enum LineJoin {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum LiveShape {
+    /// A rectangle with rounded corners.
     Rect {
+        /// `[x, y, w, h]` in layer pixels.
         rect: [f32; 4],
+        /// `[tl, tr, br, bl]` corner radii in layer pixels.
         radii: [f32; 4],
     },
     /// The ellipse inscribed in the rectangle.
     Ellipse {
+        /// `[x, y, w, h]` in layer pixels.
         rect: [f32; 4],
     },
     /// A regular polygon or star inscribed in the rectangle's ellipse, a
@@ -929,13 +1068,17 @@ pub enum LiveShape {
     /// (`1` a plain polygon). `sides` below 3 reads as 3 here — this helper
     /// has no error channel, unlike `DocumentLayerKind::Vector` validation.
     Polygon {
+        /// `[x, y, w, h]` in layer pixels.
         rect: [f32; 4],
+        /// Corners of the polygon, or points of the star.
         sides: u32,
+        /// Inner over outer radius, `0..=1`; 0 or 1 is a plain polygon.
         star_ratio: f32,
     },
     /// An isosceles triangle filling the rectangle: apex at the centre of
     /// the top edge, then bottom-right, then bottom-left.
     Triangle {
+        /// `[x, y, w, h]` in layer pixels.
         rect: [f32; 4],
     },
 }
@@ -1152,7 +1295,9 @@ pub enum TextFont {
     /// `key` (shaped and laid out by the graph's text nodes, filled rather
     /// than stroked), with further keys tried per character in order.
     Resource {
+        /// The font's key in `Resources::fonts`.
         key: String,
+        /// Keys tried in order for characters the font lacks.
         fallback_fonts: Vec<String>,
     },
 }
@@ -1176,6 +1321,7 @@ pub struct GlyphFont {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GlyphDef {
+    /// The character the glyph draws.
     pub ch: char,
     /// Advance in em fractions, finite and `> 0`. The space glyph (empty
     /// `strokes`) carries the word-separation advance the wrap measures
@@ -1211,8 +1357,11 @@ pub struct TextFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TextAlign {
+    /// Lines start at the frame's left.
     Left,
+    /// Lines are centred.
     Centre,
+    /// Lines end at the frame's right.
     Right,
 }
 
