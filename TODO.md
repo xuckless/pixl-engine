@@ -261,6 +261,11 @@ the same picture, each only for a row above that is still missed:
   the other side of a sample: parity decides whether it is the exact path or a fast one
   (D47). Then what is hidden behind what is already drawn in a tile, skipped by depth.
   Small triangles drawn by compute, as Nanite does, are there already.
+- **A caller's picture made on the device** (`RasterImage`, `PixelSource`, `Still`): they
+  have no kernel, so each new zoom resizes them on the processor and sends them again. A
+  kernel of their own, where the host places them on the GPU; never a quiet move of a
+  node it placed on the CPU.
+- **Denoise's estimate** reads the whole picture back, as Dehaze did.
 - **For the cold start** (Impeller): today every kernel is compiled one after another
   when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
   it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
