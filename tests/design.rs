@@ -823,7 +823,12 @@ fn network_edits_change_only_what_they_name() {
         // The moved handle is (−3, 4) from point 1, so the other turns to
         // (3, −4) at its own length 10, or takes the length 5.
         (
-            handle(0, SegmentEnd::To, [7., 4.], HandleCoupling::Angle { with: 2 }),
+            handle(
+                0,
+                SegmentEnd::To,
+                [7., 4.],
+                HandleCoupling::Angle { with: 2 },
+            ),
             |n| {
                 n.segments[0].curve = curve([2., 4.], [7., 4.]);
                 n.segments[2].curve = curve([18., 2.], [16., -8.]);
@@ -843,17 +848,19 @@ fn network_edits_change_only_what_they_name() {
         ),
         // A straight neighbour has no handle length to turn: it stays straight.
         (
-            handle(0, SegmentEnd::To, [7., 4.], HandleCoupling::Angle { with: 1 }),
+            handle(
+                0,
+                SegmentEnd::To,
+                [7., 4.],
+                HandleCoupling::Angle { with: 1 },
+            ),
             |n| n.segments[0].curve = curve([2., 4.], [7., 4.]),
         ),
-        (
-            NetworkChange::InsertPoint { segment: 1, t: 0.5 },
-            |n| {
-                n.points.push([10., 5.]);
-                n.segments[1] = segment(1, 4, None);
-                n.segments.push(segment(4, 2, None));
-            },
-        ),
+        (NetworkChange::InsertPoint { segment: 1, t: 0.5 }, |n| {
+            n.points.push([10., 5.]);
+            n.segments[1] = segment(1, 4, None);
+            n.segments.push(segment(4, 2, None));
+        }),
         (
             NetworkChange::RemovePoint {
                 point: 2,

@@ -1031,10 +1031,10 @@ pub(crate) struct DeviceMirror {
     pub samples: u32,
     pub max_roughness: f32,
     pub bias: f32,
-    /// Where the boxes begin in `materials`, [`BOX_WORDS`] each, the root
+    /// Where the boxes begin in `materials`, 8 words each, the root
     /// first.
     pub tree: u32,
-    /// Where the leaves' triangles begin, [`FACE_WORDS`] each; `tree` where
+    /// Where the leaves' triangles begin, 33 words each; `tree` where
     /// there is nothing to meet.
     pub leaves: u32,
 }
@@ -1062,8 +1062,6 @@ pub(crate) struct DeviceView {
 /// A texture's words in a material (`ops/scene.wgsl`).
 const TEXTURE_WORDS: usize = 15;
 const MATERIAL_WORDS: usize = 14 + 5 * TEXTURE_WORDS;
-const BOX_WORDS: usize = 8;
-const FACE_WORDS: usize = 33;
 
 fn floats(v: impl IntoIterator<Item = f64>) -> std::vec::IntoIter<u32> {
     v.into_iter()
@@ -1596,13 +1594,7 @@ impl TileCx<'_> {
     /// What a ray sees: the surfaces it meets, front to back, down to the
     /// first solid one, and past them the environments' sharp maps. What it
     /// meets mirrors the environments only.
-    fn along(
-        &self,
-        mirror: &Mirror,
-        from: V3,
-        way: V3,
-        samplers: &mut [Vec<PointSampler>],
-    ) -> V3 {
+    fn along(&self, mirror: &Mirror, from: V3, way: V3, samplers: &mut [Vec<PointSampler>]) -> V3 {
         let ray = Ray::new(from, way);
         let (mut sum, mut through, mut after) = ([0.0f64; 3], 1.0f64, None);
         while through > 0.0 {

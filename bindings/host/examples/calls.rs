@@ -8,6 +8,9 @@ fn main() -> Result<(), serde_json::Error> {
         .iter()
         .map(|c| json!({ "name": c.name, "takes": c.takes.concat(), "makes": c.makes }))
         .collect();
-    println!("{}", serde_json::to_string_pretty(&json!({ "calls": calls }))?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({ "calls": calls }))?
+    );
     Ok(())
 }

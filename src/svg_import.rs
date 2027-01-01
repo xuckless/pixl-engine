@@ -134,10 +134,7 @@ const MAX_COPIED: usize = 512 << 20;
 
 /// The properties read nowhere, noted where they are stated. `transform` here
 /// is CSS's; the attribute of that name is read.
-const UNREAD: &[&str] = &[
-    "filter",
-    "transform",
-];
+const UNREAD: &[&str] = &["filter", "transform"];
 
 /// `refX` and `refY` with the keywords for the near and far sides.
 const REFERENCE: [(&str, [&str; 2]); 2] =
@@ -4595,11 +4592,7 @@ impl<'a> Imp<'a> {
             ));
             return Ok(under);
         }
-        let vertices = if marked {
-            local.vertices()
-        } else {
-            Vec::new()
-        };
+        let vertices = if marked { local.vertices() } else { Vec::new() };
         let path = local.bake(aff, style.fill_rule);
         if !finite(&path) {
             self.note(format!(
@@ -4615,7 +4608,11 @@ impl<'a> Imp<'a> {
         let blend = blend_of(props, &desc)?;
         let mut fill = fill.map(|(ink, alpha)| {
             let (colour, picture) = ink.split();
-            (colour, picture, (style.fill_opacity * alpha).clamp(0.0, 1.0))
+            (
+                colour,
+                picture,
+                (style.fill_opacity * alpha).clamp(0.0, 1.0),
+            )
         });
         let mut stroke = stroke;
         let painted: Vec<Phase> = style
@@ -4628,7 +4625,9 @@ impl<'a> Imp<'a> {
             })
             .collect();
         // One layer where one can hold both.
-        let joined = painted.windows(2).any(|w| w == [Phase::Fill, Phase::Stroke])
+        let joined = painted
+            .windows(2)
+            .any(|w| w == [Phase::Fill, Phase::Stroke])
             && matches!(&fill, Some((_, None, alpha)) if *alpha == 1.0)
             && matches!(&stroke, Some((_, None)));
         let mut top = under;

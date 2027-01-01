@@ -804,6 +804,7 @@ fn a_vector_layer_hugs_its_shape_and_lands_in_its_box() {
             .unwrap();
         // Unscaled, so the box's corner (x, y) is carried to the rectangle's.
         assert_eq!(t.scale, [1.0; 3], "{name}");
-        assert_eq!(t.translate, [100.0 - x, 200.0 - y, 0.0], "{name}");
+        let corner = [100.0 - x, 200.0 - y, 0.0f32].map(f64::from);
+        assert_eq!(t.translate, corner, "{name}");
     }
 }

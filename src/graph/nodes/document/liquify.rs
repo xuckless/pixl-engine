@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::{
-    Content, LiquifyStroke, VectorPath, liquify_displacement, validate_liquify,
-};
+use crate::document::{Content, LiquifyStroke, VectorPath, liquify_displacement, validate_liquify};
 use crate::error::PixlError;
 use crate::graph::nodes::place::warp_image;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};

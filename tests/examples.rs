@@ -72,10 +72,10 @@ fn the_effects_red_is_two_pixels_along() {
     let samples = pfm.strip_prefix(b"PF\n16 4\n-1.0\n").unwrap();
     assert_eq!(samples.len(), 16 * 4 * 3 * 4);
     let ramp = |x: usize| x as f32 / 16.0;
-    for (i, pixel) in samples.chunks_exact(12).enumerate() {
+    for (i, pixel) in samples.as_chunks::<12>().0.iter().enumerate() {
         let x = i % 16;
         let want = [ramp((x + 2).min(15)), ramp(x), ramp(x)];
-        for (v, want) in pixel.chunks_exact(4).zip(want) {
+        for (v, want) in pixel.as_chunks::<4>().0.iter().zip(want) {
             let got = f32::from_le_bytes([v[0], v[1], v[2], v[3]]);
             assert!((got - want).abs() < 1e-6, "pixel {i}: {got}, want {want}");
         }

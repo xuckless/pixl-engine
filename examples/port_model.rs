@@ -157,10 +157,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     };
     let report = render(RenderRequest {
         graph: Graph {
-            nodes: vec![
-                node(1, source, Vec::new()),
-                node(2, analysis, vec![image]),
-            ],
+            nodes: vec![node(1, source, Vec::new()), node(2, analysis, vec![image])],
             outputs: vec![Output {
                 name: "mask".into(),
                 from: Uid(2),

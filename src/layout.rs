@@ -424,8 +424,8 @@ fn shape_box(path: &VectorPath, stroke: Option<&VectorStroke>) -> Option<[f64; 4
         let next = sp.knots.iter().cycle().skip(1);
         for (a, b) in sp.knots.iter().zip(next).take(segments) {
             for (axis, (lo, hi)) in lo.iter_mut().zip(&mut hi).enumerate() {
-                let [p0, p1, p2, p3] = [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor]
-                    .map(|p| f64::from(p[axis]));
+                let [p0, p1, p2, p3] =
+                    [a.anchor, a.out_ctrl, b.in_ctrl, b.anchor].map(|p| f64::from(p[axis]));
                 // The derivative over 3 is `qa t² + qb t + qc`.
                 let (d0, d1, d2) = (p1 - p0, p2 - p1, p3 - p2);
                 let (qa, qb, qc) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
@@ -446,9 +446,10 @@ fn shape_box(path: &VectorPath, stroke: Option<&VectorStroke>) -> Option<[f64; 4
             }
         }
         let reach = stroke.map_or(0.0, |s| {
-            let widest = s.width_profile.as_ref().map_or(1.0, |p| {
-                p.points.iter().fold(0.0f32, |m, (_, k)| m.max(*k))
-            });
+            let widest = s
+                .width_profile
+                .as_ref()
+                .map_or(1.0, |p| p.points.iter().fold(0.0f32, |m, (_, k)| m.max(*k)));
             let width = f64::from(s.width) * f64::from(widest);
             // Open subpaths and dots have ends; they and dashes are centred.
             let ends = !sp.closed || lo == hi;

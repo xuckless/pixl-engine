@@ -8,7 +8,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::transform3::{inv_affine, mul};
-use super::shade::direction;
 use crate::error::PixlError;
 use crate::graph::value::{
     CameraValue, DepthOfField, FarPlane, FieldOfView, OrthographicDepth, Projection,

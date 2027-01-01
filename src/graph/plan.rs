@@ -1005,16 +1005,8 @@ impl<'r> Run<'r> {
                                     Resampler::Bilinear,
                                     &field,
                                 )?;
-                                let (small, class) = x.run(
-                                    n,
-                                    uid,
-                                    &field,
-                                    out,
-                                    work,
-                                    &[&r],
-                                    &[true],
-                                    self.cancel,
-                                )?;
+                                let (small, class) =
+                                    x.run(n, uid, &field, out, work, &[&r], &[true], self.cancel)?;
                                 r = small;
                                 parity = parity.max(class);
                             }
@@ -1052,7 +1044,8 @@ impl<'r> Run<'r> {
                                 detail: None,
                             };
                             let inputs = Inputs { items };
-                            let mut v = i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
+                            let mut v =
+                                i.op.eval(&mut ecx, &inputs).map_err(|e| under(e, &field))?;
                             detail = ecx.detail.take();
                             if let Some(own) = brought[n] {
                                 let (Value::Image(img), Some(to)) = (&v, ext[n]) else {

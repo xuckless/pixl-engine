@@ -46,9 +46,8 @@ impl Reflections {
         else {
             return Ok(());
         };
-        let refuse = |leaf: &str, why: &str| {
-            Err(PixlError::invalid(&format!("{field}.Traced.{leaf}"), why))
-        };
+        let refuse =
+            |leaf: &str, why: &str| Err(PixlError::invalid(&format!("{field}.Traced.{leaf}"), why));
         if !(1..=256).contains(&samples) {
             return refuse("samples", "must be in 1..=256");
         }
@@ -133,9 +132,7 @@ impl Bvh {
             let axis = (1..3).fold(0, |a, k| if wide[k] > wide[a] { k } else { a });
             let half = run.len() / 2;
             order[run.clone()].select_nth_unstable_by(half, |&a, &b| {
-                middle(a)[axis]
-                    .total_cmp(&middle(b)[axis])
-                    .then(a.cmp(&b))
+                middle(a)[axis].total_cmp(&middle(b)[axis]).then(a.cmp(&b))
             });
             let child = boxes.len();
             boxes[at].first = child as u32;
@@ -201,12 +198,7 @@ impl Ray {
     fn meets(&self, corners: [V3; 3]) -> Option<(f64, V3, bool)> {
         let [kx, ky, kz] = self.k;
         let rel = corners.map(|p| sub(p, self.origin));
-        let s = rel.map(|p| {
-            [
-                p[kx] - self.shear[0] * p[kz],
-                p[ky] - self.shear[1] * p[kz],
-            ]
-        });
+        let s = rel.map(|p| [p[kx] - self.shear[0] * p[kz], p[ky] - self.shear[1] * p[kz]]);
         // Each corner's opposite edge, from and to.
         let edges = [(1, 2), (2, 0), (0, 1)];
         let v = edges.map(|(a, b): (usize, usize)| s[b][0] * s[a][1] - s[b][1] * s[a][0]);

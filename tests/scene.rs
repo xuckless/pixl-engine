@@ -723,7 +723,12 @@ const CORNERS: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
 
 /// A request for node `of`, with `texels` (RGB, row by row) as the square
 /// picture under `"t"`.
-fn textured_request(nodes: &[Node], of: u64, mesh: MeshGeometry, texels: Vec<f32>) -> RenderRequest {
+fn textured_request(
+    nodes: &[Node],
+    of: u64,
+    mesh: MeshGeometry,
+    texels: Vec<f32>,
+) -> RenderRequest {
     let side = (texels.len() / 3).isqrt() as u32;
     let mut req = request(nodes, of, Some(mesh), None);
     req.resources.pixels.insert(
@@ -811,7 +816,10 @@ fn a_texture_is_read_at_its_set_moved_as_stated() {
             panic!("expected an image");
         };
         let rgb = samples(image).0;
-        for ((x, y), [tx, ty]) in [(14, 14), (33, 14), (14, 33), (33, 33)].into_iter().zip(seen) {
+        for ((x, y), [tx, ty]) in [(14, 14), (33, 14), (14, 33), (33, 33)]
+            .into_iter()
+            .zip(seen)
+        {
             let at = 3 * (y * SIDE as usize + x);
             let want = [0.2 * tx as f32, 0.2 * ty as f32, 0.1];
             for c in 0..3 {
@@ -855,7 +863,11 @@ fn a_normal_map_bends_along_its_own_moved_coordinates() {
                     "kind": {"Directional": {"illuminance_lux": 600.0}}}}}),
                 &[("transform", 5)],
             ),
-            node(8, json!({"SceneMerge": {}}), &[("scenes", 4), ("scenes", 7)]),
+            node(
+                8,
+                json!({"SceneMerge": {}}),
+                &[("scenes", 4), ("scenes", 7)],
+            ),
             scene_render(14, 8, 9, json!("None")),
         ];
         let mesh = filling(CORNERS.to_vec(), Vec::new());
@@ -1049,7 +1061,10 @@ fn the_background_is_the_panorama_along_the_ray() {
         let i = (y * SIDE + x) as usize * 3;
         for (got, want) in rgb[i..i + 3].iter().zip(want) {
             let want = 0.75 * want;
-            assert!((f64::from(*got) - want).abs() < 1e-4, "{x},{y}: {got} for {want}");
+            assert!(
+                (f64::from(*got) - want).abs() < 1e-4,
+                "{x},{y}: {got} for {want}"
+            );
         }
     }
 }
@@ -1164,16 +1179,9 @@ fn traced_roughness_is_the_prefiltered_integral() {
     }
     let (scale, offset) = split_sum(1.0, f64::from(roughness));
     let middle = (SIDE / 2 * SIDE + SIDE / 2) as usize * 3;
-    for ((got, sum), f0) in rgb[middle..middle + 3]
-        .iter()
-        .zip(sum)
-        .zip([0.8, 0.6, 0.4])
-    {
+    for ((got, sum), f0) in rgb[middle..middle + 3].iter().zip(sum).zip([0.8, 0.6, 0.4]) {
         let want = (f0 * scale + offset) * sum / whole;
-        assert!(
-            (f64::from(*got) - want).abs() < 0.01,
-            "{got} for {want}"
-        );
+        assert!((f64::from(*got) - want).abs() < 0.01, "{got} for {want}");
     }
 }
 
@@ -1226,7 +1234,10 @@ fn reflections_and_background_are_exact() {
     let (rgb, alpha) = of(11, 3, Some(cut));
     for j in 0..19 {
         let at = (11 + j) * SIDE as usize + 7;
-        assert_eq!(rgb[j * 23 * 3..(j + 1) * 23 * 3], whole.0[at * 3..(at + 23) * 3]);
+        assert_eq!(
+            rgb[j * 23 * 3..(j + 1) * 23 * 3],
+            whole.0[at * 3..(at + 23) * 3]
+        );
         assert_eq!(alpha[j * 23..(j + 1) * 23], whole.1[at..at + 23]);
     }
 }
@@ -1285,7 +1296,11 @@ fn a_scene_at_a_proxy_scale_is_its_cameras_smaller_frame() {
                     material(json!("Unlit"), 1.0),
                     5,
                 ),
-                node(7, json!({"SceneMerge": {}}), &[("scenes", 4), ("scenes", 6)]),
+                node(
+                    7,
+                    json!({"SceneMerge": {}}),
+                    &[("scenes", 4), ("scenes", 6)],
+                ),
                 camera_over(9, 1, side),
                 scene_render(11, 4, 9, json!("None")),
                 scene_render(12, 7, 9, json!("None")),

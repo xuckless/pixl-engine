@@ -673,7 +673,7 @@ fn radial_mask() -> Json {
         "invert": false, "refine": null, "smooth": 0.0, "contrast": 0.0, "shift": 0.0,
         "feather": {"radius": 0.05, "edge": "Zero"},
         "shape": {"RadialGradient": {"centre": {"x": 0.5, "y": 0.5}, "radii": {"x": 0.7, "y": 0.4},
-            "rotation": 15.0, "feather": 0.4, "ramp": "Smoothstep"}}}}]})
+            "rotation": 15.0, "feather": 0.4, "ramp": "Smoothstep"}}}]})
 }
 
 fn text_kind(text: String, at: [f32; 2], size: f32) -> Json {
@@ -682,8 +682,7 @@ fn text_kind(text: String, at: [f32; 2], size: f32) -> Json {
 }
 
 fn document(width: u32, height: u32, layers: Vec<Json>) -> Res<Graph> {
-    let document: Document =
-        stated(json!({"width": width, "height": height, "layers": layers}))?;
+    let document: Document = stated(json!({"width": width, "height": height, "layers": layers}))?;
     Ok(out_of(
         graph_from_document(&document, Uid(0), None)?,
         "picture",
@@ -742,7 +741,10 @@ fn raw_frames(
     let names = ["out".to_string()];
     let developed = host.render(&graph, &names, Time::ZERO, None, &names)?;
     let Some((_, Value::Image(image))) = developed.outputs.first() else {
-        return Err(PixlError::invalid_public("raw", "the develop made no picture"));
+        return Err(PixlError::invalid_public(
+            "raw",
+            "the develop made no picture",
+        ));
     };
     let (w, h) = (image.rect.width, image.rect.height);
     println!(
@@ -877,9 +879,13 @@ fn brush(b: &mut Bench) -> Res<()> {
             warm: 3,
             ..budgeted(8.3)
         };
-        b.row("brush", "50 layers 3000x2000".into(), mode, spec, move || {
-            brush_frames(host)
-        });
+        b.row(
+            "brush",
+            "50 layers 3000x2000".into(),
+            mode,
+            spec,
+            move || brush_frames(host),
+        );
     }
     Ok(())
 }
@@ -890,9 +896,7 @@ const UHD: [u32; 2] = [3840, 2160];
 
 /// From `from` to `to` over the first two seconds.
 fn moving(from: Json, to: Json) -> Json {
-    let key = |at: u32, value: &Json| {
-        json!({"at": {"ticks": at, "timescale": 1}, "value": value, "easing": "Smoothstep"})
-    };
+    let key = |at: u32, value: &Json| json!({"at": {"ticks": at, "timescale": 1}, "value": value, "easing": "Smoothstep"});
     json!({"Animated": {"keys": [key(0, &from), key(2, &to)]}})
 }
 
@@ -943,7 +947,13 @@ fn comp() -> Res<Graph> {
         at_rest("ground", layer(gradient, json!({}))),
         move_of("left", left, [0.0, 0.0], [400.0, 200.0]),
         move_of("right", right, [0.0, 0.0], [-500.0, 0.0]),
-        spin("photo", layer(picture.clone(), photo), [0.0, 0.0], [300.0, 100.0], 12.0),
+        spin(
+            "photo",
+            layer(picture.clone(), photo),
+            [0.0, 0.0],
+            [300.0, 100.0],
+            12.0,
+        ),
         move_of("inset", layer(picture, inset), [0.0, 0.0], [-200.0, -300.0]),
         at_rest("blur", layer(soft, json!({}))),
         at_rest("spot", layer(warm, spot)),
@@ -962,9 +972,13 @@ fn comp() -> Res<Graph> {
 fn comp_4k(b: &mut Bench) -> Res<()> {
     for &mode in b.modes {
         let host = b.host(mode, CACHE, resources()?);
-        b.row("comp_4k", "ten layers 3840x2160".into(), mode, budgeted(41.0), move || {
-            frames(host, comp()?, Change::Play { first: 0, fps: 24 })
-        });
+        b.row(
+            "comp_4k",
+            "ten layers 3840x2160".into(),
+            mode,
+            budgeted(41.0),
+            move || frames(host, comp()?, Change::Play { first: 0, fps: 24 }),
+        );
     }
     Ok(())
 }
@@ -1102,7 +1116,7 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
         vec![
             (
                 Clip {
-                    transition_out: Some(fade.clone()),
+                    transition_out: Some(fade),
                     ..clip(&ten, 0, 1)
                 },
                 &ten,
@@ -1148,7 +1162,14 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
     };
     let graph = out_of(graph_from_timeline(&timeline, Uid(0))?, "image");
     // From 0.5 s, where the first fade begins.
-    frames(host, graph, Change::Play { first: 12, fps: FPS })
+    frames(
+        host,
+        graph,
+        Change::Play {
+            first: 12,
+            fps: FPS,
+        },
+    )
 }
 
 fn timeline_4k(b: &mut Bench) -> Res<()> {
@@ -1233,14 +1254,8 @@ fn voice_frames() -> Res<Ready> {
         block: BLOCK as u32,
         max_samples: 1 << 24,
     };
-    let program = Program::compile(
-        &patch,
-        config,
-        &HashMap::new(),
-        &mut |_| None,
-        &|| false,
-    )
-    .map_err(|e| PixlError::invalid_public("voices", format!("{e:?}")))?;
+    let program = Program::compile(&patch, config, &HashMap::new(), &mut |_| None, &|| false)
+        .map_err(|e| PixlError::invalid_public("voices", format!("{e:?}")))?;
     let mut runtime = Runtime::new(Box::new(program));
     runtime.play();
     let mut out = vec![0.0f32; BLOCK * 2];
@@ -1333,15 +1348,16 @@ fn scene(
     ];
     rows.extend(things);
     let aim = FIRST + rows.len() as u64;
-    let light = |kind: Json, inputs: Json| {
-        json!([{"SceneLight": {"light": {"colour": [1.0, 0.95, 0.9], "kind": kind}}}, inputs])
-    };
+    let light = |kind: Json, inputs: Json| json!([{"SceneLight": {"light": {"colour": [1.0, 0.95, 0.9], "kind": kind}}}, inputs]);
     rows.push(still_transform([0.0; 3], [-45.0, 30.0, 0.0], 1.0, [0.0; 3]));
     rows.push(light(
         json!({"Directional": {"illuminance_lux": 500.0}}),
         json!([["transform", aim]]),
     ));
-    rows.push(light(json!({"Ambient": {"luminance_nits": 25.0}}), json!([])));
+    rows.push(light(
+        json!({"Ambient": {"luminance_nits": 25.0}}),
+        json!([]),
+    ));
     let all: Vec<Json> = merged
         .iter()
         .copied()
@@ -1414,20 +1430,28 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
         grade(json!([{"Dehaze": {"amount": 0.4, "radius": 0.01, "smoothing": null}}]))
     }),
     ("bloom", STILL, |_, _| {
-        grade(json!([{"Bloom": {"amount": 0.4, "radius": 0.02, "source": "All",
-            "color": {"r": 1.0, "g": 1.0, "b": 1.0}, "space": "Srgb"}}]))
+        grade(
+            json!([{"Bloom": {"amount": 0.4, "radius": 0.02, "source": "All",
+            "color": {"r": 1.0, "g": 1.0, "b": 1.0}, "space": "Srgb"}}]),
+        )
     }),
     ("halation", STILL, |_, _| {
-        grade(json!([{"Halation": {"amount": 0.4, "threshold": 0.6, "softness": 0.2,
-            "radius": 0.01, "color": {"r": 1.0, "g": 0.3, "b": 0.1}, "space": "Srgb"}}]))
+        grade(
+            json!([{"Halation": {"amount": 0.4, "threshold": 0.6, "softness": 0.2,
+            "radius": 0.01, "color": {"r": 1.0, "g": 0.3, "b": 0.1}, "space": "Srgb"}}]),
+        )
     }),
     ("grain", STILL, |_, _| {
-        grade(json!([{"Grain": {"amount": 0.3, "size": 0.001, "roughness": 0.5, "seed": 7,
-            "response": "Midtones", "chroma": {"amount": 0.3, "size": 2.0}}}]))
+        grade(
+            json!([{"Grain": {"amount": 0.3, "size": 0.001, "roughness": 0.5, "seed": 7,
+            "response": "Midtones", "chroma": {"amount": 0.3, "size": 2.0}}}]),
+        )
     }),
     ("denoise", STILL, |_, _| {
-        grade(json!([{"Denoise": {"luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
-            "color_detail": 0.5, "reach": 0.01}}]))
+        grade(
+            json!([{"Denoise": {"luminance": 0.5, "luminance_detail": 0.5, "color": 0.5,
+            "color_detail": 0.5, "reach": 0.01}}]),
+        )
     }),
     ("glow node", STILL, |_, _| {
         on_a(json!({"Glow": {"radius": 40.0, "strength": 0.5, "colour": null}}))
@@ -1442,12 +1466,16 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
         on_a(json!({"Glitch": {"amount": 0.3, "seed": 5}}))
     }),
     ("fractal noise", STILL, |_, _| {
-        on_a(json!({"FractalNoise": {"seed": 3, "octaves": 6, "scale": 64.0, "gain": 0.5,
-            "animation": "Still"}}))
+        on_a(
+            json!({"FractalNoise": {"seed": 3, "octaves": 6, "scale": 64.0, "gain": 0.5,
+            "animation": "Still"}}),
+        )
     }),
     ("resize nearest", STILL, |w, h| resample(w, h, "Nearest")),
     ("resize bilinear", STILL, |w, h| resample(w, h, "Bilinear")),
-    ("resize catmull-rom", STILL, |w, h| resample(w, h, "CatmullRom")),
+    ("resize catmull-rom", STILL, |w, h| {
+        resample(w, h, "CatmullRom")
+    }),
     ("resize lanczos3", STILL, |w, h| resample(w, h, "Lanczos3")),
     ("place", STILL, |w, h| {
         let centre = [f64::from(w) / 2.0, f64::from(h) / 2.0, 0.0];
@@ -1463,8 +1491,10 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
             "grid": {"cols": 3, "rows": 3, "offsets": offsets}}}))
     }),
     ("composite overlay", STILL, |_, _| {
-        nodes(json!([[{"Composite": {"blend": {"mode": "Overlay", "space": srgb()}, "opacity": 0.8}},
-            [["under", A], ["over", B]]]]))
+        nodes(
+            json!([[{"Composite": {"blend": {"mode": "Overlay", "space": srgb()}, "opacity": 0.8}},
+            [["under", A], ["over", B]]]]),
+        )
     }),
     ("mask radial, feather, mix", STILL, |_, _| {
         nodes(json!([
@@ -1505,15 +1535,23 @@ const CATALOGUE: &[(&str, Change, Build)] = &[
     ("text page", STILL, |w, h| {
         let size = h as f32 / 60.0;
         let page = vec!["ABBA BAAB ABAB BABA AABB BBAA ABBA BAAB"; 45].join("\n");
-        document(w, h, vec![layer(text_kind(page, [size, 2.0 * size], size), json!({}))])
+        document(
+            w,
+            h,
+            vec![layer(text_kind(page, [size, 2.0 * size], size), json!({}))],
+        )
     }),
     ("linear gradient", STILL, |w, h| {
-        nodes(json!([[{"LinearGradientFill": {"canvas": [w, h], "stops": stops(),
-            "start": [0.0, 0.0], "end": [w, h]}}, []]]))
+        nodes(
+            json!([[{"LinearGradientFill": {"canvas": [w, h], "stops": stops(),
+            "start": [0.0, 0.0], "end": [w, h]}}, []]]),
+        )
     }),
     ("radial gradient", STILL, |w, h| {
-        nodes(json!([[{"RadialGradientFill": {"canvas": [w, h], "stops": stops(),
-            "centre": [w / 2, h / 2], "radius": h}}, []]]))
+        nodes(
+            json!([[{"RadialGradientFill": {"canvas": [w, h], "stops": stops(),
+            "centre": [w / 2, h / 2], "radius": h}}, []]]),
+        )
     }),
     ("3D 100k triangles lit", STILL, |w, h| {
         sphere_scene(w, h, ["None", "None"].map(Json::from))
@@ -1602,11 +1640,13 @@ fn codecs(threads: u32) -> [(&'static str, &'static str, Json); 7] {
 }
 
 fn encoded(encode: Json) -> Res<Graph> {
-    on_a(json!({"EncodeFile": {"encode": encode, "direct": null, "depth": "Eight",
+    on_a(
+        json!({"EncodeFile": {"encode": encode, "direct": null, "depth": "Eight",
         "dither": "None", "alpha": false, "reset_exif_orientation": false,
         "signal": {"Sdr": {"space": "Srgb", "intent": "RelativeColorimetric",
             "black_point_compensation": false, "gamut": "Clip"}},
-        "metadata": {"exif": false, "icc": true, "xmp": false, "iptc": false}}}))
+        "metadata": {"exif": false, "icc": true, "xmp": false, "iptc": false}}}),
+    )
 }
 
 /// The file made once, then decoded each frame.
@@ -1617,8 +1657,10 @@ fn decode_frames(mut host: Host, input: &str, encode: Json) -> Res<Ready> {
         return Err(PixlError::invalid_public("encode", "no file was made"));
     };
     host.resources.files.insert("file".into(), file);
-    let graph = nodes(json!([[{"DecodeFile": {"source": {"Key": "file"}, "input": input,
-        "colour": "Embedded", "gain_map": null, "scale": "Full"}}, []]]))?;
+    let graph = nodes(
+        json!([[{"DecodeFile": {"source": {"Key": "file"}, "input": input,
+        "colour": "Embedded", "gain_map": null, "scale": "Full"}}, []]]),
+    )?;
     frames(host, graph, STILL)
 }
 

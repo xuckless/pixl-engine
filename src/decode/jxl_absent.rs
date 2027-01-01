@@ -1,8 +1,8 @@
 //! `jxl` of a build without the `jxl` feature: every call is refused.
 
 pub use super::Info;
-pub(crate) use super::{Tile, TileSamples, jxl_info};
 use super::no_decoder;
+pub(crate) use super::{Tile, TileSamples, jxl_info};
 use crate::error::PixlError;
 use crate::image::Image;
 use crate::limits::Cap;

@@ -227,7 +227,11 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let whole = picture(None)?;
     let region = picture(Some(Rect::new(4, 1, 6, 2)))?;
     let cut = ImageValue::cut(&whole, region.rect)?;
-    assert_eq!(region.rgb.cpu()?, cut.rgb.cpu()?, "region is the whole, cut");
+    assert_eq!(
+        region.rgb.cpu()?,
+        cut.rgb.cpu()?,
+        "region is the whole, cut"
+    );
     let mut pfm = format!("PF\n{WIDTH} {HEIGHT}\n-1.0\n").into_bytes();
     // PFM stores its rows bottom up.
     for line in whole.rgb.cpu()?.chunks(WIDTH as usize * 3).rev() {

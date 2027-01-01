@@ -47,7 +47,11 @@ fn import(file: &Json, animation: GltfAnimation) -> Result<GltfImport, PixlError
         .iter()
         .flat_map(|i| i.to_le_bytes())
         .collect();
-    sparse.extend([1f32, 2.0, 3.0, 4.0, 5.0, 6.0].iter().flat_map(|v| v.to_le_bytes()));
+    sparse.extend(
+        [1f32, 2.0, 3.0, 4.0, 5.0, 6.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes()),
+    );
     let external = HashMap::from([("b".to_string(), bytes), ("s".to_string(), sparse)]);
     let json = file.to_string();
     graph_from_gltf(
@@ -116,7 +120,11 @@ fn an_invalid_or_amplifying_file_is_refused_by_field() {
     }]);
     for (file, animation, want) in [
         (signed, GltfAnimation::None, "accessors[1].componentType"),
-        (sparse(0, 0), GltfAnimation::None, "accessors[0].sparse.count"),
+        (
+            sparse(0, 0),
+            GltfAnimation::None,
+            "accessors[0].sparse.count",
+        ),
         (
             sparse(VERTICES + 1, 0),
             GltfAnimation::None,
@@ -161,14 +169,17 @@ fn an_invalid_or_amplifying_file_is_refused_by_field() {
             "bufferViews[2].byteStride",
         ),
         (
-            with_material(json!({"extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": -1}}})),
+            with_material(
+                json!({"extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": -1}}}),
+            ),
             GltfAnimation::None,
             "materials[0].extensions.KHR_materials_emissive_strength.emissiveStrength",
         ),
         (
             {
                 let mut f = textured(json!({}));
-                f["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] = json!(1);
+                f["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] =
+                    json!(1);
                 f
             },
             GltfAnimation::None,
@@ -283,7 +294,9 @@ fn a_texture_transform_and_an_emissive_strength_reach_the_material() {
     let import = import(&file, GltfAnimation::None).unwrap();
     assert_eq!(
         import.skipped,
-        ["materials[0].normalTexture: texCoord 2 (only TEXCOORD_0 and TEXCOORD_1 are read); untextured"]
+        [
+            "materials[0].normalTexture: texCoord 2 (only TEXCOORD_0 and TEXCOORD_1 are read); untextured"
+        ]
     );
     let material = import
         .graph
@@ -302,9 +315,16 @@ fn a_texture_transform_and_an_emissive_strength_reach_the_material() {
     let read = sampler.coordinates;
     assert_eq!(read.set, CoordinateSet::Second);
     assert_eq!((read.offset, read.scale), ([0.0, 1.0], [0.5, 0.5]));
-    assert!((read.rotate_degrees - 90.0).abs() < 1e-4, "{}", read.rotate_degrees);
+    assert!(
+        (read.rotate_degrees - 90.0).abs() < 1e-4,
+        "{}",
+        read.rotate_degrees
+    );
     let Shading::MetallicRoughness { emissive, .. } = material.shading else {
         panic!("unlit");
     };
-    assert!(emissive.iter().all(|c| (c - 4.0).abs() < 1e-4), "{emissive:?}");
+    assert!(
+        emissive.iter().all(|c| (c - 4.0).abs() < 1e-4),
+        "{emissive:?}"
+    );
 }

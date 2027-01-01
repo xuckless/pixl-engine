@@ -23,7 +23,9 @@ fn a_format_left_out_is_refused_naming_its_feature() {
             "{feature}: {refused:?}"
         );
         assert!(
-            refused.to_string().contains(&format!("`{feature}` feature")),
+            refused
+                .to_string()
+                .contains(&format!("`{feature}` feature")),
             "{feature}: {refused}"
         );
     }

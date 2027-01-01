@@ -723,19 +723,25 @@ impl Doc<'_> {
                     format!("1 to the accessor's {}", a.count),
                 ));
             }
-            let tight = |part: &SparsePartJ,
-                         e: Element,
-                         field: &str|
-             -> Result<Vec<f64>, PixlError> {
-                let (view, bytes) = self.view(part.buffer_view, &format!("{field}.bufferView"))?;
-                if view.byte_stride.is_some() {
-                    return Err(PixlError::invalid(
-                        &format!("bufferViews[{}].byteStride", part.buffer_view),
-                        "a sparse accessor's data is tightly packed",
-                    ));
-                }
-                elements(bytes, part.byte_offset, e.size * e.width, sparse.count, e, field)
-            };
+            let tight =
+                |part: &SparsePartJ, e: Element, field: &str| -> Result<Vec<f64>, PixlError> {
+                    let (view, bytes) =
+                        self.view(part.buffer_view, &format!("{field}.bufferView"))?;
+                    if view.byte_stride.is_some() {
+                        return Err(PixlError::invalid(
+                            &format!("bufferViews[{}].byteStride", part.buffer_view),
+                            "a sparse accessor's data is tightly packed",
+                        ));
+                    }
+                    elements(
+                        bytes,
+                        part.byte_offset,
+                        e.size * e.width,
+                        sparse.count,
+                        e,
+                        field,
+                    )
+                };
             let kind = format!("{field}.indices.componentType");
             let stated = sparse
                 .indices
@@ -1455,8 +1461,7 @@ impl<'a> Build<'a> {
             }
         }
         let base = to_pixlrgb([factor[0], factor[1], factor[2]]);
-        let strong =
-            format!("{field}.extensions.KHR_materials_emissive_strength.emissiveStrength");
+        let strong = format!("{field}.extensions.KHR_materials_emissive_strength.emissiveStrength");
         let strength = match mat.extensions.get("KHR_materials_emissive_strength") {
             Some(v) => EmissiveStrengthJ::deserialize(v)
                 .map_err(|e| PixlError::invalid(&strong, e.to_string()))?

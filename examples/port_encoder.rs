@@ -15,7 +15,9 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pixl_engine::frame::{FrameChroma, FrameLayout, FrameSample, FrameSiting, YuvMatrix, YuvPlanes};
+use pixl_engine::frame::{
+    FrameChroma, FrameLayout, FrameSample, FrameSiting, YuvMatrix, YuvPlanes,
+};
 use pixl_engine::graph::nodes::audio::audio_source::AudioSource;
 use pixl_engine::graph::nodes::memory_frame::EncodeFrame;
 use pixl_engine::graph::nodes::pipeline::encode_file::{OutputSignal, SdrSignal, SdrSpace};

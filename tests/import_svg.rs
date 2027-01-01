@@ -417,12 +417,15 @@ fn an_svg_marker_turns_as_the_path_heads() {
 /// stroke keeps its width and dashes in canvas pixels.
 #[test]
 fn an_svg_stroke_paints_in_order_and_need_not_scale() {
-    let square = r#"<rect x="4" y="4" width="12" height="12" fill="red" stroke="blue" stroke-width="4""#;
+    let square =
+        r#"<rect x="4" y="4" width="12" height="12" fill="red" stroke="blue" stroke-width="4""#;
     let marked = r#"<marker id="g" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4" refX="2" refY="2"><rect width="4" height="4" fill="lime"/></marker>
         <path d="M4 10H16" fill="none" stroke="blue" stroke-width="4" marker-start="url(#g)""#;
     // The colours are linear PixlRGB: compared with a plain square of each.
     let plain = |colour: &str| {
-        let i = svg(&format!(r#"<rect width="20" height="20" fill="{colour}"/>"#));
+        let i = svg(&format!(
+            r#"<rect width="20" height="20" fill="{colour}"/>"#
+        ));
         let all = i.rgb.cpu().unwrap();
         [all[0], all[1], all[2]]
     };
@@ -442,7 +445,10 @@ fn an_svg_stroke_paints_in_order_and_need_not_scale() {
     }
     for (effect, rows) in [
         ("none", [(4, 8, 1.0), (7, 9, 1.0), (8, 9, 0.0)]),
-        ("non-scaling-stroke", [(4, 8, 0.0), (7, 9, 0.0), (8, 9, 1.0)]),
+        (
+            "non-scaling-stroke",
+            [(4, 8, 0.0), (7, 9, 0.0), (8, 9, 1.0)],
+        ),
     ] {
         let body = format!(
             r#"<path d="M2 5H8" stroke="red" stroke-width="2" stroke-dasharray="2" vector-effect="{effect}" transform="scale(2)"/>"#

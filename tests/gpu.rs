@@ -54,13 +54,13 @@ use pixl_engine::graph::nodes::planes::{
     plane_invert, plane_opacity, plane_refine, plane_shift, plane_smooth,
 };
 use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_run};
-use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::nodes::time::{
     frame_blend, sequence, shutter_integrate, switch, temporal_denoise, time_remap,
 };
 use pixl_engine::graph::nodes::{
     composite, crop as crop_node, gpu_frame_read, grade_ops, mix, place, retime, solid, transform3,
 };
+use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::{
     ColourState, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output, Pixels, Placement,
     Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
@@ -3526,7 +3526,8 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         )
     };
     let lit = |metallic: f32, roughness: f32| json!({"MetallicRoughness": {"metallic": metallic, "roughness": roughness, "emissive": [0.01, 0.0, 0.02]}});
-    let as_is = json!({"set": "First", "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]});
+    let as_is =
+        json!({"set": "First", "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]});
     let sampled = |resampler: &str, u: &str, v: &str| json!({"Port": {"sampler": {"resampler": resampler, "wrap": [u, v], "coordinates": as_is}}});
     let mesh = |id,
                 geometry: Value,
@@ -3646,7 +3647,8 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
     let lens =
         json!({"ThinLens": {"aperture_diameter": 0.15, "focus_distance": 4.5, "samples": 6}});
     // The room, a sphere with every map, and a panorama round them.
-    let sampler = json!({"resampler": "Bilinear", "wrap": ["Repeat", "ClampToEdge"], "coordinates": as_is});
+    let sampler =
+        json!({"resampler": "Bilinear", "wrap": ["Repeat", "ClampToEdge"], "coordinates": as_is});
     let scaled = |scale: f32| json!({"Port": {"sampler": sampler, "scale": scale}});
     let mapped = [
         node(
@@ -3725,7 +3727,11 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ));
         nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
         nodes.push(camera(61, wide.clone(), json!("Off"), 60));
-        nodes.push(node(70, render(json!("Centre")), &[("scene", 52), ("camera", 61)]));
+        nodes.push(node(
+            70,
+            render(json!("Centre")),
+            &[("scene", 52), ("camera", 61)],
+        ));
         let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let mesh = Arc::new(MeshGeometry {
             positions: vec![
@@ -3781,12 +3787,14 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             camera(61, wide.clone(), dof, 60),
             node(
                 70,
-                of(json!({"SceneRender": {"antialiasing": "Centre", "shadows": shadows,
+                of(
+                    json!({"SceneRender": {"antialiasing": "Centre", "shadows": shadows,
                     "reflections": {"Traced": {"samples": 8, "max_roughness": max_roughness,
                         "bias": 0.01}},
                     "exposure_stops": 0.0,
                     "colour": {"headroom_nits": 10000.0, "referred": "Display",
-                        "unbounded": true}}})),
+                        "unbounded": true}}}),
+                ),
                 &[("scene", 51), ("camera", 61)],
             ),
         ]);
@@ -3864,7 +3872,12 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
             json!("Off"),
             render(json!({"OrderedGrid": {"per_side": 3}})),
         ),
-        seen("thin_lens", &wide, lens.clone(), render(json!("RotatedGrid4"))),
+        seen(
+            "thin_lens",
+            &wide,
+            lens.clone(),
+            render(json!("RotatedGrid4")),
+        ),
         shone("maps_and_panorama", &wide, json!("None")),
         shone("shadows", &wide, maps(256, 0)),
         shone("soft_shadows_flat", &flat, maps(128, 2)),

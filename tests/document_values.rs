@@ -1558,7 +1558,11 @@ fn a_styled_shape_warps_over_what_it_reaches_not_the_canvas() {
         .find(|n| matches!(n.kind, NodeKind::WarpGrid(_)))
         .expect("a warp");
     let from = warp.inputs[0].from;
-    let cut = graph.nodes.iter().find(|n| n.uid == from).expect("its input");
+    let cut = graph
+        .nodes
+        .iter()
+        .find(|n| n.uid == from)
+        .expect("its input");
     let NodeKind::Crop(cut) = &cut.kind else {
         panic!("the warp reads the canvas: {:?}", cut.kind);
     };
@@ -1683,12 +1687,7 @@ fn a_warp_and_a_push_on_text_span_its_letters() {
         p - 20.0 * u * u * (3.0 - 2.0 * u)
     };
     for (name, fields, source, xs) in [
-        (
-            "warp",
-            json!({"transform": warped}),
-            warp,
-            [13, 14, 17, 40],
-        ),
+        ("warp", json!({"transform": warped}), warp, [13, 14, 17, 40]),
         ("push", json!({"liquify": dabs}), push, [26, 27, 28, 40]),
     ] {
         let i = drawn([128, 128], vec![layer(text.clone(), fields)]);
