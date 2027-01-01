@@ -1215,7 +1215,9 @@ pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::
         });
         // A submit a part, so the queue's staging stays bounded.
         for (k, part) in pixels.chunks(WRITES_MAX_BYTES as usize).enumerate() {
-            session.dev.put(&buffer, k as u64 * WRITES_MAX_BYTES, part)?;
+            session
+                .dev
+                .put(&buffer, k as u64 * WRITES_MAX_BYTES, part)?;
             session.dev.queue.submit([]);
         }
         wait(session)?;

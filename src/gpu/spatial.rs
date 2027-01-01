@@ -166,17 +166,15 @@ fn denoised(
 }
 
 impl Planner<'_> {
-    /// `planes` of the scratch for this op, and the box means' sums.
+    /// `planes` of the scratch for this op.
     fn room(&mut self, planes: u64) -> Result<(), PixlError> {
-        let sums = dehaze::words_for(self.window);
-        if planes.max(sums) > u64::from(u32::MAX) {
+        if planes > u64::from(u32::MAX) {
             return Err(PixlError::invalid(
                 "region",
                 "the op's planes on this rectangle are past what a GPU word addresses; render a smaller frame",
             ));
         }
         self.program.planes = self.program.planes.max(planes);
-        self.program.words = self.program.words.max(sums);
         Ok(())
     }
 

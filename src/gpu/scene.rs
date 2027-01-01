@@ -248,7 +248,10 @@ fn laid(
     }
     for copy in made.copies {
         let Some(from) = lying(cx, &copy.image)? else {
-            return Err(PixlError::invariant(cx.field, "a copy of no device picture"));
+            return Err(PixlError::invariant(
+                cx.field,
+                "a copy of no device picture",
+            ));
         };
         let fields = SCENE_TEXELS
             .pack()

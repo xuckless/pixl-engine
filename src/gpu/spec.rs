@@ -94,6 +94,10 @@ pub(crate) enum Template {
     /// `pass_y` (scratch → output): the body defines `reach()`, `weight(j)`,
     /// `norm(i, len, axis)`, `from_output()` and `finish(v)`.
     Separable,
+    /// The body is the whole of two entry points over the graph family's
+    /// bindings, `pass_x` then `pass_y`, each step stating its thread count
+    /// (runs of lines, not pixels).
+    Runs,
     /// A reduction over the output's samples in a fixed tree per workgroup
     /// (stable per device), the groups' results joined by `atomicMin`: the
     /// body defines `element(k) -> u32`.
@@ -201,7 +205,7 @@ impl Template {
     /// whole entry points).
     pub(crate) fn source(self) -> &'static str {
         match self {
-            Template::Grade => "",
+            Template::Grade | Template::Runs => "",
             Template::Pointwise => include_str!("tpl_pointwise.wgsl"),
             Template::Composite => include_str!("tpl_composite.wgsl"),
             Template::Separable => include_str!("tpl_separable.wgsl"),
@@ -224,6 +228,7 @@ impl Template {
             | Template::Pointwise
             | Template::Composite
             | Template::Separable
+            | Template::Runs
             | Template::Reduce => &[],
             Template::Gather => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
@@ -238,6 +243,7 @@ impl Template {
             Template::Pointwise => "pointwise",
             Template::Composite => "composite_tpl",
             Template::Separable => "separable",
+            Template::Runs => "runs",
             Template::Reduce => "reduce",
             Template::Gather => "gather",
             Template::Resize => "resize",
@@ -254,7 +260,7 @@ impl Template {
             | Template::Reduce
             | Template::Gather
             | Template::Mosaic => &["main"],
-            Template::Separable | Template::Resize => &["pass_x", "pass_y"],
+            Template::Separable | Template::Runs | Template::Resize => &["pass_x", "pass_y"],
         }
     }
 }
@@ -412,6 +418,7 @@ impl OpSpec {
             Template::Pointwise
             | Template::Composite
             | Template::Separable
+            | Template::Runs
             | Template::Reduce
             | Template::Gather
             | Template::Resize
@@ -429,6 +436,7 @@ impl OpSpec {
             Template::Pointwise
             | Template::Composite
             | Template::Separable
+            | Template::Runs
             | Template::Reduce
             | Template::Gather
             | Template::Resize
@@ -1343,19 +1351,21 @@ pub(crate) static RAMP: OpSpec = OpSpec {
 };
 
 /// A three-pass box blur in each direction with each side's rule
-/// (`mask_raster::feather`), the last pass snapping below 1e-6 to 0 and
-/// above 1 to 1. `PlaneFeather`.
+/// (`mask_raster::feather`) in its fixed point, by running sums over runs of
+/// `run` samples, the last pass snapping below 1e-6 to 0 and above 1 to 1.
+/// `PlaneFeather`, `PlaneSmooth`.
 pub(crate) static FEATHER: OpSpec = OpSpec {
     name: "feather",
-    template: Template::Separable,
+    template: Template::Runs,
     body: include_str!("ops/feather.wgsl"),
     fields: &[
-        field("radius", FieldKind::I32),
+        field("radius", FieldKind::U32),
         field("extend", FieldKind::Array(4)),
         field("from_output", FieldKind::U32),
         field("last", FieldKind::U32),
+        field("run", FieldKind::U32),
     ],
-    parity: ParityClass::Spatial,
+    parity: ParityClass::Exact,
 };
 
 /// A Gaussian of `⌈3σ⌉` taps each side, taps outside the plane 0.

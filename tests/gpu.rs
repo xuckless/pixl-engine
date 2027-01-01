@@ -2917,13 +2917,15 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
     };
     // The box's 12 triangles and the plane's 2, 21 words each.
     let table = (12 + 2) * 21 * 4;
+    // Two materials of 89 words, made anew only where a traced tree follows them.
+    let materials = 2 * 89 * 4;
     let none = json!("None");
     let maps = json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}});
     let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
-    for (name, shadows, reflections) in [
-        ("plain", &none, &none),
-        ("shadows", &maps, &none),
-        ("reflections", &none, &traced),
+    for (name, shadows, reflections, kept) in [
+        ("plain", &none, &none, table + materials),
+        ("shadows", &maps, &none, table + materials),
+        ("reflections", &none, &traced, table),
     ] {
         let cache = RenderCache::new(1 << 28);
         run(0.0, shadows, reflections, Some(Arc::clone(&cache)));
@@ -2932,9 +2934,9 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
             let (want, whole) = run(x, shadows, reflections, None);
             assert!(got == want, "{name} at {x}");
             if name == "shadows" {
-                assert!(whole - sent > table, "{name} at {x}: {whole} then {sent}");
+                assert!(whole - sent > kept, "{name} at {x}: {whole} then {sent}");
             } else {
-                assert_eq!(whole - sent, table, "{name} at {x}");
+                assert_eq!(whole - sent, kept, "{name} at {x}");
             }
         }
     }
@@ -5194,6 +5196,85 @@ fn masks_that_read_hold_parity() {
     let Some(s) = open() else { return };
     check_over_pictures(&s, case_masks());
     check_requests(cases_carried(&s));
+}
+
+/// `PlaneFeather` is the CPU's bit for bit (its class is Exact): radii of 1, a
+/// run's worth and more, sides no multiple of a run, each edge rule, whole and
+/// over a region.
+#[test]
+fn a_feathered_plane_is_the_cpus_exactly() {
+    let Some(s) = open() else { return };
+    let (w, h) = (331u32, 203u32);
+    // Hard blocks against the edges, and noise between them.
+    let samples = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let noise = (i.wrapping_mul(2_654_435_761) >> 12) as f32 / (1u32 << 20) as f32;
+            let alpha = match (x / 53 + y / 41) % 3 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => noise,
+            };
+            [0.2, 0.4, 0.6, alpha]
+        })
+        .collect();
+    let pixels = Arc::new(CallerPixels {
+        width: w,
+        height: h,
+        channels: 4,
+        samples: PixelSamples::F32(samples),
+    });
+    for radius in [1u16, 7, 100] {
+        for edge in [FeatherEdge::Zero, FeatherEdge::Extend] {
+            for roi in [None, Some(Rect::new(37, 21, 150, 91))] {
+                let nodes = vec![
+                    node(
+                        1,
+                        NodeKind::PixelSource(PixelSource {
+                            key: "a".into(),
+                            colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                            range: SignalRange::Full,
+                            alpha: PixelAlpha::Straight,
+                        }),
+                        &[],
+                    ),
+                    node(
+                        2,
+                        NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                        &[("image", 1)],
+                    ),
+                    node(
+                        3,
+                        NodeKind::PlaneFeather(plane_feather::PlaneFeather {
+                            feather: Feather {
+                                radius: f32::from(radius) / h as f32,
+                                edge,
+                            },
+                        }),
+                        &[("plane", 2)],
+                    ),
+                ];
+                let Placement::Gpu(gpu) = on(&s) else {
+                    panic!("on() is a whole-GPU placement");
+                };
+                let placement = Placement::PerNode {
+                    gpu,
+                    cpu_nodes: [1, 2].map(Uid).to_vec(),
+                };
+                let mut req = request_at(graph(nodes, 3), placement, Time::ZERO);
+                req.roi = roi;
+                req.resources.pixels.insert("a".into(), pixels.clone());
+                let gpu = req.placement.clone();
+                let p = parity(req, gpu).unwrap();
+                assert_eq!(p.budget, ParityClass::Exact);
+                assert!(
+                    p.within,
+                    "r {radius} {edge:?} roi {roi:?}: {:?}",
+                    p.outputs
+                );
+            }
+        }
+    }
 }
 
 #[test]
