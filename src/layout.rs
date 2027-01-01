@@ -84,7 +84,9 @@ pub use crate::graph::query::RectF;
 /// One node of a layout tree: a frame, or a leaf naming a placed picture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LayoutNode {
+    /// A rectangle that arranges children.
     Frame(FrameNode),
+    /// A placed picture.
     Leaf(LeafNode),
 }
 
@@ -103,10 +105,16 @@ pub enum FrameClip {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrameNode {
+    /// Unique in the tree and not empty, refused by `…name`.
     pub name: String,
+    /// Where the frame is, in canvas pixels; both sides above 0. A nested frame in an auto or grid
+    /// parent is placed by that parent instead.
     pub rect: RectF,
+    /// Whether the contents are cropped to the frame.
     pub clip: FrameClip,
+    /// How the children are arranged.
     pub layout: LayoutSpec,
+    /// The children, in flow order.
     pub children: Vec<LayoutNode>,
 }
 
@@ -116,7 +124,9 @@ pub enum LayoutSpec {
     /// Children keep their current document positions; constraints act
     /// on [`resize_frame`].
     Freeform,
+    /// Children flow along one axis.
     AutoLayout(AutoLayoutSpec),
+    /// Children sit in the cells of a track grid.
     Grid(GridSpec),
 }
 
@@ -124,18 +134,25 @@ pub enum LayoutSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutoLayoutSpec {
+    /// The main axis.
     pub direction: Axis,
+    /// The space between neighbouring items and between wrapped lines, in pixels, finite and at
+    /// least 0.
     pub gap: f32,
     /// `[left, top, right, bottom]`.
     pub padding: [f32; 4],
+    /// Items that do not fit the main axis start a new line.
     pub wrap: bool,
+    /// Where each item sits across its line.
     pub align_cross: CrossAlign,
 }
 
 /// Which axis an auto-layout flow runs along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Axis {
+    /// Left to right.
     Horizontal,
+    /// Top to bottom.
     Vertical,
 }
 
@@ -144,9 +161,13 @@ pub enum Axis {
 /// fixed/hug children keep their size at the line's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CrossAlign {
+    /// At the line's top or left.
     Start,
+    /// In the middle of the line.
     Centre,
+    /// At the line's bottom or right.
     End,
+    /// A `Fill` cross size takes the line's.
     Stretch,
 }
 
@@ -154,7 +175,9 @@ pub enum CrossAlign {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GridSpec {
+    /// Column tracks, left to right; at least one.
     pub columns: Vec<GridTrack>,
+    /// Row tracks, top to bottom; at least one.
     pub rows: Vec<GridTrack>,
     /// `[column gap, row gap]`.
     pub gap: [f32; 2],
@@ -177,8 +200,11 @@ pub enum GridTrack {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeafNode {
+    /// The `Place` node that places the picture; a node appears once in the tree.
     pub node: Uid,
+    /// The size on each axis.
     pub size: SizeSpec,
+    /// Where it goes in the parent.
     pub placement: Placement,
 }
 
@@ -187,17 +213,24 @@ pub struct LeafNode {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SizeSpec {
+    /// How the width is found.
     pub width: SizeMode,
+    /// How the height is found.
     pub height: SizeMode,
+    /// The least width in pixels, or `None`; not above `max_width`.
     pub min_width: Option<f32>,
+    /// The greatest width in pixels, or `None`.
     pub max_width: Option<f32>,
+    /// The least height in pixels, or `None`; not above `max_height`.
     pub min_height: Option<f32>,
+    /// The greatest height in pixels, or `None`.
     pub max_height: Option<f32>,
 }
 
 /// How one axis of a leaf is sized.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum SizeMode {
+    /// Pixels, finite and at least 0.
     Fixed(f32),
     /// The layer's measured content size (see the module docs).
     Hug,
@@ -211,14 +244,24 @@ pub enum SizeMode {
 pub enum Placement {
     /// In the parent's flow (auto-place in a grid). The constraint is
     /// honoured in a freeform parent and ignored in auto/grid flow.
-    Flow { constraint: Constraint },
+    Flow {
+        /// How it follows a freeform frame that resizes.
+        constraint: Constraint,
+    },
     /// Excluded from flow: frame origin + `offset`, in every frame.
-    Absolute { offset: [f32; 2] },
+    Absolute {
+        /// `[x, y]` in pixels from the frame's top left, finite.
+        offset: [f32; 2],
+    },
     /// A grid cell (0-based). Only meaningful in a grid parent.
     Grid {
+        /// Column track index, from 0.
         column: u32,
+        /// Row track index, from 0.
         row: u32,
+        /// Columns covered, at least 1 and within the grid.
         col_span: u32,
+        /// Rows covered, at least 1 and within the grid.
         row_span: u32,
     },
 }
@@ -227,27 +270,39 @@ pub enum Placement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Constraint {
+    /// What happens across.
     pub horizontal: ConstraintH,
+    /// What happens up and down.
     pub vertical: ConstraintV,
 }
 
 /// Horizontal constraint (see [`Constraint`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintH {
+    /// Keeps its distance from the left edge, and its width.
     Left,
+    /// Keeps its distance from the right edge, and its width.
     Right,
+    /// Moves by half the change in width.
     Centre,
+    /// Keeps both edge distances, changing width.
     Stretch,
+    /// Position and width scale with the frame's width.
     Scale,
 }
 
 /// Vertical constraint (see [`Constraint`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintV {
+    /// Keeps its distance from the top edge, and its height.
     Top,
+    /// Keeps its distance from the bottom edge, and its height.
     Bottom,
+    /// Moves by half the change in height.
     Centre,
+    /// Keeps both edge distances, changing height.
     Stretch,
+    /// Position and height scale with the frame's height.
     Scale,
 }
 
@@ -256,13 +311,16 @@ pub enum ConstraintV {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutReport {
+    /// One entry per frame and leaf.
     pub rects: Vec<(LayoutKey, RectF)>,
 }
 
 /// What a rectangle in a [`LayoutReport`] belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayoutKey {
+    /// A frame, by its name.
     Frame(String),
+    /// A leaf, by its `Place` node.
     Leaf(Uid),
 }
 
@@ -272,15 +330,24 @@ pub enum LayoutKey {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum LayoutRun {
+    /// The tree as stated.
     Solve,
-    Resize { frame: String, rect: RectF },
+    Resize {
+        /// The name of a frame in the tree, refused by `run.frame` otherwise.
+        frame: String,
+        /// Its new rectangle in canvas pixels, every value finite.
+        rect: RectF,
+    },
 }
 
 /// The graph a layout reads: its view (extents), the time bounds are taken
 /// at, and the canvas (the extent a root leaf's `Fill` is measured against).
 pub struct LayoutScene<'a> {
+    /// The graph whose pictures are measured; it is not changed.
     pub view: &'a GraphView,
+    /// The time at which pictures are measured.
     pub at: Time,
+    /// The canvas rectangle, in pixels, that a root leaf's `Fill` runs to.
     pub canvas: Rect,
 }
 
