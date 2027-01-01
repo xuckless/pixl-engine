@@ -5268,11 +5268,7 @@ fn a_feathered_plane_is_the_cpus_exactly() {
                 let gpu = req.placement.clone();
                 let p = parity(req, gpu).unwrap();
                 assert_eq!(p.budget, ParityClass::Exact);
-                assert!(
-                    p.within,
-                    "r {radius} {edge:?} roi {roi:?}: {:?}",
-                    p.outputs
-                );
+                assert!(p.within, "r {radius} {edge:?} roi {roi:?}: {:?}", p.outputs);
             }
         }
     }
@@ -6182,10 +6178,7 @@ fn a_source_is_read_once_over_zooms_on_the_device() {
         let read =
             NodeKind::FrameSourceRead(frame_source_read::FrameSourceRead { key: "f".into() });
         let luma = NodeKind::LumaToPlane(luma_to_plane::LumaToPlane {});
-        let g = graph(
-            vec![node(1, read, &[]), node(2, luma, &[("image", 1)])],
-            2,
-        );
+        let g = graph(vec![node(1, read, &[]), node(2, luma, &[("image", 1)])], 2);
         let mut req = request_at(g, on(&s), Time::ZERO);
         req.scale = Rational { num, den };
         let source = match &cache {
@@ -6201,7 +6194,11 @@ fn a_source_is_read_once_over_zooms_on_the_device() {
         p.data.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
     };
     for scale in [(1, 2), (1, 4), (3, 4), (1, 1)] {
-        assert_eq!(run(scale, Some(cache.clone())), run(scale, None), "{scale:?}");
+        assert_eq!(
+            run(scale, Some(cache.clone())),
+            run(scale, None),
+            "{scale:?}"
+        );
         assert_eq!(reads.load(Ordering::SeqCst), 1, "{scale:?}");
     }
 }

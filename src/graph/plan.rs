@@ -1003,8 +1003,8 @@ impl<'r> Run<'r> {
         let there_now = |k: usize| {
             on_gpu(k)
                 || match &hits[k] {
-                    Some((Slot::Device(_) | Slot::Both(..), _)) => true,
-                    Some((Slot::Host(_), _)) | None => false,
+                    Some((Slot::Device(_) | Slot::Both(..), ..)) => true,
+                    Some((Slot::Host(_), ..)) | None => false,
                 }
         };
         let mut exec = match target.filter(|_| (0..len).any(|k| uses[k] > 0 && there_now(k))) {
@@ -1268,13 +1268,12 @@ impl<'r> Run<'r> {
                                         cancel: self.cancel,
                                         kept: cache.zip(first),
                                     };
-                                    let work =
-                                        match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
-                                            GpuKernel::Work(w) => w,
-                                            GpuKernel::None(why) => {
-                                                return Err(refusal(&field, i.kind, &why.0));
-                                            }
-                                        };
+                                    let work = match kind.gpu(&gcx).map_err(|e| under(e, &field))? {
+                                        GpuKernel::Work(w) => w,
+                                        GpuKernel::None(why) => {
+                                            return Err(refusal(&field, i.kind, &why.0));
+                                        }
+                                    };
                                     keep &= !(passes[n] && work.one_pass());
                                     let made = brought[n].unwrap_or(out);
                                     let (r, class) = x.run(
@@ -1362,10 +1361,9 @@ impl<'r> Run<'r> {
                                     ));
                                 }
                                 None => {
-                                    let v = i
-                                        .op
-                                        .eval(&mut ecx, &inputs)
-                                        .map_err(|e| under(e, &field))?;
+                                    let v =
+                                        i.op.eval(&mut ecx, &inputs)
+                                            .map_err(|e| under(e, &field))?;
                                     detail = ecx.detail.take();
                                     if let Some(k) = full_keys[n] {
                                         sane(&self.checks, &field, &v, brought[n], threads)?;

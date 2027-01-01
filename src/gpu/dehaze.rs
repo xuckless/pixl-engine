@@ -84,7 +84,11 @@ pub(super) fn box_mean(
         (plane, scratch, w, h, w, 1, zeros & 3),
         (scratch, plane, h, w, 1, w, zeros >> 2),
     ] {
-        let run = r.saturating_mul(2).saturating_add(1).max(64).min(len.max(1));
+        let run = r
+            .saturating_mul(2)
+            .saturating_add(1)
+            .max(64)
+            .min(len.max(1));
         steps.push(Step {
             kernel: Kernel::BoxRuns,
             words: vec![

@@ -2720,8 +2720,7 @@ mod tests {
                             let base = (t % lines) * line_step;
                             let first = (t / lines) * run;
                             let at = |i: usize| i64::from(words[base + i * along] as i32);
-                            let mut sum: i64 = (first.saturating_sub(r)
-                                ..=(first + r).min(len - 1))
+                            let mut sum: i64 = (first.saturating_sub(r)..=(first + r).min(len - 1))
                                 .map(at)
                                 .sum();
                             for i in first..(first + run).min(len) {

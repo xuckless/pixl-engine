@@ -1877,12 +1877,7 @@ struct TileCx<'a> {
 
 impl TileCx<'_> {
     /// Every tile of `rect`, in runs.
-    fn tiles(
-        &self,
-        rect: Rect,
-        bins: &Bins,
-        threads: &crate::par::Threads,
-    ) -> Vec<Vec<TileOut>> {
+    fn tiles(&self, rect: Rect, bins: &Bins, threads: &crate::par::Threads) -> Vec<Vec<TileOut>> {
         par::map_ranges_min(tile_count(rect), 1, threads, |first, count| {
             (first..first + count)
                 .map(|k| {
@@ -2302,8 +2297,24 @@ mod tests {
             // 65 536 tiles × 2049 triangles is past 2²⁷.
             ("entries", 4096, 2049, 1, 0, AlphaMode::Opaque, entries),
             // 256 pixels × 64 samples × 1024 triangles is exactly 2²⁴.
-            ("blended at the cap", 16, 1024, 1, 64, AlphaMode::Blend, None),
-            ("blended past it", 16, 1025, 1, 64, AlphaMode::Blend, blended),
+            (
+                "blended at the cap",
+                16,
+                1024,
+                1,
+                64,
+                AlphaMode::Blend,
+                None,
+            ),
+            (
+                "blended past it",
+                16,
+                1025,
+                1,
+                64,
+                AlphaMode::Blend,
+                blended,
+            ),
             // Three runs of triangles, none past the cap by itself.
             ("past it in all", 16, 1025, 8, 64, AlphaMode::Blend, blended),
             ("solid keeps none", 16, 1025, 1, 64, AlphaMode::Opaque, None),
