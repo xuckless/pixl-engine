@@ -1141,6 +1141,16 @@ pub fn offset_path(
     distance: f32,
     join: LineJoin,
 ) -> Result<VectorPath, PixlError> {
+    offset_outline(path, &flatten(path), distance, join)
+}
+
+/// [`offset_path`] of a path already flattened.
+pub(crate) fn offset_outline(
+    path: &VectorPath,
+    flats: &[Flat],
+    distance: f32,
+    join: LineJoin,
+) -> Result<VectorPath, PixlError> {
     if !distance.is_finite() {
         return Err(PixlError::invalid(
             "distance",
@@ -1149,9 +1159,8 @@ pub fn offset_path(
     }
     validate_path(path, "path")?;
     let d = f64::from(distance);
-    let flats = flatten(path);
     let mut out: Vec<FlatSub> = Vec::new();
-    for comp in components(&flats) {
+    for comp in components(flats) {
         let head = flats[comp.start].op;
         // The first loop emitted for a component carries its op.
         let mut op = head;
@@ -1168,7 +1177,7 @@ pub fn offset_path(
                 continue;
             }
             let (sig_in, probe) = inward(&pts);
-            let hole = is_hole(&flats, &comp, probe, path.fill_rule) != path.inverted;
+            let hole = is_hole(flats, &comp, probe, path.fill_rule) != path.inverted;
             let sigma = if (d >= 0.0) != hole { -sig_in } else { sig_in };
             let mags = vec![d.abs(); pts.len()];
             let ring = offset_ring(&pts, sigma, &mags, join, 10.0, Ring::Offset);
@@ -1255,6 +1264,19 @@ pub fn boolean(
     threads: usize,
     cancel: Cancel<'_>,
 ) -> Result<VectorPath, PixlError> {
+    let (flats_a, flats_b) = (flatten(a), flatten(b));
+    boolean_outlines((a, &flats_a), (b, &flats_b), op, resolution, threads, cancel)
+}
+
+/// [`boolean`] of paths already flattened, each given with its outline.
+pub(crate) fn boolean_outlines(
+    (a, flats_a): (&VectorPath, &[Flat]),
+    (b, flats_b): (&VectorPath, &[Flat]),
+    op: BoolOp,
+    resolution: f32,
+    threads: usize,
+    cancel: Cancel<'_>,
+) -> Result<VectorPath, PixlError> {
     if !resolution.is_finite() || resolution <= 0.0 {
         return Err(PixlError::invalid(
             "resolution",
@@ -1297,16 +1319,14 @@ pub fn boolean(
         ));
     }
     let origin = [lo[0] - cell, lo[1] - cell];
-    let flats_a = flatten(a);
-    let flats_b = flatten(b);
     let row_parts = par::map_ranges_min(
         ny,
         1,
         &crate::par::Threads::Scoped(threads as u32),
         |first_row, rows| {
             let field_at = |p: P| {
-                let fa = f64::from(fill_coverage(p, &flats_a, a.fill_rule, a.inverted)) - 0.5;
-                let fb = f64::from(fill_coverage(p, &flats_b, b.fill_rule, b.inverted)) - 0.5;
+                let fa = f64::from(fill_coverage(p, flats_a, a.fill_rule, a.inverted)) - 0.5;
+                let fb = f64::from(fill_coverage(p, flats_b, b.fill_rule, b.inverted)) - 0.5;
                 match op {
                     BoolOp::Union => fa.max(fb),
                     BoolOp::Intersect => fa.min(fb),

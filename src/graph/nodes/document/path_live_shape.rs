@@ -74,8 +74,6 @@ impl Op for PathLiveShape {
         Reach::Whole
     }
     fn eval(&self, _cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
-        Ok(Value::Geometry(std::sync::Arc::new(live_shape_path(
-            &self.shape,
-        ))))
+        Ok(live_shape_path(&self.shape).into())
     }
 }

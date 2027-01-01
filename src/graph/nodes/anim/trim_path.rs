@@ -1,7 +1,6 @@
 //! `TrimPath`: the part of a path between two fractions of its arc length
 //! (`anim::trim_path`: flattened, cut, an open subpath stays open, a closed
 //! one opens unless the window is the whole `0..=1`).
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,8 +42,6 @@ impl Op for TrimPath {
         let Some(Value::Geometry(g)) = inputs.one(0) else {
             return Err(PixlError::invariant(&cx.field, "no path"));
         };
-        Ok(Value::Geometry(Arc::new(trim_path(
-            g, self.start, self.end,
-        )?)))
+        Ok(trim_path(g, self.start, self.end)?.into())
     }
 }

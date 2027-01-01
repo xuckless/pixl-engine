@@ -8,11 +8,12 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::VectorPath;
+use crate::document::{Flat, VectorPath, flatten, outline_bytes};
 use crate::error::PixlError;
 use crate::time::{Rational, Time};
 
@@ -197,6 +198,53 @@ impl ValueType {
     }
 }
 
+/// A path as it travels on an edge: the [`VectorPath`] it derefs to, and its
+/// flattened outline, made the first time it is asked for. Neither can be
+/// changed, so the outline is never stale.
+#[derive(Debug, Clone)]
+pub struct Geometry {
+    path: VectorPath,
+    outline: OnceLock<Vec<Flat>>,
+}
+
+impl Geometry {
+    /// [`flatten`] of the path, made once.
+    pub(crate) fn outline(&self) -> &[Flat] {
+        self.outline.get_or_init(|| flatten(&self.path))
+    }
+
+    /// The knots, and the outline whether or not it has been made yet: the
+    /// cache asks a value's size only once, when it is put in.
+    fn bytes(&self) -> usize {
+        let knots: usize = self.path.subpaths.iter().map(|s| s.knots.len()).sum();
+        knots * std::mem::size_of::<crate::document::Knot>() + outline_bytes(&self.path)
+    }
+}
+
+impl Deref for Geometry {
+    type Target = VectorPath;
+
+    fn deref(&self) -> &VectorPath {
+        &self.path
+    }
+}
+
+impl From<VectorPath> for Geometry {
+    fn from(path: VectorPath) -> Geometry {
+        Geometry {
+            path,
+            outline: OnceLock::new(),
+        }
+    }
+}
+
+impl From<VectorPath> for Value {
+    /// A [`Value::Geometry`] of `path`.
+    fn from(path: VectorPath) -> Value {
+        Value::Geometry(Arc::new(path.into()))
+    }
+}
+
 /// One node's output.
 #[derive(Clone)]
 pub enum Value {
@@ -206,7 +254,7 @@ pub enum Value {
     Plane(Arc<PlaneValue>),
     /// A path in the producing node's local coordinates (the document's
     /// [`VectorPath`], with its fill rule).
-    Geometry(Arc<VectorPath>),
+    Geometry(Arc<Geometry>),
     /// A 4×4 matrix, column-major (element `(row r, column c)` at
     /// `c * 4 + r`), mapping local points `(x, y, z, 1)` to its parent's
     /// space. A 2D transform is the `z = 0` case.
@@ -278,10 +326,7 @@ impl Value {
         match self {
             Value::Image(i) => i.bytes(),
             Value::Scene(s) => s.bytes(),
-            Value::Geometry(p) => {
-                let knots: usize = p.subpaths.iter().map(|s| s.knots.len()).sum();
-                knots * std::mem::size_of::<crate::document::Knot>()
-            }
+            Value::Geometry(g) => g.bytes(),
             Value::Measurement(m) => measurement_bytes(m.as_ref()),
             Value::Plane(p) => p.data.len() * f,
             Value::Audio(a) => a.samples.len() * f,
@@ -1111,4 +1156,43 @@ pub enum DepthOfField {
         /// How many views are averaged, `1..=256`.
         samples: u32,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{FillRule, Knot, PathOp, Subpath};
+
+    /// A square of 10 px sides: each side is flattened into 5 chords, and the
+    /// value is charged for them before they are made.
+    #[test]
+    fn a_geometry_is_charged_for_its_outline_before_it_is_made() {
+        let knots = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(|p| Knot {
+            anchor: p,
+            in_ctrl: p,
+            out_ctrl: p,
+        });
+        let value = Value::from(VectorPath {
+            subpaths: vec![Subpath {
+                closed: true,
+                knots: knots.to_vec(),
+                op: PathOp::Combine,
+            }],
+            fill_rule: FillRule::NonZero,
+            inverted: false,
+        });
+        let charged = value.bytes();
+        assert!(charged >= 4 * size_of::<Knot>() + 20 * 16, "{charged}");
+        let Value::Geometry(g) = &value else {
+            panic!("not geometry");
+        };
+        assert_eq!(g.outline()[0].pts.len(), 20);
+        let found = g.outline()[0].bounds.as_flattened();
+        let near = |(a, b): (&f64, f64)| (a - b).abs() < 1e-9;
+        assert!(
+            found.iter().zip([0.0, 0.0, 10.0, 10.0]).all(near),
+            "{found:?}"
+        );
+        assert!(std::ptr::eq(g.outline(), g.outline()));
+    }
 }

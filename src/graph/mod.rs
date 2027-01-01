@@ -37,8 +37,8 @@ pub use render::{
     RenderRequest, RenderSpan, Resources, render,
 };
 pub use value::{
-    AudioValue, CfaPattern, ColourState, ImagePlanes, ImageValue, MosaicValue, Pixels, PlaneRole,
-    PlaneValue, Rect, Referred, SceneValue, Value, ValueType, copy_overlap,
+    AudioValue, CfaPattern, ColourState, Geometry, ImagePlanes, ImageValue, MosaicValue, Pixels,
+    PlaneRole, PlaneValue, Rect, Referred, SceneValue, Value, ValueType, copy_overlap,
 };
 
 use crate::cancel::Cancel;

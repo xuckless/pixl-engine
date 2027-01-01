@@ -2382,34 +2382,72 @@ pub(crate) fn pattern_paint_content(
 
 /// One subpath, flattened: polyline points in f64 (no repeated closing
 /// point; a closed loop wraps to its first point).
+#[derive(Debug, Clone)]
 pub(crate) struct Flat {
     pub(crate) pts: Vec<[f64; 2]>,
     pub(crate) closed: bool,
     pub(crate) op: PathOp,
+    /// The box of `pts`.
+    pub(crate) bounds: Bounds,
 }
 
+/// A box by its least and greatest corner, in canvas pixels.
+pub(crate) type Bounds = [[f64; 2]; 2];
+
+/// The box of no point: a union with it changes nothing.
+pub(crate) const NOWHERE: Bounds = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+
+/// The box of a point that is no number: it may lie anywhere.
+const ANYWHERE: Bounds = [[f64::NEG_INFINITY; 2], [f64::INFINITY; 2]];
+
+/// The box holding both.
+pub(crate) fn union([a, b]: Bounds, [c, d]: Bounds) -> Bounds {
+    [
+        [a[0].min(c[0]), a[1].min(c[1])],
+        [b[0].max(d[0]), b[1].max(d[1])],
+    ]
+}
+
+/// The control points of each segment of a subpath.
+fn cubics(sp: &Subpath) -> impl Iterator<Item = [[f64; 2]; 4]> + '_ {
+    let n = sp.knots.len();
+    let segments = if sp.closed { n } else { n.saturating_sub(1) };
+    let pt = |p: [f32; 2]| [f64::from(p[0]), f64::from(p[1])];
+    (0..segments).map(move |s| {
+        let (a, b) = (&sp.knots[s % n], &sp.knots[(s + 1) % n]);
+        [pt(a.anchor), pt(a.out_ctrl), pt(b.in_ctrl), pt(b.anchor)]
+    })
+}
+
+/// How many chords a segment is flattened into.
+fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
+    let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
+    ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize
+}
+
+/// The most points [`flatten`] makes of a subpath.
+fn flat_points(sp: &Subpath) -> usize {
+    cubics(sp).map(chords).sum::<usize>() + 1
+}
+
+/// The most bytes [`flatten`] holds of `path`, told without making it.
+pub(crate) fn outline_bytes(path: &VectorPath) -> usize {
+    path.subpaths
+        .iter()
+        .map(|s| size_of::<Flat>() + flat_points(s) * size_of::<[f64; 2]>())
+        .sum()
+}
+
+/// Every subpath of `path` as a polyline: each cubic cut into chords of about
+/// two pixels, 1 to 64 of them. A [`crate::graph::Geometry`] keeps it.
 pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
     path.subpaths
         .iter()
         .enumerate()
         .map(|(i, sp)| {
-            let mut pts: Vec<[f64; 2]> = Vec::new();
-            let n = sp.knots.len();
-            if n == 0 {
-                return Flat {
-                    pts,
-                    closed: sp.closed,
-                    op: Subpath::effective_op(path, i),
-                };
-            }
-            let seg_count = if sp.closed { n } else { n.saturating_sub(1) };
-            let pt = |p: [f32; 2]| [f64::from(p[0]), f64::from(p[1])];
-            for s in 0..seg_count {
-                let a = &sp.knots[s % n];
-                let b = &sp.knots[(s + 1) % n];
-                let (p0, c1, c2, p1) = (pt(a.anchor), pt(a.out_ctrl), pt(b.in_ctrl), pt(b.anchor));
-                let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
-                let steps = ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize;
+            let mut pts: Vec<[f64; 2]> = Vec::with_capacity(flat_points(sp));
+            for [p0, c1, c2, p1] in cubics(sp) {
+                let steps = chords([p0, c1, c2, p1]);
                 if pts.is_empty() {
                     pts.push(p0);
                 }
@@ -2438,10 +2476,15 @@ pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
                     pts.pop();
                 }
             }
+            let bounds = pts.iter().fold(NOWHERE, |b, &p| {
+                let finite = p[0].is_finite() && p[1].is_finite();
+                union(b, if finite { [p, p] } else { ANYWHERE })
+            });
             Flat {
                 pts,
                 closed: sp.closed,
                 op: Subpath::effective_op(path, i),
+                bounds,
             }
         })
         .collect()
@@ -2735,9 +2778,14 @@ pub(crate) fn arc_span(pts: &[[f64; 2]], arcs: &[f64], s0: f64, s1: f64) -> Vec<
         .collect()
 }
 
-/// The runs `s` draws along `flats`. Refused by `stroke.dashes` past
-/// [`MAX_DASH_STEPS`].
-pub(crate) fn stroke_runs(flats: &[Flat], s: &VectorStroke) -> Result<Vec<StrokeRun>, PixlError> {
+/// The runs `s` draws along the subpaths of `flats` that `seen` keeps.
+/// Refused by `stroke.dashes` past [`MAX_DASH_STEPS`], counted over all of
+/// them.
+pub(crate) fn stroke_runs(
+    flats: &[Flat],
+    s: &VectorStroke,
+    seen: impl Fn(&Flat) -> bool,
+) -> Result<Vec<StrokeRun>, PixlError> {
     let in_widths = |v: f32| f64::from(v) * f64::from(s.width);
     let pattern: Vec<f64> = s.dashes.iter().map(|&d| in_widths(d)).collect();
     if !pattern.is_empty() {
@@ -2746,7 +2794,7 @@ pub(crate) fn stroke_runs(flats: &[Flat], s: &VectorStroke) -> Result<Vec<Stroke
     }
     Ok(flats
         .iter()
-        .filter(|f| !f.pts.is_empty())
+        .filter(|f| !f.pts.is_empty() && seen(f))
         .flat_map(|f| {
             if !pattern.is_empty() {
                 return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
