@@ -1,5 +1,6 @@
-//! Layers under one that changes, over a different region each render, on
-//! whichever device the caller places them.
+//! Layered pictures: the layers under one that changes, over a different
+//! region each render, and the rectangle a stack is made on, on whichever
+//! device the caller places them.
 
 use pixl_engine::graph::nodes::composite::Composite;
 use pixl_engine::graph::nodes::document::{path_literal::PathLiteral, vector_fill::VectorFill};
@@ -182,5 +183,141 @@ pub fn a_change_on_top_leaves_the_layers_under_it(placement: &Placement) {
                 assert!(nodes.iter().any(|n| n.uid == Uid(10)), "{what}");
             }
         }
+    }
+}
+
+/// A filled rectangle, `200 + k`, of the path `100 + k`.
+fn filled(k: u128, [x0, y0, x1, y1]: [f32; 4]) -> [Node; 2] {
+    let knot = |x, y| Knot {
+        anchor: [x, y],
+        in_ctrl: [x, y],
+        out_ctrl: [x, y],
+    };
+    let path = VectorPath {
+        subpaths: vec![Subpath {
+            closed: true,
+            knots: vec![knot(x0, y0), knot(x1, y0), knot(x1, y1), knot(x0, y1)],
+            op: PathOp::Combine,
+        }],
+        fill_rule: FillRule::NonZero,
+        inverted: false,
+    };
+    [
+        node(100 + k, NodeKind::PathLiteral(PathLiteral { path }), &[]),
+        node(
+            200 + k,
+            NodeKind::VectorFill(VectorFill {
+                canvas: CANVAS,
+                paint: VectorPaint::Solid([0.1 * k as f32, 0.5, 0.3]),
+            }),
+            &[("geometry", 100 + k)],
+        ),
+    ]
+}
+
+/// A stack of shapes spread over the page is made on the rectangle it ends at
+/// from its first step, a group inside it on its own ink alone, and both are
+/// the pictures made alone (each step an output), with a cache or without.
+pub fn a_stack_is_made_on_one_rectangle(placement: &Placement) {
+    let [w, h] = CANVAS;
+    let page = Rect::new(0, 0, w, h);
+    // The first step: dissolved over nothing, smaller than the page.
+    let dot = Rect::new(20, 10, 8, 6);
+    // The group's three shapes, each grown by the canvas pixel a fill is.
+    let group = Rect::new(3, 19, 12, 12);
+    let stack = |left: f32| {
+        let dissolve = Composite {
+            blend: Blend {
+                mode: BlendMode::Dissolve,
+                space: GradeSpace::LinearWorking,
+            },
+            opacity: 0.5,
+        };
+        let mut nodes = vec![
+            solid(1, dot, [0.8, 0.3, 0.1], 1.0),
+            node(10, NodeKind::Composite(dissolve), &[("over", 1)]),
+        ];
+        for (k, shape) in [
+            (1, [2.0, 2.0, 8.0, 8.0]),
+            (2, [38.0, 22.0, 44.0, 28.0]),
+            (3, [left, 4.0, left + 6.0, 12.0]),
+            (4, [4.0, 20.0, 8.0, 24.0]),
+            (5, [10.0, 22.0, 14.0, 28.0]),
+            (6, [6.0, 24.0, 12.0, 30.0]),
+        ] {
+            nodes.extend(filled(k, shape));
+        }
+        // The page's chain, 10 to 13; the group, 20 and 21, laid on it by 14.
+        nodes.extend([
+            over(11, 10, 201),
+            over(12, 11, 202),
+            over(13, 12, 203),
+            over(20, 204, 205),
+            over(21, 20, 206),
+            over(14, 13, 21),
+        ]);
+        nodes
+    };
+    let run = |left: f32, alone: bool, cache: Option<std::sync::Arc<RenderCache>>| {
+        let mut outputs = vec![Output {
+            name: "14".into(),
+            from: Uid(14),
+        }];
+        if alone {
+            outputs.extend([10, 11, 12, 13, 20, 21].map(|uid: u128| Output {
+                name: uid.to_string(),
+                from: Uid(uid),
+            }));
+        }
+        let report = render(RenderRequest {
+            outputs: outputs.iter().map(|o| o.name.clone()).collect(),
+            graph: Graph {
+                nodes: stack(left),
+                outputs,
+            },
+            at: Time::ZERO,
+            span: RenderSpan::Instant,
+            roi: None,
+            scale: Rational { num: 1, den: 1 },
+            placement: placement.clone(),
+            threads: Threads::Scoped(2),
+            limits: None,
+            cancel: None,
+            cache,
+            resources: Resources::empty(),
+        })
+        .expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = [Some(&img.rgb), img.alpha.as_ref()]
+            .into_iter()
+            .flatten()
+            .flat_map(|plane| plane.cpu().expect("on the host"))
+            .map(|v| v.to_bits())
+            .collect();
+        (bits, report.nodes)
+    };
+    let (bits, nodes) = run(20.0, false, None);
+    for (uid, want) in [
+        (10, page),
+        (11, page),
+        (12, page),
+        (13, page),
+        (14, page),
+        (20, group),
+        (21, group),
+    ] {
+        let made = nodes.iter().find(|n| n.uid == Uid(uid)).and_then(|n| n.rect);
+        assert_eq!(made, Some(want), "node {uid}");
+    }
+    let (alone, nodes) = run(20.0, true, None);
+    assert_eq!(bits, alone);
+    let first = nodes.iter().find(|n| n.uid == Uid(10)).and_then(|n| n.rect);
+    assert_eq!(first, Some(dot));
+    let cache = RenderCache::new(1 << 22);
+    for left in [20.0, 24.0, 28.0, 28.0] {
+        let cached = run(left, false, Some(cache.clone())).0;
+        assert_eq!(cached, run(left, false, None).0, "{left}");
     }
 }

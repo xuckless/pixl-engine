@@ -1210,23 +1210,27 @@ impl<'r> Run<'r> {
                     })
             })
             .collect();
-        // A composite read by one other alone, as what that one lies on: a step
-        // of a stack of layers, drawn over by the next. None is kept, but the
-        // one under the first layer that changed since the cache's last render
-        // (made whole above, where the cache has room for that).
-        let step_of_a_stack: Vec<bool> = (0..len)
+        // A link of a stack: a composite read by one other alone, as what that
+        // one lies on, both made on one device. Its reader, by place. A link is
+        // made on the rectangle of its chain's last (below).
+        let link: Vec<Option<usize>> = (0..len)
             .map(|n| {
                 let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
-                uses[n] == 1
-                    && stacks(n)
-                    && whole[n].is_none()
-                    && reader[n].is_some_and(|r| {
-                        lies_under[n].contains(&r)
-                            && on(n) == on(r)
-                            && rect[n] == rect[r]
-                            && (!asked_before(n) || asked_before(r))
-                    })
+                reader[n].filter(|&r| {
+                    uses[n] == 1
+                        && hits[n].is_none()
+                        && whole[n].is_none()
+                        && stacks(n)
+                        && lies_under[n].contains(&r)
+                        && on(n) == on(r)
+                })
             })
+            .collect();
+        // A link is a step of a stack of layers, drawn over by the next. None
+        // is kept, but the one under the first layer that changed since the
+        // cache's last render (made whole above, where the cache has room).
+        let step_of_a_stack: Vec<bool> = (0..len)
+            .map(|n| link[n].is_some_and(|r| !asked_before(n) || asked_before(r)))
             .collect();
         // Which nodes' outputs are CHECKed on the device as they are made, with
         // or without a cache: every node when validation is on; otherwise only a
@@ -1318,7 +1322,71 @@ impl<'r> Run<'r> {
         // Each node's place in the reports, for the lines only the device's
         // counts can word (`Exec::details`).
         let mut reported: Vec<Option<usize>> = vec![None; len];
-        for n in 0..len {
+        // The run's order: what makes an outline, and what only that needs,
+        // before any picture. None of it reads one, so the order stays
+        // topological, and every outline is there to lay the pictures by.
+        let mut plain: Vec<bool> = Vec::with_capacity(len);
+        for i in &seen {
+            let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
+            let mut read = i.srcs.iter().filter(|s| s.param.is_none());
+            plain.push(!raster && read.all(|s| plain[idx[&s.from]]));
+        }
+        let mut early = vec![false; len];
+        for n in (0..len).rev() {
+            early[n] |= plain[n] && seen[n].op.output() == ValueType::Geometry;
+            if early[n] {
+                for s in seen[n].srcs.iter().filter(|s| s.param.is_none()) {
+                    early[idx[&s.from]] = true;
+                }
+            }
+        }
+        let mut visit: Vec<usize> = (0..len).collect();
+        visit.sort_by_key(|&n| !early[n]);
+        let first_picture = early.iter().filter(|e| **e).count();
+        for (turn, n) in visit.into_iter().enumerate() {
+            if turn == first_picture {
+                // Where every picture lies, forward, now its outlines are
+                // made: what `marked` is at plan time from the stated knots.
+                let mut lie: Vec<Option<Rect>> = Vec::with_capacity(len);
+                for (m, i) in seen.iter().enumerate() {
+                    if let Some((slot, ..)) = &hits[m] {
+                        lie.push(slot.rect());
+                        continue;
+                    }
+                    if let (Some(ink), Some(planned)) = (trim[m], rect[m]) {
+                        let raster = || i.srcs.iter().filter(|s| s.param.is_none());
+                        let path = |how: ([u32; 2], f64, bool)| -> Option<Rect> {
+                            let from = idx[&raster().next()?.from];
+                            match vals[from].as_ref()?.host() {
+                                Some(Value::Geometry(path)) => {
+                                    let boxes = path.outline().iter().map(|f| f.bounds);
+                                    path_ink(boxes, path.inverted, how, scale)
+                                }
+                                Some(_) | None => None,
+                            }
+                        };
+                        let on = |port: usize| -> Option<Rect> {
+                            let k = idx[&raster().find(|s| s.port == port)?.from];
+                            match &stamps[k] {
+                                // A stamp holds its source: it marks where it
+                                // is drawn.
+                                Some(Drawn::Stamp { rect, .. }) => Some(*rect),
+                                Some(Drawn::Path | Drawn::Inked(_)) | None => lie[k],
+                            }
+                        };
+                        let marked = lies(ink, path, on);
+                        rect[m] = Some(marked.map_or(planned, |x| part_or_pixel(x, planned)));
+                    }
+                    lie.push(rect[m]);
+                }
+                // A stack's picture has from its first step the size it ends
+                // at: each step then draws on the one before, with no copy.
+                for m in (0..len).rev() {
+                    if let Some(r) = link[m] {
+                        rect[m] = rect[r];
+                    }
+                }
+            }
             let i = seen[n].clone();
             let (uid, t) = i.at;
             let field = node_field(uid);
@@ -1449,22 +1517,14 @@ impl<'r> Run<'r> {
                             (Some(_), NodeDevice::Gpu) | (None, _) => None,
                         });
                     }
-                    // The input this node draws itself: its port and its
-                    // place. A stamp's source is held there; a path's words.
+                    // The input this node draws itself, by place. A stamp's
+                    // source is held there; a path's words.
                     let drawn = i
                         .srcs
                         .iter()
                         .filter(|s| s.param.is_none())
-                        .map(|s| (s.port, idx[&s.from]))
-                        .find(|&(_, m)| stamps[m].is_some());
-                    if let (Some(ink), Some(planned)) = (trim[n], rect[n]) {
-                        // A path's stands where it would have been made.
-                        let stamped = drawn.and_then(|(port, m)| match &stamps[m] {
-                            Some(Drawn::Stamp { rect, .. }) => Some((port, *rect)),
-                            Some(Drawn::Path | Drawn::Inked(_)) | None => None,
-                        });
-                        rect[n] = Some(inked(ink, &ins, stamped, scale, planned));
-                    }
+                        .map(|s| idx[&s.from])
+                        .find(|&m| stamps[m].is_some());
                     let mut pcx = plan_cx(
                         &i,
                         idx,
@@ -1515,7 +1575,13 @@ impl<'r> Run<'r> {
                                         }
                                     }
                                     let mut pieces = Vec::with_capacity(ins.len());
-                                    for (&to, (_, d)) in asked.iter().zip(&ins) {
+                                    for (&to, &(port, d)) in asked.iter().zip(&ins) {
+                                        // A composite copies `under` to its
+                                        // own rectangle itself: no copy of the
+                                        // part first.
+                                        let to = to.filter(|_| {
+                                            !(stacks(n) && port == composite::UNDER)
+                                        });
                                         pieces.push(match (to, &d.slot) {
                                             (Some(to), Slot::Device(r) | Slot::Both(_, r)) => {
                                                 let step = cut(Buf::Input(0), Buf::Output)?;
@@ -1594,7 +1660,7 @@ impl<'r> Run<'r> {
                                         } else {
                                             let packed = match drawn {
                                                 None => kind.gpu(&gcx),
-                                                Some((_, m)) => {
+                                                Some(m) => {
                                                     let NodeKind::Composite(c) = kind else {
                                                         return Err(PixlError::invariant(
                                                             &field,
@@ -1961,33 +2027,6 @@ fn part_or_pixel(marked: Rect, planned: Rect) -> Rect {
     } else {
         part
     }
-}
-
-/// The part of `planned` that a picture with this `ink` is made on, by what its
-/// inputs' values say when it is about to be made.
-fn inked(
-    ink: Ink,
-    inputs: &[(usize, &Done)],
-    stamped: Option<(usize, Rect)>,
-    scale: crate::time::Rational,
-    planned: Rect,
-) -> Rect {
-    let path = |how: ([u32; 2], f64, bool)| match inputs.first().and_then(|(_, d)| d.host()) {
-        Some(Value::Geometry(path)) => {
-            let boxes = path.outline().iter().map(|f| f.bounds);
-            path_ink(boxes, path.inverted, how, scale)
-        }
-        Some(_) | None => None,
-    };
-    let on = |port: usize| -> Option<Rect> {
-        let (_, d) = inputs.iter().find(|(p, _)| *p == port)?;
-        match stamped {
-            // A stamp's input holds its source: it marks where it is drawn.
-            Some((at, rect)) if at == port => Some(rect),
-            Some(_) | None => d.slot.rect(),
-        }
-    };
-    lies(ink, path, on).map_or(planned, |marked| part_or_pixel(marked, planned))
 }
 
 /// The asked part of a whole picture.

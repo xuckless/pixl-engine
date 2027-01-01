@@ -441,9 +441,10 @@ picture would refuse (a placement with no kernel, a sample that is not a number,
 a colour profile that does not parse) is not raised.
 
 **A picture is made where it can be anything but clear** (`Op::ink`). Planning
-takes extents and rectangles from the payloads as before. When a node is about
-to be made, its inputs' values are at hand, and one that only `Composite`s read
-(never an output) has its rectangle cut to its ink:
+takes extents and rectangles from the payloads as before. A render first runs
+what makes geometry, and what only that needs (nothing that reads a picture),
+then works out forward, once, where every picture lies: a node that only
+`Composite`s read (never an output) has its rectangle cut to its ink:
 
 - `VectorFill`, `VectorStroke`: the flattened path's box, cut to the canvas,
   grown by a canvas pixel for a fill and by the stroke's widest width and a
@@ -463,6 +464,16 @@ with and where a composite keeps `under`, so no sample differs. Every other
 reader (styles, masks, crops, `Place`, warps, measured effects, plug-ins) is
 handed the whole rectangle it asked for, and extents do not change. The
 `NodeReport`'s `rect` is what was made; the key says it was cut.
+
+**A stack's picture has from its first step the size it ends at.** A composite
+read by one other alone, as that one's `under`, on the same device (no cache
+hit, not kept whole) is a link of a chain, and every link is made on the
+rectangle of the chain's last. Each step still lays only where its `over` is, so
+on a device it draws on the picture before it in place: a chain copies at most
+once, into its first step, and a run of paths or stamps is not broken. A chain is
+as large as its own ink: a group laid on the page ends where the page takes it as
+`over`, and stays the group's size. Both devices make the same rectangles, and a
+link's `NodeReport.rect` is that one.
 
 **A composite asks what it lays only where that can show.** A gradient is a
 ramp the size of the page seen through the shape's coverage as the composite's
