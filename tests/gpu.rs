@@ -2575,6 +2575,8 @@ fn a_retouch_starts_from_the_picture_the_device_kept() {
         step("Clone", 0.5),
         step("Clone", 0.6),
     ];
+    // One picture: another of the same samples is another input.
+    let given = picture(3, 0.0);
     let run = |count: usize, cache: Option<Arc<RenderCache>>| {
         let source = node(
             1,
@@ -2598,7 +2600,7 @@ fn a_retouch_starts_from_the_picture_the_device_kept() {
             cpu_nodes: vec![Uid(1)],
         };
         let mut req = request_at(graph(nodes, 2), placement, Time::ZERO);
-        req.resources.pixels.insert("in".into(), picture(3, 0.0));
+        req.resources.pixels.insert("in".into(), Arc::clone(&given));
         req.cache = cache;
         let report = pixl_engine::graph::render(req).expect("renders");
         let Value::Image(img) = &report.outputs[0].1 else {

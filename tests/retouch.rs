@@ -2854,10 +2854,7 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
         );
         let report = pixl_engine::graph::render(RenderRequest {
             graph: Graph {
-                nodes: vec![
-                    node(1, source, Vec::new()),
-                    node(2, retouch, vec![image]),
-                ],
+                nodes: vec![node(1, source, Vec::new()), node(2, retouch, vec![image])],
                 outputs: vec![Output {
                     name: "out".into(),
                     from: Uid(2),

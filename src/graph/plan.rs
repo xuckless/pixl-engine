@@ -575,6 +575,46 @@ impl<'r> Run<'r> {
             .collect()
     }
 
+    /// Visit every instance `wanted` reaches once, after the inputs it reads
+    /// (given beside it); of those, the one `first` rates highest is walked
+    /// first, equals in port order.
+    fn walk(
+        &mut self,
+        wanted: &[At],
+        mut visit: impl FnMut(&Rc<Inst>, &[At]),
+        first: impl Fn(At) -> usize,
+    ) -> Result<(), PixlError> {
+        let mut seen: BTreeSet<At> = BTreeSet::new();
+        let open = |run: &mut Self, at: At| -> Result<_, PixlError> {
+            let inst = run.instance(at)?;
+            let reads = inst.srcs.iter().filter(|s| s.param.is_none());
+            let mut reads: Vec<At> = reads.map(|s| s.from).collect();
+            reads.sort_by_key(|a| std::cmp::Reverse(first(*a)));
+            Ok((inst, reads, 0usize))
+        };
+        for &at in wanted {
+            if !seen.insert(at) {
+                continue;
+            }
+            let mut path = vec![open(self, at)?];
+            while let Some((inst, reads, next)) = path.last_mut() {
+                match reads.get(*next).copied() {
+                    Some(from) => {
+                        *next += 1;
+                        if seen.insert(from) {
+                            path.push(open(self, from)?);
+                        }
+                    }
+                    None => {
+                        visit(inst, reads);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
     fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
@@ -585,28 +625,20 @@ impl<'r> Run<'r> {
 
         // Every instance the targets reach through non-parameter edges
         // (parameters are values already), each just before what first reads
-        // it: a stack of layers holds the picture so far and one layer, never
-        // all of them. The check has refused a cycle.
+        // it. Of a node's inputs, the one that has most values waiting while
+        // it is made goes first, so a stack of layers holds the picture so far
+        // and one layer, never all of them. The check has refused a cycle.
+        let mut waits: BTreeMap<At, usize> = BTreeMap::new();
+        self.walk(&wanted, |inst, before| {
+            let mut of: Vec<usize> = before.iter().filter_map(|a| waits.get(a).copied()).collect();
+            of.sort_unstable_by(|a, b| b.cmp(a));
+            let most = of.iter().enumerate().map(|(held, w)| held + w).max();
+            waits.insert(inst.at, most.unwrap_or(0).max(1));
+        }, |_| 0)?;
         let mut order: Vec<Rc<Inst>> = Vec::new();
-        let mut seen: BTreeSet<At> = BTreeSet::new();
-        for &at in &wanted {
-            if !seen.insert(at) {
-                continue;
-            }
-            let mut path = vec![(self.instance(at)?, 0)];
-            while let Some((inst, next)) = path.last_mut() {
-                match inst.srcs.get(*next) {
-                    Some(s) => {
-                        *next += 1;
-                        let (from, reached) = (s.from, s.param.is_none());
-                        if reached && seen.insert(from) {
-                            path.push((self.instance(from)?, 0));
-                        }
-                    }
-                    None => order.extend(path.pop().map(|(inst, _)| inst)),
-                }
-            }
-        }
+        self.walk(&wanted, |inst, _| order.push(inst.clone()), |at| {
+            waits.get(&at).copied().unwrap_or(0)
+        })?;
         let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
@@ -737,9 +769,8 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
-        let on_gpu = |k: usize| {
-            req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
-        };
+        let on_gpu =
+            |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
         // A source kept whole (below) makes more than was asked: this is what
         // was, which each reader and a wanted output is given.
         let mut part: Vec<Option<Rect>> = vec![None; len];
@@ -773,7 +804,9 @@ impl<'r> Run<'r> {
             if i.op.brings() == Brings::Whole
                 && pinned.is_none()
                 && let (Some(c), Some(all), Some(asked)) = (cache, ext[n], rect[n])
-                && all.pixels().saturating_mul(16 * (1 + usize::from(target.is_some())))
+                && all
+                    .pixels()
+                    .saturating_mul(16 * (1 + usize::from(target.is_some())))
                     <= c.budget()
                 && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
                 && Cap::new(req.limits.as_ref(), &node_field(uid))
@@ -1062,9 +1095,7 @@ impl<'r> Run<'r> {
                                     (Some(_), Slot::Host(_)) | (None, _) => None,
                                 });
                             }
-                            for (((port, d), spent), piece) in
-                                ins.iter().zip(&spent).zip(&pieces)
-                            {
+                            for (((port, d), spent), piece) in ins.iter().zip(&spent).zip(&pieces) {
                                 if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
                                     && !d.ty().is_parameter()
                                 {

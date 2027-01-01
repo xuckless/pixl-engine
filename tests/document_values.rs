@@ -1591,7 +1591,9 @@ fn a_layer_is_drawn_just_before_it_is_laid_down() {
         .collect();
     let mut graph = lower([8, 8], layers).expect("lowers");
     // The order a graph lists its nodes in says nothing.
-    graph.nodes.sort_by_key(|n| matches!(n.kind, NodeKind::Composite(_)));
+    graph
+        .nodes
+        .sort_by_key(|n| matches!(n.kind, NodeKind::Composite(_)));
     let made = report(graph, None, None).expect("renders").nodes;
     let waiting = made.iter().scan(0i32, |drawn, n| {
         *drawn += if n.kind == "Composite" { -1 } else { 1 };

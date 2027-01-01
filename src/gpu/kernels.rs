@@ -10,13 +10,13 @@
 
 use std::sync::Arc;
 
+use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
     FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA,
     PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler,
     TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
-use super::exec::Resident;
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
 use crate::color::cms::{self, AnalyticParts};

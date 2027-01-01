@@ -384,7 +384,8 @@ mod tests {
         let cache = RenderCache::new(20);
         let key = |k: u8| NodeKey([k; 32]);
         let put = |k| cache.put_state(key(k), Arc::new(k), 10);
-        let held = || [1, 2, 3].map(|k| cache.inner.lock().expect("held").map.contains_key(&key(k)));
+        let held =
+            || [1, 2, 3].map(|k| cache.inner.lock().expect("held").map.contains_key(&key(k)));
         put(1);
         put(2);
         assert!(cache.state(&key(1)).is_some());
