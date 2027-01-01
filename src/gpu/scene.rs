@@ -282,6 +282,7 @@ fn readied(
         &held,
         &threads,
         cx.cancel,
+        cx.session.binds_words(),
         cx.plan.limits,
         cx.field,
     )?;

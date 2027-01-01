@@ -1217,7 +1217,8 @@ fn floats(v: impl IntoIterator<Item = f64>) -> impl Iterator<Item = u32> {
 }
 
 /// `scene` through `camera` onto `rect`, clipped, culled and binned by the
-/// code [`render`] runs, less what is `held`.
+/// code [`render`] runs, less what is `held`; refused where a view takes more
+/// than `most` words.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn device(
     scene: &SceneValue,
@@ -1230,6 +1231,7 @@ pub(crate) fn device(
     held: &Held,
     threads: &par::Threads,
     cancel: crate::cancel::Cancel,
+    most: usize,
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeviceScene, PixlError> {
@@ -1272,7 +1274,7 @@ pub(crate) fn device(
             cancel.check(field)?;
             let p = camera.projector(l)?;
             let seen = (lights.as_slice(), thrown.as_slice());
-            device_view(&draws, &mats, seen, &p, origin, rect, threads, field)
+            device_view(&draws, &mats, seen, &p, origin, rect, threads, most, field)
         })
         .collect::<Result<_, PixlError>>()?;
     let square = match shadows {
@@ -1344,7 +1346,7 @@ pub(crate) fn device(
         .filter(|_| !held.maps)
         .map(|p| {
             cancel.check(field)?;
-            device_view(&draws, &mats, (&[], &[]), p, origin, square, threads, field)
+            device_view(&draws, &mats, (&[], &[]), p, origin, square, threads, most, field)
         })
         .collect::<Result<_, PixlError>>()?;
     let faces = if held.faces {
@@ -1477,6 +1479,7 @@ fn device_view(
     origin: V3,
     rect: Rect,
     threads: &par::Threads,
+    most: usize,
     field: &str,
 ) -> Result<DeviceView, PixlError> {
     let tris = triangles(draws, mats, p, threads);
@@ -1518,10 +1521,10 @@ fn device_view(
     let entries = lists + 2 * bins.len() + 1;
     let listed: usize = bins.iter().map(Vec::len).sum();
     let end = entries + listed * ENTRY_WORDS;
-    if u32::try_from(end + tail.len()).is_err() {
+    if end + tail.len() > most {
         return Err(PixlError::invalid(
             &format!("{field}.scene"),
-            "its triangles and tile lists are more than a GPU word counts",
+            "its triangles and tile lists are more than the device binds; render a smaller region or on the CPU",
         ));
     }
     let mut words = vec![0u32; end + tail.len()];
@@ -2200,6 +2203,7 @@ mod tests {
             },
             &Threads::Scoped(threads),
             crate::cancel::Cancel::NONE,
+            usize::MAX,
             None,
             "n",
         )

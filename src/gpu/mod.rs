@@ -133,13 +133,23 @@ impl GpuSession {
         self.open_ms
     }
 
-    /// Whether the device binds `bytes` in one buffer. A build without the
-    /// `gpu` feature opens no session to ask.
-    pub(crate) fn binds(&self, bytes: u64) -> bool {
+    /// The bytes the device binds in one buffer. A build without the `gpu`
+    /// feature opens no session to ask.
+    fn bound(&self) -> u64 {
         #[cfg(feature = "gpu")]
-        return bytes <= self.dev.max_binding;
+        return self.dev.max_binding;
         #[cfg(not(feature = "gpu"))]
-        return bytes == 0;
+        return 0;
+    }
+
+    /// Whether the device binds `bytes` in one buffer.
+    pub(crate) fn binds(&self, bytes: u64) -> bool {
+        bytes <= self.bound()
+    }
+
+    /// The words a kernel can count in one buffer.
+    pub(crate) fn binds_words(&self) -> usize {
+        (self.bound() / 4).min(u64::from(u32::MAX)) as usize
     }
 }
 
