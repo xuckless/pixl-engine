@@ -204,6 +204,25 @@ pub enum Reach {
     Whole,
 }
 
+/// Where a node's picture can be anything but clear, as its inputs' values
+/// say when it is about to be made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ink {
+    /// Around the path on its one input: the flattened outline's box, `grow`
+    /// canvas pixels out, on the `canvas` it is drawn on. With `inverts`, an
+    /// inverted path is everywhere.
+    Path {
+        /// The drawing node's `[width, height]`.
+        canvas: [u32; 2],
+        /// In canvas pixels.
+        grow: f64,
+        /// Whether the node fills outside an inverted path.
+        inverts: bool,
+    },
+    /// Where its input pictures lie.
+    Inputs,
+}
+
 /// Whether a node brings a picture in from outside the graph, and how much
 /// of it a render has it make. One that does is planned and evaluated at the
 /// source's own size, and the plan resamples what it makes to the render's
@@ -283,6 +302,14 @@ pub trait Op: Send + Sync {
     /// values in `cx`; extents are not known yet) the node is a wire from
     /// the single edge on `port`, bit for bit, and the plan removes it.
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
+        None
+    }
+
+    /// `Some`: the node's picture is clear (colour and alpha 0) outside what
+    /// `Ink` says. When only `Composite`s read it, which lay nothing there,
+    /// the plan makes it on that part of its rectangle alone; its extent
+    /// stays as stated.
+    fn ink(&self) -> Option<Ink> {
         None
     }
 

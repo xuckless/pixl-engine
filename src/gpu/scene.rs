@@ -1,22 +1,30 @@
 //! `SceneRender` and `SceneDepth` (`nodes::scene::raster`), and
 //! `DeepFlatten`, which ends as they do. A scene: the view's
 //! triangles clipped, culled and binned by the CPU's own code, then one
-//! dispatch a shadow map, into the scratch, and one a coverage sample.
+//! dispatch a shadow map, into the scratch, and one a coverage sample. The
+//! faces' table, the shadow maps and the reflections' tree hold no camera, so
+//! the caller's cache keeps them while the scene stands.
 
+use std::sync::Arc;
+
+use super::exec::Resident;
 use super::kernels::{
     Basis, Buf, Count, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, blend_words, over,
     painted, placed, step, table, words,
 };
 use super::spec::{DEEP_FLATTEN, Pack, SCENE, SCENE_RESOLVE};
 use crate::error::PixlError;
+use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
-use crate::graph::nodes::scene::raster::{DeviceScene, DeviceView, Output, SamplePattern, device};
+use crate::graph::nodes::scene::raster::{
+    DeviceScene, DeviceView, Held, Output, SamplePattern, Tree, device,
+};
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
 use crate::graph::nodes::scene::scene_render::{PLACED, SceneRender, hold_peak};
 use crate::graph::nodes::scene::shadow::Shadows;
-use crate::graph::value::{ImagePlane, SceneValue};
+use crate::graph::value::{CameraValue, ImagePlane, SceneValue};
 use crate::graph::{ColourState, PlaneRole, Value};
 
 const SCENE_PORT: usize = 0;
@@ -40,6 +48,20 @@ enum Write {
     First,
     /// Its depth, kept in the scratch from this word.
     Map { first: u32 },
+    /// No sample: the held shadow maps copied into the scratch.
+    Load,
+    /// No sample: the scratch's shadow maps copied out, to be held.
+    Save,
+}
+
+/// A list of words uploaded; an empty one (a scene of no material) still binds
+/// a word.
+fn upload(list: Vec<u32>) -> Upload {
+    let list = if list.is_empty() { vec![0] } else { list };
+    Upload {
+        shape: words(list.len(), 1),
+        words: list,
+    }
 }
 
 /// The materials and each view's lists uploaded; view `k`'s are upload
@@ -49,12 +71,7 @@ fn uploads(scene: &mut DeviceScene) -> Vec<Upload> {
     let views = views.map(|v| std::mem::take(&mut v.words));
     std::iter::once(std::mem::take(&mut scene.materials))
         .chain(views)
-        // A scene of no material still binds a word.
-        .map(|w| if w.is_empty() { vec![0] } else { w })
-        .map(|w| Upload {
-            shape: words(w.len(), 1),
-            words: w,
-        })
+        .map(upload)
         .collect()
 }
 
@@ -73,6 +90,8 @@ fn fields(
         Write::First => (2, 0.0, 0),
         // Farther than anything: the device's comparisons see no infinity.
         Write::Map { first } => (3, f32::MAX, first),
+        Write::Load => (4, 0.0, 0),
+        Write::Save => (5, 0.0, 0),
     };
     let (size, bias, softness) = match shadows {
         Shadows::None => (0, 0.0, 0),
@@ -113,43 +132,175 @@ fn fields(
         .u("rays", view.rays)
 }
 
-/// The materials and view `k`'s lists, as `SCENE` binds them.
-fn sources(k: usize) -> [Option<Buf>; 3] {
-    [Some(Buf::Upload(0)), Some(Buf::Upload(k + 1)), None]
+/// The materials, view `k`'s lists and the faces' table, as `SCENE` binds
+/// them.
+fn sources(k: usize, faces: &Buf) -> [Option<Buf>; 3] {
+    [
+        Some(Buf::Upload(0)),
+        Some(Buf::Upload(k + 1)),
+        Some(faces.clone()),
+    ]
 }
 
-/// The shadow maps drawn into the scratch, and the words they take.
-fn maps(scene: &DeviceScene, shadows: Shadows, drawn: &Buf) -> Result<(Vec<Step>, u64), PixlError> {
+/// The shadow maps put into the scratch: drawn, and kept under `key` where
+/// there is a cache, or copied from the `held` ones.
+fn maps(
+    scene: &DeviceScene,
+    shadows: Shadows,
+    (drawn, faces): (&Buf, &Buf),
+    held: Option<Arc<Resident>>,
+    key: Option<NodeKey>,
+    work: &mut GpuWork,
+) -> Result<(), PixlError> {
     let Shadows::Maps { size, .. } = shadows else {
-        return Ok((Vec::new(), 0));
+        return Ok(());
     };
     let square = u64::from(size).pow(2);
-    let whole = square * scene.thrown.len() as u64;
+    let whole = square * scene.maps as u64;
     if u32::try_from(whole).is_err() {
         return Err(PixlError::invalid(
             "shadows.Maps.size",
             format!(
                 "{} maps of {size} × {size} texels are more than a GPU word counts",
-                scene.thrown.len()
+                scene.maps
             ),
         ));
     }
-    let steps = scene
-        .thrown
-        .iter()
-        .enumerate()
-        .map(|(k, view)| {
-            let first = (k as u64 * square) as u32;
-            over(
-                square as usize,
-                &SCENE,
-                drawn.clone(),
-                sources(scene.views.len() + k),
-                fields(scene, view, [0.5; 2], Write::Map { first }, 1.0, shadows),
-            )
+    if whole == 0 {
+        return Ok(());
+    }
+    work.scratch = whole;
+    // A copy reads no view, but takes a view's fields.
+    let copy = |how| fields(scene, &scene.views[0], [0.5; 2], how, 1.0, shadows);
+    if let Some(held) = held {
+        let from = [None, None, Some(Buf::Held(held))];
+        let load = over(
+            whole as usize,
+            &SCENE,
+            drawn.clone(),
+            from,
+            copy(Write::Load),
+        )?;
+        work.steps.push(load);
+        return Ok(());
+    }
+    for (k, view) in scene.thrown.iter().enumerate() {
+        let first = (k as u64 * square) as u32;
+        work.steps.push(over(
+            square as usize,
+            &SCENE,
+            drawn.clone(),
+            sources(scene.views.len() + k, faces),
+            fields(scene, view, [0.5; 2], Write::Map { first }, 1.0, shadows),
+        )?);
+    }
+    if let Some(key) = key {
+        let save = Buf::Work(work.buffers.len());
+        work.buffers.push(words(whole as usize, 1));
+        let from = [None, None, None];
+        let out = over(
+            whole as usize,
+            &SCENE,
+            save.clone(),
+            from,
+            copy(Write::Save),
+        )?;
+        work.steps.push(out);
+        work.steps.push(Step::Keep(save, key));
+    }
+    Ok(())
+}
+
+/// The scene on port 0 made ready for the device, into `work`: its uploads and
+/// the steps that put its shadow maps in the scratch. What the caller's cache
+/// holds of it is not made again, and what it does not is kept there. Returns
+/// the scene and where its faces' table is.
+fn readied(
+    cx: &GpuCx,
+    work: &mut GpuWork,
+    camera: &CameraValue,
+    (pattern, shadows, reflections, output): (SamplePattern, Shadows, Reflections, Output),
+    drawn: &Buf,
+) -> Result<(DeviceScene, Buf), PixlError> {
+    let size = match shadows {
+        Shadows::None => 0,
+        Shadows::Maps { size, .. } => size,
+    };
+    // `kept` carries the key of the scene, the one input that is no parameter:
+    // it stands while the meshes, their transforms, materials and lights do,
+    // wherever the camera goes.
+    let key = |kind: &str, payload: &[u8], device: u64| {
+        cx.kept.map(|(cache, scene)| {
+            let (scale, span) = (cx.plan.scale, cx.plan.span);
+            let under = [(SCENE_PORT, scene)];
+            let key = NodeKey::of(
+                kind,
+                payload,
+                &[],
+                &under,
+                None,
+                scale,
+                span,
+                None,
+                device,
+                false,
+            );
+            (cache, key)
         })
-        .collect::<Result<_, _>>()?;
-    Ok((steps, whole))
+    };
+    let table_key = key("Scene.faces", &[], cx.session.id);
+    let maps_key = key("Scene.maps", &size.to_le_bytes(), cx.session.id);
+    let tree_key = key("Scene.tree", &[], 0);
+    let resident = |key: Option<(&RenderCache, NodeKey)>| {
+        key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Resident>().ok())
+    };
+    let (table, drawn_maps) = (resident(table_key), resident(maps_key));
+    let tree = tree_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
+    let held = Held {
+        faces: table.is_some(),
+        maps: drawn_maps.is_some(),
+        tree,
+    };
+    // The caller's count of threads; `GpuCx` carries no pool.
+    let threads = crate::par::Threads::Scoped(cx.threads as u32);
+    let mut on = device(
+        scene_of(cx)?,
+        camera,
+        cx.out,
+        pattern,
+        shadows,
+        reflections,
+        output,
+        &held,
+        &threads,
+        cx.cancel,
+        cx.plan.limits,
+        cx.field,
+    )?;
+    if held.tree.is_none()
+        && let Some(mirror) = &on.mirror
+        && let Some((cache, key)) = tree_key
+    {
+        cache.put_state(key, mirror.of.clone(), mirror.of.bytes());
+    }
+    work.uploads = uploads(&mut on);
+    let faces = match table {
+        Some(held) => Buf::Held(held),
+        None => {
+            let table = Buf::Upload(work.uploads.len());
+            // A flattened mesh has a normal that is no number: it is refused
+            // only where it is seen, and a kept value is checked all over.
+            let sound = on.faces.iter().all(|w| f32::from_bits(*w).is_finite());
+            work.uploads.push(upload(std::mem::take(&mut on.faces)));
+            if let Some((_, key)) = table_key.filter(|_| sound) {
+                work.steps.push(Step::Keep(table.clone(), key));
+            }
+            table
+        }
+    };
+    let key = maps_key.map(|(_, key)| key);
+    maps(&on, shadows, (drawn, &faces), drawn_maps, key, work)?;
+    Ok((on, faces))
 }
 
 /// A picture's samples uploaded, colour then alpha.
@@ -225,20 +376,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 rect: cx.out,
                 layout: work.output,
             });
-            let (pattern, shadows) = (r.antialiasing, r.shadows);
-            let mut on = device(
-                scene,
-                &camera,
-                cx.out,
-                pattern,
-                shadows,
-                r.reflections,
-                Output::Colour,
-                cx.plan.limits,
-                cx.field,
-            )?;
-            work.uploads = uploads(&mut on);
-            (work.steps, work.scratch) = maps(&on, shadows, &drawn)?;
+            let shadows = r.shadows;
+            let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
+            let (on, faces) = readied(cx, &mut work, &camera, how, &drawn)?;
             let weight = 1.0 / (on.offsets.len() * on.views.len()) as f32;
             for (k, view) in on.views.iter().enumerate() {
                 for (s, offset) in on.offsets.iter().enumerate() {
@@ -247,7 +387,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                         _ => Write::Add,
                     };
                     let fields = fields(&on, view, *offset, how, weight, shadows);
-                    let one = step(&SCENE, drawn.clone(), sources(k), fields)?;
+                    let one = step(&SCENE, drawn.clone(), sources(k, &faces), fields)?;
                     work.steps.push(Step::Kernel(one));
                 }
             }
@@ -365,25 +505,20 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     let output = Output::Depth {
         empty: d.empty_depth,
     };
-    let mut on = device(
-        scene_of(cx)?,
-        &camera,
-        cx.out,
+    let mut work = GpuWork::of(Layout::Plane {
+        role: PlaneRole::Depth,
+    });
+    let seen = (
         SamplePattern::Centre,
         Shadows::None,
         Reflections::None,
         output,
-        cx.plan.limits,
-        cx.field,
-    )?;
-    let mut work = GpuWork::of(Layout::Plane {
-        role: PlaneRole::Depth,
-    });
-    work.uploads = uploads(&mut on);
+    );
+    let (on, faces) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
     for (k, view) in on.views.iter().enumerate() {
         for offset in &on.offsets {
             let fields = fields(&on, view, *offset, how, 1.0, Shadows::None);
-            let one = step(&SCENE, Buf::Output, sources(k), fields)?;
+            let one = step(&SCENE, Buf::Output, sources(k, &faces), fields)?;
             work.steps.push(Step::Kernel(one));
         }
     }

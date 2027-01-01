@@ -34,6 +34,7 @@ impl NodeKey {
         span: RenderSpan,
         at: Option<Time>,
         device: u64,
+        inked: bool,
     ) -> NodeKey {
         let mut h = Sha256::new();
         let mut put = |b: &[u8]| {
@@ -72,6 +73,8 @@ impl NodeKey {
             Some(t) => put(&[t.num.to_le_bytes(), t.den.to_le_bytes()].concat()),
             None => put(b"any time"),
         }
+        // Made on its ink alone (`Op::ink`): smaller than `rect`.
+        put(&[u8::from(inked)]);
         NodeKey(h.finalize().into())
     }
 
@@ -368,7 +371,8 @@ mod tests {
         let cache = RenderCache::new(20);
         let key = |k: u8| NodeKey([k; 32]);
         let put = |k| cache.put_state(key(k), Arc::new(k), 10);
-        let held = || [1, 2, 3].map(|k| cache.inner.lock().expect("held").map.contains_key(&key(k)));
+        let held =
+            || [1, 2, 3].map(|k| cache.inner.lock().expect("held").map.contains_key(&key(k)));
         put(1);
         put(2);
         assert!(cache.state(&key(1)).is_some());

@@ -14,10 +14,11 @@ use std::time::Instant;
 
 use super::curve::{self, Curve};
 use super::kind::Written;
+use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Graph, ImageValue, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole,
+    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, Op, PlanCx, PlanIn, PlaneRole,
     Reach, Rect, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
@@ -574,6 +575,46 @@ impl<'r> Run<'r> {
             .collect()
     }
 
+    /// Visit every instance `wanted` reaches once, after the inputs it reads
+    /// (given beside it); of those, the one `first` rates highest is walked
+    /// first, equals in port order.
+    fn walk(
+        &mut self,
+        wanted: &[At],
+        mut visit: impl FnMut(&Rc<Inst>, &[At]),
+        first: impl Fn(At) -> usize,
+    ) -> Result<(), PixlError> {
+        let mut seen: BTreeSet<At> = BTreeSet::new();
+        let open = |run: &mut Self, at: At| -> Result<_, PixlError> {
+            let inst = run.instance(at)?;
+            let reads = inst.srcs.iter().filter(|s| s.param.is_none());
+            let mut reads: Vec<At> = reads.map(|s| s.from).collect();
+            reads.sort_by_key(|a| std::cmp::Reverse(first(*a)));
+            Ok((inst, reads, 0usize))
+        };
+        for &at in wanted {
+            if !seen.insert(at) {
+                continue;
+            }
+            let mut path = vec![open(self, at)?];
+            while let Some((inst, reads, next)) = path.last_mut() {
+                match reads.get(*next).copied() {
+                    Some(from) => {
+                        *next += 1;
+                        if seen.insert(from) {
+                            path.push(open(self, from)?);
+                        }
+                    }
+                    None => {
+                        visit(inst, reads);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
     fn extents(&mut self, targets: &[At]) -> Result<Extents, PixlError> {
@@ -584,28 +625,29 @@ impl<'r> Run<'r> {
 
         // Every instance the targets reach through non-parameter edges
         // (parameters are values already), each just before what first reads
-        // it: a stack of layers holds the picture so far and one layer, never
-        // all of them. The check has refused a cycle.
+        // it. Of a node's inputs, the one that has most values waiting while
+        // it is made goes first, so a stack of layers holds the picture so far
+        // and one layer, never all of them. The check has refused a cycle.
+        let mut waits: BTreeMap<At, usize> = BTreeMap::new();
+        self.walk(
+            &wanted,
+            |inst, before| {
+                let mut of: Vec<usize> = before
+                    .iter()
+                    .filter_map(|a| waits.get(a).copied())
+                    .collect();
+                of.sort_unstable_by(|a, b| b.cmp(a));
+                let most = of.iter().enumerate().map(|(held, w)| held + w).max();
+                waits.insert(inst.at, most.unwrap_or(0).max(1));
+            },
+            |_| 0,
+        )?;
         let mut order: Vec<Rc<Inst>> = Vec::new();
-        let mut seen: BTreeSet<At> = BTreeSet::new();
-        for &at in &wanted {
-            if !seen.insert(at) {
-                continue;
-            }
-            let mut path = vec![(self.instance(at)?, 0)];
-            while let Some((inst, next)) = path.last_mut() {
-                match inst.srcs.get(*next) {
-                    Some(s) => {
-                        *next += 1;
-                        let (from, reached) = (s.from, s.param.is_none());
-                        if reached && seen.insert(from) {
-                            path.push((self.instance(from)?, 0));
-                        }
-                    }
-                    None => order.extend(path.pop().map(|(inst, _)| inst)),
-                }
-            }
-        }
+        self.walk(
+            &wanted,
+            |inst, _| order.push(inst.clone()),
+            |at| waits.get(&at).copied().unwrap_or(0),
+        )?;
         let idx: BTreeMap<At, usize> = order.iter().enumerate().map(|(n, i)| (i.at, n)).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
@@ -736,9 +778,8 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
-        let on_gpu = |k: usize| {
-            req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
-        };
+        let on_gpu =
+            |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
         // A source kept whole (below) makes more than was asked: this is what
         // was, which each reader and a wanted output is given.
         let mut part: Vec<Option<Rect>> = vec![None; len];
@@ -747,6 +788,20 @@ impl<'r> Run<'r> {
         // cache holds under it; then, from the wanted outputs back, the nodes
         // whose value something still has to read.
         let cache = req.cache.as_deref();
+        // A picture that only composites read is made only where it can be
+        // anything but clear (`Op::ink`); an output is made as asked.
+        let stacks = |k: usize| order[k].kind == "Composite";
+        let mut trim: Vec<Option<Ink>> = order.iter().map(|i| i.op.ink()).collect();
+        for (n, r) in order.iter().enumerate() {
+            if !stacks(n) {
+                for s in r.srcs.iter().filter(|s| s.param.is_none()) {
+                    trim[idx[&s.from]] = None;
+                }
+            }
+        }
+        for w in &wanted {
+            trim[idx[w]] = None;
+        }
         let mut keys: Vec<(NodeKey, bool)> = Vec::with_capacity(len);
         let mut hits: Vec<Option<Slot>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
@@ -772,7 +827,9 @@ impl<'r> Run<'r> {
             if i.op.brings() == Brings::Whole
                 && pinned.is_none()
                 && let (Some(c), Some(all), Some(asked)) = (cache, ext[n], rect[n])
-                && all.pixels().saturating_mul(16 * (1 + usize::from(target.is_some())))
+                && all
+                    .pixels()
+                    .saturating_mul(16 * (1 + usize::from(target.is_some())))
                     <= c.budget()
                 && target.is_none_or(|t| t.session.binds(all.pixels() as u64 * 16))
                 && Cap::new(req.limits.as_ref(), &node_field(uid))
@@ -811,6 +868,7 @@ impl<'r> Run<'r> {
                     req.span,
                     varies.then_some(t),
                     device_id,
+                    trim[n].is_some(),
                 ),
             };
             hits.push(
@@ -850,7 +908,6 @@ impl<'r> Run<'r> {
         // A composite read by one other alone, as what that one lies on: a step
         // of a stack of layers, drawn over by the next. None is kept, but the
         // one under the first layer that changed since the cache's last render.
-        let stacks = |k: usize| order[k].kind == "Composite";
         let before = cache.map_or_else(HashSet::new, |c| {
             c.asked((0..len).filter(|n| stacks(*n)).map(|n| keys[n].0).collect())
         });
@@ -928,7 +985,12 @@ impl<'r> Run<'r> {
                     self.cancel.step();
                     continue;
                 }
-                (Some(slot), _) => slot,
+                (Some(slot), _) => {
+                    if trim[n].is_some() {
+                        rect[n] = slot.rect();
+                    }
+                    slot
+                }
                 (None, _) => {
                     // Each raster input moved to where this node runs (a
                     // transfer only for a value not there yet, kept beside
@@ -1003,6 +1065,9 @@ impl<'r> Run<'r> {
                             (Some(_), NodeDevice::Gpu) | (None, _) => None,
                         });
                     }
+                    if let (Some(ink), Some(planned)) = (trim[n], rect[n]) {
+                        rect[n] = Some(inked(ink, &ins, scale, planned));
+                    }
                     let mut pcx = plan_cx(
                         &i,
                         &idx,
@@ -1063,9 +1128,7 @@ impl<'r> Run<'r> {
                                     (Some(_), Slot::Host(_)) | (None, _) => None,
                                 });
                             }
-                            for (((port, d), spent), piece) in
-                                ins.iter().zip(&spent).zip(&pieces)
-                            {
+                            for (((port, d), spent), piece) in ins.iter().zip(&spent).zip(&pieces) {
                                 if let Slot::Device(r) | Slot::Both(_, r) = &d.slot
                                     && !d.ty().is_parameter()
                                 {
@@ -1338,6 +1401,41 @@ fn plan_cx<'a>(
         extent: own,
         resources: res,
         limits,
+    }
+}
+
+/// The part of `planned` that a picture with this `ink` is made on: all it
+/// can mark there, or one clear pixel where that is nothing (no rectangle is
+/// empty, which a device cannot hold).
+fn inked(ink: Ink, inputs: &[(usize, &Done)], scale: crate::time::Rational, planned: Rect) -> Rect {
+    let marked = match ink {
+        Ink::Path {
+            canvas,
+            grow,
+            inverts,
+        } => match inputs.first().and_then(|(_, d)| d.host()) {
+            Some(Value::Geometry(path)) => path_ink(path, (canvas, grow, inverts), scale),
+            Some(_) | None => None,
+        },
+        Ink::Inputs => inputs
+            .iter()
+            .filter(|(_, d)| d.ty() == ValueType::Image)
+            .filter_map(|(_, d)| d.slot.rect())
+            .reduce(Rect::union),
+    };
+    let Some(marked) = marked else {
+        return planned;
+    };
+    let part = marked.intersect(planned);
+    if part.is_empty() {
+        Rect::new(
+            planned.x,
+            planned.y,
+            planned.width.min(1),
+            planned.height.min(1),
+        )
+    } else {
+        part
     }
 }
 

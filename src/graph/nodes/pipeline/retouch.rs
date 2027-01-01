@@ -86,11 +86,10 @@ impl Retouch {
         let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
             let outside = cache.outside(&json_strings(payload), cx.resources);
             NodeKey::of(
-                kind, payload, &outside, under, None, cx.scale, cx.span, None, device,
+                kind, payload, &outside, under, None, cx.scale, cx.span, None, device, false,
             )
         };
-        let json =
-            |v: serde_json::Result<Vec<u8>>| v.map_err(|e| PixlError::invalid("retouch", e));
+        let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| PixlError::invalid("retouch", e));
         let space = json(serde_json::to_vec(&(&self.retouch.space, self.channels)))?;
         let mut last = key("Retouch.space", &space, &[(0, under)]);
         let mut keys = Vec::with_capacity(self.retouch.steps.len());

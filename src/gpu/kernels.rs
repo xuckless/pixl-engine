@@ -10,13 +10,13 @@
 
 use std::sync::Arc;
 
+use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST, FRAME_UNPACK,
     FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PLACE, PLANE_ALGEBRA,
     PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA, SOLID, Sampler,
     TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word,
 };
-use super::exec::Resident;
 use super::{GpuFrame, GpuSample, Program, Way, mask, paint};
 use crate::cancel::Cancel;
 use crate::color::cms::{self, AnalyticParts};
@@ -202,8 +202,9 @@ pub struct GpuCx<'a> {
     /// runs on the host (a learned demosaic).
     pub threads: usize,
     pub cancel: Cancel<'a>,
-    /// The caller's cache and the first raster input's key, for a node that
-    /// keeps values of its own (a retouch).
+    /// The caller's cache and the key of the first input that is no
+    /// parameter, for a node that keeps values of its own (a retouch, a
+    /// scene's tables).
     pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
 }
 

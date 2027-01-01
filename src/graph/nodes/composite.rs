@@ -26,7 +26,7 @@ use crate::color::grade_run;
 use crate::error::PixlError;
 use crate::graph::value::copy_overlap;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
     PortSpec, Reach, Rect, Value, ValueType,
 };
 use crate::par;
@@ -124,6 +124,12 @@ impl Op for Composite {
 
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
         (self.opacity == 0.0).then_some(UNDER)
+    }
+
+    // Where neither picture lies, `s` is 0 and `under` is the zeros a cut
+    // pads with.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::Inputs)
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
