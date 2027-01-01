@@ -637,7 +637,7 @@ impl<'a> Grading<'a, '_> {
                 // Only the plan makes one, and none is composed here.
                 Step::Stamp(s) => Step::Stamp(StampStep {
                     from: here(s.from),
-                    mask: s.mask.map(&here),
+                    mask: s.mask.map(here),
                     ..s
                 }),
                 Step::Path(s) => Step::Path(s),

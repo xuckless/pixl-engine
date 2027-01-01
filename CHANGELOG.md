@@ -66,6 +66,9 @@
   mask of shapes alone is also kept while the layers below change.
 * **The heal brush solves faster:** its preconditioner is 32-bit, the answer and its stop
   test still 64-bit, and a spot moved without changing its shape only solves.
+* **Zooming pages and drawings:** shapes are prepared on all the caller's threads, outlines
+  and glyph runs are no longer made again at each scale, and a render walks its nodes
+  with far fewer lookups and allocations.
 * **3D on the GPU:** the card's triangle hardware finds the opaque triangles, so a moved
   camera no longer makes the host project and bin them.
 * **A mesh outside the view costs next to nothing:** it is not projected, and a
