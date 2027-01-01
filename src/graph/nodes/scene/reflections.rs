@@ -93,6 +93,54 @@ fn take_in((low, high): &mut (V3, V3), p: V3) {
 
 const NOTHING: (V3, V3) = ([f64::MAX; 3], [f64::MIN; 3]);
 
+/// The places along an axis a run of triangles may be split at, one fewer.
+const BINS: usize = 16;
+
+/// Half a box's surface: the chance that a ray meets it goes by this.
+fn surface((low, high): (V3, V3)) -> f64 {
+    let d = sub(high, low).map(|v| v.max(0.0));
+    d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
+}
+
+/// Where the triangles `held` (each its bin and its box) are split so that a ray
+/// has the least to test: the last bin of the first side, and that side's count.
+/// `None` where they all lie in one bin.
+fn split(held: impl Iterator<Item = (usize, (V3, V3))>) -> Option<(usize, usize)> {
+    let mut bins = [(NOTHING, 0usize); BINS];
+    for (k, (low, high)) in held {
+        take_in(&mut bins[k].0, low);
+        take_in(&mut bins[k].0, high);
+        bins[k].1 += 1;
+    }
+    let add = |(mut bound, count): ((V3, V3), usize), (more, n): ((V3, V3), usize)| {
+        if n > 0 {
+            take_in(&mut bound, more.0);
+            take_in(&mut bound, more.1);
+        }
+        (bound, count + n)
+    };
+    let empty = (NOTHING, 0);
+    // What lies past each bin, then what lies up to it.
+    let mut past = [empty; BINS];
+    for k in (0..BINS - 1).rev() {
+        past[k] = add(past[k + 1], bins[k + 1]);
+    }
+    let cost = |(bound, n): ((V3, V3), usize)| surface(bound) * n as f64;
+    let mut before = empty;
+    let mut best: Option<(f64, usize, usize)> = None;
+    for k in 0..BINS - 1 {
+        before = add(before, bins[k]);
+        if before.1 == 0 || past[k].1 == 0 {
+            continue;
+        }
+        let both = cost(before) + cost(past[k]);
+        if best.is_none_or(|(least, ..)| both < least) {
+            best = Some((both, k, before.1));
+        }
+    }
+    best.map(|(_, k, n)| (k, n))
+}
+
 impl Bvh {
     /// Over `count` triangles, the same tree for the same triangles.
     pub(crate) fn of(count: usize, corners: impl Fn(u32) -> [V3; 3]) -> Bvh {
@@ -111,9 +159,9 @@ impl Bvh {
         let mut waiting = Vec::new();
         if count > 0 {
             boxes.push(none);
-            waiting.push((0, 0..count));
+            waiting.push((0, 0..count, 1));
         }
-        while let Some((at, run)) = waiting.pop() {
+        while let Some((at, run, depth)) = waiting.pop() {
             let (mut bound, mut middles) = (NOTHING, NOTHING);
             for &i in &order[run.clone()] {
                 for p in corners(i) {
@@ -127,18 +175,45 @@ impl Bvh {
                 boxes[at].count = run.len() as u32;
                 continue;
             }
-            // Halved by count across the longest way; equal middles by number.
+            // Across the longest way, where the two boxes are least to test;
+            // halved by count where there is no such place, or where a lopsided
+            // tree would grow deeper than a walk remembers. Equals by number.
             let wide = sub(middles.1, middles.0);
             let axis = (1..3).fold(0, |a, k| if wide[k] > wide[a] { k } else { a });
-            let half = run.len() / 2;
-            order[run.clone()].select_nth_unstable_by(half, |&a, &b| {
-                middle(a)[axis].total_cmp(&middle(b)[axis]).then(a.cmp(&b))
-            });
+            let bin = |i: u32| {
+                let along = (middle(i)[axis] - middles.0[axis]) / wide[axis];
+                ((along * BINS as f64) as usize).min(BINS - 1)
+            };
+            let shallow = depth + run.len().ilog2() as usize + 1 < STACK;
+            let cut = (shallow && wide[axis] > 0.0)
+                .then(|| {
+                    split(order[run.clone()].iter().map(|&i| {
+                        let mut bound = NOTHING;
+                        for p in corners(i) {
+                            take_in(&mut bound, p);
+                        }
+                        (bin(i), bound)
+                    }))
+                })
+                .flatten();
+            let half = match cut {
+                Some((last, n)) => {
+                    order[run.clone()].select_nth_unstable_by_key(n, |&i| (bin(i) > last, i));
+                    n
+                }
+                None => {
+                    let half = run.len() / 2;
+                    order[run.clone()].select_nth_unstable_by(half, |&a, &b| {
+                        middle(a)[axis].total_cmp(&middle(b)[axis]).then(a.cmp(&b))
+                    });
+                    half
+                }
+            };
             let child = boxes.len();
             boxes[at].first = child as u32;
             boxes.extend([none, none]);
-            waiting.push((child, run.start..run.start + half));
-            waiting.push((child + 1, run.start + half..run.end));
+            waiting.push((child, run.start..run.start + half, depth + 1));
+            waiting.push((child + 1, run.start + half..run.end, depth + 1));
         }
         // A little wider than what they hold, so a flat box is met too.
         if let Some(root) = boxes.first() {
@@ -219,8 +294,8 @@ impl Ray {
         (t > 0.0).then_some((t, w, det < 0.0))
     }
 
-    /// Whether the box is met no farther than `limit`.
-    fn enters(&self, b: &Bound, limit: f64) -> bool {
+    /// Where the box is met, if no farther than `limit`.
+    fn enters(&self, b: &Bound, limit: f64) -> Option<f64> {
         let (mut near, mut far) = (0.0f64, limit);
         for c in 0..3 {
             let a = (b.low[c] - self.origin[c]) * self.inverse[c];
@@ -228,7 +303,7 @@ impl Ray {
             near = near.max(a.min(z));
             far = far.min(a.max(z));
         }
-        near <= far
+        (near <= far).then_some(near)
     }
 
     /// The first triangle met after `after` (its distance and number; equal
@@ -241,18 +316,30 @@ impl Ray {
         face: impl Fn(u32) -> ([V3; 3], Faces),
     ) -> Option<Met> {
         let mut best: Option<Met> = None;
-        let mut stack = [0u32; STACK];
+        // The boxes met and not walked yet, and where each is met. Of two the
+        // nearer is walked first, so that what it holds hides the other.
+        let mut stack = [(0u32, 0.0f64); STACK];
         let mut top = usize::from(!bvh.boxes.is_empty());
         while top > 0 {
             top -= 1;
-            let b = &bvh.boxes[stack[top] as usize];
-            if !self.enters(b, best.map_or(f64::INFINITY, |m| m.t)) {
+            let (at, from) = stack[top];
+            let limit = best.map_or(f64::INFINITY, |m| m.t);
+            if from > limit {
                 continue;
             }
+            let b = &bvh.boxes[at as usize];
             if b.count == 0 {
-                stack[top] = b.first;
-                stack[top + 1] = b.first + 1;
-                top += 2;
+                let mut met = [b.first, b.first + 1]
+                    .map(|k| self.enters(&bvh.boxes[k as usize], limit).map(|at| (k, at)));
+                if let [Some(a), Some(z)] = met
+                    && a.1 < z.1
+                {
+                    met.swap(0, 1);
+                }
+                for child in met.into_iter().flatten() {
+                    stack[top] = child;
+                    top += 1;
+                }
                 continue;
             }
             for &i in &bvh.order[b.first as usize..(b.first + b.count) as usize] {
