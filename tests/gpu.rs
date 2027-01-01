@@ -4563,7 +4563,11 @@ fn cases_scene(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
                 mode: Value,
                 alpha: f32,
                 edges: &[(&str, u64)]| {
-        let kind = json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [], "skin": "AsBound", "material": {
+        let geometry = match geometry.get("Resource") {
+            Some(_) => geometry,
+            None => json!({"Primitive": geometry}),
+        };
+        let kind = json!({"SceneMesh": {"geometry": geometry, "morph": [], "skin": "AsBound", "material": {
             "base_colour": [0.8, 0.6, 0.4], "alpha": alpha, "base_colour_texture": texture,
             "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
                 "occlusion": "Untextured", "emissive": "Untextured"},
