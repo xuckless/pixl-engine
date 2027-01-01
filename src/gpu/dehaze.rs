@@ -165,11 +165,22 @@ fn guide_radius(d: &Dehaze, window: &Window) -> usize {
     radius_px(d, window).saturating_mul(DEHAZE_GUIDE_SCALE)
 }
 
-/// The planes [`guided`] works on: eight of its cells, four of them its box
+/// How many of [`guided`]'s four planes a box mean takes in one dispatch:
+/// together where a cell is many pixels, so that a small plane's threads fill
+/// the device; one where it is a pixel, which fills it alone and whose scratch
+/// is as large as the picture.
+fn together(r: usize) -> u32 {
+    match detail::fast_guided_geometry(r) {
+        (1, _) => 1,
+        _ => 4,
+    }
+}
+
+/// The planes [`guided`] works on, in samples: four of its cells, and its box
 /// means' scratch.
 pub(super) fn guided_planes(r: usize, window: &Window) -> u64 {
     let (lw, lh) = cells(r, window);
-    8 * (lw * lh) as u64
+    u64::from(4 + together(r)) * (lw * lh) as u64
 }
 
 /// Whether the box means of radius `r` over the rectangle, and [`guided`]'s
@@ -303,12 +314,20 @@ pub(super) fn guided(
         kernel: Kernel::CoarseProducts,
         words: vec![count, low_i, low_p, ip, ii],
     });
-    box_mean(steps, low_i, scratch, (lw, lh), coarse, 0, 4);
+    let each = together(r);
+    for first in (0..4).step_by(each as usize) {
+        let plane = low_i + first * count;
+        box_mean(steps, plane, scratch, (lw, lh), coarse, 0, each);
+    }
     steps.push(Step {
         kernel: Kernel::CoarseAb,
         words: vec![count, low_i, low_p, ip, ii, eps.to_bits()],
     });
-    box_mean(steps, low_p, scratch, (lw, lh), coarse, 0, 2);
+    let each = each.min(2);
+    for first in (0..2).step_by(each as usize) {
+        let plane = low_p + first * count;
+        box_mean(steps, plane, scratch, (lw, lh), coarse, 0, each);
+    }
     // Where each column and row falls between cell centres, as the CPU
     // places them (frame cell coordinates, held to the cells here).
     let place = |first: usize, len: usize, c0: usize, cells: usize| -> Vec<u32> {

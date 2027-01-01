@@ -664,9 +664,11 @@ impl Planner<'_> {
         }
         let (n, luma, window, r) = (self.pixels, stage.luma, self.window, plan.radius_px);
         dehaze::counts(r, window, &format!("{field}.smoothing"))?;
-        let cells = dehaze::guided_planes(r, window) / 8;
+        let (lw, lh) = dehaze::cells(r, window);
+        let cells = (lw * lh) as u64;
         let past = inner.program.planes;
-        self.room(past + 8 * u64::from(n) + 12 * cells)?;
+        let guided = dehaze::guided_planes(r, window);
+        self.room(past + 8 * u64::from(n) + 4 * cells + guided)?;
         let (past, cells) = (past as u32, cells as u32);
         let plane = |k: u32| past + k * n;
         let (input, scratch) = (plane(0), plane(8) + 4 * cells);
