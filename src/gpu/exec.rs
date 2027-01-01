@@ -25,6 +25,7 @@ use crate::graph::{
     ImageValue, NodeKey, Pixels, PlaneRole, PlaneValue, Rect, RenderCache, Uid, Value, ValueType,
     under,
 };
+use crate::par;
 
 #[cfg(feature = "gpu")]
 use super::device as dev;
@@ -153,6 +154,7 @@ mod dev {
         pub(crate) fn read(
             &mut self,
             _: &[(&GpuBuffer, u64, u64)],
+            _: &par::Threads,
         ) -> Result<Vec<Vec<u32>>, PixlError> {
             match self.never {}
         }
@@ -490,6 +492,8 @@ pub(crate) struct Exec {
     rec: dev::Recorder,
     flags: Arc<GpuBuffer>,
     pub(crate) transfers: Vec<Transfer>,
+    /// The caller's, for the copies out of what the card wrote.
+    threads: par::Threads,
     /// The caller's cache, where paths' words stay on the device.
     cache: Option<Arc<RenderCache>>,
     checked: Vec<(usize, Uid, Shape)>,
@@ -564,6 +568,7 @@ impl Exec {
         session: &Arc<GpuSession>,
         checks: Vec<bool>,
         cache: Option<Arc<RenderCache>>,
+        threads: par::Threads,
     ) -> Result<Exec, PixlError> {
         let mut rec = dev::Recorder::new(session)?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
@@ -574,6 +579,7 @@ impl Exec {
             rec,
             flags,
             transfers: Vec::new(),
+            threads,
             cache,
             checked: Vec::new(),
             checks,
@@ -680,11 +686,18 @@ impl Exec {
     fn read_back(&mut self, uid: Uid, r: &Resident) -> Result<Value, PixlError> {
         let n = r.pixels();
         let total = r.shape.layout.samples(n);
-        let all: Vec<f32> = self
-            .collect(Some((&*r.buffer, 0, total)))?
+        // An image's colour, then its alpha, each into memory of its own.
+        let first = match r.shape.layout {
+            Layout::Image { channels, .. } => n * u64::from(channels),
+            Layout::Plane { .. } => total,
+        };
+        let parts = [(&*r.buffer, 0, first), (&*r.buffer, first, total - first)];
+        let parts = &parts[..1 + usize::from(total > first)];
+        let mut got = self
+            .collect(parts)?
             .into_iter()
-            .map(f32::from_bits)
-            .collect();
+            .map(bytemuck::cast_vec::<u32, f32>);
+        let (all, rest) = (got.next().unwrap_or_default(), got.next());
         self.transfers.push(Transfer {
             uid,
             direction: TransferDirection::Readback,
@@ -696,21 +709,17 @@ impl Exec {
                 alpha,
                 colour,
                 basis,
-            } => {
-                let mut rgb = all;
-                let a = alpha.then(|| rgb.split_off((n * u64::from(channels)) as usize));
-                Value::Image(Arc::new(
-                    ImageValue::new(
-                        r.shape.rect,
-                        channels,
-                        Pixels::Cpu(rgb),
-                        a.map(Pixels::Cpu),
-                        colour,
-                    )
-                    .on_planes(basis.planes)
-                    .on_primaries(basis.primaries),
-                ))
-            }
+            } => Value::Image(Arc::new(
+                ImageValue::new(
+                    r.shape.rect,
+                    channels,
+                    Pixels::Cpu(all),
+                    rest.filter(|_| alpha).map(Pixels::Cpu),
+                    colour,
+                )
+                .on_planes(basis.planes)
+                .on_primaries(basis.primaries),
+            )),
             Layout::Plane { role } => Value::Plane(Arc::new(PlaneValue {
                 rect: r.shape.rect,
                 data: all,
@@ -969,7 +978,7 @@ impl Exec {
                         .collect::<Result<Vec<(&GpuBuffer, u64, u64)>, PixlError>>()?;
                     let samples = self
                         .rec
-                        .read(&from)?
+                        .read(&from, &self.threads)?
                         .into_iter()
                         .map(|words| words.into_iter().map(f32::from_bits).collect())
                         .collect();
@@ -1072,20 +1081,20 @@ impl Exec {
     /// What waits on the device, read back behind one wait: the checks so
     /// far, every pending grade's counts, and `pixels` (returned) when a
     /// value is wanted. Submits what is recorded either way.
-    fn collect(&mut self, pixels: Option<(&GpuBuffer, u64, u64)>) -> Result<Vec<u32>, PixlError> {
+    fn collect(&mut self, pixels: &[(&GpuBuffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
         let pending = std::mem::take(&mut self.pending);
         let flags = (!self.checked.is_empty()).then_some((&*self.flags, 0, self.flags.floats));
         let wants: Vec<(&GpuBuffer, u64, u64)> = pending
             .iter()
             .map(|p| (&*p.counters, p.at, p.len))
             .chain(flags)
-            .chain(pixels)
+            .chain(pixels.iter().copied())
             .collect();
         if wants.is_empty() {
             self.rec.submit()?;
             return Ok(Vec::new());
         }
-        let mut got = self.rec.read(&wants)?.into_iter();
+        let mut got = self.rec.read(&wants, &self.threads)?.into_iter();
         for p in pending {
             if let Some(line) = (p.line)(&got.next().unwrap_or_default())? {
                 self.details.push((p.n, line));
@@ -1095,12 +1104,12 @@ impl Exec {
             let words = got.next().unwrap_or_default();
             self.verify(&words)?;
         }
-        Ok(got.next().unwrap_or_default())
+        Ok(got.collect())
     }
 
     /// The render's end: everything submitted, the checks and counts read.
     pub(crate) fn finish(&mut self) -> Result<(), PixlError> {
-        self.collect(None).map(drop)
+        self.collect(&[]).map(drop)
     }
 
     /// The checks so far, from their counters: the first node (in evaluation
