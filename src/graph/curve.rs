@@ -220,7 +220,7 @@ impl Curve {
 
 /// Evaluate `source` at `t` with `vars` (and `time`); an expression's
 /// refusal names `field`.
-pub(crate) fn eval_expr(
+pub fn eval_expr(
     source: &str,
     seed: u32,
     t: Time,
