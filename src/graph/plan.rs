@@ -25,19 +25,20 @@ use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
 use super::render::{NodeDevice, NodeReport, RenderRequest};
 use super::{
-    Arity, Brings, EvalCx, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op, Pictures, PlanCx,
-    PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
+    Arity, Brings, EvalCx, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
+    Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
 };
 use crate::cancel::Cancel;
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Inked, Layout, Stamp, Step, cut, cut_layout,
-    draws_path, grades, ink_path, laid, refusal, resized,
+    Buf, Drawn, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
+    cut_layout, draws_path, grades, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
+use crate::par;
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
 use crate::sanity::Checks;
@@ -49,6 +50,9 @@ type At = (Uid, Time);
 /// mask drawn so multiplies: each pixel walks them all, so past either the
 /// picture or plane is made.
 const RUN_LAYERS: usize = 8;
+
+/// The fewest knots of leaves' paths worth a thread of their own.
+const LEAF_KNOTS: usize = 64;
 
 /// A finished value (where it is: the CPU, the device, or both), its key,
 /// whether it varies with time, and what the cache keeps beside it.
@@ -1545,6 +1549,15 @@ impl<'r> Run<'r> {
         }
         // Each leaf's words, once its turn has come.
         let mut inks: Vec<Option<Inked>> = vec![None; len];
+        // Those words before that: held by the cache, or made side by side
+        // with their refusals, for its turn to take.
+        let mut words: Vec<Option<Result<Arc<PathInk>, PixlError>>> =
+            std::iter::repeat_with(|| None).take(len).collect();
+        let held_ink = |key: &NodeKey| -> Option<Arc<PathInk>> {
+            cache?.state(key)?.downcast::<PathInk>().ok()
+        };
+        // At a proxy scale, each outline's and glyph run's key at 1/1.
+        let mut canvas_keys: Vec<Option<NodeKey>> = vec![None; len];
         // The device's executor, when the placement names one and a value read
         // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
@@ -1596,6 +1609,26 @@ impl<'r> Run<'r> {
         let first_picture = early.iter().filter(|e| **e).count();
         for (turn, n) in visit.into_iter().enumerate() {
             if turn == first_picture {
+                // The outlines the pictures are laid and drawn by, flattened
+                // side by side.
+                let paths: Vec<&Geometry> = (0..len)
+                    .filter(|&m| hits[m].is_none() && (trim[m].is_some() || leaf[m]))
+                    .filter_map(|m| {
+                        let (i, of) = &seen[m];
+                        let from = wired(i, of).next()?.1;
+                        match vals[from].as_ref()?.host() {
+                            Some(Value::Geometry(path)) => Some(&**path),
+                            Some(_) | None => None,
+                        }
+                    })
+                    .collect();
+                let knots = |path: &&Geometry| -> usize {
+                    path.subpaths.iter().map(|s| s.knots.len()).sum()
+                };
+                let work = paths.iter().map(knots).sum();
+                par::map_shared(&paths, work, LEAF_KNOTS, threads, |path, _: &mut (), _| {
+                    path.outline();
+                });
                 // Where every picture lies, forward, now its outlines are
                 // made: what `marked` is at plan time from the stated knots.
                 let mut lie: Vec<Option<Rect>> = Vec::with_capacity(len);
@@ -1639,6 +1672,46 @@ impl<'r> Run<'r> {
                         rect[m] = rect[r];
                     }
                 }
+                // Every leaf's words, now its rectangle and its outline are
+                // known: those the cache does not hold, side by side.
+                let (mut of_job, mut jobs) = (Vec::new(), Vec::new());
+                for m in (0..len).filter(|&m| leaf[m] && uses[m] > 0) {
+                    words[m] = held_ink(&keys[m]).map(Ok);
+                    let (None, Some(out)) = (&words[m], rect[m]) else {
+                        continue;
+                    };
+                    let (i, of) = &seen[m];
+                    let mut pcx = plan_cx(
+                        i,
+                        of,
+                        ext,
+                        ext[m],
+                        scale,
+                        req.span,
+                        res,
+                        req.limits.as_ref(),
+                    );
+                    for (pi, from) in pcx.inputs.iter_mut().zip(of.iter()) {
+                        let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
+                        pi.value = value.or(pi.value);
+                    }
+                    match InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0)) {
+                        Ok(job) => {
+                            of_job.push(m);
+                            jobs.push(job);
+                        }
+                        Err(e) => words[m] = Some(Err(e)),
+                    }
+                }
+                let work = jobs.iter().map(InkJob::knots).sum();
+                let cancel = self.cancel;
+                let made =
+                    par::map_shared(&jobs, work, LEAF_KNOTS, threads, |job, scratch, within| {
+                        job.ink(within, cancel, scratch)
+                    });
+                for (m, ink) in of_job.into_iter().zip(made) {
+                    words[m] = Some(ink.map(Arc::new));
+                }
             }
             let (i, of) = &seen[n];
             let (uid, t) = i.at;
@@ -1649,6 +1722,21 @@ impl<'r> Run<'r> {
             }
             let started = Instant::now();
             let device = req.placement.of(uid, i.op.output());
+            // An outline is in canvas pixels and a glyph run has no size of
+            // the render's: each is also kept under its key at 1/1, as a
+            // source's whole picture is, so a zoom does not make it again.
+            let canvas = |t: ValueType| matches!(t, ValueType::Geometry | ValueType::Glyphs);
+            if cache.is_some()
+                && scale.num != scale.den
+                && canvas(i.op.output())
+                && stood[n].pinned.is_none()
+                && wired(i, of).all(|(_, m)| canvas_keys[m].is_some())
+            {
+                let read = reads(n, &|m| canvas_keys[m].unwrap_or(keys[m]));
+                let full = Rational::raw(1, 1);
+                canvas_keys[n] = Some(key_of(i, &stood[n], &read, None, full, false));
+                full_keys[n] = canvas_keys[n];
+            }
             let (key, varies) = (keys[n], stood[n].varies);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();
@@ -1913,9 +2001,27 @@ impl<'r> Run<'r> {
                                         };
                                         let kind = self.kind(i);
                                         if leaf[n] {
-                                            let ink =
-                                                ink_path(kind, &gcx, cache.zip(Some(keys[n])))
-                                                    .map_err(|e| under(e, &field))?;
+                                            // The cache's first: a path drawn
+                                            // twice shares one.
+                                            let ink = match held_ink(&keys[n]) {
+                                                Some(ink) => ink,
+                                                None => {
+                                                    let ink = words[n]
+                                                        .take()
+                                                        .ok_or_else(|| {
+                                                            PixlError::invariant(
+                                                                &field,
+                                                                "a path with no words",
+                                                            )
+                                                        })?
+                                                        .map_err(|e| under(e, &field))?;
+                                                    if let Some(c) = cache {
+                                                        let bytes = ink.bytes();
+                                                        c.put_state(keys[n], ink.clone(), bytes);
+                                                    }
+                                                    ink
+                                                }
+                                            };
                                             inks[n] = Some(Inked { ink, rect: out });
                                         }
                                         if unmade[n] {

@@ -8,7 +8,7 @@ use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
-use crate::vector_tiles::Fill;
+use crate::vector_tiles::{Fill, Scratch};
 
 /// The path's interior (its own fill rule, `inverted` honoured), by signed
 /// distance to the flattened outline (`clamp(½ − d)`), painted with `paint`
@@ -69,6 +69,7 @@ impl Op for VectorFill {
             &cx.threads,
             cx.cancel,
             &cx.field,
+            &mut Scratch::default(),
         )?;
         let cov = coverage_from(rect, &proxy, &cx.threads, |p| fill.coverage(p));
         Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))

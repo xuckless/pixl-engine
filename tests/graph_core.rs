@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pixl_engine::graph::nodes::anim::path_point::PathPoint;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
 use pixl_engine::graph::nodes::constant::Constant;
+use pixl_engine::graph::nodes::document::path_group::{PathGroup, PathMeeting};
 use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
 use pixl_engine::graph::nodes::document::plane_blur::PlaneBlur;
 use pixl_engine::graph::nodes::math::Math;
@@ -970,6 +971,53 @@ fn a_source_is_read_once_over_zooms() {
                 let detail = (!hit).then_some("counted");
                 assert_eq!(said.detail.as_deref(), detail, "{what}");
             }
+        }
+    }
+}
+
+/// An outline, a path's own or one made of paths, is the same value at every
+/// scale, so what it was flattened to is made once.
+#[test]
+fn an_outline_is_kept_over_zooms() {
+    let knot = |x: f32, y: f32| Knot {
+        anchor: [x, y],
+        in_ctrl: [x, y],
+        out_ctrl: [x, y],
+    };
+    let path = VectorPath {
+        subpaths: vec![Subpath {
+            closed: true,
+            knots: vec![knot(1.0, 1.0), knot(30.0, 2.0), knot(9.0, 20.0)],
+            op: PathOp::Combine,
+        }],
+        fill_rule: FillRule::NonZero,
+        inverted: false,
+    };
+    let group = PathGroup {
+        meeting: PathMeeting::AsStated,
+    };
+    let cache = RenderCache::new(1 << 20);
+    for out in [1, 2] {
+        let outline = |num| {
+            let nodes = vec![
+                node(
+                    1,
+                    NodeKind::PathLiteral(PathLiteral { path: path.clone() }),
+                    &[],
+                ),
+                node(2, NodeKind::PathGroup(group.clone()), &[("paths", 1)]),
+            ];
+            let mut req = request(graph(nodes, out), Resources::empty());
+            req.scale = Rational { num, den: 1 };
+            req.cache = Some(cache.clone());
+            match only(req).unwrap() {
+                Value::Geometry(outline) => outline,
+                other => panic!("{other:?}"),
+            }
+        };
+        let full = outline(1);
+        for num in [3, 2, 3] {
+            assert!(Arc::ptr_eq(&full, &outline(num)), "node {out} at {num}");
         }
     }
 }

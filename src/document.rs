@@ -88,6 +88,8 @@
 //!   on a called-for [`Image`]; there is no carve layer kind — a caller
 //!   carves the source file then places it with an `Image` layer.
 
+use std::borrow::Cow;
+
 use crate::color::grade::{Blend, GradeLayer, GradeStage};
 pub(crate) use crate::color::mask::FillRule;
 use crate::color::mask::{BrushStroke, BrushStrokes, Dab, Mask, MaskBounds, RasterRef};
@@ -2672,8 +2674,9 @@ pub(crate) fn arc_len(pts: &[[f64; 2]], closed: bool) -> f64 {
 
 /// A stretch of a stroke's centre line: a whole subpath, or one dash of it.
 /// What `vector_tiles::Stroke` files, for both devices.
-pub(crate) struct StrokeRun {
-    pub(crate) pts: Vec<[f64; 2]>,
+pub(crate) struct StrokeRun<'a> {
+    /// A subpath's own points, or a dash's.
+    pub(crate) pts: Cow<'a, [[f64; 2]]>,
     /// A loop, whose band is aligned to its edge; an open run's is centred.
     pub(crate) closed: bool,
     /// The caps at the first and the last point: a dash's own ends are cut.
@@ -2684,7 +2687,7 @@ pub(crate) struct StrokeRun {
     pub(crate) total: f64,
 }
 
-impl StrokeRun {
+impl StrokeRun<'_> {
     /// The stroke's width `arc` along the run.
     pub(crate) fn width_at(&self, s: &VectorStroke, arc: f64) -> f64 {
         let t = if self.total > 0.0 {
@@ -2798,11 +2801,11 @@ pub(crate) fn arc_span(pts: &[[f64; 2]], arcs: &[f64], s0: f64, s1: f64) -> Vec<
 /// The runs `s` draws along the subpaths of `flats` that `seen` keeps.
 /// Refused by `stroke.dashes` past [`MAX_DASH_STEPS`], counted over all of
 /// them.
-pub(crate) fn stroke_runs(
-    flats: &[Flat],
+pub(crate) fn stroke_runs<'a>(
+    flats: &'a [Flat],
     s: &VectorStroke,
     seen: impl Fn(&Flat) -> bool,
-) -> Result<Vec<StrokeRun>, PixlError> {
+) -> Result<Vec<StrokeRun<'a>>, PixlError> {
     let in_widths = |v: f32| f64::from(v) * f64::from(s.width);
     let pattern: Vec<f64> = s.dashes.iter().map(|&d| in_widths(d)).collect();
     if !pattern.is_empty() {
@@ -2812,13 +2815,13 @@ pub(crate) fn stroke_runs(
     Ok(flats
         .iter()
         .filter(|f| !f.pts.is_empty() && seen(f))
-        .flat_map(|f| {
+        .flat_map(|f| -> Vec<StrokeRun<'a>> {
             if !pattern.is_empty() {
                 return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
             }
             let closed = f.closed && f.pts.len() >= 2;
             vec![StrokeRun {
-                pts: f.pts.clone(),
+                pts: Cow::Borrowed(&f.pts),
                 closed,
                 caps: [s.cap; 2],
                 from: 0.0,
@@ -2836,14 +2839,14 @@ fn dash_runs(
     pattern: &[f64],
     offset: f64,
     cap: LineCap,
-) -> Vec<StrokeRun> {
+) -> Vec<StrokeRun<'static>> {
     let arcs = arc_table(pts, closed);
     let total_arc = arcs.last().copied().unwrap_or(0.0);
     let end = |at_path_end: bool| if at_path_end { cap } else { LineCap::Butt };
     dash_intervals(total_arc, pattern, offset)
         .into_iter()
         .map(|(s0, s1)| StrokeRun {
-            pts: arc_span(pts, &arcs, s0, s1),
+            pts: Cow::Owned(arc_span(pts, &arcs, s0, s1)),
             closed: false,
             caps: [end(!closed && s0 <= 0.0), end(!closed && s1 >= total_arc)],
             from: s0,

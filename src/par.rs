@@ -544,6 +544,41 @@ where
     }
 }
 
+/// `f` of every item, in the items' order: as many runs as `work` units make
+/// at least `min_units` long each, on `threads`, every run taking the next item
+/// none has taken, so that uneven items even out. `f` is given its run's own
+/// scratch and the threads it may use for itself: all of them where there is
+/// one run.
+pub(crate) fn map_shared<T, S, R>(
+    items: &[T],
+    work: usize,
+    min_units: usize,
+    threads: &Threads,
+    f: impl Fn(&T, &mut S, usize) -> R + Sync,
+) -> Vec<R>
+where
+    T: Sync,
+    S: Default,
+    R: Send + 'static,
+{
+    let runs = runs_min(work, threads.workers(), min_units).min(items.len());
+    let within = if runs > 1 { 1 } else { threads.workers() };
+    let next = AtomicUsize::new(0);
+    let done = map_ranges_min(runs, 1, threads, |_, _| {
+        let mut scratch = S::default();
+        std::iter::from_fn(|| {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            items
+                .get(at)
+                .map(|item| (at, f(item, &mut scratch, within)))
+        })
+        .collect::<Vec<_>>()
+    });
+    let mut done: Vec<(usize, R)> = done.into_iter().flatten().collect();
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 /// How often a waiting [`Team`] thread looks again before it parks.
 const SPINS: u32 = 1 << 11;
 
