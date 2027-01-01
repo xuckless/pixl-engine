@@ -201,22 +201,22 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 |---|---|---|
 | A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met**: exposure 1.2 ms (2.6), clarity 7.4 (9.7) |
 | A 24 MP photo, twelve ops live | 16.7 ms (60 a second) | **Met** at half size, 12.5 ms (16.1); **missed** at full, 38 (41): 24 million pixels at full precision through 89 passes |
-| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.7 ms (2.0) |
-| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 3.7 ms (6.3) and 6.7 (10.2) |
+| A 50-layer document, a brush | 8.3 ms (120 a second) | **Met**: 0.6 ms (1.8) |
+| A layer moved, of 10 and of 50 | 16.7 ms (60 a second) | **Met**: 2.9 ms (4.3) and 6.1 (7.9) |
 | Masks, clone | 8.3 ms (120 a second) | **Met**: 1.6 ms (3.2), 2.5 (4.9) |
 | Heal | 8.3 ms (120 a second) | **Missed** by a little, 8.7 ms; 99 in 100 come in 16.6, where a spot is set down and the next begun, two solves in one frame |
-| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 6.8 ms (8.5); P010 11.0 (12.7) |
-| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 19.4 ms (21.6) |
-| The same at 1080p | 16.7 ms (60 a second) | **Met**: 8.4 ms (9.4) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**: 20.9 ms (26.3) |
-| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 11.6 ms (14.1) |
-| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.7 ms (3.2), 5.9 (7.7), 13.3 (16.5) |
-| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 4.3 ms (5.7), 10.3 (12.7) |
-| The same, panned and zoomed | 16.7 ms (60 a second) | **Met** at 200, 5.0 ms (7.6); at 1,000 the rate holds, 13.9 ms, but 99 in 100 come in 17.5: **missed** by a little, where a zoom doubles and every path is filed again |
+| One 4K clip played | 33.3 ms (30 a second), the host's decode apart | **Met**: 5.7 ms (6.8); P010 10.2 (11.8) |
+| Three graded 4K tracks played | 33.3 ms (30 a second) | **Met**: 15.8 ms (19.1) |
+| The same at 1080p | 16.7 ms (60 a second) | **Met**: 8.0 ms (9.1) |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**: 19.1 ms (23.4) |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 10.0 ms (12.8) |
+| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.5 ms (3.1), 5.2 (6.7), 10.6 (13.8) |
+| 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 2.8 ms (4.0), 9.5 (11.1) |
+| The same, panned and zoomed | 16.7 ms (60 a second) | **Met**: 3.9 ms (6.0), 12.7 (16.2) |
 | A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 3.7 to 5.6 ms (5.0 to 7.1), with shadows 5.2 to 6.4 (7.0 to 8.1); with the hardware's edges (P8) 4.0 to 4.7 (5.6 to 6.4), with shadows 4.5 to 5.3 (6.6 to 6.9) |
 | A 3D scene built: a mesh moved, a colour dragged, a mesh added | 16.7 ms (60 a second) | **Met**: 7.7 ms (13.1), 7.6 (9.5); one added each frame, from 50 meshes to some 350, 13.4 (20.3): **missed** once the scene is large |
-| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 3.2 ms (5.0), sorted by depth 6.4 (8.1); with lit meshes 6.9 (8.8) |
-| The same at 4K | 33.3 ms (30 a second) | **Met**: 11.4 ms (15.0), sorted by depth 24.1 (27.1); with lit meshes the rate holds at 32.1 but 99 in 100 come in 35.6, **missed** by a little |
+| 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 3.2 ms (4.7), sorted by depth 6.0 (7.7); with lit meshes 6.3 (8.5) |
+| The same at 4K | 33.3 ms (30 a second) | **Met**: 10.6 ms (14.1); with lit meshes 23.4 (26.7); sorted by depth the rate holds at 24 but 99 in 100 come in 44, **missed** where the layers cross (an earlier "met" timed 60 frames and never reached them) |
 | A PDF and an SVG page, first shown | 200 ms | **Met**: 135 ms (142), 25 (29); they were over 10 s |
 | The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 9.9 ms (12.1), 11.8 (14.3) |
 | A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 3.0 ms (5.9) |
@@ -240,16 +240,16 @@ late one is a click.
 | The same, panned and zoomed | 16.7 | 8.8 (23.3), 22.1 (37.3) | **Missed** |
 | Brush, mask, liquify, clone, smudge, type | 8.3 | 0.8 (1.5), 5.0 (6.2), 3.5 (6.2), 3.2 (5.7), 0.5 (3.9), 2.5 (4.8) | **Met** |
 | Heal | 8.3 | 7.1 (14.0) | 99 in 100 **missed**, as on the RTX 5060 |
-| A layer moved, of 10 and of 50 | 16.7 | 8.9 (16.8), 23.0 (31.9) | **Missed**, by a hair at 10 |
-| One 4K clip, NV12 and P010 | 33.3 | 19.3 (20.9), 30.3 (38.7) | **Met**; P010 99 in 100 **missed** |
-| Three graded tracks, 1080p and 4K | 16.7, 33.3 | 17.4 (18.5), 55.9 (58.7) | **Missed** |
-| A 4K timeline; a ten-layer 4K comp | 33.3 | 60.2 (74.9), 43.0 (48.5) | **Missed** |
-| 100, 500 and 1,000 sprites | 16.7 | 3.2 (5.2), 10.9 (17.9), 21.6 (26.8) | **Met** at 100 |
+| A layer moved, of 10 and of 50 | 16.7 | 7.8 (12.4), 21.9 (29.0) | **Met** at 10; **missed** at 50 |
+| One 4K clip, NV12 and P010 | 33.3 | 17.7 (19.4), 28.4 (31.1) | **Met** |
+| Three graded tracks, 1080p and 4K | 16.7, 33.3 | 16.3 (17.5), 49.1 (54.6) | The 1080p rate holds, 99 in 100 **missed** by a little; 4K **missed** |
+| A 4K timeline; a ten-layer 4K comp | 33.3 | 56.2 (67.1), 36.6 (43.2) | **Missed** |
+| 100, 500 and 1,000 sprites | 16.7 | 3.2 (6.2), 10.3 (16.7), 19.8 (24.8) | **Met** at 100 and 500 |
 | A 3D scene turned | 16.7 | 11.1 to 20.0 (12.7 to 25.3) | **Missed**, but for ten meshes and for meshes around the camera |
 | The same with the hardware's edges (P8) | 16.7 | 10.1 to 15.8 (12.0 to 16.9) | **Met**, but for 100 meshes with shadows, by a hair |
 | A 3D scene built | 16.7 | 19.7 to 36.6 (23.5 to 49.2) | **Missed** |
-| 3D in a 1080p comp: plain, lit, sorted by depth | 33.3 | 8.9 (11.5), 20.2 (23.9), 29.0 (30.6) | **Met** |
-| The same at 4K | 33.3 | 40, 85, 115 | **Missed** |
+| 3D in a 1080p comp: plain, lit, sorted by depth | 33.3 | 6.9 (10.5), 19.1 (23.9), 27.5 (28.4) | **Met** |
+| The same at 4K | 33.3 | 32.8 (38.4), 78, 107 | The plain one's rate holds; **missed** |
 | A 24 MP photo, twelve ops, full and half | 16.7 | 122 (126), 35 (54) | **Missed** |
 
 Opening the GPU takes 13 to 80 ms there and every kernel compiles in 0.7 s. In a 3D scene and a
@@ -293,10 +293,16 @@ the same picture, each only for a row above that is still missed:
 - **One pass for many shapes** (Vello). Built: a run of paths is filed by tile and drawn by one
   dispatch.
 - **Work only at the edges** (Vello's sparse strips). Built inside one path: a cell with no edge
-  costs no edge. Left, and next: a run files a path under every tile of its box, those it
-  leaves empty too (the inside of an outline, the corners round a diagonal). Filed only where it
-  draws, and as a fill where it covers a tile whole; with the line above, one change. Drawing
-  paths is 70 % of a page's time on an M2 Pro.
+  costs no edge. **Tried and not built:** filing a path only under the tiles it draws in, and as
+  a fill where it covers one whole (2027-01-01). The pictures had the same bits, the card was no
+  faster (843 µs a pass, then 853) and the processor slower.
+- **From GPUI and Rune** (read 2027-01-01). Both draw a box, a rounded corner and a shadow by a
+  formula each, and a letter from a picture of it kept in a shared sheet; PIXL sends each as a
+  path. Worth a try for pages: a letter's coverage kept while a page moves by whole pixels, the
+  same picture; a box by its own formula. Rune measured its frames and found the time in making
+  again what had not changed: of a page here, two thirds is the processor's too, so what
+  a view that only moved last planned is kept first. GPUI draws its whole window again each
+  frame, and Iced cuts shapes into triangles: neither is taken.
 - **The output made on the device.** `EncodeFrame` in 8 bits or half float, a quarter to a half of
   the bytes to bring back. Then **the grade's chain split**, for the cold start (below).
 - **3D** (three.js, Bevy, Unreal's Nanite): a mesh outside the view is dropped by its box

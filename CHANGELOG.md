@@ -44,6 +44,8 @@
 * **A crop, a retime or a switch that cuts nothing** hands on its picture on the GPU; it was
   copied. Every document, comp and timeline ends in one: three graded 4K tracks take a fifth
   less time a frame, a layer moved among ten too.
+* **Shapes drawn over a kept picture** on the GPU start from it in the same pass; it was copied
+  first. A drawing panned and zoomed takes up to a fifth less time a frame.
 * **A timeline track's first clip** on the GPU is drawn straight onto nothing, not onto a
   clear picture made for it.
 * **Straight edges:** a path's straight side is one edge however long, not a piece every
