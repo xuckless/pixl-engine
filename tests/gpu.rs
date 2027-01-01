@@ -3388,8 +3388,11 @@ fn paths_request(session: &Arc<GpuSession>) -> RenderRequest {
                     width: 1.5 + (k % 5) as f32,
                     paint,
                     opacity: 0.9,
-                    align: [StrokeAlign::Inside, StrokeAlign::Centre, StrokeAlign::Outside]
-                        [(k / 4 % 3) as usize],
+                    align: [
+                        StrokeAlign::Inside,
+                        StrokeAlign::Centre,
+                        StrokeAlign::Outside,
+                    ][(k / 4 % 3) as usize],
                     cap: [LineCap::Butt, LineCap::Round, LineCap::Square][(k / 3 % 3) as usize],
                     join: LineJoin::Round,
                     miter_limit: 4.0,

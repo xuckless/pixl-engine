@@ -1082,7 +1082,9 @@ fn atmospheric_light(
         found
     })
     .concat();
-    haziest_mean(listed, take, |p| [buf[p * 3], buf[p * 3 + 1], buf[p * 3 + 2]])
+    haziest_mean(listed, take, |p| {
+        [buf[p * 3], buf[p * 3 + 1], buf[p * 3 + 2]]
+    })
 }
 
 /// How many of `n` pixels Dehaze's atmospheric light is the mean of:

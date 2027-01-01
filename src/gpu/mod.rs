@@ -1807,7 +1807,10 @@ mod tests {
         let crate::held::Held::Dehaze { light, .. } = made[0].value else {
             panic!("a Dehaze's light");
         };
-        assert_eq!(light.map(f32::to_bits), [0, 1, 2].map(|c| mean(c).to_bits()));
+        assert_eq!(
+            light.map(f32::to_bits),
+            [0, 1, 2].map(|c| mean(c).to_bits())
+        );
 
         // The same light, held: the steps at once, the same ones.
         let held = crate::held::HeldMeasurements::new(made);

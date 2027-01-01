@@ -972,11 +972,7 @@ fn a_source_is_read_once_over_zooms() {
 #[test]
 fn a_masked_paint_is_made_where_its_mask_can_show() {
     // The scale, and a region of the scaled page.
-    let views = [
-        (1, None),
-        (3, None),
-        (3, Some(Rect::new(60, 45, 120, 90))),
-    ];
+    let views = [(1, None), (3, None), (3, Some(Rect::new(60, 45, 120, 90)))];
     for (name, g) in zoomed::cases() {
         for (num, roi) in views {
             let run = |graph: Graph| {

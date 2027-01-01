@@ -9,8 +9,8 @@ use crate::color::cms::{self, SpaceMove};
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 
 /// Port `image`, RGB: the weighted sum of its sRGB-encoded channels, times its

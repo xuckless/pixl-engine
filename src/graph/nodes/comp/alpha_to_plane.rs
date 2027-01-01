@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
+    Rect, Value, ValueType,
 };
 use std::sync::Arc;
 

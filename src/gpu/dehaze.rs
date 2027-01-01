@@ -678,10 +678,12 @@ mod tests {
     #[test]
     fn the_devices_keys_are_the_cpus() {
         let mut s = 5u64;
-        for v in (0..100_000)
-            .map(|_| sample(&mut s))
-            .chain([0.0, -0.0, f32::MIN_POSITIVE, -f32::MIN_POSITIVE])
-        {
+        for v in (0..100_000).map(|_| sample(&mut s)).chain([
+            0.0,
+            -0.0,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+        ]) {
             assert_eq!(light_key(v.to_bits()), detail::order_key(v), "{v:e}");
         }
     }

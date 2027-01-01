@@ -28,8 +28,8 @@ use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, draws_path, grades, laid,
-    ink_path, refusal, resized,
+    Buf, Drawn, GpuCx, GpuKernel, GpuWork, Layout, Step, cut, cut_layout, draws_path, grades,
+    ink_path, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::limits::{Cap, Limits};
@@ -815,11 +815,7 @@ impl<'r> Run<'r> {
             // both mark.
             let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
             let shows = (i.op.ink() == Some(Ink::Laid) && lays().all(|a| cuts[a.1]))
-                .then(|| {
-                    lays()
-                        .filter_map(|a| marked[a.1])
-                        .reduce(Rect::intersect)
-                })
+                .then(|| lays().filter_map(|a| marked[a.1]).reduce(Rect::intersect))
                 .flatten();
             for (k, &(port, m, fe)) in asked.iter().enumerate() {
                 let mut need = match reaches.as_ref().and_then(|r| r.get(k)) {

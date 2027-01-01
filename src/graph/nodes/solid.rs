@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{
-    ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Stated,
-    Value, ValueType,
+    ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
+    Stated, Value, ValueType,
 };
 
 /// One colour over a stated rectangle.

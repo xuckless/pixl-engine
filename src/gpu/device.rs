@@ -1741,7 +1741,9 @@ mod tests {
     /// zeros at the cut, and tiny pictures.
     #[test]
     fn the_devices_atmospheric_light_is_the_cpus() {
-        use crate::color::grade::{Blend, Dehaze, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage};
+        use crate::color::grade::{
+            Blend, Dehaze, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage,
+        };
         use crate::gpu::{GuardSums, HeldCtx, plan_grade_held};
 
         let Some(session) = session() else { return };
@@ -1799,15 +1801,9 @@ mod tests {
                     [at(x, y, 0), at(x, y, 1), at(x, y, 2)]
                 })
                 .collect();
-            let plan = crate::color::grade_run::plan(
-                &grade,
-                false,
-                None,
-                w,
-                h,
-                crate::limits::Cap::NONE,
-            )
-            .expect("planned");
+            let plan =
+                crate::color::grade_run::plan(&grade, false, None, w, h, crate::limits::Cap::NONE)
+                    .expect("planned");
             let window = crate::framing::Window::full(w, h);
             let ctx = HeldCtx::off();
             let (program, report) =
