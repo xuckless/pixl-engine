@@ -195,20 +195,22 @@ successors (harfrust and skrifa are the candidates), glyph for glyph.
 
 ### Fast enough
 
-Numbers in place of hopes. None of these has ever been measured.
+Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 
-| Session | Budget |
-|---|---|
-| A 45 MP RAW, a slider dragged | 16.7 ms (60 a second) at screen size |
-| A 50-layer document, a brush | 8.3 ms (120 Hz) |
-| A ten-layer 4K comp, played | 33.3 ms (30 a second) |
-| A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart |
-| The same at 1080p, under a grade | 16.7 ms (60 a second) |
-| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) |
-| 3D layers, lights and a camera in a played 1080p comp | 33.3 ms (30 a second) |
-| A PDF or design page, first shown | 200 ms |
-| The same page, scrolled and zoomed | 16.7 ms (60 a second) |
-| 32 voices with effects, live | under half of a 128-frame block |
+| Session | Budget | On the GPU, 2026-12-31 |
+|---|---|---|
+| A RAW, a slider dragged | 16.7 ms (60 a second) at screen size | **Met** for exposure, 1.5 ms. Clarity is on the edge, 11 to 15 ms |
+| A 50-layer document, a brush | 8.3 ms (120 a second) | **Missed**: out of memory (fix 7) |
+| A ten-layer 4K comp, played | 33.3 ms (30 a second) | To be timed |
+| A three-track 4K timeline with a transition | 33.3 ms (30 a second), the host's decode apart | **Missed**: 426 ms (fix 8) |
+| The same at 1080p, under a grade | 16.7 ms (60 a second) | To be timed |
+| 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Missed**: 674 ms (fix 1) |
+| 200 vector paths, a point dragged | 16.7 ms (60 a second) | **Missed**: 2.75 s (fix 2) |
+| A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Missed**: 86 to 152 ms (fix 3) |
+| 3D layers, lights and a camera in a played 1080p comp | 33.3 ms (30 a second) | To be timed |
+| A PDF or design page, first shown | 200 ms | To be timed |
+| The same page, scrolled and zoomed | 16.7 ms (60 a second) | To be timed |
+| 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.16 ms, 0.31 at worst, of 1.33 |
 
 A picture passes when the rate holds over the whole run **and** 99 frames in 100 come
 inside the budget (the owner, 2026-12-31). Sound passes only when every block does: a
@@ -216,11 +218,13 @@ late one is a click.
 
 1. Each session is a script. It reports time a frame, peak memory and every node
    that ran on the CPU.
-2. The worst three are fixed, then all five are run again. Likely: decoded frames
-   taken on the GPU without a copy (NV12, P010), GPU textures, narrow SIMD. None
-   is started before a number asks for it (D14, D22).
+2. What misses is fixed, in the order below, and timed again. None is started before
+   a number asks for it (D14, D22).
 
 #### Fixes the timings ask for
+
+The order: each row below on the exact path, timed before and after; then a fast path
+where one is still needed (D47); then [what is still missing](#what-is-still-missing).
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only
@@ -229,30 +233,26 @@ where it says "known".
 | # | What is slow | Measured | Cause | Fix |
 |---|---|---|---|---|
 | 1 | Many small layers over a big picture (`game_2d`) | 100 sprites 50 ms, 1,000 sprites 674 ms | Known: each `Composite` makes the whole frame again for a 64 px sprite | Composite only where the layer is; many layers in one pass |
-| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Suspected: 1 again, with the fills. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
+| 2 | Vector paths (`vector_live`) | 50 paths 279 ms, 200 paths 2.75 s | Known: the fill itself. 500 paths in one `VectorFill` take 1.2 s at 1080p and 9.2 s at 4K, strokes and a page of text the same way; 1 adds to it. With 1,000 paths the graphics card is 97% busy, the processor idle, and 4.8 GB of graphics memory is held | Profile, then bound each fill to its path and keep what did not change |
 | 3 | 3D scenes (`game_3d`) | 1 to 100 meshes 86–100 ms; with shadows 138–152 ms. The CPU takes 64–69 ms without shadows | Not known: a cost for each frame, not each mesh, and over half of it outside the nodes | Profile first |
-| 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
-| 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
-| 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
 | 4 | Reading a finished picture back | 1.5 ms becomes 15 ms for a RAW exposure drag | Known: the copy to the CPU | [Inside another app's window](#inside-another-apps-window) |
 | 5 | Opening the GPU | 12.3 s | Not known; suspected: every kernel compiled at the start | Profile; a pipeline cache the host keeps |
 | 6 | Vector paths on the CPU | 50 paths 31–53 s a frame | Known to be `VectorFill`; why is not | Profile; it is the oracle, so its values may not move |
+| 7 | A brush on a 50-layer document (`brush`) | Does not finish: the 8 GB card is out of memory | Known: too much graphics memory asked for; suspected: a whole-page picture held for each layer | Hold only what the brush's rectangle needs; stay within a stated budget of graphics memory |
+| 8 | Video playback (`timeline_4k`) | 426 ms a frame, three 4K tracks, decode apart; the budget is 41 | Known: 370 ms is `FrameSourceRead`, which turns NV12 and P010 into PixlRGB on the CPU | Do it on the GPU, then take the frame without a copy |
+| 9 | Three effects at 1080p | Bloom 25 ms, dehaze 27 ms, denoise 66 ms | Not known | Profile |
+| 10 | Simulations at 1080p | Particles 53 ms, fluid 483 ms | Not known | Profile |
+| 11 | Files, 24 MP, on the CPU | WebP written in 3.3 s, read in 0.5 s; the others 0.1 to 0.4 s | libwebp's own effort, stated by the caller | Time it at other efforts before anything else |
 
-**Not timed yet**, to be added to `examples/sessions.rs` once this run is over:
+**Written, not timed yet:** Photoshop's gestures (a mask painted, a layer moved, faded
+and reblended, liquify, heal, clone, smudge, type); video scrubbed, played under a
+grade and with a decode; a 3D scene built; 3D in a comp; a PDF, an SVG, a PSD and a
+page of text.
 
-- Photoshop's gestures: a mask painted live over a grade; a layer dragged, and its
-  opacity or blend changed, in a 50-layer document; a liquify push; a heal or clone
-  brushed; text typed.
-- A selection by a model: the wait for the mask, then the edit through it.
-- Video: a scrub to a random frame, and a grade dragged while it plays; the host's
-  decode and the engine together.
-- Any use held for ten minutes, for heat and memory.
-- Each use's processor load, graphics load, graphics memory, power and heat, beside
-  its speed: sampled from outside once a second, from `vector_live` on.
-- The start: from opening the engine to the first picture.
-- An M2 Pro, then a phone.
-- 3D inside a comp, a PDF, an SVG, a PSD and a page of text: sessions being written.
-- A scene built by hand: a mesh added, moved and given another material.
+**No session yet:** a selection by a model, the wait for its mask and the edit through
+it; any use held for ten minutes, for heat and memory; the start, from opening the
+engine to the first picture; an M2 Pro, then a phone. Processor and graphics load,
+graphics memory, power and heat are sampled beside each session, from outside.
 
 Not speed, found on the way: `roster_golden` uses a picture that states no colour and
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
@@ -262,6 +262,24 @@ clean).
 
 *Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
 met or its miss is explained.
+
+### What is still missing
+
+After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What After
+Effects, Acrobat and Photoshop have that PIXL does not, read in the code 2026-12-31 and
+not tried one by one:
+
+- *3D in a comp:* light layers, shadows and materials on layers; a model or extruded
+  text as a layer; a camera that moves, turns or blurs by depth, or several of them;
+  depth and tilt that change over time; layers that cut through one another.
+- *PDF:* encrypted files, annotations and forms, layers switched on and off, fonts the
+  file does not carry, named CJK character maps.
+- *SVG:* filters and `foreignObject`.
+- *PSD:* 16-bit and CMYK files, layer effects, vector masks, fill opacity, Blend If;
+  text and smart objects arrive as pixels.
+- Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
+
+*Done when* each line is built with a test of its values, or refused here with its reason.
 
 ### Inside another app's window
 
