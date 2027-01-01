@@ -261,18 +261,15 @@ the same picture, each only for a row above that is still missed:
   the other side of a sample: parity decides whether it is the exact path or a fast one
   (D47). Then what is hidden behind what is already drawn in a tile, skipped by depth.
   Small triangles drawn by compute, as Nanite does, are there already.
-- **A caller's picture made on the device** (`RasterImage`, `PixelSource`, `Still`): they
-  have no kernel, so each new zoom resizes them on the processor and sends them again. A
-  kernel of their own, where the host places them on the GPU; never a quiet move of a
-  node it placed on the CPU.
-- **Denoise's estimate** reads the whole picture back, as Dehaze did.
-- **The card's own triangle hardware for 3D** (the main 3D item): a game draws 100,000
-  triangles in about a millisecond, we in 16. First keep the meshes on the device and
-  project them there (double-single, as the tile entries are), so a camera move sends a
-  matrix. Then a render pass that writes only which triangle is nearest at each sample,
-  our kernel shading from that number. The hardware snaps corners to a 1/256 pixel grid,
-  so edge samples may differ from the CPU's: inside `Vote`'s bars it is the normal path,
-  else a path the caller states.
+- **Left of 3D on the card's triangle hardware** (built: it asks the exact edge test at
+  every sample): shadow maps and `SceneDepth` still have the processor place and sort every
+  triangle; so do meshes that are see-through, cut out, or cross the near or far plane.
+- **Left of pictures made on the device** (built for `RasterImage`, `PixelSource`, `Still`): one
+  with an ICC profile is refused there and must be placed on the processor, so a PNG or
+  layered file with a profile is still resized and sent at each zoom.
+- **Left of Denoise's estimate** (built: a few numbers come back, not the picture): it is not
+  kept for a grade with a mask input, and with two Denoises a change to one measures both.
+- **Several layers blending in one ICC profile** each build that profile once a frame.
 - **For the cold start** (Impeller): today every kernel is compiled one after another
   when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
   it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
@@ -337,7 +334,7 @@ one that gains under a fifth is not built.
 | P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | The last picture stretched, redrawn sharp when it stops | Soft while zooming |
 | P6 | Edges of shapes and glyphs | The exact area of each pixel | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
-| P8 | 3D: which triangle is at a pixel | Hardware finds it, our code checks each edge (being built) | The hardware's answer as it is | A hair's width at edges |
+| P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | The hardware's answer as it is | A hair's width at edges |
 | P9 | 3D: smooth edges | Every sample shaded | Shaded once a pixel, or smoothed from the frames before | Shimmer on fine shine; trails on fast motion |
 | P10 | 3D: shadows, reflections | Kept maps, traced rays | Lower-size shadows; reflections from what is on screen | Softer shadows; what is off screen is not mirrored |
 | P11 | 3D: far and tiny meshes | Every triangle | Simpler meshes by size on screen | Small pops |
@@ -352,7 +349,8 @@ one that gains under a fifth is not built.
 | P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
 
 Order: P1 first (it helps all of them, and needs the card's 16-bit shader support to be
-asked, not assumed), then P2 and P5 (what is felt most), P8 and P9 (games), P7, P13.
+asked, not assumed), then what pages need, P5, P6 and P19 (documents, drawings, text, a fast
+first picture), P2 (photos and video), P8 and P9 (games), P7, P18, P13.
 
 ### What is still missing
 
