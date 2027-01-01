@@ -63,6 +63,9 @@
   masks a pass, and a cached picture under them is no longer copied first.
 * **Shapes seen through clips, filled and stroked, or filled with a gradient** are drawn with
   the plain ones in one pass on the GPU.
+* **Zooming and panning vector art and text:** a path's tiles are fixed to the page, so a zoom
+  sorts nothing again until it has doubled and a pan never does; with a render cache the
+  paths' words stay on the GPU, and only new ones go up.
 * **A picture is made only where it has paint**, through a move, a 3D pose, a mask, a blur, a
   crop, a brush or a grade: a small shape on a large page costs its own size
   (`Op::takes_short`, `Op::moved`).
