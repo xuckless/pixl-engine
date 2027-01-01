@@ -24,6 +24,7 @@ use crate::request::{Depth, Dither};
 pub struct MemoryFrameRead {
     /// The frame's bytes in `Resources::files`.
     pub key: String,
+    /// How the bytes are laid out and what their colour is.
     pub frame: MemoryFrame,
 }
 
@@ -96,6 +97,7 @@ impl Op for MemoryFrameRead {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EncodeFrame {
+    /// How the encoder's frame is laid out.
     pub layout: FrameLayout,
     /// The space of the RGB values, YUV's before the matrix. State the same
     /// to the encoder.

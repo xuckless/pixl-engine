@@ -73,7 +73,9 @@ pub enum GltfFile<'a> {
     /// A `.gltf`: its JSON, and the bytes of every external buffer and
     /// image by the `uri` the file names (`data:` URIs need no entry).
     Json {
+        /// The `.gltf` file's JSON bytes.
         json: &'a [u8],
+        /// The bytes of each external buffer and image, by its `uri`.
         external: &'a HashMap<String, Vec<u8>>,
     },
     /// A `.glb`: JSON and BIN chunks in one container.

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
+/// The 4×4 identity: nothing moved.
 pub const IDENTITY: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, //
     0.0, 1.0, 0.0, 0.0, //
@@ -70,9 +71,11 @@ pub fn inv_affine(m: &[f64; 16]) -> Option<[f64; 16]> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Transform3 {
+    /// `[x, y, z]` movement in the parent's units (canvas pixels for a layer).
     pub translate: [f64; 3],
     /// Degrees about X, then Y, then Z.
     pub rotate: [f64; 3],
+    /// `[x, y, z]` factors about the anchor; 1 keeps the size, negative mirrors.
     pub scale: [f64; 3],
     /// The local point that rotation and scale hold still.
     pub anchor: [f64; 3],

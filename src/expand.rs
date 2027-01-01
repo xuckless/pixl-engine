@@ -40,9 +40,13 @@ use crate::request::{Depth, PngCompression, PngFilter};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Margins {
+    /// Pixels added on the left.
     pub left: u32,
+    /// Pixels added at the top.
     pub top: u32,
+    /// Pixels added on the right.
     pub right: u32,
+    /// Pixels added at the bottom.
     pub bottom: u32,
 }
 

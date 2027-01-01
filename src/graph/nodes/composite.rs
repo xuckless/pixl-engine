@@ -35,6 +35,7 @@ use crate::par;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Composite {
+    /// How the colour laid over meets the colour under it.
     pub blend: Blend,
     /// `0..=1`; 0 is a wire from `under`.
     pub opacity: f32,
@@ -242,6 +243,7 @@ impl Op for Composite {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LayerMix {
+    /// How the result meets the picture it was given.
     pub blend: Blend,
     /// `0..=1`; 0 is a wire from `under`.
     pub opacity: f32,

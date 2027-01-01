@@ -19,6 +19,7 @@ use crate::time::Time;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeepShutter {
+    /// The shutter: which moments are taken and averaged.
     pub shutter: ShutterIntegrate,
 }
 

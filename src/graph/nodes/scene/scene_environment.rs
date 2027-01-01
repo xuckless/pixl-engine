@@ -35,6 +35,7 @@ pub struct SceneEnvironment {
     /// Multiplies the picture's light, at least 0: at 1 a white patch of it
     /// shines like SDR white.
     pub brightness: f32,
+    /// Whether the camera also sees the panorama behind everything.
     pub background: EnvironmentBackground,
 }
 

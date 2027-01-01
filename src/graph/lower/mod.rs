@@ -33,6 +33,7 @@ pub struct LowerBuilder {
 }
 
 impl LowerBuilder {
+    /// A builder with no nodes whose ids derive from `namespace`.
     pub fn new(namespace: Uid) -> LowerBuilder {
         LowerBuilder {
             namespace,

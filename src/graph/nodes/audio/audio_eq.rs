@@ -18,11 +18,42 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum EqBand {
-    LowPass { fc_hz: f32, q: f32 },
-    HighPass { fc_hz: f32, q: f32 },
-    Peaking { fc_hz: f32, gain_db: f32, q: f32 },
-    LowShelf { fc_hz: f32, gain_db: f32, s: f32 },
-    HighShelf { fc_hz: f32, gain_db: f32, s: f32 },
+    LowPass {
+        /// Corner frequency in Hz.
+        fc_hz: f32,
+        /// Resonance, above 0.
+        q: f32,
+    },
+    HighPass {
+        /// Corner frequency in Hz.
+        fc_hz: f32,
+        /// Resonance, above 0.
+        q: f32,
+    },
+    Peaking {
+        /// Centre frequency in Hz.
+        fc_hz: f32,
+        /// Boost (or cut, when negative) at the centre, in dB.
+        gain_db: f32,
+        /// Sharpness, above 0: higher is narrower.
+        q: f32,
+    },
+    LowShelf {
+        /// Corner frequency in Hz.
+        fc_hz: f32,
+        /// Boost (or cut, when negative) of the shelf, in dB.
+        gain_db: f32,
+        /// RBJ's shelf slope, above 0.
+        s: f32,
+    },
+    HighShelf {
+        /// Corner frequency in Hz.
+        fc_hz: f32,
+        /// Boost (or cut, when negative) of the shelf, in dB.
+        gain_db: f32,
+        /// RBJ's shelf slope, above 0.
+        s: f32,
+    },
 }
 
 impl EqBand {

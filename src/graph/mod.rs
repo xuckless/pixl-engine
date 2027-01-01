@@ -112,17 +112,22 @@ impl<'de> Deserialize<'de> for Uid {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
+    /// Every node, each uid once.
     pub nodes: Vec<Node>,
+    /// The results a render may ask for, each name once.
     pub outputs: Vec<Output>,
 }
 
+/// One node: its identity, what it does and where its inputs come from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    /// The node's permanent id, unique in the graph; edits and edges name it.
     pub uid: Uid,
     /// For reports only; never a key.
     pub name: String,
+    /// What the node does, with its parameters.
     pub kind: NodeKind,
     /// Leaves of the payload overridden over time; each path at most once.
     pub curves: Vec<ParamCurve>,
@@ -131,19 +136,25 @@ pub struct Node {
     pub inputs: Vec<Input>,
 }
 
+/// One edge into a node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    /// The name of the port fed; an unknown one is refused by `inputs[k].port`.
     pub port: String,
+    /// The uid of the node whose output arrives; its type must be the port's.
     pub from: Uid,
 }
 
+/// One named result of a graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Output {
+    /// What a render asks for it by; unique among the outputs.
     pub name: String,
+    /// The uid of the node whose value this output is.
     pub from: Uid,
 }
 
@@ -152,12 +163,16 @@ pub struct Output {
 /// One input port of an op.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PortSpec {
+    /// The name an `Input` states.
     pub name: String,
+    /// The type of value the port takes.
     pub ty: ValueType,
+    /// How many edges it takes.
     pub arity: Arity,
 }
 
 impl PortSpec {
+    /// A port called `name` taking values of `ty`.
     pub fn new(name: &str, ty: ValueType, arity: Arity) -> PortSpec {
         PortSpec {
             name: name.to_string(),
@@ -167,6 +182,7 @@ impl PortSpec {
     }
 }
 
+/// How many edges a port takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Arity {
     /// Exactly one edge.
@@ -180,6 +196,7 @@ pub enum Arity {
 /// The input rectangle a node needs for an output rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
+    /// These pixels of the input, on the canvas grid.
     Rect(Rect),
     /// The input's whole extent (the node measures what it sees).
     Whole,
@@ -291,6 +308,7 @@ pub struct PlanCx<'a> {
     pub inputs: Vec<PlanIn<'a>>,
     /// The node's own extent (set when reach and eval are asked).
     pub extent: Option<Rect>,
+    /// The objects the caller supplies for nodes that name them by key.
     pub resources: &'a Resources,
     /// The render's size cap (`None`: the caller stated none); planning
     /// reads that make a picture are held to it, by the node's field.
@@ -333,6 +351,7 @@ impl<'a> PlanCx<'a> {
 
 /// The evaluation context of one node instance.
 pub struct EvalCx<'a> {
+    /// The node being evaluated.
     pub uid: Uid,
     /// `nodes[<uid>]`: the stage name for cancel and checks.
     pub field: String,
@@ -342,7 +361,9 @@ pub struct EvalCx<'a> {
     /// (output identical at any count). A node that hands its work to a
     /// helper still on a worker count passes `cx.threads.workers()`.
     pub threads: crate::par::Threads,
+    /// Polled between steps of the work; it never changes a sample.
     pub cancel: Cancel<'a>,
+    /// The render's size cap; `None` when the caller stated none.
     pub limits: Option<&'a Limits>,
     /// Time, scale, resources, the inputs' extents and values, the node's
     /// own extent.
@@ -356,6 +377,7 @@ pub struct EvalCx<'a> {
 
 /// The input values of one evaluation, in the node's edge order.
 pub struct Inputs<'a> {
+    /// Each edge's port index and value, in the node's input order.
     pub items: Vec<(usize, &'a Value)>,
 }
 
@@ -381,6 +403,7 @@ impl<'a> Inputs<'a> {
         }
     }
 
+    /// The first value on `port`, if it is a plane.
     pub fn plane(&self, port: usize) -> Option<&'a Arc<PlaneValue>> {
         match self.one(port) {
             Some(Value::Plane(p)) => Some(p),
@@ -388,6 +411,7 @@ impl<'a> Inputs<'a> {
         }
     }
 
+    /// The first value on `port`, if it is a set of ink plates.
     pub fn plates(&self, port: usize) -> Option<&'a crate::graph::nodes::print::plates::Plates> {
         match self.one(port) {
             Some(Value::Plates(p)) => Some(p),
@@ -439,6 +463,7 @@ impl<'a> Inputs<'a> {
         })
     }
 
+    /// The first value on `port`, if it is a number.
     pub fn scalar(&self, port: usize) -> Option<f64> {
         match self.one(port) {
             Some(Value::Scalar(v)) => Some(*v),
@@ -446,6 +471,7 @@ impl<'a> Inputs<'a> {
         }
     }
 
+    /// The first value on `port`, if it is a transform (column-major 4×4).
     pub fn transform(&self, port: usize) -> Option<[f64; 16]> {
         match self.one(port) {
             Some(Value::Transform(m)) => Some(*m),
@@ -516,7 +542,11 @@ macro_rules! node_kinds {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
         pub enum NodeKind {
-            $($variant($payload),)*
+            $(
+                /// The node of this name; its payload type states what it does and takes.
+                $variant($payload),
+            )*
+            /// A node whose op the caller supplies in `Resources::plugins`.
             Plugin(PluginNode),
         }
 

@@ -254,6 +254,7 @@ impl RenderCache {
         g.pins.insert(uid, (value, key));
     }
 
+    /// Let node `uid` be evaluated again, dropping what `pin` held for it.
     pub fn unpin(&self, uid: Uid) {
         self.lock().pins.remove(&uid);
     }

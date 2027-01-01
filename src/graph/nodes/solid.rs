@@ -15,11 +15,13 @@ use crate::graph::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Solid {
+    /// The canvas pixels covered.
     pub rect: Rect,
     /// Linear PixlRGB.
     pub rgb: [f32; 3],
     /// `0..=1`; 1 makes no alpha plane.
     pub alpha: f32,
+    /// What the numbers mean beyond linear PixlRGB.
     pub colour: ColourState,
 }
 

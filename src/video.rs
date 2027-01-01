@@ -79,9 +79,13 @@ pub use crate::time::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Easing {
+    /// Constant rate from one key to the next.
     Linear,
+    /// Starts and ends at rest (`3u² − 2u³`).
     Smoothstep,
+    /// Cubic: slow at both ends, faster in the middle than `Smoothstep`.
     EaseInOutCubic,
+    /// Cubic: fast at first, slowing to rest.
     EaseOutCubic,
 }
 
@@ -112,6 +116,7 @@ impl Easing {
 /// Implemented for the scalars a timeline animates: `f32`, `[f32; 2]`
 /// (an offset) and `[f32; 3]` (a colour).
 pub trait Lerp: Copy {
+    /// The value a fraction `u` of the way from `a` to `b`: `a` at 0, `b` at 1.
     fn lerp(a: Self, b: Self, u: f32) -> Self;
 }
 
@@ -143,8 +148,11 @@ impl Lerp for [f32; 3] {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Keyframe<T> {
+    /// When the value is reached.
     pub at: Time,
+    /// The value at that time, in the unit of the parameter animated.
     pub value: T,
+    /// The easing of the segment leaving this key.
     pub easing: Easing,
 }
 
@@ -155,6 +163,7 @@ pub struct Keyframe<T> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Track<T: Lerp> {
+    /// At least one key, their times strictly increasing; held before the first and after the last.
     pub keys: Vec<Keyframe<T>>,
 }
 
@@ -213,7 +222,9 @@ impl<T: Lerp> Track<T> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Param<T: Lerp> {
+    /// One value throughout.
     Constant(T),
+    /// A value that moves between keys.
     Animated(Track<T>),
 }
 
@@ -228,7 +239,9 @@ pub enum Param<T: Lerp> {
 /// Frames are consumed in memory at their own depth and channels; there
 /// is no PNG encode/decode bridge.
 pub trait FrameSource: Send + Sync {
+    /// The picture at `source_time`, stating its own colour.
     fn frame(&self, source_time: Time) -> Result<Image, PixlError>;
+    /// The source's length.
     fn duration(&self) -> Time;
 }
 
@@ -257,10 +270,15 @@ fn frames_unattached<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Timeline {
+    /// The canvas width in pixels, at least 1.
     pub width: u32,
+    /// The canvas height in pixels, at least 1.
     pub height: u32,
+    /// Frames per second, above 0.
     pub fps: FrameRate,
+    /// At least one, bottom first.
     pub video_tracks: Vec<VideoTrack>,
+    /// The sound, mixed together.
     pub audio_tracks: Vec<AudioTrack>,
 }
 
@@ -272,9 +290,13 @@ pub struct Timeline {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct VideoTrack {
+    /// For the host; the render never reads it.
     pub name: String,
+    /// A disabled track paints nothing.
     pub disabled: bool,
+    /// A grade over the track's picture; `None` for none.
     pub grade: Option<Grade>,
+    /// Sorted by start and not overlapping.
     pub clips: Vec<Clip>,
 }
 
@@ -289,6 +311,7 @@ pub struct Clip {
     /// Carried into reports so a host can match a line to its clip.
     /// Never required to be unique, may be empty.
     pub name: String,
+    /// What the clip shows.
     pub source: ClipSource,
     /// Timeline time the clip starts (must be `>= 0`).
     pub start: Time,
@@ -385,10 +408,16 @@ pub enum ClipSource {
     /// fallback_fonts }` naming `Resources::fonts` (`Builtin` and `Caller`
     /// are refused by the lowering, field `font`).
     Title {
+        /// The characters; `'
+        /// '` breaks the line.
         text: String,
+        /// The top-left of the first glyph's em box, in canvas pixels.
         at: [f32; 2],
+        /// The em size in pixels.
         size_px: f32,
+        /// Linear PixlRGB.
         colour: [f32; 3],
+        /// The single-stroke font.
         font: TextFont,
     },
 }
@@ -424,15 +453,18 @@ impl std::fmt::Debug for ClipSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
+    /// What the transition does.
     pub kind: TransitionKind,
     /// `> 0` and at most the clip's duration.
     pub duration: Time,
 }
 
+/// How one end of a clip comes in or goes out.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub enum TransitionKind {
+    /// The clip's alpha ramps from or to nothing.
     Crossfade,
     /// Linear PixlRGB, as every document colour is.
     DipToColour([f32; 3]),
@@ -440,18 +472,23 @@ pub enum TransitionKind {
     /// top), `softness` pixels wide (at least 0; under one it is one), and
     /// the clip shows behind it. At a tail the edge runs back.
     Wipe {
+        /// Which way the edge runs: 0 from the left, 90 from the top.
         degrees: f32,
+        /// The edge's width in pixels, at least 0.
         softness: f32,
     },
     /// The clip comes in from `side` whole, and at a tail leaves by it. Two
     /// clips on two tracks that slide by opposite sides at once are a push.
     Slide {
+        /// The side of the canvas.
         side: Side,
     },
     /// The clip grows from `scale` times its size (above 0) about the canvas's
     /// centre as it fades in, and at a tail goes back. `Ai` is refused.
     Zoom {
+        /// The starting share of the clip's size, above 0.
         scale: f32,
+        /// The kernel the scaled picture is read with.
         resampler: Resampler,
     },
 }
@@ -460,9 +497,13 @@ pub enum TransitionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Side {
+    /// The left side.
     Left,
+    /// The right side.
     Right,
+    /// The top side.
     Top,
+    /// The bottom side.
     Bottom,
 }
 
@@ -492,27 +533,37 @@ pub enum Between {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AudioTrack {
+    /// For the host; the render never reads it.
     pub name: String,
+    /// A disabled track is silent.
     pub disabled: bool,
+    /// Sorted by start and not overlapping.
     pub clips: Vec<AudioClip>,
 }
 
+/// One piece of sound on an audio track.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AudioClip {
     /// The host's identifier for this clip (never interpreted here).
     pub id: String,
+    /// Where the clip starts on the timeline, at least 0.
     pub start: Time,
+    /// How long it plays on the timeline, above 0.
     pub duration: Time,
+    /// Where in the source it begins, at least 0.
     pub trim_start: Time,
     /// As a [`Clip`]'s.
     pub speed: Speed,
     /// Whether the pitch follows the speed or is kept.
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub pitch: pixl_audio::unit::ClipPitch,
+    /// A linear factor, finite and at least 0 (1 leaves the level).
     pub gain: Param<f32>,
+    /// A linear ramp up from silence over this long at the start; `None` for none.
     pub fade_in: Option<Time>,
+    /// A linear ramp down to silence over this long at the end; `None` for none.
     pub fade_out: Option<Time>,
 }
 
@@ -842,9 +893,13 @@ pub(crate) fn identity_transform(offset: [f32; 2]) -> LayerTransform {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ManifestEntry {
+    /// The frame's number at the manifest's rate.
     pub frame: i64,
+    /// The frame's timecode, drop-frame at the rates that drop.
     pub timecode: String,
+    /// The frame's time on the timeline.
     pub at: Time,
+    /// The names of the clips playing, one per enabled video track that has one.
     pub active_clips: Vec<String>,
     /// Bytes in the frame's `Image.data`.
     pub bytes: u64,
@@ -857,9 +912,13 @@ pub struct ManifestEntry {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExportManifest {
+    /// The timeline's frame rate.
     pub fps: FrameRate,
+    /// In pixels.
     pub width: u32,
+    /// In pixels.
     pub height: u32,
+    /// One per frame, in frame order.
     pub entries: Vec<ManifestEntry>,
 }
 

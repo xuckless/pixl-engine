@@ -13,11 +13,15 @@ use crate::time::Time;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PcmSample {
+    /// Signed 16-bit integers.
     I16,
     /// Three bytes.
     I24,
+    /// Signed 32-bit integers.
     I32,
+    /// 32-bit floats, full scale ±1.
     F32,
+    /// 64-bit floats, full scale ±1.
     F64,
 }
 
@@ -57,7 +61,9 @@ pub enum PcmOrder {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PcmFormat {
+    /// How each sample is stored.
     pub sample: PcmSample,
+    /// How the channels share the memory.
     pub order: PcmOrder,
 }
 

@@ -17,6 +17,7 @@ use crate::graph::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Crop {
+    /// The rectangle kept, in canvas pixels.
     pub rect: Rect,
 }
 

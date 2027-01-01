@@ -14,21 +14,35 @@ use crate::graph::value::MeshGeometry;
 #[serde(deny_unknown_fields)]
 pub enum Primitive {
     /// In the XY plane facing +Z, `width × height`.
-    Plane { width: f64, height: f64 },
+    Plane {
+        /// Along X, in scene units, above 0.
+        width: f64,
+        /// Along Y, in scene units, above 0.
+        height: f64,
+    },
     /// An axis-aligned box of `size` (x, y, z), each face its own four
     /// vertices (flat normals).
-    Box { size: [f64; 3] },
+    Box {
+        /// Edge lengths along x, y and z, in scene units, each above 0.
+        size: [f64; 3],
+    },
     /// A UV sphere: `segments` around Y (at least 3), `rings` from pole to
     /// pole (at least 2).
     Sphere {
+        /// In scene units, above 0.
         radius: f64,
+        /// Steps around the Y axis, `3..=4096`.
         segments: u32,
+        /// Steps from pole to pole, `2..=4096`.
         rings: u32,
     },
     /// Along Y, `height` tall, capped: `segments` around (at least 3).
     Cylinder {
+        /// In scene units, above 0.
         radius: f64,
+        /// Length along Y, in scene units, above 0.
         height: f64,
+        /// Steps around the axis, `3..=4096`.
         segments: u32,
     },
 }

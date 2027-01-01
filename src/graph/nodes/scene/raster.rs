@@ -57,7 +57,10 @@ pub enum SamplePattern {
     /// One sample at the pixel's centre (aliased edges).
     Centre,
     /// `per_side × per_side` samples on a regular grid (`1..=8`).
-    OrderedGrid { per_side: u32 },
+    OrderedGrid {
+        /// Samples along each side of the pixel, `1..=8`.
+        per_side: u32,
+    },
     /// Four samples on the rotated grid (offsets ⅛, ⅜, ⅝, ⅞ turned).
     RotatedGrid4,
 }

@@ -36,13 +36,16 @@ const MAX_CELLS: u64 = 1 << 26;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fluid {
+    /// When the simulation starts and how it advances.
     pub clock: SimClock,
     /// Cells along x, y and z, at least 1 each, `2^26` in all. `[w, h, 1]`
     /// is flat.
     pub cells: [u32; 3],
     /// A cell's side in scene units, above 0.
     pub cell: f64,
+    /// Whether the box's sides hold the gas in.
     pub walls: Walls,
+    /// Where smoke and heat are fed in.
     pub sources: Vec<FluidSource>,
     /// Upward acceleration (+Y) a unit of heat gives.
     pub lift: f64,
@@ -56,6 +59,7 @@ pub struct Fluid {
     pub cooling: f64,
     /// Jacobi iterations a step, `1..=1000`: more holds volume better.
     pub iterations: u32,
+    /// How the gas is drawn.
     pub look: FluidLook,
 }
 
@@ -63,6 +67,7 @@ pub struct Fluid {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Walls {
+    /// The gas stays inside.
     Closed,
     /// The gas leaves through them, and clear still air comes in.
     Open,
@@ -73,7 +78,9 @@ pub enum Walls {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FluidSource {
+    /// `[x, y, z]` from the box's middle, in scene units.
     pub centre: [f64; 3],
+    /// In scene units, above 0.
     pub radius: f64,
     /// Smoke added a second at its middle, fading to its edge; at least 0.
     pub smoke: f64,
@@ -93,11 +100,13 @@ pub struct FluidLook {
     /// How fast smoke hides what is behind: optical depth per unit of smoke
     /// and of length, at least 0.
     pub absorption: f64,
+    /// Whether and how heat is seen.
     pub flame: Flame,
     /// How the slices are read between cells.
     pub resampler: Resampler,
 }
 
+/// Whether the gas burns visibly.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -106,7 +115,12 @@ pub enum Flame {
     Unseen,
     /// Heat shows as a second medium: its colour (may be above 1.0) and
     /// optical depth per unit of heat and of length.
-    Lit { colour: [f32; 3], absorption: f64 },
+    Lit {
+        /// Linear PixlRGB of the flame, at least 0.
+        colour: [f32; 3],
+        /// Optical depth per unit of heat and of length, at least 0.
+        absorption: f64,
+    },
 }
 
 const TRANSFORM: usize = 0;

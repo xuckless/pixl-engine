@@ -100,8 +100,11 @@ use crate::video::Param;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Comp {
+    /// What a `CompRef` and the library know it by.
     pub name: String,
+    /// The canvas width in pixels, at least 1.
     pub width: u32,
+    /// The canvas height in pixels, at least 1.
     pub height: u32,
     /// At least one. Painting order: the first layer is at the bottom.
     pub layers: Vec<CompLayer>,
@@ -137,6 +140,7 @@ pub struct CompLayer {
     /// The graph key: unique within the comp, non-empty — parents, mattes
     /// and expression references name it.
     pub name: String,
+    /// What the layer is.
     pub kind: CompKind,
     /// The parent layer's name (same comp), composed over this layer's
     /// local transform. A disabled or Null parent still transforms its
@@ -167,6 +171,7 @@ pub struct CompLayer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[allow(clippy::large_enum_variant)]
 pub enum CompKind {
+    /// A document layer to paint.
     Document(DocumentLayer),
     /// No pixels: contributes its transform to descendants through the
     /// parent chain and paints nothing.
@@ -183,9 +188,14 @@ pub enum CompKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AnimLayer {
+    /// An animated opacity, clamped to `0..=1`; `None` leaves the layer's.
     pub opacity: Option<Param<f32>>,
+    /// An animated `[x, y]` movement in canvas pixels; `None` leaves the layer's.
     pub offset: Option<Param<[f32; 2]>>,
+    /// Animated `[x, y]` scale factors, never 0 (negative mirrors); `None` leaves the layer's.
     pub scale: Option<Param<[f32; 2]>>,
+    /// An animated rotation in degrees about the anchor, clockwise on screen;
+    /// `None` leaves the layer's.
     pub rotation_degrees: Option<Param<f32>>,
 }
 
@@ -196,7 +206,9 @@ pub struct AnimLayer {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MatteRef {
+    /// The name of the layer read.
     pub source: String,
+    /// Which of its planes becomes the mask.
     pub mode: MatteMode,
 }
 
@@ -220,7 +232,9 @@ pub enum MatteMode {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ParamBinding {
+    /// The property driven.
     pub target: ParamTarget,
+    /// The expression's text (`crate::expr`).
     pub expr: String,
 }
 
@@ -228,11 +242,17 @@ pub struct ParamBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ParamTarget {
+    /// The layer's opacity, clamped to `0..=1`.
     Opacity,
+    /// The `x` of the offset, in canvas pixels.
     OffsetX,
+    /// The `y` of the offset, in canvas pixels.
     OffsetY,
+    /// The horizontal scale factor, not 0.
     ScaleX,
+    /// The vertical scale factor, not 0.
     ScaleY,
+    /// The rotation in degrees.
     Rotation,
 }
 
@@ -242,7 +262,9 @@ pub enum ParamTarget {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Shutter {
+    /// How long the shutter is open, in seconds, finite and at least 0.
     pub span_secs: f64,
+    /// How many moments are averaged, `1..=64`.
     pub samples: u32,
 }
 
@@ -251,6 +273,7 @@ pub struct Shutter {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompLibrary {
+    /// Each comp by its name.
     pub comps: HashMap<String, Comp>,
 }
 
@@ -293,7 +316,11 @@ impl CompLibrary {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
+    /// The focal length in pixels, above 0: the eye stands this far in front of
+    /// the canvas, which it sees at its own size.
     pub focal_px: f32,
+    /// `[x, y, z]` movement of the eye from in front of the canvas's centre, in
+    /// pixels (x right, y down, z into the screen).
     pub position: [f32; 3],
 }
 

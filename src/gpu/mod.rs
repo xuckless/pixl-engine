@@ -74,7 +74,9 @@ pub enum GpuBackend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum GpuAdapter {
+    /// The faster adapter.
     HighPerformance,
+    /// The one that uses less power.
     LowPower,
 }
 
@@ -119,6 +121,7 @@ impl GpuSession {
         &self.adapter
     }
 
+    /// The graphics API the session runs on.
     pub fn backend(&self) -> GpuBackend {
         self.backend
     }
@@ -1049,7 +1052,9 @@ fn dehaze_read(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum GpuSample {
+    /// 16-bit half floats.
     F16,
+    /// 32-bit floats.
     F32,
 }
 
@@ -1082,6 +1087,7 @@ pub struct GpuFrameSpec {
     pub width: u32,
     /// Refused by `gpu_frame.height` at 0.
     pub height: u32,
+    /// The type of each sample uploaded.
     pub sample: GpuSample,
     /// Interleaved RGBA when set, RGB otherwise. Alpha is carried to the
     /// readback untouched (item 7: alpha never enters the colour engine).
@@ -1139,14 +1145,17 @@ impl GpuFrame {
         upload_frame(session, spec, pixels, started)
     }
 
+    /// The frame's width in pixels.
     pub fn width(&self) -> u32 {
         self.spec.width
     }
 
+    /// The frame's height in pixels.
     pub fn height(&self) -> u32 {
         self.spec.height
     }
 
+    /// The shape the frame was uploaded with.
     pub fn spec(&self) -> GpuFrameSpec {
         self.spec
     }

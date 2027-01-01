@@ -21,7 +21,11 @@ pub enum MeshSource {
     /// A built-in shape, its tessellation stated.
     Primitive(Primitive),
     /// `Resources::meshes[key]` (what a glTF import keys).
-    Resource { key: String },
+    Resource {
+        /// The mesh's key in `Resources::meshes`; refused by
+        /// `geometry.Resource.key` when absent.
+        key: String,
+    },
 }
 
 /// A mesh in a scene. Ports: `transform` (optional: absent, the mesh sits
@@ -32,11 +36,14 @@ pub enum MeshSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SceneMesh {
+    /// The mesh's triangles.
     pub geometry: MeshSource,
     /// The weight of each of the mesh's morph targets, one a target (none for
     /// a mesh without). Any finite number; a curve on `/morph/0` moves one.
     pub morph: Vec<f64>,
+    /// Whether joints pose the mesh.
     pub skin: Skin,
+    /// What the mesh's surface is made of.
     pub material: MaterialSpec,
 }
 
@@ -51,7 +58,11 @@ pub enum Skin {
     /// `k` where it is now, `inverse_bind[k]` (column-major) the way from the
     /// mesh into its frame when it was bound. The joints then place the mesh,
     /// and the `transform` port must have no edge.
-    Posed { inverse_bind: Vec<[f64; 16]> },
+    Posed {
+        /// One column-major 4×4 per joint, finite: mesh space to the joint's
+        /// frame as bound.
+        inverse_bind: Vec<[f64; 16]>,
+    },
 }
 
 const TRANSFORM: usize = 0;

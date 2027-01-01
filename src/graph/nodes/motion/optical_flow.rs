@@ -15,10 +15,13 @@ use crate::graph::{
 use crate::time::{Rational, Time};
 use std::sync::Arc;
 
+/// Which direction of the movement a flow plane holds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FlowComponent {
+    /// Movement across, in pixels.
     X,
+    /// Movement down, in pixels.
     Y,
 }
 
@@ -27,6 +30,7 @@ pub enum FlowComponent {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OpticalFlow {
+    /// Which direction the plane holds.
     pub component: FlowComponent,
     /// Block size in pixels, `1..=256`.
     pub block: u32,

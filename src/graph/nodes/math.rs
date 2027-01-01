@@ -12,6 +12,7 @@ use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Val
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Math {
+    /// The expression (`crate::expr`); refused by `expr` when it does not parse.
     pub expr: String,
     /// The input ports, each a variable of the expression.
     pub vars: Vec<String>,
