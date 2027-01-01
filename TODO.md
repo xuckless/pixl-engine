@@ -332,7 +332,7 @@ one that gains under a fifth is not built.
 | P3 | Clarity, dehaze, glow, blurs, denoise | Every pixel of every pass | The wide part worked out at a quarter size and laid back along edges | Slight halos at hard edges |
 | P4 | Dehaze's light, auto measurements, a tone map's range | Read from every pixel, this frame | From a small picture, or the frame before | A frame late; a slow drift at a cut |
 | P5 | Zoom and pan of pages, drawings, text | Redrawn at every step | The last picture stretched, redrawn sharp when it stops | Soft while zooming |
-| P6 | Edges of shapes and glyphs | The exact area of each pixel | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
+| P6 | Edges of shapes and glyphs | Each pixel's distance to the nearest edge, in 64-bit on the CPU | A few samples a pixel, or a distance field for small text | Edges slightly rougher |
 | P7 | Moved layers, sprites | The stated kernel, its taps worked out in our code | The card's own texture sampler, bilinear with smaller copies | A little softness, 8-bit weights |
 | P8 | 3D: which triangle is at a pixel | Hardware draws each triangle a little large, our code tests each sample's edges and depth | The hardware's answer as it is | A hair's width at edges |
 | P9 | 3D: smooth edges | Every sample shaded | Shaded once a pixel, or smoothed from the frames before | Shimmer on fine shine; trails on fast motion |
@@ -358,6 +358,14 @@ After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What A
 Effects, Acrobat and Photoshop have that PIXL does not, read in the code 2026-12-31 and
 not tried one by one:
 
+- **Small text and hairlines are not true to weight.** A shape's edge is smoothed by its
+  distance to the pixel's centre, which is right for a straight edge alone in its pixel, and
+  wrong where two edges share one: a stem half a pixel wide covers 0.5 or 0.75 as it lies.
+  A browser and a document viewer need the area covered, worked out exactly, on both
+  devices; it changes every shape's edge a little. Neither hinting nor colour sub-pixel
+  (LCD) text is there.
+- **3D edges** are smoothed by 1, 4 or up to 64 samples a pixel, each shaded: good, and dear. No
+  cheaper kind is there (P9).
 - *One HDR master for video, comps and 3D:* `convert` lowers the whole master (look,
   ceiling, display tone map, gamut step) for a photo; a timeline, a comp or a scene
   uses the same nodes only where the host adds them. Missing: that lowering, with one
