@@ -33,11 +33,11 @@ fn plane_blur(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var sum = 0.0;
     if (at - radius * hole >= 0 && at + radius * hole < len) {
         // No tap is past an end, so none is mirrored: each is one step on.
-        var from = line + u32(at - radius * hole) * along;
+        var tap = line + u32(at - radius * hole) * along;
         let step = u32(hole) * along;
         for (var k = 0u; k <= 2u * u32(radius); k++) {
-            sum += word(8u + k) * planes[from];
-            from += step;
+            sum += word(8u + k) * planes[tap];
+            tap += step;
         }
     } else {
         for (var j = -radius; j <= radius; j++) {
