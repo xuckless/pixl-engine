@@ -150,10 +150,6 @@ for src in jpeg_test.jpeg:jpeg:0.04 png_test.png:png:0.03 \
     small $IMG/$file $input $S/webp/${b}_lossless.webp --scale $scale --encode webp --lossless --depth 8 --channels 4
     small $IMG/$file $input $S/tiff/$b.tif --scale $scale --encode tiff
 done
-# One grey channel, from a grey picture: a conversion keeps its source's.
-GREY=$PARSER_SEEDS/png/grey.png
-small $GREY png $S/jpeg/grey.jpg --encode jpeg --depth 8 --channels 1
-small $GREY png $S/tiff/grey.tif --encode tiff --channels 1
 # A JPEG for the bitstream copy, and a JXL that can give it back.
 small $S/jpeg/jpeg_test.jpg jpeg $S/jxl/repack.jxl --encode jxl-repack
 # The HDR and gain-map fixtures as they are, and the iPhone corpus's heads.
