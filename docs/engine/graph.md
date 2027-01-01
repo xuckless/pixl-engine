@@ -388,7 +388,18 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 
 **Vector paths by tile** (`vector_tiles.rs`). `VectorFill` and `VectorStroke`
 do not walk every segment at every pixel. One CPU function files the segments
-by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
+by tiles, for both devices: a pixel reads its tile's list.
+
+- A tile is a square of the canvas: its side the power of two canvas pixels
+  (`2^k`, `k` may be negative) nearest to 16 output pixels, so within about
+  11.3 to 22.6 of them, on whole multiples of that side. A zoom inside one
+  octave keeps the side. Coverage is worked out from canvas points, so which
+  tiles are used changes no sample; a pixel finds its own by
+  `floor(point / side)`, held to the region filed.
+- The region filed is the path's box (its outline's bounds grown by its ink,
+  and by a tile) where that holds the pixels asked and is at most 4096 tiles,
+  so a pan files nothing; else the rectangle asked grown out to whole blocks
+  of 32 tiles, cut to the box where the box holds it.
 
 - A straight segment (its handles on its ends) stays one edge; a curve is cut
   into chords of about two pixels, 64 at most.
@@ -402,15 +413,19 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
   kept under its key at 1/1, and found there at any other scale.
 - What a composite draws from words alone (a fill, a stroke, a ramp) is made
   before the first picture: the outlines are flattened, and then the words of
-  the paths the cache does not hold are made, side by side on the caller's
-  threads (64 knots or more a run, each run taking the next path). Each node
+  the paths the cache does not hold are filed, side by side on the caller's
+  threads (64 knots or more a run, each run taking the next path). With a
+  cache the words are kept under the node's key at no scale or rectangle and
+  the region's tiles, so a zoom inside an octave and a pan over the region
+  file and upload nothing new; the header, with the canvas scale, is made each
+  render. Each node
   takes its words, or its refusal, in its own turn, so the words, their order
   and the error are those of one thread. A run of several threads files each
   path on one.
 - The lists are counted and then filled into one buffer, sized for the group
   and segment tables after them, and a worker keeps its buffers from path to
   path (`vector_tiles::Scratch`).
-- A subpath whose box is past that reach from the pixels asked is not filed,
+- A subpath whose box is past that reach from the region filed is not filed,
   nor walked for dashes. Rows of tiles are filed on the caller's threads from
   4096 segments, into the same lists at any count.
 - A segment is listed where it comes within reach of the tile: half a pixel for
@@ -422,10 +437,12 @@ by tiles of 16 output pixels, for both devices: a pixel reads its tile's list.
   with it are listed, and opposite steps at one height cancel.
 - The margin on every comparison is `1/16 + 32 ε L` canvas pixels (`ε` of f32,
   `L` the largest coordinate), so nothing left out can round into reach on
-  either device. The CPU's coverage is bit for bit the walk over every segment.
-- The lists hold at most one word per pixel made (at least 262144); a path too
-  dense for that takes tiles of 32, 64, and so on, up to one list for the whole
-  picture. Past what the device binds, the render is refused by `placement`.
+  either device, nor a point at a tile's edge that reads the neighbour. The
+  CPU's coverage is bit for bit the walk over every segment.
+- The lists hold at most 256 words a tile of the region at the starting side
+  (at least 262144 in all), a count no scale changes within an octave; a path
+  too dense for that takes twice the side, and again, down to two tiles an
+  axis. Past what the device binds, the render is refused by `placement`.
 - The node's extent is still the whole canvas (a `Geometry` is not plan-time);
   what is made of it may be less (below).
 

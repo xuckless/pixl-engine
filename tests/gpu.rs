@@ -4058,6 +4058,26 @@ fn the_layers_under_a_change_are_drawn_once() {
     under::a_change_on_top_leaves_the_layers_under_it(&on(&s));
 }
 
+/// A cache keeps paths' words over a zoom inside an octave of tiles (1 and 5/4:
+/// 16 canvas pixels; 3/2: 8), and what it draws is what no cache draws.
+#[test]
+fn a_zoom_draws_the_same_with_a_cache_as_without() {
+    let Some(s) = open() else { return };
+    let cache = RenderCache::new(1 << 24);
+    for (num, den) in [(1, 1), (5, 4), (3, 2)] {
+        let request = || {
+            let mut req = paths_request(&s, true).0;
+            req.scale = Rational { num, den };
+            req
+        };
+        let mut cached = request();
+        cached.cache = Some(cache.clone());
+        let (rgb, alpha, _) = drawn(cached);
+        let (fresh_rgb, fresh_alpha, _) = drawn(request());
+        assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "{num}/{den}");
+    }
+}
+
 #[test]
 fn a_stack_is_made_on_one_rectangle() {
     let Some(s) = open() else { return };
