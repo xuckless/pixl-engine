@@ -1748,6 +1748,7 @@ pub struct ParametricCurve {
     pub lights: f32,
     /// `-1.0..=1.0`: the region above the `high` split.
     pub highlights: f32,
+    /// Where the four regions the sliders move meet.
     pub splits: CurveSplits,
     /// How far a slider at ±1 moves its region (0.21.0, E19, required).
     pub reach: CurveReach,

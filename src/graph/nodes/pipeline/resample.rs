@@ -30,7 +30,7 @@ pub struct Resample {
     pub width: u32,
     /// Output height in pixels, at least 1.
     pub height: u32,
-    /// The resampling kernel or model.
+    /// The resampling kernel; `Ai` is refused by `resampler` (`ModelUpscale`).
     pub resampler: Resampler,
 }
 
