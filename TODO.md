@@ -258,6 +258,19 @@ Not speed, found on the way: `roster_golden` uses a picture that states no colou
 cannot run; the 30-minute fuzz soak of every target has not been run (15 s each is
 clean).
 
+**What After Effects, Acrobat and Photoshop files have that PIXL does not** (read in the
+code 2026-12-31, not tried one by one):
+
+- *3D in a comp:* light layers, shadows and materials on layers; a model or extruded
+  text as a layer; a camera that moves, turns or blurs by depth, or several of them;
+  depth and tilt that change over time; layers that cut through one another.
+- *PDF:* encrypted files, annotations and forms, layers switched on and off, fonts the
+  file does not carry, named CJK character maps.
+- *SVG:* filters and `foreignObject`.
+- *PSD:* 16-bit and CMYK files, layer effects, vector masks, fill opacity, Blend If;
+  text and smart objects arrive as pixels.
+- Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
+
 *Not in it:* speed nobody measured.
 
 *Done when* the table has an RTX 5060 and an M2 Pro column, and each budget is
