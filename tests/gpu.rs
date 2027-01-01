@@ -18,6 +18,10 @@
 use std::sync::Arc;
 
 use pixl_engine::Curve as ToneCurve;
+use pixl_engine::frame::{
+    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, PlaneAt, RgbOrder, RowSiting,
+    YuvMatrix, YuvPlanes,
+};
 use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::nodes::comp::{
@@ -54,14 +58,15 @@ use pixl_engine::graph::nodes::planes::{
 };
 use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_run};
 use pixl_engine::graph::nodes::time::{
-    frame_blend, sequence, shutter_integrate, switch, temporal_denoise, time_remap,
+    frame_blend, frame_source_read, sequence, shutter_integrate, switch, temporal_denoise,
+    time_remap,
 };
 use pixl_engine::graph::nodes::{
     composite, crop as crop_node, gpu_frame_read, grade_ops, mix, place, retime, solid, transform3,
 };
 use pixl_engine::graph::value::MeshGeometry;
 use pixl_engine::graph::{
-    ColourState, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output, Pixels, Placement,
+    ColourState, Frame, FrameProvider, GpuTarget, Graph, ImageValue, Input, Node, NodeKind, Output, Pixels, Placement,
     Rect, Referred, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value,
 };
 use pixl_engine::parity;
@@ -5302,5 +5307,416 @@ fn the_masters_guard_holds_parity() {
                 .all(|(a, b)| a.to_bits() == b.to_bits()),
             "{name}: the same device twice"
         );
+    }
+}
+
+/// A source that holds one frame.
+struct Held(Frame);
+
+impl FrameProvider for Held {
+    fn frame(&self, _at: Time) -> Result<Frame, PixlError> {
+        Ok(self.0.clone())
+    }
+
+    fn duration(&self) -> Time {
+        Time::ZERO
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match &self.0 {
+            Frame::Picture(picture) => (picture.width, picture.height),
+            Frame::Memory { frame, .. } => (frame.width, frame.height),
+        }
+    }
+}
+
+/// A frame of made-up samples, its planes a byte off the start and three
+/// bytes of padding to a row, so words are read at every alignment: integer
+/// codes are any bytes, float samples lie in `0..1`.
+fn memory_frame((width, height): (u32, u32), layout: FrameLayout, colour: PixelColour) -> Frame {
+    let sample = match layout {
+        FrameLayout::Rgb { sample, .. }
+        | FrameLayout::Grey { sample, .. }
+        | FrameLayout::Yuv { sample, .. } => sample,
+    };
+    let mut bytes = vec![0u8];
+    let mut planes = Vec::new();
+    let mut n = 0u32;
+    let mut noise = move || {
+        n += 1;
+        n.wrapping_mul(2_654_435_761) >> 13
+    };
+    // v210's rows are whole groups of 16 bytes, as `plane_sizes` says.
+    for size in layout.plane_sizes(width, height) {
+        let stride = size.row_bytes + 3;
+        planes.push(PlaneAt {
+            offset: bytes.len() as u64,
+            stride,
+        });
+        for _ in 0..size.rows {
+            let from = bytes.len();
+            match sample {
+                FrameSample::U8 | FrameSample::Low { .. } | FrameSample::High { .. } => {
+                    bytes.extend((0..size.row_bytes).map(|_| noise() as u8));
+                }
+                FrameSample::F16 => bytes.extend((0..size.row_bytes / 2).flat_map(|_| {
+                    half::f16::from_f32((noise() % 997) as f32 / 996.0).to_le_bytes()
+                })),
+                FrameSample::F32 => bytes.extend(
+                    (0..size.row_bytes / 4)
+                        .flat_map(|_| ((noise() % 997) as f32 / 996.0).to_le_bytes()),
+                ),
+            }
+            bytes.resize(from + stride as usize, 0xab);
+        }
+    }
+    Frame::Memory {
+        frame: MemoryFrame {
+            width,
+            height,
+            layout,
+            planes,
+            colour,
+        },
+        bytes: Arc::new(bytes),
+    }
+}
+
+/// A render of `frame` as node 1.
+fn frame_request(frame: Frame, placement: Placement) -> RenderRequest {
+    let read = NodeKind::FrameSourceRead(frame_source_read::FrameSourceRead { key: "f".into() });
+    let mut req = request_at(graph(vec![node(1, read, &[])], 1), placement, Time::ZERO);
+    req.resources
+        .frame_sources
+        .insert("f".into(), Arc::new(Held(frame)));
+    req
+}
+
+/// Every layout a decoder states, both ranges, each siting and each kind of
+/// colour, at odd sizes, whole and as a region.
+#[test]
+fn frame_source_reads_hold_parity() {
+    use FrameChroma::{Yuv420, Yuv422, Yuv444};
+    use PixelAlpha::{None as Opaque, Premultiplied, Straight};
+    use SignalRange::{Full, Limited};
+    let Some(s) = open() else { return };
+    let space = |space| PixelColour::Space { space };
+    let video = || space(ColourSpaceRef::Rec709);
+    let yuv = |planes, sample, range, matrix, alpha| FrameLayout::Yuv {
+        planes,
+        sample,
+        range,
+        matrix,
+        alpha,
+    };
+    let rgb = |order, sample, range, alpha| FrameLayout::Rgb {
+        order,
+        sample,
+        range,
+        alpha,
+    };
+    let grey = |sample, range| FrameLayout::Grey { sample, range };
+    let (u8s, low10, high10) = (
+        FrameSample::U8,
+        FrameSample::Low { bits: 10 },
+        FrameSample::High { bits: 10 },
+    );
+    let nv12 = |siting| YuvPlanes::CbCr {
+        chroma: Yuv420 { siting },
+    };
+    let planar = |chroma| YuvPlanes::Planar { chroma };
+    let (left, middle) = (RowSiting::Left, RowSiting::Middle);
+    let mut cases = vec![
+        (
+            "nv12_left_limited",
+            yuv(nv12(FrameSiting::Left), u8s, Limited, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "nv12_centre_full",
+            yuv(nv12(FrameSiting::Centre), u8s, Full, YuvMatrix::Bt601, Opaque),
+            space(ColourSpaceRef::Srgb),
+        ),
+        (
+            "nv12_top_left",
+            yuv(nv12(FrameSiting::TopLeft), u8s, Limited, YuvMatrix::Bt2020, Opaque),
+            space(ColourSpaceRef::Rec2020),
+        ),
+        (
+            "nv21",
+            yuv(
+                YuvPlanes::CrCb {
+                    chroma: Yuv420 {
+                        siting: FrameSiting::Left,
+                    },
+                },
+                u8s,
+                Full,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
+            video(),
+        ),
+        (
+            "p010_pq",
+            yuv(nv12(FrameSiting::TopLeft), high10, Limited, YuvMatrix::Bt2020, Opaque),
+            space(ColourSpaceRef::Rec2100Pq),
+        ),
+        (
+            "p010_hlg",
+            yuv(nv12(FrameSiting::Left), high10, Full, YuvMatrix::Bt2020, Opaque),
+            PixelColour::Hlg {
+                display_peak_nits: 1000.0,
+            },
+        ),
+        (
+            "planar_422_left",
+            yuv(planar(Yuv422 { siting: left }), low10, Limited, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "planar_422_middle",
+            yuv(planar(Yuv422 { siting: middle }), u8s, Full, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "planar_444_full",
+            yuv(planar(Yuv444), low10, Full, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "planar_444_limited",
+            yuv(planar(Yuv444), u8s, Limited, YuvMatrix::Bt601, Straight),
+            video(),
+        ),
+        (
+            "planar_420_premultiplied",
+            yuv(
+                planar(Yuv420 {
+                    siting: FrameSiting::Centre,
+                }),
+                u8s,
+                Limited,
+                YuvMatrix::Bt709,
+                Premultiplied,
+            ),
+            video(),
+        ),
+        (
+            "yuyv",
+            yuv(YuvPlanes::Yuyv { siting: middle }, u8s, Limited, YuvMatrix::Bt601, Opaque),
+            video(),
+        ),
+        (
+            "uyvy",
+            yuv(YuvPlanes::Uyvy { siting: left }, u8s, Full, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "v210",
+            yuv(YuvPlanes::V210 { siting: left }, low10, Limited, YuvMatrix::Bt709, Opaque),
+            video(),
+        ),
+        (
+            "uyva",
+            yuv(
+                YuvPlanes::Uyva,
+                FrameSample::High { bits: 16 },
+                Limited,
+                YuvMatrix::Bt2020,
+                Straight,
+            ),
+            space(ColourSpaceRef::Rec2020),
+        ),
+        (
+            "rgb8",
+            rgb(RgbOrder::Rgb, u8s, Full, Opaque),
+            space(ColourSpaceRef::Srgb),
+        ),
+        (
+            "bgra8_straight",
+            rgb(RgbOrder::Bgra, u8s, Full, Straight),
+            space(ColourSpaceRef::Srgb),
+        ),
+        (
+            "rgba8_limited_premultiplied",
+            rgb(RgbOrder::Rgba, u8s, Limited, Premultiplied),
+            space(ColourSpaceRef::DisplayP3),
+        ),
+        (
+            "argb16",
+            rgb(RgbOrder::Argb, FrameSample::High { bits: 16 }, Full, Straight),
+            space(ColourSpaceRef::AdobeRgb),
+        ),
+        (
+            "abgr_10",
+            rgb(RgbOrder::Abgr, low10, Limited, Straight),
+            video(),
+        ),
+        (
+            "rgb_f16",
+            rgb(RgbOrder::Rgb, FrameSample::F16, Full, Opaque),
+            space(ColourSpaceRef::PixlRgb),
+        ),
+        (
+            "rgba_f32_working",
+            rgb(RgbOrder::Rgba, FrameSample::F32, Full, Premultiplied),
+            PixelColour::WorkingLinear { peak_nits: 1000.0 },
+        ),
+        (
+            "rgba_f32_pq",
+            rgb(RgbOrder::Rgba, FrameSample::F32, Full, Straight),
+            space(ColourSpaceRef::Rec2100Pq),
+        ),
+        ("grey8", grey(u8s, Full), space(ColourSpaceRef::Srgb)),
+        ("grey10", grey(low10, Limited), video()),
+        (
+            "grey12_pq",
+            grey(FrameSample::High { bits: 12 }, Full),
+            space(ColourSpaceRef::Rec2100Pq),
+        ),
+        (
+            "grey_hlg",
+            grey(low10, Full),
+            PixelColour::Hlg {
+                display_peak_nits: 600.0,
+            },
+        ),
+        (
+            "grey_f32",
+            grey(FrameSample::F32, Full),
+            space(ColourSpaceRef::LinearSrgb),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, layout, colour)| {
+        let frame = memory_frame((17, 11), layout, colour);
+        (name.to_string(), frame_request(frame, on(&s)))
+    })
+    .collect::<Vec<_>>();
+    let layout = yuv(nv12(FrameSiting::Left), u8s, Limited, YuvMatrix::Bt709, Opaque);
+    let mut region = frame_request(memory_frame((17, 11), layout, video()), on(&s));
+    region.roi = Some(Rect::new(3, 2, 7, 5));
+    cases.push(("nv12_region".into(), region));
+    check_requests(cases);
+}
+
+/// The x with `m x = v`, by Cramer's rule, `m` given by its columns.
+fn solve(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    let det = |[a, b, c]: [[f64; 3]; 3]| {
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1])
+            + c[0] * (a[1] * b[2] - a[2] * b[1])
+    };
+    std::array::from_fn(|k| {
+        let mut with = m;
+        with[k] = v;
+        det(with) / det(m)
+    })
+}
+
+/// The columns of a space's RGB → XYZ from its chromaticities, D65 white.
+fn to_xyz(primaries: [[f64; 2]; 3]) -> [[f64; 3]; 3] {
+    let xyz = |[x, y]: [f64; 2]| [x / y, 1.0, (1.0 - x - y) / y];
+    let columns = primaries.map(xyz);
+    let scale = solve(columns, xyz([0.3127, 0.3290]));
+    std::array::from_fn(|k| columns[k].map(|v| v * scale[k]))
+}
+
+/// One BT.709 limited-range NV12 colour, worked out here: the codes' range,
+/// BT.709's luma weights, the 2.4 display curve and the move from BT.709's
+/// primaries to PixlRGB's.
+#[test]
+fn a_bt709_nv12_frame_is_the_colour_its_numbers_say() {
+    let Some(s) = open() else { return };
+    let (y, cb, cr) = (120u8, 100u8, 170u8);
+    let bytes = vec![y, y, y, y, cb, cr];
+    let frame = Frame::Memory {
+        frame: MemoryFrame {
+            width: 2,
+            height: 2,
+            layout: FrameLayout::Yuv {
+                planes: YuvPlanes::CbCr {
+                    chroma: FrameChroma::Yuv420 {
+                        siting: FrameSiting::Left,
+                    },
+                },
+                sample: FrameSample::U8,
+                range: SignalRange::Limited,
+                matrix: YuvMatrix::Bt709,
+                alpha: PixelAlpha::None,
+            },
+            planes: vec![
+                PlaneAt {
+                    offset: 0,
+                    stride: 2,
+                },
+                PlaneAt {
+                    offset: 4,
+                    stride: 2,
+                },
+            ],
+            colour: PixelColour::Space {
+                space: ColourSpaceRef::Rec709,
+            },
+        },
+        bytes: Arc::new(bytes),
+    };
+    let (kr, kb) = (0.2126, 0.0722);
+    let luma = (f64::from(y) - 16.0) / 219.0;
+    let [pb, pr] = [cb, cr].map(|c| (f64::from(c) - 128.0) / 224.0);
+    let r = luma + 2.0 * (1.0 - kr) * pr;
+    let b = luma + 2.0 * (1.0 - kb) * pb;
+    let g = (luma - kr * r - kb * b) / (1.0 - kr - kb);
+    let light = [r, g, b].map(|v| v.clamp(0.0, 1.0).powf(2.4));
+    let from = to_xyz([[0.640, 0.330], [0.300, 0.600], [0.150, 0.060]]);
+    let xyz: [f64; 3] = std::array::from_fn(|i| (0..3).map(|k| from[k][i] * light[k]).sum());
+    let want = solve(
+        to_xyz([[0.7360, 0.2644], [-0.3256, 1.3204], [0.1414, -0.0105]]),
+        xyz,
+    );
+    for placement in [Placement::Cpu, on(&s)] {
+        let (got, _) = samples_of(frame_request(frame.clone(), placement.clone()));
+        assert_eq!(got.len(), 12);
+        for (i, v) in got.iter().enumerate() {
+            assert!(
+                (f64::from(*v) - want[i % 3]).abs() < 3e-4,
+                "{placement:?}: sample {i}: {v} != {}",
+                want[i % 3]
+            );
+        }
+    }
+}
+
+/// A picture's own profile and a stated ICC profile are the CPU's: refused on
+/// the device, never run elsewhere behind the caller.
+#[test]
+fn a_frame_the_device_cannot_read_is_refused_not_run_elsewhere() {
+    let Some(s) = open() else { return };
+    let picture = Frame::Picture(Image {
+        width: 2,
+        height: 2,
+        channels: 3,
+        depth: Depth::Eight,
+        data: vec![128; 12],
+        meta: Meta {
+            icc: Some(vec![0; 128]),
+            ..Meta::default()
+        },
+    });
+    let stated = memory_frame(
+        (4, 2),
+        FrameLayout::Grey {
+            sample: FrameSample::U8,
+            range: SignalRange::Full,
+        },
+        PixelColour::Space {
+            space: ColourSpaceRef::Icc(vec![0; 128]),
+        },
+    );
+    for frame in [picture, stated] {
+        let refused = pixl_engine::graph::render(frame_request(frame, on(&s)))
+            .err()
+            .expect("refused");
+        assert!(refused.to_string().contains("cpu_nodes"), "{refused}");
     }
 }

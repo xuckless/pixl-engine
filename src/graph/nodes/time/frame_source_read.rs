@@ -5,6 +5,10 @@
 //! with its description. It enters through the
 //! ingest every source shares (`pipeline::ingest`, as `Still` does). The
 //! node reads the time itself, so its output changes with `at`.
+//!
+//! On the GPU a decoder's buffer is uploaded as it stands and unpacked there
+//! (`frame_unpack`); a decoded picture, and a buffer stated in an ICC profile,
+//! are refused: their way in is the CPU's.
 
 use std::sync::Arc;
 
@@ -38,33 +42,11 @@ impl FrameSourceRead {
             )
         })
     }
-}
 
-impl Op for FrameSourceRead {
-    fn ports(&self) -> Vec<PortSpec> {
-        Vec::new()
-    }
-
-    fn output(&self) -> ValueType {
-        ValueType::Image
-    }
-
-    fn time_varying(&self) -> bool {
-        true
-    }
-
-    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
-        let (w, h) = self.provider(cx.resources)?.size();
-        Ok(Some(Rect::new(0, 0, w, h)))
-    }
-
-    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
-        Reach::Whole
-    }
-
-    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
-        let provider = self.provider(cx.plan.resources)?;
-        let at: Time = cx.plan.at;
+    /// The provider's frame at the plan's time, at the size it stated.
+    pub(crate) fn frame_at(&self, cx: &PlanCx) -> Result<Frame, PixlError> {
+        let provider = self.provider(cx.resources)?;
+        let at: Time = cx.at;
         if at.to_rational().num < 0 || at > provider.duration() {
             return Err(PixlError::invalid(
                 "key",
@@ -92,6 +74,34 @@ impl Op for FrameSourceRead {
                 ),
             ));
         }
+        Ok(frame)
+    }
+}
+
+impl Op for FrameSourceRead {
+    fn ports(&self) -> Vec<PortSpec> {
+        Vec::new()
+    }
+
+    fn output(&self) -> ValueType {
+        ValueType::Image
+    }
+
+    fn time_varying(&self) -> bool {
+        true
+    }
+
+    fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
+        let (w, h) = self.provider(cx.resources)?.size();
+        Ok(Some(Rect::new(0, 0, w, h)))
+    }
+
+    fn reach(&self, _out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
+        Reach::Whole
+    }
+
+    fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
+        let frame = self.frame_at(&cx.plan)?;
         match frame {
             Frame::Picture(picture) => {
                 let value = ingest(Decoded::Image(picture), &SourceColour::Embedded, "key", cx)?;

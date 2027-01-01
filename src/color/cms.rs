@@ -1953,6 +1953,32 @@ impl SpaceMove {
     }
 }
 
+impl SpaceMove {
+    /// [`SpaceMove::analytic_parts`] of a move into the working space, grey
+    /// pixels too: theirs is the decode curve alone, the two grey matrices
+    /// between being the identity within a rounding.
+    pub(crate) fn ingest_parts(&self) -> Option<AnalyticParts> {
+        match &self.how {
+            How::Analytic(Analytic {
+                decode,
+                matrix: Stage::Grey,
+                encode,
+            }) => Some(AnalyticParts {
+                decode: decode.gpu_words()?,
+                matrix: None,
+                encode: encode.gpu_words()?,
+            }),
+            How::Analytic(Analytic {
+                matrix: Stage::Joined(_),
+                ..
+            })
+            | How::Identity
+            | How::Log(_)
+            | How::Lcms(_) => self.analytic_parts(),
+        }
+    }
+}
+
 impl Curve {
     /// `[kind, exponent, breakpoint, carries a negative]`, the floats as
     /// their bits: kind 0 a power (`X^exponent`, a negative to 0 unless

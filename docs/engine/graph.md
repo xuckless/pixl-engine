@@ -813,6 +813,10 @@ A plane output is always read back (`PlaneValue` holds CPU samples).
 (uploaded once, reused); a `GpuFrameRead { key, colour }` node reads one
 on its own session through the `frame_ingest` kernel (f16 or f32, RGB or
 RGBA, into colour plus an alpha plane). On the CPU it is refused.
+A host's decoded video frame comes in through `FrameSourceRead`, which
+unpacks it on the device (see the table below). The frame is one binding, so
+past the device's largest (128 MiB under WebGPU's default limits) it is
+refused by `placement`.
 Platform textures come in through `GpuTexture` ("A platform's textures",
 below); an Android hardware buffer is not taken.
 
@@ -969,6 +973,7 @@ case of theirs has run.
 | Smudge, Mixer | `paint`: the colour each segment lays down on one thread, then the segments laid on all | Spatial |
 | GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
 | GpuFrameRead | `frame_ingest` | Exact |
+| FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
 | SceneRender, SceneDepth | `scene`, one dispatch a coverage sample and lens point: the nearest opaque fragment, then the blended ones in front of it farthest first, shaded as `shade.rs` does. The CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; an edge's constant is made for its tile in f64, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table, as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
@@ -987,7 +992,7 @@ SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
 OpticalFlow); sources and sinks (Still, PixelSource, MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
-EncodeFile, EncodeGainMapFile, EncodePlates, FrameSourceRead, RasterImage);
+EncodeFile, EncodeGainMapFile, EncodePlates, RasterImage);
 models (Enhance, PromptSegment, MosaicDenoise); CmykSeparations (Little
 CMS); GlyphRun (glyphs) and PlateTrap and PlateOverprint (ink plates), which make no raster;
 PlateProof (its plates are CPU values and its colour is the press's ICC profile,

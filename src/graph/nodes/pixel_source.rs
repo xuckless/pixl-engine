@@ -260,28 +260,7 @@ impl PixelSource {
     /// `p`, as this node describes it, in the working space.
     pub(crate) fn enter(&self, p: &CallerPixels, cx: &mut EvalCx) -> Result<Value, PixlError> {
         let img = self.image(p)?;
-        let (colour, headroom) = match &self.colour {
-            PixelColour::Space { space } => (
-                SourceColour::Stated {
-                    space: space.clone(),
-                },
-                None,
-            ),
-            PixelColour::Hlg { display_peak_nits } => (
-                SourceColour::Hlg {
-                    display_peak_nits: *display_peak_nits,
-                },
-                None,
-            ),
-            // The linear profile's move to the working space is the
-            // identity, bit for bit; the headroom is stated.
-            PixelColour::WorkingLinear { peak_nits } => (
-                SourceColour::Stated {
-                    space: ColourSpaceRef::LinearPixlRgb,
-                },
-                (*peak_nits > crate::color::master::WHITE_NITS).then_some(*peak_nits),
-            ),
-        };
+        let (colour, headroom) = self.colour.entry();
         let mut value = ingest(Decoded::Image(img), &colour, "colour", cx)?;
         if let Some(nits) = headroom {
             value.colour.headroom_nits = Some(nits);
@@ -324,6 +303,33 @@ impl Op for PixelSource {
 }
 
 impl PixelColour {
+    /// What the ingest reads these samples as, and the headroom they state
+    /// above what it would give them.
+    pub(crate) fn entry(&self) -> (SourceColour, Option<f32>) {
+        match self {
+            PixelColour::Space { space } => (
+                SourceColour::Stated {
+                    space: space.clone(),
+                },
+                None,
+            ),
+            PixelColour::Hlg { display_peak_nits } => (
+                SourceColour::Hlg {
+                    display_peak_nits: *display_peak_nits,
+                },
+                None,
+            ),
+            // The linear profile's move to the working space is the
+            // identity, bit for bit; the headroom is stated.
+            PixelColour::WorkingLinear { peak_nits } => (
+                SourceColour::Stated {
+                    space: ColourSpaceRef::LinearPixlRgb,
+                },
+                (*peak_nits > crate::color::master::WHITE_NITS).then_some(*peak_nits),
+            ),
+        }
+    }
+
     /// Refused by its own fields under `field`.
     pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
         match self {
