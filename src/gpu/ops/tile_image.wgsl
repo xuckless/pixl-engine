@@ -14,10 +14,10 @@ fn cell_at(at: vec2<f32>) -> vec4<f32> {
         let a = src_alpha(0u, k.x, k.y);
         return vec4<f32>(src_rgb(0u, k.x, k.y) * a, a);
     }
-    var wx: array<f32, 48>;
-    var wy: array<f32, 48>;
-    let ax = gather_axis(tile_image_kernel(), at.x - 0.5, 1.0, &wx);
-    let ay = gather_axis(tile_image_kernel(), at.y - 0.5, 1.0, &wy);
+    var wx: array<f32, 6>;
+    var wy: array<f32, 6>;
+    let ax = gather_unit_axis(tile_image_kernel(), at.x - 0.5, &wx);
+    let ay = gather_unit_axis(tile_image_kernel(), at.y - 0.5, &wy);
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var ty = 0; ty < ay.n; ty++) {
         let y = clamp(ay.first + ty, lo.y, hi.y);

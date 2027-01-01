@@ -912,7 +912,9 @@ in and out), Separable (`pass_x`/`pass_y` with `weight`, `norm`,
 `finish`), Reduce (a fixed per-workgroup tree, then `atomicMin`), Gather
 (an inverse map per output pixel, `map(x, y, c)` and `post_alpha`; the
 template's own fields, packed before a spec's, name the `Sampler`:
-`Kernel` is `warp::PointSampler` with its widening under minification,
+`Kernel` is `warp::PointSampler` with its widening under minification
+(an unstretched point keeps six weights an axis, a stretched one 48; a
+point whose every tap is clear writes zeros without any),
 `BilinearClamp` effects' straight bilinear, `BilinearTransparent`
 CornerPin's, `BilinearZero` PlaneOffset's), Resize (`fast_image_resize`'s
 two-pass convolution, alpha premultiplied), Mosaic (a RAW develop's

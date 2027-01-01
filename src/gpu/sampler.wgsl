@@ -5,6 +5,7 @@
 const GATHER_PI: f32 = 3.14159265358979;
 const GATHER_UNPREMULTIPLY_FLOOR: f32 = 1.5259022e-5; // 1 / 65535
 const GATHER_EPSILON: f32 = 1.1920929e-7; // f32::EPSILON
+const GATHER_WIDEN_ABOVE: f32 = 1.000001; // warp::WIDEN_ABOVE
 
 // `warp::kernel_weight`.
 fn gather_weight(kernel: u32, x: f32) -> f32 {
@@ -39,21 +40,47 @@ fn gather_support(kernel: u32) -> i32 {
     return i32(kernel);
 }
 
+// How far a kernel is stretched for a minification.
+fn gather_widening(factor: f32) -> f32 {
+    if (factor > GATHER_WIDEN_ABOVE) {
+        return min(factor, 8.0);
+    }
+    return 1.0;
+}
+
+// Taps either side of the sample under a minification (`warp::reach`).
+fn gather_reach(kernel: u32, factor: f32) -> i32 {
+    return i32(ceil(f32(gather_support(kernel)) * gather_widening(factor)));
+}
+
 // One axis's taps (`warp::AxisTaps::fill`): the first index and the count;
-// the weights in `w`.
+// the weights in `w`. Twice, because WGSL has no generic array length: six
+// weights hold any kernel that is not stretched (`gather_unit_axis`, which
+// stays in registers), 48 the widest stretch (`gather_axis`).
 struct GatherAxis {
     first: i32,
     n: i32,
 }
 
-fn gather_axis(kernel: u32, s: f32, factor: f32, w: ptr<function, array<f32, 48>>) -> GatherAxis {
-    let support = gather_support(kernel);
-    var reach = support;
-    var f = 1.0;
-    if (factor > 1.000001) {
-        f = min(factor, 8.0);
-        reach = i32(ceil(f32(support) * f));
+fn gather_unit_axis(kernel: u32, s: f32, w: ptr<function, array<f32, 6>>) -> GatherAxis {
+    let reach = gather_support(kernel);
+    let first = i32(floor(s)) - reach + 1;
+    let n = 2 * reach;
+    var sum = 0.0;
+    for (var t = 0; t < n; t++) {
+        let v = gather_weight(kernel, s - f32(first + t));
+        (*w)[t] = v;
+        sum += v;
     }
+    for (var t = 0; t < n; t++) {
+        (*w)[t] = select(0.0, (*w)[t] / sum, sum != 0.0);
+    }
+    return GatherAxis(first, n);
+}
+
+fn gather_axis(kernel: u32, s: f32, factor: f32, w: ptr<function, array<f32, 48>>) -> GatherAxis {
+    let f = gather_widening(factor);
+    let reach = gather_reach(kernel, factor);
     let first = i32(floor(s)) - reach + 1;
     let n = 2 * reach;
     var sum = 0.0;
