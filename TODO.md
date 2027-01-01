@@ -244,6 +244,13 @@ the same picture, each only for a row above that is still missed:
 - **Work only at the edges** (Vello's sparse strips): a tile wholly inside a shape is
   filled, one wholly outside is skipped, and only an edge's tile works out coverage.
   See first what `VectorFill` does of this already.
+- **3D** (three.js, Bevy, Unreal's Nanite): a mesh outside the view is dropped by its box
+  before its points are touched (being built). Then the camera alone is sent: today the
+  processor projects every triangle again for a move, in f64, and uploads it. On the
+  card the points would stand and one matrix change, but in f32, so an edge can fall on
+  the other side of a sample: parity decides whether it is the exact path or a fast one
+  (D47). Then what is hidden behind what is already drawn in a tile, skipped by depth.
+  Small triangles drawn by compute, as Nanite does, are there already.
 - **For the cold start** (Impeller): today every kernel is compiled one after another
   when the GPU opens, and no cache is given. Compile a kernel when a graph first asks for
   it or on several threads, and take a pipeline cache whose bytes the host keeps (`wgpu`
