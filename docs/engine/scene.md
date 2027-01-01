@@ -112,9 +112,11 @@ extruded alike.
 The CPU oracle, deterministic: per lens point, every mesh and plane is moved
 into view space, clipped against near and far, projected, culled by its
 `faces` (a world or skin matrix with a negative determinant reverses its
-triangles' winding, as glTF says), and binned into 16 × 16 tiles; tiles run in parallel through
-`crate::par`, triangles in scene order inside each, so the bytes are the same
-at any thread count and a region is the full render cut. Per coverage sample
+triangles' winding, as glTF says), and binned into 16 × 16 tiles (runs of
+triangles each list their own, into one list a view); tiles run in parallel
+through `crate::par`, inside each the solid triangles and then the blended,
+each in scene order, so the bytes are the same at any thread count and a region
+is the full render cut. Per coverage sample
 (`SamplePattern::Centre`, `OrderedGrid { per_side }`, `RotatedGrid4`) a
 z-buffer keeps the nearest `Opaque`/`Mask` fragment (equal depths keep the
 earlier triangle); `Blend` fragments in front of it are **sorted per sample,

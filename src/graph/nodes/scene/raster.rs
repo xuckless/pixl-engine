@@ -3,9 +3,10 @@
 //! Per lens point (one for a pinhole): every mesh and image plane is moved
 //! into view space, clipped against the camera's near and far planes,
 //! projected, culled by its faces and binned into 16 × 16 pixel tiles.
-//! Tiles run in parallel (`crate::par`); inside a tile, triangles run in
-//! scene order, so the output is the same at any thread count and a region
-//! is the full render cut (every sample depends on its own position only).
+//! Tiles run in parallel (`crate::par`); inside a tile the solid triangles
+//! run, then the blended, each in scene order, so the output is the same at
+//! any thread count and a region is the full render cut (every sample
+//! depends on its own position only).
 //!
 //! Per coverage sample: a z-buffer keeps the nearest `Opaque` or `Mask`
 //! fragment (equal depths keep the earlier triangle; a `Mask` fragment
@@ -26,7 +27,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -791,7 +792,32 @@ struct Pending {
     tri: u32,
 }
 
-/// The triangles whose screen box meets each tile of `rect`, in scene order.
+/// Every tile's triangles in one list: tile `k`'s solid ones are
+/// `listed[starts[2 * k]..starts[2 * k + 1]]`, its blended ones follow up to
+/// `starts[2 * k + 2]`; each kind in scene order.
+struct Bins {
+    starts: Vec<u32>,
+    listed: Vec<u32>,
+}
+
+impl Bins {
+    /// Tile `k`'s triangles, its solid ones first.
+    fn tile(&self, k: usize) -> &[u32] {
+        &self.listed[self.starts[2 * k] as usize..self.starts[2 * k + 2] as usize]
+    }
+}
+
+/// A run of the triangles, and what it lists.
+struct BinRun {
+    triangles: Range<usize>,
+    /// For each tile its solid entries, then its blended: how many the run
+    /// has, and once summed, where it writes its next.
+    slots: Vec<u32>,
+    /// The samples each tile's blended boxes cover.
+    waiting: Vec<u64>,
+}
+
+/// The triangles whose screen box meets each tile of `rect`.
 /// Refused by `{field}.scene` past [`MAX_BIN_ENTRIES`], or where a tile's
 /// blended boxes cover more than [`MAX_TILE_BLENDED`] of its `samples` a
 /// pixel (0: none is kept waiting).
@@ -802,8 +828,9 @@ fn binned<T: Sync>(
     samples: usize,
     threads: &par::Threads,
     field: &str,
-) -> Result<Vec<Vec<u32>>, PixlError> {
+) -> Result<Bins, PixlError> {
     let (tw, th) = (rect.width.div_ceil(TILE), rect.height.div_ceil(TILE));
+    let tiles = tile_count(rect);
     // The tiles a box meets, `[left, right, top, bottom]`, all included.
     let met = |[x0, y0, x1, y1]: [f64; 4]| {
         let tx = |x: f64| ((x - rect.x as f64) / f64::from(TILE)).floor();
@@ -834,49 +861,82 @@ fn binned<T: Sync>(
             "its triangles meet {entries} tiles, more than {MAX_BIN_ENTRIES}"
         ));
     }
-    // Rows of tiles in runs: each run takes the triangles in scene order, so
-    // every list is the same at any thread count.
-    let runs = par::map_ranges_min(th as usize, 4, threads, |first, rows| {
-        let (low, high) = (first as u32, (first + rows) as u32);
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); tw as usize * rows];
-        let mut waiting = vec![0u64; bins.len()];
-        for (i, (t, &([x0, y0, x1, y1], tiles))) in tris.iter().zip(&boxes).enumerate() {
-            let Some([a, b, c, d]) = tiles else {
+    // The slot `t` takes in each tile it meets.
+    let slots = |t: &Tri, [a, b, c, d]: [u32; 4]| {
+        let kind = match mats[t.face.mat].alpha_mode {
+            AlphaMode::Opaque | AlphaMode::Mask { .. } => 0,
+            AlphaMode::Blend => 1,
+        };
+        (c..=d).flat_map(move |y| (a..=b).map(move |x| 2 * (y * tw + x) as usize + kind))
+    };
+    // The triangles in runs: each counts its own, per tile.
+    let mut runs = par::map_ranges_min(tris.len(), par::MIN_UNITS_PER_RUN, threads, |first, n| {
+        let mut run = BinRun {
+            triangles: first..first + n,
+            slots: vec![0; 2 * tiles],
+            waiting: vec![0; tiles],
+        };
+        for i in run.triangles.clone() {
+            let ([x0, y0, x1, y1], Some(found)) = boxes[i] else {
                 continue;
             };
-            let blended = matches!(mats[t.face.mat].alpha_mode, AlphaMode::Blend);
-            for y in c.max(low)..(d + 1).min(high) {
-                for x in a..=b {
-                    let k = ((y - low) * tw + x) as usize;
-                    bins[k].push(i as u32);
-                    if blended && samples > 0 {
-                        // The pixels `TileCx::seen` walks for it in this tile.
-                        let across = |low: f64, high: f64, from: i64, end: i64| {
-                            let low = (low.floor() as i64).max(from);
-                            let high = (high.ceil() as i64).min(end).min(from + i64::from(TILE));
-                            high.saturating_sub(low).max(0) as u64
-                        };
-                        let left = rect.x + i64::from(x * TILE);
-                        let top = rect.y + i64::from(y * TILE);
-                        waiting[k] += across(x0, x1, left, rect.right())
-                            * across(y0, y1, top, rect.bottom())
-                            * samples as u64;
-                        if waiting[k] > MAX_TILE_BLENDED {
-                            return refuse(format!(
-                                "one tile's blended surfaces cover more than {MAX_TILE_BLENDED} samples"
-                            ));
-                        }
-                    }
+            for slot in slots(&tris[i], found) {
+                run.slots[slot] += 1;
+                if slot % 2 == 1 && samples > 0 {
+                    // The pixels `TileCx::seen` walks for it in this tile.
+                    let across = |low: f64, high: f64, from: i64, end: i64| {
+                        let low = (low.floor() as i64).max(from);
+                        let high = (high.ceil() as i64).min(end);
+                        high.saturating_sub(low).max(0) as u64
+                    };
+                    let r = tile_rect(rect, slot / 2);
+                    run.waiting[slot / 2] += across(x0, x1, r.x, r.right())
+                        * across(y0, y1, r.y, r.bottom())
+                        * samples as u64;
                 }
             }
         }
-        Ok(bins)
+        run
     });
-    let mut bins = Vec::with_capacity(tw as usize * th as usize);
-    for run in runs {
-        bins.extend(run?);
+    if (0..tiles).any(|k| runs.iter().map(|r| r.waiting[k]).sum::<u64>() > MAX_TILE_BLENDED) {
+        return refuse(format!(
+            "one tile's blended surfaces cover more than {MAX_TILE_BLENDED} samples"
+        ));
     }
-    Ok(bins)
+    // Slot after slot, and in a slot run after run: scene order at any thread
+    // count. At most `MAX_BIN_ENTRIES`, so a place fits its word.
+    let mut starts = Vec::with_capacity(2 * tiles + 1);
+    let mut next = 0;
+    for slot in 0..2 * tiles {
+        starts.push(next);
+        for run in &mut runs {
+            let n = run.slots[slot];
+            run.slots[slot] = next;
+            next += n;
+        }
+    }
+    starts.push(next);
+    // The runs write at once, each to places of its own, so a store needs no
+    // order; the threads' join comes before the list is read.
+    let listed: Vec<AtomicU32> = (0..next).map(|_| AtomicU32::new(0)).collect();
+    par::for_each_run_min(&mut runs, 1, 1, threads, |_, mine| {
+        for run in mine {
+            for i in run.triangles.clone() {
+                let Some(found) = boxes[i].1 else {
+                    continue;
+                };
+                for slot in slots(&tris[i], found) {
+                    // At most `MAX_TRIANGLES` clipped into a few each.
+                    listed[run.slots[slot] as usize].store(i as u32, Ordering::Relaxed);
+                    run.slots[slot] += 1;
+                }
+            }
+        }
+    });
+    Ok(Bins {
+        starts,
+        listed: listed.into_iter().map(AtomicU32::into_inner).collect(),
+    })
 }
 
 /// Rasterise `scene` through `camera` onto `rect`: `(premultiplied rgb,
@@ -1116,7 +1176,7 @@ pub(crate) fn deep(
                     |k| -> Result<(Rect, Vec<DeepFragment>, Vec<u32>), PixlError> {
                         cancel.check(field)?;
                         let r = tile_rect(rect, k);
-                        let (fragments, counts) = ctx.fragments(r, &bins[k]);
+                        let (fragments, counts) = ctx.fragments(r, bins.tile(k));
                         DeepSamples::gather(&total, fragments.len(), field)?;
                         Ok((r, fragments, counts))
                     },
@@ -1646,17 +1706,7 @@ fn device_view<T: Sync>(
     field: &str,
 ) -> Result<DeviceView, PixlError> {
     let tris = triangles(draws, mats, p, threads);
-    let solid = |i: u32| match mats[tris[i as usize].face.mat].alpha_mode {
-        AlphaMode::Opaque | AlphaMode::Mask { .. } => true,
-        AlphaMode::Blend => false,
-    };
-    // Each tile's solid ones, then its blended, each still in scene order.
-    let mut bins = binned(&tris, mats, rect, 0, threads, field)?;
-    par::for_each_run_min(&mut bins, 1, 64, threads, |_, run| {
-        for bin in run {
-            bin.sort_by_key(|&i| !solid(i));
-        }
-    });
+    let bins = binned(&tris, mats, rect, 0, threads, field)?;
     let mut tail = Vec::new();
     let mut first = 0;
     for maps in thrown {
@@ -1681,9 +1731,8 @@ fn device_view<T: Sync>(
         .count();
     let surfaces = lamps.len() + tris.len() * TRIANGLE_WORDS;
     let lists = surfaces + clipped * SURFACE_WORDS;
-    let entries = lists + 2 * bins.len() + 1;
-    let listed: usize = bins.iter().map(Vec::len).sum();
-    let end = entries + listed * ENTRY_WORDS;
+    let entries = lists + bins.starts.len();
+    let end = entries + bins.listed.len() * ENTRY_WORDS;
     if end + tail.len() > most {
         return Err(PixlError::invalid(
             &format!("{field}.scene"),
@@ -1738,15 +1787,9 @@ fn device_view<T: Sync>(
             *to = word;
         }
     }
-    let mut at = 0;
-    for (k, bin) in bins.iter().enumerate() {
-        let solids = bin.iter().filter(|&&i| solid(i)).count() as u32;
-        starts[2 * k + 1] = at + solids;
-        at += bin.len() as u32;
-        starts[2 * k + 2] = at;
-    }
+    starts.copy_from_slice(&bins.starts);
     let across = rect.width.div_ceil(TILE);
-    let starts = &*starts;
+    let starts = &bins.starts;
     par::for_each_run_min(
         listing,
         ENTRY_WORDS,
@@ -1760,7 +1803,7 @@ fn device_view<T: Sync>(
                 while n >= starts[2 * k + 2] as usize {
                     k += 1;
                 }
-                let i = bins[k][n - starts[2 * k] as usize];
+                let i = bins.listed[n];
                 let t = &tris[i as usize];
                 let tile = [
                     (rect.x + i64::from(k as u32 % across * TILE)) as f64,
@@ -1837,14 +1880,14 @@ impl TileCx<'_> {
     fn tiles(
         &self,
         rect: Rect,
-        bins: &[Vec<u32>],
+        bins: &Bins,
         threads: &crate::par::Threads,
     ) -> Vec<Vec<TileOut>> {
         par::map_ranges_min(tile_count(rect), 1, threads, |first, count| {
             (first..first + count)
                 .map(|k| {
                     let r = tile_rect(rect, k);
-                    let (c, a) = self.tile(r, &bins[k]);
+                    let (c, a) = self.tile(r, bins.tile(k));
                     (r, c, a)
                 })
                 .collect()
@@ -2249,22 +2292,82 @@ mod tests {
         }
     }
 
-    /// 2²⁷ tile entries, and 2²⁴ blended samples a tile: `(side, triangles,
-    /// samples, mode, admitted)`.
+    /// 2²⁷ tile entries, and 2²⁴ blended samples a tile: `(side, covering
+    /// triangles, one in `apart` of those given, samples, mode, refused for)`.
     #[test]
     fn a_views_lists_are_capped_before_they_are_kept() {
-        for (name, side, count, samples, mode, admitted) in [
+        let entries = Some("tiles, more than");
+        let blended = Some("blended surfaces cover more than");
+        for (name, side, count, apart, samples, mode, refused) in [
             // 65 536 tiles × 2049 triangles is past 2²⁷.
-            ("entries", 4096, 2049, 0, AlphaMode::Opaque, false),
+            ("entries", 4096, 2049, 1, 0, AlphaMode::Opaque, entries),
             // 256 pixels × 64 samples × 1024 triangles is exactly 2²⁴.
-            ("blended at the cap", 16, 1024, 64, AlphaMode::Blend, true),
-            ("blended past it", 16, 1025, 64, AlphaMode::Blend, false),
-            ("solid keeps none", 16, 1025, 64, AlphaMode::Opaque, true),
+            ("blended at the cap", 16, 1024, 1, 64, AlphaMode::Blend, None),
+            ("blended past it", 16, 1025, 1, 64, AlphaMode::Blend, blended),
+            // Three runs of triangles, none past the cap by itself.
+            ("past it in all", 16, 1025, 8, 64, AlphaMode::Blend, blended),
+            ("solid keeps none", 16, 1025, 1, 64, AlphaMode::Opaque, None),
         ] {
-            let tris: Vec<Tri> = (0..count).map(|_| cover(f64::from(side), 1.0, 0)).collect();
+            let tris: Vec<Tri> = (0..count * apart)
+                .map(|k| {
+                    let mut t = cover(f64::from(side), 1.0, 0);
+                    // The others stand left of the frame.
+                    if k % apart != 0 {
+                        t.xy = t.xy.map(|[x, y]| [x - 4.0 * f64::from(side), y]);
+                    }
+                    t
+                })
+                .collect();
             let rect = Rect::new(0, 0, side, side);
             let got = binned(&tris, &[mat(mode)], rect, samples, &Threads::Scoped(3), "n");
-            assert_eq!(got.is_ok(), admitted, "{name}");
+            let got = got.err().map(|e| e.to_string());
+            assert_eq!(got.is_some(), refused.is_some(), "{name}");
+            if let (Some(got), Some(why)) = (got, refused) {
+                assert!(got.contains("`n.scene`") && got.contains(why), "{name}");
+            }
+        }
+    }
+
+    /// Each tile lists the triangles whose box meets it, its solid ones then
+    /// its blended, each in scene order, at any thread count.
+    #[test]
+    fn a_tiles_list_is_solids_then_blended_at_any_thread_count() {
+        // 64 × 48: four tiles by three, the bottom row met by nothing.
+        let rect = Rect::new(0, 0, 64, 48);
+        // One over eight tiles, then small ones, past four runs' worth.
+        let mut tris = vec![cover(1.0, 1.0, 1)];
+        tris[0].xy = [[1.0, 1.0], [1.0, 30.0], [62.0, 1.0]];
+        tris.extend((0..20_000u32).map(|i| {
+            let (x, y) = (f64::from(i * 7 % 61), f64::from(i * 5 % 29));
+            let mut t = cover(1.0, 1.0, usize::from(i % 3 == 0));
+            t.xy = [[x, y], [x, y + 2.5], [x + 2.5, y]];
+            t
+        }));
+        let mut starts = vec![0u32];
+        let mut listed = Vec::new();
+        for k in 0..12u32 {
+            let (left, top) = (f64::from(k % 4 * 16), f64::from(k / 4 * 16));
+            // Material 0 is solid, 1 blended.
+            for kind in 0..2 {
+                let meets = (0u32..).zip(&tris).filter(|(_, t)| {
+                    let [x0, y0, x1, y1] = t.bounds();
+                    t.face.mat == kind
+                        && x0 < left + 16.0
+                        && x1 >= left
+                        && y0 < top + 16.0
+                        && y1 >= top
+                });
+                listed.extend(meets.map(|(i, _)| i));
+                starts.push(listed.len() as u32);
+            }
+        }
+        assert_eq!(listed.iter().filter(|&&i| i == 0).count(), 8);
+        assert_eq!(starts[16], starts[24]);
+        let mats = [mat(AlphaMode::Opaque), mat(AlphaMode::Blend)];
+        for n in [1, 3, 16] {
+            let bins = binned(&tris, &mats, rect, 4, &Threads::Scoped(n), "n").unwrap();
+            assert_eq!(bins.starts, starts, "{n} threads");
+            assert!(bins.listed == listed, "{n} threads");
         }
     }
 
