@@ -100,6 +100,7 @@ pub(super) fn load(
     resources: &Dict,
     conv: &Converter,
     limits: Option<&Limits>,
+    ahead: Option<Result<Image, PixlError>>,
 ) -> Result<Result<Picture, String>, PixlError> {
     // A soft mask, else a stencil that says where the picture shows.
     let mut mask = None;
@@ -107,7 +108,7 @@ pub(super) fn load(
         let Some(Object::Stream(m)) = file.get_key(&s.dict, key)? else {
             continue;
         };
-        let image = match picture(file, &m, resources, conv, limits, None)? {
+        let image = match picture(file, &m, resources, conv, limits, None, None)? {
             Ok(Picture::Colour(i) | Picture::Stencil(i)) if i.channels == 1 => i,
             Ok(_) => {
                 return Ok(Err(format!(
@@ -123,7 +124,7 @@ pub(super) fn load(
         mask = Some(Mask { image, matte });
         break;
     }
-    let image = match picture(file, s, resources, conv, limits, mask.as_ref())? {
+    let image = match picture(file, s, resources, conv, limits, mask.as_ref(), ahead)? {
         Ok(Picture::Colour(image)) => image,
         other => return Ok(other),
     };
@@ -225,7 +226,8 @@ fn bilevel(px: &[u8], black_is_one: bool) -> Vec<u16> {
 }
 
 /// The picture of `s` by itself: `mask`'s matte undone, and a colour key as
-/// alpha when it has no `mask`.
+/// alpha when it has no `mask`. `ahead` is its JPEG where that is decoded
+/// already ([`jpeg_of`]).
 fn picture(
     file: &mut PdfFile,
     s: &Stream,
@@ -233,6 +235,7 @@ fn picture(
     conv: &Converter,
     limits: Option<&Limits>,
     mask: Option<&Mask>,
+    ahead: Option<Result<Image, PixlError>>,
 ) -> Result<Result<Picture, String>, PixlError> {
     let get = |f: &mut PdfFile, k: &str, short: &str| -> Result<Option<Object>, PixlError> {
         Ok(f.get_key(&s.dict, k)?.or(f.get_key(&s.dict, short)?))
@@ -301,7 +304,7 @@ fn picture(
         // The JPEG's samples; the stated space, `/Decode` and masks read them as
         // any other's, and only an image with no space takes its profile.
         Some("DCTDecode") if !stencil => {
-            let jpeg = match crate::decode::decode_capped(InputFormat::Jpeg, data, 1, cap()) {
+            let jpeg = match ahead.unwrap_or_else(|| jpeg_of(data, limits)) {
                 Ok(i) => i,
                 Err(e @ PixlError::TooLarge { .. }) => return Err(e),
                 Err(e) => return Ok(Err(format!("a JPEG the engine's decoder refuses ({e})"))),
@@ -523,6 +526,12 @@ fn picture(
         }
         None => image,
     })))
+}
+
+/// A DCT stream's samples, as the caller's limits admit them.
+pub(super) fn jpeg_of(data: &[u8], limits: Option<&Limits>) -> Result<Image, PixlError> {
+    let cap = Cap::new(limits, "limits");
+    crate::decode::decode_capped(InputFormat::Jpeg, data, 1, cap)
 }
 
 /// Opaque but where every component lies in `key`'s ranges (stated in the

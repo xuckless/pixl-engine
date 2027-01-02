@@ -31,7 +31,7 @@ use super::kind::KindMark;
 use super::kind::Written;
 use super::nodes::composite;
 use super::nodes::document::path_ink;
-use super::nodes::pipeline::reframed;
+use super::nodes::pipeline::{reframed, samples_on};
 use super::nodes::transform3::inv3;
 use super::render::{FastPath, NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
@@ -1935,6 +1935,13 @@ impl<'r> Run<'r> {
         let whole_of = |n: usize, asked: Rect| -> Option<NodeKey> {
             let (i, s, c, all) = (&order[n], &stood[n], cache?, ext[n]?);
             let source = i.op.brings() == Brings::Whole;
+            // At a scale that makes a source larger than it is, the larger
+            // picture is not kept: the one at its own size is, and what is
+            // asked is made from that. Kept too, they push it out of the
+            // cache at every zoom.
+            if brought[n].is_some_and(|own| own.pixels() < all.pixels() && holds_whole(own)) {
+                return None;
+            }
             if !source && lies_under[n].is_empty()
                 || as_asked[n]
                 || s.pinned.is_some()
@@ -2772,6 +2779,9 @@ impl<'r> Run<'r> {
                 Some(h) => (uses[n] > 0).then_some((key, h)),
                 None => full.as_ref().map(|(k, f)| (*k, f)),
             };
+            if full.is_some() {
+                detail = Some("from the picture kept at its own size".into());
+            }
             if let Some((k, (slot, Verdict::Due, _))) = from_cache {
                 let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (slot, exec.as_mut()) else {
                     return Err(PixlError::invariant(
@@ -2900,6 +2910,12 @@ impl<'r> Run<'r> {
                         Viewing::Host(_) => !kept.is_empty(),
                     };
                     keep &= !(unkept && wanted.contains(&n));
+                    // Nor is a source larger than it is, where its own size's
+                    // picture is kept (`whole_of`).
+                    keep &= !(full_keys[n].is_some()
+                        && brought[n]
+                            .zip(ext[n])
+                            .is_some_and(|(own, to)| own.pixels() < to.pixels()));
                     // The source's picture at its own size, made here to keep.
                     let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
@@ -3213,7 +3229,7 @@ impl<'r> Run<'r> {
                             let items = Inputs { items };
                             let mut v = match &full {
                                 Some((_, (Slot::Host(v) | Slot::Both(v, _), _, said))) => {
-                                    detail = said.detail.clone();
+                                    detail = said.detail.clone().or(detail);
                                     v.clone()
                                 }
                                 Some((_, (Slot::Device(_), ..))) => {
@@ -3278,23 +3294,41 @@ impl<'r> Run<'r> {
                                             "a source made no picture",
                                         ));
                                     };
-                                    let alpha = match &img.alpha {
-                                        Some(a) => Some(a.cpu()?.to_vec()),
-                                        None => None,
-                                    };
+                                    // Only what is asked is resized, from the
+                                    // rows its taps read: the whole resize's
+                                    // bits.
+                                    let want = rect[n]
+                                        .map(|r| r.intersect(to))
+                                        .filter(|r| !r.is_empty())
+                                        .unwrap_or(to);
+                                    let (window, _) = ResizeWindow::serving(
+                                        (want.x as u32, want.y as u32, want.width, want.height),
+                                        (own.width, own.height),
+                                        (to.width, to.height),
+                                        Resampler::Bilinear,
+                                    );
+                                    let (col, cols) = window.cols;
+                                    let rows = Rect::new(
+                                        0,
+                                        i64::from(window.rows.0),
+                                        own.width,
+                                        window.rows.1,
+                                    );
+                                    let (rgb, alpha) = samples_on(img, rows)?;
                                     let (rgb, alpha) = resize_f32_with_alpha(
-                                        img.rgb.cpu()?.to_vec(),
+                                        rgb,
                                         alpha,
                                         (own.width, own.height),
                                         img.channels,
                                         (to.width, to.height),
-                                        ResizeWindow::whole(own.height, to.width),
+                                        window,
                                         Resampler::Bilinear,
                                         threads.workers(),
                                     )?;
                                     ecx.rect = rect[n];
-                                    let small = (rgb, alpha, to.width, to.height);
-                                    v = reframed(img, small, (0, 0), img.planes, &ecx)?;
+                                    let small = (rgb, alpha, cols, to.height);
+                                    let at = (i64::from(col), 0);
+                                    v = reframed(img, small, at, img.planes, &ecx)?;
                                 }
                                 sane(&self.checks, &field, &v, rect[n], threads)?;
                                 Slot::Host(v)
