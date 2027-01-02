@@ -210,16 +210,14 @@ pub(crate) fn check_length(max_length: u32) -> Result<(), PixlError> {
 }
 
 /// [`FocusReport`] of `luma` over the stated band.
-pub(crate) fn focus(
-    luma: &Luma,
-    band: [f32; 2],
-    threads: usize,
-) -> Result<FocusReport, PixlError> {
+pub(crate) fn focus(luma: &Luma, band: [f32; 2], threads: usize) -> Result<FocusReport, PixlError> {
     luma.with_neighbours("focus")?;
     let (l, w, h) = (&luma.data, luma.width, luma.height);
     let lap = row_sums(1..h - 1, 2, threads, |y, sums| {
         for i in y * w + 1..y * w + w - 1 {
-            let v = f64::from(l[i - 1]) + f64::from(l[i + 1]) + f64::from(l[i - w])
+            let v = f64::from(l[i - 1])
+                + f64::from(l[i + 1])
+                + f64::from(l[i - w])
                 + f64::from(l[i + w])
                 - 4.0 * f64::from(l[i]);
             sums[0] += v;
@@ -356,9 +354,7 @@ pub(crate) fn look_alike(luma: &Luma) -> LookAlikeReport {
     }
     // Whole numbers: a flat picture leaves exact zeros.
     let mean = small.iter().sum::<f64>() / small.len() as f64;
-    let wave = |u: usize, x: usize| {
-        (PI * ((2 * x + 1) * u) as f64 / (2 * HASH_SIDE) as f64).cos()
-    };
+    let wave = |u: usize, x: usize| (PI * ((2 * x + 1) * u) as f64 / (2 * HASH_SIDE) as f64).cos();
     let coefficients: Vec<f64> = (0..HASH_BLOCK * HASH_BLOCK)
         .map(|i| {
             let (u, v) = (i % HASH_BLOCK, i / HASH_BLOCK);
@@ -443,7 +439,10 @@ mod tests {
         let stripes = plane(64, 64, |x, _| ((x / 4) % 2) as f32);
         let e = motion(&stripes, 8, 2).unwrap().estimate.unwrap();
         assert!((e.angle_degrees - 90.0).abs() < 1e-3, "{e:?}");
-        assert!((e.coherence - 1.0).abs() < 1e-6 && e.length.is_none(), "{e:?}");
+        assert!(
+            (e.coherence - 1.0).abs() < 1e-6 && e.length.is_none(),
+            "{e:?}"
+        );
         let flat = plane(64, 64, |_, _| 0.5);
         assert_eq!(motion(&flat, 8, 2).unwrap().estimate, None);
     }

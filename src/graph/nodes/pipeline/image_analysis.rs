@@ -221,9 +221,7 @@ impl Op for ImageAnalysis {
                 *max_length,
                 threads,
             )?),
-            ImageAnalysisKind::LookAlike => {
-                measured(cull::look_alike(&Luma::of(&frame, threads)?))
-            }
+            ImageAnalysisKind::LookAlike => measured(cull::look_alike(&Luma::of(&frame, threads)?)),
         })
     }
 }

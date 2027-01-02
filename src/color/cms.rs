@@ -169,15 +169,13 @@ pub fn profile_for(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
         ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
         | ColourSpaceRef::PixlLog
-        | ColourSpaceRef::Camera(_) => {
-            Err(PixlError::color(
-                "build profile",
-                format!(
-                    "{} is a log grading space with no ICC form — use it as a grade stage's, a blend's or a mask's space, not as a file's",
-                    space.name()
-                ),
-            ))
-        }
+        | ColourSpaceRef::Camera(_) => Err(PixlError::color(
+            "build profile",
+            format!(
+                "{} is a log grading space with no ICC form — use it as a grade stage's, a blend's or a mask's space, not as a file's",
+                space.name()
+            ),
+        )),
         ColourSpaceRef::Icc(bytes) => Profile::new_icc(bytes).map_err(|e| {
             PixlError::color(
                 "parse ICC profile",

@@ -50,7 +50,7 @@ enum Metrics {
         missing: f64,
     },
     Cid {
-        cmap: CMap,
+        cmap: Box<CMap>,
         dw: f64,
         widths: HashMap<u32, f64>,
         down: Down,
@@ -544,9 +544,7 @@ pub(super) fn load(
     let held = held(file, &descriptor, &base, key, request, programs, asked)?;
     let program = match held {
         Err(why) => Program::None(format!("font {base}: {why}")),
-        Ok(Held::Type1(_)) => {
-            Program::None(format!("font {base}: a Type 1 program in a CID font"))
-        }
+        Ok(Held::Type1(_)) => Program::None(format!("font {base}: a Type 1 program in a CID font")),
         Ok(Held::Cff(data)) => match cff::Table::parse(&data).map(|t| cid_glyphs(&t)) {
             Some(glyphs) => Program::Cff { data, glyphs },
             None => Program::None(format!("font {base}: a CFF program that is not readable")),
@@ -555,9 +553,7 @@ pub(super) fn load(
             if given.is_some_and(|g| g.glyphs_by == PdfGlyphsBy::Unicode) =>
         {
             let text = match file.get_key(dict, "ToUnicode")? {
-                Some(Object::Stream(s)) => {
-                    cmap::to_unicode(&file.stream_bytes(&s)?).map(Text::Map)
-                }
+                Some(Object::Stream(s)) => cmap::to_unicode(&file.stream_bytes(&s)?).map(Text::Map),
                 _ => utf.map(Text::Codes).ok_or_else(|| {
                     "no /ToUnicode map and no Uni* CMap says what its codes are: state its \
                      glyphs by CID"
@@ -655,9 +651,10 @@ fn held<'a>(
     let (key, data) = match kept {
         Some(made) => made.clone(),
         None => {
-            let data = FontData::parse(given.bytes.clone(), given.format, given.index).map_err(
-                |e| PixlError::invalid("fonts", format!("the font stated for `{base}`: {e}")),
-            )?;
+            let data =
+                FontData::parse(given.bytes.clone(), given.format, given.index).map_err(|e| {
+                    PixlError::invalid("fonts", format!("the font stated for `{base}`: {e}"))
+                })?;
             let made = (key, Arc::new(data));
             programs.push(made.clone());
             kept.insert(made).clone()

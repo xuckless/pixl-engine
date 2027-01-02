@@ -677,11 +677,7 @@ fn path_along_reads_the_place_a_distance_along() {
         }
     };
     let heading = (4.0f64 / 3.0).atan().to_degrees();
-    for (distance, x, y) in [
-        (25.0, 15.0, 20.0),
-        (-5.0, 0.0, 0.0),
-        (80.0, 30.0, 40.0),
-    ] {
+    for (distance, x, y) in [(25.0, 15.0, 20.0), (-5.0, 0.0, 0.0), (80.0, 30.0, 40.0)] {
         near(read(line(), distance, PathRead::X), x, 1e-9);
         near(read(line(), distance, PathRead::Y), y, 1e-9);
         near(read(line(), distance, PathRead::Angle), heading, 1e-6);

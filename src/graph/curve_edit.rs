@@ -128,7 +128,10 @@ fn insert(keys: &mut Vec<Key>, at: Time, value: f64) -> Result<(), PixlError> {
 }
 
 fn auto_handles(keys: &mut [Key]) {
-    let secs: Vec<f64> = keys.windows(2).map(|w| (w[1].at - w[0].at).to_f64()).collect();
+    let secs: Vec<f64> = keys
+        .windows(2)
+        .map(|w| (w[1].at - w[0].at).to_f64())
+        .collect();
     let slopes: Vec<f64> = keys
         .windows(2)
         .zip(&secs)

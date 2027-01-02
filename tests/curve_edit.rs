@@ -163,7 +163,10 @@ fn an_equal_power_segment_is_a_quarter_sine() {
     };
     for ms in [0, 125, 500, 875, 1000] {
         let turn = ms as f64 / 1000.0 * std::f64::consts::FRAC_PI_2;
-        let (up, down) = (sample(&ramp(0.0, 1.0), at(ms)), sample(&ramp(1.0, 0.0), at(ms)));
+        let (up, down) = (
+            sample(&ramp(0.0, 1.0), at(ms)),
+            sample(&ramp(1.0, 0.0), at(ms)),
+        );
         near(up, turn.sin(), 1e-12);
         near(down, turn.cos(), 1e-12);
         near(up * up + down * down, 1.0, 1e-12);

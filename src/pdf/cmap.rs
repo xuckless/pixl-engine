@@ -441,7 +441,11 @@ mod tests {
             ("UniKS-UTF8-H", &[0xED, 0x95, 0x9C], '한'),
             ("UniCNS-UTF32-H", &[0, 0, 0x4E, 0x2D], '中'),
         ] {
-            assert_eq!(Utf::of_cmap(name).and_then(|u| u.character(code)), Some(c), "{name}");
+            assert_eq!(
+                Utf::of_cmap(name).and_then(|u| u.character(code)),
+                Some(c),
+                "{name}"
+            );
         }
         assert_eq!(Utf::of_cmap("90ms-RKSJ-H"), None);
         Ok(())

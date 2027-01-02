@@ -497,7 +497,11 @@ pub fn with_accuracy(doc: &str, db: &Value) -> Result<String, String> {
     }
     table += "\n| Not held | First miss of the bar |\n|---|---|\n";
     for body in list(db, "not_held")? {
-        table += &format!("| {} | {} |\n", word(&body, "camera")?, word(&body, "reason")?);
+        table += &format!(
+            "| {} | {} |\n",
+            word(&body, "camera")?,
+            word(&body, "reason")?
+        );
     }
     let (head, rest) = doc
         .split_once(TABLE.0)
@@ -514,9 +518,7 @@ mod tests {
 
     #[test]
     fn the_accuracy_tables_hold_the_databases_figures() {
-        let fit = |light: &str, mean: f64, p95: f64| {
-            json!({ "light": light, "fit": { "held_out_mean": mean, "held_out_p95": p95 } })
-        };
+        let fit = |light: &str, mean: f64, p95: f64| json!({ "light": light, "fit": { "held_out_mean": mean, "held_out_p95": p95 } });
         let db = json!({
             "cameras": [
                 { "camera": "Aa 1", "names": [], "led_b5": null,

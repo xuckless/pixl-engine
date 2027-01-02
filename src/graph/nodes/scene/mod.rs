@@ -40,8 +40,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::transform3::IDENTITY;
 use self::scene_shadow::ShadowRole;
+use super::transform3::IDENTITY;
 use crate::error::PixlError;
 use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, SceneContent, SceneMaps, SceneMaterial,

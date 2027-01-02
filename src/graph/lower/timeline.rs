@@ -534,8 +534,7 @@ fn lower_audio(
                 );
             }
             if clip.fade_in.is_some() || clip.fade_out.is_some() {
-                let mut ramps =
-                    fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out);
+                let mut ramps = fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out);
                 let shaped = match clip.fade_shape {
                     FadeShape::Linear => Interp::Linear,
                     FadeShape::EqualPower => Interp::EqualPower,

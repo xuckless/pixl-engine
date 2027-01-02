@@ -71,12 +71,8 @@ const BOXES: [[u8; 256]; 2] = {
         } else {
             power[(255 - log[x]) % 255]
         };
-        let s = b
-            ^ b.rotate_left(1)
-            ^ b.rotate_left(2)
-            ^ b.rotate_left(3)
-            ^ b.rotate_left(4)
-            ^ 0x63;
+        let s =
+            b ^ b.rotate_left(1) ^ b.rotate_left(2) ^ b.rotate_left(3) ^ b.rotate_left(4) ^ 0x63;
         boxes[0][x] = s;
         boxes[1][s as usize] = x as u8;
         x += 1;

@@ -4175,7 +4175,10 @@ impl<'a> Imp<'a> {
             }
             self.note_unread(c, &props);
             if props.filter().is_some() {
-                let msg = format!("{}: a filter on part of a text is not imported", self.desc(c));
+                let msg = format!(
+                    "{}: a filter on part of a text is not imported",
+                    self.desc(c)
+                );
                 self.note(msg);
             }
             self.note_positions(c, idx);

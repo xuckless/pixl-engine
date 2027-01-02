@@ -2178,7 +2178,12 @@ fn device_materials(
                 metallic,
                 roughness,
                 emissive,
-            } => (if m.receives { 1 } else { 2 }, metallic, roughness, emissive),
+            } => (
+                if m.receives { 1 } else { 2 },
+                metallic,
+                roughness,
+                emissive,
+            ),
         };
         let mut record = Vec::with_capacity(MATERIAL_WORDS);
         record.extend(m.base.map(f32::to_bits));

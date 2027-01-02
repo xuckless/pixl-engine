@@ -216,6 +216,7 @@ pub use analyze::{
 };
 pub use anim::{BezierCurve, BezierKey};
 pub use cancel::Cancel;
+pub use color::camera_log::{CameraLog, LogC3Ei};
 pub use color::grade::{
     AddColour, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
     ChannelMixer, ChromaGrain, ClampedSamples, ColourFamily, ColourGrade, Curve, CurvePoint,

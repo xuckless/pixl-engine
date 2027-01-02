@@ -555,7 +555,10 @@ mod tests {
         let (key, held) = entries(c);
         let stream = |num: u32, dict: &str, data: Vec<u8>| {
             let head = format!("<<{dict}/Length {}>>stream\n", data.len());
-            (num, [head.into_bytes(), data, b"\nendstream".to_vec()].concat())
+            (
+                num,
+                [head.into_bytes(), data, b"\nendstream".to_vec()].concat(),
+            )
         };
         let text = |num: u32, s: &[u8]| {
             seal(c, &key, num, s)
@@ -607,7 +610,8 @@ mod tests {
             out.extend_from_slice(body);
             out.extend_from_slice(b"\nendobj\n");
         }
-        let trailer = "trailer<</Root 1 0 R/Encrypt 6 0 R/ID[<03030303030303030303030303030303><00>]>>\n";
+        let trailer =
+            "trailer<</Root 1 0 R/Encrypt 6 0 R/ID[<03030303030303030303030303030303><00>]>>\n";
         if table {
             let start = out.len();
             out.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \n");
@@ -666,7 +670,8 @@ mod tests {
             let name = format!("V{} R{} {:?} {}", c.v, c.r, c.method, c.metadata);
             for table in [false, true] {
                 let bytes = file(&c, table);
-                for (password, access) in [(c.user.0, PdfAccess::User), (c.owner.0, PdfAccess::Owner)]
+                for (password, access) in
+                    [(c.user.0, PdfAccess::User), (c.owner.0, PdfAccess::Owner)]
                 {
                     let mut f = PdfFile::open_with(&bytes, Some(password))?;
                     assert_eq!(f.repaired, !table, "{name}");

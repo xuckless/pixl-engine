@@ -121,10 +121,18 @@ fn moving(c: &Camera, field: &str) -> Result<[Option<Curve>; 9], PixlError> {
     let one = |t: &Track<f32>, name: &str| {
         curve_from_track(t, |v: &f32| f64::from(*v), &format!("{field}.{name}"))
     };
-    out[0] = a.focal_px.as_ref().map(|t| one(t, "focal_px")).transpose()?;
+    out[0] = a
+        .focal_px
+        .as_ref()
+        .map(|t| one(t, "focal_px"))
+        .transpose()?;
     for k in 0..3 {
         let part = |t: &Track<[f32; 3]>, name: &str| {
-            curve_from_track(t, |v: &[f32; 3]| f64::from(v[k]), &format!("{field}.{name}"))
+            curve_from_track(
+                t,
+                |v: &[f32; 3]| f64::from(v[k]),
+                &format!("{field}.{name}"),
+            )
         };
         out[1 + k] = a
             .position

@@ -170,12 +170,7 @@ fn frame(graph: &Graph, resources: &Resources, at: Time) -> Vec<f32> {
 }
 
 /// `convert` of the same picture under the master, as float samples.
-fn converted(
-    columns: [f64; WIDTH as usize],
-    ceiling: Ceiling,
-    peak: f32,
-    reach: f32,
-) -> Vec<f32> {
+fn converted(columns: [f64; WIDTH as usize], ceiling: Ceiling, peak: f32, reach: f32) -> Vec<f32> {
     let done = convert(ConvertRequest {
         source: Source::Bytes(png_file(columns)),
         sink: Sink::Bytes,
@@ -268,7 +263,10 @@ fn no_master_stated_is_the_graph_as_it_was() {
     let got = frame(&graph, &resources, second(0));
     for (i, v) in got.chunks_exact(3).take(WIDTH as usize).enumerate() {
         let want = pq_nits(pq_code(RAMP[i])) / WHITE;
-        assert!((f64::from(v[0]) - want).abs() <= 2e-3 * want, "{v:?} {want}");
+        assert!(
+            (f64::from(v[0]) - want).abs() <= 2e-3 * want,
+            "{v:?} {want}"
+        );
     }
 }
 
@@ -313,7 +311,10 @@ fn the_measured_light_of_a_ramp_is_its_value() {
     let want_fall = mean(RAMP).max(mean(low));
     let near = |got: f32, want: f64| (f64::from(got) - want).abs() <= 2e-3 * want;
     assert!(near(light.max_cll_nits, want_cll), "{light:?} {want_cll}");
-    assert!(near(light.max_fall_nits, want_fall), "{light:?} {want_fall}");
+    assert!(
+        near(light.max_fall_nits, want_fall),
+        "{light:?} {want_fall}"
+    );
     match pass(Vec::new()) {
         Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "times"),
         other => panic!("{other:?}"),
@@ -330,7 +331,11 @@ fn a_master_is_refused_by_field() {
     };
     for (stated, output, field) in [
         (ok, "sound", "output"),
-        (master(0.0, GraphMasterOut::Sdr), "image", "master.peak_nits"),
+        (
+            master(0.0, GraphMasterOut::Sdr),
+            "image",
+            "master.peak_nits",
+        ),
         (GraphMaster { reach: 0.5, ..ok }, "image", "master.reach"),
         (master(1000.0, low), "image", "master.out.ceiling"),
         (

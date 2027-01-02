@@ -825,8 +825,7 @@ fn from_comp_call(request: Json, _: &Objects) -> Answer {
 
 fn from_timeline_call(request: Json, _: &Objects) -> Answer {
     let r: TimelineAsk = read(request)?;
-    let graph =
-        graph_from_timeline_with(&r.timeline, r.namespace, r.audio, r.master.as_ref())?;
+    let graph = graph_from_timeline_with(&r.timeline, r.namespace, r.audio, r.master.as_ref())?;
     made("graph", Object::Graph(Arc::new(graph)))
 }
 

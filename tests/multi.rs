@@ -290,6 +290,10 @@ fn a_merge_and_a_stack_say_how_much_of_each_frame_they_used() {
     let flat = drawn(31, 17, 3, |_, _| 0.5);
     let sharp = drawn(31, 17, 3, |x, y| f32::from(u8::from((x + y) % 2 == 0)));
     let report = used(StackedBy::FocusStack(FocusStack {}), &[flat, sharp], 2);
-    let shares: Vec<_> = report.frames.iter().map(|f| (f.weight, f.largest)).collect();
+    let shares: Vec<_> = report
+        .frames
+        .iter()
+        .map(|f| (f.weight, f.largest))
+        .collect();
     assert_eq!(shares, [(0.0, 0.0), (1.0, 1.0)]);
 }

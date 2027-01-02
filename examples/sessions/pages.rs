@@ -8,7 +8,8 @@ use super::*;
 
 use pixl_engine::graph::lower::layered_files::graph_from_psd;
 use pixl_engine::graph::lower::pdf::{
-    graph_from_pdf, DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfImportRequest, PdfLayers, PdfOverprint,
+    DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfImportRequest, PdfLayers, PdfOverprint,
+    graph_from_pdf,
 };
 use pixl_engine::graph::nodes::pipeline::SourceColour;
 use pixl_engine::{

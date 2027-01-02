@@ -83,7 +83,10 @@ pub struct Lighting {
 #[allow(missing_docs)]
 pub enum Light {
     /// Degrees.
-    Distant { azimuth: f32, elevation: f32 },
+    Distant {
+        azimuth: f32,
+        elevation: f32,
+    },
     Point {
         at: [f32; 3],
     },
@@ -341,13 +344,7 @@ const SIDES: [(f64, f64, [f64; 3]); 3] = [
 ];
 
 /// The light on the surface whose height is `src`'s alpha, over `of`.
-pub(crate) fn lit(
-    grid: &Grid,
-    src: &[Px],
-    of: Rect,
-    l: &Lighting,
-    space: FilterSpace,
-) -> Vec<Px> {
+pub(crate) fn lit(grid: &Grid, src: &[Px], of: Rect, l: &Lighting, space: FilterSpace) -> Vec<Px> {
     let colour = l.colour.map(|v| f64::from(from_code(v, space)));
     let height = f64::from(l.surface_scale);
     let step = l.unit.map(f64::from);
@@ -388,9 +385,8 @@ pub(crate) fn lit(
         };
         let normal = normalised([slope(0, across, down), slope(1, down, across), 1.0]);
         let surface = [px + 0.5, py + 0.5, height * alpha(px, py)];
-        let towards = |at: &[f32; 3]| {
-            normalised(std::array::from_fn(|k| f64::from(at[k]) - surface[k]))
-        };
+        let towards =
+            |at: &[f32; 3]| normalised(std::array::from_fn(|k| f64::from(at[k]) - surface[k]));
         let (light, strength) = match &l.light {
             Light::Distant { azimuth, elevation } => {
                 let (a, e) = (

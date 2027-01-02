@@ -314,13 +314,7 @@ impl Imp<'_> {
         Ok(top)
     }
 
-    fn jobs(
-        &mut self,
-        idx: usize,
-        value: &str,
-        style: &Style,
-        aff: Aff,
-    ) -> Result<Vec<Job>, Stop> {
+    fn jobs(&mut self, idx: usize, value: &str, style: &Style, aff: Aff) -> Result<Vec<Job>, Stop> {
         if aff.b != 0.0 || aff.c != 0.0 || aff.a <= 0.0 || aff.d <= 0.0 {
             return Err(not_applied(
                 "filters under a rotation, shear or mirroring are not imported",
@@ -351,13 +345,7 @@ impl Imp<'_> {
     }
 
     /// One CSS filter function, on sRGB code values over the whole canvas.
-    fn function(
-        &self,
-        name: &str,
-        args: &str,
-        style: &Style,
-        aff: Aff,
-    ) -> Result<SvgFilter, Stop> {
+    fn function(&self, name: &str, args: &str, style: &Style, aff: Aff) -> Result<SvgFilter, Stop> {
         let bad = || not_applied(format!("{name}({args}) is not read"));
         let amount = |or: f64| -> Result<f64, Stop> {
             if args.is_empty() {
@@ -457,9 +445,8 @@ impl Imp<'_> {
                     match parse_plain_length(word) {
                         Some(v) => lengths.push(v),
                         None if colour.is_none() => {
-                            colour = Some(
-                                parse_colour_plain(word, Some(style.color)).ok_or_else(bad)?,
-                            );
+                            colour =
+                                Some(parse_colour_plain(word, Some(style.color)).ok_or_else(bad)?);
                         }
                         None => return Err(bad()),
                     }
@@ -547,29 +534,33 @@ impl Imp<'_> {
         let mut images = Vec::new();
         for prim in drawn.map_or(Vec::new(), |d| self.children_of(d)) {
             let name = self.name_of(prim).to_string();
-            if matches!(name.as_str(), "title" | "desc" | "metadata" | "animate" | "set") {
+            if matches!(
+                name.as_str(),
+                "title" | "desc" | "metadata" | "animate" | "set"
+            ) {
                 continue;
             }
             self.tick()?;
             self.spend(self.weight_of(prim))?;
             let last = results.len().checked_sub(1);
-            let read = |this: &Self, node: usize, attr: &str| -> Result<(FilterIn, Option<BBox>), Stop> {
-                let of = |k: usize| (FilterIn::Step(results[k].0), Some(results[k].1));
-                let stated = this.attr(node, attr);
-                Ok(match stated.as_deref().map(str::trim) {
-                    Some("SourceGraphic") => (FilterIn::Source, None),
-                    Some("SourceAlpha") => (FilterIn::SourceAlpha, None),
-                    Some(
-                        other @ ("BackgroundImage" | "BackgroundAlpha" | "FillPaint"
-                        | "StrokePaint"),
-                    ) => return Err(not_applied(format!("the input {other} is not imported"))),
-                    // A name no primitive before gives is as none stated.
-                    other => other
-                        .and_then(|n| named.get(n).copied())
-                        .or(last)
-                        .map_or((FilterIn::Source, None), of),
-                })
-            };
+            let read =
+                |this: &Self, node: usize, attr: &str| -> Result<(FilterIn, Option<BBox>), Stop> {
+                    let of = |k: usize| (FilterIn::Step(results[k].0), Some(results[k].1));
+                    let stated = this.attr(node, attr);
+                    Ok(match stated.as_deref().map(str::trim) {
+                        Some("SourceGraphic") => (FilterIn::Source, None),
+                        Some("SourceAlpha") => (FilterIn::SourceAlpha, None),
+                        Some(
+                            other @ ("BackgroundImage" | "BackgroundAlpha" | "FillPaint"
+                            | "StrokePaint"),
+                        ) => return Err(not_applied(format!("the input {other} is not imported"))),
+                        // A name no primitive before gives is as none stated.
+                        other => other
+                            .and_then(|n| named.get(n).copied())
+                            .or(last)
+                            .map_or((FilterIn::Source, None), of),
+                    })
+                };
             let reads: Vec<(FilterIn, Option<BBox>)> = match name.as_str() {
                 "feFlood" | "feImage" | "feTurbulence" => Vec::new(),
                 "feMerge" => self
@@ -581,9 +572,16 @@ impl Imp<'_> {
                 "feBlend" | "feComposite" | "feDisplacementMap" => {
                     vec![read(self, prim, "in")?, read(self, prim, "in2")?]
                 }
-                "feOffset" | "feGaussianBlur" | "feDropShadow" | "feColorMatrix"
-                | "feComponentTransfer" | "feMorphology" | "feTile" | "feConvolveMatrix"
-                | "feDiffuseLighting" | "feSpecularLighting" => {
+                "feOffset"
+                | "feGaussianBlur"
+                | "feDropShadow"
+                | "feColorMatrix"
+                | "feComponentTransfer"
+                | "feMorphology"
+                | "feTile"
+                | "feConvolveMatrix"
+                | "feDiffuseLighting"
+                | "feSpecularLighting" => {
                     vec![read(self, prim, "in")?]
                 }
                 other => return Err(not_applied(format!("<{other}> is not a filter primitive"))),
@@ -833,7 +831,9 @@ impl Imp<'_> {
         match parse_numbers(&v)[..] {
             [a] => Ok([a; 2]),
             [a, b] => Ok([a, b]),
-            _ => Err(not_applied(format!("{name} `{v}` is not one or two numbers"))),
+            _ => Err(not_applied(format!(
+                "{name} `{v}` is not one or two numbers"
+            ))),
         }
     }
 
@@ -877,7 +877,9 @@ impl Imp<'_> {
     }
 
     fn colour_matrix(&self, idx: usize) -> Result<[f32; 20], Stop> {
-        let kind = self.attr(idx, "type").unwrap_or_else(|| "matrix".to_string());
+        let kind = self
+            .attr(idx, "type")
+            .unwrap_or_else(|| "matrix".to_string());
         Ok(match kind.trim() {
             "matrix" => {
                 let mut identity = [0.0; 20];
@@ -893,7 +895,11 @@ impl Imp<'_> {
                 m[15..18].copy_from_slice(&[0.2125, 0.7154, 0.0721]);
                 m
             }
-            other => return Err(not_applied(format!("feColorMatrix type `{other}` is not read"))),
+            other => {
+                return Err(not_applied(format!(
+                    "feColorMatrix type `{other}` is not read"
+                )));
+            }
         })
     }
 
@@ -1003,11 +1009,14 @@ impl Imp<'_> {
             return Err(not_applied("the lighting has no light source"));
         };
         self.spend(self.weight_of(source))?;
-        let one = |name: &str, or: f64| -> Result<f64, Stop> {
-            Ok(self.numbers(source, name, [or])?[0])
-        };
+        let one =
+            |name: &str, or: f64| -> Result<f64, Stop> { Ok(self.numbers(source, name, [or])?[0]) };
         let at = |names: [&str; 3]| -> Result<[f32; 3], Stop> {
-            Ok(units.point([one(names[0], 0.0)?, one(names[1], 0.0)?, one(names[2], 0.0)?]))
+            Ok(units.point([
+                one(names[0], 0.0)?,
+                one(names[1], 0.0)?,
+                one(names[2], 0.0)?,
+            ]))
         };
         let light = match self.name_of(source) {
             "feDistantLight" => Light::Distant {
@@ -1052,7 +1061,11 @@ impl Imp<'_> {
         }
         let how = self.attr(idx, "preserveAspectRatio").unwrap_or_default();
         let from = [0.0, 0.0, f64::from(iw), f64::from(ih)];
-        let whole = aff.then(fit(from, [area.lo[0], area.lo[1], area.w(), area.h()], &how));
+        let whole = aff.then(fit(
+            from,
+            [area.lo[0], area.lo[1], area.w(), area.h()],
+            &how,
+        ));
         let offset = whole.apply([0.0, 0.0]);
         if ![offset[0], offset[1], whole.a, whole.d]
             .iter()

@@ -220,7 +220,7 @@ impl CameraLog {
                 let span = (1023.0 - 95.0) / 1023.0;
                 let black = 95.0 / 1023.0;
                 let low = -14.0 * black / span;
-                let s = 7.0 * LN_2 * (7.0 + low).exp2() / (a * span);
+                let s = 7.0 * LN_2 * f64::exp2(7.0 + low) / (a * span);
                 let t = ((low + 6.0).exp2() - 64.0) / a;
                 Shape {
                     a,

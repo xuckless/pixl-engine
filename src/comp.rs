@@ -760,8 +760,7 @@ where
     if tr.keys.is_empty() {
         return Err(invalid(
             field,
-            "an animated track needs at least one key — state Constant for a fixed value"
-                .into(),
+            "an animated track needs at least one key — state Constant for a fixed value".into(),
         ));
     }
     for (i, k) in tr.keys.iter().enumerate() {

@@ -251,7 +251,11 @@ fn field(
     let mut parent = false;
     if let Some(Object::Array(kids)) = file.get_key(&d, "Kids")? {
         for kid in kids.iter().take(MAX_FIELDS) {
-            if file.resolve(kid)?.dict().is_some_and(|k| k.get("T").is_some()) {
+            if file
+                .resolve(kid)?
+                .dict()
+                .is_some_and(|k| k.get("T").is_some())
+            {
                 parent = true;
                 field(file, kid, &own, depth + 1, walk)?;
             }

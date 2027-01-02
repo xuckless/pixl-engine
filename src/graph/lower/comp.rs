@@ -69,11 +69,11 @@ use crate::graph::nodes::{
     composite::Composite,
     constant::Constant,
     crop::Crop,
-    document::path_literal::PathLiteral,
     deep::{
         deep_flatten::DeepFlatten, deep_layer::DeepLayer, deep_merge::DeepMerge,
         deep_shutter::DeepShutter, scene_deep::SceneDeep,
     },
+    document::path_literal::PathLiteral,
     place::Place,
     planes::plane_combine::PlaneCombine,
     planes::plane_invert::PlaneInvert,
@@ -89,9 +89,7 @@ use crate::graph::nodes::{
     time::shutter_integrate::ShutterIntegrate,
     transform3::Transform3,
 };
-use crate::graph::value::{
-    CANVAS_TO_WORLD, DepthOfField, OrthographicDepth, Projection, Shading,
-};
+use crate::graph::value::{CANVAS_TO_WORLD, DepthOfField, OrthographicDepth, Projection, Shading};
 use crate::graph::{ColourState, Graph, NodeKind, Rect, Referred, Uid};
 use crate::request::Resampler;
 use crate::text::layout::{Alignment, LineHeight};
@@ -173,13 +171,10 @@ pub fn graph_from_comp_with(
         ));
     }
     // A thin lens is a scene camera's: `Place` is a pinhole.
-    let lens = options.camera.iter().chain(
-        options
-            .cuts
-            .iter()
-            .flatten()
-            .map(|c| &c.camera),
-    );
+    let lens = options
+        .camera
+        .iter()
+        .chain(options.cuts.iter().flatten().map(|c| &c.camera));
     if comp.ordering == LayerOrdering::Painter
         && lens
             .map(|c| c.depth_of_field)
@@ -1032,10 +1027,9 @@ impl<'a> Lowering<'a> {
         let layer = &self.comp.layers[i];
         let p = self.path(i);
         Ok(match &layer.kind {
-            CompKind::Null
-            | CompKind::Light(_)
-            | CompKind::Mesh(_)
-            | CompKind::Extrude { .. } => None,
+            CompKind::Null | CompKind::Light(_) | CompKind::Mesh(_) | CompKind::Extrude { .. } => {
+                None
+            }
             CompKind::CompRef(name) => {
                 let nested = library.get(name).ok_or_else(|| {
                     PixlError::invalid(

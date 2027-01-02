@@ -279,9 +279,8 @@ fn database(data: &Path, dir: &Path) -> Result<(), String> {
 }
 
 fn accuracy(database: &Path, doc: &Path) -> Result<(), String> {
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
-    };
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     let db = serde_json::from_str(&read(database)?)
         .map_err(|e| format!("{}: {e}", database.display()))?;
     let text = colorfit::database::with_accuracy(&read(doc)?, &db)?;

@@ -8349,13 +8349,7 @@ fn frame_layouts() -> Vec<(&'static str, FrameLayout, PixelColour)> {
         ("r210", FrameLayout::R210 { range: Limited }, video()),
         (
             "y410",
-            yuv(
-                YuvPlanes::Y410,
-                low10,
-                Limited,
-                YuvMatrix::Bt2020,
-                Straight,
-            ),
+            yuv(YuvPlanes::Y410, low10, Limited, YuvMatrix::Bt2020, Straight),
             space(ColourSpaceRef::Rec2020),
         ),
         (
@@ -8442,9 +8436,8 @@ fn codes_of(layout: FrameLayout, bytes: &[u8]) -> (Vec<f32>, f32) {
     let apart = |bits: u8| (((1u32 << bits) as f32) * 1e-4).ceil();
     match sample {
         _ if r210 => {
-            let codes = words().flat_map(|w| {
-                [20, 10, 0].map(|n| ((w.swap_bytes() >> n) & 0x3ff) as f32)
-            });
+            let codes =
+                words().flat_map(|w| [20, 10, 0].map(|n| ((w.swap_bytes() >> n) & 0x3ff) as f32));
             (codes.collect(), 1.0)
         }
         _ if y410 => {

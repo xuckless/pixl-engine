@@ -768,7 +768,10 @@ fn filtered(space: &str, fill: &str, primitives: &str) -> Arc<ImageValue> {
 fn assert_pixels(i: &ImageValue, rows: &[(usize, usize, f32, Option<f32>)], of: &str) {
     for &(x, y, a, grey) in rows {
         let got = alpha(i, x, y);
-        assert!((got - a).abs() < 2e-3, "alpha ({x}, {y}) of {of}: {got}, not {a}");
+        assert!(
+            (got - a).abs() < 2e-3,
+            "alpha ({x}, {y}) of {of}: {got}, not {a}"
+        );
         if let Some(grey) = grey {
             for got in &i.rgb.cpu().unwrap()[(y * 20 + x) * 3..][..3] {
                 assert!(
@@ -795,7 +798,13 @@ fn an_svg_filter_primitive_follows_its_formula() {
             / total
     };
     let blur = |x: i64, y: i64| (inside(x) * inside(y)) as f32;
-    let rows: [(&str, &str, &str, &str, Vec<(usize, usize, f32, Option<f32>)>); 16] = [
+    let rows: [(
+        &str,
+        &str,
+        &str,
+        &str,
+        Vec<(usize, usize, f32, Option<f32>)>,
+    ); 16] = [
         (
             "flood",
             "sRGB",
@@ -1069,10 +1078,7 @@ fn reference_noise(
             let g = gradient[lattice[b]][3];
             x * g[0] + y * g[1]
         };
-        let (sx, sy) = (
-            rx0 * rx0 * (3.0 - 2.0 * rx0),
-            ry0 * ry0 * (3.0 - 2.0 * ry0),
-        );
+        let (sx, sy) = (rx0 * rx0 * (3.0 - 2.0 * rx0), ry0 * ry0 * (3.0 - 2.0 * ry0));
         let (u, v) = (dot(i + y0, rx0, ry0), dot(j + y0, rx1, ry0));
         let top = u + sx * (v - u);
         let (u, v) = (dot(i + y1, rx0, ry1), dot(j + y1, rx1, ry1));

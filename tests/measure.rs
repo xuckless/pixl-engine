@@ -12,14 +12,14 @@
 //! fails the test — it never silently skips.
 
 use pixl_engine::graph::Placement;
+use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
 use pixl_engine::graph::nodes::multi::align_translation::AlignTranslation;
-use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAnalysisKind};
-use pixl_engine::graph::nodes::solid::Solid;
-use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
+use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAnalysisKind};
 use pixl_engine::graph::nodes::pipeline::measure::Measure as MeasureNode;
 use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour};
+use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::*;
 use pixl_engine::*;
 use std::path::PathBuf;
@@ -1144,11 +1144,7 @@ fn a_weights_plane_counts_pixels_by_weight_and_must_fit_the_image() {
     let report = made(graph(100), &[("measure", 4)], None, None).unwrap();
     let stats = stats_of(&report).unwrap();
     assert_eq!(stats.pixels_measured, 2500);
-    assert!(
-        (stats.luma_mean - 0.5).abs() < 1e-5,
-        "{}",
-        stats.luma_mean
-    );
+    assert!((stats.luma_mean - 0.5).abs() < 1e-5, "{}", stats.luma_mean);
     match made(graph(50), &[("measure", 4)], None, None).map_err(bare_error) {
         Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "inputs"),
         other => panic!("{other:?}"),

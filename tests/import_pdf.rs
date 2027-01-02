@@ -8,7 +8,9 @@ mod import;
 
 use import::{alpha, picture};
 use pixl_engine::graph::lower::pdf::{
-    graph_from_pdf, DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfFieldKind, PdfFieldValue, PdfFontAsked, PdfFontFile, PdfGlyphsBy, PdfImportReport, PdfImportRequest, PdfLayers, PdfOverprint,
+    DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfFieldKind, PdfFieldValue, PdfFontAsked,
+    PdfFontFile, PdfGlyphsBy, PdfImportReport, PdfImportRequest, PdfLayers, PdfOverprint,
+    graph_from_pdf,
 };
 use pixl_engine::graph::{ImageValue, Resources, Uid};
 use pixl_engine::{FontFormat, Resampler, Source, Time};
@@ -1085,20 +1087,19 @@ fn dictionary(n: u32, entries: &str) -> String {
 #[test]
 fn a_pdf_annotation_is_drawn_from_its_appearance() {
     let form = "/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[0 1 -1 0 0 0]";
-    let objects = [
-        stream(10, form, "0 0 5 10 re f"),
-        stream(11, form, ""),
-    ];
-    let annot = |more: &str| {
-        format!("/Annots[<</Subtype/Stamp/Rect[2 2 18 10]{more}>>]")
-    };
+    let objects = [stream(10, form, "0 0 5 10 re f"), stream(11, form, "")];
+    let annot = |more: &str| format!("/Annots[<</Subtype/Stamp/Rect[2 2 18 10]{more}>>]");
     for (more, painted, why) in [
         ("/AP<</N 10 0 R>>", true, None),
         ("/AP<</N<</On 10 0 R/Off 11 0 R>>>>/AS/On", true, None),
         ("/AP<</N<</On 10 0 R/Off 11 0 R>>>>/AS/Off", false, None),
         ("/AP<</N 10 0 R>>/F 2", false, Some("hidden")),
         ("/AP<</N 10 0 R>>/F 32", false, Some("hidden")),
-        ("/AP<</N<</On 10 0 R>>>>/AS/Off", false, Some("for its state")),
+        (
+            "/AP<</N<</On 10 0 R>>>>/AS/Off",
+            false,
+            Some("for its state"),
+        ),
         ("", false, Some("no appearance")),
     ] {
         let mut asked = request(with_page(&annot(more), &objects));
@@ -1112,7 +1113,11 @@ fn a_pdf_annotation_is_drawn_from_its_appearance() {
         let i = rendered(report);
         let want = if painted { 1.0 } else { 0.0 };
         // Inside the painted half, and in the rectangle above it.
-        assert_eq!((alpha(&i, 10, 15), alpha(&i, 10, 11)), (want, 0.0), "{more}");
+        assert_eq!(
+            (alpha(&i, 10, 15), alpha(&i, 10, 11)),
+            (want, 0.0),
+            "{more}"
+        );
     }
     let left = imported(with_page(&annot("/AP<</N 10 0 R>>"), &objects));
     assert!(left.pages[0].skipped[0].contains("/Annots"));
@@ -1261,4 +1266,3 @@ fn a_pdf_composite_font_reads_named_cmaps() {
     let skipped = unnamed.pages[0].skipped.join("; ");
     assert!(skipped.contains("UniGB-UTF16-H"), "{skipped}");
 }
-

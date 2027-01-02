@@ -223,9 +223,14 @@ pub struct Convolve {
 #[allow(missing_docs)]
 pub enum FilterOp {
     /// `feFlood`: straight sRGB code values and alpha.
-    Flood { colour: [f32; 4] },
+    Flood {
+        colour: [f32; 4],
+    },
     /// `feOffset`, by pixels; bilinear between them.
-    Offset { input: FilterIn, by: [f32; 2] },
+    Offset {
+        input: FilterIn,
+        by: [f32; 2],
+    },
     /// `feBlend` of `input` (`in`) on `under` (`in2`).
     Blend {
         input: FilterIn,
@@ -239,9 +244,14 @@ pub enum FilterOp {
         operator: FilterOperator,
     },
     /// `feMerge`: each over those before it.
-    Merge { inputs: Vec<FilterIn> },
+    Merge {
+        inputs: Vec<FilterIn>,
+    },
     /// `feColorMatrix`: four rows of five on unpremultiplied RGBA.
-    ColourMatrix { input: FilterIn, matrix: [f32; 20] },
+    ColourMatrix {
+        input: FilterIn,
+        matrix: [f32; 20],
+    },
     /// `feComponentTransfer`: R, G, B, A.
     Transfer {
         input: FilterIn,
@@ -262,9 +272,13 @@ pub enum FilterOp {
         radius: [f32; 2],
     },
     /// `feTile`: the input's rectangle repeated.
-    Tile { input: FilterIn },
+    Tile {
+        input: FilterIn,
+    },
     /// `feImage`: the `image` input of this place among them.
-    Image { image: u32 },
+    Image {
+        image: u32,
+    },
     /// `feDisplacementMap`: `input` read at `x + scale·(map − ½)`, the map's
     /// channel unpremultiplied in this step's space; `input` keeps its own.
     Displacement {
@@ -462,17 +476,23 @@ impl Grid<'_> {
         let w = rect.width as usize;
         let mut out = vec![[0.0f32; 4]; rect.pixels()];
         if w > 0 {
-            par::for_each_run_min(&mut out, w, par::min_rows(w * 4), self.threads, |y0, rows| {
-                for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                    if cancel.requested() {
-                        return;
+            par::for_each_run_min(
+                &mut out,
+                w,
+                par::min_rows(w * 4),
+                self.threads,
+                |y0, rows| {
+                    for (r, row) in rows.chunks_exact_mut(w).enumerate() {
+                        if cancel.requested() {
+                            return;
+                        }
+                        let y = rect.y + (y0 + r) as i64;
+                        for (x, px) in row.iter_mut().enumerate() {
+                            *px = f(rect.x + x as i64, y);
+                        }
                     }
-                    let y = rect.y + (y0 + r) as i64;
-                    for (x, px) in row.iter_mut().enumerate() {
-                        *px = f(rect.x + x as i64, y);
-                    }
-                }
-            });
+                },
+            );
         }
         out
     }
@@ -540,7 +560,7 @@ fn straight([r, g, b, a]: Px) -> Px {
 
 /// A NaN is 0.
 pub(crate) fn unit(v: f32) -> f32 {
-    v.max(0.0).min(1.0)
+    if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
 /// Straight values, held to `0..=1`, premultiplied.
@@ -801,13 +821,7 @@ fn blurred(
 }
 
 /// The least or most of `2r + 1` pixels along one axis, a channel at a time.
-fn extreme(
-    grid: &Grid,
-    src: &[Px],
-    operator: Morphology,
-    r: i64,
-    step: (i64, i64),
-) -> Vec<Px> {
+fn extreme(grid: &Grid, src: &[Px], operator: Morphology, r: i64, step: (i64, i64)) -> Vec<Px> {
     let pick: fn(f32, f32) -> f32 = match operator {
         Morphology::Erode => f32::min,
         Morphology::Dilate => f32::max,
@@ -948,12 +962,12 @@ impl SvgFilter {
             cx.cancel.check(&cx.field)?;
             let mut space = step.space;
             let r = grid.rect;
-            let at = move |x: i64, y: i64| {
-                (y - r.y) as usize * r.width as usize + (x - r.x) as usize
-            };
+            let at =
+                move |x: i64, y: i64| (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
             let mut out = match &step.op {
                 FilterOp::Flood { colour } => {
-                    let [cr, cg, cb] = [colour[0], colour[1], colour[2]].map(|v| from_code(v, space));
+                    let [cr, cg, cb] =
+                        [colour[0], colour[1], colour[2]].map(|v| from_code(v, space));
                     let px = premultiplied([cr, cg, cb, colour[3]]);
                     grid.paint(|_, _| px)
                 }
@@ -1078,9 +1092,7 @@ impl SvgFilter {
                     let src = results.read(&grid, *input, space)?;
                     convolved(&grid, &src, rect_of(*input), convolve)
                 }
-                FilterOp::Turbulence(t) => {
-                    svg_light::turbulence(&grid, t, pixels(step.rect))
-                }
+                FilterOp::Turbulence(t) => svg_light::turbulence(&grid, t, pixels(step.rect)),
                 FilterOp::Lighting { input, lighting } => {
                     let src = results.read(&grid, *input, space)?;
                     let of = pixels(step.rect).intersect(grid.rect);
@@ -1215,8 +1227,7 @@ impl Op for SvgFilter {
         };
         let made = grid.paint(|x, y| {
             // The region's samples, clear outside it.
-            let inside =
-                x >= whole.x && x < whole.right() && y >= whole.y && y < whole.bottom();
+            let inside = x >= whole.x && x < whole.right() && y >= whole.y && y < whole.bottom();
             let px = if inside {
                 buf[(y - whole.y) as usize * whole.width as usize + (x - whole.x) as usize]
             } else {
@@ -1242,4 +1253,3 @@ impl Op for SvgFilter {
         ))))
     }
 }
-
