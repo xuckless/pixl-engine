@@ -16,6 +16,7 @@ use crate::error::PixlError;
 use crate::par;
 use crate::request::Depth;
 
+pub(crate) mod cull;
 pub(crate) mod scopes;
 pub use scopes::{ScopeReport, ScopeSpec};
 

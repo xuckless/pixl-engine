@@ -807,7 +807,7 @@ whole sensor (LibRaw's unpack has no window).
 | `InspectPlane` | image → Plane (Weight) | inspect (`Headroom { stops }`, `GamutWarning {…}`) | per pixel | yes | `Inspect::Headroom`, `GamutWarning` |
 | `GradeProbe` | image → Plane (Coverage, Key) | stages, plane (`Group { group }`, `Qualifier { qualifier }`) | the grade's reach | yes | `Inspect::GroupMask`, `QualifierKey`, the grade probe |
 | `PlaneImage` | plane → Image | — | per pixel | yes | a plane shown beside the render |
-| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image |
+| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`, `Focus { band }`, `MotionBlur { max_length }`, `LookAlike`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image; the culling measures ([below](#culling-measures)) |
 | `PromptSegment` | embedding → Measurement(`PromptSegmentReport`) | request | Whole | no | `segment_prompt` |
 | `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
 | `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
@@ -923,6 +923,34 @@ refused by the second's `name`.
 Components are `Graph`s; an instance is a `Subgraph` node, overrides are
 `Edit`s on its inner graph (`ProjectFile`/`Page` I/O is not migrated). Variants
 are separate component graphs or a `Switch`; slots are `SubgraphInput`s.
+
+### Culling measures
+
+`ImageAnalysis`'s `Focus`, `MotionBlur` and `LookAlike` (`src/analyze/cull.rs`)
+are numbers of one luma plane, BT.709's weights on the sRGB-encoded values of
+the frame (whole, SDR, at the canvas origin, as every analysis reads it). None
+holds a threshold: the caller says what is sharp, blurred or alike.
+
+- **`Focus { band: [fine, coarse] }`** → `FocusReport`: the variance of the
+  4-neighbour Laplacian over the pixels with four neighbours, and the mean
+  square of `G_fine − G_coarse` (the engine's Gaussian, mirrored edges,
+  `0 < fine < coarse <= 100` px). Both rise with contrast and noise too: they
+  rank frames of one scene.
+- **`MotionBlur { max_length }`** → `MotionBlurReport`: from **gradients**,
+  not the spectrum. The angle is the direction of least gradient energy
+  (structure tensor), in the grade's `MotionBlur` convention, with its
+  `coherence`; the length is the lag in `1..=max_length` (`2..=500`) where the
+  autocorrelation of the derivative along that direction is lowest (Yitzhaky
+  and Kopeika), with the dip's `depth` (at or below 0: no dip). Limits: one
+  straight, even motion of the whole frame on detail in every direction; a
+  scene's own one-way edges read as motion along them, a repeating pattern puts
+  its period in the length, and under 2 px cannot be told from none. A flat
+  picture has no estimate.
+- **`LookAlike`** → `LookAlikeReport { hash: [u32; 2] }`: the picture averaged
+  by area to 32 × 32, each mean rounded to 2⁻²⁴, their mean taken away, the
+  8 × 8 lowest frequencies of the DCT-II, bit `u + 8·v` set where a
+  coefficient is above the median of the 64. `LookAlikeReport::distance` is the
+  Hamming distance, `0..=64`. A flat picture is all zeros.
 
 ### Multi-still and print nodes (`nodes/multi/`, `nodes/print/`)
 

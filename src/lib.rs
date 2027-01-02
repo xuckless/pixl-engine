@@ -202,6 +202,9 @@ pub use ai::{
     ModelEncoding, ModelIdentity, ModelInput, ModelRan, ModelRef, ModelSpace, OnnxModel,
     SessionSpec, TensorElement, TensorLayout, TensorSpec,
 };
+pub use analyze::cull::{
+    FocusReport, LookAlikeReport, MotionBlurReport, MotionEstimate, MotionLength,
+};
 pub use analyze::scopes::{
     ChromaticityReport, ChromaticitySpec, ScopeReport, ScopeSpec, VectorscopeReport,
     VectorscopeSpec, WaveformPlanes, WaveformReport, WaveformSpec,
