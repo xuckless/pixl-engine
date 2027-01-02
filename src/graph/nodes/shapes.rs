@@ -278,24 +278,37 @@ pub(crate) struct Saw {
     pub(crate) samples: usize,
 }
 
-/// The planes layers are laid on: `under` on `out` (RGB, checked by the
-/// caller), or clear.
+/// The planes layers are laid on: `under` on `out` (its channels checked by
+/// the caller), or clear RGB. Nothing else holding what is cut to `out`, its
+/// buffers are the planes, not copied.
 pub(crate) fn planes(
-    under: Option<&Arc<ImageValue>>,
+    under: Option<Arc<ImageValue>>,
     out: Rect,
     threads: &par::Threads,
+    field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
     let n = out.pixels();
-    Ok(match under {
-        Some(u) => {
-            let u = ImageValue::cut_on(u, out, threads)?;
-            let alpha = match &u.alpha {
+    let Some(under) = under else {
+        return Ok((vec![0.0; n * 3], vec![0.0; n]));
+    };
+    let cut = ImageValue::cut_on(&under, out, threads)?;
+    drop(under);
+    Ok(match Arc::try_unwrap(cut) {
+        Ok(own) => {
+            let host = |p: Pixels| match p {
+                Pixels::Cpu(v) => Ok(v),
+                Pixels::Gpu(_) => Err(PixlError::invariant(field, "a canvas on a device")),
+            };
+            let alpha = own.alpha.map(host).transpose()?;
+            (host(own.rgb)?, alpha.unwrap_or_else(|| vec![1.0; n]))
+        }
+        Err(held) => {
+            let alpha = match &held.alpha {
                 Some(a) => copy_on(a.cpu()?, threads),
                 None => vec![1.0; n],
             };
-            (copy_on(u.rgb.cpu()?, threads), alpha)
+            (copy_on(held.rgb.cpu()?, threads), alpha)
         }
-        None => (vec![0.0; n * 3], vec![0.0; n]),
     })
 }
 
@@ -927,7 +940,7 @@ impl Op for Shapes {
             ));
         }
         let colour = joined_colour(under.map(|u| u.colour), DOCUMENT_COLOUR)?;
-        let (mut rgb, mut alpha) = planes(under, out, &cx.threads)?;
+        let (mut rgb, mut alpha) = planes(under.cloned(), out, &cx.threads, &cx.field)?;
 
         let scale = cx.plan.scale;
         let (cancel, field) = (cx.cancel, cx.field.as_str());
@@ -974,6 +987,37 @@ mod tests {
         width: 290,
         height: 70,
     };
+
+    /// The planes are the picture cut to `out` and padded with clear, whether
+    /// they are its own buffers or copies of them.
+    #[test]
+    fn planes_are_the_picture_cut_or_padded() {
+        let image = || {
+            let rect = Rect::new(2, 1, 5, 4);
+            let rgb = (0..rect.pixels() * 3).map(|i| i as f32).collect();
+            Arc::new(ImageValue::new(
+                rect,
+                3,
+                Pixels::Cpu(rgb),
+                None,
+                DOCUMENT_COLOUR,
+            ))
+        };
+        let threads = par::Threads::Scoped(2);
+        for out in [Rect::new(2, 1, 5, 4), Rect::new(0, 0, 9, 7), Rect::new(3, 2, 2, 2)] {
+            let want = ImageValue::cut(&image(), out).expect("cut");
+            let held = image();
+            for under in [image(), held.clone()] {
+                let (rgb, alpha) = planes(Some(under), out, &threads, "shapes").expect("planes");
+                assert_eq!(rgb, want.rgb.cpu().expect("host"), "{out:?}");
+                let there = match &want.alpha {
+                    Some(a) => a.cpu().expect("host").to_vec(),
+                    None => vec![1.0; out.pixels()],
+                };
+                assert_eq!(alpha, there, "{out:?}");
+            }
+        }
+    }
 
     /// Numbers in `0..1`, the same every run.
     fn dice(mut state: u64) -> impl FnMut() -> f32 {

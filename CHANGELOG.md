@@ -11,6 +11,9 @@
   sRGB and linear light and the result are worked once a run of equal pixels,
   the result is written straight into the picture, and an offset by whole
   pixels copies rows. The same bits.
+* **Fewer canvases copied on the CPU.** A picture cut or padded for a layer to
+  be laid on is no longer copied a second time, and a `Composite` by itself
+  writes its alpha where it lies. The same bits.
 * **A placed picture is quicker on the CPU.** A `Place` that only scales,
   flips, shifts or turns by quarters makes its resampling weights once a column
   and a row, and sums each source row once. The same bits.

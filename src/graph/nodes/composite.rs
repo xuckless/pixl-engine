@@ -16,11 +16,12 @@
 //! picture it was given (`grade_run::composite`), colour only, the alpha the
 //! under's.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use super::grade_ops::hdr_scale;
+use super::shapes::planes;
 use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
 use crate::color::grade_run;
 use crate::error::PixlError;
@@ -367,47 +368,36 @@ impl Op for Composite {
                 None => w,
             }
         };
-        let below = under
-            .map(|u| ImageValue::cut_on(u, out, &cx.threads))
-            .transpose()?;
-        // `ab` is the under's alpha, or `bare` where it has no plane.
-        let (mut rgb, ab, bare) = match &below {
-            Some(u) => (
-                copy_on(u.rgb.cpu()?, &cx.threads),
-                u.alpha.as_ref().map(Pixels::cpu).transpose()?,
-                1.0,
-            ),
-            None => (vec![0.0; n * ch_n], None, 0.0),
+        // The canvas: `under` on `out`, its alpha laid over in place.
+        let (mut rgb, mut alpha) = match under {
+            Some(u) => planes(Some(u.clone()), out, &cx.threads, &cx.field)?,
+            None => (vec![0.0; n * ch_n], vec![0.0; n]),
         };
         let plan = grade_run::plan_blend(&self.blend, "blend", ch == 1, hdr_scale(&colour))?;
         let blended = grade_run::blended(&plan, &rgb, src, ch, cx.threads.workers())?;
         let b: &[f32] = &blended;
-        let alpha: Vec<f32> = par::map_runs_min(
-            &mut rgb,
-            ch_n,
-            par::MIN_UNITS_PER_RUN,
-            &cx.threads,
-            |first, run| {
-                let mut a_run = Vec::with_capacity(run.len() / ch_n);
-                for (i, px) in run.chunks_exact_mut(ch_n).enumerate() {
-                    let k = first + i;
-                    let (s, ab) = (weight(k), ab.map_or(bare, |a| a[k]));
-                    let at = k * ch_n..(k + 1) * ch_n;
-                    a_run.push(lay_over(px, &src[at.clone()], &b[at], s, ab));
-                }
-                a_run
-            },
-        )
-        .concat();
+        const RUN: usize = par::MIN_UNITS_PER_RUN;
+        let runs: Vec<_> = rgb
+            .chunks_mut(RUN * ch_n)
+            .zip(alpha.chunks_mut(RUN))
+            .map(Mutex::new)
+            .enumerate()
+            .collect();
+        par::map_shared(&runs, n, RUN, &cx.threads, |(run, held), _: &mut (), _| {
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            let (rgb, alpha) = &mut *held;
+            for (i, (px, a)) in rgb.chunks_exact_mut(ch_n).zip(alpha.iter_mut()).enumerate() {
+                let k = run * RUN + i;
+                let at = k * ch_n..(k + 1) * ch_n;
+                *a = lay_over(px, &src[at.clone()], &b[at], weight(k), *a);
+            }
+        });
+        drop(runs);
         let (rgb, alpha) = match under {
             Some(u) if out != whole => {
-                let u = ImageValue::cut_on(u, whole, &cx.threads)?;
-                let mut all = copy_on(u.rgb.cpu()?, &cx.threads);
+                let (mut all, mut all_alpha) =
+                    planes(Some(u.clone()), whole, &cx.threads, &cx.field)?;
                 copy_overlap_on(&rgb, out, &mut all, whole, ch_n, &cx.threads);
-                let mut all_alpha = match &u.alpha {
-                    Some(a) => copy_on(a.cpu()?, &cx.threads),
-                    None => vec![1.0; whole.pixels()],
-                };
                 copy_overlap_on(&alpha, out, &mut all_alpha, whole, 1, &cx.threads);
                 (all, all_alpha)
             }

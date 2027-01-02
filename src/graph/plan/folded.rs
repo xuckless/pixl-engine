@@ -57,26 +57,12 @@ fn ground(
     threads: &par::Threads,
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
-    let shared = match base {
-        Some(b) if b.rect == out && within == out => match Arc::try_unwrap(b) {
-            Ok(own) => {
-                let host = |p: Pixels| match p {
-                    Pixels::Cpu(v) => Ok(v),
-                    Pixels::Gpu(_) => Err(PixlError::invariant(field, "a canvas on a device")),
-                };
-                let alpha = own.alpha.map(host).transpose()?;
-                let alpha = alpha.unwrap_or_else(|| vec![1.0; out.pixels()]);
-                return Ok((host(own.rgb)?, alpha));
-            }
-            Err(shared) => Some(shared),
-        },
-        other => other,
-    };
     // What is cut away is clear, whatever `base` holds there.
-    let cut = shared
-        .map(|b| ImageValue::cut_on(&b, within, threads))
-        .transpose()?;
-    planes(cut.as_ref(), out, threads)
+    let cut = match base {
+        Some(b) if within != out => Some(ImageValue::cut_on(&b, within, threads)?),
+        whole => whole,
+    };
+    planes(cut, out, threads, field)
 }
 
 impl<'g> Fold<'_, '_, 'g> {

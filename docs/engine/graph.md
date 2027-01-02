@@ -205,7 +205,8 @@ in it: a driver is made over its whole picture.
 **Folded layers on the CPU** (`plan/folded.rs`). A `Composite` or a `Shapes`
 lays on its chain's one canvas: the picture under is taken from its maker where
 this node is its last reader and nothing of it is cut away, and copied where the
-cache, an output or a pin holds it too. A `Composite`'s `over` that is a
+cache, an output or a pin holds it too. A picture cut or padded for it is the
+canvas, not copied again. A `Composite`'s `over` that is a
 `VectorFill`, a `VectorStroke` (gradient or solid paint; text is a fill of
 `GlyphOutlines`) or a `RampFill` that nothing else reads is not made: it is laid
 from its payload, and its mask with it where that is paths' coverage (an
