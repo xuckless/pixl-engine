@@ -141,7 +141,7 @@ fn graded_frames(mut host: Host, size: [u32; 2]) -> Res<Ready> {
     Ok(Ready {
         step: Box::new(move |i| {
             let moved = set(grade, path, json!(from + 40.0 * by * place(i)));
-            edit_graph(Arc::make_mut(&mut graph), &[moved])?;
+            edit_graph(Arc::make_mut(&mut graph), vec![moved])?;
             host.frame(&graph, played(i), None)
         }),
         cache: Some(cache),

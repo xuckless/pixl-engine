@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use std::borrow::Cow;
 
+use super::named::{self, Names};
 use super::{NodeKind, Op, ParamCurve, PortSpec};
 use crate::error::PixlError;
 
@@ -46,14 +47,13 @@ impl Known {
     }
 }
 
-/// What a render needs of a kind written as JSON.
+/// What a cache key needs of a payload ([`super::named`]).
 pub(crate) struct Written {
-    /// SHA-256 of the JSON.
+    /// SHA-256 of the payload as fed.
     pub(crate) digest: [u8; 32],
-    /// Each string value of the JSON, with its key when it is an object's
-    /// value, sorted and each pair once: what [`super::RenderCache`] looks up
-    /// outside the payload.
-    pub(crate) names: Vec<(Option<String>, String)>,
+    /// Each string value of it, with its key, sorted and each pair once: what
+    /// [`super::RenderCache`] looks up outside the payload.
+    pub(crate) names: Names,
 }
 
 #[cfg(test)]
@@ -63,15 +63,15 @@ thread_local! {
 }
 
 impl Written {
-    fn of(kind: &NodeKind) -> serde_json::Result<Written> {
+    pub(crate) fn of<T: Serialize + ?Sized>(payload: &T) -> serde_json::Result<Written> {
         #[cfg(test)]
         WRITES.set(WRITES.get() + 1);
-        let json = serde_json::to_vec(kind)?;
-        let mut names = json_strings(&json);
+        let mut h = Sha256::new();
+        let mut names = named::feed(&mut h, payload)?;
         names.sort_unstable();
         names.dedup();
         Ok(Written {
-            digest: Sha256::digest(&json).into(),
+            digest: h.finalize().into(),
             names,
         })
     }
@@ -91,32 +91,8 @@ impl Written {
     }
 }
 
-/// Each string value of the compact JSON `json`, with its key when it is an
-/// object's value. Nothing else is built: a payload may hold a whole raster.
-pub(crate) fn json_strings(json: &[u8]) -> Vec<(Option<String>, String)> {
-    let mut each = Vec::new();
-    let mut key = None;
-    let mut i = 0;
-    while let Some(start) = json[i..].iter().position(|b| *b == b'"').map(|p| i + p) {
-        let mut end = start + 1;
-        while end < json.len() && json[end] != b'"' {
-            end += if json[end] == b'\\' { 2 } else { 1 };
-        }
-        let Some(Ok(s)) = json.get(start..=end).map(serde_json::from_slice::<String>) else {
-            break;
-        };
-        if json.get(end + 1) == Some(&b':') {
-            key = Some(s);
-        } else {
-            each.push((key.take(), s));
-        }
-        i = end + 1;
-    }
-    each
-}
-
 impl Kind {
-    /// The written form, made on first use. A failure is returned, not kept.
+    /// What is written of it, made on first use. A failure is returned, not kept.
     pub(crate) fn written(&self) -> serde_json::Result<Arc<Written>> {
         if let Some(w) = self.0.known.written.get() {
             return Ok(w.clone());
@@ -289,13 +265,6 @@ mod tests {
             Value::Scalar(v) => v,
             ref other => panic!("no scalar: {other:?}"),
         }
-    }
-
-    #[test]
-    fn json_strings_are_read_with_their_keys() {
-        let got = json_strings(br#"{"a":["x","y\"z"],"Path":"/p","n":[1,2]}"#);
-        let want = [(Some("a"), "x"), (None, "y\"z"), (Some("Path"), "/p")];
-        assert_eq!(got, want.map(|(k, s)| (k.map(str::to_owned), s.to_owned())));
     }
 
     #[test]

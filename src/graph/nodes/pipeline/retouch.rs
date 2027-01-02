@@ -19,7 +19,7 @@ use super::image_in;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::framing::Window;
-use crate::graph::kind::json_strings;
+use crate::graph::Written;
 use crate::graph::nodes::grade_ops::hdr_scale;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, NodeKey, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
@@ -83,22 +83,25 @@ impl Retouch {
                 keep: None,
             });
         };
-        let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
-            let outside = cache.outside(&json_strings(payload), cx.resources);
+        let key = |kind: &str,
+                   payload: &[u8],
+                   names: &[(Option<String>, String)],
+                   under: &[(usize, NodeKey)]| {
+            let outside = cache.outside(names, cx.resources);
             NodeKey::of(
                 kind, payload, &outside, under, None, cx.scale, cx.span, None, device, None,
             )
         };
-        let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| PixlError::invalid("retouch", e));
-        let space = json(serde_json::to_vec(&(&self.retouch.space, self.channels)))?;
-        let mut last = key("Retouch.space", &space, &[(0, under)]);
+        let named = |v: serde_json::Result<Written>| v.map_err(|e| PixlError::invalid("retouch", e));
+        let space = named(Written::of(&(&self.retouch.space, self.channels)))?;
+        let mut last = key("Retouch.space", &space.digest, &space.names, &[(0, under)]);
         let mut keys = Vec::with_capacity(self.retouch.steps.len());
         for step in &self.retouch.steps {
-            let step = json(serde_json::to_vec(step))?;
-            last = key("Retouch.step", &step, &[(0, last)]);
+            let step = named(Written::of(step))?;
+            last = key("Retouch.step", &step.digest, &step.names, &[(0, last)]);
             keys.push(last);
         }
-        let asked = key("Retouch.asked", field.as_bytes(), &[]);
+        let asked = key("Retouch.asked", field.as_bytes(), &[], &[]);
         let before = cache
             .state(&asked)
             .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());

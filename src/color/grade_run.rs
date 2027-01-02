@@ -33,6 +33,7 @@ use crate::color::{
 };
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::named;
 use crate::graph::value::copy_on;
 use crate::graph::{NodeKey, RenderCache, RenderSpan, Resources};
 use crate::limits::Cap;
@@ -597,7 +598,7 @@ pub(crate) fn measuring(grade: &Grade) -> Result<Option<Vec<Measuring>>, serde_j
             let path = format!("{prefix}.ops[{oi}]");
             if let Some((_, measured_with)) = measured_by(op) {
                 let mut of = before.clone();
-                of.update(serde_json::to_vec(&measured_with)?);
+                named::feed(&mut of, &measured_with)?;
                 out.push(Measuring {
                     path: path.clone(),
                     made_of: of.finalize().into(),
@@ -606,7 +607,7 @@ pub(crate) fn measuring(grade: &Grade) -> Result<Option<Vec<Measuring>>, serde_j
             if let GradeOp::Masked { ops, .. } = op {
                 walk(ops, &path, &mut before.clone(), out)?;
             }
-            before.update(serde_json::to_vec(op)?);
+            named::feed(before, op)?;
         }
         Ok(())
     }
@@ -618,7 +619,7 @@ pub(crate) fn measuring(grade: &Grade) -> Result<Option<Vec<Measuring>>, serde_j
     {
         let mut before = Sha256::new();
         for (si, stage) in layer.stages.iter().enumerate() {
-            before.update(serde_json::to_vec(&stage.space)?);
+            named::feed(&mut before, &stage.space)?;
             walk(
                 &stage.ops,
                 &format!("stages[{si}]"),

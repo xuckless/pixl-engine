@@ -135,8 +135,8 @@ The complete field list, units, refusals and examples are in
   playback and for scenes near their budget; while a hand draws, one frame at a
   time answers soonest. The samples are those of a frame made alone.
 - **One graph, not copied.** Keep one `Arc<Graph>`, edit it with
-  `edit_graph(Arc::make_mut(&mut graph), &edits)`, and hand each render a clone of
-  the `Arc`.
+  `edit_graph(Arc::make_mut(&mut graph), edits)` (the edits are taken, so a new
+  node is moved in), and hand each render a clone of the `Arc`.
 - **What the hand is at, first.** `roi` renders a rectangle exactly as the full
   render has it: ask for the part under the pointer, then the rest, and cancel the
   rest by its `CancelToken` when the next input comes. Ask for a few large parts:

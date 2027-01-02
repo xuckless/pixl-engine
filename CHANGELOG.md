@@ -69,6 +69,9 @@
 
 ### Faster: the same picture
 
+* **A changed node is named from its values**, not from a JSON text of it: a host that
+  replaces a node of thousands of boxes each frame waits less. `edit_graph` takes its
+  edits (`Vec<Edit>`), so a new node is moved into the graph.
 * **On the CPU:** layers, blurs, warps, liquify, video frames, optical flow, scenes' textures, shadow
   maps and reflection trees, groups and edits no longer copy or work out again what they have. Found
   by reading the whole engine for a faster way that only some callers took.
