@@ -1092,17 +1092,17 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
             let d = corner + scene_tap(four + s);
             let solid = found[s];
-            // From the front back, so that nothing behind what hides it is
-            // shaded: nearer first, of equal depths the later entry (lists are
-            // in scene order, which the CPU lays from the back). A walk of
-            // the blended list keeps the foremost eight that cover the
-            // sample, sorted, in two vectors, so they stay in registers; where
-            // there are more, they are laid and the list is walked again for
-            // what lies behind the last. The nearest solid comes after them.
             var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
             // How many samples `c` is the colour of.
             var times = 1.0;
             if (BLENDED) {
+                // From the front back, so that nothing behind what hides it is
+                // shaded: nearer first, of equal depths the later entry (lists are
+                // in scene order, which the CPU lays from the back). A walk of
+                // the blended list keeps the foremost eight that cover the
+                // sample, sorted, in two vectors, so they stay in registers; where
+                // there are more, they are laid and the list is walked again for
+                // what lies behind the last. The nearest solid comes after them.
                 let limit = depth[s];
                 var through = 1.0;
                 var laid_depth = 0.0;
@@ -1216,7 +1216,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                         }
                     }
                     at = corner + middle / times;
-                    done |= same;
+                    done = done | same;
                 }
                 c += vec4<f32>(scene_fragment(scene_again(nearest[s], carded[s], vec2<f32>(tile * SCENE_TILE), at)).xyz, 1.0);
             } else if (EFFECTS) {
