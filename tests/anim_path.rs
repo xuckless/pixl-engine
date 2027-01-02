@@ -9,10 +9,10 @@ mod graph;
 use std::sync::Arc;
 
 use graph::*;
-use pixl_engine::graph::curve::ParamCurve;
+use pixl_engine::graph::curve::{Curve, ParamCurve};
 use pixl_engine::graph::lower::curve_from_bezier;
 use pixl_engine::graph::nodes::anim::morph_path::MorphPath;
-use pixl_engine::graph::nodes::anim::path_point::PathPoint;
+use pixl_engine::graph::nodes::anim::path_point::{PathAlong, PathPoint, PathRead};
 use pixl_engine::graph::nodes::anim::repeater_transform::RepeaterTransform;
 use pixl_engine::graph::nodes::anim::text_animator::TextAnimator;
 use pixl_engine::graph::nodes::anim::text_animator_opacity::TextAnimatorOpacity;
@@ -640,5 +640,49 @@ fn text_metrics_are_the_fonts_own_numbers() {
             }
             other => panic!("{text:?}: {other:?}"),
         }
+    }
+}
+
+/// A distance along a 30, 40, 50 line and round a square: the place and its
+/// heading, and a parameter driven by it.
+#[test]
+fn path_along_reads_the_place_a_distance_along() {
+    let line = || path(vec![sub(&[[0., 0.], [30., 40.]], false, PathOp::Combine)]);
+    let read = |p: VectorPath, distance: f64, read: PathRead| {
+        let kind = NodeKind::PathAlong(PathAlong { distance, read });
+        let nodes = vec![literal(1, p), node(2, kind, &[("path", 1)])];
+        match value(nodes, 2).unwrap() {
+            Value::Scalar(v) => v,
+            other => panic!("no scalar: {other:?}"),
+        }
+    };
+    let heading = (4.0f64 / 3.0).atan().to_degrees();
+    for (distance, x, y) in [
+        (25.0, 15.0, 20.0),
+        (-5.0, 0.0, 0.0),
+        (80.0, 30.0, 40.0),
+    ] {
+        near(read(line(), distance, PathRead::X), x, 1e-9);
+        near(read(line(), distance, PathRead::Y), y, 1e-9);
+        near(read(line(), distance, PathRead::Angle), heading, 1e-6);
+    }
+    // Half way down the square's right side, heading down.
+    near(read(square(10.), 15.0, PathRead::X), 10.0, 1e-9);
+    near(read(square(10.), 15.0, PathRead::Y), 5.0, 1e-9);
+    near(read(square(10.), 15.0, PathRead::Angle), 90.0, 1e-6);
+
+    let along = NodeKind::PathAlong(PathAlong {
+        distance: 25.0,
+        read: PathRead::Y,
+    });
+    let mut driven = node(3, NodeKind::Constant(Constant { value: 0.0 }), &[]);
+    driven.curves.push(ParamCurve {
+        path: "/value".into(),
+        curve: Curve::Driven(Uid(2)),
+    });
+    let nodes = vec![literal(1, line()), node(2, along, &[("path", 1)]), driven];
+    match value(nodes, 3).unwrap() {
+        Value::Scalar(v) => near(v, 20.0, 1e-9),
+        other => panic!("no scalar: {other:?}"),
     }
 }

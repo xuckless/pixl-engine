@@ -64,6 +64,8 @@
 
 use std::sync::Arc;
 
+use pixl_audio::unit::FadeShape;
+
 use crate::color::grade::Grade;
 use crate::color::mask::RasterRef;
 use crate::document::{LayerTransform, TextFont, finite};
@@ -560,10 +562,12 @@ pub struct AudioClip {
     pub pitch: pixl_audio::unit::ClipPitch,
     /// A linear factor, finite and at least 0 (1 leaves the level).
     pub gain: Param<f32>,
-    /// A linear ramp up from silence over this long at the start; `None` for none.
+    /// A ramp up from silence over this long at the start; `None` for none.
     pub fade_in: Option<Time>,
-    /// A linear ramp down to silence over this long at the end; `None` for none.
+    /// A ramp down to silence over this long at the end; `None` for none.
     pub fade_out: Option<Time>,
+    /// How both ramps run. With `EqualPower` they may not overlap.
+    pub fade_shape: FadeShape,
 }
 
 /// What is on a track at one time: the clip, its source time and its
@@ -793,7 +797,15 @@ fn validate_audio_clip(c: &AudioClip, field: &str) -> Result<(), PixlError> {
             }
         }
     }
-    Ok(())
+    match (c.fade_shape, c.fade_in, c.fade_out) {
+        (FadeShape::EqualPower, Some(up), Some(down)) if up + down > c.duration => {
+            Err(PixlError::invalid(
+                &format!("{field}.fade_out"),
+                "equal-power fades may not overlap: together they outlast the clip",
+            ))
+        }
+        (FadeShape::Linear | FadeShape::EqualPower, ..) => Ok(()),
+    }
 }
 
 impl Timeline {

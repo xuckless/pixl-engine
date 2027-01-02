@@ -14,7 +14,8 @@ use pixl_engine::frame::{FrameLayout, FrameSample, MemoryFrame, PlaneAt, RgbOrde
 use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
 use pixl_engine::graph::lower::comp::graph_from_comp;
 use pixl_engine::graph::lower::timeline::{
-    export_manifest, frame_source_key, frame_times, graph_from_timeline, still_key,
+    TimelineAudio, export_manifest, frame_source_key, frame_times, graph_from_timeline,
+    graph_from_timeline_with, still_key,
 };
 use pixl_engine::graph::nodes::composite::Composite;
 use pixl_engine::graph::nodes::motion::flow_frames::FlowFrames;
@@ -35,12 +36,13 @@ use pixl_engine::graph::{
     Placement, Rect, Referred, RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits,
     render,
 };
+use pixl_engine::pixl_audio::unit::FadeShape;
 use pixl_engine::{
     AnimLayer, AudioClip, AudioTrack, Between, Blend, Cicp, Clip, ClipSource, ColourSpaceRef, Comp,
     CompKind, CompLayer, CompLibrary, Depth, Easing, FontData, FontFormat, FrameRate, FrameSource,
     Image, Keyframe, LayerOrdering, MatteMode, MatteRef, Meta, Param, PixlError, RasterRef,
     Rational, Resampler, Shutter, Side, Speed, SpeedKey, TextFont, Threads, Time, Timeline, Track,
-    Transition, TransitionKind, VideoTrack,
+    Transition, TransitionKind, VideoTrack, read_timecode, timecode,
 };
 
 const COLOUR: ColourState = ColourState {
@@ -578,12 +580,12 @@ fn frame_index_rounds_to_nearest_ties_away_from_zero() {
 #[test]
 fn drop_frame_numbering_skips_minute_heads_except_every_tenth() {
     for (rate, frame, want) in [
-        (FrameRate::FPS_30000_1001, 0, "00:00:00:00"),
-        (FrameRate::FPS_30000_1001, 1799, "00:00:59:29"),
-        (FrameRate::FPS_30000_1001, 1800, "00:01:00:02"),
-        (FrameRate::FPS_30000_1001, 17982, "00:10:00:00"),
-        (FrameRate::FPS_30000_1001, 17983, "00:10:00:01"),
-        (FrameRate::FPS_5994, 3600, "00:01:00:04"),
+        (FrameRate::FPS_30000_1001, 0, "00:00:00;00"),
+        (FrameRate::FPS_30000_1001, 1799, "00:00:59;29"),
+        (FrameRate::FPS_30000_1001, 1800, "00:01:00;02"),
+        (FrameRate::FPS_30000_1001, 17982, "00:10:00;00"),
+        (FrameRate::FPS_30000_1001, 17983, "00:10:00;01"),
+        (FrameRate::FPS_5994, 3600, "00:01:00;04"),
     ] {
         let at = |f: i64| seconds(f * rate.fps.den, rate.fps.num);
         let empty = timeline_at(rate, vec![video_track("v1", Vec::new())]);
@@ -1162,7 +1164,16 @@ fn a_timeline_is_refused_by_the_field_to_change() {
                     gain: Param::Constant(1.0),
                     fade_in: Some(seconds(2, 1)),
                     fade_out: None,
+                    fade_shape: FadeShape::Linear,
                 }],
+            }]
+        }),
+        // Equal-power ramps that would cross.
+        ("clips[0].fade_out", &|t| {
+            t.audio_tracks = vec![AudioTrack {
+                name: "a".into(),
+                disabled: false,
+                clips: vec![faded(seconds(3, 5), seconds(3, 5))],
             }]
         }),
     ];
@@ -1356,5 +1367,95 @@ fn a_track_under_an_opaque_one_is_not_decoded() {
         assert_eq!(reads, usize::from(asked), "{name}");
         assert_eq!(all_reads, 1, "{name}");
         assert_eq!(pixels, said_nothing, "{name}");
+    }
+}
+
+/// SMPTE 12M's frame counts: drop-frame keeps to the clock by skipping two
+/// numbers (four at 59.94) a minute, but each tenth.
+#[test]
+fn a_timecode_reads_back_as_its_frame() {
+    let (ndf, df) = (FrameRate::FPS_30000_1001, FrameRate::FPS_5994);
+    for (rate, text, frame) in [
+        (FrameRate::FPS_24, "01:00:00:00", 86_400),
+        (FrameRate::FPS_25, "00:00:01:24", 49),
+        (ndf, "01:00:00:00", 108_000),
+        (ndf, "00:00:59;29", 1_799),
+        (ndf, "00:01:00;02", 1_800),
+        (ndf, "00:10:00;00", 17_982),
+        (ndf, "01:00:00;00", 107_892),
+        (ndf, "23:59:59;29", 2_589_407),
+        (df, "00:01:00;04", 3_600),
+        (df, "01:00:00;00", 215_784),
+        (FrameRate::FPS_30, "-00:00:02:01", -61),
+    ] {
+        let at = read_timecode(text, rate).unwrap();
+        assert_eq!(at, seconds(frame * rate.fps.den, rate.fps.num), "{text}");
+        assert_eq!(timecode(at, rate, text.contains(';')), text);
+    }
+    for (rate, text, field) in [
+        (ndf, "00:01:00;00", "text"),
+        (ndf, "00:01:00;01", "text"),
+        (df, "00:01:00;03", "text"),
+        (FrameRate::FPS_25, "00:00:00;00", "text"),
+        (FrameRate::FPS_30, "00:00:00:30", "text"),
+        (FrameRate::FPS_30, "00:60:00:00", "text"),
+        (FrameRate::FPS_30, "0:00:00:00", "text"),
+        (FrameRate::FPS_30, "00:00:00", "text"),
+        (FrameRate::FPS_30, "00:00:00:+1", "text"),
+    ] {
+        match read_timecode(text, rate) {
+            Err(PixlError::InvalidRequest { field: got, .. }) => assert_eq!(got, field, "{text}"),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+}
+
+/// A second of sound "a" with equal-power fades of `up` and `down`.
+fn faded(up: Time, down: Time) -> AudioClip {
+    AudioClip {
+        id: "a".into(),
+        start: seconds(0, 1),
+        duration: seconds(1, 1),
+        trim_start: seconds(0, 1),
+        speed: Speed::Constant(rat(1, 1)),
+        pitch: pixl_engine::pixl_audio::unit::ClipPitch::Follows,
+        gain: Param::Constant(1.0),
+        fade_in: Some(up),
+        fade_out: Some(down),
+        fade_shape: FadeShape::EqualPower,
+    }
+}
+
+/// An `EqualPower` clip's gain curve is a quarter sine in and a cosine out.
+#[test]
+fn equal_power_fades_lower_to_quarter_sines() {
+    let mut tl = timeline(vec![video_track("v1", Vec::new())]);
+    tl.audio_tracks = vec![AudioTrack {
+        name: "a".into(),
+        disabled: false,
+        clips: vec![faded(seconds(1, 4), seconds(1, 2))],
+    }];
+    let format = TimelineAudio {
+        rate: 48_000,
+        channels: 2,
+    };
+    let graph = graph_from_timeline_with(&tl, Uid(7), Some(format)).unwrap();
+    let curve = graph
+        .nodes
+        .iter()
+        .find(|n| n.name.ends_with("fade/value"))
+        .map(|n| n.curves[0].curve.clone())
+        .unwrap();
+    let eighth = std::f64::consts::FRAC_PI_8;
+    for (at, want) in [
+        (seconds(0, 1), 0.0),
+        (seconds(1, 8), (2.0 * eighth).sin()),
+        (seconds(3, 8), 1.0),
+        // A quarter and three quarters of the way out.
+        (seconds(5, 8), eighth.cos()),
+        (seconds(7, 8), (3.0 * eighth).cos()),
+    ] {
+        let got = curve.sample(at, "gain", &mut |_| Ok(0.0)).unwrap();
+        assert!((got - want).abs() < 1e-12, "{at:?}: {got}, want {want}");
     }
 }

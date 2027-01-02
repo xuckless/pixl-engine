@@ -327,7 +327,7 @@ pub use text::shape::{
 };
 pub use text::web_font::FontFormat;
 pub use text::{Flow, Glyph, GlyphStyle, GlyphTurn, GlyphsValue, Hyphen, Paragraph, Stage};
-pub use time::{FrameRate, Rational, Speed, SpeedKey, Time};
+pub use time::{FrameRate, Rational, Speed, SpeedKey, Time, read_timecode, timecode};
 pub use upright::{GuideLine, UprightMode, UprightReport};
 pub use vector_ops::{BoolOp, WidthProfile};
 pub use video::{

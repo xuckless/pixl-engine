@@ -79,6 +79,9 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `framing_crop` | `framing`, `width`, `height` | | |
 | `upright_from_lines` | `lines`, `width`, `height`, `focal` | | |
 | `white_balance_from_pixel` | `rgb`, `space` | | |
+| `timecode` | `at`, `rate`, `drop` | | the label |
+| `read_timecode` | `text`, `rate` | | the `Time` |
+| `edit_curve` | `curve`, `edit` (a `CurveEdit`) | | the `Curve` |
 | `graph` | `graph` | | `graph` |
 | `graph_json` | nothing | `graph` | |
 | `node_ports` | `kind` (a `NodeKind`) | | its ports (`name`, `type`, `arity`) and `output`; a plug-in is refused |
@@ -193,7 +196,8 @@ A `program` goes to a player that makes blocks.
 - `pixl_player_process` allocates nothing, takes no lock and waits
   for nothing, so an `AVAudioSourceNode`'s render block may call it. The host
   brings a new program to that thread and takes the old one off it
-  (`pixl_player_swap`, `pixl_player_retired`), as `docs/engine/audio.md` says
+  (`pixl_player_swap` or `pixl_player_swap_equal_power`,
+  `pixl_player_retired`), as `docs/engine/audio.md` says
   of the `Runtime`. An AAudio callback on Android calls the same functions.
 
 A live event is refused when its value is out of its kind's range: a `NoteOn`

@@ -30,13 +30,15 @@ MIDI ports and plug-in formats (VST3, CLAP, AU) are the host's.
   shorter path is held back to meet the longest, and automation and notes move
   with it. `Runtime::latency` is what is left; `bounce` takes it off.
 - **Swaps.** Compile the edited graph off the audio thread, hand the
-  `Box<Program>` over, call `swap(next, fade)`. Units with the same uid and
-  shape keep their state; the old program fades out over `fade` frames, both
-  running; `retired()` then gives it back to be dropped elsewhere. A second
-  swap before that is refused as `Busy`, with the program returned. How a
-  program crosses threads is the host's choice of queue.
+  `Box<Program>` over, call `swap(next, fade, shape)`. Units with the same uid
+  and shape keep their state; the old program fades out over `fade` frames by
+  the stated `FadeShape` (`Linear`, or `EqualPower`: weights `cos` and `sin`;
+  over C `pixl_player_swap` and `pixl_player_swap_equal_power`), both running;
+  `retired()` then gives it back to be dropped elsewhere. A second swap before
+  that is refused as `Busy`, with the program returned. How a program crosses
+  threads is the host's choice of queue.
 - **Automation** is a node's `ParamCurve`s: constants and step and linear keys
-  exactly, a Bezier segment as 32 straight pieces. `Expr` and `Driven` are
+  exactly, a Bezier or `EqualPower` segment as 32 straight pieces. `Expr` and `Driven` are
   refused: bake them to keys. Paths are the unit's (`/Filter/cutoff_hz`);
   structure (a delay's time, a voice count) does not move.
 - **A sample that is no number** (the host's input, a plug-in's, an overflow)
@@ -51,7 +53,7 @@ MIDI ports and plug-in formats (VST3, CLAP, AU) are the host's.
 |---|---|
 | `Synth` | oscillators (sine, triangle, saw, square, noise; the saw and square band-limited by PolyBLEP), a state-variable filter, two envelopes, an LFO, 1–128 voices |
 | `Sampler` | zones by key and velocity, one-shot, gated or looped |
-| `Clips` | pieces of recorded audio on the timeline: speed (a constant or a ramp), pitch following or kept, fades |
+| `Clips` | pieces of recorded audio on the timeline: speed (a constant or a ramp), pitch following or kept, fades (`fade_shape`: `Linear` or `EqualPower`, `sin(u·π/2)`) |
 | `Input` | the host's live input from a channel on |
 | `Mix`, `Gain`, `Pan` | sums, a gain, equal-power pan |
 | `Eq`, `Filter` | cookbook sections; a resonant state-variable filter |

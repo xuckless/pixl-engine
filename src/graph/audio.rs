@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use pixl_audio::flac::{self, Encoded, FlacEncode, StreamInfo, Tag};
-use pixl_audio::unit::{Clip, ClipPitch};
+use pixl_audio::unit::{Clip, ClipPitch, FadeShape};
 use pixl_audio::{
     AudioError, AudioPlugin, Automation, Config, Edge, Lane, LanePoint, Patch, PatchNode, Pcm,
     Program, Speed, TempoMap, Unit, dsp::Band,
@@ -34,7 +34,7 @@ pub(crate) fn refused(e: AudioError) -> PixlError {
     }
 }
 
-/// The straight pieces a Bezier segment of a curve is played as.
+/// The straight pieces a Bezier or equal-power segment of a curve is played as.
 const PIECES: i64 = 32;
 
 /// `curve` as a lane of straight pieces. An expression and another node's
@@ -67,7 +67,8 @@ fn lane(curve: &Curve, field: &str) -> Result<Lane, PixlError> {
             value: k.value as f32,
             hold: matches!(k.interp, Interp::Step),
         });
-        let (Interp::Bezier { .. }, Some(next)) = (&k.interp, keys.get(i + 1)) else {
+        let (Interp::Bezier { .. } | Interp::EqualPower, Some(next)) = (&k.interp, keys.get(i + 1))
+        else {
             continue;
         };
         let span = (next.at - k.at).to_f64();
@@ -162,6 +163,7 @@ fn clip(s: &AudioSource, buffer: &AudioValue) -> Clip {
         gain: 1.0,
         fade_in: 0.0,
         fade_out: 0.0,
+        fade_shape: FadeShape::Linear,
     }
 }
 

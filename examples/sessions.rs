@@ -2030,7 +2030,7 @@ fn tone(seconds: usize, hz: f32) -> Arc<Pcm> {
 fn clip_of(sample: &str, seconds: usize, speed: f64, pitch: &str, gain: f32) -> Json {
     json!({"Clips": {"clips": [{"sample": sample, "start": 0.0, "duration": seconds,
         "offset": 0.0, "speed": {"Constant": speed}, "pitch": pitch, "gain": gain,
-        "fade_in": 0.0, "fade_out": 0.0}]}})
+        "fade_in": 0.0, "fade_out": 0.0, "fade_shape": "Linear"}]}})
 }
 
 fn three_bands() -> Json {

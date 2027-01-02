@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pixl_audio::dsp::{Band, Envelope, FilterKind, Wave};
-use pixl_audio::unit::{Clip, ClipPitch, DelayTime, Lfo, Oscillator, Shape, Synth, VoiceFilter};
+use pixl_audio::unit::{
+    Clip, ClipPitch, DelayTime, FadeShape, Lfo, Oscillator, Shape, Synth, VoiceFilter,
+};
 use pixl_audio::*;
 
 const RATE: u32 = 48_000;
@@ -86,6 +88,7 @@ fn step_clip() -> PatchNode {
                 gain: 0.5,
                 fade_in: 0.0,
                 fade_out: 0.0,
+                fade_shape: FadeShape::Linear,
             }],
         },
         &[],
@@ -407,8 +410,9 @@ fn a_swap_keeps_the_state_and_fades() {
         let mut y = vec![0.0f32; 9600];
         r.process(&[], 0, &[], &mut y[..4800]);
         if let Some(next) = next {
-            assert!(r.swap(compile(next).unwrap(), 1024).is_ok());
-            assert!(r.swap(compile(next).unwrap(), 1024).is_err(), "still busy");
+            let mut swap = || r.swap(compile(next).unwrap(), 1024, FadeShape::Linear);
+            assert!(swap().is_ok());
+            assert!(swap().is_err(), "still busy");
         }
         r.process(&[], 0, &[], &mut y[4800..]);
         assert_eq!(r.retired().is_some(), next.is_some());

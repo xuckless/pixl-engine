@@ -35,8 +35,9 @@ use pixl_engine::graph::query::{
     GraphView, HitRender, SnapLine, hit_test_bounds, hit_test_exact, snap_candidates, snap_point,
 };
 use pixl_engine::graph::{
-    AudioValue, Edit, FastPath, GpuTarget, Graph, ImageValue, NodeKind, Placement, Rect,
-    RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits, render,
+    AudioValue, Curve, CurveEdit, Edit, FastPath, GpuTarget, Graph, ImageValue, NodeKind,
+    Placement, Rect, RenderCache, RenderRequest, RenderSpan, Resources, Uid, Value, apply_edits,
+    render,
 };
 use pixl_engine::pcm::PcmFormat;
 use pixl_engine::pixl_audio::flac::FlacEncode;
@@ -44,16 +45,16 @@ use pixl_engine::pixl_audio::{AudioError, Config, Runtime, TempoMap};
 use pixl_engine::{
     BenchmarkRequest, CancelToken, CanvasAlign, Cicp, ColourSpaceRef, Comp, CompLibrary,
     ConceptSegmentRequest, ConvertRequest, Dab, Depth, Dither, Document, FontData, FontFormat,
-    Framing, GpuFrame, GpuFrameSpec, GpuSession, GpuSpec, GpuTexture, GradeSpace, GraphBinding,
-    GuideLine, Image, LayoutNode, LayoutRun, LayoutScene, LensCorrection, Limits,
+    FrameRate, Framing, GpuFrame, GpuFrameSpec, GpuSession, GpuSpec, GpuTexture, GradeSpace,
+    GraphBinding, GuideLine, Image, LayoutNode, LayoutRun, LayoutScene, LensCorrection, Limits,
     LottieExportRequest, Margins, Meta, ModelRef, ModelSession, NetworkChange, PenState, PixlError,
     Pool, PromptEmbedding, PromptSegmentRequest, Rational, RawMode, ResetScope, Rgb, Source,
     SourceInfo, SvgImportRequest, Threads, Time, Timeline, TokenSet, Written, aspect_margins,
     benchmark, convert, detach_instance, dng_lens_correction, expand_canvas_edits, export_lottie,
     framing_crop, import_svg, instantiate_component, layout, layout_edits, lens_frame,
-    network_edits, parity, probe, push_overrides_to_main, read_camera_profile, reset_overrides,
-    segment_concept, segment_prompt, suggest_encode, token_edits, token_usage, transcode,
-    upright_from_lines, white_balance_from_pixel,
+    network_edits, parity, probe, push_overrides_to_main, read_camera_profile, read_timecode,
+    reset_overrides, segment_concept, segment_prompt, suggest_encode, timecode, token_edits,
+    token_usage, transcode, upright_from_lines, white_balance_from_pixel,
 };
 
 use crate::Reply;
@@ -111,6 +112,11 @@ calls! {
     "framing_crop", NONE, [], framing_crop_call;
     "upright_from_lines", NONE, [], upright_from_lines_call;
     "white_balance_from_pixel", NONE, [], white_balance_call;
+
+    // Time and curves.
+    "timecode", NONE, [], timecode_call;
+    "read_timecode", NONE, [], read_timecode_call;
+    "edit_curve", NONE, [], edit_curve_call;
 
     // Graphs.
     "graph", NONE, ["graph"], graph_call;
@@ -401,6 +407,26 @@ fn white_balance_call(request: Json, _: &Objects) -> Answer {
     report(&white_balance_from_pixel(r.rgb, r.space)?)
 }
 
+// ── Time and curves ────────────────────────────────────────────────────────
+
+fn timecode_call(request: Json, _: &Objects) -> Answer {
+    let r: TimecodeAsk = read(request)?;
+    // A stated `den` of 0 would divide by it.
+    let rate = FrameRate::new(r.rate.fps.num, r.rate.fps.den)
+        .ok_or_else(|| PixlError::invalid("rate.fps", "must be above 0"))?;
+    report(&timecode(r.at, rate, r.drop))
+}
+
+fn read_timecode_call(request: Json, _: &Objects) -> Answer {
+    let r: ReadTimecodeAsk = read(request)?;
+    report(&read_timecode(&r.text, r.rate)?)
+}
+
+fn edit_curve_call(request: Json, _: &Objects) -> Answer {
+    let r: EditCurveAsk = read(request)?;
+    report(&r.curve.edited(&r.edit)?)
+}
+
 // ── Graphs ─────────────────────────────────────────────────────────────────
 
 /// Where a render runs.
@@ -424,6 +450,9 @@ enum Place {
 }
 
 asks! {
+    TimecodeAsk { at: Time, rate: FrameRate, drop: bool }
+    ReadTimecodeAsk { text: String, rate: FrameRate }
+    EditCurveAsk { curve: Curve, edit: CurveEdit }
     GraphAsk { graph: Graph }
     KindAsk { kind: NodeKind }
     EditsAsk { edits: Vec<Edit> }

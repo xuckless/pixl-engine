@@ -47,11 +47,14 @@ A payload is an ordinary serde struct; constants stand in it. A
 `ParamCurve { path, curve }` overrides one leaf by JSON pointer into the
 payload (`/exposure`, `/ops/0/Primary/exposure`; a vector leaf per
 component, `/offset/1`); each path at most once per node.
-`Curve = Constant | Keys(Vec<Key { at, value, interp: Step|Linear|Bezier { out, in_ } }>) | Expr { source, seed, inputs: Vec<(name, Uid)> } | Driven(Uid)`.
+`Curve = Constant | Keys(Vec<Key { at, value, interp: Step|Linear|EqualPower|Bezier { out, in_ } }>) | Expr { source, seed, inputs: Vec<(name, Uid)> } | Driven(Uid)`.
 Keys are held before the first and after the last; a segment runs by its
 left key's `interp`; Bezier is anim.rs's cubic in (seconds, value) solved
 for time (`anim::solve_u`, `anim::bez`), `out` an offset from the left key,
-`in_` from the right, each `dt` inside the segment. `Expr` evaluates
+`in_` from the right, each `dt` inside the segment. `EqualPower` is a fade of
+equal power: rising from `a` to `b`, `a + (b − a)·sin(u·π/2)`; falling,
+`b + (a − b)·cos(u·π/2)`, `u` 0..1 along the segment, so one sound out and one
+in keep the squares of their gains at 1. `Expr` evaluates
 `crate::expr` with its inputs' Scalars and `time`; `seed` keys its
 randomness (a stated field: the expression context needs one). A curve's
 inputs must output Scalar and are real dependencies (cycle-checked,
@@ -61,6 +64,29 @@ missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and a
 negative sample on an unsigned field by `…curves[i].curve`). The leaves graphs
 animate and edit are set in place (`patch_typed_leaf` lists them); any other
 goes through JSON and back. A node with no curves is used as written.
+
+**Editing keys** (`curve_edit.rs`): `Curve::edited(&CurveEdit)` answers a new
+keyed curve; over C it is the call `edit_curve { curve, edit }`.
+
+- `InsertKey { at }` leaves the curve as it is (a Bezier is split by de
+  Casteljau at the `u` solving `x(u) = at`). Refused by `at` on a key, inside
+  an `EqualPower` segment, and where a half would need a handle outside itself
+  (both handles very long: their times cross far enough).
+- `MoveKey { index, at, value }` stays between its neighbours; handles are
+  offsets and go with the key, and one longer than its segment is shortened
+  along its own direction.
+- `RemoveKey { index }`: the joined segment keeps the earlier `interp`; a
+  Bezier takes the removed segment's far handle, or a zero one.
+- `AutoHandles` makes every segment a Bezier with thirds for handle times and
+  monotone Catmull-Rom tangents: an end key takes its line's slope `d`; an inner
+  one 0 where `d_(k−1)·d_k ≤ 0`, else
+  `(v_(k+1) − v_(k−1))/(t_(k+1) − t_(k−1))` held to `3·min(|d_(k−1)|, |d_k|)`.
+
+**Timecode** (`time.rs`): `timecode(t, rate, drop)` writes `HH:MM:SS:FF`, or
+`HH:MM:SS;FF` where it numbers drop-frame (29.97 and 59.94);
+`read_timecode(text, rate)` reads either back to the frame's exact time, and
+refuses by `text` a label drop-frame skips, or `;` at another rate. Over C:
+the calls `timecode { at, rate, drop }` and `read_timecode { text, rate }`.
 
 ## Ops: adding a node kind
 
@@ -423,7 +449,7 @@ by tiles, for both devices: a pixel reads its tile's list.
   into chords of about two pixels, 64 at most.
 - A path is flattened once: a `Geometry` value keeps its outline (and each
   subpath's box) from the first reader on, and fills, strokes, `path_ink`,
-  `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
+  `PathBoolean`, `PathOffset`, `PathPoint`, `PathAlong` and text on a path read it. It is
   immutable, so never stale. The cache charges the outline when the value is
   put in, made or not: its chord count is told from the knots alone.
 - An outline is in canvas pixels, so a zoom does not make it again: the key of a
@@ -672,7 +698,9 @@ the earlier to the later and mixes what meets. It explains motion only: an
 uncovered background or a cut shows as a mix of the two. The cost grows with
 `search²`. A `Timeline` clip asks for it by `between: Flow { rate, block, search }`.
 `transition::fade_curve` and `transition_curve` remain for audio gains and a
-`Composite`'s `opacity`. A clip's source time is a `Retime` in its own chain, so
+`Composite`'s `opacity`; `transition_curve` takes `Interp::EqualPower` as any
+other. An `AudioClip` states its `fade_shape` (`Linear` or `EqualPower`, which
+sets the `interp` of its fade curve; equal-power fades may not overlap). A clip's source time is a `Retime` in its own chain, so
 its opacity, geometry and transition curves share the track's clock.
 
 ### Lowerings (`lower/`)
@@ -722,6 +750,7 @@ are the one keyframe conversion.
 | `AudioUnit` | Audio → Audio | a unit of the runtime ([audio.md](audio.md)) | refused in a `render`; played by `graph::audio::compile` |
 | `AudioMix`, `AudioResample`, `AudioGain`, `AudioDuck`, `AudioEq`, `AudioPeaks`, `AudioLevel` | Audio → Audio / Measurement / Scalar | see docs on each | — |
 | `TrimPath`, `MorphPath`, `PathPoint`, `RepeaterTransform` | Geometry/Transform | see docs | — |
+| `PathAlong` | `path` Geometry → Scalar | `distance` (pixels of arc along the first subpath, held at its ends), `read` (`X`, `Y`, `Angle`): a path as a motion curve, read by a `Driven` parameter; `Angle` is the tangent in degrees from +x, y down, -180..=180 | — |
 | `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
 
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
@@ -1358,7 +1387,7 @@ Transform3, Camera, SubgraphInput, SourceMetadata,
 ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
 kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,
 PathLiveShape, PathSimplify, PathRoundedCorners, PathOutlineStroke,
-PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint,
+PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint, PathAlong,
 RepeaterTransform, TextShape, TextLayout, TextMetrics, GlyphOutlines,
 TextAnimator, TextAnimatorOpacity); the scene values (SceneMesh,
 SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
