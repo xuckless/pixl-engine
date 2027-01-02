@@ -455,6 +455,13 @@ fn laid(
     Ok(to)
 }
 
+/// The maps' key a node last asked for, and whether it differed from the one
+/// before it.
+struct Asked {
+    key: NodeKey,
+    new: bool,
+}
+
 /// The scene made ready for the device ([`readied`]).
 struct Readied {
     scene: DeviceScene,
@@ -594,7 +601,24 @@ fn readied(
             .push(words(made.vertices as usize * POINT_WORDS, 1));
         [meshes, points]
     });
-    let key = keys.map(|k| k.maps);
+    // A map that is new in this render, as the one before was in the last, is
+    // being dragged: copying it out would be for nobody. It is kept the second
+    // time in a row it is asked for, so a scene that comes to rest draws it
+    // once more.
+    let asks = matches!(shadows, Shadows::Maps { .. });
+    let asks = keys.zip(cache).filter(|_| asks);
+    let key = asks.and_then(|(keys, cache)| {
+        let slot = NodeKey::part("Scene.maps.asked", &cx.uid, cx.session.id);
+        let last = cache.state(&slot).and_then(|s| s.downcast::<Asked>().ok());
+        let new = last.as_ref().is_none_or(|l| l.key != keys.maps);
+        let dragged = new && last.is_some_and(|l| l.new);
+        let asked = Asked {
+            key: keys.maps,
+            new,
+        };
+        cache.put_state(slot, Arc::new(asked), std::mem::size_of::<Asked>());
+        (!dragged).then_some(keys.maps)
+    });
     let tables = [materials, faces];
     let thrown = bufs.split_off(on.views.len());
     let map_plane = maps(
