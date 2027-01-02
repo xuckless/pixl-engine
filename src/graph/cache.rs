@@ -19,7 +19,7 @@ use crate::gpu::spec::ParityClass;
 use crate::time::{Rational, Time};
 
 /// A Merkle key over a node instance: SHA-256 of its kind name, its
-/// payload's digest (the stated JSON's, with each curve's path and sampled
+/// payload's digest ([`super::named`]'s, with each curve's path and sampled
 /// bits), what that payload names outside itself
 /// ([`RenderCache::outside`]), its inputs' keys (with their ports),
 /// its rectangle, the render's scale, and its time only when the node or

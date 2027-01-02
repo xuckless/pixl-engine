@@ -47,7 +47,7 @@ pub(super) fn find(
         return Ok(None);
     };
     let found = grade_run::measuring(&grade)
-        .map_err(|e| PixlError::invariant(of.field, format!("the grade as JSON: {e}")))?;
+        .map_err(|e| PixlError::invariant(of.field, format!("naming the grade: {e}")))?;
     let Some(ops) = found.filter(|ops| !ops.is_empty()) else {
         return Ok(None);
     };

@@ -28,7 +28,7 @@ use crate::graph::nodes::grade_ops::{GradeOps, hdr_scale, renamed};
 use crate::graph::nodes::pipeline::grade_probe::{self, GradeProbe, LayerPlane};
 use crate::graph::nodes::planes::window_of;
 use crate::graph::{
-    ColourState, Few, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, json_strings,
+    ColourState, Few, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, Written,
 };
 use crate::held::Measured;
 use std::collections::HashMap;
@@ -67,7 +67,7 @@ impl Cuts {
             return Ok(None);
         };
         let before = keys_through(cx, cache, rect, &node.space, &node.ops, under)?;
-        let asked = made_of(cx, cache, rect, "Grade.asked", cx.field.as_bytes(), &[]);
+        let asked = made_of(cx, cache, rect, "Grade.asked", cx.field.as_bytes(), &[], &[]);
         let prior = cache
             .state(&asked)
             .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());
@@ -87,16 +87,18 @@ impl Cuts {
     }
 }
 
-/// The key of what `payload` states, made over `rect` from what `under` names.
+/// The key of `payload`, whose strings are `names`, made over `rect` from what
+/// `under` names.
 fn made_of(
     cx: &GpuCx,
     cache: &RenderCache,
     rect: Rect,
     kind: &str,
     payload: &[u8],
+    names: &[(Option<String>, String)],
     under: &[(usize, NodeKey)],
 ) -> NodeKey {
-    let outside = cache.outside(&json_strings(payload), cx.plan.resources);
+    let outside = cache.outside(names, cx.plan.resources);
     NodeKey::of(
         kind,
         payload,
@@ -121,16 +123,17 @@ fn keys_through(
     ops: &[GradeOp],
     under: NodeKey,
 ) -> Result<Vec<NodeKey>, PixlError> {
-    let json = |v: serde_json::Result<Vec<u8>>| {
-        v.map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))
+    let named = |v: serde_json::Result<Written>| {
+        v.map_err(|e| PixlError::invariant(cx.field, format!("naming the grade: {e}")))
     };
-    let key = |kind: &str, payload: Vec<u8>, under: NodeKey| {
-        made_of(cx, cache, rect, kind, &payload, &[(0, under)])
+    let key = |kind: &str, w: Written, under: NodeKey| {
+        let under = [(0, under)];
+        made_of(cx, cache, rect, kind, &w.digest, &w.names, &under)
     };
-    let mut last = key("Grade.space", json(serde_json::to_vec(space))?, under);
+    let mut last = key("Grade.space", named(Written::of(space))?, under);
     let mut before = vec![last];
     for op in ops {
-        last = key("Grade.op", json(serde_json::to_vec(op))?, last);
+        last = key("Grade.op", named(Written::of(op))?, last);
         before.push(last);
     }
     Ok(before)

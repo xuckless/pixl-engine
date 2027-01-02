@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use super::transform3::IDENTITY;
 use crate::error::PixlError;
-use crate::graph::{EvalCx, Inputs, NodeKey, Value};
+use crate::graph::{EvalCx, Inputs, NodeKey, Value, Written};
 use crate::time::{Rational, Time, scaled};
 
 /// The most steps a run may take.
@@ -140,7 +140,9 @@ fn run<S: Simulation>(
     }
     let steps = steps as usize;
     let pose = |k: usize| poses.get(k).copied().unwrap_or(IDENTITY);
-    let payload = serde_json::to_vec(sim).map_err(|e| PixlError::invariant(&cx.field, e))?;
+    let payload = Written::of(sim)
+        .map_err(|e| PixlError::invariant(&cx.field, e))?
+        .digest;
     // Each step's key: everything its state came from.
     let mut keys: Vec<NodeKey> = Vec::with_capacity(steps + 1);
     for k in 0..=steps {

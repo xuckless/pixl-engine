@@ -14,6 +14,7 @@ pub mod curve;
 pub mod curve_edit;
 pub mod edit;
 mod kind;
+pub(crate) mod named;
 pub mod live;
 pub mod lower;
 pub mod nodes;
@@ -35,7 +36,7 @@ pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use curve_edit::CurveEdit;
 pub use edit::{Edit, apply_edits, edit_graph};
 pub use kind::Kind;
-pub(crate) use kind::json_strings;
+pub(crate) use kind::Written;
 pub use render::{
     FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RegionReport,
     RenderReport, RenderRequest, RenderSpan, Resources, render,

@@ -17,8 +17,8 @@ timecode; moved out of `video.rs`, which re-exports it).
 - **`Kind`** (`kind.rs`): a `NodeKind` behind an `Arc`, which it derefs to;
   `From<NodeKind>`, and it serialises, compares and prints as one. Clones of a
   graph share it, so `apply_edits` copies only the nodes it changes. The first
-  render of a kind writes it down (the digest of its JSON and that JSON's
-  strings) and keeps that on it; the only way to change it, a mutable deref,
+  render of a kind writes it down (its digest and its
+  strings, `named.rs`) and keeps that on it; the only way to change it, a mutable deref,
   drops it. So an unchanged node is not written again by a later render, with
   or without a cache.
 - **`Value`** (`value.rs`): `Image(Arc<ImageValue>)`, `Plane`, `Geometry`
@@ -203,9 +203,11 @@ in it: a driver is made over its whole picture.
 `RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
 than the budget is not kept; a picture or mesh shared by several values counts
 in each). `NodeKey` = SHA-256 over kind name, the
-payload's digest (SHA-256 of the stated JSON; for a node with curves, of that
+payload's digest (SHA-256 of what it serialises, fed as it stands with no text
+between, `named.rs`: each value's tag and bits, lengths, field and variant names
+in order, so `-0.0` is not `0.0`; for a node with curves, of that
 digest and each curve's path and sampled value's bits, so nothing is written
-per frame and `-0.0` is not `0.0`), the identity of every resource it names (the `Arc`,
+per frame), the identity of every resource it names (the `Arc`,
 not its bytes: new content under a key is a new `Arc` and a miss; a
 `FrameProvider` or plug-in must answer the same for the same request; each
 string once, in sorted order), then the
