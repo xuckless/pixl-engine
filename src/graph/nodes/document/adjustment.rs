@@ -9,7 +9,7 @@ use crate::color::grade_run::{self, HeldRun};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::nodes::grade_ops::{hdr_scale, is_exact, is_local, reach_of};
-use crate::graph::value::copy_overlap;
+use crate::graph::value::{copy_on, copy_overlap};
 use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
@@ -160,7 +160,7 @@ impl Op for Adjustment {
             (frame.width, r.width, window.x, window.y),
         )?;
         if r != seen {
-            let mut whole = img.rgb.cpu()?.to_vec();
+            let mut whole = copy_on(img.rgb.cpu()?, &cx.threads);
             copy_overlap(&graded, r, &mut whole, seen, usize::from(img.channels));
             graded = whole;
         }

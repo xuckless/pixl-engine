@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, recoloured};
 use crate::color::pixlrgb;
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value, ValueType,
 };
@@ -97,7 +98,7 @@ impl Op for MasterLook {
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = image_in(inputs, 0, cx)?;
         let c = img.channels as usize;
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let guard = (c == 3).then(pixlrgb::Guard::new);
         let before = guard
             .as_ref()

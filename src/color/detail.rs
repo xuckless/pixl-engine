@@ -444,39 +444,68 @@ pub(crate) fn gaussian_kernel_f64(sigma: f32) -> Vec<f64> {
     raw.iter().map(|v| v / total).collect()
 }
 
-/// One plane blurred separably (rows into `tmp`, then columns), mirrored
-/// edges, each pass summed in `f64` in tap order and rounded once to `f32`
-/// — every output a function of its taps alone, in any thread split.
-fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -> Vec<f32> {
+/// `src` (`w × h`, `ch` interleaved) blurred separably, rows then columns,
+/// mirrored edges, each pass summed in `f64` in tap order and rounded once to
+/// `f32` — every output a function of its taps alone, in any thread split.
+///
+/// One walk down the picture: each run of rows keeps its rows filtered along
+/// x in a ring the kernel's height and sums each output row from it, so no
+/// plane is written and read back whole. Neighbouring runs filter the rows
+/// they both reach, each to the same bits.
+fn convolve(
+    src: &[f32],
+    ch: usize,
+    w: usize,
+    h: usize,
+    kernel: &[f64],
+    threads: usize,
+) -> Vec<f32> {
     let k = kernel.len() / 2;
-    let mut tmp = vec![0f32; w * h];
-    for_lines(&mut tmp, w, threads, |y0, rows| {
-        for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
-            let s = &src[(y0 + yi) * w..][..w];
-            for (x, o) in out.iter_mut().enumerate() {
-                let mut acc = 0.0f64;
-                if x >= k && x + k < w {
-                    for (&kv, &v) in kernel.iter().zip(&s[x - k..]) {
-                        acc += kv * v as f64;
-                    }
-                } else {
+    let line = w * ch;
+    let ring_rows = kernel.len().min(h);
+    // The samples of a row whose every tap is on it.
+    let inner = k.min(w) * ch..w.saturating_sub(k).max(k.min(w)) * ch;
+    let mut out = vec![0f32; src.len()];
+    for_lines(&mut out, line, threads, |y0, rows| {
+        let mut ring = vec![0f32; ring_rows * line];
+        let mut acc = vec![0.0f64; line];
+        // The first source row the ring does not hold yet.
+        let mut next = y0.saturating_sub(k);
+        for (yi, out) in rows.chunks_exact_mut(line).enumerate() {
+            let y = y0 + yi;
+            while next < (y + k + 1).min(h) {
+                let s = &src[next * line..][..line];
+                // A tap a row at a time: the sums stay in tap order, and the
+                // additions of neighbouring pixels run side by side.
+                acc.fill(0.0);
+                if !inner.is_empty() {
                     for (j, &kv) in kernel.iter().enumerate() {
-                        acc += kv * s[reflect(x as isize + j as isize - k as isize, w)] as f64;
+                        let tap = &s[inner.start + j * ch - k * ch..][..inner.len()];
+                        for (a, &v) in acc[inner.clone()].iter_mut().zip(tap) {
+                            *a += kv * v as f64;
+                        }
                     }
                 }
-                *o = acc as f32;
+                for i in (0..inner.start).chain(inner.end..line) {
+                    let (x, c) = (i / ch, i % ch);
+                    for (j, &kv) in kernel.iter().enumerate() {
+                        let at = reflect(x as isize + j as isize - k as isize, w);
+                        acc[i] += kv * s[at * ch + c] as f64;
+                    }
+                }
+                let slot = &mut ring[(next % ring_rows) * line..][..line];
+                for (o, &a) in slot.iter_mut().zip(&acc) {
+                    *o = a as f32;
+                }
+                next += 1;
             }
-        }
-    });
-    // Columns a row of sums at a time, each sum still taken in tap order.
-    let mut dst = vec![0f32; w * h];
-    for_lines(&mut dst, w, threads, |y0, rows| {
-        let mut acc = vec![0.0f64; w];
-        for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
-            let y = (y0 + yi) as isize;
+            // Columns a row of sums at a time, each sum still in tap order. A
+            // mirrored tap lands among the rows within `k`, which the ring
+            // holds.
             acc.fill(0.0);
             for (j, &kv) in kernel.iter().enumerate() {
-                let row = &tmp[reflect(y + j as isize - k as isize, h) * w..][..w];
+                let at = reflect(y as isize + j as isize - k as isize, h);
+                let row = &ring[(at % ring_rows) * line..][..line];
                 for (a, &v) in acc.iter_mut().zip(row) {
                     *a += kv * v as f64;
                 }
@@ -486,7 +515,7 @@ fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -
             }
         }
     });
-    dst
+    out
 }
 
 /// Every channel of `buf` Gaussian-blurred at `sigma`, interleaved as it
@@ -499,29 +528,7 @@ pub(crate) fn blurred(
     sigma: f32,
     threads: usize,
 ) -> Vec<f32> {
-    let kernel = gaussian_kernel_f64(sigma);
-    let mut out = vec![0f32; buf.len()];
-    let mut plane = vec![0f32; w * h];
-    for c in 0..ch {
-        for_lines(&mut plane, w, threads, |y0, rows| {
-            for (yi, row) in rows.chunks_exact_mut(w).enumerate() {
-                let src = &buf[(y0 + yi) * w * ch..][..w * ch];
-                for (o, px) in row.iter_mut().zip(src.chunks_exact(ch)) {
-                    *o = px[c];
-                }
-            }
-        });
-        let bl = blur_plane(&plane, w, h, &kernel, threads);
-        for_lines(&mut out, w * ch, threads, |y0, rows| {
-            for (yi, row) in rows.chunks_exact_mut(w * ch).enumerate() {
-                let src = &bl[(y0 + yi) * w..][..w];
-                for (px, &v) in row.chunks_exact_mut(ch).zip(src) {
-                    px[c] = v;
-                }
-            }
-        });
-    }
-    out
+    convolve(buf, ch, w, h, &gaussian_kernel_f64(sigma), threads)
 }
 
 /// A separable Gaussian blur of every channel. Returns the report line.
@@ -1872,46 +1879,68 @@ pub(crate) fn max_filter(plane: &mut [f32], w: usize, h: usize, r: usize, thread
     });
 }
 
-/// The clipped `(2r + 1)²` minimum of `plane`, in place: rows, then columns
-/// through a transpose. Exact, so the split cannot matter.
+/// The clipped `(2r + 1)²` minimum of `plane`, in place. Exact, so the
+/// split cannot matter.
 ///
-/// In place since E24 (0.21.0): the rows one line at a time, the columns a
-/// block of [`MIN_BLOCK`] at a time gathered into lines, so nothing
+/// In place since E24 (0.21.0), by [`filter_separably`], so nothing
 /// frame-sized is allocated. The minimum is exact, so this is the same bits
 /// as the transposing form it replaced (`reference::min_filter_transposed`).
 pub(crate) fn min_filter(plane: &mut [f32], w: usize, h: usize, r: usize, threads: usize) {
+    let pass = || {
+        let (mut g, mut hh) = (Vec::new(), Vec::new());
+        move |src: &[f32], dst: &mut [f32]| min_line(src, dst, r, &mut g, &mut hh)
+    };
+    filter_separably(plane, w, h, threads, pass, pass);
+}
+
+/// How many columns [`filter_separably`] gathers at a time: a cache line of
+/// `f32`.
+const COLUMN_BLOCK: usize = 16;
+
+/// `plane` (`w × h`) filtered along its rows, then along its columns, in
+/// place. `rows` and `columns` each make one run's line filter (with its own
+/// scratch), which writes every sample of `dst` from the whole line `src`.
+///
+/// A column is not walked down the plane, where every tap is another row
+/// away: a block of [`COLUMN_BLOCK`] columns is gathered into lines in one
+/// walk down the rows, filtered, and written back a row at a time.
+pub(crate) fn filter_separably<R, C>(
+    plane: &mut [f32],
+    w: usize,
+    h: usize,
+    threads: usize,
+    rows: impl Fn() -> R + Sync,
+    columns: impl Fn() -> C + Sync,
+) where
+    R: FnMut(&[f32], &mut [f32]),
+    C: FnMut(&[f32], &mut [f32]),
+{
     if w == 0 || h == 0 {
         return;
     }
-    for_lines(plane, w, threads, |_, rows| {
-        let (mut g, mut hh, mut line) = (Vec::new(), Vec::new(), vec![0f32; w]);
-        for row in rows.chunks_exact_mut(w) {
+    for_lines(plane, w, threads, |_, run| {
+        let (mut filter, mut line) = (rows(), vec![0f32; w]);
+        for row in run.chunks_exact_mut(w) {
             line.copy_from_slice(row);
-            min_line(&line, row, r, &mut g, &mut hh);
+            filter(&line, row);
         }
     });
-    for_column_runs(plane, w, h, threads, |_, rows| {
-        let cw = rows.first().map_or(0, |row| row.len());
-        let (mut g, mut hh) = (Vec::new(), Vec::new());
-        let mut src = vec![0f32; MIN_BLOCK * h];
-        let mut dst = vec![0f32; MIN_BLOCK * h];
-        for xb in (0..cw).step_by(MIN_BLOCK) {
-            let bw = MIN_BLOCK.min(cw - xb);
-            for (y, row) in rows.iter().enumerate() {
+    for_column_runs(plane, w, h, threads, |_, run| {
+        let cw = run.first().map_or(0, |row| row.len());
+        let mut filter = columns();
+        let mut src = vec![0f32; COLUMN_BLOCK * h];
+        let mut dst = vec![0f32; COLUMN_BLOCK * h];
+        for xb in (0..cw).step_by(COLUMN_BLOCK) {
+            let bw = COLUMN_BLOCK.min(cw - xb);
+            for (y, row) in run.iter().enumerate() {
                 for (k, &v) in row[xb..xb + bw].iter().enumerate() {
                     src[k * h + y] = v;
                 }
             }
-            for k in 0..bw {
-                min_line(
-                    &src[k * h..][..h],
-                    &mut dst[k * h..][..h],
-                    r,
-                    &mut g,
-                    &mut hh,
-                );
+            for (s, d) in src.chunks_exact(h).zip(dst.chunks_exact_mut(h)).take(bw) {
+                filter(s, d);
             }
-            for (y, row) in rows.iter_mut().enumerate() {
+            for (y, row) in run.iter_mut().enumerate() {
                 for (k, o) in row[xb..xb + bw].iter_mut().enumerate() {
                     *o = dst[k * h + y];
                 }
@@ -1919,9 +1948,6 @@ pub(crate) fn min_filter(plane: &mut [f32], w: usize, h: usize, r: usize, thread
         }
     });
 }
-
-/// How many columns [`min_filter`] gathers at a time: a cache line of `f32`.
-const MIN_BLOCK: usize = 16;
 
 // ── Guided filter ────────────────────────────────────────────────────────────
 
@@ -2981,7 +3007,7 @@ mod tests {
                     .collect()
             };
             let want = pass(&pass(&src, (1, 0)), (0, 1));
-            let got = blur_plane(&src, w, h, &kernel, 3);
+            let got = convolve(&src, 1, w, h, &kernel, 3);
             assert_eq!(bits(&got), bits(&want), "blur {w}x{h}");
 
             let want: Vec<f32> = (0..w * h)

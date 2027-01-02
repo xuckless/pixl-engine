@@ -13,6 +13,7 @@ use super::{cut_to, image_in};
 use crate::color::master::WHITE_NITS;
 use crate::color::{ColourSpaceRef, RenderingIntent, cms, hdr, pixlrgb};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
     ValueType,
@@ -82,7 +83,7 @@ impl Op for InspectPlane {
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = &cut_to(image_in(inputs, 0, cx)?, cx)?;
         let ch = img.channels;
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let data = match &self.inspect {
             InspectKind::Headroom { stops } => {
                 let to_2020 = pixlrgb::to_rec2020();

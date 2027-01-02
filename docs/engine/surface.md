@@ -224,6 +224,8 @@ order, as a `CheckReport { stage, op, samples, check_us }`:
   leads an `Invariant`'s detail.
 - `samples`: the samples looked at (colour and alpha).
 - `check_us`: the check's cost in **microseconds**, the one µs field in a report.
+  A pointwise grade op is checked a chunk at a time (`grading.md`, "One walk"):
+  its figure is then the looking of the thread that looked longest.
 
 **Cancelling** (`src/cancel.rs`). `cancel: Option<Arc<CancelToken>>` on
 `ConvertRequest`, `RenderRequest` and `BenchmarkRequest` (and on the payloads

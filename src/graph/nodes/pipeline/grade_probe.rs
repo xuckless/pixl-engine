@@ -17,6 +17,7 @@ use crate::color::grade_run::{self, HeldRun, Probe};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::nodes::grade_ops::hdr_scale;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
     ValueType,
@@ -165,7 +166,7 @@ impl Op for GradeProbe {
             height: r.height,
         };
         let (probe, role) = self.probe();
-        let mut buf = img.rgb.cpu()?.to_vec();
+        let mut buf = copy_on(img.rgb.cpu()?, &cx.threads);
         let (_, plane) = grade_run::run_checked(
             &mut buf,
             img.channels,

@@ -824,9 +824,9 @@ pub fn log_wheels(
     luma: [f32; 3],
     threads: usize,
 ) -> Result<String, PixlError> {
-    let line = log_wheels_line(w);
+    let line = log_wheels_said(w);
     if w.is_identity() {
-        return Ok(format!("{line}: every wheel at zero, nothing to do"));
+        return Ok(line);
     }
     if !(ch == 1 || ch == 3) || !buf.len().is_multiple_of(ch) {
         return Err(PixlError::grade(
@@ -854,6 +854,16 @@ pub fn log_wheels(
         }
     });
     Ok(line)
+}
+
+/// [`log_wheels`]' report line, an op at its identity saying so.
+pub(crate) fn log_wheels_said(w: &LogWheels) -> String {
+    let line = log_wheels_line(w);
+    if w.is_identity() {
+        format!("{line}: every wheel at zero, nothing to do")
+    } else {
+        line
+    }
 }
 
 /// Log wheels' per-channel offsets: the constant part (`offset +

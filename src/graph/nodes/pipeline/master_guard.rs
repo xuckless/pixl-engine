@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, recoloured};
 use crate::color::pixlrgb;
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
@@ -62,7 +63,7 @@ impl Op for MasterGuard {
         let guard = pixlrgb::Guard::new();
         let threads = cx.threads.workers();
         let colours = guard.colours(before.rgb.cpu()?, threads);
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let pulled = guard.after(&mut rgb, &colours, threads).1;
         cx.detail = Some(format!("{pulled} pulled back"));
         recoloured(&img, rgb, img.colour, cx)

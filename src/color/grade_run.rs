@@ -31,11 +31,13 @@ use crate::color::{
 };
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::value::copy_on;
 use crate::graph::{NodeKey, RenderCache, RenderSpan, Resources};
 use crate::limits::Cap;
 use crate::par;
 use crate::request::MaskProbe;
 use crate::request::PlaneNoise;
+use crate::sanity::Pieces;
 use crate::time::Rational;
 
 /// BT.709 luminance weights: the fallback for a caller-supplied ICC profile,
@@ -1791,7 +1793,8 @@ impl Ctx {
 /// (`Probe::beside`), when it runs to the end and the buffer is the picture
 /// a run with no probe makes, byte for byte.
 ///
-/// `cancel` is looked at before every layer and every operation; a cancelled
+/// `cancel` is looked at before every layer and every operation, and between
+/// the chunks of a run of pointwise operations; a cancelled
 /// grade stops there with `Cancelled { stage: "grade" }` and the buffer is
 /// not for output either.
 #[cfg(test)]
@@ -2389,7 +2392,7 @@ pub(crate) fn composite(
     // A blend mode other than `Normal` reads both sides, so both have to be in
     // the space the formula is defined in.
     if blend.mode != BlendMode::Normal {
-        let mut a = input.to_vec();
+        let mut a = copy_on(input, &par::Threads::Scoped(threads as u32));
         to_blend_space(&mut a, channels, blend, threads)?;
         to_blend_space(result, channels, blend, threads)?;
         let mode = blend.mode;
@@ -2712,22 +2715,357 @@ fn out_of_hdr_signal(
     .collect()
 }
 
-/// Run a per-pixel operation over `buf` (`ch` samples a pixel) on `threads`
-/// scoped threads. Each run counts its own clamps with its own [`Ctx`]; the
-/// counts are integers, so their sum does not depend on the split.
-fn pointwise<F>(buf: &mut [f32], ch: usize, threads: usize, ctx: &mut Ctx, op: F)
-where
-    F: Fn(&mut [f32], &mut Ctx) + Sync,
-{
-    let luma = ctx.luma;
-    let clamped = par::map_runs(buf, ch, threads, |_, run| {
-        let mut local = Ctx { luma, clamped: 0 };
+/// Samples [`walk`] takes through its ops at a time: 256 KB of them, which
+/// the second-level cache holds.
+const CHUNK_SAMPLES: usize = 1 << 16;
+
+/// A run of whole pixels through one pointwise op, and what it counted.
+type Kernel<'a> = dyn Fn(&mut [f32]) -> Result<lut::Applied, PixlError> + Sync + 'a;
+
+/// An op that reads only the pixel it writes, as [`walk`] takes it.
+struct Pointwise<'a> {
+    run: Box<Kernel<'a>>,
+    /// The report line, from what `run` counted as `beyond` over every pixel.
+    line: Box<dyn Fn(u64) -> String + Sync + 'a>,
+}
+
+/// A kernel of `f` on every `ch`-sample pixel of its run.
+fn per_pixel<'a>(
+    ch: usize,
+    luma: [f32; 3],
+    f: impl Fn(&mut [f32], &mut Ctx) + Sync + 'a,
+) -> Box<Kernel<'a>> {
+    Box::new(move |run: &mut [f32]| {
+        let mut ctx = Ctx { luma, clamped: 0 };
         for px in run.chunks_exact_mut(ch) {
-            op(px, &mut local);
+            f(px, &mut ctx);
         }
-        local.clamped
+        Ok(lut::Applied {
+            clamped: ctx.clamped,
+            beyond: 0,
+        })
+    })
+}
+
+/// The kernel of an op at its identity: no sample is touched.
+fn untouched<'a>() -> Box<Kernel<'a>> {
+    Box::new(|_: &mut [f32]| Ok(lut::Applied::default()))
+}
+
+/// Every RGB pixel through the matrix `m`, output channel by output channel.
+fn matrixed(m: &[[f32; 3]; 3], luma: [f32; 3]) -> Box<Kernel<'_>> {
+    per_pixel(3, luma, move |px, _| {
+        let (r, g, b) = (px[0], px[1], px[2]);
+        px[0] = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+        px[1] = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+        px[2] = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+    })
+}
+
+/// An op in ICtCp, in linear light whatever the stage: each run leaves the
+/// stage, moves, and comes back; a pixel `apply` leaves keeps its bits, and
+/// one outside Rec.2020's LMS cone is counted as `beyond`.
+fn in_linear<'a>(
+    stage: &'a StagePlan,
+    apply: impl Fn(&mut [f32; 3]) -> (bool, bool) + Sync + 'a,
+) -> Box<Kernel<'a>> {
+    Box::new(move |run: &mut [f32]| {
+        let mut lin = run.to_vec();
+        leave_stage(stage, &mut lin, 3, 1)?;
+        let mut moved = vec![false; run.len() / 3];
+        let mut outside = 0u64;
+        for (m, px) in moved.iter_mut().zip(lin.as_chunks_mut::<3>().0) {
+            let (did, out) = apply(px);
+            *m = did;
+            outside += u64::from(out);
+        }
+        enter_stage(stage, &mut lin, 3, 1)?;
+        for ((out, new), m) in run
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(lin.as_chunks::<3>().0)
+            .zip(moved)
+        {
+            if m {
+                out.copy_from_slice(new);
+            }
+        }
+        Ok(lut::Applied {
+            clamped: 0,
+            beyond: outside,
+        })
+    })
+}
+
+/// `run` under the op's own report line, [`pointwise_line`].
+fn said<'a>(op: &'a PlannedOp, ch: usize, luma: [f32; 3], run: Box<Kernel<'a>>) -> Pointwise<'a> {
+    Pointwise {
+        run,
+        line: Box::new(move |_| pointwise_line(op, ch, luma).unwrap_or_default()),
+    }
+}
+
+/// An op at its identity whose line [`pointwise_line`] does not write.
+fn idle<'a>(line: &'static str) -> Pointwise<'a> {
+    Pointwise {
+        run: untouched(),
+        line: Box::new(move |_| line.to_string()),
+    }
+}
+
+/// `op` as a kernel [`walk`] can run, where it reads only its own pixel;
+/// `None` for one that reads further, measures what it sees, or keys a plane.
+fn pointwise_op<'a>(
+    op: &'a PlannedOp,
+    ch: usize,
+    luma: [f32; 3],
+    stage: &'a StagePlan,
+) -> Option<Pointwise<'a>> {
+    let run = match op {
+        PlannedOp::Lut {
+            lut, amount, name, ..
+        } if *amount == 0.0 => {
+            return Some(Pointwise {
+                run: untouched(),
+                line: Box::new(move |_| {
+                    format!(
+                        "{} {name}, amount 0.00 (identity, nothing to do)",
+                        lut::describe(lut)
+                    )
+                }),
+            });
+        }
+        PlannedOp::Lut {
+            lut,
+            amount,
+            out_of_domain,
+            name,
+        } => {
+            let (amount, ood) = (*amount, *out_of_domain);
+            return Some(Pointwise {
+                run: Box::new(move |run: &mut [f32]| match lut.kind {
+                    LutKind::Cube3d { .. } => lut::apply_3d(lut, run, amount, ood),
+                    LutKind::Shaper1d { .. } => lut::apply_1d(lut, run, ch as u8, amount, ood),
+                }),
+                line: Box::new(move |beyond| lut_line(lut, name, amount, ood, beyond)),
+            });
+        }
+        PlannedOp::Primary(p) if p.is_identity() => untouched(),
+        PlannedOp::Primary(p) => {
+            let m = 2f32.powf(p.exposure);
+            per_pixel(ch, luma, move |px, c| apply_primary(px, p, m, c))
+        }
+        PlannedOp::Tone(t, _) if t.is_identity() => {
+            return Some(idle("tone: every band at 0, nothing to do"));
+        }
+        PlannedOp::Tone(t, None) => per_pixel(ch, luma, move |px, c| apply_tone(px, t, c)),
+        PlannedOp::WhiteBalance { wb, .. } if wb.is_identity() => untouched(),
+        PlannedOp::WhiteBalance { matrix, .. } => matrixed(matrix, luma),
+        PlannedOp::Vibrance(v) if v.is_identity() => untouched(),
+        PlannedOp::Vibrance(v) => per_pixel(3, luma, move |px, c| apply_vibrance(px, v, c)),
+        PlannedOp::LumaPrimary(l) if l.is_identity() => untouched(),
+        PlannedOp::LumaPrimary(l) => {
+            per_pixel(ch, luma, move |px, c| apply_luma_primary(px, l, c))
+        }
+        PlannedOp::GainBalance { op: g, .. } if g.is_identity() => untouched(),
+        PlannedOp::GainBalance { gains, .. } => per_pixel(3, luma, move |px, _| {
+            for (v, g) in px.iter_mut().zip(gains) {
+                *v *= *g;
+            }
+        }),
+        PlannedOp::ParametricCurve(p) if p.op.is_identity() => untouched(),
+        PlannedOp::ParametricCurve(p) => {
+            let spline = &p.spline;
+            per_pixel(ch, luma, move |px, _| {
+                for v in px.iter_mut() {
+                    // Pinned at 0 and 1, and the identity past them.
+                    if (0.0..=1.0).contains(v) {
+                        *v = spline.eval(*v);
+                    }
+                }
+            })
+        }
+        PlannedOp::Curves(c) if c.is_identity() => untouched(),
+        PlannedOp::Curves(c) => per_pixel(ch, luma, move |px, cx| apply_curves(px, c, cx)),
+        PlannedOp::HslBands(h) if h.is_identity() => untouched(),
+        PlannedOp::HslBands(h) => {
+            let bands = h.bands();
+            per_pixel(3, luma, move |px, _| {
+                apply_hsl_bands(px, &bands, HSL_LUMINANCE_STOPS)
+            })
+        }
+        PlannedOp::PerceptualHsl(_, h) if h.is_identity() => {
+            return Some(idle("perceptual hsl: identity, nothing to do"));
+        }
+        PlannedOp::PerceptualHsl(p, h) => {
+            return Some(Pointwise {
+                run: in_linear(stage, move |px| p.apply(px)),
+                line: Box::new(move |outside| perceptual_line(h, outside)),
+            });
+        }
+        PlannedOp::Density(_, d) if d.is_identity() => {
+            return Some(idle("density: identity, nothing to do"));
+        }
+        PlannedOp::Density(p, d) => {
+            return Some(Pointwise {
+                run: in_linear(stage, move |px| p.apply(px)),
+                line: Box::new(move |outside| density_line(d, outside)),
+            });
+        }
+        PlannedOp::Cdl(c) if c.is_identity() => untouched(),
+        PlannedOp::Cdl(c) => per_pixel(ch, luma, move |px, cx| apply_cdl(px, c, cx)),
+        PlannedOp::Levels(l) if l.is_identity() => untouched(),
+        PlannedOp::Levels(l) => per_pixel(ch, luma, move |px, c| apply_levels(px, l, c)),
+        PlannedOp::Threshold(t) => per_pixel(ch, luma, move |px, c| apply_threshold(px, t, c)),
+        PlannedOp::Posterize(p) => per_pixel(ch, luma, move |px, c| apply_posterize(px, p, c)),
+        PlannedOp::GradientMap(g) => {
+            per_pixel(ch, luma, move |px, c| apply_gradient_map(px, g, c))
+        }
+        PlannedOp::SelectiveColour(s) if s.is_identity() => untouched(),
+        PlannedOp::SelectiveColour(s) => {
+            per_pixel(ch, luma, move |px, c| apply_selective_color(px, s, c))
+        }
+        PlannedOp::AddColour { colour, amount, .. } => {
+            let add = colour.map(|c| amount * c);
+            if *amount == 0.0 || add[..ch].iter().all(|&a| a == 0.0) {
+                untouched()
+            } else {
+                per_pixel(ch, luma, move |px, _| {
+                    // A zero addend is skipped, not added: −0.0 + 0.0 is +0.0.
+                    for (v, &a) in px.iter_mut().zip(&add) {
+                        if a != 0.0 {
+                            *v += a;
+                        }
+                    }
+                })
+            }
+        }
+        PlannedOp::Fill { colour, .. } => per_pixel(ch, luma, move |px, _| {
+            px.copy_from_slice(&colour[..ch]);
+        }),
+        PlannedOp::LogWheels(w) => {
+            return Some(Pointwise {
+                run: Box::new(move |run: &mut [f32]| {
+                    effects::log_wheels(run, ch, w, luma, 1).map(|_| lut::Applied::default())
+                }),
+                line: Box::new(move |_| effects::log_wheels_said(w)),
+            });
+        }
+        PlannedOp::ChannelMixer(m) if *m == ChannelMixer::IDENTITY.rows() => untouched(),
+        PlannedOp::ChannelMixer(m) => matrixed(m, luma),
+        PlannedOp::Qualifier { .. }
+        | PlannedOp::Tone(_, Some(_))
+        | PlannedOp::Denoise(_)
+        | PlannedOp::Sharpen(_)
+        | PlannedOp::LocalContrast(..)
+        | PlannedOp::Dehaze(_)
+        | PlannedOp::Vignette(_)
+        | PlannedOp::Grain(_)
+        | PlannedOp::Halation { .. }
+        | PlannedOp::Bloom { .. }
+        | PlannedOp::GaussianBlur(_)
+        | PlannedOp::MotionBlur(_)
+        | PlannedOp::HighPass(_)
+        | PlannedOp::ColourGrade(_)
+        | PlannedOp::Defringe(..)
+        | PlannedOp::Masked { .. }
+        | PlannedOp::Smoothed { .. } => return None,
+    };
+    Some(said(op, ch, luma, run))
+}
+
+/// What stops a [`walk`] at an op.
+enum Halt {
+    /// The op refused its run.
+    Failed(PixlError),
+    /// The op left a sample that is not a number.
+    BadSample,
+}
+
+/// What one thread's share of a [`walk`] saw, op by op.
+struct Walked {
+    counts: Vec<lut::Applied>,
+    seen: Vec<Pieces>,
+    stop: Option<(usize, Halt)>,
+}
+
+/// `ops`, the grade's from `ops[first]` on, as one walk: each thread takes a
+/// chunk of its run of pixels through every op and that op's check before it
+/// touches the next chunk. The refusal is the one the ops run one at a time
+/// give, whichever chunk found it: the earliest op that made a bad sample,
+/// with its first such sample and their count over the whole buffer. Cancel
+/// is looked at between chunks. Returns what each op counted.
+#[expect(clippy::too_many_arguments)]
+fn walk(
+    buf: &mut [f32],
+    ch: usize,
+    size: (u32, u32),
+    threads: usize,
+    ops: &[Pointwise],
+    fields: Fields<'_>,
+    first: usize,
+    cancel: Cancel,
+    checks: &crate::sanity::Checks,
+) -> Result<Vec<lut::Applied>, PixlError> {
+    let (samples, chunk_len) = (buf.len(), CHUNK_SAMPLES / ch * ch);
+    // How many ops are still to be looked at: past a stop, only what could
+    // come before it.
+    let upto = |stop: &Option<(usize, Halt)>| match stop {
+        None => ops.len(),
+        Some((i, Halt::BadSample)) => i + 1,
+        Some((i, Halt::Failed(_))) => *i,
+    };
+    let runs = par::map_runs(buf, ch, threads, |pixel, run| {
+        let mut walked = Walked {
+            counts: vec![lut::Applied::default(); ops.len()],
+            seen: vec![Pieces::NONE; ops.len()],
+            stop: None,
+        };
+        for (k, chunk) in run.chunks_mut(chunk_len).enumerate() {
+            if cancel.requested() {
+                break;
+            }
+            for (i, op) in ops[..upto(&walked.stop)].iter().enumerate() {
+                match (op.run)(chunk) {
+                    Ok(counted) => walked.counts[i] += counted,
+                    Err(e) => {
+                        walked.stop = Some((i, Halt::Failed(e)));
+                        break;
+                    }
+                }
+                if checks.piece(chunk, pixel * ch + k * chunk_len, &mut walked.seen[i]) {
+                    walked.stop = Some((i, Halt::BadSample));
+                    break;
+                }
+            }
+        }
+        walked
     });
-    ctx.clamped += clamped.iter().sum::<u64>();
+    cancel.check("grade")?;
+    let mut counts = vec![lut::Applied::default(); ops.len()];
+    let mut seen = vec![Pieces::NONE; ops.len()];
+    let mut stops = Vec::new();
+    for walked in runs {
+        for (all, one) in counts.iter_mut().zip(walked.counts) {
+            *all += one;
+        }
+        for (all, one) in seen.iter_mut().zip(walked.seen) {
+            all.join(one);
+        }
+        stops.extend(walked.stop);
+    }
+    // The earliest op wins; at one op, its refusal comes before its check.
+    let stop = stops
+        .into_iter()
+        .min_by_key(|(i, halt)| (*i, matches!(halt, Halt::BadSample)));
+    for (i, seen) in seen.into_iter().take(upto(&stop)).enumerate() {
+        checks.walked(&fields.of(first + i), samples, ch, size, seen)?;
+    }
+    match stop {
+        Some((_, Halt::Failed(e))) => Err(e),
+        Some((_, Halt::BadSample)) | None => Ok(counts),
+    }
 }
 
 /// One stage: into its space, run its operations, back out.
@@ -3046,19 +3384,34 @@ fn run_ops(
 ) -> Result<(), PixlError> {
     let ch = channels as usize;
     let (width, height) = (window.width, window.height);
-    for (oi, op) in ops.iter().enumerate() {
+    let mut oi = 0;
+    while let Some(op) = ops.get(oi) {
         // A plane in place of the picture, found (inside a group, or by an
         // op before): nothing after it is output.
         if probe.done() {
             return Ok(());
         }
         cancel.check("grade")?;
+        // A run of pointwise ops is one walk.
+        let run: Vec<Pointwise> = ops[oi..]
+            .iter()
+            .map_while(|op| pointwise_op(op, ch, ctx.luma, stage))
+            .collect();
+        if !run.is_empty() {
+            let size = (width, height);
+            let counted = walk(buf, ch, size, threads, &run, fields, oi, cancel, checks)?;
+            for (op, counted) in run.iter().zip(counted) {
+                ctx.clamped += counted.clamped;
+                lines.push((op.line)(counted.beyond));
+            }
+            oi += run.len();
+            continue;
+        }
         let path = fields.of(oi);
-        let luma = ctx.luma;
-        let said = |op: &PlannedOp| pointwise_line(op, ch, luma).unwrap_or_default();
+        oi += 1;
         let line = match op {
             PlannedOp::Smoothed { op, plan } => {
-                let input = buf.clone();
+                let input = copy_on(buf, &par::Threads::Scoped(threads as u32));
                 let mut inner = Vec::new();
                 // HslBands and PerceptualHsl decide on the input with its
                 // chroma smoothed, and their field goes back onto the input
@@ -3298,7 +3651,7 @@ fn run_ops(
                             ran_over = rect;
                         }
                         None => {
-                            let input = buf.clone();
+                            let input = copy_on(buf, &par::Threads::Scoped(threads as u32));
                             run_ops(
                                 buf,
                                 channels,
@@ -3377,47 +3730,6 @@ fn run_ops(
                 )?;
                 continue;
             }
-            PlannedOp::Lut {
-                lut, amount, name, ..
-            } if *amount == 0.0 => {
-                format!(
-                    "{} {name}, amount 0.00 (identity, nothing to do)",
-                    lut::describe(lut)
-                )
-            }
-            PlannedOp::Lut {
-                lut,
-                amount,
-                out_of_domain,
-                name,
-            } => {
-                // A cube reads a whole RGB triple, and so does a shaper
-                // under ScaleHeadroom (the factor is the pixel's).
-                let unit = match lut.kind {
-                    LutKind::Cube3d { .. } => 3,
-                    LutKind::Shaper1d { .. } => ch,
-                };
-                let ood = *out_of_domain;
-                let counts = par::map_runs(buf, unit, threads, |_, run| match lut.kind {
-                    LutKind::Cube3d { .. } => lut::apply_3d(lut, run, *amount, ood),
-                    LutKind::Shaper1d { .. } => lut::apply_1d(lut, run, channels, *amount, ood),
-                });
-                let mut applied = lut::Applied::default();
-                for c in counts {
-                    applied += c?;
-                }
-                ctx.clamped += applied.clamped;
-                lut_line(lut, name, *amount, ood, applied.beyond)
-            }
-            PlannedOp::Primary(p) => {
-                // Every step skips at its identity already; an identity
-                // correction need not visit the samples at all.
-                if !p.is_identity() {
-                    let m = 2f32.powf(p.exposure);
-                    pointwise(buf, ch, threads, ctx, |px, c| apply_primary(px, p, m, c));
-                }
-                format!("primary: {}", describe_primary(p))
-            }
             PlannedOp::Qualifier { key, correction } => {
                 let keyed = qualifier_key(buf, ch, window, key, ctx, threads);
                 if probe.target == Some(Target::Qualifier(probe.qualifiers)) {
@@ -3432,126 +3744,12 @@ fn run_ops(
                 coverage_out.push(cover);
                 qualifier_line(key, correction, cover)
             }
-            PlannedOp::Tone(t, _) if t.is_identity() => {
-                "tone: every band at 0, nothing to do".to_string()
-            }
-            PlannedOp::Tone(t, None) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_tone(px, t, c));
-                format!(
-                    "tone: highlights {:+.2}, shadows {:+.2}, whites {:+.2}, blacks {:+.2}",
-                    t.highlights, t.shadows, t.whites, t.blacks
-                )
-            }
             PlannedOp::Tone(t, Some(b)) => {
                 let how = apply_tone_on_base(buf, ch, window, t, b, ctx.luma, threads)?;
                 format!(
                     "tone: highlights {:+.2}, shadows {:+.2}, whites {:+.2}, blacks {:+.2}; weights from {how}",
                     t.highlights, t.shadows, t.whites, t.blacks
                 )
-            }
-            PlannedOp::WhiteBalance { wb, .. } if wb.is_identity() => said(op),
-            PlannedOp::WhiteBalance { matrix, .. } => {
-                par::for_each_run(buf, 3, threads, |_, run| {
-                    for px in run.as_chunks_mut::<3>().0 {
-                        let (r, g, b) = (px[0], px[1], px[2]);
-                        px[0] = matrix[0][0] * r + matrix[0][1] * g + matrix[0][2] * b;
-                        px[1] = matrix[1][0] * r + matrix[1][1] * g + matrix[1][2] * b;
-                        px[2] = matrix[2][0] * r + matrix[2][1] * g + matrix[2][2] * b;
-                    }
-                });
-                said(op)
-            }
-            PlannedOp::Vibrance(v) if v.is_identity() => said(op),
-            PlannedOp::Vibrance(v) => {
-                pointwise(buf, 3, threads, ctx, |px, c| apply_vibrance(px, v, c));
-                said(op)
-            }
-            PlannedOp::LumaPrimary(l) if l.is_identity() => said(op),
-            PlannedOp::LumaPrimary(l) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_luma_primary(px, l, c));
-                said(op)
-            }
-            PlannedOp::GainBalance { op: g, .. } if g.is_identity() => said(op),
-            PlannedOp::GainBalance { gains, .. } => {
-                pointwise(buf, 3, threads, ctx, |px, _| {
-                    for (v, g) in px.iter_mut().zip(gains) {
-                        *v *= *g;
-                    }
-                });
-                said(op)
-            }
-            PlannedOp::ParametricCurve(p) if p.op.is_identity() => said(op),
-            PlannedOp::ParametricCurve(p) => {
-                let spline = &p.spline;
-                pointwise(buf, ch, threads, ctx, |px, _| {
-                    for v in px.iter_mut() {
-                        // Pinned at 0 and 1, and the identity past them.
-                        if (0.0..=1.0).contains(v) {
-                            *v = spline.eval(*v);
-                        }
-                    }
-                });
-                said(op)
-            }
-            PlannedOp::Curves(c) => {
-                if !c.is_identity() {
-                    pointwise(buf, ch, threads, ctx, |px, cx| apply_curves(px, c, cx));
-                }
-                said(op)
-            }
-            PlannedOp::HslBands(h) if h.is_identity() => {
-                "hsl bands: identity, nothing to do".to_string()
-            }
-            PlannedOp::HslBands(h) => {
-                let bands = h.bands();
-                pointwise(buf, 3, threads, ctx, |px, _| {
-                    apply_hsl_bands(px, &bands, HSL_LUMINANCE_STOPS)
-                });
-                format!("hsl bands: {}", describe_bands(&bands))
-            }
-            PlannedOp::PerceptualHsl(_, h) if h.is_identity() => {
-                "perceptual hsl: identity, nothing to do".to_string()
-            }
-            PlannedOp::PerceptualHsl(p, h) => {
-                // In linear light, whatever the stage: each run leaves the
-                // stage, moves, and comes back; a pixel the bands leave
-                // keeps its bits.
-                // A pixel outside Rec.2020's LMS cone is left as it was,
-                // and counted for the line.
-                let outside = par::map_runs(buf, 3, threads, |_, run| {
-                    let mut lin = run.to_vec();
-                    leave_stage(stage, &mut lin, 3, 1)?;
-                    let mut moved = vec![false; run.len() / 3];
-                    let mut outside = 0u64;
-                    for (m, px) in moved.iter_mut().zip(lin.as_chunks_mut::<3>().0) {
-                        let (did, out) = p.apply(px);
-                        *m = did;
-                        outside += u64::from(out);
-                    }
-                    enter_stage(stage, &mut lin, 3, 1)?;
-                    for ((out, new), m) in run
-                        .as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .zip(lin.as_chunks::<3>().0)
-                        .zip(moved)
-                    {
-                        if m {
-                            out.copy_from_slice(new);
-                        }
-                    }
-                    Ok(outside)
-                })
-                .into_iter()
-                .collect::<Result<Vec<u64>, PixlError>>()?
-                .iter()
-                .sum::<u64>();
-                perceptual_line(h, outside)
-            }
-            PlannedOp::Cdl(c) if c.is_identity() => said(op),
-            PlannedOp::Cdl(c) => {
-                pointwise(buf, ch, threads, ctx, |px, cx| apply_cdl(px, c, cx));
-                said(op)
             }
             PlannedOp::Denoise(d) => {
                 // Pixels keyed at the key's limit (Pass 98 C8).
@@ -3723,107 +3921,36 @@ fn run_ops(
                     tones.is_some(),
                 )
             }
-            PlannedOp::Density(_, d) if d.is_identity() => {
-                "density: identity, nothing to do".to_string()
-            }
-            PlannedOp::Density(p, d) => {
-                // In linear light, whatever the stage, as PerceptualHsl: a
-                // pixel the op leaves keeps its bits.
-                let outside = par::map_runs(buf, 3, threads, |_, run| {
-                    let mut lin = run.to_vec();
-                    leave_stage(stage, &mut lin, 3, 1)?;
-                    let mut moved = vec![false; run.len() / 3];
-                    let mut outside = 0u64;
-                    for (m, px) in moved.iter_mut().zip(lin.as_chunks_mut::<3>().0) {
-                        let (did, out) = p.apply(px);
-                        *m = did;
-                        outside += u64::from(out);
-                    }
-                    enter_stage(stage, &mut lin, 3, 1)?;
-                    for ((out, new), m) in run
-                        .as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .zip(lin.as_chunks::<3>().0)
-                        .zip(moved)
-                    {
-                        if m {
-                            out.copy_from_slice(new);
-                        }
-                    }
-                    Ok(outside)
-                })
-                .into_iter()
-                .collect::<Result<Vec<u64>, PixlError>>()?
-                .iter()
-                .sum::<u64>();
-                density_line(d, outside)
-            }
-            PlannedOp::Levels(l) if l.is_identity() => said(op),
-            PlannedOp::Levels(l) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_levels(px, l, c));
-                said(op)
-            }
-            PlannedOp::Threshold(t) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_threshold(px, t, c));
-                said(op)
-            }
-            PlannedOp::Posterize(p) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_posterize(px, p, c));
-                said(op)
-            }
-            PlannedOp::GradientMap(g) => {
-                pointwise(buf, ch, threads, ctx, |px, c| apply_gradient_map(px, g, c));
-                said(op)
-            }
-            PlannedOp::SelectiveColour(s) if s.is_identity() => said(op),
-            PlannedOp::SelectiveColour(s) => {
-                pointwise(buf, ch, threads, ctx, |px, c| {
-                    apply_selective_color(px, s, c);
-                });
-                said(op)
-            }
             PlannedOp::GaussianBlur(g) => detail::gaussian_blur(buf, ch, window, g, threads)?,
             PlannedOp::MotionBlur(m) => detail::motion_blur(buf, ch, window, m, threads)?,
             PlannedOp::HighPass(h) => detail::high_pass(buf, ch, window, h, threads)?,
             PlannedOp::Defringe(d, _) => effects::defringe(buf, ch, window, d, ctx.luma, threads)?,
-            PlannedOp::AddColour { colour, amount, .. } => {
-                let add = colour.map(|c| amount * c);
-                if *amount != 0.0 && add[..ch].iter().any(|&a| a != 0.0) {
-                    // A zero addend is skipped, not added: −0.0 + 0.0 is +0.0.
-                    crate::par::for_each_run(buf, ch, threads, |_, run| {
-                        for px in run.chunks_exact_mut(ch) {
-                            for (v, &a) in px.iter_mut().zip(&add) {
-                                if a != 0.0 {
-                                    *v += a;
-                                }
-                            }
-                        }
-                    });
-                }
-                said(op)
-            }
-            PlannedOp::Fill { colour, .. } => {
-                crate::par::for_each_run(buf, ch, threads, |_, run| {
-                    for px in run.chunks_exact_mut(ch) {
-                        px.copy_from_slice(&colour[..ch]);
-                    }
-                });
-                said(op)
-            }
-            PlannedOp::LogWheels(w) => effects::log_wheels(buf, ch, w, ctx.luma, threads)?,
-            PlannedOp::ChannelMixer(m) => {
-                if *m != ChannelMixer::IDENTITY.rows() {
-                    crate::par::for_each_run(buf, 3, threads, |_, run| {
-                        for px in run.as_chunks_mut::<3>().0 {
-                            let (r, g, b) = (px[0], px[1], px[2]);
-                            px[0] = m[0][0] * r + m[0][1] * g + m[0][2] * b;
-                            px[1] = m[1][0] * r + m[1][1] * g + m[1][2] * b;
-                            px[2] = m[2][0] * r + m[2][1] * g + m[2][2] * b;
-                        }
-                    });
-                }
-                said(op)
+            PlannedOp::Lut { .. }
+            | PlannedOp::Primary(_)
+            | PlannedOp::Tone(_, None)
+            | PlannedOp::WhiteBalance { .. }
+            | PlannedOp::Vibrance(_)
+            | PlannedOp::LumaPrimary(_)
+            | PlannedOp::GainBalance { .. }
+            | PlannedOp::ParametricCurve(_)
+            | PlannedOp::Curves(_)
+            | PlannedOp::HslBands(_)
+            | PlannedOp::PerceptualHsl(..)
+            | PlannedOp::Cdl(_)
+            | PlannedOp::Density(..)
+            | PlannedOp::Levels(_)
+            | PlannedOp::Threshold(_)
+            | PlannedOp::Posterize(_)
+            | PlannedOp::GradientMap(_)
+            | PlannedOp::SelectiveColour(_)
+            | PlannedOp::AddColour { .. }
+            | PlannedOp::Fill { .. }
+            | PlannedOp::LogWheels(_)
+            | PlannedOp::ChannelMixer(_) => {
+                return Err(PixlError::invariant(
+                    &path,
+                    "a pointwise op outside its walk",
+                ));
             }
         };
         lines.push(line);
@@ -9752,5 +9879,139 @@ mod log_space_tests {
             );
         }
         assert!(!ColourSpaceRef::Srgb.is_log());
+    }
+}
+
+/// A run of pointwise ops is one walk over chunks: the same samples, counts
+/// and refusal as the ops one at a time.
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+    use crate::color::grade::{Blend, GradeLayer, GradeStage};
+    use crate::sanity::Checks;
+
+    /// Enough pixels for several chunks, on one row.
+    const PIXELS: usize = 100_000;
+
+    fn mixer(red: [f32; 3], green: [f32; 3], blue: [f32; 3]) -> GradeOp {
+        let rgb = |v: [f32; 3]| Rgb {
+            r: v[0],
+            g: v[1],
+            b: v[2],
+        };
+        GradeOp::ChannelMixer(ChannelMixer {
+            red: rgb(red),
+            green: rgb(green),
+            blue: rgb(blue),
+        })
+    }
+
+    fn graded(
+        ops: Vec<GradeOp>,
+        buf: &mut Vec<f32>,
+        threads: usize,
+        checks: &Checks,
+    ) -> Result<GradeReport, PixlError> {
+        let grade = Grade {
+            layers: vec![GradeLayer {
+                name: String::new(),
+                enabled: true,
+                opacity: 1.0,
+                mask: None,
+                blend: Blend::NORMAL,
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops,
+                }],
+            }],
+        };
+        let width = (buf.len() / 3) as u32;
+        let plan = plan(&grade, false, None, width, 1, Cap::NONE)?;
+        run_checked(
+            buf,
+            3,
+            &Window::full(width, 1),
+            &plan,
+            threads,
+            None,
+            Cancel::NONE,
+            checks,
+            &mut HeldRun::off(),
+            "grade",
+        )
+        .map(|(report, _)| report)
+    }
+
+    #[test]
+    fn a_walk_gives_each_op_over_every_pixel() {
+        let input: Vec<f32> = (0..3 * PIXELS).map(|i| (i % 997) as f32 / 800.0).collect();
+        let (black, white) = (0.1f32, 0.9f32);
+        let ops = vec![
+            mixer([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            GradeOp::Levels(Levels {
+                black,
+                white,
+                gamma: 1.0,
+            }),
+        ];
+        // By hand: the channels rotated, then the levels, counting what they
+        // clamp.
+        let mut clamped = 0u64;
+        let want: Vec<u32> = input
+            .chunks_exact(3)
+            .flat_map(|p| [p[1], p[2], p[0]])
+            .map(|v| {
+                clamped += u64::from(v < black || v > white);
+                ((v - black) / (white - black)).clamp(0.0, 1.0).to_bits()
+            })
+            .collect();
+        for threads in [1, 3, 8] {
+            let mut got = input.clone();
+            let checks = Checks::new();
+            let report = graded(ops.clone(), &mut got, threads, &checks).unwrap();
+            let got: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+            assert!(got == want, "{threads} threads");
+            assert_eq!(
+                report.clamped_samples,
+                crate::color::grade::ClampedSamples::Counted(clamped)
+            );
+            let of_ops: Vec<u64> = checks
+                .take()
+                .iter()
+                .filter(|c| c.op.is_some())
+                .map(|c| c.samples)
+                .collect();
+            assert_eq!(of_ops, [3 * PIXELS as u64; 2], "one check an op");
+        }
+    }
+
+    #[test]
+    fn the_earliest_op_refuses_whichever_chunk_found_it() {
+        // The second op makes a NaN (∞ − ∞) in the last chunk; the third
+        // makes an ∞ in the first.
+        let mut input = vec![0.5f32; 3 * PIXELS];
+        let late = PIXELS - 5;
+        input[3 * late] = f32::MAX;
+        input[3 * late + 1] = f32::MAX;
+        input[3 * 7 + 2] = f32::MAX;
+        let ops = vec![
+            mixer([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            mixer([2.0, -2.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            mixer([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]),
+        ];
+        for threads in [1, 3, 8] {
+            let mut got = input.clone();
+            let e = graded(ops.clone(), &mut got, threads, &Checks::new()).unwrap_err();
+            assert_eq!(
+                e,
+                PixlError::invariant(
+                    "grade",
+                    format!(
+                        "grade.layers[0].stages[0].ops[1]: NaN at pixel ({late}, 0) channel 0; 1 sample(s) not finite"
+                    )
+                ),
+                "{threads} threads"
+            );
+        }
     }
 }
