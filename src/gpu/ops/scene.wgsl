@@ -132,85 +132,14 @@ fn scene_record(i: u32) -> u32 {
     return scene_lights() * SCENE_LIGHT + i * SCENE_TRIANGLE;
 }
 
-// What a view's record gives a hit, whatever the point: its first word, its
-// material's, its flags, where its normals lie, its corners' 1 / w and depths.
-struct SceneRecord {
-    t: u32,
-    mat: u32,
-    flags: u32,
-    normals: u32,
-    iw: vec3<f32>,
-    deep: vec3<f32>,
-}
-
-fn scene_read(t: u32) -> SceneRecord {
-    return SceneRecord(t, src1[t], src1[t + 1u], src1[t + 17u], scene_v3(t + 2u), scene_v3(t + 5u));
-}
-
-// The triangle of record `r` where its edges `g` are `v`.
-fn scene_hit_of(r: SceneRecord, g: SceneEdges, v: vec3<f32>) -> Hit {
-    let w = scene_weights(r.iw, v);
-    let at = w.xyz;
-    let back = (r.flags & 1u) == 1u;
-    let tabled = (r.flags & 2u) == 0u;
-    return Hit(r.t, r.mat, g.x, g.y, at, w.w, dot(at, r.deep), back, false, r.normals, tabled);
-}
-
+// The triangle of the record at `t` where its edges `g` are `v`.
 fn scene_hit(t: u32, g: SceneEdges, v: vec3<f32>) -> Hit {
-    return scene_hit_of(scene_read(t), g, v);
-}
-
-// A material's words that no point changes; its textures' are read where they
-// are sampled.
-struct SceneMaterial {
-    base: vec4<f32>,
-    lit: u32,
-    metallic: f32,
-    roughness: f32,
-    glow: vec3<f32>,
-    bend: f32,
-    darken: f32,
-}
-
-fn scene_material(m: u32) -> SceneMaterial {
-    return SceneMaterial(
-        vec4<f32>(scene_m(m), scene_m(m + 1u), scene_m(m + 2u), scene_m(m + 3u)),
-        src0[m + 6u],
-        scene_m(m + 7u),
-        scene_m(m + 8u),
-        vec3<f32>(scene_m(m + 9u), scene_m(m + 10u), scene_m(m + 11u)),
-        scene_m(m + SCENE_BEND),
-        scene_m(m + SCENE_DARKEN),
-    );
-}
-
-// What the samples of a pixel that see one triangle share, read and worked out
-// once for a run of them: which triangle (a list's entry, or one of the card's
-// records), its edges in the pixel's tile, its record and its material.
-struct SceneSeen {
-    which: u32,
-    carded: bool,
-    g: SceneEdges,
-    record: SceneRecord,
-    material: SceneMaterial,
-}
-
-// `held` made the triangle `which` of the tile whose corner is `q`, if it is
-// not already.
-fn scene_see(held: ptr<function, SceneSeen>, which: u32, carded: bool, q: vec2<f32>) {
-    if ((*held).which == which && (*held).carded == carded) {
-        return;
-    }
-    var t = which;
-    var g: SceneEdges;
-    if (carded) {
-        g = scene_card_edges(which, q);
-    } else {
-        g = scene_edges(which);
-        t = scene_record(src1[scene_entries() + SCENE_ENTRY * which]);
-    }
-    let r = scene_read(t);
-    *held = SceneSeen(which, carded, g, r, scene_material(r.mat));
+    let flags = src1[t + 1u];
+    let w = scene_weights(t, v);
+    let at = w.xyz;
+    let back = (flags & 1u) == 1u;
+    let tabled = (flags & 2u) == 0u;
+    return Hit(t, src1[t], g.x, g.y, at, w.w, dot(at, scene_v3(t + 5u)), back, false, src1[t + 17u], tabled);
 }
 
 // Whether a solid hit at `depth`, the scene's triangle `number`, stands before
@@ -482,8 +411,10 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
 }
 
 // The material's colour and alpha at a fragment (`raster::surface_colour`).
-fn scene_colour(h: Hit, material: SceneMaterial) -> vec4<f32> {
-    return material.base * scene_texture(h, SCENE_BASE);
+fn scene_colour(h: Hit) -> vec4<f32> {
+    let m = h.mat;
+    let base = vec4<f32>(scene_m(m), scene_m(m + 1u), scene_m(m + 2u), scene_m(m + 3u));
+    return base * scene_texture(h, SCENE_BASE);
 }
 
 fn scene_unit(v: vec3<f32>) -> vec3<f32> {
@@ -667,23 +598,23 @@ fn scene_around_light(e: u32, n: vec3<f32>, off: vec3<f32>, roughness: f32, diff
 
 // The surface at a hit, seen from the point `eye`, or everywhere along it;
 // every point relative to the views' one origin.
-fn scene_surface(h: Hit, material: SceneMaterial, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> SceneSurface {
+fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> SceneSurface {
     let m = h.mat;
     let at = h.w.x * scene_t3(h, 8u) + h.w.y * scene_t3(h, 11u) + h.w.z * scene_t3(h, 14u);
     var n = scene_unit(h.w.x * scene_n(h, 0u) + h.w.y * scene_n(h, 1u) + h.w.z * scene_n(h, 2u));
     if (TEXTURES && src0[m + SCENE_NORMAL + 1u] != 0u) {
-        n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, material.bend);
+        n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
     if (h.back) {
         n = -n;
     }
     let v = select(eye, scene_unit(eye - at), from_point);
     let steer = scene_texture(h, SCENE_STEER);
-    let metallic = clamp(material.metallic * steer.z, 0.0, 1.0);
-    let roughness = clamp(material.roughness * steer.y, 0.0, 1.0);
-    let open = 1.0 + material.darken * (clamp(scene_texture(h, SCENE_OPEN).x, 0.0, 1.0) - 1.0);
-    let glow = material.glow * scene_texture(h, SCENE_GLOW).xyz;
-    return SceneSurface(at, n, v, base, metallic, roughness, glow, open, material.lit == 1u);
+    let metallic = clamp(scene_m(m + 7u) * steer.z, 0.0, 1.0);
+    let roughness = clamp(scene_m(m + 8u) * steer.y, 0.0, 1.0);
+    let open = 1.0 + scene_m(m + SCENE_DARKEN) * (clamp(scene_texture(h, SCENE_OPEN).x, 0.0, 1.0) - 1.0);
+    let glow = vec3<f32>(scene_m(m + 9u), scene_m(m + 10u), scene_m(m + 11u)) * scene_texture(h, SCENE_GLOW).xyz;
+    return SceneSurface(at, n, v, base, metallic, roughness, glow, open, src0[m + 6u] == 1u);
 }
 
 // `shade::shade`: `seen` is what the surface mirrors where it is `traced`.
@@ -904,14 +835,13 @@ fn scene_along(origin: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
         // them; its normals and texture points follow them.
         let h = Hit(met.record - 5u, src0[met.record], vec3<f32>(0.0), vec3<f32>(0.0), met.w, 1.0, met.t, met.back, true, met.record + 12u, false);
         let mode = src0[h.mat + 4u];
-        let material = scene_material(h.mat);
-        let c = scene_colour(h, material);
+        let c = scene_colour(h);
         if (mode == 1u && c.w < scene_m(h.mat + 5u)) {
             continue;
         }
         var light = c.xyz;
-        if (material.lit != 0u) {
-            light = scene_shade(scene_surface(h, material, c.xyz, -way, false), false, vec3<f32>(0.0, 0.0, 0.0));
+        if (src0[h.mat + 6u] != 0u) {
+            light = scene_shade(scene_surface(h, c.xyz, -way, false), false, vec3<f32>(0.0, 0.0, 0.0));
         }
         let cover = select(1.0, c.w, mode == 2u);
         sum += through * cover * light;
@@ -950,12 +880,12 @@ fn scene_mirrored(s: SceneSurface) -> vec3<f32> {
     return select(sum, sum / whole, whole > 0.0);
 }
 
-fn scene_fragment(h: Hit, material: SceneMaterial) -> vec4<f32> {
-    let c = scene_colour(h, material);
-    if (material.lit == 0u) {
+fn scene_fragment(h: Hit) -> vec4<f32> {
+    let c = scene_colour(h);
+    if (src0[h.mat + 6u] == 0u) {
         return c;
     }
-    let s = scene_surface(h, material, c.xyz, scene_to_eye(), scene_perspective() == 1u);
+    let s = scene_surface(h, c.xyz, scene_to_eye(), scene_perspective() == 1u);
     let traced = scene_samples() > 0u && s.roughness <= scene_max_roughness();
     var seen = vec3<f32>(0.0, 0.0, 0.0);
     if (WHOLE && traced) {
@@ -1072,10 +1002,6 @@ fn body(t: u32, _x: i32, _y: i32) {
             return;
         }
     }
-    // The triangle last seen, which the next sample mostly sees too.
-    var held: SceneSeen;
-    held.which = SCENE_NONE;
-    let q = vec2<f32>(tile * SCENE_TILE);
     // Four samples at a time, so what is kept of each stays in registers.
     for (var four = 0u; four < scene_taps(); four += 4u) {
         let taps = min(scene_taps() - four, 4u);
@@ -1101,8 +1027,8 @@ fn body(t: u32, _x: i32, _y: i32) {
                 // whose value it is: worked out from the triangle found, as a
                 // list's is.
                 if (first < last || scene_mode() == 3u) {
-                    scene_see(&held, r, true, q);
-                    depth[s] = scene_hit_of(held.record, held.g, scene_values(held.g, corner + scene_tap(four + s))).depth;
+                    let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                    depth[s] = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s))).depth;
                 }
                 numbers[s] = src1[r + 18u];
                 nearest[s] = r;
@@ -1125,7 +1051,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                 if (!scene_nearer(h.depth, number, found[s], depth[s], numbers[s])) {
                     continue;
                 }
-                if (src0[h.mat + 4u] == 1u && scene_colour(h, scene_material(h.mat)).w < scene_m(h.mat + 5u)) {
+                if (src0[h.mat + 4u] == 1u && scene_colour(h).w < scene_m(h.mat + 5u)) {
                     continue;
                 }
                 depth[s] = h.depth;
@@ -1207,7 +1133,15 @@ fn body(t: u32, _x: i32, _y: i32) {
                 while (through > 0.0 && (near_e.x != SCENE_NONE || under)) {
                     let e = near_e.x;
                     let behind = e == SCENE_NONE;
-                    scene_see(&held, select(e, nearest[s], behind), behind && carded[s], q);
+                    var g: SceneEdges;
+                    var r = nearest[s];
+                    if (behind && carded[s]) {
+                        g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                    } else {
+                        let entry = select(e, r, behind);
+                        g = scene_edges(entry);
+                        r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
+                    }
                     // The hit again, by the code that found it; with
                     // `ShadeOnce` a solid one is the triangle's, shaded at
                     // the middle of the samples that see it, which is inside
@@ -1232,7 +1166,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                     if (as_one < 4u) {
                         f = shades[as_one];
                     } else {
-                        f = scene_fragment(scene_hit_of(held.record, held.g, scene_values(held.g, at)), held.material);
+                        f = scene_fragment(scene_hit(r, g, scene_values(g, at)));
                         if (FAST && behind && (scene_fast() & 1u) != 0u) {
                             shades[s] = f;
                             shaded[s] = true;
