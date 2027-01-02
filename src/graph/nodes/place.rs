@@ -16,19 +16,22 @@
 //! point of the plane lies outside the camera's near and far planes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::still::Coded;
 use super::transform3::{IDENTITY, inv3};
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, CameraValue, DepthOfField};
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
     ValueType,
 };
 use crate::par;
-use crate::request::Resampler;
+use crate::request::{Depth, Resampler};
 use crate::time::Rational;
 use crate::warp::{self, Axes, RowAlpha, RowSource, Sample, WarpSource};
 
@@ -41,7 +44,7 @@ pub struct Place {
     pub resampler: Resampler,
 }
 
-const IMAGE: usize = 0;
+pub(crate) const IMAGE: usize = 0;
 const TRANSFORM: usize = 1;
 const CAMERA: usize = 2;
 
@@ -160,14 +163,7 @@ impl PlaneMap {
                     },
                 };
                 let way = (axes, resampler, support);
-                let (rgb, alpha) = back.rows(&source, window, out, way, threads);
-                let placed = ImageValue::new(
-                    out,
-                    img.channels,
-                    Pixels::Cpu(rgb),
-                    Some(Pixels::Cpu(alpha)),
-                    img.colour,
-                );
+                let placed = back.rows(&source, window, out, way, img.colour, threads);
                 Ok(Arc::new(
                     placed.on_planes(img.planes).on_primaries(img.primaries),
                 ))
@@ -251,22 +247,26 @@ impl Inverse {
     }
 
     /// [`warp::warp_axes`] of `source`, which holds the canvas's `window`,
-    /// onto `out`.
+    /// onto `out`, as a picture in `colour`.
     fn rows<F>(
         &self,
         source: &RowSource<F>,
         window: Rect,
         out: Rect,
         (axes, resampler, support): (Axes, Resampler, usize),
+        colour: ColourState,
         threads: &crate::par::Threads,
-    ) -> (Vec<f32>, Vec<f32>)
+    ) -> ImageValue
     where
         F: Fn((usize, usize), &mut [f32], &mut [f32]) + Sync,
     {
         // Its border begins a pixel left of and above the window.
         let from = ((window.x - 1) as f64, (window.y - 1) as f64);
         let (xs, ys) = self.tables(axes, out, from);
-        warp::warp_axes(source, (resampler, support), threads, axes, &xs, &ys)
+        let (rgb, alpha) =
+            warp::warp_axes(source, (resampler, support), threads, axes, &xs, &ys);
+        let alpha = Some(Pixels::Cpu(alpha));
+        ImageValue::new(out, source.ch as u8, Pixels::Cpu(rgb), alpha, colour)
     }
 
     /// [`warp::warp_axes`]'s two tables for `out`: each source axis's point,
@@ -311,6 +311,52 @@ impl Place {
             }
         };
         Ok(map.scaled(cx.scale))
+    }
+
+    /// The map turned round and its way through [`warp::warp_axes`], where
+    /// this place reads its picture a row at a time.
+    pub(crate) fn by_rows(&self, cx: &PlanCx) -> Option<(Inverse, Axes, usize)> {
+        let map = self.map(cx).ok().filter(|m| !m.is_identity())?;
+        let back = map.inverse().ok()?;
+        Some((back, back.axes()?, warp::support_of(self.resampler)?))
+    }
+
+    /// [`Op::eval`] of a picture left as its codes ([`Coded`]), each row
+    /// converted as it is summed and looked at there.
+    pub(crate) fn read_rows(&self, cx: &EvalCx, src: &Coded) -> Result<Value, PixlError> {
+        let (Some(out), Some((back, axes, support))) = (cx.rect, self.by_rows(&cx.plan)) else {
+            return Err(PixlError::invariant(&cx.field, "no rows to place"));
+        };
+        let (window, ch) = (src.window, usize::from(src.image.channels));
+        let size = (window.width as usize, window.height as usize);
+        let stride = src.image.width as usize * ch;
+        let first = window.y as usize * stride + window.x as usize * ch;
+        let bad = AtomicBool::new(false);
+        let source = RowSource {
+            size,
+            ch,
+            alpha: RowAlpha::Opaque,
+            row: |(x, y): (usize, usize), colour: &mut [f32], _: &mut [f32]| {
+                let codes = &src.image.data[first + y * stride + x * ch..][..colour.len()];
+                src.tables.ingest(codes, Depth::Eight, colour, 1);
+                if !colour.iter().all(|v| v.is_finite()) {
+                    bad.store(true, Ordering::Relaxed);
+                }
+            },
+        };
+        let way = (axes, self.resampler, support);
+        let placed = back.rows(&source, window, out, way, src.colour, &cx.threads);
+        if bad.load(Ordering::Relaxed) {
+            return Err(PixlError::invariant(
+                &src.field,
+                "the picture holds a sample that is not a number",
+            ));
+        }
+        let samples = size.0 * size.1 * ch;
+        cx.checks.record(&src.field, None, samples, Duration::ZERO);
+        Ok(Value::Image(Arc::new(
+            placed.on_planes(src.planes).on_primaries(src.primaries),
+        )))
     }
 }
 
@@ -585,7 +631,7 @@ impl Op for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{ColourState, Referred};
+    use crate::graph::Referred;
     use crate::par::Threads;
 
     /// Scales, flips, shifts and quarter turns take the tables a column and a

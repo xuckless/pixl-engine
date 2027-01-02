@@ -429,19 +429,15 @@ pub(crate) fn ingest_window(
             display(Some(peak.unwrap_or(crate::color::master::MAX_NITS)), true),
         ));
     }
-    let resolved = colour.resolve(&meta, field)?;
-    let known = known_space(&resolved);
-    let primaries = source_primaries(known.as_ref(), &resolved);
-    let frame_primaries = primaries.map(carried);
-    let planes = entered_planes(&meta, primaries);
     let float = match &decoded {
         Decoded::Image(img) => img.depth == Depth::F32,
         Decoded::Float(f) => f.source_depth == Depth::F32,
     };
     // A float file is unbounded; a reconstructed JPEG is 8-bit picture data
     // made in float, and any step takes it.
-    let (state, hdr) = entered(&resolved, colour, meta.peak_nits, float, field)?;
-    if let Some((cicp, peak)) = hdr {
+    let e = entering(&meta, colour, float, field)?;
+    let (state, planes, primaries) = (e.state, e.planes, e.primaries);
+    if let Some((cicp, peak)) = e.hdr {
         let Decoded::Image(img) = decoded else {
             return Err(PixlError::unsupported(
                 "a float frame from an hdr source",
@@ -459,20 +455,9 @@ pub(crate) fn ingest_window(
             alpha.map(|a| Pixels::Cpu(resize::alpha_to_f32(&a, img.depth, threads))),
             state,
         )
-        .on_primaries(frame_primaries.unwrap_or([
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ])));
+        .on_primaries(primaries));
     }
-    cms::check_embedded(
-        &resolved,
-        colour_ch,
-        field,
-        "state what the pixels are with SourceColour::Stated",
-    )?;
-    // A stated space PIXL defines builds no profile: this runs each frame.
-    let entry = cms::Entry::of(&resolved, known.as_ref(), colour_ch)?;
+    let entry = e.entry(colour_ch, field)?;
     let frame = match decoded {
         Decoded::Image(img) if img.depth == Depth::F32 => FloatFrame::from_f32_image(img, threads),
         Decoded::Image(img) => {
@@ -483,7 +468,7 @@ pub(crate) fn ingest_window(
             } else {
                 (img.data, None)
             };
-            let kept = cx.cache.zip(resolved.icc.as_deref());
+            let kept = cx.cache.zip(e.resolved.icc.as_deref());
             let linearise = entry.in_pieces(colour_ch, img.depth, threads, kept)?;
             let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, linearise)?;
             return Ok(ImageValue::new(
@@ -494,11 +479,7 @@ pub(crate) fn ingest_window(
                 state,
             )
             .on_planes(planes)
-            .on_primaries(frame_primaries.unwrap_or([
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ])));
+            .on_primaries(primaries));
         }
         Decoded::Float(f) => f,
     };
@@ -512,11 +493,63 @@ pub(crate) fn ingest_window(
         state,
     )
     .on_planes(planes)
-    .on_primaries(frame_primaries.unwrap_or([
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0],
-    ])))
+    .on_primaries(primaries))
+}
+
+/// What a picture's description says of it as it enters, before any sample
+/// moves.
+pub(crate) struct Entering {
+    pub resolved: Resolved,
+    known: Option<ColourSpaceRef>,
+    pub state: ColourState,
+    /// Of an HDR signal, its CICP and the peak it is decoded at.
+    pub hdr: Option<(Cicp, f32)>,
+    pub planes: ImagePlanes,
+    /// The source's own primaries in the working space, the identity where it
+    /// names none.
+    pub primaries: [[f32; 3]; 3],
+}
+
+impl Entering {
+    /// The way in of an SDR signal of `channels` colour channels, refused by
+    /// `field` where its profile is not of that colour model. A stated space
+    /// PIXL defines builds no profile: this runs each frame.
+    pub(crate) fn entry(&self, channels: u8, field: &str) -> Result<cms::Entry, PixlError> {
+        cms::check_embedded(
+            &self.resolved,
+            channels,
+            field,
+            "state what the pixels are with SourceColour::Stated",
+        )?;
+        cms::Entry::of(&self.resolved, self.known.as_ref(), channels)
+    }
+}
+
+/// [`Entering`] of a picture with `meta`, taken as `colour` says, `float` when
+/// its samples are `f32`.
+pub(crate) fn entering(
+    meta: &crate::metadata::Meta,
+    colour: &SourceColour,
+    float: bool,
+    field: &str,
+) -> Result<Entering, PixlError> {
+    let resolved = colour.resolve(meta, field)?;
+    let known = known_space(&resolved);
+    let primaries = source_primaries(known.as_ref(), &resolved);
+    let planes = entered_planes(meta, primaries);
+    let (state, hdr) = entered(&resolved, colour, meta.peak_nits, float, field)?;
+    Ok(Entering {
+        resolved,
+        known,
+        state,
+        hdr,
+        planes,
+        primaries: primaries.map(carried).unwrap_or([
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]),
+    })
 }
 
 /// An `InvalidRequest` an old path names under `from` (`raw.demosaic`),

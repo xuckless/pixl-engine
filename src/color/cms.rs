@@ -2363,15 +2363,25 @@ impl Entry {
         })
     }
 
-    /// The way in of `channels`-channel 8-bit samples as a table a channel and
-    /// a matrix, for the device: [`Self::linearise`]'s own tables and matrix.
-    /// `None` where Little CMS or a log curve does it.
+    /// [`Self::tabulated`] for the device.
     pub(crate) fn codes(
         &self,
         channels: u8,
         threads: usize,
         kept: Option<(&RenderCache, &[u8])>,
     ) -> Result<Option<Codes>, PixlError> {
+        Ok(self.tabulated(channels, threads, kept)?.map(|t| t.codes()))
+    }
+
+    /// The way in of `channels`-channel 8-bit samples as a table a channel and
+    /// a matrix: [`Self::linearise`]'s own tables and matrix. `None` where
+    /// Little CMS or a log curve does it.
+    pub(crate) fn tabulated(
+        &self,
+        channels: u8,
+        threads: usize,
+        kept: Option<(&RenderCache, &[u8])>,
+    ) -> Result<Option<Arc<Tabulated>>, PixlError> {
         let t = match self {
             Entry::Held(a) => Some(Arc::new(Tabulated::of(a))),
             Entry::Profile(profile, Some(known)) => {
@@ -2384,10 +2394,7 @@ impl Entry {
             Entry::Log(_) => None,
         };
         // Into the working space the output curve is the identity.
-        Ok(
-            t.filter(|t| matches!(t.rest.encode, Curve::Gamma { g, .. } if g == 1.0))
-                .map(|t| t.codes()),
-        )
+        Ok(t.filter(|t| matches!(t.rest.encode, Curve::Gamma { g, .. } if g == 1.0)))
     }
 
     /// The float move into the working space: relative colorimetric with
@@ -2665,7 +2672,7 @@ pub fn embedded_to_linear_f32(
 }
 
 /// An analytic ingest whose input curves are tables Little CMS filled.
-struct Tabulated {
+pub(crate) struct Tabulated {
     /// One table per channel, `max + 1` entries (256 or 65 536).
     tables: Vec<Vec<f32>>,
     /// The matrix stage; both curves of [`Analytic`] are the identity here.
@@ -2705,7 +2712,8 @@ impl Tabulated {
         Codes { tables, matrix }
     }
 
-    fn ingest(&self, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
+    /// `src`'s samples into `out`, as many as it holds.
+    pub(crate) fn ingest(&self, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
         let ch = self.tables.len();
         par::for_each_run(out, ch, threads, |first, run| match depth {
             Depth::Eight if ch == 3 => {
