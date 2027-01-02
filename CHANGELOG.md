@@ -92,7 +92,7 @@
   5060): a render compiles the kernels it is the first to need, and `GpuSession::prepare`
   (`gpu_prepare` in C) compiles the rest on threads the caller gives. Those a render needs are
   compiled together, a grade's only for the operations it has: a photo's first picture 0.8 s
-  in place of 4.3, a brush's 1.1 in place of 5.4.
+  in place of 4.3, a brush's 0.9 in place of 5.4, a page's 0.6 in place of 2.4.
 * **Bringing a picture back to the CPU** costs less than half: the buffers it lands in are kept
   between renders, and it is copied out on the caller's threads.
 * **Layers and 3D on the GPU** no longer pay for what they do not use: the wide filters that shrink

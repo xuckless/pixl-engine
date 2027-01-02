@@ -329,11 +329,12 @@ the same picture, each only for a row above that is still missed:
 - **The cold start, as built** (2027-01-01, RTX 5060, the driver's cache empty): opening the GPU takes
   0.2 s, no longer 14, and compiles nothing. A render queues its work, then compiles the kernels that
   are missing together, on the caller's threads; a grade's are a chain of just the operations it
-  has, until `prepare` has made the one of them all. The first picture takes 0.7 to 0.8 s (a photo, a
-  graded video, 3D, a drawing) and 1.1 (a page, a brush); a photo took 4.3, a brush 5.4. What is left is one
-  kernel, the paths' (0.8 s), then the stamps' (0.65) and the scene's (0.7): the blend formulas
-  a page seldom uses could be a build of their own. Then a pipeline cache whose bytes the
-  host keeps, for a driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
+  has, until `prepare` has made the one of them all; layers that only lie Normal are drawn by a build
+  without the blend formulas. The first picture takes 0.3 s (a drawing, text, sprites), 0.56 (a page),
+  0.7 to 0.9 (a photo, a graded video, a comp, 3D, a brush); a photo took 4.3 and a brush 5.4. The
+  first blended layer of a session that has not called `prepare` waits up to 0.6 s for the other
+  build. Left: the scene's kernel (0.7); a pipeline cache whose bytes the host keeps, for a
+  driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
 - **A page's plan is made again each frame** (2,177 nodes, 4 of its 12 ms, and laying out its shapes
   3 more). To keep it, a graph has to say what changed since the last render: a revision the
   host holds, or a render that takes the edits. A contract to decide, not a fix. Sending the
