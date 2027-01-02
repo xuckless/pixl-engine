@@ -144,6 +144,13 @@ impl RampFill {
         Course::of(self.shape).along(p)
     }
 
+    /// Whether every sample of it is a finite colour and an alpha in `0..=1`:
+    /// no difference of two stops overflows.
+    pub(crate) fn sound(&self) -> bool {
+        let held = |v: &f32| v.abs() <= f32::MAX / 4.0;
+        self.stops.iter().all(|s| s.colour.iter().all(held))
+    }
+
     /// `t` brought within the ramp by its `spread`.
     fn spread_of(&self, t: f64) -> f64 {
         match self.spread {

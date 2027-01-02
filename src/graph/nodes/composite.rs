@@ -16,11 +16,12 @@
 //! picture it was given (`grade_run::composite`), colour only, the alpha the
 //! under's.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use super::grade_ops::hdr_scale;
+use super::shapes::planes;
 use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
 use crate::color::grade_run;
 use crate::error::PixlError;
@@ -100,6 +101,70 @@ pub(crate) fn lay_over(px: &mut [f32], cs: &[f32], bl: &[f32], s: f32, ab: f32) 
         }
     }
     a_out
+}
+
+/// [`lay_over`] of `cs`, unblended (`bl` is `cs`), by `s` on a run of pixels of
+/// alpha `alpha`, every slice as long: eight lanes at a time, each the same
+/// operations in the same order, and eight laid whole on alphas of 0 or 1 are
+/// `cs` copied. Gives how many were laid (`s` not at or under 0) and whether
+/// each of those holds a finite colour and an alpha in `0..=1`.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn lay_over_run(
+    px: &mut [[f32; 3]],
+    alpha: &mut [f32],
+    cs: &[[f32; 3]],
+    s: &[f32],
+) -> (usize, bool) {
+    const LANES: usize = 8;
+    // Over an alpha of 0 or 1, opaque, the source-over is the colour to the
+    // bit, but for a -0.0.
+    let minus_zero = (-0.0f32).to_bits();
+    let sound_px = |px: &[f32; 3], a: f32| {
+        px.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)
+    };
+    let (mut laid, mut sound) = (0, true);
+    let (px, px_rest) = px.as_chunks_mut::<LANES>();
+    let (alpha, alpha_rest) = alpha.as_chunks_mut::<LANES>();
+    let (cs, cs_rest) = cs.as_chunks::<LANES>();
+    let (s, s_rest) = s.as_chunks::<LANES>();
+    for (((px, ab), cs), s) in px.iter_mut().zip(alpha).zip(cs).zip(s) {
+        if s.iter().all(|&s| s == 1.0)
+            && ab.iter().all(|&a| a == 0.0 || a == 1.0)
+            && cs
+                .as_flattened()
+                .iter()
+                .all(|v| v.is_finite() && v.to_bits() != minus_zero)
+        {
+            *px = *cs;
+            *ab = [1.0; LANES];
+            laid += LANES;
+            continue;
+        }
+        let skip: [bool; LANES] = std::array::from_fn(|i| s[i] <= 0.0);
+        let a_out: [f32; LANES] = std::array::from_fn(|i| s[i] + ab[i] * (1.0 - s[i]));
+        for c in 0..3 {
+            for i in 0..LANES {
+                let (s, ab, v) = (s[i], ab[i], px[i][c]);
+                let made =
+                    (s * (1.0 - ab) * cs[i][c] + s * ab * cs[i][c] + (1.0 - s) * ab * v) / a_out[i];
+                px[i][c] = if !skip[i] && a_out[i] > 0.0 { made } else { v };
+            }
+        }
+        for i in 0..LANES {
+            ab[i] = if skip[i] { ab[i] } else { a_out[i] };
+            laid += usize::from(!skip[i]);
+            sound &= skip[i] || sound_px(&px[i], ab[i]);
+        }
+    }
+    for (((px, ab), cs), &s) in px_rest.iter_mut().zip(alpha_rest).zip(cs_rest).zip(s_rest) {
+        if s <= 0.0 {
+            continue;
+        }
+        *ab = lay_over(px, cs, cs, s, *ab);
+        laid += 1;
+        sound &= sound_px(px, *ab);
+    }
+    (laid, sound)
 }
 
 /// The refusal of `under` and `over` whose channels do not go together.
@@ -303,47 +368,36 @@ impl Op for Composite {
                 None => w,
             }
         };
-        let below = under
-            .map(|u| ImageValue::cut_on(u, out, &cx.threads))
-            .transpose()?;
-        // `ab` is the under's alpha, or `bare` where it has no plane.
-        let (mut rgb, ab, bare) = match &below {
-            Some(u) => (
-                copy_on(u.rgb.cpu()?, &cx.threads),
-                u.alpha.as_ref().map(Pixels::cpu).transpose()?,
-                1.0,
-            ),
-            None => (vec![0.0; n * ch_n], None, 0.0),
+        // The canvas: `under` on `out`, its alpha laid over in place.
+        let (mut rgb, mut alpha) = match under {
+            Some(u) => planes(Some(u.clone()), out, &cx.threads, &cx.field)?,
+            None => (vec![0.0; n * ch_n], vec![0.0; n]),
         };
         let plan = grade_run::plan_blend(&self.blend, "blend", ch == 1, hdr_scale(&colour))?;
         let blended = grade_run::blended(&plan, &rgb, src, ch, cx.threads.workers())?;
         let b: &[f32] = &blended;
-        let alpha: Vec<f32> = par::map_runs_min(
-            &mut rgb,
-            ch_n,
-            par::MIN_UNITS_PER_RUN,
-            &cx.threads,
-            |first, run| {
-                let mut a_run = Vec::with_capacity(run.len() / ch_n);
-                for (i, px) in run.chunks_exact_mut(ch_n).enumerate() {
-                    let k = first + i;
-                    let (s, ab) = (weight(k), ab.map_or(bare, |a| a[k]));
-                    let at = k * ch_n..(k + 1) * ch_n;
-                    a_run.push(lay_over(px, &src[at.clone()], &b[at], s, ab));
-                }
-                a_run
-            },
-        )
-        .concat();
+        const RUN: usize = par::MIN_UNITS_PER_RUN;
+        let runs: Vec<_> = rgb
+            .chunks_mut(RUN * ch_n)
+            .zip(alpha.chunks_mut(RUN))
+            .map(Mutex::new)
+            .enumerate()
+            .collect();
+        par::map_shared(&runs, n, RUN, &cx.threads, |(run, held), _: &mut (), _| {
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            let (rgb, alpha) = &mut *held;
+            for (i, (px, a)) in rgb.chunks_exact_mut(ch_n).zip(alpha.iter_mut()).enumerate() {
+                let k = run * RUN + i;
+                let at = k * ch_n..(k + 1) * ch_n;
+                *a = lay_over(px, &src[at.clone()], &b[at], weight(k), *a);
+            }
+        });
+        drop(runs);
         let (rgb, alpha) = match under {
             Some(u) if out != whole => {
-                let u = ImageValue::cut_on(u, whole, &cx.threads)?;
-                let mut all = copy_on(u.rgb.cpu()?, &cx.threads);
+                let (mut all, mut all_alpha) =
+                    planes(Some(u.clone()), whole, &cx.threads, &cx.field)?;
                 copy_overlap_on(&rgb, out, &mut all, whole, ch_n, &cx.threads);
-                let mut all_alpha = match &u.alpha {
-                    Some(a) => copy_on(a.cpu()?, &cx.threads),
-                    None => vec![1.0; whole.pixels()],
-                };
                 copy_overlap_on(&alpha, out, &mut all_alpha, whole, 1, &cx.threads);
                 (all, all_alpha)
             }

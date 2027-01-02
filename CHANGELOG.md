@@ -9,6 +9,16 @@
   after their digest. An edit of one shape starts from the last list and hashes
   nothing a shape. An SVG or PDF import moves each path and paint into its
   `Shapes`, with no copy. The same bits.
+* **Ramps, pictures, masks and clips are laid quicker on the CPU.** A folded or
+  `Shapes` layer weighs a span of a row first, reads its paint only where
+  something shows, and lays it eight pixels at a time. The same bits.
+* **SVG filters read and write by rows.** The source read, the moves between
+  sRGB and linear light and the result are worked once a run of equal pixels,
+  the result is written straight into the picture, and an offset by whole
+  pixels copies rows. The same bits.
+* **Fewer canvases copied on the CPU.** A picture cut or padded for a layer to
+  be laid on is no longer copied a second time, and a `Composite` by itself
+  writes its alpha where it lies. The same bits.
 * **A placed picture is quicker on the CPU.** A `Place` that only scales,
   flips, shifts or turns by quarters makes its resampling weights once a column
   and a row, and sums each source row once. The same bits.

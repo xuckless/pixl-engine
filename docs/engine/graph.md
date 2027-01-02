@@ -205,7 +205,8 @@ in it: a driver is made over its whole picture.
 **Folded layers on the CPU** (`plan/folded.rs`). A `Composite` or a `Shapes`
 lays on its chain's one canvas: the picture under is taken from its maker where
 this node is its last reader and nothing of it is cut away, and copied where the
-cache, an output or a pin holds it too. A `Composite`'s `over` that is a
+cache, an output or a pin holds it too. A picture cut or padded for it is the
+canvas, not copied again. A `Composite`'s `over` that is a
 `VectorFill`, a `VectorStroke` (gradient or solid paint; text is a fill of
 `GlyphOutlines`) or a `RampFill` that nothing else reads is not made: it is laid
 from its payload, and its mask with it where that is paths' coverage (an
@@ -214,7 +215,10 @@ from its payload, and its mask with it where that is paths' coverage (an
 as they are. Every blend mode, space and opacity folds, a mode a tile at a time.
 A run of layers made from payloads alone (`Shapes` included), each the next's
 `under` and no value the cache keeps, is one evaluation, by `Shapes`' rows of
-tiles. Sample for sample what the nodes make one at a time, at any thread count.
+tiles. A layer that is not one colour by its coverage alone goes a span of a
+row at a time: its weights (clips, mask, opacity), its paint only from the
+first pixel they let through to the last, then the source-over over slices,
+eight pixels at a time, a whole opaque eight a copy. Sample for sample what the nodes make one at a time, at any thread count.
 A node that would save neither a picture nor a copy is evaluated by itself.
 A `RampFill` made by itself walks its stops from the last point's and computes
 one colour for a run of points as far along, the same bits as each alone.
@@ -911,7 +915,9 @@ canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
 are its whole region. On the CPU a step computes only what its readers and the
 asked rectangle read of it, each sample as the whole region's has it, so a
 region render is the full render cut; flood, offset, blend, composite, merge,
-colour matrix and transfer work a row at a time, and the Gaussian (`⌈3σ⌉` taps,
+colour matrix and transfer work a row at a time (the source read, the moves
+between the spaces and the result once a run of equal pixels; an offset by
+whole pixels copies rows), and the Gaussian (`⌈3σ⌉` taps,
 an axis after the other) leaves out the taps that only read clear. Region pixels
 × steps at most 2²⁹. On the GPU it has a pass a primitive (`svg_filter`) when
 every primitive is one of `feFlood`, `feOffset`, `feGaussianBlur`,
