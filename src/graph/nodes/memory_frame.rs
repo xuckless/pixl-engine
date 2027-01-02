@@ -193,15 +193,8 @@ impl Op for EncodeFrame {
             let bytes = write_codes(&to, (width, height), rgb, alpha, shape, &cx.threads);
             (bytes, String::new())
         } else {
-            let (colour, meta) = egress(
-                img,
-                &self.signal,
-                Depth::F32,
-                Dither::None,
-                None,
-                names,
-                cx,
-            )?;
+            let (colour, meta) =
+                egress(img, &self.signal, Depth::F32, Dither::None, None, names, cx)?;
             let colour = samples_to_f32(&colour, Depth::F32, cx.threads.workers());
             let bytes = Encoded {
                 width,

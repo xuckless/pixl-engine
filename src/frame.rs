@@ -1664,7 +1664,8 @@ pub(crate) fn write_codes(
                 let alpha = alpha.map(|a| &a[start..start + w]);
                 // The last pixel's bits and its bytes.
                 let mut last: Option<([u32; 4], [u8; 4])> = None;
-                for (i, (block, line)) in colour.chunks(8).zip(line.chunks_mut(8 * step)).enumerate()
+                for (i, (block, line)) in
+                    colour.chunks(8).zip(line.chunks_mut(8 * step)).enumerate()
                 {
                     let mut px = [[0f32; 3]; 8];
                     px[..block.len()].copy_from_slice(block);

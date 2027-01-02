@@ -438,9 +438,11 @@ impl TapTable {
         let mut taps = AxisTaps::default();
         for &(p, factor) in points {
             taps.fill(p - 0.5, support, factor, len, kernel);
-            table
-                .index
-                .extend(taps.index.iter().map(|&i| i.saturating_sub(first).min(held - 1)));
+            table.index.extend(
+                taps.index
+                    .iter()
+                    .map(|&i| i.saturating_sub(first).min(held - 1)),
+            );
             table.weight.extend_from_slice(&taps.weight);
             table.from.push(table.index.len());
         }

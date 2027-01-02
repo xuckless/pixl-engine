@@ -288,9 +288,9 @@ pub(crate) fn paint_image(
             }
             Value::Image(Arc::new(straight_image(rect, rgb, alpha)))
         }
-        (paint, coverage) => {
-            colour_image(coverage.as_deref(), rect, proxy, threads, || |p| paint.at(p))
-        }
+        (paint, coverage) => colour_image(coverage.as_deref(), rect, proxy, threads, || {
+            |p| paint.at(p)
+        }),
     }
 }
 

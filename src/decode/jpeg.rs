@@ -684,7 +684,11 @@ mod tests {
             let scan = [&filler[..], &[0xFF, 0xDA, 0x00, 0x02]].concat();
             let stream = |n: usize| [&[0xFF, 0xD8][..], &scan.repeat(n), &[0xFF, 0xD9]].concat();
             assert!(check_scans(&stream(MAX_SCANS)).is_ok(), "{}", filler.len());
-            assert!(check_scans(&stream(MAX_SCANS + 1)).is_err(), "{}", filler.len());
+            assert!(
+                check_scans(&stream(MAX_SCANS + 1)).is_err(),
+                "{}",
+                filler.len()
+            );
         }
     }
 

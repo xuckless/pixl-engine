@@ -131,15 +131,12 @@ impl PlaneMap {
         }
         let back = self.inverse()?;
         match (back.axes(), warp::support_of(resampler)) {
-            (Some(axes), Some(support)) => {
-                resampled(img, out, threads, |source, alpha, from| {
-                    let (xs, ys) = back.tables(axes, out, from);
-                    let kernel = (resampler, support);
-                    let (rgb, a) =
-                        warp::warp_axes(source, alpha, kernel, threads, axes, &xs, &ys);
-                    (rgb, Some(a))
-                })
-            }
+            (Some(axes), Some(support)) => resampled(img, out, threads, |source, alpha, from| {
+                let (xs, ys) = back.tables(axes, out, from);
+                let kernel = (resampler, support);
+                let (rgb, a) = warp::warp_axes(source, alpha, kernel, threads, axes, &xs, &ys);
+                (rgb, Some(a))
+            }),
             (None, _) | (_, None) => {
                 warp_image(img, out, resampler, threads, move |x, y| back.at(x, y))
             }
@@ -221,7 +218,12 @@ impl Inverse {
     /// [`warp::warp_axes`]'s two tables for `out`: each source axis's point,
     /// from `from`, and minification, at each pixel of the output axis it
     /// moves along — [`Self::at`]'s own numbers.
-    fn tables(&self, axes: Axes, out: Rect, from: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    fn tables(
+        &self,
+        axes: Axes,
+        out: Rect,
+        from: (f64, f64),
+    ) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
         let first = (out.x as f64 + 0.5, out.y as f64 + 0.5);
         let across = (0..out.width).map(|i| self.at(out.x as f64 + f64::from(i) + 0.5, first.1));
         let down = (0..out.height).map(|j| self.at(first.0, out.y as f64 + f64::from(j) + 0.5));
