@@ -104,6 +104,11 @@
 
 ### Faster: the same picture
 
+* **Photographs on a page.** A still larger than it is (a zoomed page) is resized
+  only where asked and its larger copies are not kept, so its 32-bit picture stays
+  in the render cache and no zoom converts it again. 8-bit RGB is taken to the
+  working space eight pixels at a time, and an ICC profile's tables are built once a
+  picture. A PDF page's JPEGs are decoded side by side. The same bits.
 * **Uneven cores no longer wait for the slowest:** shared work is cut in four runs a
   thread, and a thread takes the next when it is done with one.
 * **Eight-bit files:** a sample's step is read from a table, so a photo's JPEG is written in

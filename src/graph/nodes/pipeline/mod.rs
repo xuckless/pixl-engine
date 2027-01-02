@@ -478,9 +478,8 @@ pub(crate) fn ingest_window(
             } else {
                 (img.data, None)
             };
-            let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, |piece| {
-                entry.linearise(piece, colour_ch, img.depth, threads)
-            })?;
+            let linearise = entry.in_pieces(colour_ch, img.depth, threads)?;
+            let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, linearise)?;
             return Ok(ImageValue::new(
                 rect,
                 colour_ch,

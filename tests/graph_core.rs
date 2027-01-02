@@ -1001,6 +1001,52 @@ fn a_source_is_read_once_over_zooms() {
     }
 }
 
+/// A scale that makes a source larger than it is keeps no picture but the one
+/// at its own size: one read serves every such scale and region, each to the
+/// bits of a render without a cache, and a region's are the whole's, cut.
+#[test]
+fn a_source_grown_is_read_once_and_made_where_asked() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let cache = RenderCache::new(1 << 20);
+    let run = |(num, den): (i64, i64), roi: Option<Rect>, cache: Option<Arc<RenderCache>>| {
+        let count = match &cache {
+            Some(_) => reads.clone(),
+            None => Arc::new(AtomicUsize::new(0)),
+        };
+        let source = NodeKind::Plugin(PluginNode {
+            id: "counted".into(),
+            params: serde_json::Value::Null,
+        });
+        let res = Resources {
+            plugins: HashMap::from([(
+                "counted".to_string(),
+                Arc::new(Counted(count)) as Arc<dyn PluginOp>,
+            )]),
+            ..Resources::empty()
+        };
+        let mut req = request(graph(vec![node(1, source, &[])], 1), res);
+        req.scale = Rational { num, den };
+        req.roi = roi;
+        req.cache = cache;
+        let mut report = render(req).unwrap();
+        let made = samples(&report.outputs.remove(0).1);
+        (made, report.nodes.remove(0).detail)
+    };
+    let region = Rect::new(5, 7, 11, 9);
+    for scale in [(3, 2), (2, 1), (5, 4), (3, 2)] {
+        let (whole, said) = run(scale, None, Some(cache.clone()));
+        assert_eq!(said.as_deref(), Some("counted"), "{scale:?}");
+        assert_eq!(whole, run(scale, None, None).0, "{scale:?}");
+        let (part, _) = run(scale, Some(region), Some(cache.clone()));
+        let width = (16 * scale.0 / scale.1) as usize;
+        let cut: Vec<f32> = (7..16)
+            .flat_map(|y| whole[(y * width + 5) * 3..(y * width + 16) * 3].to_vec())
+            .collect();
+        assert_eq!(part, cut, "{scale:?}");
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "{scale:?}");
+    }
+}
+
 /// An outline, a path's own or one made of paths that a transform moved, is the
 /// same value at every scale, so what it was flattened to is made once.
 #[test]

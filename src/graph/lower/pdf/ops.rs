@@ -44,6 +44,7 @@ use crate::graph::nodes::text::{
 use crate::graph::{NodeKind, Rect, Uid};
 use crate::image::Image;
 use crate::limits::Cap;
+use crate::par::{self, Threads};
 use crate::pdf::function::{Budget, Function};
 use crate::pdf::type1::Segment;
 use crate::pdf::{Dict, Lexer, Object, Page, PdfFile, Stream, Token};
@@ -84,6 +85,8 @@ pub(super) struct Shared {
     /// Fonts written in place, by what they say.
     direct: Vec<(Dict, Rc<PdfFont>)>,
     images: HashMap<u32, Rc<ImageRef>>,
+    /// JPEGs decoded before their `Do` ([`Interp::decode_ahead`]), by object.
+    jpegs: HashMap<u32, Result<Image, PixlError>>,
     /// Which optional content is drawn.
     pub layers: Layers,
     pub asked: font::Asked,
@@ -520,6 +523,7 @@ impl<'a> Interp<'a> {
         gs: &mut Gs,
         depth: usize,
     ) -> Result<(), PixlError> {
+        self.decode_ahead(content, res)?;
         let mut fr = Frame {
             stack: Vec::new(),
             path: PathBuilder::default(),
@@ -559,6 +563,74 @@ impl<'a> Interp<'a> {
         }
         // A sequence the stream leaves open ends with it.
         self.off -= fr.marks.iter().filter(|off| **off).count();
+        Ok(())
+    }
+
+    /// The JPEGs `content` draws that are not yet read, decoded side by side
+    /// on the caller's threads for their `Do`s to take. Fewer than two are
+    /// left to their `Do`. What is amiss with one is left to it too.
+    fn decode_ahead(&mut self, content: &[u8], res: &Dict) -> Result<(), PixlError> {
+        let xs = self.sub(res, "XObject")?;
+        if xs.0.len() < 2 {
+            return Ok(());
+        }
+        // The names `Do` is given, up to an inline image, whose data is no
+        // token.
+        let mut drawn: Vec<String> = Vec::new();
+        let mut name = None;
+        let mut lx = Lexer::new(content, 0);
+        while let Ok(Some(token)) = lx.token(false, 0) {
+            match token {
+                Token::Operand(Object::Name(n)) => name = Some(n),
+                Token::Operand(_) => name = None,
+                Token::Keyword(k) if k == "BI" => break,
+                Token::Keyword(k) => {
+                    if let Some(n) = name.take().filter(|_| k == "Do") {
+                        drawn.push(n);
+                    }
+                }
+            }
+        }
+        drawn.sort_unstable();
+        drawn.dedup();
+        let mut found: Vec<(u32, Vec<u8>)> = Vec::new();
+        for raw in drawn.iter().filter_map(|n| xs.get(n)) {
+            let Some(num) = object_number(raw) else {
+                continue;
+            };
+            if self.shared.images.contains_key(&num)
+                || self.shared.jpegs.contains_key(&num)
+                || found.iter().any(|f| f.0 == num)
+            {
+                continue;
+            }
+            let Ok(Object::Stream(s)) = self.file.resolve(raw) else {
+                continue;
+            };
+            let Ok(decoded) = self.file.decode_stream(&s) else {
+                continue;
+            };
+            if decoded
+                .stopped_at
+                .is_some_and(|f| f.filter == "DCTDecode")
+            {
+                found.push((num, decoded.data));
+            }
+        }
+        if found.len() < 2 {
+            return Ok(());
+        }
+        self.cancel.check("pdf import")?;
+        let limits = self.req.limits.as_ref();
+        let jpegs = par::map_shared(
+            &found,
+            found.len(),
+            1,
+            &Threads::Scoped(self.req.threads),
+            |(_, data), _: &mut (), _| image::jpeg_of(data, limits),
+        );
+        let nums = found.iter().map(|f| f.0);
+        self.shared.jpegs.extend(nums.zip(jpegs));
         Ok(())
     }
 
@@ -1846,7 +1918,9 @@ impl<'a> Interp<'a> {
                     cmyk: &self.req.cmyk,
                     threads: self.req.threads as usize,
                 };
-                let loaded = image::load(self.file, s, res, &conv, self.req.limits.as_ref())?;
+                let ahead = num.and_then(|n| self.shared.jpegs.remove(&n));
+                let limits = self.req.limits.as_ref();
+                let loaded = image::load(self.file, s, res, &conv, limits, ahead)?;
                 let key = self.key("image", num);
                 let r = match loaded {
                     Ok(Picture::Colour(i)) => {

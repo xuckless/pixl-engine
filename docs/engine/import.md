@@ -250,7 +250,9 @@ name asked for on the imported pages, stated or not.
 
 Page output `image` = a `Crop` of the composited picture; pictures are in
 `PdfImportReport.stills`, font programs in `fonts` (both go to
-`Resources::stills` / `Resources::fonts`).
+`Resources::stills` / `Resources::fonts`). The JPEGs a page or a form draws
+are decoded side by side on the request's `threads` before they are drawn (two
+or more of them; an inline image ends the look ahead).
 
 ## EPS
 

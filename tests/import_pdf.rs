@@ -280,6 +280,30 @@ fn a_pdf_colour_is_read_in_its_stated_space() {
     }
 }
 
+/// A page's JPEGs, decoded side by side before they are drawn, are each the
+/// picture its own stream says.
+#[test]
+fn a_pdf_page_of_two_jpegs_keeps_each() {
+    let jpeg = |n| {
+        stream(
+            n,
+            "/Type/XObject/Subtype/Image/BitsPerComponent 8/Width 8/Height 8/ColorSpace/DeviceGray/Filter[/ASCIIHexDecode/DCTDecode]",
+            &hex(&grey_jpeg()),
+        )
+    };
+    let report = imported(page(
+        "/XObject<</I 10 0 R/J 11 0 R>>",
+        "q 10 0 0 10 0 0 cm /I Do Q q 10 0 0 10 10 0 cm /J Do Q",
+        &[jpeg(10), jpeg(11)],
+    ));
+    assert_eq!(report.pages[0].skipped, Vec::<String>::new());
+    assert_eq!(report.stills.len(), 2);
+    for (_, still) in &report.stills {
+        assert_eq!((still.width, still.height, still.channels), (8, 8, 1));
+        assert!(still.data.iter().all(|v| *v == 128));
+    }
+}
+
 /// Spaces made and dropped one after another never answer for each other.
 #[test]
 fn a_pdf_paint_keeps_its_own_space() {

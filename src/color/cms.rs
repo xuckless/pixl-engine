@@ -2302,6 +2302,28 @@ impl Entry {
         }
     }
 
+    /// [`Self::linearise`] of one picture handed over in pieces: a profile's
+    /// tables are built and checked once, not for every piece.
+    pub(crate) fn in_pieces(
+        &self,
+        channels: u8,
+        depth: Depth,
+        threads: usize,
+    ) -> Result<impl Fn(&[u8]) -> Result<Vec<f32>, PixlError> + '_, PixlError> {
+        let tables = match self {
+            Entry::Profile(profile, None) => tabulated_ingest(profile, channels, depth, threads)?,
+            Entry::Profile(_, Some(_)) | Entry::Held(_) | Entry::Log(_) => None,
+        };
+        Ok(move |src: &[u8]| match &tables {
+            Some(t) => {
+                let mut out = vec![0f32; src.len() / depth.bytes()];
+                t.ingest(src, depth, &mut out, threads);
+                Ok(out)
+            }
+            None => self.linearise(src, channels, depth, threads),
+        })
+    }
+
     /// The float move into the working space: relative colorimetric with
     /// black point compensation.
     pub(crate) fn float_move(&self, channels: u8) -> Result<SpaceMove, PixlError> {
@@ -2337,6 +2359,66 @@ fn analytic_linear(
     let mut out = vec![0f32; count * a.channels()];
     analytic_ingest(a, src, depth, &mut out, threads);
     out
+}
+
+/// Three-channel 8-bit pixels through their channels' tables (256 entries
+/// each), `rest`'s matrix and output curve, eight pixels at a time: the same
+/// operations in the same order as [`Analytic::finish`] on one, so the same
+/// bits. A linear output curve hands on what it is given inside ±1e22, which
+/// nothing made of entries within ±1e6 and a profile's matrix leaves, so it is
+/// not run.
+fn eight_bit(tables: [&[f32]; 3], rest: &Analytic, src: &[u8], out: &mut [f32]) {
+    const LANES: usize = 8;
+    // The codes of these pixels alone: a run's source goes on past it.
+    let src = &src[..out.len()];
+    let matrix = match rest.matrix {
+        Stage::Joined(m) => m,
+        // A grey move has one channel and does not come here.
+        Stage::Grey => None,
+    };
+    let linear = matches!(rest.encode, Curve::Gamma { g, .. } if g == 1.0)
+        && tables.iter().all(|t| t.iter().all(|v| v.abs() <= 1e6));
+    let (blocks, tail) = out.as_chunks_mut::<{ 3 * LANES }>();
+    let (codes, rest_codes) = src.as_chunks::<{ 3 * LANES }>();
+    for (block, codes) in blocks.iter_mut().zip(codes) {
+        let mut v = [[0f32; LANES]; 3];
+        for (c, (lane, table)) in v.iter_mut().zip(tables).enumerate() {
+            for (k, v) in lane.iter_mut().enumerate() {
+                *v = table[usize::from(codes[3 * k + c])];
+            }
+        }
+        match matrix {
+            Some(m) => {
+                for (r, row) in m.iter().enumerate() {
+                    for k in 0..LANES {
+                        let mut t = 0.0f64;
+                        t += v[0][k] as f64 * row[0];
+                        t += v[1][k] as f64 * row[1];
+                        t += v[2][k] as f64 * row[2];
+                        block[3 * k + r] = t as f32;
+                    }
+                }
+            }
+            None => {
+                for (c, lane) in v.iter().enumerate() {
+                    for (k, v) in lane.iter().enumerate() {
+                        block[3 * k + c] = *v;
+                    }
+                }
+            }
+        }
+        if !linear {
+            for v in block.iter_mut() {
+                *v = rest.encode.eval(*v);
+            }
+        }
+    }
+    for (px, s) in tail.chunks_exact_mut(3).zip(rest_codes.chunks_exact(3)) {
+        for ((v, &code), table) in px.iter_mut().zip(s).zip(tables) {
+            *v = table[usize::from(code)];
+        }
+        rest.finish(px);
+    }
 }
 
 /// `to_linear_f32` without lcms2: integer samples unrolled as lcms2 unrolls
@@ -2390,6 +2472,7 @@ fn analytic_ingest(a: &Analytic, src: &[u8], depth: Depth, out: &mut [f32], thre
     let a = &a;
     let table = &table;
     par::for_each_run(out, ch, threads, |first, run| match depth {
+        Depth::Eight if ch == 3 => eight_bit([table.as_slice(); 3], a, &src[first * ch..], run),
         Depth::Eight => {
             let src = &src[first * ch..];
             for (px, s) in run.chunks_exact_mut(ch).zip(src.chunks_exact(ch)) {
@@ -2467,6 +2550,10 @@ impl Tabulated {
     fn ingest(&self, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
         let ch = self.tables.len();
         par::for_each_run(out, ch, threads, |first, run| match depth {
+            Depth::Eight if ch == 3 => {
+                let tables = [0, 1, 2].map(|c| self.tables[c].as_slice());
+                eight_bit(tables, &self.rest, &src[first * ch..], run);
+            }
             Depth::Eight => {
                 let src = &src[first * ch..];
                 for (px, s) in run.chunks_exact_mut(ch).zip(src.chunks_exact(ch)) {
@@ -3468,6 +3555,38 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every code through its table and the matrix, eight pixels at a time and
+    /// in the tail: `Σ table[code] · m`, a running `f64` sum in column order.
+    #[test]
+    fn eight_bit_pixels_are_their_tables_through_the_matrix() {
+        let m = [[0.6, 0.3, 0.1], [0.07, 0.92, 0.01], [0.02, 0.1, 0.88]];
+        let tables: [Vec<f32>; 3] =
+            std::array::from_fn(|c| (0..256).map(|v| (v as f32 / 255.0).powi(c as i32 + 1)).collect());
+        let rest = Analytic {
+            decode: Curve::LINEAR,
+            matrix: Stage::Joined(Some(m)),
+            encode: Curve::LINEAR,
+        };
+        // 259 pixels: 32 blocks and three over.
+        let src: Vec<u8> = (0..259 * 3).map(|i| (i * 89 % 256) as u8).collect();
+        let mut out = vec![0f32; src.len()];
+        eight_bit(
+            [0, 1, 2].map(|c| tables[c].as_slice()),
+            &rest,
+            &src,
+            &mut out,
+        );
+        for (px, s) in out.chunks_exact(3).zip(src.chunks_exact(3)) {
+            for (got, row) in px.iter().zip(m) {
+                let mut t = 0.0f64;
+                for c in 0..3 {
+                    t += f64::from(tables[c][usize::from(s[c])]) * row[c];
+                }
+                assert_eq!(got.to_bits(), (t as f32).to_bits());
+            }
+        }
+    }
 
     /// Every built-in export against its standard, not against Little CMS: the
     /// joined matrix is the exact PixlRGB → target move (proofs/pixlrgb

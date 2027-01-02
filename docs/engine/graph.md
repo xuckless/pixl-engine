@@ -270,8 +270,15 @@ the whole is admitted on the same terms (the budget, the device's binding,
 `limits`, no pin), under the very key a full-size render gives it made whole.
 Every scale and the full size share it: the source is read once, and at
 another scale only the resize runs, to the same bits. It is checked as any
-kept value is, its report's `detail` says what it said when made, and
-`cache_hit` still speaks of the node's own output (the resized picture) alone.
+kept value is, its report's `detail` says what it said when made (`from the
+picture kept at its own size` where it said nothing), and `cache_hit` still
+speaks of the node's own output (the resized picture) alone.
+
+At a scale that makes the source **larger** than it is, the larger picture is
+not kept, neither whole nor as the node's output: only the part asked is
+resized from the one at its own size, to the whole resize's bits. Kept, each
+zoom's copies (16 bytes a pixel, more than the source) push the pictures at
+their own size out of the budget, and every zoom converts them again.
 
 **Where that resize runs.** A source read on the device is resized there. So is
 one read on the CPU (a file in an ICC profile) whose every reader takes it on
