@@ -70,6 +70,7 @@
 //! atmospheric light over the buffer it is given: a region render sees its
 //! region and margin, not the frame, exactly as the denoiser does.
 
+use crate::color::effects::smoothstep;
 use crate::color::grade::{Dehaze, GaussianBlur, HighPass, LocalContrast, MotionBlur, Sharpen};
 use crate::error::PixlError;
 use crate::framing::Window;
@@ -1201,19 +1202,10 @@ fn luminance(buf: &[f32], ch: usize, luma: [f32; 3], w: usize, threads: usize) -
     l
 }
 
-#[inline]
-fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
-    if hi <= lo {
-        return if x >= lo { 1.0 } else { 0.0 };
-    }
-    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// Mirror an index into `0..len` (`-1 → 1`, `len → len − 2`), for any
 /// distance.
 #[inline]
-fn reflect(i: isize, len: usize) -> usize {
+pub(crate) fn reflect(i: isize, len: usize) -> usize {
     if len <= 1 {
         return 0;
     }

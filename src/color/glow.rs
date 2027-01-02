@@ -22,6 +22,7 @@
 //! identity, and a sample whose addend is 0 keeps its bits.
 
 use crate::color::detail::box_mean;
+use crate::color::effects::smoothstep;
 use crate::color::grade::{Bloom, BloomSource, Halation};
 use crate::error::PixlError;
 use crate::framing::Window;
@@ -279,15 +280,6 @@ fn luminance(px: &[f32], luma: [f32; 3]) -> f32 {
     } else {
         luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2]
     }
-}
-
-#[inline]
-fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
-    if hi <= lo {
-        return if x >= lo { 1.0 } else { 0.0 };
-    }
-    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
