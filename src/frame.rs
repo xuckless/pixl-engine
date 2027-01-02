@@ -24,7 +24,6 @@
 //! when it sits on one. Both directions' arithmetic is proved in
 //! `proofs/pixlrgb/PixlRGB/Yuv.lean`; a change here changes it there.
 
-use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -1225,9 +1224,8 @@ impl MemoryFrame {
                         let luma_row = whole
                             .as_deref()
                             .unwrap_or_else(|| stored(colour[0].plane, y));
-                        let alpha_row = fourth.map(|a| {
-                            (a, whole.as_deref().unwrap_or_else(|| stored(a.plane, y)))
-                        });
+                        let alpha_row = fourth
+                            .map(|a| (a, whole.as_deref().unwrap_or_else(|| stored(a.plane, y))));
                         for (x, px) in (x0..).zip(line.chunks_exact_mut(n)) {
                             let (left, right, t) = between(x, cw, across);
                             let at = |v: &[f32]| {
@@ -1938,9 +1936,7 @@ mod tests {
                 from..from + window.width as usize * 3
             });
             let want = match whole {
-                PixelSamples::U8(v) => {
-                    PixelSamples::U8(rows.flat_map(|r| v[r].to_vec()).collect())
-                }
+                PixelSamples::U8(v) => PixelSamples::U8(rows.flat_map(|r| v[r].to_vec()).collect()),
                 PixelSamples::U16(v) => {
                     PixelSamples::U16(rows.flat_map(|r| v[r].to_vec()).collect())
                 }
