@@ -622,6 +622,7 @@ impl<'a> Grading<'a, '_> {
                 })
                 .collect();
             let cx = GpuCx {
+                lay: None,
                 plan: PlanCx {
                     inputs: &known,
                     extent: Some(self.frame),

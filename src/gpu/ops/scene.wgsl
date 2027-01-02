@@ -847,6 +847,42 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
 // How far from 1 an opaque texel's sampled alpha may round: eight steps.
 const OPAQUE_ROUNDING: f32 = 4.8e-7;
 
+// What the last dispatch of a view's colour does with a pixel's sum, which
+// would else be another pass: straight colour times the exposure and the
+// brightest value it reaches (`scene_resolve.wgsl`), then, where
+// `scene_finish()` is 2, `source_over` of it in Normal at `scene_cover()` on
+// the opaque colour `scene_under()`.
+fn scene_write(i: u32, sum: vec4<f32>) {
+    if (scene_finish() == 0u) {
+        put_rgb(i, sum.xyz);
+        put_alpha(i, sum.w);
+        return;
+    }
+    // `resize::UNPREMULTIPLY_FLOOR`: 1 / 65535.
+    var c = select(vec3<f32>(0.0, 0.0, 0.0), sum.xyz / sum.w, sum.w >= 1.5259022e-5);
+    c *= scene_gain();
+    atomicMax(&flags[0], bitcast<u32>(max(max(c.x, max(c.y, c.z)), 0.0)));
+    var a = clamp(sum.w, 0.0, 1.0);
+    if (scene_finish() == 2u) {
+        let s = a * scene_cover();
+        let under = scene_under();
+        if (s <= 0.0) {
+            c = under;
+            a = 1.0;
+        } else if (s == 1.0) {
+            a = 1.0;
+        } else {
+            // `over.wgsl`'s sum with an opaque under, in its order.
+            let ab = opaque(1.0);
+            let b = vec3<f32>(opaque(c.x), opaque(c.y), opaque(c.z));
+            a = s + ab * (1.0 - s);
+            c = (s * (1.0 - ab) * c + s * ab * b + (1.0 - s) * ab * under) / a;
+        }
+    }
+    put_rgb(i, c);
+    put_alpha(i, a);
+}
+
 // Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
 // pixels in blocks of 8 by 4, so the threads a device runs as one see the same
 // few triangles.
@@ -887,6 +923,19 @@ fn body(t: u32, _x: i32, _y: i32) {
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     if (scene_mode() == 0u) {
         sum = vec4<f32>(dst[3u * i], dst[3u * i + 1u], dst[3u * i + 2u], dst[3u * n + i]);
+    }
+    // A pixel of a tile no triangle is listed in, that the card left clear and
+    // nothing lies behind, has no sample to walk.
+    if (scene_mode() == 2u && first == last && scene_environments() == 0u) {
+        var met = false;
+        for (var s = 0u; s < scene_taps() && scene_card() > 0u; s++) {
+            let plane = scene_ids() + s * scene_stride() * on.h;
+            met = met || bitcast<u32>(tmp[plane + px.y * scene_stride() + px.x]) != 0u;
+        }
+        if (!met) {
+            scene_write(i, sum);
+            return;
+        }
     }
     // Four samples at a time, so what is kept of each stays in registers.
     for (var four = 0u; four < scene_taps(); four += 4u) {
@@ -1052,8 +1101,7 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
         }
     }
-    put_rgb(i, sum.xyz);
-    put_alpha(i, sum.w);
+    scene_write(i, sum);
 }
 
 // Sample `s`'s place in its pixel.

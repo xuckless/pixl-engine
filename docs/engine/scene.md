@@ -209,6 +209,19 @@ is more than the device's texture side, every triangle is listed.
 at the centre; a map needs the same for its own view,
 its meshes being these.
 
+**A pixel's sum is resolved where it is summed** (GPU). The samples are added in
+the output itself, and the last dispatch of the last lens point divides by
+alpha, applies the exposure and counts the peak (`scene_write`): no buffer of
+sums and no pass after. A render of more than one dispatch (more than four
+samples where the card draws, or several lens points) keeps the sum in the
+output between them; where a dispatch is submitted in parts, each pixel is still
+one thread's. A `Composite` in Normal, in linear light, with no mask, of a
+changed `SceneRender` read by nothing else over an opaque `Solid` is not run:
+that last dispatch lays the scene on the colour, by `source_over`'s own sum,
+and neither the `Solid`, nor the composite, is a pass ("laid by the scene's own
+pass", "laid on the colour under it"). The bits are those of the composite run
+apart. A placed plane is composed as ever.
+
 **What a frame prepares.** The host's work for a view (project, clip, cull,
 bin, write the words) runs on the caller's threads, in runs numbered through
 in scene order and never joined into one list. Each vertex of a draw is

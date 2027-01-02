@@ -10,8 +10,8 @@ use std::sync::Arc;
 use super::exec::Resident;
 use super::kernels::Edges;
 use super::kernels::{
-    Basis, Buf, Count, DrawStep, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words,
-    blend_words, over, painted, placed, step, table, words,
+    Basis, Buf, Count, DrawStep, GpuCx, GpuKernel, GpuWork, Layout, SceneGround, Shape, Step,
+    Upload, Words, blend_words, over, painted, placed, step, table, words,
 };
 use super::spec::{
     DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_POINTS, SCENE_RECORDS,
@@ -62,6 +62,17 @@ enum Write {
     Load,
     /// No sample: the scratch's shadow maps copied out, to be held.
     Save,
+}
+
+/// What a colour's last dispatch does with what its samples summed to.
+#[derive(Clone, Copy)]
+enum Finish {
+    /// Kept for the dispatch after it.
+    Kept,
+    /// Made straight, times this.
+    Straight(f32),
+    /// That, laid on the colour under it.
+    Laid(f32, SceneGround),
 }
 
 /// A list of words uploaded; an empty one (a scene of no material) still binds
@@ -134,6 +145,7 @@ fn fields(
     weight: f32,
     shadows: Shadows,
     card: Option<Planes>,
+    finish: Finish,
 ) -> Pack {
     let (mode, empty, first) = match how {
         Write::Add => (0, 0.0, 0),
@@ -166,6 +178,11 @@ fn fields(
             };
             (0, 0, none)
         }
+    };
+    let (finish, gain, under, cover) = match finish {
+        Finish::Kept => (0, 1.0, [0.0; 3], 0.0),
+        Finish::Straight(gain) => (1, gain, [0.0; 3], 0.0),
+        Finish::Laid(gain, on) => (2, gain, on.under, on.opacity),
     };
     SCENE
         .pack()
@@ -200,6 +217,10 @@ fn fields(
         .u("records", records)
         .u("ids", planes.first)
         .u("stride", planes.stride)
+        .u("finish", finish)
+        .f("gain", gain)
+        .v3("under", under)
+        .f("cover", cover)
         .array(
             "offsets",
             &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
@@ -252,7 +273,8 @@ fn maps(
     // A copy reads no view, but takes a view's fields.
     let copy = |how| {
         let view = &scene.views[0];
-        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None)
+        let none = Finish::Kept;
+        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None, none)
     };
     if let Some(held) = held {
         let from = [None, None, Some(Buf::Held(held))];
@@ -281,6 +303,7 @@ fn maps(
                 1.0,
                 shadows,
                 None,
+                Finish::Kept,
             ),
         )?);
     }
@@ -575,14 +598,22 @@ fn picture(cx: &GpuCx, work: &mut GpuWork, p: &ImagePlane) -> Result<(Buf, Shape
     Ok((Buf::Upload(at), shape))
 }
 
+/// Whether `r` draws `cx`'s scene rather than placing its one picture
+/// (`SceneRender::placed`): only a drawn one lays itself on a ground.
+pub(crate) fn drawn_here(r: &SceneRender, cx: &GpuCx) -> Result<bool, PixlError> {
+    let camera = camera_at(&cx.plan, CAMERA_PORT)?;
+    Ok(r.placed(scene_of(cx)?, &camera)?.is_none())
+}
+
 pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     let scene = scene_of(cx)?;
     let camera = camera_at(&cx.plan, CAMERA_PORT)?;
     let colour = r.colour;
-    let drawn = Buf::Work(0);
     let mut work = GpuWork::of(painted(colour, true));
-    let (premultiplied, opacity, line) = match r.placed(scene, &camera)? {
+    let gain = r.exposure_stops.exp2() as f32;
+    let line = match r.placed(scene, &camera)? {
         Some((p, map)) => {
+            let drawn = Buf::Work(0);
             let source = picture(cx, &mut work, p)?;
             let (step, layout) = placed(&map, source, cx.out, p.resampler, drawn.clone())?;
             work.steps.push(Step::Kernel(step));
@@ -608,13 +639,20 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     },
                 };
             }
-            (false, p.opacity, PLACED.to_string())
+            work.steps.push(resolved(drawn, false, gain, p.opacity)?);
+            PLACED.to_string()
         }
         None => {
-            work.buffers.push(Shape {
-                rect: cx.out,
-                layout: work.output,
-            });
+            // The samples are added in the output itself: nothing else holds
+            // them, and the last dispatch resolves them where they lie.
+            let drawn = Buf::Output;
+            if let Some(on) = cx.lay {
+                work.output = painted(on.colour, true);
+            }
+            let finish = match cx.lay {
+                Some(on) => Finish::Laid(gain, on),
+                None => Finish::Straight(gain),
+            };
             let shadows = r.shadows;
             let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
             let (on, tables, bufs, meshes) = readied(cx, &mut work, &camera, how, &drawn)?;
@@ -646,7 +684,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 false => Edges::Tested,
             };
             let mut how = Write::First;
-            for (view, buf) in on.views.iter().zip(&bufs) {
+            for (k, (view, buf)) in on.views.iter().zip(&bufs).enumerate() {
                 let card = match (&view.card, &meshes, &points) {
                     (Some(card), Some(meshes), Some(points)) => {
                         projected(&mut work, &on, view, card, [meshes, buf, points])?;
@@ -655,7 +693,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     _ => None,
                 };
                 let batch = card.map_or(on.offsets.len(), |_| CARD_TAPS);
-                for taps in on.offsets.chunks(batch) {
+                let mut batches = on.offsets.chunks(batch).peekable();
+                while let Some(taps) = batches.next() {
+                    let last = k + 1 == on.views.len() && batches.peek().is_none();
                     for (s, o) in taps.iter().enumerate() {
                         let (Some(card), Some(mesh)) = (card, &on.meshes) else {
                             break;
@@ -682,7 +722,8 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                         }));
                     }
                     let held = card.map(|_| planes);
-                    let fields = fields(&on, view, taps, how, weight, shadows, held);
+                    let end = if last { finish } else { Finish::Kept };
+                    let fields = fields(&on, view, taps, how, weight, shadows, held, end);
                     let n = threads(view, cx.out.height);
                     work.steps.push(over(
                         n,
@@ -702,12 +743,12 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     line += "; the hardware's edges";
                 }
             }
-            (true, 1.0, line)
+            if cx.lay.is_some() {
+                line += "; laid on the colour under it";
+            }
+            line
         }
     };
-    let gain = r.exposure_stops.exp2() as f32;
-    work.steps
-        .push(resolved(drawn, premultiplied, gain, opacity)?);
     work.count = Some(held(colour, line));
     Ok(GpuKernel::Work(work))
 }
@@ -828,7 +869,8 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     let (on, tables, bufs, _) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
     // A depth is seen from one lens point, at one sample.
     for (view, buf) in on.views.iter().zip(&bufs) {
-        let fields = fields(&on, view, &on.offsets, how, 1.0, Shadows::None, None);
+        let (at, end) = (&on.offsets, Finish::Kept);
+        let fields = fields(&on, view, at, how, 1.0, Shadows::None, None, end);
         let n = threads(view, cx.out.height);
         work.steps
             .push(over(n, &SCENE, Buf::Output, sources(buf, &tables), fields)?);

@@ -2563,7 +2563,7 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// and, in the scratch from `ids`, a plane of `stride` × `tall` words a sample
 /// of which it left where.
 /// `weight` of each is added to the output in turn, or the depth of the one
-/// written. `SceneRender`, `SceneDepth`.
+/// written. A colour's last dispatch resolves what it added (`finish`). `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
     name: "scene",
     template: Template::Pointwise,
@@ -2609,6 +2609,13 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
         field("stride", FieldKind::U32),
+        // What the dispatch does with a pixel's sum (`scene_write`): 0 keeps
+        // it for the next, 1 resolves it times `gain`, 2 lays that too at
+        // `cover` on the opaque colour `under`.
+        field("finish", FieldKind::U32),
+        field("gain", FieldKind::F32),
+        field("under", FieldKind::Vec3),
+        field("cover", FieldKind::F32),
         field("offsets", FieldKind::Tail),
     ],
     parity: ParityClass::Vote,
