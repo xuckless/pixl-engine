@@ -959,4 +959,5 @@ node_kinds! {
     DeepShutter(nodes::deep::deep_shutter::DeepShutter),
     DeepFlatten(nodes::deep::deep_flatten::DeepFlatten) => crate::gpu::scene::deep_flatten,
     SvgFilter(nodes::effects::svg_filter::SvgFilter),
+    Sprites(nodes::sprites::Sprites) => crate::gpu::kernels::sprites,
 }

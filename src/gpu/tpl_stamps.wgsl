@@ -82,6 +82,13 @@ fn gather_hi_y() -> i32 {
     return bitcast<i32>(p[rec + 31u]);
 }
 
+// Inside the picture and inside the part of it the record draws: the taps'
+// box is that part and a pixel round it. A placed picture's part is all of it;
+// a sprite's may be a cell of an atlas, whose neighbours read clear.
+fn gather_inside(d: Desc, x: i32, y: i32) -> bool {
+    return inside(d, x, y) && x > gather_lo_x() && x < gather_hi_x() && y > gather_lo_y() && y < gather_hi_y();
+}
+
 fn gather_alpha_in() -> u32 {
     return 1u;
 }

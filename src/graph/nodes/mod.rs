@@ -27,6 +27,7 @@ pub mod retime;
 pub mod scene;
 pub mod sim;
 pub mod solid;
+pub mod sprites;
 pub mod still;
 pub mod subgraph;
 pub mod subgraph_input;
