@@ -723,6 +723,7 @@ fn graded(
         frame.width,
         frame.height,
         crate::limits::Cap::new(cx.plan.limits, root),
+        cx.cache.map(|c| (&**c, cx.plan.resources)),
     )
     .map_err(named)?;
     let held = HeldCtx {

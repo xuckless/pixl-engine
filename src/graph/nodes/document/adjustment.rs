@@ -84,6 +84,7 @@ impl Op for Adjustment {
             frame.width,
             frame.height,
             Cap::new(cx.limits, &cx.field),
+            cx.cache.map(|c| (c, cx.plan.resources)),
         )?;
         let r = img.rect;
         let window = Window {
