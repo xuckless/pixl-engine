@@ -486,6 +486,9 @@ struct SceneSurface {
     roughness: f32,
     glow: vec3<f32>,
     open: f32,
+    // Whether the lights' shadows fall on it (a material's word 6 is 2 where
+    // none do).
+    shadowed: bool,
 }
 
 // What environment `e` sends back of the light all round: its mirrored part
@@ -541,7 +544,7 @@ fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> S
     let roughness = clamp(scene_m(m + 8u) * steer.y, 0.0, 1.0);
     let open = 1.0 + scene_m(m + SCENE_DARKEN) * (clamp(scene_texture(h, SCENE_OPEN).x, 0.0, 1.0) - 1.0);
     let glow = vec3<f32>(scene_m(m + 9u), scene_m(m + 10u), scene_m(m + 11u)) * scene_texture(h, SCENE_GLOW).xyz;
-    return SceneSurface(at, n, v, base, metallic, roughness, glow, open);
+    return SceneSurface(at, n, v, base, metallic, roughness, glow, open, src0[m + 6u] == 1u);
 }
 
 // `shade::shade`: `seen` is what the surface mirrors where it is `traced`.
@@ -583,7 +586,9 @@ fn scene_shade(s: SceneSurface, traced: bool, seen: vec3<f32>) -> vec3<f32> {
         if (n_l <= 0.0 || e <= 0.0) {
             continue;
         }
-        e *= scene_open(k, at, n);
+        if (s.shadowed) {
+            e *= scene_open(k, at, n);
+        }
         if (e <= 0.0) {
             continue;
         }

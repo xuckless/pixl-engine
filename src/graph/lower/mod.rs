@@ -7,6 +7,7 @@
 //! [`curve_from_bezier`], [`param_curve`]).
 
 pub mod comp;
+mod comp_camera;
 pub mod convert;
 pub mod document;
 pub mod eps;

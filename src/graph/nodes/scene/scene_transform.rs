@@ -65,6 +65,7 @@ impl Op for SceneTransform {
                 .map(|n| SceneNode {
                     world: mul(&t, &n.world),
                     content: n.content.clone(),
+                    shadow: n.shadow,
                 })
                 .collect(),
         })))

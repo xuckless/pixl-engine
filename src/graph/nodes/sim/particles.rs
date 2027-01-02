@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::scene::primitives::Primitive;
+use super::super::scene::scene_shadow::ShadowRole;
 use super::super::scene::shade::{V3, direction, point, unit};
 use super::super::scene::{MaterialSpec, texture_ports};
 use super::super::transform3::IDENTITY;
@@ -438,6 +439,7 @@ impl Op for Particles {
             }
             m.alpha *= self.life.alpha[0] + (self.life.alpha[1] - self.life.alpha[0]) * t;
             scene.nodes.push(SceneNode {
+                shadow: ShadowRole::AS_MATERIAL,
                 world: IDENTITY,
                 content: SceneContent::Mesh {
                     geometry: Arc::new(mesh),

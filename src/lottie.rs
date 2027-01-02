@@ -694,6 +694,13 @@ impl<'a> Exporter<'a> {
             ));
         }
 
+        if layer.space.is_some() {
+            return Err(PixlError::invalid(
+                &format!("{field}.space"),
+                "Lottie states no depth, tilt, material or shadow here — leave space unstated in the comp exported",
+            ));
+        }
+
         let has_t4 = layer.transform4.is_some();
         let anim = &layer.animation;
         // Per-property sources (module docs). A Constant leaves the
@@ -812,6 +819,12 @@ impl<'a> Exporter<'a> {
             }
             CompKind::Document(dl) => {
                 self.convert_document_layer(comp, idx, layer, dl, &mut obj)?;
+            }
+            CompKind::Light(_) | CompKind::Mesh(_) | CompKind::Extrude { .. } => {
+                return Err(PixlError::invalid(
+                    &format!("layers[{idx}].kind"),
+                    "Lottie has no light, mesh or solid layer — leave it out of the comp exported",
+                ));
             }
         }
 
@@ -1896,7 +1909,11 @@ fn base_values(layer: &CompLayer, idx: usize) -> Result<Values, PixlError> {
             rotation: dl.transform.rotation_degrees,
             anchor: dl.transform.anchor,
         },
-        CompKind::Null | CompKind::CompRef(_) => Values {
+        CompKind::Null
+        | CompKind::CompRef(_)
+        | CompKind::Light(_)
+        | CompKind::Mesh(_)
+        | CompKind::Extrude { .. } => Values {
             opacity: 1.0,
             offset: [0.0, 0.0],
             scale: [1.0, 1.0],

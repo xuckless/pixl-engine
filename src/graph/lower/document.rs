@@ -226,7 +226,7 @@ pub(crate) fn plain_span(text: &str, size_px: f32, font: (&str, &[String])) -> S
 }
 
 /// The span a document layer's text is.
-fn layer_span(text: &str, size_px: f32, font: &TextFont) -> Span {
+pub(crate) fn layer_span(text: &str, size_px: f32, font: &TextFont) -> Span {
     let TextFont::Resource {
         key,
         fallback_fonts,

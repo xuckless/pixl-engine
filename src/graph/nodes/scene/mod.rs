@@ -19,6 +19,7 @@ pub mod camera;
 pub mod deform;
 pub mod environment;
 pub mod extrude;
+mod flatness;
 pub mod primitives;
 pub mod raster;
 pub mod reflections;
@@ -30,6 +31,7 @@ pub mod scene_light;
 pub mod scene_merge;
 pub mod scene_mesh;
 pub mod scene_render;
+pub mod scene_shadow;
 pub mod scene_transform;
 pub mod shade;
 pub mod shadow;
@@ -39,6 +41,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::transform3::IDENTITY;
+use self::scene_shadow::ShadowRole;
 use crate::error::PixlError;
 use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, SceneContent, SceneMaps, SceneMaterial,
@@ -361,7 +364,11 @@ pub(crate) fn one_node(
 ) -> Value {
     Value::Scene(Arc::new(SceneValue {
         materials,
-        nodes: vec![SceneNode { world, content }],
+        nodes: vec![SceneNode {
+            world,
+            content,
+            shadow: ShadowRole::AS_MATERIAL,
+        }],
     }))
 }
 

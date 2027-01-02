@@ -495,6 +495,10 @@ fn a_scene_counts_the_pictures_it_holds() {
     };
     let plane = SceneNode {
         world: [0.0; 16],
+        shadow: pixl_engine::graph::nodes::scene::scene_shadow::ShadowRole {
+            casts: pixl_engine::graph::nodes::scene::scene_shadow::ShadowCast::AsMaterial,
+            receives: true,
+        },
         content: SceneContent::ImagePlane(ImagePlane {
             image,
             resampler: Resampler::Bilinear,

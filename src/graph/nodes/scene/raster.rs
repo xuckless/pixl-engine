@@ -137,6 +137,7 @@ pub(crate) enum Output {
 
 /// A material as the rasteriser reads it, its textures as `T` has them: the
 /// CPU's texels, or the device's [`Picture`]s.
+#[derive(Clone)]
 struct Mat<'a, T = Arc<Texels>> {
     base: [f32; 3],
     alpha: f32,
@@ -147,10 +148,12 @@ struct Mat<'a, T = Arc<Texels>> {
     shading: &'a Shading,
     alpha_mode: AlphaMode,
     faces: Faces,
+    /// Whether the lights' shadows fall on it (`SceneShadow`).
+    receives: bool,
 }
 
 /// A material's maps, by their places among its textures.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Maps {
     metallic_roughness: Option<usize>,
     normal: Option<(usize, f64)>,
@@ -414,7 +417,18 @@ fn gather<'a, T: Clone>(
                     ));
                 }
                 let held = extent(geometry, threads);
-                draws.push((n.world, geometry.clone(), *material, i, held));
+                // A node shadows do not fall on draws a material of its own.
+                let mat = if n.shadow.receives {
+                    *material
+                } else {
+                    let own = Mat {
+                        receives: false,
+                        ..mats[*material].clone()
+                    };
+                    mats.push(own);
+                    mats.len() - 1
+                };
+                draws.push((n.world, geometry.clone(), mat, i, held));
             }
             SceneContent::ImagePlane(p) => {
                 mats.push(Mat {
@@ -438,6 +452,7 @@ fn gather<'a, T: Clone>(
                     shading: &p.shading,
                     alpha_mode: AlphaMode::Blend,
                     faces: Faces::Both,
+                    receives: n.shadow.receives,
                 });
                 let quad = Arc::new(plane_quad(p.image.rect));
                 let held = extent(&quad, threads);
@@ -487,7 +502,32 @@ fn material<'a, T: Clone>(
         shading: &m.shading,
         alpha_mode: m.alpha_mode,
         faces: m.faces,
+        receives: true,
     })
+}
+
+/// `draws` as the shadow maps have them: a node that casts other than its
+/// material does draws a copy of it, added to `mats`, with the alpha mode it
+/// casts by. The triangles keep their numbers.
+fn casting<T: Clone>(scene: &SceneValue, mats: &mut Vec<Mat<T>>, draws: &[Draw]) -> Vec<Draw> {
+    draws
+        .iter()
+        .map(|(world, mesh, mat, node, held)| {
+            let own = mats[*mat].alpha_mode;
+            let mode = scene.nodes[*node].shadow.casts.mode(own);
+            let mat = if mode == own {
+                *mat
+            } else {
+                let cast = Mat {
+                    alpha_mode: mode,
+                    ..mats[*mat].clone()
+                };
+                mats.push(cast);
+                mats.len() - 1
+            };
+            (*world, mesh.clone(), mat, *node, *held)
+        })
+        .collect()
 }
 
 /// The vertices of each of a mesh's triangles, by its number, wound as `world`
@@ -1354,6 +1394,8 @@ fn lit<'a>(
     };
     let ball = shadow_ball(draws);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
+    let mut casters = mats.to_vec();
+    let thrown = casting(scene, &mut casters, draws);
     let nothing = Lighting {
         lights: Vec::new(),
         shadows: Vec::new(),
@@ -1368,12 +1410,12 @@ fn lit<'a>(
         for camera in shadow::cameras(&throw, ball, size) {
             cancel.check(field)?;
             let projector = camera.projector([0.0, 0.0])?;
-            let tris = triangles(draws, mats, &projector, rect, threads, false).0;
-            let bins = binned(&tris, mats, rect, 0, threads, field)?;
+            let tris = triangles(&thrown, &casters, &projector, rect, threads, false).0;
+            let bins = binned(&tris, &casters, rect, 0, threads, field)?;
             let ctx = TileCx {
                 tris: &tris,
                 faces,
-                mats,
+                mats: &casters,
                 lighting: &nothing,
                 mirror: None,
                 p: &projector,
@@ -1726,7 +1768,10 @@ pub(crate) fn device(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeviceScene, PixlError> {
-    let (mats, draws) = gather(scene, threads, |image, data| Ok((image, data)))?;
+    let (mut mats, draws) = gather(scene, threads, |image, data| Ok((image, data)))?;
+    // Always made, so that a view's materials are the same with shadows and
+    // without.
+    let casters = casting(scene, &mut mats, &draws);
     let lighting = Lighting::of(scene);
     let lights = &lighting.lights;
     let thrown: Vec<Vec<Projector>> = match shadows {
@@ -1852,7 +1897,7 @@ pub(crate) fn device(
         .map(|p| {
             cancel.check(field)?;
             device_view(
-                &draws,
+                &casters,
                 &mats,
                 (&[], &[]),
                 p,
@@ -2128,11 +2173,12 @@ fn device_materials(
         };
         let (shading, metallic, roughness, emissive) = match *m.shading {
             Shading::Unlit => (0, 0.0, 0.0, [0.0; 3]),
+            // The kernel's word: 1 lit, 2 lit with no shadow falling on it.
             Shading::MetallicRoughness {
                 metallic,
                 roughness,
                 emissive,
-            } => (1, metallic, roughness, emissive),
+            } => (if m.receives { 1 } else { 2 }, metallic, roughness, emissive),
         };
         let mut record = Vec::with_capacity(MATERIAL_WORDS);
         record.extend(m.base.map(f32::to_bits));
@@ -2597,6 +2643,7 @@ impl TileCx<'_> {
                     roughness: f64::from(roughness * steer[1]).clamp(0.0, 1.0),
                     emissive: [0, 1, 2].map(|c| emissive[c] * glow[c]),
                     open,
+                    shadowed: m.receives,
                 };
                 let traced = mirror.filter(|r| surface.roughness <= r.max_roughness);
                 let seen = traced.map(|r| {
@@ -2781,6 +2828,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::gpu::ds;
     use crate::graph::nodes::scene::primitives::Primitive;
+    use crate::graph::nodes::scene::scene_shadow::ShadowRole;
     use crate::graph::value::{
         DepthOfField, FarPlane, FieldOfView, OrthographicDepth, Projection, Referred, SceneMaps,
         SceneNode,
@@ -2799,6 +2847,7 @@ pub(crate) mod tests {
             shading: &Shading::Unlit,
             alpha_mode,
             faces: Faces::Front,
+            receives: true,
         }
     }
 
@@ -2962,6 +3011,7 @@ pub(crate) mod tests {
             world[0] = if material == 1 { -1.0 } else { 1.0 };
             SceneNode {
                 world,
+                shadow: ShadowRole::AS_MATERIAL,
                 content: SceneContent::Mesh {
                     geometry: geometry.clone(),
                     material,
@@ -3196,6 +3246,7 @@ pub(crate) mod tests {
                 let material = usize::from(mesh.positions.len() == round.positions.len());
                 SceneNode {
                     world,
+                    shadow: ShadowRole::AS_MATERIAL,
                     content: SceneContent::Mesh {
                         geometry: Arc::new(mesh.clone()),
                         material,

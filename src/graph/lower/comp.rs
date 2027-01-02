@@ -28,6 +28,13 @@
 //!   matte, a mask, a blend or a shutter, each plane is a `SceneDeep` of its
 //!   own instead, blurred by `DeepShutter`, given its blend and coverage by
 //!   `DeepLayer`, and one `DeepFlatten` composites them all by depth.
+//! - **Three dimensions**: `space` adds curves for depth (`offset`), tilt
+//!   (`pose`) and the 4×4 (`Matrix4`), the plane's shading, and a
+//!   `SceneShadow` for its shadow role. A light, mesh or extrusion is a
+//!   `SceneLight`, `SceneMesh` or `SceneExtrude` under `pose · C` (`C` =
+//!   `CANVAS_TO_WORLD`) and then `SceneTransform(C)`, so its world pose is
+//!   `C · pose · C`. Lights join every scene drawn. The camera and its cuts
+//!   are [`super::comp_camera`]'s.
 //! - **Composite**: over everything below with the layer's blend and
 //!   opacity; a track matte is the matte layer's placed picture as a
 //!   `Plane` (`AlphaToPlane`, or `LumaToPlane` with PixlRGB's luma
@@ -43,13 +50,15 @@
 
 use std::collections::HashMap;
 
-use super::document::layer_content_to_nodes;
+use super::comp_camera::camera_nodes;
+use super::document::{layer_content_to_nodes, layer_span, text_outline};
 use super::master::{GraphMaster, graph_with_master};
-use super::{LowerBuilder, curve_from_track, leaf};
+use super::{LowerBuilder, curve_from_track, leaf, param_curve};
 use crate::color::grade::Blend;
 use crate::color::mask::MaskMode;
 use crate::comp::{
-    Camera, Comp, CompKind, CompLayer, CompLibrary, LayerOrdering, MatteMode, ParamTarget,
+    Camera, CameraCut, Comp, CompKind, CompLayer, CompLibrary, LayerOrdering, MatteMode, Outline,
+    ParamTarget,
 };
 use crate::document::DocumentLayerKind;
 use crate::error::PixlError;
@@ -60,6 +69,7 @@ use crate::graph::nodes::{
     composite::Composite,
     constant::Constant,
     crop::Crop,
+    document::path_literal::PathLiteral,
     deep::{
         deep_flatten::DeepFlatten, deep_layer::DeepLayer, deep_merge::DeepMerge,
         deep_shutter::DeepShutter, scene_deep::SceneDeep,
@@ -69,19 +79,22 @@ use crate::graph::nodes::{
     planes::plane_invert::PlaneInvert,
     scene::{
         camera::Camera as CameraNode, raster::SamplePattern, reflections::Reflections,
-        scene_image_plane::SceneImagePlane, scene_merge::SceneMerge, scene_render::SceneRender,
-        shadow::Shadows,
+        scene_extrude::SceneExtrude, scene_image_plane::SceneImagePlane, scene_light::SceneLight,
+        scene_merge::SceneMerge, scene_mesh::SceneMesh, scene_render::SceneRender,
+        scene_shadow::SceneShadow, scene_transform::SceneTransform, shadow::Shadows,
     },
     solid::Solid,
     subgraph::Subgraph,
+    text::text_layout::Frame,
     time::shutter_integrate::ShutterIntegrate,
     transform3::Transform3,
 };
 use crate::graph::value::{
-    DepthOfField, FarPlane, FieldOfView, OrthographicDepth, Projection, Shading,
+    CANVAS_TO_WORLD, DepthOfField, OrthographicDepth, Projection, Shading,
 };
 use crate::graph::{ColourState, Graph, NodeKind, Rect, Referred, Uid};
 use crate::request::Resampler;
+use crate::text::layout::{Alignment, LineHeight};
 use crate::video::{Lerp, Param, Track};
 
 /// What a comp's lowering is told besides the comp: the camera of the
@@ -99,6 +112,13 @@ pub struct CompOptions {
     /// ([`super::master::graph_with_master`]); `None` for none. A nested
     /// comp is not mastered on its own.
     pub master: Option<GraphMaster>,
+    /// The cameras that take over from `camera` at stated times (needs one);
+    /// at most 15, each with a lens of the same samples or none with one.
+    pub cuts: Option<Vec<CameraCut>>,
+    /// The maps the lights of a `DepthSorted` comp cast shadows by; `None`
+    /// casts none. Refused where a layer has a matte, mask, blend or shutter:
+    /// those are drawn one by one and see no other's shadow.
+    pub shadows: Option<Shadows>,
 }
 
 /// The most layers one lowering makes, a nested comp's counted at every
@@ -124,6 +144,8 @@ pub fn graph_from_comp(
             camera: None,
             audio: None,
             master: None,
+            cuts: None,
+            shadows: None,
         },
     )
 }
@@ -142,6 +164,30 @@ pub fn graph_from_comp_with(
             format!(
                 "{layers} layers with every nested comp counted at every reference, more than {MAX_LOWERED_LAYERS}"
             ),
+        ));
+    }
+    if options.camera.is_none() && options.cuts.is_some() {
+        return Err(PixlError::invalid(
+            "options.cuts",
+            "cuts take over from a camera: state camera",
+        ));
+    }
+    // A thin lens is a scene camera's: `Place` is a pinhole.
+    let lens = options.camera.iter().chain(
+        options
+            .cuts
+            .iter()
+            .flatten()
+            .map(|c| &c.camera),
+    );
+    if comp.ordering == LayerOrdering::Painter
+        && lens
+            .map(|c| c.depth_of_field)
+            .any(|d| matches!(d, Some(DepthOfField::ThinLens { .. })))
+    {
+        return Err(PixlError::invalid(
+            "options.camera.depth_of_field",
+            "only a scene is seen through a lens: state ordering DepthSorted",
         ));
     }
     let graph = lower(
@@ -185,6 +231,8 @@ struct Lowering<'a> {
     worlds: HashMap<usize, Uid>,
     placed: HashMap<usize, Option<Uid>>,
     audio: Option<Uid>,
+    /// The `CANVAS_TO_WORLD` transform, once a solid has asked for it.
+    frame: Option<Uid>,
 }
 
 fn lower(
@@ -226,6 +274,7 @@ fn lower(
         worlds: HashMap::new(),
         placed: HashMap::new(),
         audio: None,
+        frame: None,
     };
     let canvas = Rect::new(0, 0, comp.width, comp.height);
     let mut acc = lw.b.add(
@@ -239,13 +288,22 @@ fn lower(
         &[],
         Vec::new(),
     );
-    let camera = lw.camera();
+    let camera = match &options.camera {
+        Some(first) => Some(camera_nodes(
+            &mut lw.b,
+            first,
+            options.cuts.as_deref().unwrap_or(&[]),
+            (comp.width, comp.height),
+        )?),
+        None => None,
+    };
     let sources: Vec<&str> = comp
         .layers
         .iter()
         .filter_map(|l| l.matte.as_ref().map(|m| m.source.as_str()))
         .collect();
     let mut planes = Vec::new();
+    let mut lights = Vec::new();
     for (i, layer) in comp.layers.iter().enumerate() {
         // Every layer's transform and pose exist for its children even
         // when it paints nothing.
@@ -256,7 +314,11 @@ fn lower(
         let enabled = layer.enabled
             && match &layer.kind {
                 CompKind::Document(dl) => dl.enabled,
-                CompKind::Null | CompKind::CompRef(_) => true,
+                CompKind::Null
+                | CompKind::CompRef(_)
+                | CompKind::Light(_)
+                | CompKind::Mesh(_)
+                | CompKind::Extrude { .. } => true,
             };
         match comp.ordering {
             LayerOrdering::Painter => {
@@ -269,8 +331,17 @@ fn lower(
                 acc = lw.paint(i, acc, placed, camera, library, stack)?;
             }
             LayerOrdering::DepthSorted => {
-                if enabled {
-                    planes.extend(lw.plane(i, library, stack)?.map(|p| (i, p)));
+                if !enabled {
+                    continue;
+                }
+                match &layer.kind {
+                    CompKind::Light(_) => lights.extend(lw.solid(i)?),
+                    CompKind::Mesh(_) | CompKind::Extrude { .. } => {
+                        planes.extend(lw.solid(i)?.map(|p| (i, p)));
+                    }
+                    CompKind::Document(_) | CompKind::Null | CompKind::CompRef(_) => {
+                        planes.extend(lw.plane(i, library, stack)?.map(|p| (i, p)));
+                    }
                 }
             }
         }
@@ -283,9 +354,15 @@ fn lower(
                 None => lw.canvas_camera(),
             };
             acc = if planes.iter().any(|(i, _)| lw.stands_apart(*i)) {
-                lw.deep(&planes, acc, camera, library, stack)?
+                if options.shadows.is_some() {
+                    return Err(PixlError::invalid(
+                        "options.shadows",
+                        "a layer with a matte, mask, blend or shutter draws each layer by itself, where none sees another's shadow",
+                    ));
+                }
+                lw.deep(&planes, &lights, acc, camera, library, stack)?
             } else {
-                lw.one_scene(&planes, acc, camera)
+                lw.one_scene(&planes, &lights, acc, camera)
             };
         }
     }
@@ -313,13 +390,16 @@ impl<'a> Lowering<'a> {
         format!("layers/{}", self.comp.layers[i].name)
     }
 
-    /// A `Camera` node at `eye` (world) looking down −Z, `projection`
-    /// filling the canvas.
-    fn camera_node(&mut self, path: &str, eye: [f64; 3], projection: Projection) -> Uid {
+    /// The orthographic camera that frames the canvas: `height` the canvas
+    /// height, at the world point `(w/2, −h/2, 0)` (the canvas centre),
+    /// every depth drawn. Through it an image plane at the identity pose is
+    /// the picture itself.
+    fn canvas_camera(&mut self) -> Uid {
+        let (w, h) = (f64::from(self.comp.width), f64::from(self.comp.height));
         let pose = self.b.add(
-            &format!("{path}/pose"),
+            "camera/canvas/pose",
             NodeKind::Transform3(Transform3 {
-                translate: eye,
+                translate: [w / 2.0, -h / 2.0, 0.0],
                 rotate: [0.0; 3],
                 scale: [1.0; 3],
                 anchor: [0.0; 3],
@@ -328,53 +408,17 @@ impl<'a> Lowering<'a> {
             Vec::new(),
         );
         self.b.add(
-            path,
+            "camera/canvas",
             NodeKind::Camera(CameraNode {
-                projection,
+                projection: Projection::Orthographic {
+                    height: h,
+                    depth: OrthographicDepth::Unclipped,
+                },
                 depth_of_field: DepthOfField::Off,
                 frame: Rect::new(0, 0, self.comp.width, self.comp.height),
             }),
             &[("transform", pose)],
             Vec::new(),
-        )
-    }
-
-    /// The comp's camera: the eye `focal_px` in front of the canvas
-    /// centre, moved by `position` (canvas frame), seeing the canvas plane
-    /// at magnification 1; near at `focal_px / 1000`, no far plane.
-    fn camera(&mut self) -> Option<Uid> {
-        let cam = self.options.camera?;
-        let (w, h) = (f64::from(self.comp.width), f64::from(self.comp.height));
-        let p = cam.position.map(f64::from);
-        let focal = f64::from(cam.focal_px);
-        // Canvas frame → world: (x, y, z) → (x, −y, −z).
-        let eye = [w / 2.0 + p[0], -(h / 2.0 + p[1]), -(p[2] - focal)];
-        Some(self.camera_node(
-            "camera",
-            eye,
-            Projection::Perspective {
-                field_of_view: FieldOfView::VerticalDegrees {
-                    degrees: 2.0 * (h / (2.0 * focal)).atan().to_degrees(),
-                },
-                near: focal / 1000.0,
-                far: FarPlane::Infinite,
-            },
-        ))
-    }
-
-    /// The orthographic camera that frames the canvas: `height` the canvas
-    /// height, at the world point `(w/2, −h/2, 0)` (the canvas centre),
-    /// every depth drawn. Through it an image plane at the identity pose is
-    /// the picture itself.
-    fn canvas_camera(&mut self) -> Uid {
-        let (w, h) = (f64::from(self.comp.width), f64::from(self.comp.height));
-        self.camera_node(
-            "camera/canvas",
-            [w / 2.0, -h / 2.0, 0.0],
-            Projection::Orthographic {
-                height: h,
-                depth: OrthographicDepth::Unclipped,
-            },
         )
     }
 
@@ -449,7 +493,11 @@ impl<'a> Lowering<'a> {
                 f64::from(dl.transform.scale[1]),
                 f64::from(dl.transform.rotation_degrees),
             ],
-            CompKind::Null | CompKind::CompRef(_) => [1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            CompKind::Null
+            | CompKind::CompRef(_)
+            | CompKind::Light(_)
+            | CompKind::Mesh(_)
+            | CompKind::Extrude { .. } => [1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
         };
         let a = &layer.animation;
         // Only Animated overrides; a Constant leaves the wrapped value.
@@ -570,14 +618,34 @@ impl<'a> Lowering<'a> {
         let layer = &self.comp.layers[i];
         let p = self.path(i);
         let from: Vec<(&str, Uid)> = parent.map(|u| ("parent", u)).into_iter().collect();
-        if let Some(m) = layer.transform4 {
+        let space = layer.space.as_ref();
+        let field = format!("layers[{i}].space");
+        // A 4×4 over time takes the stored one's place.
+        let track = space.and_then(|s| s.transform4.as_ref());
+        if let Some(m) = track
+            .and_then(|t| t.keys.first())
+            .map(|k| k.value)
+            .or(layer.transform4)
+        {
+            let curves = track
+                .map(|t| {
+                    (0..16)
+                        .map(|k| {
+                            let at = format!("{field}.transform4");
+                            let curve = curve_from_track(t, |m| f64::from(m[k]), &at)?;
+                            Ok(leaf(&format!("/matrix/{k}"), curve))
+                        })
+                        .collect::<Result<Vec<_>, PixlError>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
             return Ok(self.b.add(
                 &format!("{p}/transform4"),
                 NodeKind::Matrix4(Matrix4 {
                     matrix: m.map(f64::from),
                 }),
                 &from,
-                Vec::new(),
+                curves,
             ));
         }
         let [_, ox, oy, sx, sy, rot] = {
@@ -586,14 +654,35 @@ impl<'a> Lowering<'a> {
         };
         let anchor = match &layer.kind {
             CompKind::Document(dl) => dl.transform.anchor.map(f64::from),
-            CompKind::Null | CompKind::CompRef(_) => [0.0; 2],
+            CompKind::Null
+            | CompKind::CompRef(_)
+            | CompKind::Light(_)
+            | CompKind::Mesh(_)
+            | CompKind::Extrude { .. } => [0.0; 2],
         };
-        let depth =
-            if self.options.camera.is_some() || self.comp.ordering == LayerOrdering::DepthSorted {
-                f64::from(layer.depth.unwrap_or(0.0))
-            } else {
-                0.0
-            };
+        let deep =
+            self.options.camera.is_some() || self.comp.ordering == LayerOrdering::DepthSorted;
+        let depth = if deep {
+            f64::from(layer.depth.unwrap_or(0.0))
+        } else {
+            0.0
+        };
+        let mut moved = vec![
+            leaf("/translate/0", Curve::Driven(ox)),
+            leaf("/translate/1", Curve::Driven(oy)),
+        ];
+        if let Some(d) = space.and_then(|s| s.depth.as_ref()).filter(|_| deep) {
+            let curve = param_curve(d, |v| f64::from(*v), &format!("{field}.depth"))?;
+            moved.push(leaf("/translate/2", curve));
+        }
+        let mut turned = vec![leaf("/rotate/2", Curve::Driven(rot))];
+        if let Some(t) = space.and_then(|s| s.tilt_degrees.as_ref()) {
+            for k in 0..2 {
+                let at = format!("{field}.tilt_degrees");
+                let curve = param_curve(t, |v| f64::from(v[k]), &at)?;
+                turned.push(leaf(&format!("/rotate/{k}"), curve));
+            }
+        }
         let flat = |translate: [f64; 3], scale: [f64; 3]| Transform3 {
             translate,
             rotate: [0.0; 3],
@@ -604,10 +693,7 @@ impl<'a> Lowering<'a> {
             &format!("{p}/offset"),
             NodeKind::Transform3(flat([0.0, 0.0, depth], [1.0; 3])),
             &from,
-            vec![
-                leaf("/translate/0", Curve::Driven(ox)),
-                leaf("/translate/1", Curve::Driven(oy)),
-            ],
+            moved,
         );
         let pose = self.b.add(
             &format!("{p}/pose"),
@@ -618,7 +704,7 @@ impl<'a> Lowering<'a> {
                 anchor: [0.0; 3],
             }),
             &[("parent", offset)],
-            vec![leaf("/rotate/2", Curve::Driven(rot))],
+            turned,
         );
         Ok(self.b.add(
             &format!("{p}/scale"),
@@ -680,14 +766,29 @@ impl<'a> Lowering<'a> {
         let layer = &self.comp.layers[i];
         let own = match &layer.kind {
             CompKind::Document(dl) => dl.mask.is_some() || dl.blend != Blend::NORMAL,
-            CompKind::Null | CompKind::CompRef(_) => false,
+            CompKind::Null
+            | CompKind::CompRef(_)
+            | CompKind::Light(_)
+            | CompKind::Mesh(_)
+            | CompKind::Extrude { .. } => false,
         };
         own || layer.matte.is_some() || layer.motion_blur.is_some_and(|s| s.samples > 1)
     }
 
-    /// The planes drawn as one scene over `under`.
-    fn one_scene(&mut self, planes: &[(usize, Uid)], under: Uid, camera: Uid) -> Uid {
-        let inputs: Vec<(&str, Uid)> = planes.iter().map(|(_, p)| ("scenes", *p)).collect();
+    /// The planes and lights drawn as one scene over `under`.
+    fn one_scene(
+        &mut self,
+        planes: &[(usize, Uid)],
+        lights: &[Uid],
+        under: Uid,
+        camera: Uid,
+    ) -> Uid {
+        let inputs: Vec<(&str, Uid)> = planes
+            .iter()
+            .map(|(_, p)| *p)
+            .chain(lights.iter().copied())
+            .map(|p| ("scenes", p))
+            .collect();
         let scene = self.b.add(
             "scene",
             NodeKind::SceneMerge(SceneMerge {}),
@@ -698,7 +799,7 @@ impl<'a> Lowering<'a> {
             "scene/render",
             NodeKind::SceneRender(SceneRender {
                 antialiasing: SamplePattern::RotatedGrid4,
-                shadows: Shadows::None,
+                shadows: self.options.shadows.unwrap_or(Shadows::None),
                 reflections: Reflections::None,
                 exposure_stops: 0.0,
                 colour: DISPLAY,
@@ -717,12 +818,13 @@ impl<'a> Lowering<'a> {
         )
     }
 
-    /// Each plane drawn deep, blurred, matted and blended by itself, then all
+    /// Each plane drawn deep under the scene's lights, blurred, matted and blended by itself, then all
     /// of them composited by depth over `under`. A document mask that reads a
     /// picture reads `under`: with depth deciding, no layer has one backdrop.
     fn deep(
         &mut self,
         planes: &[(usize, Uid)],
+        lights: &[Uid],
         under: Uid,
         camera: Uid,
         library: &CompLibrary,
@@ -731,6 +833,19 @@ impl<'a> Lowering<'a> {
         let mut layers = Vec::with_capacity(planes.len());
         for (i, plane) in planes {
             let p = self.path(*i);
+            let mut scene = *plane;
+            if !lights.is_empty() {
+                let inputs: Vec<(&str, Uid)> = std::iter::once(*plane)
+                    .chain(lights.iter().copied())
+                    .map(|u| ("scenes", u))
+                    .collect();
+                scene = self.b.add(
+                    &format!("{p}/lit"),
+                    NodeKind::SceneMerge(SceneMerge {}),
+                    &inputs,
+                    Vec::new(),
+                );
+            }
             let mut layer = self.b.add(
                 &format!("{p}/deep"),
                 NodeKind::SceneDeep(SceneDeep {
@@ -738,7 +853,7 @@ impl<'a> Lowering<'a> {
                     shadows: Shadows::None,
                     reflections: Reflections::None,
                 }),
-                &[("scene", *plane), ("camera", camera)],
+                &[("scene", scene), ("camera", camera)],
                 Vec::new(),
             );
             if let Some(sh) = self.comp.layers[*i].motion_blur.filter(|s| s.samples > 1) {
@@ -796,16 +911,115 @@ impl<'a> Lowering<'a> {
         let p = self.path(i);
         let world = self.world(i)?;
         let opacity = self.pose(i)?[0];
-        Ok(Some(self.b.add(
+        let shading = self.comp.layers[i].space.as_ref().and_then(|s| s.shading);
+        let plane = self.b.add(
             &format!("{p}/plane"),
             NodeKind::SceneImagePlane(SceneImagePlane {
                 resampler: Resampler::Bilinear,
                 opacity: 1.0,
-                shading: Shading::Unlit,
+                shading: shading.unwrap_or(Shading::Unlit),
             }),
             &[("image", source), ("transform", world)],
             vec![leaf("/opacity", Curve::Driven(opacity))],
-        )))
+        );
+        Ok(Some(self.shadowed(i, plane)))
+    }
+
+    /// `scene` with layer `i`'s shadow role, where it states one.
+    fn shadowed(&mut self, i: usize, scene: Uid) -> Uid {
+        let Some(shadow) = self.comp.layers[i].space.as_ref().and_then(|s| s.shadow) else {
+            return scene;
+        };
+        self.b.add(
+            &format!("{}/shadow", self.path(i)),
+            NodeKind::SceneShadow(SceneShadow { shadow }),
+            &[("scene", scene)],
+            Vec::new(),
+        )
+    }
+
+    /// Layer `i`'s light, mesh or extrusion as a scene at its world pose
+    /// (`None` for a flat layer). The layer's pose is in the canvas frame and
+    /// the scene's nodes in the world, so a node goes under `pose · C` and the
+    /// scene then under `C`.
+    fn solid(&mut self, i: usize) -> Result<Option<Uid>, PixlError> {
+        let kind = &self.comp.layers[i].kind;
+        if !kind.in_space() {
+            return Ok(None);
+        }
+        let p = self.path(i);
+        let world = self.world(i)?;
+        let turn = || {
+            NodeKind::Matrix4(Matrix4 {
+                matrix: CANVAS_TO_WORLD,
+            })
+        };
+        let local = self.b.add(
+            &format!("{p}/local"),
+            turn(),
+            &[("parent", world)],
+            Vec::new(),
+        );
+        let at = [("transform", local)];
+        let made = match kind {
+            CompKind::Light(light) => self.b.add(
+                &format!("{p}/light"),
+                NodeKind::SceneLight(SceneLight { light: *light }),
+                &at,
+                Vec::new(),
+            ),
+            CompKind::Mesh(mesh) => self.b.add(
+                &format!("{p}/mesh"),
+                NodeKind::SceneMesh(SceneMesh::clone(mesh)),
+                &at,
+                Vec::new(),
+            ),
+            CompKind::Extrude { outline, solid } => {
+                let path = match outline {
+                    Outline::Path(path) => self.b.add(
+                        &format!("{p}/path"),
+                        NodeKind::PathLiteral(PathLiteral { path: path.clone() }),
+                        &[],
+                        Vec::new(),
+                    ),
+                    Outline::Text {
+                        text,
+                        at,
+                        size_px,
+                        font,
+                    } => text_outline(
+                        vec![layer_span(text, *size_px, font)],
+                        (Frame::Point { origin: *at }, Alignment::Start, None),
+                        LineHeight::Multiple(1.25),
+                        &format!("{p}/text"),
+                        &mut self.b,
+                    ),
+                };
+                self.b.add(
+                    &format!("{p}/extrude"),
+                    NodeKind::SceneExtrude(SceneExtrude::clone(solid)),
+                    &[("geometry", path), ("transform", local)],
+                    Vec::new(),
+                )
+            }
+            CompKind::Document(_) | CompKind::Null | CompKind::CompRef(_) => return Ok(None),
+        };
+        // One node for the comp: every use derives the same id.
+        let c = match self.frame {
+            Some(c) => c,
+            None => {
+                let c = self.b.add("canvas_frame", turn(), &[], Vec::new());
+                self.frame = Some(c);
+                c
+            }
+        };
+        let scene = self.b.add(
+            &format!("{p}/scene"),
+            NodeKind::SceneTransform(SceneTransform {}),
+            &[("scene", made), ("transform", c)],
+            Vec::new(),
+        );
+        Ok(Some(self.shadowed(i, scene)))
     }
 
     /// The layer's own picture, before it is placed (`None` for a Null).
@@ -818,7 +1032,10 @@ impl<'a> Lowering<'a> {
         let layer = &self.comp.layers[i];
         let p = self.path(i);
         Ok(match &layer.kind {
-            CompKind::Null => None,
+            CompKind::Null
+            | CompKind::Light(_)
+            | CompKind::Mesh(_)
+            | CompKind::Extrude { .. } => None,
             CompKind::CompRef(name) => {
                 let nested = library.get(name).ok_or_else(|| {
                     PixlError::invalid(
@@ -977,7 +1194,11 @@ impl<'a> Lowering<'a> {
         let p = self.path(i);
         let (blend, own_mask) = match &self.comp.layers[i].kind {
             CompKind::Document(dl) => (dl.blend.clone(), dl.mask.as_ref()),
-            CompKind::Null | CompKind::CompRef(_) => (Blend::NORMAL, None),
+            CompKind::Null
+            | CompKind::CompRef(_)
+            | CompKind::Light(_)
+            | CompKind::Mesh(_)
+            | CompKind::Extrude { .. } => (Blend::NORMAL, None),
         };
         let mut mask = self.matte(i, camera, library, stack)?;
         if let Some(own) = own_mask {
