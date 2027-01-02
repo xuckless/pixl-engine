@@ -7,7 +7,9 @@
 //! subset is `docs/engine/import.md`.
 
 pub mod ccitt;
+pub mod cipher;
 pub mod cmap;
+pub mod crypt;
 pub mod file;
 pub mod filter;
 pub mod function;

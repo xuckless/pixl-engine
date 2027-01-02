@@ -114,8 +114,31 @@ inherited resources. **Hardening:** every offset, length and index is checked;
 nesting depth 64; at most 4 M objects, 20 000 pages, 256 MiB decoded per
 stream, reference chains 32, form depth 12, `q` depth 256, operand stack 4096;
 image and canvas sizes are checked against `limits` before a buffer exists;
-the cancel token is read every 64 operators. A page runs at most `max_paint_operations` form, soft mask and tile streams (and that many painting operators; a pattern counts once each time it is built), and a stream that runs itself is run once. A `/W` or `/W2` array of more than 2^20 widths, repeats included, makes its font unusable. An encrypted file is refused by
-`source`.
+the cancel token is read every 64 operators. A page runs at most `max_paint_operations` form, soft mask and tile streams (and that many painting operators; a pattern counts once each time it is built), and a stream that runs itself is run once. A `/W` or `/W2` array of more than 2^20 widths, repeats included, makes its font unusable.
+
+**Encrypted files** (`src/pdf/crypt.rs`, `cipher.rs`; ISO 32000-2 §7.6): the
+standard security handler, revisions 2 to 6: RC4 with 40 to 128 bits, AES-128
+and AES-256, strings and streams, `StmF`/`StrF`, `Identity` and a stream's own
+`Crypt` filter, metadata left clear where `EncryptMetadata` is false. The
+request's `password` is the user's or the owner's; an empty one is stated as
+`""`. A missing or wrong one is refused by `password`, and so is one stated
+for a file that is not encrypted. Revisions 2 to 4 read it in PDFDocEncoding;
+5 and 6 take its UTF-8, the first 127 bytes, **without SASLprep**: a password
+that SASLprep would change is stated already prepared. The report's
+`encryption` gives the revision, which password opened the file and what `/P`
+permits; PIXL enforces none of it. Not read: public-key and other handlers, and
+embedded-file filters (`EFF`).
+
+**Optional content** (`lower/pdf/layers.rs`, §8.11): the request's `layers` is
+`FileDefault` (`/OCProperties /D`: `BaseState`, `ON`, `OFF`, `Intent`) or
+`On(ids)`, the groups to draw, by object number; an id that is no group is
+refused by `layers`. The report's `layers` lists each group's `id`, `name` and
+whether it was on. Honoured: `BDC /OC` in any content stream and an XObject's
+`/OC`; membership dictionaries with the four policies, and visibility
+expressions (32 deep, 4096 terms). Where content is off nothing is painted, but
+state, clips and the text pen go on. A group whose intent the configuration
+does not name hides nothing. Usage application (`/AS`) is listed in `skipped`,
+not applied; alternate configurations (`Configs`) are not read.
 
 What the parsers bound (2026-12-29): an xref stream names no object past 4 M;
 a repair reads each object no further than the next one found, in file order,

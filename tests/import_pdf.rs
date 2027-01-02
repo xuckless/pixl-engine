@@ -6,8 +6,8 @@ mod import;
 
 use import::{alpha, picture};
 use pixl_engine::graph::lower::pdf::{
-    DeviceCmyk, PageBox, PageSelection, PdfImportReport, PdfImportRequest, PdfOverprint,
-    graph_from_pdf,
+    DeviceCmyk, PageBox, PageSelection, PdfImportReport, PdfImportRequest, PdfLayers,
+    PdfOverprint, graph_from_pdf,
 };
 use pixl_engine::graph::{ImageValue, Resources, Uid};
 use pixl_engine::{Resampler, Source, Time};
@@ -40,6 +40,8 @@ fn stream(n: u32, dict: &str, data: &str) -> String {
 fn request(pdf: Vec<u8>) -> PdfImportRequest {
     PdfImportRequest {
         source: Source::Bytes(pdf),
+        password: None,
+        layers: PdfLayers::FileDefault,
         threads: 2,
         limits: None,
         cancel: None,
@@ -960,4 +962,104 @@ fn a_pdf_page_turns_and_scales() {
         .replace("/MediaBox[0 0 20 20]", "/MediaBox[0 0 10 10]/UserUnit 2");
     let i = drawn(pdf.into_bytes());
     assert_eq!((alpha(&i, 2, 17), alpha(&i, 8, 17)), (1.0, 0.0));
+}
+
+/// A page of optional content: group 10 "A" is on, group 11 "B" (named in
+/// UTF-16) off.
+fn layered(resources: &str, content: &str, objects: &[String]) -> Vec<u8> {
+    let mut all = vec![
+        "1 0 obj <</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[11 0 R]>>>>>> endobj\n".to_string(),
+        "10 0 obj <</Type/OCG/Name(A)>> endobj\n".to_string(),
+        "11 0 obj <</Type/OCG/Name<FEFF0042>>> endobj\n".to_string(),
+    ];
+    all.extend_from_slice(objects);
+    page(resources, content, &all)
+}
+
+fn switched(pdf: &[u8], layers: &PdfLayers) -> PdfImportReport {
+    let mut r = request(pdf.to_vec());
+    r.layers = layers.clone();
+    graph_from_pdf(r, Uid(1)).unwrap()
+}
+
+/// A layer that is off paints nothing, but its state and its clip stay.
+#[test]
+fn a_pdf_layer_is_switched_as_stated() {
+    let pdf = layered(
+        "/Properties<</a 10 0 R/b 11 0 R>>",
+        "/OC /a BDC 0 0 10 10 re f EMC \
+         /OC /b BDC 10 0 10 10 re f EMC \
+         /OC /b BDC 1 0 0 rg EMC 0 10 10 10 re f \
+         q /OC /b BDC 10 10 5 10 re W n EMC 10 10 10 10 re f Q",
+        &[],
+    );
+    // Alpha at (5, 15), (15, 15), (5, 5), (12, 5) and (17, 5).
+    for (stated, want) in [
+        (PdfLayers::FileDefault, [1.0, 0.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![10, 11]), [1.0, 1.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![11]), [0.0, 1.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![]), [0.0, 0.0, 1.0, 1.0, 0.0]),
+    ] {
+        let report = switched(&pdf, &stated);
+        let on = |id: u32| match &stated {
+            PdfLayers::FileDefault => id == 10,
+            PdfLayers::On(ids) => ids.contains(&id),
+        };
+        let listed: Vec<(u32, &str, bool)> = report
+            .layers
+            .iter()
+            .map(|l| (l.id, l.name.as_str(), l.on))
+            .collect();
+        assert_eq!(listed, [(10, "A", on(10)), (11, "B", on(11))]);
+        let i = rendered(report);
+        let got = [(5, 15), (15, 15), (5, 5), (12, 5), (17, 5)].map(|(x, y)| alpha(&i, x, y));
+        assert_eq!(got, want, "{stated:?}");
+    }
+    let mut r = request(pdf);
+    r.layers = PdfLayers::On(vec![12]);
+    let e = graph_from_pdf(r, Uid(1)).unwrap_err().to_string();
+    assert!(e.contains("layers"), "{e}");
+}
+
+/// Each membership policy and a visibility expression by its own truth table
+/// (10 on, 11 off), and a form whose `/OC` is off.
+#[test]
+fn a_pdf_membership_shows_by_its_policy() {
+    let member = |n: u32, body: &str| format!("{n} 0 obj <</Type/OCMD{body}>> endobj\n");
+    let both = "/OCGs[10 0 R 11 0 R]";
+    let mut objects = vec![
+        member(12, &format!("{both}/P/AnyOn")),
+        member(13, &format!("{both}/P/AllOn")),
+        member(14, &format!("{both}/P/AnyOff")),
+        member(15, &format!("{both}/P/AllOff")),
+        member(16, "/VE[/And 10 0 R[/Not 11 0 R]]/OCGs 11 0 R/P/AllOn"),
+        stream(
+            17,
+            "/Type/XObject/Subtype/Form/BBox[0 0 20 20]/OC 11 0 R",
+            "15 0 5 20 re f",
+        ),
+    ];
+    // Columns 3 wide, one for each dictionary.
+    let content: String = (0..5)
+        .map(|k| format!("/OC /m{k} BDC {} 0 3 20 re f EMC ", 3 * k))
+        .collect::<String>()
+        + "/F Do";
+    let names: String = (0..5).map(|k| format!("/m{k} {} 0 R", 12 + k)).collect();
+    let resources = format!("/Properties<<{names}>>/XObject<</F 17 0 R>>");
+    let pdf = layered(&resources, &content, &objects);
+    for (stated, want) in [
+        (PdfLayers::FileDefault, [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![10, 11]), [1.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+        (PdfLayers::On(vec![]), [0.0, 0.0, 1.0, 1.0, 0.0, 0.0]),
+    ] {
+        let i = rendered(switched(&pdf, &stated));
+        let got = [1, 4, 7, 10, 13, 17].map(|x| alpha(&i, x, 10));
+        assert_eq!(got, want, "{stated:?}");
+    }
+    // An expression that names itself is refused, not followed.
+    objects[4] = "16 0 obj <</Type/OCMD/VE 18 0 R>> endobj\n18 0 obj [/Not 18 0 R] endobj\n".into();
+    let mut r = request(layered(&resources, &content, &objects));
+    r.layers = PdfLayers::FileDefault;
+    let e = graph_from_pdf(r, Uid(1)).unwrap_err().to_string();
+    assert!(e.contains("visibility expression"), "{e}");
 }

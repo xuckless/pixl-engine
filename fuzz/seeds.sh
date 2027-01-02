@@ -50,6 +50,13 @@ cp "$PARSER_SEEDS"/tiff_layers/* "$S/tiff/"
 cp "$PARSER_SEEDS"/svg/* "$S/svg/"
 cp "$PARSER_SEEDS"/lottie/* "$S/lottie/"
 cp "$PARSER_SEEDS"/pdf/* "$S/pdf/"
+# Encrypted ones, which open with the empty user password: where qpdf is.
+if command -v qpdf >/dev/null; then
+    qpdf --encrypt "" owner 256 -- "$PARSER_SEEDS"/pdf/basic.pdf "$S/pdf/aes256.pdf"
+    qpdf --encrypt "" owner 128 --use-aes=y -- "$PARSER_SEEDS"/pdf/basic.pdf "$S/pdf/aes128.pdf"
+else
+    echo "qpdf absent: no encrypted PDF seeds" >&2
+fi
 cp "$PARSER_SEEDS"/flac/* "$S/flac/"
 cp "$PARSER_SEEDS"/expr/* "$S/expr/"
 cp "$PARSER_SEEDS"/dcp/* "$S/dcp/"
