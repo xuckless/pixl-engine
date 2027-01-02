@@ -10,6 +10,7 @@ use super::{AudioValue, Graph, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, V
 use crate::cancel::CancelToken;
 use crate::design::on_graph::instance_nodes;
 use crate::error::PixlError;
+use crate::gpu::exec::LATE_MOST;
 use crate::image::Image;
 use crate::limits::Limits;
 use crate::request::CheckReport;
@@ -51,9 +52,11 @@ pub struct GpuTarget {
     pub fast: Vec<FastPath>,
 }
 
-/// A quicker way to nearly the same picture, taken only where the caller states
-/// it: for a view while it moves. A node that took one says so in its report's
-/// line, and a cache never hands its picture to a render that did not state it.
+/// A quicker way to nearly the same picture (`CheckLate`: to the same one),
+/// taken only where the caller states it: for a view while it moves. A node
+/// that took one says so in its report's line, and a cache never hands its
+/// picture to a render that did not state it (`CheckLate`'s: until it has been
+/// checked, which makes it an exact one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FastPath {
@@ -63,6 +66,18 @@ pub enum FastPath {
     /// triangle beside it, and two surfaces almost as far may change places; the
     /// light on them is worked out as ever.
     HardwareEdges,
+    /// The render returns once its work is submitted, without waiting for the
+    /// card to say whether every sample is a number. The samples are the exact
+    /// path's, bit for bit. A bad one is refused, by the error the exact path
+    /// gives, by the next render on the session that states `CheckLate` and
+    /// finds the check arrived, by [`GpuSession::settle`], and by a read back
+    /// of the picture. At most two renders' checks are out: a third waits for
+    /// the oldest. Only a render whose outputs all stay on the device, and
+    /// that reads nothing else back, runs late; any other runs as ever, and
+    /// its outputs' lines say why.
+    ///
+    /// [`GpuSession::settle`]: crate::gpu::GpuSession::settle
+    CheckLate,
 }
 
 impl FastPath {
@@ -70,6 +85,8 @@ impl FastPath {
     pub(crate) fn of(self, kind: &super::NodeKind) -> bool {
         match self {
             FastPath::HardwareEdges => matches!(kind, super::NodeKind::SceneRender(_)),
+            // The render's, and no node's: its samples are the exact ones.
+            FastPath::CheckLate => false,
         }
     }
 }
@@ -404,6 +421,17 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
         targets.push((out.from, request.at));
     }
     let cache = request.cache.as_deref();
+    // A bad sample an earlier late render held is this one's refusal, and
+    // there is room for this one's check.
+    if let Some(t) = request.placement.target()
+        && t.fast.contains(&FastPath::CheckLate)
+    {
+        t.session.hear(LATE_MOST - 1)?;
+    }
+    // What late renders have since been found good is the cache's.
+    if let Some(c) = cache {
+        c.arrive();
+    }
     let mut run = Run::new(&request, cache.and_then(|c| c.trail()))?;
     let kept: Vec<bool> = request
         .outputs

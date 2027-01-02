@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use super::plan::Trail;
 use super::{Rect, RenderSpan, Resources, Uid, Value};
-use crate::gpu::exec::{Resident, Slot};
+use crate::gpu::exec::{Late, Resident, Slot};
 use crate::gpu::spec::ParityClass;
 use crate::time::{Rational, Time};
 
@@ -171,6 +171,18 @@ struct Inner {
     layered: Keys,
     /// What the last render of a whole request found.
     trail: Option<Arc<Trail>>,
+    /// What late renders made, held until their checks are read.
+    late: Vec<(Arc<Late>, Filing)>,
+}
+
+/// What a render that has passed its checks gives the cache.
+pub(crate) struct Filing {
+    /// Kept device values it checked.
+    pub(crate) passed: Vec<(NodeKey, Resident)>,
+    /// Its nodes' outputs.
+    pub(crate) outputs: VecDeque<(NodeKey, Slot, Verdict, Said)>,
+    /// What nodes keep of their own.
+    pub(crate) states: Vec<(NodeKey, Resident)>,
 }
 
 /// A `Weak` of any resource type.
@@ -300,6 +312,7 @@ impl RenderCache {
                 seen: HashMap::new(),
                 layered: Keys::default(),
                 trail: None,
+                late: Vec::new(),
             }),
         })
     }
@@ -392,6 +405,7 @@ impl RenderCache {
         g.ages = Default::default();
         g.pins.clear();
         g.trail = None;
+        g.late.clear();
         g.of = [0; 2];
     }
 
@@ -468,6 +482,39 @@ impl RenderCache {
             && Arc::ptr_eq(&r.buffer, &of.buffer)
         {
             *verdict = Verdict::Passed;
+        }
+    }
+
+    /// Take in what a render that has passed made.
+    pub(crate) fn file(&self, filing: Filing) {
+        for (key, of) in &filing.passed {
+            self.passed(key, of);
+        }
+        for (key, slot, verdict, said) in filing.outputs {
+            self.put(key, &slot, verdict, said);
+        }
+        for (key, kept) in filing.states {
+            let bytes = kept.bytes();
+            self.put_state(key, Arc::new(kept), bytes);
+        }
+    }
+
+    /// Hold what a late render made until `late` says it may be filed: no
+    /// render is handed any of it before.
+    pub(crate) fn file_after(&self, late: Arc<Late>, filing: Filing) {
+        self.lock().late.push((late, filing));
+    }
+
+    /// File what the late renders whose checks have been read and passed
+    /// made, and drop what those that failed did. Never waits.
+    pub(crate) fn arrive(&self) {
+        let held = std::mem::take(&mut self.lock().late);
+        for (late, filing) in held {
+            match late.passed() {
+                Some(true) => self.file(filing),
+                Some(false) => {}
+                None => self.lock().late.push((late, filing)),
+            }
         }
     }
 

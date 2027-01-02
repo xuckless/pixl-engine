@@ -1254,10 +1254,13 @@ Placement::Cpu": `kernels::refusal`, the one text). An unknown uid in
 picture, for a view while it moves. None is taken unless the caller states it,
 and the graph stays as it is, so the same graph exports exactly. A node that took
 one ends its report's line with it, and its key, so that of everything after it,
-is another than the exact picture's. The CPU has none.
+is another than the exact picture's. The CPU has none. `CheckLate` is the one
+whose picture is exactly the exact path's: it gives up when a bad sample is
+heard of, not a bit of any sample, and shares the exact picture's keys.
 
 | Path | Node | What is given up | Held to |
 |---|---|---|---|
+| `CheckLate` | the render | No sample. The refusal of a bad one comes after the render has returned ("Checked late", below) | `a_late_check_changes_no_bit_and_two_are_out_at_most`, `a_late_checks_bad_sample_is_refused` (tests/gpu.rs) |
 | `HardwareEdges` | `SceneRender` | The card decides what an opaque triangle covers and hides: corners on a grid of 1/256 pixel, its own depth. The light is the exact path's | `the_hardwares_edges_are_nearly_ours` (tests/gpu.rs): fewer than 1 pixel in 1,000 away from the exact picture by more than 1/64 |
 
 **A page that stays smooth however much is on it** needs no path of its own. Leave
@@ -1335,6 +1338,31 @@ that reads it from the cache, before its first reader, in the first render that
 reads it; a bad one stays unchecked, so every later reader is refused too. The
 counters are read before any readback and at the end. The first bad node in
 evaluation order fails the render with `Invariant` naming `nodes[<uid>]`.
+
+**Checked late** (`FastPath::CheckLate`). The exact render waits for the card once,
+to read its counters, so the host and the card never work at once. Stated, the
+render returns as soon as the work is submitted.
+
+- *When it runs late.* Every output stays on the device (`device_outputs`), and
+  the host has read nothing from the card and has nothing to read: no output or
+  input of a CPU node read back, no measurement or count that plans or words a
+  report, no WebGPU mirror. Else it runs as ever. Each output's line says
+  `checked late`, or `not checked late: <why>`.
+- *Where a bad sample is refused*, with the exact path's `Invariant` naming the
+  node: by the next render on the session that states `CheckLate` and finds the
+  check arrived; by `GpuSession::settle()`, which waits for every check out and
+  gives the first refusal; and by `GpuPixels::read_back` of the picture, every
+  time. A render or `settle` gives a refusal once. A caller who ends on a late
+  render calls `settle`.
+- *At most two renders' checks are out*: a third waits for the oldest. A
+  cancelled or failed render leaves none.
+- *The cache is given nothing* a late render made until its check has been read
+  and passed, by the next render that finds it so; a bad one's is dropped. A
+  render that did not state `CheckLate` is so never handed an unchecked value.
+- *Not waited for:* `GpuTexture::write` of an unchecked picture shows it as it
+  is; and a picture the host itself hands back to the engine (a pin) carries no
+  check with it.
+- A lost device is the next wait's refusal, as ever.
 
 **Parity** (`parity.rs`): `parity(request, gpu_placement)` renders on
 `Cpu` and on the GPU and compares every raster output: absolute error at

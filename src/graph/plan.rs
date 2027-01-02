@@ -20,7 +20,7 @@ mod measured;
 
 pub use changed::changed_rect;
 
-use super::cache::{Keys, Said, Verdict};
+use super::cache::{Filing, Keys, Said, Verdict};
 use super::curve::{self, Curve};
 use super::kind::KindMark;
 use super::kind::Written;
@@ -28,7 +28,7 @@ use super::nodes::composite;
 use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
-use super::render::{NodeDevice, NodeReport, RegionReport, RenderRequest};
+use super::render::{FastPath, NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
     Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
     Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
@@ -37,7 +37,7 @@ use crate::cancel::Cancel;
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::expr;
-use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
+use crate::gpu::exec::{Exec, Late, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
     cut_layout, draws_path, grades, laid, refusal, resized, solid_layout,
@@ -509,6 +509,11 @@ pub(crate) struct Run<'r> {
     transfers: Vec<Transfer>,
     /// Set by the walk that has a `roi`, which is the render's own.
     region: Option<RegionReport>,
+    /// Whether the host has waited on the card for something a render of this
+    /// run read, a driver's own among them.
+    waited: bool,
+    /// The outputs' check, where the render ran late.
+    late: Option<Arc<Late>>,
 }
 
 fn node_field(uid: Uid) -> String {
@@ -765,6 +770,8 @@ impl<'r> Run<'r> {
             reports: Vec::new(),
             transfers: Vec::new(),
             region: None,
+            waited: false,
+            late: None,
         })
     }
 
@@ -1306,7 +1313,7 @@ impl<'r> Run<'r> {
             .into_iter()
             .map(|d| match (d.slot, d.key) {
                 (Slot::Host(v) | Slot::Both(v, _), _) => Ok(v),
-                (Slot::Device(r), _) => r.as_value().ok_or_else(|| {
+                (Slot::Device(r), _) => r.as_output(self.late.as_ref()).ok_or_else(|| {
                     PixlError::invariant("outputs", "a plane output left on the device")
                 }),
             })
@@ -3279,18 +3286,41 @@ impl<'r> Run<'r> {
             out.push(d);
         }
         if let Some(mut x) = exec {
-            x.finish()?;
-            // Everything is submitted and has passed: other renders may see it.
+            // The render asked for, not a driver's own, may state that it is
+            // checked late; it is where nothing else holds it to the card.
+            let asked_late = !kept.is_empty()
+                && target.is_some_and(|t| t.fast.contains(&FastPath::CheckLate));
+            let held_back = asked_late.then(|| {
+                if !out.iter().all(|d| matches!(d.slot, Slot::Device(_))) {
+                    Some("an output is read back")
+                } else if self.waited {
+                    Some("the host read from the card to plan it")
+                } else {
+                    x.must_wait()
+                }
+            });
+            match held_back {
+                Some(None) => self.late = x.send_off()?,
+                Some(Some(_)) | None => x.finish()?,
+            }
+            self.waited |= x.waited();
+            if let Some(held_back) = held_back {
+                let line = held_back.map_or_else(
+                    || "checked late".to_string(),
+                    |why| format!("not checked late: {why}"),
+                );
+                x.details.extend(wanted.iter().map(|&n| (n, line.clone())));
+            }
+            // Other renders may see it once it is submitted and has passed.
             if let Some(c) = cache {
-                for (key, of) in &passing {
-                    c.passed(key, of);
-                }
-                for (key, slot, verdict, said) in unchecked {
-                    c.put(key, &slot, verdict, said);
-                }
-                for (key, kept) in x.keeps.drain(..) {
-                    let bytes = kept.bytes();
-                    c.put_state(key, Arc::new(kept), bytes);
+                let filing = Filing {
+                    passed: passing,
+                    outputs: unchecked,
+                    states: std::mem::take(&mut x.keeps),
+                };
+                match &self.late {
+                    Some(late) => c.file_after(late.clone(), filing),
+                    None => c.file(filing),
                 }
             }
             for (n, line) in x.details {

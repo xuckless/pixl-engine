@@ -10198,3 +10198,126 @@ fn a_ground_not_made_draws_the_same() {
         }
     }
 }
+
+/// `graded_layer`'s composite on `s`, left on the device and stated to be
+/// checked late.
+fn checked_late(
+    s: &Arc<GpuSession>,
+    (weight, opacity): (f32, f32),
+    cache: Option<&Arc<RenderCache>>,
+    fast: Vec<FastPath>,
+) -> Result<(Value, String), PixlError> {
+    let placement = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: vec!["out".into()],
+        fast,
+    });
+    let nodes = graded_layer(weight, 1.0, opacity);
+    let mut request = request_at(graph(nodes, 4), placement, Time::ZERO);
+    request.cache = cache.cloned();
+    let mut report = pixl_engine::graph::render(request)?;
+    let line = report.nodes.iter().find(|n| n.uid == Uid(4));
+    let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+    Ok((report.outputs.remove(0).1, line))
+}
+
+fn bits_read_back(v: &Value) -> Result<Vec<u32>, PixlError> {
+    let Value::Image(image) = v else {
+        panic!("an image")
+    };
+    let Pixels::Gpu(rgb) = &image.rgb else {
+        panic!("left on the device")
+    };
+    Ok(rgb.read_back()?.into_iter().map(f32::to_bits).collect())
+}
+
+/// Node 4 makes the infinity; with validation on, node 2 is checked and names
+/// it first.
+fn refuses_the_infinity<T>(got: Result<T, PixlError>) {
+    match got {
+        Err(PixlError::Invariant { stage, .. }) => {
+            let bad = if validated() { 2 } else { 4 };
+            assert_eq!(stage, format!("nodes[{}]", Uid(bad)))
+        }
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("an infinity passed"),
+    }
+}
+
+/// `FastPath::CheckLate` makes the exact path's bits, says whether it ran, and
+/// keeps at most two checks out.
+#[test]
+fn a_late_check_changes_no_bit_and_two_are_out_at_most() {
+    let Some(s) = open() else { return };
+    let opacity = |k: u8| f32::from(k) / 20.0;
+    // In a row: nothing between them waits for the card but the bound itself.
+    let late: Vec<Value> = (0..20)
+        .map(|k| {
+            let fast = vec![FastPath::CheckLate];
+            let (got, line) = checked_late(&s, (0.5, opacity(k)), None, fast).expect("renders");
+            assert!(line.ends_with("checked late") && !line.contains("not checked"), "{line}");
+            assert!(s.checks_out() <= 2, "{} checks out", s.checks_out());
+            got
+        })
+        .collect();
+    for (k, got) in (0..20).zip(&late) {
+        let (exact, line) = checked_late(&s, (0.5, opacity(k)), None, Vec::new()).expect("renders");
+        assert!(!line.contains("checked late"), "{line}");
+        assert_eq!(bits_read_back(got).unwrap(), bits_read_back(&exact).unwrap());
+    }
+    s.settle().expect("every sample is a number");
+    assert_eq!(s.checks_out(), 0);
+}
+
+/// A bad sample a late check found is refused by a read back, by a render
+/// after it that states `CheckLate`, and by `settle`; an exact render is not
+/// handed the picture.
+#[test]
+fn a_late_checks_bad_sample_is_refused() {
+    let Some(s) = open() else { return };
+    // 3e38 × 8 is infinite. With validation on, node 2's is found the same way.
+    let bad = (3e38, 0.5);
+    let late = || vec![FastPath::CheckLate];
+    let run = |cache: Option<&Arc<RenderCache>>| checked_late(&s, bad, cache, late());
+
+    let (got, _) = run(None).expect("returns before its check");
+    refuses_the_infinity(bits_read_back(&got));
+    // Read, it has arrived: the next render has it.
+    refuses_the_infinity(run(None));
+    s.settle().expect("given once");
+
+    run(None).expect("returns before its check");
+    refuses_the_infinity(s.settle());
+    s.settle().expect("given once");
+
+    // Of three, one of the later two is refused: the third waits for the first.
+    run(None).expect("returns before its check");
+    refuses_the_infinity(run(None).and_then(|_| run(None)));
+    // The others' refusals, as far as they ran.
+    while s.settle().is_err() {}
+    assert_eq!(s.checks_out(), 0);
+
+    let cache = RenderCache::new(1 << 24);
+    run(Some(&cache)).expect("returns before its check");
+    refuses_the_infinity(checked_late(&s, bad, Some(&cache), Vec::new()));
+    refuses_the_infinity(s.settle());
+    refuses_the_infinity(checked_late(&s, bad, Some(&cache), Vec::new()));
+}
+
+/// A render whose output is read back runs as ever, and says so.
+#[test]
+fn a_render_the_host_reads_is_not_checked_late() {
+    let Some(s) = open() else { return };
+    let placement = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: Vec::new(),
+        fast: vec![FastPath::CheckLate],
+    });
+    let nodes = graded_layer(0.5, 1.0, 0.5);
+    let report =
+        pixl_engine::graph::render(request_at(graph(nodes, 4), placement, Time::ZERO)).unwrap();
+    let line = report.nodes.iter().find(|n| n.uid == Uid(4));
+    let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+    assert!(line.ends_with("not checked late: an output is read back"), "{line}");
+    assert_eq!(s.checks_out(), 0);
+}

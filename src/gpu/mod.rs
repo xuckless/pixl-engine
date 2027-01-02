@@ -112,6 +112,8 @@ pub struct GpuSession {
     pub(crate) adapter: String,
     pub(crate) backend: GpuBackend,
     pub(crate) open_ms: f64,
+    /// The late renders' checks not yet given to the caller (`exec`).
+    pub(crate) unheard: std::sync::Mutex<exec::Unheard>,
     #[cfg(feature = "gpu")]
     pub(crate) dev: device::Device,
 }

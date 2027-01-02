@@ -69,6 +69,9 @@
   take to nearly the same picture, for a view while it moves; the graph does not change,
   and the report says what ran. The first is `FastPath::HardwareEdges`: a 3D scene takes the
   graphics card's own edges, and a frame of it takes up to a quarter less time.
+* **`FastPath::CheckLate`:** the same bits, and `render` returns once the work is submitted, not
+  once the card has said every sample is a number. A bad one is refused by the next such render,
+  by `GpuSession::settle` or by a read back. For a render whose outputs all stay on the device.
 
 ### Faster: the same picture
 
