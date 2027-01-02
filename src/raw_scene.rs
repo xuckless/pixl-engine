@@ -25,7 +25,7 @@ use crate::metadata::Meta;
 use crate::par;
 use crate::raw::bands;
 use crate::raw::profile::{self, Profile};
-use crate::raw::sensor::{Area, CameraMatrix, Layout, Sensor};
+use crate::raw::sensor::{Area, CameraMatrix, Layout, Levels, SampleData, Samples, Sensor};
 use crate::request::{
     CameraColour, Depth, DngCrop, Highlights, InputFormat, RawDenoiseReport, RawMatrixWeight,
     RawReport, RawResolution, RawWhiteBalance,
@@ -1220,6 +1220,42 @@ pub(crate) fn scale(sensor: &Sensor<'_>, area: Area, scaling: bool, threads: usi
     let unit = sensor.unscaled();
     let mut out = vec![0f32; area.width * area.height * channels];
     let row_len = area.width * channels;
+    // [`Levels::at`] taken apart, so that a row is walked beside slices: the
+    // tile's part, a row of `row_len` for each of the tile's rows, and the
+    // columns' part. A delta the file does not state is −0.0, which adds to
+    // nothing bit for bit.
+    let columns = area.x..area.x + area.width;
+    let apart = |l: &Levels| {
+        let tile: Vec<f32> = (0..l.height.min(area.height).max(1))
+            .flat_map(|k| {
+                let row = (area.y + k) % l.height;
+                columns.clone().flat_map(move |col| {
+                    let at = (row * l.width + col % l.width) * l.samples;
+                    (0..channels).map(move |s| l.values[at + s])
+                })
+            })
+            .collect();
+        let across: Vec<f32> = columns
+            .clone()
+            .flat_map(|col| {
+                let delta = l
+                    .cols
+                    .as_ref()
+                    .map_or(-0.0, |c| c.get(col).copied().unwrap_or(0.0));
+                std::iter::repeat_n(delta, channels)
+            })
+            .collect();
+        (tile, across)
+    };
+    let levels = scaling.then(|| (apart(&sensor.black), apart(&sensor.white)));
+    // Row `j` of the area under `l`: its tile row and its row's delta.
+    let of_row = |l: &Levels, j: usize| {
+        let down = l
+            .rows
+            .as_ref()
+            .map_or(-0.0, |r| r.get(area.y + j).copied().unwrap_or(0.0));
+        (j % l.height * row_len, down)
+    };
     par::for_each_run_min(
         &mut out,
         row_len,
@@ -1227,24 +1263,61 @@ pub(crate) fn scale(sensor: &Sensor<'_>, area: Area, scaling: bool, threads: usi
         &crate::par::Threads::Scoped(threads as u32),
         |first, rows| {
             for (j, line) in rows.chunks_exact_mut(row_len).enumerate() {
-                let row = area.y + first + j;
-                for (i, px) in line.chunks_exact_mut(channels).enumerate() {
-                    let col = area.x + i;
-                    for (s, v) in px.iter_mut().enumerate() {
-                        let raw = sensor.sample(row, col, s);
-                        *v = if scaling {
-                            let b = sensor.black.at(row, col, s);
-                            let w = sensor.white.at(row, col, s);
-                            (raw - b) / (w - b)
-                        } else {
-                            raw / unit
-                        };
+                let j = first + j;
+                let Samples {
+                    data,
+                    per_pixel,
+                    stride,
+                } = &sensor.samples;
+                let start = (area.y + j) * stride + area.x * per_pixel;
+                match data {
+                    SampleData::U16(d) => {
+                        read_row(line, &d[start..], *per_pixel, channels, f32::from)
                     }
+                    SampleData::F32(d) => {
+                        read_row(line, &d[start..], *per_pixel, channels, |v| v)
+                    }
+                }
+                let Some(((black, black_across), (white, white_across))) = &levels else {
+                    for v in line.iter_mut() {
+                        *v /= unit;
+                    }
+                    continue;
+                };
+                let (b0, b_down) = of_row(&sensor.black, j);
+                let (w0, w_down) = of_row(&sensor.white, j);
+                let black = black[b0..][..row_len].iter().zip(black_across);
+                let white = white[w0..][..row_len].iter().zip(white_across);
+                for ((v, (&bt, &bc)), (&wt, &wc)) in line.iter_mut().zip(black).zip(white) {
+                    let b = bt + b_down + bc;
+                    let w = wt + w_down + wc;
+                    *v = (*v - b) / (w - b);
                 }
             }
         },
     );
     out
+}
+
+/// A row of the samples as `f32`: `channels` of every `per_pixel` of `from`.
+fn read_row<T: Copy>(
+    out: &mut [f32],
+    from: &[T],
+    per_pixel: usize,
+    channels: usize,
+    to: impl Fn(T) -> f32,
+) {
+    if per_pixel == channels {
+        for (o, &v) in out.iter_mut().zip(from) {
+            *o = to(v);
+        }
+    } else {
+        for (px, photosite) in out.chunks_exact_mut(channels).zip(from.chunks(per_pixel)) {
+            for (o, &v) in px.iter_mut().zip(photosite) {
+                *o = to(v);
+            }
+        }
+    }
 }
 
 /// Refuse levels a scale cannot divide by: white must stand above black
@@ -1393,7 +1466,6 @@ mod tests {
 
     #[test]
     fn shared_level_deltas_cancel_and_differing_ones_are_checked_where_they_apply() {
-        use crate::raw::sensor::{Area, Layout, Levels, SampleData, Samples};
         fn sensor(black: Levels, white: Levels) -> Sensor<'static> {
             Sensor {
                 width: 4,
@@ -1450,6 +1522,76 @@ mod tests {
         );
         // No deltas, white below black in the tile.
         assert!(check_levels(&sensor(level(100.0, None), level(50.0, None))).is_err());
+    }
+
+    #[test]
+    fn a_scale_by_rows_is_the_levels_asked_at_every_photosite() {
+        let (width, height) = (31usize, 23usize);
+        let levels = |tw: usize, th: usize, base: f32, rows, cols| Levels {
+            rows,
+            cols,
+            ..Levels::tile(tw, th, 2, (0..tw * th * 2).map(|i| base + i as f32).collect())
+        };
+        // Deltas shorter than the frame, and none.
+        let deltas = |n: usize| Some((0..n).map(|i| i as f32 * 0.25 - 1.0).collect::<Vec<_>>());
+        for (per_pixel, channels) in [(1, 1), (2, 2), (3, 2)] {
+            let stride = width * per_pixel + 5;
+            let data = (0..stride * height).map(|i| (i * 37 % 4096) as u16);
+            let sensor = Sensor {
+                width,
+                height,
+                samples: Samples {
+                    data: SampleData::U16(data.collect::<Vec<_>>().into()),
+                    per_pixel,
+                    stride,
+                },
+                layout: Layout::Linear { channels },
+                active: Area {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                crop: None,
+                black: levels(2, 3, 10.0, deltas(19), None),
+                white: levels(3, 2, 4000.0, None, deltas(27)),
+                matrices: Vec::new(),
+                analog_balance: None,
+                as_shot_neutral: None,
+                noise_profile: None,
+                decoder: "test".into(),
+                camera: None,
+            };
+            // A taller area than the tiles, and a lower one.
+            for (rows, scaling) in [(height - 3, true), (1, true), (height - 3, false)] {
+                let area = Area {
+                    x: 3,
+                    y: 2,
+                    width: width - 4,
+                    height: rows,
+                };
+                let mut plain = Vec::new();
+                for row in area.y..area.y + area.height {
+                    for col in area.x..area.x + area.width {
+                        for s in 0..channels {
+                            let v = sensor.sample(row, col, s);
+                            plain.push(if scaling {
+                                let b = sensor.black.at(row, col, s);
+                                (v - b) / (sensor.white.at(row, col, s) - b)
+                            } else {
+                                v / 65535.0
+                            });
+                        }
+                    }
+                }
+                let out = scale(&sensor, area, scaling, 4);
+                assert_eq!(
+                    out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    plain.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "{per_pixel} {channels} {rows} {scaling}"
+                );
+            }
+        }
     }
 
     #[test]
