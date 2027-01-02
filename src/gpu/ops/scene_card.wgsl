@@ -59,9 +59,14 @@ fn around(q: array<vec2<f32>, 3>, c: u32, reach: f32) -> vec2<f32> {
     }
     let across = vec2<f32>(-along.y, along.x);
     let height = dot(at[(long + 2u) % 3u] - at[long], across);
-    if (abs(height) > 1.0) {
-        // Each side moved out, and the corner where its two then meet. The
-        // triangle is a pixel high or more, so its sides are well apart.
+    // A corner is off by what its sides' directions are, over how far it moves.
+    // f32 places a corner to 1/8192 of a pixel in a picture of 2,048, so a side
+    // a sixteenth long or more turns by 1/256 at most, and a triangle no longer
+    // than eight times its height moves no corner by more than 16 `reach`: far
+    // within what `reach` holds to spare.
+    let stout = abs(height) > 1.0 / 16.0 && most < 8.0 * abs(height) && reach < 1.0 / 32.0;
+    if (abs(height) > 1.0 || stout) {
+        // Each side moved out, and the corner where its two then meet.
         let side = sign(height);
         let to = at[(c + 1u) % 3u] - at[c];
         let back = at[c] - at[(c + 2u) % 3u];

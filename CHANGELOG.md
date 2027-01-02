@@ -4,6 +4,9 @@
 
 ### New
 
+* **Scenes of many small triangles are quicker on the card.** A triangle under a
+  pixel high is drawn inside one that fits it closely, as a larger one is, not
+  inside half of a box four times its size. The same bits.
 * **Paths and letters are quicker to draw the first time.** A curve's chords
   are counted once and its points weighed from a table; a small path's tile
   lists are made with no buckets; and the filing divides and adds to its shared
