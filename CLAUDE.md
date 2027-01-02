@@ -51,9 +51,9 @@ evaluation paths.
 
 - 0.23.0 (2026-12-30) is the first public release: one graph, in Rust and C.
   `convert`, documents, comps and timelines all lower onto `src/graph/`.
-- The order now is what is left of M1, 0.24.0 (M3), the 2D and 3D gaps, then M5's
-  timed sessions; music, vector export and the host's own effects come later
-  (TODO.md, "The order"). Apps are built in their own projects.
+- The order now is 0.24.0, PIXL timed beside other engines, LCD text and a PDF
+  writer, the budgets still missed, then M4 (TODO.md, "The order"). Apps are
+  built in their own projects.
 - The GPU executor holds parity on Vulkan (RTX 5060) and Metal (M2 Pro). DX12
   is dropped: Windows runs on Vulkan (TODO.md D24), not yet tried there.
 - Every node kind is held to its numbers by a test. A new one comes with a test

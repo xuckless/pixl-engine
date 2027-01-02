@@ -400,6 +400,19 @@ impl StrokePlan {
         &self.stamp
     }
 
+    /// Two corners of the box of each painting segment's reach, in frame
+    /// pixels: every pixel the strokes cover at all is inside their box.
+    pub(crate) fn corners(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.strokes
+            .iter()
+            .filter(|s| s.flow != 0.0)
+            .flat_map(|s| &s.segments)
+            .flat_map(|s| {
+                let (x0, y0, x1, y1) = s.reach(&self.stamp);
+                [(x0, y0), (x1, y1)]
+            })
+    }
+
     /// The segments' boxes, in frames.
     pub(crate) fn cover(&self) -> f64 {
         self.cover
