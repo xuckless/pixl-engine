@@ -9,6 +9,7 @@
 //! report prints.
 
 use crate::cancel::Cancel;
+use crate::color::detail::reflect;
 use crate::color::grade::Denoise;
 use crate::error::PixlError;
 use crate::par;
@@ -1431,21 +1432,6 @@ fn noise_median(
     let k = ((medians.len() - 1) * TILE_PERCENTILE) / 100;
     let (_, m, _) = medians.select_nth_unstable_by(k, f32::total_cmp);
     *m * TILE_PERCENTILE_BIAS
-}
-
-/// Mirror an index into `0..len` (`-1 → 1`, `len → len − 2`), for any
-/// distance.
-#[inline]
-fn reflect(i: isize, len: usize) -> usize {
-    if len <= 1 {
-        return 0;
-    }
-    let period = 2 * (len as isize - 1);
-    let mut r = i.rem_euclid(period);
-    if r >= len as isize {
-        r = period - r;
-    }
-    r as usize
 }
 
 /// `dst = src ⊛ B3` with the taps `hole` apart, separably: rows from `src`

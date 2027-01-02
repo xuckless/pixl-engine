@@ -12,6 +12,7 @@ use crate::color::detail::{blurred, gaussian_reach};
 use crate::error::PixlError;
 use crate::graph::nodes::document::plane_blur::MAX_SIGMA;
 use crate::graph::{EvalCx, NodeKind, Rect};
+use crate::par;
 use crate::time::Rational;
 
 /// The glow's parameters.
@@ -60,13 +61,14 @@ impl FrameEffect for Glow {
         _frame: Rect,
     ) -> Result<Painter<'a>, PixlError> {
         let r = src.rect;
-        let rgb: Vec<f32> = src
-            .px
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let (pixels, _) = src.px.as_chunks::<4>();
+        let mut rgb = vec![0f32; pixels.len() * 3];
+        par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, &cx.threads, |first, run| {
+            let (run, _) = run.as_chunks_mut::<3>();
+            for (o, p) in run.iter_mut().zip(&pixels[first..]) {
+                o.copy_from_slice(&p[..3]);
+            }
+        });
         let blur = blurred(
             &rgb,
             3,

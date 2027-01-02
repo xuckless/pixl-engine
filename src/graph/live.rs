@@ -499,7 +499,7 @@ impl LiveStroke {
                 init,
                 rate,
                 carried: None,
-                backdrop,
+                backdrop: backdrop.into_owned(),
                 backdrop_rect,
                 softness: f64::from(softness),
                 flow: f64::from(flow),
