@@ -57,10 +57,6 @@ typedef struct PixlNamed {
 // entries of `objects` (which may be null when `count` is 0). It runs to its end
 // on this thread. The objects stay the caller's. Never null: a refusal, of a null
 // name or object too, is a reply that is not ok.
-//
-// One promise is the caller's: the bytes handed to "gpu" as "compiled" are what
-// "gpu_compiled" answered, unchanged. The graphics driver takes them as compiled
-// code, so keep them where nothing untrusted can write.
 PixlReply *pixl_call(const char *name, const uint8_t *request, size_t request_len,
                      const PixlNamed *objects, size_t count);
 
@@ -165,6 +161,16 @@ PixlReply *pixl_texture_from_metal(const PixlObject *gpu, void *texture,
 // below WebGPU's default too, is a reply that is not ok.
 PixlReply *pixl_gpu_from_metal(void *device, void *queue);
 #endif
+
+// The call "gpu" with `spec`, its GpuSpec as JSON, begun from the bytes of the
+// object "compiled" that "gpu_compiled" answered on an earlier launch; the
+// report's "compiled_used" says whether they were taken (another card, driver or
+// PIXL version's are not, which is no refusal). The host promises that the bytes
+// are those, unchanged: the graphics driver takes them as compiled code, so keep
+// them where nothing untrusted can write. Never null: a refusal, of bytes cut
+// short or changed too, is a reply that is not ok.
+PixlReply *pixl_gpu_from_compiled(const uint8_t *spec, size_t spec_len,
+                                  const uint8_t *compiled, size_t compiled_len);
 
 // A Vulkan device of the host's.
 typedef struct PixlVulkanDevice {

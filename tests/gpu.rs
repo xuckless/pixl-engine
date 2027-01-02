@@ -6907,10 +6907,11 @@ fn hairlines_and_small_text_hold_parity() {
             ),
         ]
     };
-    let run = node(
+    // The font's glyph 3 is a colour glyph, 1 and 2 plain.
+    let run = |wide| node(
         7,
         NodeKind::GlyphRun(glyph_run::GlyphRun {
-            glyphs: [(3, 4.3), (1, 15.6), (3, 27.1)]
+            glyphs: [(wide, 4.3), (1, 15.6), (wide, 27.1)]
                 .map(|(glyph_id, x)| glyph_run::RunGlyph {
                     font: "colour".into(),
                     glyph_id,
@@ -6923,7 +6924,7 @@ fn hairlines_and_small_text_hold_parity() {
         &[],
     );
     let filled = vec![
-        run.clone(),
+        run(2),
         node(
             8,
             NodeKind::GlyphOutlines(glyph_outlines::GlyphOutlines {}),
@@ -6939,7 +6940,7 @@ fn hairlines_and_small_text_hold_parity() {
         ),
     ];
     let layered = vec![
-        run,
+        run(3),
         node(
             8,
             NodeKind::GlyphColourLayers(glyph_colour_layers::GlyphColourLayers {

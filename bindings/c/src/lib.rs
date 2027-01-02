@@ -656,6 +656,35 @@ fn session_reply(session: Arc<GpuSession>) -> Reply {
     }
 }
 
+/// The call `gpu`, its session begun from `compiled`, as the reply's object
+/// `gpu`; the report says in `compiled_used` whether they were taken. A
+/// function of its own, for what it has the caller promise.
+///
+/// # Safety
+/// `spec` is null or `spec_len` readable bytes, and `compiled` likewise, which
+/// are what the call `gpu_compiled` answered, unchanged: the driver takes them
+/// as compiled code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pixl_gpu_from_compiled(
+    spec: *const u8,
+    spec_len: usize,
+    compiled: *const u8,
+    compiled_len: usize,
+) -> *mut PixlReply {
+    let made = || -> Result<Reply, PixlError> {
+        // SAFETY: the caller's promise.
+        let (spec, compiled) = unsafe { (slice(spec, spec_len), slice(compiled, compiled_len)) };
+        let spec = serde_json::from_slice(spec).map_err(|e| PixlError::invalid("spec", e.to_string()))?;
+        // SAFETY: the caller's promise is this function's own.
+        let session = unsafe { GpuSession::open_compiled(spec, compiled) }?;
+        let used = session.compiled_used();
+        let mut reply = session_reply(session);
+        reply.json["compiled_used"] = used.into();
+        Ok(reply)
+    };
+    reply(made())
+}
+
 /// A GPU session on the host's `id<MTLDevice>` and `id<MTLCommandQueue>`, as
 /// the reply's object `gpu`.
 ///

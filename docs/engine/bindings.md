@@ -127,7 +127,7 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `cache_used`, `cache_clear` | nothing | `cache` | |
 | `cache_pin` | `node` | `cache`, `value` (a kept output) | |
 | `cache_unpin` | `node` | `cache` | |
-| `gpu` | `spec` | [`compiled`: bytes `gpu_compiled` answered] | `gpu` |
+| `gpu` | `spec` | | `gpu` |
 | `gpu_compiled` | nothing | `gpu` | `compiled` (bytes; none on Metal) |
 | `gpu_prepare` | `threads` | `gpu`, [`pool`] | |
 | `gpu_frame` | `spec` | `gpu`, `samples` | `frame` |
@@ -157,7 +157,7 @@ A measurement or an analysis is a node, and its report an output of a `render`.
 ### Compiled kernels
 
 `gpu_compiled` answers what the session has compiled; the host keeps the bytes
-and hands them back to `gpu` as `compiled` on a later launch, whose reply says
+and opens a later launch's session with `pixl_gpu_from_compiled`, whose reply says
 in `compiled_used` whether they were taken (graph.md, "Compiled kernels the host
 keeps"). The bytes must be what `gpu_compiled` answered, unchanged: the driver
 takes them as compiled code, and this is the caller's promise.
