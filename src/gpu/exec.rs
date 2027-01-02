@@ -419,10 +419,12 @@ pub(crate) fn interleaved(
     let rect = image.rect;
     let from = direct.picture(image)?;
     let texel = if half { 2 } else { 4 };
-    let out = direct.zeroed(u64::from(row) * u64::from(rect.height) * texel)?;
-    // The picture's shape, on a buffer the kernel does not write.
+    // Neither is cleared: the kernel writes every texel a copy reads, and
+    // only lends the picture's shape to a buffer it does not write.
+    let words = u64::from(row) * u64::from(rect.height) * texel;
+    let out = direct.rec.alloc(words, "texture lines")?;
     let spare = Resident {
-        buffer: direct.zeroed(1)?,
+        buffer: direct.rec.alloc(1, "texture shape")?,
         shape: from.shape,
     };
     direct.run(Run {
