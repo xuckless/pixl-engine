@@ -563,7 +563,7 @@ impl<'a, F: Fn((usize, usize), &mut [f32], &mut [f32])> RowBuffer<'a, F> {
         let inner = from - self.first..to - self.first;
         let ch = self.src.ch;
         let alpha = match self.src.alpha {
-            RowAlpha::Opaque => &mut [][..],
+            RowAlpha::Opaque => <&mut [f32]>::default(),
             RowAlpha::Premultiplied => &mut self.alpha[inner.clone()],
         };
         let colour = &mut self.colour[inner.start * ch..inner.end * ch];
