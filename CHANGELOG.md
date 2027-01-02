@@ -12,6 +12,10 @@
 * **The look at every sample is quicker on the CPU.** A run of samples is read
   as a slice and folded whole, which the machine does many at a time. The same
   sample named and the same count.
+* **SVG blurs are quicker on the CPU.** Both passes sum a strip of 128 pixels
+  through every tap before the next, each source sample widened once, and a
+  blur of a picture with no colour (`SourceAlpha`, a shadow) sums the alpha
+  alone. The same sums in the same order, so the same bits.
 * **A large drawing opens quicker on the card.** A `Shapes` node's outlines and
   words are one cache entry, not two a path, and its paths are not hashed again
   after their digest. An edit of one shape starts from the last list and hashes

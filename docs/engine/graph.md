@@ -938,7 +938,12 @@ region render is the full render cut; flood, offset, blend, composite, merge,
 colour matrix and transfer work a row at a time (the source read, the moves
 between the spaces and the result once a run of equal pixels; an offset by
 whole pixels copies rows), and the Gaussian (`⌈3σ⌉` taps,
-an axis after the other) leaves out the taps that only read clear. Region pixels
+an axis after the other) sums in `f64`, tap after tap, a strip of 128 pixels or
+columns through every tap before the next, each source sample widened once (down
+the columns, a ring of the `2⌈3σ⌉+1` rows an output row reads, a strip wide, a
+thread's own). It leaves out the taps that only read clear, and a source with no
+colour (`SourceAlpha`, a shadow) has its alpha alone summed: the taps are finite
+and not negative, so the three colour sums are +0. Region pixels
 × steps at most 2²⁹. On the GPU it has a pass a primitive (`svg_filter`) when
 every primitive is one of `feFlood`, `feOffset`, `feGaussianBlur`,
 `feColorMatrix`, `feComponentTransfer`, `feBlend`, `feComposite` and `feMerge`

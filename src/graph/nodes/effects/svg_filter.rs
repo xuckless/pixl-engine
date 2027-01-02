@@ -502,19 +502,29 @@ impl Grid<'_> {
     /// region), which `f` paints: each row's canvas `y` and its pixels in
     /// `area`.
     fn rows(&self, area: Rect, f: impl Fn(i64, &mut [Px]) + Sync) -> Vec<Px> {
-        let (rect, cancel) = (self.rect, self.cancel);
+        let cancel = self.cancel;
+        let w = self.rect.width as usize;
+        let (left, across) = ((area.x - self.rect.x) as usize, area.width as usize);
+        self.runs(area, |top, rows| {
+            for (y, row) in (top..).zip(rows.chunks_exact_mut(w)) {
+                if cancel.requested() {
+                    return;
+                }
+                f(y, &mut row[left..][..across]);
+            }
+        })
+    }
+
+    /// [`Grid::rows`], a thread's run of rows at a time: the canvas `y` of the
+    /// first and the rows, whole.
+    fn runs(&self, area: Rect, f: impl Fn(i64, &mut [Px]) + Sync) -> Vec<Px> {
+        let rect = self.rect;
         let w = rect.width as usize;
         let mut out = vec![[0.0f32; 4]; rect.pixels()];
         if !area.is_empty() {
-            let (left, across) = ((area.x - rect.x) as usize, area.width as usize);
             let held = &mut out[(area.y - rect.y) as usize * w..][..area.height as usize * w];
             par::for_each_run_min(held, w, par::min_rows(w * 4), self.threads, |y0, rows| {
-                for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                    if cancel.requested() {
-                        return;
-                    }
-                    f(area.y + (y0 + r) as i64, &mut row[left..][..across]);
-                }
+                f(area.y + y0 as i64, rows);
             });
         }
         out
@@ -895,24 +905,68 @@ impl FilterOperator {
     }
 }
 
+/// The most pixels of a row or columns of a picture whose sums the blur takes
+/// at once, every tap of them before the next strip's: 4 KB of sums, which
+/// stay in the nearest cache.
+const STRIP: usize = 128;
+
+/// Whether a pixel's colour is 0, of either sign.
+fn colourless(px: &Px) -> bool {
+    px[0] == 0.0 && px[1] == 0.0 && px[2] == 0.0
+}
+
+/// A pixel's last `N` channels, as the blur sums them: all four, or the alpha
+/// of a picture with no colour.
+fn widened<const N: usize>(px: &Px) -> [f64; N] {
+    std::array::from_fn(|c| f64::from(px[4 - N + c]))
+}
+
 /// `acc + w·src`, sample for sample.
-fn weigh(acc: &mut [[f64; 4]], src: &[Px], w: f64) {
-    for (a, px) in acc.iter_mut().zip(src) {
-        for (a, v) in a.iter_mut().zip(px) {
-            *a += w * f64::from(*v);
+fn weigh<const N: usize>(acc: &mut [[f64; N]], src: &[[f64; N]], w: f64) {
+    for (a, v) in acc.iter_mut().zip(src) {
+        *a = std::array::from_fn(|c| a[c] + w * v[c]);
+    }
+}
+
+/// The sums as the last `N` channels of their pixels; the others stay.
+fn narrowed<const N: usize>(row: &mut [Px], acc: &[[f64; N]]) {
+    for (px, a) in row.iter_mut().zip(acc) {
+        px[4 - N..].copy_from_slice(&a.map(|v| v as f32));
+    }
+}
+
+/// The Gaussian of `sigma` on the last `N` channels of `src`, over `area`: the
+/// others are 0 in `src`, and stay.
+fn blurred<const N: usize>(
+    grid: &Grid,
+    src: Cow<'_, [Px]>,
+    area: Rect,
+    bounds: Rect,
+    edge: EdgeMode,
+    sigma: [f32; 2],
+) -> Vec<Px> {
+    let [x, y] = sigma.map(|s| (s > 0.0).then(|| gaussian_kernel(s)));
+    match (x, y) {
+        (None, None) => src.into_owned(),
+        (Some(x), None) => blurred_across::<N>(grid, &src, area, bounds, edge, &x),
+        (None, Some(y)) => blurred_down::<N>(grid, &src, area, bounds, edge, &y),
+        (Some(x), Some(y)) => {
+            // What the pass down reads of the pass across.
+            let first = match edge {
+                EdgeMode::None => area.grow(y.len() / 2).intersect(grid.rect),
+                EdgeMode::Duplicate | EdgeMode::Wrap => bounds,
+            };
+            let across = blurred_across::<N>(grid, &src, first, bounds, edge, &x);
+            blurred_down::<N>(grid, &across, area, bounds, edge, &y)
         }
     }
 }
 
-fn narrowed(row: &mut [Px], acc: &[[f64; 4]]) {
-    for (px, a) in row.iter_mut().zip(acc) {
-        *px = a.map(|v| v as f32);
-    }
-}
-
-/// The blur along each row of `area`. A tap of a clear sample adds nothing to
-/// a sum that starts at 0, so only those that reach the row's ink are taken.
-fn blurred_across(
+/// The blur along each row of `area`, a strip of it at a time, each sum taken
+/// in tap order. A tap of a clear sample adds nothing to a sum that starts at
+/// 0 (the taps are finite and not negative), so only those that reach the
+/// strip's ink are taken, and a strip that reaches none is left clear.
+fn blurred_across<const N: usize>(
     grid: &Grid,
     src: &[Px],
     area: Rect,
@@ -929,37 +983,45 @@ fn blurred_across(
         };
         // What the taps read, from `k` left of the area to `k` right of it.
         let from = area.x - k as i64;
-        let reached: Vec<Px> = (from..)
+        let reached: Vec<[f64; N]> = (from..)
             .take(row.len() + 2 * k)
             .map(|x| {
-                along(x, bounds.x, bounds.width, edge)
+                let px = along(x, bounds.x, bounds.width, edge)
                     .and_then(|x| line.get(usize::try_from(x - r.x).ok()?))
                     .copied()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                widened(&px)
             })
             .collect();
-        let ink = |px: &Px| *px != [0.0; 4];
-        let (Some(first), Some(last)) =
-            (reached.iter().position(ink), reached.iter().rposition(ink))
-        else {
-            return;
-        };
-        let mut acc = vec![[0.0f64; 4]; row.len()];
-        for (j, w) in kernel.iter().enumerate() {
-            // The sums whose tap `j` lands in `first..=last`.
-            let lo = first.saturating_sub(j);
-            let hi = (last + 1).saturating_sub(j).min(acc.len());
-            if lo < hi {
-                weigh(&mut acc[lo..hi], &reached[lo + j..hi + j], *w);
+        let ink = |v: &[f64; N]| *v != [0.0; N];
+        let mut sums = [[0.0f64; N]; STRIP];
+        for (s, out) in row.chunks_mut(STRIP).enumerate() {
+            let reach = &reached[s * STRIP..][..out.len() + 2 * k];
+            let (Some(first), Some(last)) =
+                (reach.iter().position(ink), reach.iter().rposition(ink))
+            else {
+                continue;
+            };
+            let acc = &mut sums[..out.len()];
+            acc.fill([0.0; N]);
+            for (j, w) in kernel.iter().enumerate() {
+                // The sums whose tap `j` lands in `first..=last`.
+                let lo = first.saturating_sub(j);
+                let hi = (last + 1).saturating_sub(j).min(acc.len());
+                if lo < hi {
+                    weigh(&mut acc[lo..hi], &reach[lo + j..hi + j], *w);
+                }
             }
+            narrowed(out, acc);
         }
-        narrowed(row, &acc);
     })
 }
 
-/// The blur along each column, a row of sums at a time, each still taken in
-/// tap order; a row of the source with nothing in it is left out.
-fn blurred_down(
+/// The blur along each column, a strip of columns at a time down a thread's
+/// rows, each sum taken in tap order. The rows the taps of one output row read
+/// are kept widened in a ring, each widened once; one with nothing in the
+/// strip is left out.
+fn blurred_down<const N: usize>(
     grid: &Grid,
     src: &[Px],
     area: Rect,
@@ -968,11 +1030,8 @@ fn blurred_down(
     kernel: &[f64],
 ) -> Vec<Px> {
     let k = (kernel.len() / 2) as i64;
+    let taps = kernel.len();
     let r = grid.rect;
-    let holds: Vec<bool> = src
-        .chunks_exact(r.width as usize)
-        .map(|row| row.iter().any(|px| *px != [0.0; 4]))
-        .collect();
     // The area's columns `lo..hi` are read where they are; the others where
     // the edge mode says, if anywhere.
     let lo = bounds.x.clamp(area.x, area.right());
@@ -982,30 +1041,64 @@ fn blurred_down(
         (lo - area.x) as usize,
         (hi - area.x) as usize,
     );
+    let across = area.width as usize;
     let elsewhere: Vec<(usize, usize)> = (0..lo)
-        .chain(hi..area.width as usize)
+        .chain(hi..across)
         .filter_map(|i| {
             let x = along(area.x + i as i64, bounds.x, bounds.width, edge)?;
             Some((i, usize::try_from(x - r.x).ok()?))
         })
         .collect();
-    grid.rows(area, |y, row| {
-        let mut acc = vec![[0.0f64; 4]; row.len()];
-        for (j, w) in (-k..=k).zip(kernel) {
-            let Some(y) = along(y + j, bounds.y, bounds.height, edge) else {
-                continue;
-            };
-            let Some(line) = grid.row(src, y).filter(|_| holds[(y - r.y) as usize]) else {
-                continue;
-            };
-            if lo < hi {
-                weigh(&mut acc[lo..hi], &line[left + lo..left + hi], *w);
-            }
-            for &(i, c) in &elsewhere {
-                weigh(&mut acc[i..=i], &line[c..=c], *w);
+    grid.runs(area, |top, rows| {
+        let wide = STRIP.min(across);
+        // Row `v` of the taps is in slot `v mod taps`, with whether it holds
+        // anything.
+        let mut ring = vec![[0.0f64; N]; taps * wide];
+        let mut inked = vec![false; taps];
+        let slot = |v: i64| v.rem_euclid(taps as i64) as usize;
+        let mut sums = [[0.0f64; N]; STRIP];
+        for s in (0..across).step_by(STRIP) {
+            let n = STRIP.min(across - s);
+            let direct = lo.max(s)..hi.min(s + n);
+            // The first row not yet in the ring.
+            let mut next = top - k;
+            for (y, row) in (top..).zip(rows.chunks_exact_mut(r.width as usize)) {
+                if grid.cancel.requested() {
+                    return;
+                }
+                while next <= y + k {
+                    let at = slot(next);
+                    let held = &mut ring[at * wide..][..n];
+                    held.fill([0.0; N]);
+                    if let Some(line) = along(next, bounds.y, bounds.height, edge)
+                        .and_then(|v| grid.row(src, v))
+                    {
+                        if !direct.is_empty() {
+                            let read = &line[left + direct.start..left + direct.end];
+                            for (to, px) in held[direct.start - s..].iter_mut().zip(read) {
+                                *to = widened(px);
+                            }
+                        }
+                        for &(i, c) in &elsewhere {
+                            if (s..s + n).contains(&i) {
+                                held[i - s] = widened(&line[c]);
+                            }
+                        }
+                    }
+                    inked[at] = held.iter().any(|v| *v != [0.0; N]);
+                    next += 1;
+                }
+                let acc = &mut sums[..n];
+                acc.fill([0.0; N]);
+                for (v, w) in (y - k..).zip(kernel) {
+                    let at = slot(v);
+                    if inked[at] {
+                        weigh(acc, &ring[at * wide..][..n], *w);
+                    }
+                }
+                narrowed(&mut row[left + s..][..n], acc);
             }
         }
-        narrowed(row, &acc);
     })
 }
 
@@ -1352,20 +1445,18 @@ impl SvgFilter {
                 FilterOp::Blur { input, sigma, edge } => {
                     let bounds = self.rect_of(*input);
                     let src = results.read(&grid, *input, space, over(*input))?;
-                    let kernel = |s: f32| (s > 0.0).then(|| gaussian_kernel(s));
-                    match (kernel(sigma[0]), kernel(sigma[1])) {
-                        (None, None) => src.into_owned(),
-                        (Some(x), None) => blurred_across(&grid, &src, area, bounds, *edge, &x),
-                        (None, Some(y)) => blurred_down(&grid, &src, area, bounds, *edge, &y),
-                        (Some(x), Some(y)) => {
-                            // What the pass down reads of the pass across.
-                            let first = match edge {
-                                EdgeMode::None => area.grow(y.len() / 2).intersect(r),
-                                EdgeMode::Duplicate | EdgeMode::Wrap => bounds,
-                            };
-                            let across = blurred_across(&grid, &src, first, bounds, *edge, &x);
-                            blurred_down(&grid, &across, area, bounds, *edge, &y)
-                        }
+                    // A picture with no colour (`SourceAlpha`, a shadow) has
+                    // its alpha alone summed: sums of `w·±0` from 0 are +0.
+                    let alone = par::map_ranges_min(
+                        src.len(),
+                        par::MIN_UNITS_PER_RUN,
+                        grid.threads,
+                        |first, n| src[first..first + n].iter().all(colourless),
+                    );
+                    if alone.into_iter().all(|alone| alone) {
+                        blurred::<1>(&grid, src, area, bounds, *edge, *sigma)
+                    } else {
+                        blurred::<4>(&grid, src, area, bounds, *edge, *sigma)
                     }
                 }
                 FilterOp::Morphology {
@@ -1638,6 +1729,108 @@ mod tests {
 
     fn bits(v: &[Px]) -> Vec<[u32; 4]> {
         v.iter().map(|px| px.map(f32::to_bits)).collect()
+    }
+
+    /// The blur as it was: each pass a row of sums at a time, in tap order.
+    fn summed(
+        grid: &Grid,
+        src: &[Px],
+        area: Rect,
+        bounds: Rect,
+        edge: EdgeMode,
+        kernel: &[f64],
+        (dx, dy): (i64, i64),
+    ) -> Vec<Px> {
+        let k = (kernel.len() / 2) as i64;
+        grid.paint(|x, y| {
+            if !(area.x..area.right()).contains(&x) || !(area.y..area.bottom()).contains(&y) {
+                return [0.0; 4];
+            }
+            let mut acc = [0.0f64; 4];
+            for (j, w) in (-k..=k).zip(kernel) {
+                // The axis blurred along is read as the edge says; so is the
+                // other, whose place does not move.
+                let px = grid.tap(src, x + j * dx, y + j * dy, bounds, edge);
+                for (a, v) in acc.iter_mut().zip(px) {
+                    *a += w * f64::from(v);
+                }
+            }
+            acc.map(|v| v as f32)
+        })
+    }
+
+    #[test]
+    fn a_blur_by_strips_is_the_blur() {
+        // Wider than two strips, with rows and columns of several runs.
+        let rect = Rect::new(-7, 3, 301, 70);
+        let clear = |x: usize, y: usize| (40..230).contains(&x) || (20..45).contains(&y);
+        let pictures = [false, true].map(|alone| {
+            (0..rect.pixels())
+                .map(|i| {
+                    let (x, y) = (i % rect.width as usize, i / rect.width as usize);
+                    // A gap of clear pixels, and a few specks in it.
+                    if clear(x, y) && i % 977 != 0 {
+                        return [0.0; 4];
+                    }
+                    let a = (i % 29) as f32 / 28.0;
+                    let colour = |c: usize| {
+                        if alone {
+                            if (i + c).is_multiple_of(3) { -0.0 } else { 0.0 }
+                        } else {
+                            ((i * 7 + c) % 13) as f32 / 12.0 * a
+                        }
+                    };
+                    [colour(0), colour(1), colour(2), a]
+                })
+                .collect::<Vec<Px>>()
+        });
+        let areas = [rect, Rect::new(2, 11, 270, 41), Rect::new(100, 30, 3, 2)];
+        let within = [rect, Rect::new(5, 9, 200, 50)];
+        // Narrow, wider than a strip, and wider than the picture.
+        let sigmas = [0.6, 3.0, 25.0, 60.0];
+        for threads in [1, 3] {
+            let threads = par::Threads::Scoped(threads);
+            let grid = Grid {
+                rect,
+                threads: &threads,
+                cancel: Cancel::NONE,
+            };
+            for (alone, src) in pictures.iter().enumerate() {
+                for edge in [EdgeMode::None, EdgeMode::Duplicate, EdgeMode::Wrap] {
+                    for bounds in within {
+                        for area in areas {
+                            for sigma in sigmas {
+                                let kernel = gaussian_kernel(sigma);
+                                let at = format!("{alone} {edge:?} {bounds:?} {area:?} {sigma}");
+                                let want =
+                                    summed(&grid, src, area, bounds, edge, &kernel, (1, 0));
+                                let four = blurred_across::<4>(
+                                    &grid, src, area, bounds, edge, &kernel,
+                                );
+                                assert_eq!(bits(&four), bits(&want), "across {at}");
+                                if alone == 1 {
+                                    let one = blurred_across::<1>(
+                                        &grid, src, area, bounds, edge, &kernel,
+                                    );
+                                    assert_eq!(bits(&one), bits(&want), "across, alpha {at}");
+                                }
+                                let want =
+                                    summed(&grid, src, area, bounds, edge, &kernel, (0, 1));
+                                let four =
+                                    blurred_down::<4>(&grid, src, area, bounds, edge, &kernel);
+                                assert_eq!(bits(&four), bits(&want), "down {at}");
+                                if alone == 1 {
+                                    let one = blurred_down::<1>(
+                                        &grid, src, area, bounds, edge, &kernel,
+                                    );
+                                    assert_eq!(bits(&one), bits(&want), "down, alpha {at}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The source read and a move between the spaces, a run of equal pixels
