@@ -475,7 +475,7 @@ impl PartialEq for OpSpec {
 /// A kernel's builds from one source. Code a dispatch never reaches still
 /// costs it: a table too large for the registers sends the rest to memory too.
 /// So what is large and rarely needed is left out of the others, by the
-/// constants `WHOLE`, `BLENDS`, `TEXTURES`, `EFFECTS` and `FAST`, and the words say which
+/// constants `WHOLE`, `BLENDS`, `TEXTURES`, `EFFECTS`, `BLENDED` and `FAST`, and the words say which
 /// a dispatch takes, and never what happens to be compiled: two builds may differ in
 /// a sample's last bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,16 +487,23 @@ pub(crate) enum Build {
     /// The lean one without the blend formulas: what lies Normal (or Dissolve).
     /// They take the driver most of a layer kernel's compiling.
     Plain,
+    /// A scene's lean one without see-through surfaces: a sample is the nearest
+    /// solid's fragment, or what lies behind.
+    SolidLean,
     /// A scene's lean one without textures: what its materials state alone.
     Untextured,
-    /// That one without see-through surfaces, shadows and environments: solid
-    /// meshes and their lights.
+    /// That one without see-through surfaces.
+    SolidUntextured,
+    /// That one without shadows and environments too: solid meshes and their
+    /// lights.
     Bare,
-    /// The four, with what a scene's stated fast paths shade by
+    /// The six, with what a scene's stated fast paths shade by
     /// (`FastPath::ShadeOnce`, `MipTextures`), which the exact ones never reach.
     FastWhole,
     FastLean,
+    FastSolidLean,
     FastUntextured,
+    FastSolidUntextured,
     FastBare,
     /// A run of paths each filled with one colour, laid Normal and under no clip:
     /// without the strokes, the ramps and the clips.
@@ -504,6 +511,21 @@ pub(crate) enum Build {
     /// A frame of one byte a sample and four a pixel, as a window takes: a
     /// thread makes one pixel, with no search for what its word holds.
     Bytes,
+}
+
+impl Build {
+    /// Whether it holds what a stated fast path shades by.
+    pub(crate) fn fast(self) -> bool {
+        matches!(
+            self,
+            Build::FastWhole
+                | Build::FastLean
+                | Build::FastSolidLean
+                | Build::FastUntextured
+                | Build::FastSolidUntextured
+                | Build::FastBare
+        )
+    }
 }
 
 /// Whether a layer of blend mode `mode` (its place in `BLEND_MODES`) is laid with
@@ -523,11 +545,15 @@ impl OpSpec {
             Template::Pointwise if std::ptr::eq(self, &SCENE) => &[
                 Build::Whole,
                 Build::Lean,
+                Build::SolidLean,
                 Build::Untextured,
+                Build::SolidUntextured,
                 Build::Bare,
                 Build::FastWhole,
                 Build::FastLean,
+                Build::FastSolidLean,
                 Build::FastUntextured,
+                Build::FastSolidUntextured,
                 Build::FastBare,
             ],
             Template::Pointwise if std::ptr::eq(self, &FRAME_PACK) => &[Build::Whole, Build::Bytes],
@@ -586,9 +612,14 @@ impl OpSpec {
                     let [exact, fast] = if has("samples") || has("wide") {
                         [Build::Whole, Build::FastWhole]
                     } else if has("textured") {
-                        [Build::Lean, Build::FastLean]
-                    } else if has("effects") {
+                        match has("blended") {
+                            true => [Build::Lean, Build::FastLean],
+                            false => [Build::SolidLean, Build::FastSolidLean],
+                        }
+                    } else if has("blended") {
                         [Build::Untextured, Build::FastUntextured]
+                    } else if has("effects") {
+                        [Build::SolidUntextured, Build::FastSolidUntextured]
                     } else {
                         [Build::Bare, Build::FastBare]
                     };
@@ -2638,11 +2669,13 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("rays", FieldKind::U32),
         field("taps", FieldKind::U32),
         // For `OpSpec::build`: whether a picture is read by a filter wider
-        // than bilinear, whether any material has a texture, and whether any
-        // surface is see-through, shadowed or lit by an environment.
+        // than bilinear, whether any material has a texture, whether any
+        // surface is shadowed or lit by an environment, and whether any is
+        // see-through.
         field("wide", FieldKind::U32),
         field("textured", FieldKind::U32),
         field("effects", FieldKind::U32),
+        field("blended", FieldKind::U32),
         field("card", FieldKind::U32),
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
@@ -2950,19 +2983,30 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
     let mut s = format!(
         "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n\
          const TEXTURES: bool = {};\nconst EFFECTS: bool = {};\n\
-         const FILLS: bool = {};\nconst FAST: bool = {};\n",
+         const BLENDED: bool = {};\nconst FILLS: bool = {};\nconst FAST: bool = {};\n",
         matches!(build, Build::Whole | Build::FastWhole),
         !matches!(build, Build::Plain | Build::Fills),
         !matches!(
             build,
-            Build::Untextured | Build::Bare | Build::FastUntextured | Build::FastBare
+            Build::Untextured
+                | Build::SolidUntextured
+                | Build::Bare
+                | Build::FastUntextured
+                | Build::FastSolidUntextured
+                | Build::FastBare
         ),
         !matches!(build, Build::Bare | Build::FastBare),
-        build == Build::Fills,
-        matches!(
+        !matches!(
             build,
-            Build::FastWhole | Build::FastLean | Build::FastUntextured | Build::FastBare
-        )
+            Build::SolidLean
+                | Build::SolidUntextured
+                | Build::Bare
+                | Build::FastSolidLean
+                | Build::FastSolidUntextured
+                | Build::FastBare
+        ),
+        build == Build::Fills,
+        build.fast()
     );
     s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
@@ -3006,16 +3050,22 @@ mod tests {
     /// A scene's dispatch takes the least build that holds what its words state.
     #[test]
     fn a_scenes_words_choose_its_build() {
-        let cases: [(&[&str], Build); 9] = [
+        let cases: [(&[&str], Build); 14] = [
             (&[], Build::Bare),
-            (&["effects"], Build::Untextured),
-            (&["textured"], Build::Lean),
-            (&["textured", "effects"], Build::Lean),
+            (&["effects"], Build::SolidUntextured),
+            (&["blended"], Build::Untextured),
+            (&["effects", "blended"], Build::Untextured),
+            (&["textured"], Build::SolidLean),
+            (&["textured", "effects"], Build::SolidLean),
+            (&["textured", "blended"], Build::Lean),
             (&["wide"], Build::Whole),
             (&["samples"], Build::Whole),
             (&["samples", "textured", "effects"], Build::Whole),
             (&["fast"], Build::FastBare),
-            (&["fast", "textured"], Build::FastLean),
+            (&["fast", "effects"], Build::FastSolidUntextured),
+            (&["fast", "blended"], Build::FastUntextured),
+            (&["fast", "textured"], Build::FastSolidLean),
+            (&["fast", "textured", "blended"], Build::FastLean),
         ];
         for (stated, want) in cases {
             let words: Vec<u32> = SCENE

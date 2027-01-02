@@ -25,8 +25,9 @@
 //
 // Builds (`spec::Build`) leave out what the scene at hand cannot take, so the
 // first picture waits for a smaller kernel: `WHOLE` is the rays and the wide
-// filters, `TEXTURES` every material's maps, `EFFECTS` see-through surfaces,
-// shadows and environments.
+// filters, `TEXTURES` every material's maps, `EFFECTS` shadows and
+// environments, `BLENDED` see-through surfaces: without it a sample is the
+// nearest solid's fragment, or what lies behind.
 
 // Where a material's textures begin, fifteen words each (the texels' place,
 // shape and reading; the two rows that take a corner's coordinates to texels;
@@ -880,6 +881,20 @@ fn scene_mirrored(s: SceneSurface) -> vec3<f32> {
     return select(sum, sum / whole, whole > 0.0);
 }
 
+// A hit again at `at`, by the code that found it: the card's record `e` for
+// the tile whose corner is `q`, or list entry `e`.
+fn scene_again(e: u32, card: bool, q: vec2<f32>, at: vec2<f32>) -> Hit {
+    var g: SceneEdges;
+    var r = e;
+    if (card) {
+        g = scene_card_edges(r, q);
+    } else {
+        g = scene_edges(e);
+        r = scene_record(src1[scene_entries() + SCENE_ENTRY * e]);
+    }
+    return scene_hit(r, g, scene_values(g, at));
+}
+
 fn scene_fragment(h: Hit) -> vec4<f32> {
     let c = scene_colour(h);
     if (src0[h.mat + 6u] == 0u) {
@@ -1017,12 +1032,13 @@ fn body(t: u32, _x: i32, _y: i32) {
                 let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
                 // Asked only by what the lists hold here, and by a map,
                 // whose value it is: worked out from the triangle found, as a
-                // list's is.
+                // list's is. A tile that lists nothing, the usual one where
+                // the card draws, reads the marks and shades, no more.
                 if (first < last || scene_mode() == 3u) {
                     let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
                     depth[s] = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s))).depth;
+                    numbers[s] = src1[r + 18u];
                 }
-                numbers[s] = src1[r + 18u];
                 nearest[s] = r;
                 found[s] = true;
                 carded[s] = true;
@@ -1064,127 +1080,149 @@ fn body(t: u32, _x: i32, _y: i32) {
             return;
         }
         // With `ShadeOnce`, the solid fragment each sample's triangle was
-        // shaded as, by the first of them to reach it.
+        // shaded as, by the first of them to reach it; without see-through
+        // surfaces nothing is kept, and the samples that fragment was added
+        // for are `done`.
         var shades: array<vec4<f32>, 4>;
         var shaded = vec4<bool>(false, false, false, false);
+        var done = vec4<bool>(false, false, false, false);
         for (var s = 0u; s < taps; s++) {
+            if (FAST && done[s]) {
+                continue;
+            }
             let d = corner + scene_tap(four + s);
             let solid = found[s];
-            // From the front back, so that nothing behind what hides it is
-            // shaded: nearer first, of equal depths the later entry (lists are
-            // in scene order, which the CPU lays from the back). A walk of
-            // the blended list keeps the foremost eight that cover the
-            // sample, sorted, in two vectors, so they stay in registers; where
-            // there are more, they are laid and the list is walked again for
-            // what lies behind the last. The nearest solid comes after them.
-            let limit = depth[s];
             var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
-            var through = 1.0;
-            var laid_depth = 0.0;
-            // The entry last laid: past them all before any is.
-            var laid = last;
-            var more = true;
-            while (more && through > 0.0) {
-                var near_e = vec4<u32>(SCENE_NONE);
-                var far_e = vec4<u32>(SCENE_NONE);
-                var near_d = vec4<f32>(0.0);
-                var far_d = vec4<f32>(0.0);
-                more = false;
-                for (var e = blended; EFFECTS && e < last; e++) {
-                    if (!scene_boxed(e, inner)) {
-                        continue;
+            // How many samples `c` is the colour of.
+            var times = 1.0;
+            if (BLENDED) {
+                // From the front back, so that nothing behind what hides it is
+                // shaded: nearer first, of equal depths the later entry (lists are
+                // in scene order, which the CPU lays from the back). A walk of
+                // the blended list keeps the foremost eight that cover the
+                // sample, sorted, in two vectors, so they stay in registers; where
+                // there are more, they are laid and the list is walked again for
+                // what lies behind the last. The nearest solid comes after them.
+                let limit = depth[s];
+                var through = 1.0;
+                var laid_depth = 0.0;
+                // The entry last laid: past them all before any is.
+                var laid = last;
+                var more = true;
+                while (more && through > 0.0) {
+                    var near_e = vec4<u32>(SCENE_NONE);
+                    var far_e = vec4<u32>(SCENE_NONE);
+                    var near_d = vec4<f32>(0.0);
+                    var far_d = vec4<f32>(0.0);
+                    more = false;
+                    for (var e = blended; e < last; e++) {
+                        if (!scene_boxed(e, inner)) {
+                            continue;
+                        }
+                        let g = scene_edges(e);
+                        if (!scene_covers(g, d, &v)) {
+                            continue;
+                        }
+                        let at = scene_hit(scene_record(src1[scene_entries() + SCENE_ENTRY * e]), g, v).depth;
+                        if (solid && at >= limit) {
+                            continue;
+                        }
+                        if (!(laid == last || at > laid_depth || (at == laid_depth && e < laid))) {
+                            continue;
+                        }
+                        // Its place is before all as far as it, which are earlier
+                        // entries; each of those moves one on, the last of eight
+                        // out.
+                        let a = (near_e == vec4<u32>(SCENE_NONE)) | (near_d >= vec4<f32>(at));
+                        let b = (far_e == vec4<u32>(SCENE_NONE)) | (far_d >= vec4<f32>(at));
+                        more = more || far_e.w != SCENE_NONE;
+                        let after_a = vec4<bool>(false, a.xyz);
+                        let after_b = vec4<bool>(a.w, b.xyz);
+                        let next_e = vec4<u32>(near_e.w, far_e.xyz);
+                        let next_d = vec4<f32>(near_d.w, far_d.xyz);
+                        far_e = select(far_e, select(vec4<u32>(e), next_e, after_b), b);
+                        far_d = select(far_d, select(vec4<f32>(at), next_d, after_b), b);
+                        near_e = select(near_e, select(vec4<u32>(e), vec4<u32>(e, near_e.xyz), after_a), a);
+                        near_d = select(near_d, select(vec4<f32>(at), vec4<f32>(at, near_d.xyz), after_a), a);
                     }
-                    let g = scene_edges(e);
-                    if (!scene_covers(g, d, &v)) {
-                        continue;
-                    }
-                    let at = scene_hit(scene_record(src1[scene_entries() + SCENE_ENTRY * e]), g, v).depth;
-                    if (solid && at >= limit) {
-                        continue;
-                    }
-                    if (!(laid == last || at > laid_depth || (at == laid_depth && e < laid))) {
-                        continue;
-                    }
-                    // Its place is before all as far as it, which are earlier
-                    // entries; each of those moves one on, the last of eight
-                    // out.
-                    let a = (near_e == vec4<u32>(SCENE_NONE)) | (near_d >= vec4<f32>(at));
-                    let b = (far_e == vec4<u32>(SCENE_NONE)) | (far_d >= vec4<f32>(at));
-                    more = more || far_e.w != SCENE_NONE;
-                    let after_a = vec4<bool>(false, a.xyz);
-                    let after_b = vec4<bool>(a.w, b.xyz);
-                    let next_e = vec4<u32>(near_e.w, far_e.xyz);
-                    let next_d = vec4<f32>(near_d.w, far_d.xyz);
-                    far_e = select(far_e, select(vec4<u32>(e), next_e, after_b), b);
-                    far_d = select(far_d, select(vec4<f32>(at), next_d, after_b), b);
-                    near_e = select(near_e, select(vec4<u32>(e), vec4<u32>(e, near_e.xyz), after_a), a);
-                    near_d = select(near_d, select(vec4<f32>(at), vec4<f32>(at, near_d.xyz), after_a), a);
-                }
-                // Each in turn from the front of the eight, then the solid.
-                var under = solid && !more;
-                while (through > 0.0 && (near_e.x != SCENE_NONE || under)) {
-                    let e = near_e.x;
-                    let behind = e == SCENE_NONE;
-                    var g: SceneEdges;
-                    var r = nearest[s];
-                    if (behind && carded[s]) {
-                        g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
-                    } else {
-                        let entry = select(e, r, behind);
-                        g = scene_edges(entry);
-                        r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
-                    }
-                    // The hit again, by the code that found it; with
-                    // `ShadeOnce` a solid one is the triangle's, shaded at
-                    // the middle of the samples that see it, which is inside
-                    // it.
-                    var f: vec4<f32>;
-                    var at = d;
-                    var as_one = 4u;
-                    if (FAST && behind && (scene_fast() & 1u) != 0u) {
-                        var middle = vec2<f32>(0.0, 0.0);
-                        var seeing = 0.0;
-                        for (var t = 0u; t < taps; t++) {
-                            if (found[t] && carded[t] == carded[s] && nearest[t] == nearest[s]) {
-                                middle += scene_tap(four + t);
-                                seeing += 1.0;
-                                if (shaded[t]) {
-                                    as_one = t;
+                    // Each in turn from the front of the eight, then the solid.
+                    var under = solid && !more;
+                    while (through > 0.0 && (near_e.x != SCENE_NONE || under)) {
+                        let e = near_e.x;
+                        let behind = e == SCENE_NONE;
+                        // The hit again, by the code that found it; with
+                        // `ShadeOnce` a solid one is the triangle's, shaded at
+                        // the middle of the samples that see it, which is inside
+                        // it.
+                        var f: vec4<f32>;
+                        var at = d;
+                        var as_one = 4u;
+                        if (FAST && behind && (scene_fast() & 1u) != 0u) {
+                            var middle = vec2<f32>(0.0, 0.0);
+                            var seeing = 0.0;
+                            for (var t = 0u; t < taps; t++) {
+                                if (found[t] && carded[t] == carded[s] && nearest[t] == nearest[s]) {
+                                    middle += scene_tap(four + t);
+                                    seeing += 1.0;
+                                    if (shaded[t]) {
+                                        as_one = t;
+                                    }
                                 }
                             }
+                            at = corner + middle / seeing;
                         }
-                        at = corner + middle / seeing;
-                    }
-                    if (as_one < 4u) {
-                        f = shades[as_one];
-                    } else {
-                        f = scene_fragment(scene_hit(r, g, scene_values(g, at)));
-                        if (FAST && behind && (scene_fast() & 1u) != 0u) {
-                            shades[s] = f;
-                            shaded[s] = true;
+                        if (as_one < 4u) {
+                            f = shades[as_one];
+                        } else {
+                            let again = select(e, nearest[s], behind);
+                            f = scene_fragment(scene_again(again, behind && carded[s], vec2<f32>(tile * SCENE_TILE), at));
+                            if (FAST && behind && (scene_fast() & 1u) != 0u) {
+                                shades[s] = f;
+                                shaded[s] = true;
+                            }
                         }
+                        let alpha = select(f.w, 1.0, behind);
+                        c += through * vec4<f32>(f.xyz * alpha, alpha);
+                        // An opaque picture's alpha is a sum of weights, a few
+                        // roundings off 1.
+                        through = select(through * (1.0 - alpha), 0.0, 1.0 - alpha < OPAQUE_ROUNDING);
+                        if (behind) {
+                            under = false;
+                        } else {
+                            laid_depth = near_d.x;
+                            laid = e;
+                        }
+                        near_e = vec4<u32>(near_e.yzw, far_e.x);
+                        near_d = vec4<f32>(near_d.yzw, far_d.x);
+                        far_e = vec4<u32>(far_e.yzw, SCENE_NONE);
+                        far_d = vec4<f32>(far_d.yzw, 0.0);
                     }
-                    let alpha = select(f.w, 1.0, behind);
-                    c += through * vec4<f32>(f.xyz * alpha, alpha);
-                    // An opaque picture's alpha is a sum of weights, a few
-                    // roundings off 1.
-                    through = select(through * (1.0 - alpha), 0.0, 1.0 - alpha < OPAQUE_ROUNDING);
-                    if (behind) {
-                        under = false;
-                    } else {
-                        laid_depth = near_d.x;
-                        laid = e;
-                    }
-                    near_e = vec4<u32>(near_e.yzw, far_e.x);
-                    near_d = vec4<f32>(near_d.yzw, far_d.x);
-                    far_e = vec4<u32>(far_e.yzw, SCENE_NONE);
-                    far_d = vec4<f32>(far_d.yzw, 0.0);
                 }
+                if (EFFECTS && !solid && through > 0.0) {
+                    c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
+                }
+            } else if (solid) {
+                var at = d;
+                if (FAST && (scene_fast() & 1u) != 0u) {
+                    // Those of the four that see this sample's triangle,
+                    // shaded at their middle, which is inside it.
+                    let same = found & (carded == vec4<bool>(carded[s])) & (nearest == vec4<u32>(nearest[s]));
+                    var middle = vec2<f32>(0.0, 0.0);
+                    times = 0.0;
+                    for (var t = 0u; t < taps; t++) {
+                        if (same[t]) {
+                            middle += scene_tap(four + t);
+                            times += 1.0;
+                        }
+                    }
+                    at = corner + middle / times;
+                    done = done | same;
+                }
+                c += vec4<f32>(scene_fragment(scene_again(nearest[s], carded[s], vec2<f32>(tile * SCENE_TILE), at)).xyz, 1.0);
+            } else if (EFFECTS) {
+                c += scene_behind(vec2<f32>(px) + scene_tap(four + s));
             }
-            if (EFFECTS && !solid && through > 0.0) {
-                c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
-            }
-            let share = c * scene_weight();
+            let share = c * scene_weight() * times;
             if (scene_mode() == 2u && four + s == 0u) {
                 sum = share;
             } else {

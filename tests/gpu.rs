@@ -11960,6 +11960,7 @@ fn shade_scene(
     reflections: serde_json::Value,
     lit: bool,
     textured: bool,
+    see_through: bool,
 ) -> Vec<Node> {
     use serde_json::{Value as Json, json};
     let of = |kind: Json| -> NodeKind {
@@ -12004,7 +12005,7 @@ fn shade_scene(
             &inputs,
         )
     };
-    let see_through = if lit { "Blend" } else { "Opaque" };
+    let sphere = if see_through { "Blend" } else { "Opaque" };
     vec![
         pose(1, [-0.4, 0.0, -5.0], [25.0, 35.0, 0.0]),
         pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
@@ -12032,7 +12033,7 @@ fn shade_scene(
             json!({"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}),
             13,
             0.5,
-            see_through,
+            sphere,
             false,
         ),
         node(
@@ -12105,7 +12106,7 @@ fn a_scene_lays_itself_on_its_ground() {
             Some(Rect::new(8, 4, 60, 40)),
         ),
     ] {
-        let nodes = shade_scene(antialiasing.clone(), shadows, reflections, true, false);
+        let nodes = shade_scene(antialiasing.clone(), shadows, reflections, true, false, true);
         let drawn = |apart: bool| {
             let mut g = graph(nodes.clone(), 12);
             if apart {
@@ -12138,18 +12139,21 @@ fn a_scene_lays_itself_on_its_ground() {
 
 /// `FastPath::ShadeOnce` and `MipTextures`, alone, together and with
 /// `HardwareEdges`: each is near the exact picture of a lit, a textured and a
-/// shadowed scene, is the exact one of a flat unlit scene but for the
+/// shadowed scene, with a see-through mesh and without, is the exact one of a flat unlit scene but for the
 /// hardware's edges, and says that it ran.
 #[test]
 fn the_scenes_fast_paths_are_nearly_ours() {
     use serde_json::json;
     let Some(s) = open() else { return };
     let maps = json!({"Maps": {"size": 256, "bias": 0.02, "softness": 1}});
+    // (name, shadows, lit, textured, see-through)
     let cases = [
-        ("lit", json!("None"), true, false),
-        ("textured", json!("None"), true, true),
-        ("shadowed", maps, true, false),
-        ("flat", json!("None"), false, false),
+        ("lit", json!("None"), true, false, true),
+        ("textured", json!("None"), true, true, true),
+        ("textured solid", json!("None"), true, true, false),
+        ("shadowed", maps.clone(), true, false, true),
+        ("shadowed solid", maps, true, false, false),
+        ("flat", json!("None"), false, false, false),
     ];
     let paths = [
         vec![FastPath::ShadeOnce],
@@ -12161,8 +12165,15 @@ fn the_scenes_fast_paths_are_nearly_ours() {
             FastPath::HardwareEdges,
         ],
     ];
-    for (name, shadows, lit, textured) in cases {
-        let nodes = shade_scene(json!("RotatedGrid4"), shadows, json!("None"), lit, textured);
+    for (name, shadows, lit, textured, see_through) in cases {
+        let nodes = shade_scene(
+            json!("RotatedGrid4"),
+            shadows,
+            json!("None"),
+            lit,
+            textured,
+            see_through,
+        );
         let drawn = |fast: &[FastPath]| {
             let placement = Placement::Gpu(GpuTarget {
                 session: s.clone(),

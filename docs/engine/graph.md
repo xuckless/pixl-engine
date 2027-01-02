@@ -1954,19 +1954,26 @@ adapter }`. Opening compiles no kernel: a render compiles those it is the first
 to need, together on its threads, and waits for them (a grade's chain holds only
 the pixel kernels it runs until the whole one is there; the bits are the same), and `GpuSession::prepare` compiles every other on
 the threads it is given, while renders run (a host calls it from a thread of
-its own once its first picture is up). A kernel that does not build is that
+its own once its first picture is up), the fast paths' builds last. A kernel that does not build is that
 render's error, kept: it would fail again.
 
-A scene's kernel (`ops/scene.wgsl`) has four builds, so a first picture of a
+A scene's kernel (`ops/scene.wgsl`) has six builds, so a first picture of a
 scene waits only for what it holds. The scene's own data picks one as the work
 is recorded (`OpSpec::build`):
 
 | Build | Holds |
 |---|---|
 | `Bare` | solid meshes and their lights |
-| `Untextured` | and see-through surfaces, shadows, environments |
-| `Lean` | and textures |
+| `SolidUntextured` | and shadows, environments |
+| `Untextured` | and see-through surfaces |
+| `SolidLean` | textures, shadows, environments; nothing see-through |
+| `Lean` | textures, shadows, environments, see-through surfaces |
 | `Whole` | and traced reflections, filters wider than bilinear |
+
+Without see-through surfaces a sample is the nearest solid's fragment or what
+lies behind, with no walk of a blended list and nothing kept for one; with
+`ShadeOnce` the samples that see one triangle are added together, its colour
+times their count, and no colour is kept either.
 
 Each leaves out only what the scene cannot take. A scene always runs its own build, never
 another that happens to be compiled: two builds may differ in a sample's last bit

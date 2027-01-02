@@ -4,6 +4,11 @@
 
 ### New
 
+* **A 3D scene with nothing see-through has its own kernel on the card.** With
+  shadows or environments, textured or not, it no longer carries the walk of
+  see-through surfaces. The same sums in the same order. With
+  `FastPath::ShadeOnce` it keeps no colour a sample: the samples that see one
+  triangle are added at once.
 * **A large drawing opens quicker on the card.** A `Shapes` node's outlines and
   words are one cache entry, not two a path, and its paths are not hashed again
   after their digest. An edit of one shape starts from the last list and hashes

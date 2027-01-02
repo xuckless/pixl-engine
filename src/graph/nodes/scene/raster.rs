@@ -2016,9 +2016,10 @@ pub(crate) struct DeviceScene {
     pub wide: bool,
     /// Whether any material has a texture.
     pub textured: bool,
-    /// Whether any material is `Blend`, shadows are asked for or an
-    /// environment lights it.
+    /// Whether shadows are asked for or an environment lights it.
     pub effects: bool,
+    /// Whether any material is `Blend`.
+    pub blended: bool,
 }
 
 /// Every draw of an `Opaque` material as the card's passes read it
@@ -2444,9 +2445,8 @@ pub(crate) fn device(
             )
         }),
         textured: mats.iter().any(|m| !m.textures.is_empty()),
-        effects: !matches!(shadows, Shadows::None)
-            || !lighting.around.is_empty()
-            || mats.iter().any(|m| m.alpha_mode == AlphaMode::Blend),
+        effects: !matches!(shadows, Shadows::None) || !lighting.around.is_empty(),
+        blended: mats.iter().any(|m| m.alpha_mode == AlphaMode::Blend),
         offsets: match output {
             Output::Colour => pattern.offsets(),
             Output::Depth { .. } => SamplePattern::Centre.offsets(),
@@ -4279,7 +4279,7 @@ pub(crate) mod tests {
     }
 
     /// What the device's kernel is chosen by: whether a material has a texture,
-    /// and whether any surface is see-through or shadowed.
+    /// whether any surface is shadowed, and whether any is see-through.
     #[test]
     fn a_scene_states_what_its_kernel_needs() {
         let mesh = grid(2, 1.0, -5.0, 0.0);
@@ -4318,14 +4318,21 @@ pub(crate) mod tests {
             bias: 0.01,
             softness: 0,
         };
-        // (name, scene, shadows, textured, effects)
+        // (name, scene, shadows, textured, effects, blended)
         let cases = [
-            ("solid", solid(), Shadows::None, false, false),
-            ("see-through", two_sheets(&mesh), Shadows::None, false, true),
-            ("shadowed", solid(), maps, false, true),
-            ("textured", textured, Shadows::None, true, false),
+            ("solid", solid(), Shadows::None, false, false, false),
+            (
+                "see-through",
+                two_sheets(&mesh),
+                Shadows::None,
+                false,
+                false,
+                true,
+            ),
+            ("shadowed", solid(), maps, false, true, false),
+            ("textured", textured, Shadows::None, true, false, false),
         ];
-        for (name, scene, shadows, textured, effects) in cases {
+        for (name, scene, shadows, textured, effects, blended) in cases {
             let on = device(
                 &scene,
                 &camera(0.0, 9.0),
@@ -4351,8 +4358,8 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!(
-                (on.wide, on.textured, on.effects),
-                (false, textured, effects),
+                (on.wide, on.textured, on.effects, on.blended),
+                (false, textured, effects, blended),
                 "{name}"
             );
         }

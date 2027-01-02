@@ -421,13 +421,19 @@ impl Pipelines {
 
     /// Every pipeline nothing has asked for yet: the longest sources first, which
     /// take the driver longest, so a render beside this waits for its slowest
-    /// kernel and not for a queue.
+    /// kernel and not for a queue. The builds of the stated fast paths, which
+    /// few renders take, come last.
     pub(super) fn all(&self, threads: &Threads) -> Result<(), PixlError> {
         let mut specs: Vec<(&OpSpec, Build)> = GRAPH_SPECS
             .iter()
             .flat_map(|s| s.builds().iter().map(move |b| (*s, *b)))
             .collect();
-        specs.sort_by_cached_key(|(s, b)| std::cmp::Reverse(spec::graph_module(s, *b).len()));
+        specs.sort_by_cached_key(|(s, b)| {
+            (
+                b.fast(),
+                std::cmp::Reverse(spec::graph_module(s, *b).len()),
+            )
+        });
         let specs = specs
             .into_iter()
             .map(|(s, b)| Runs::Spec(s, b, s.template.entries()[0]));
