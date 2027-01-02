@@ -27,8 +27,8 @@ use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::graph::value::{CANVAS_TO_WORLD, CameraValue, DepthOfField};
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
-    ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
+    Value, ValueType,
 };
 use crate::par;
 use crate::request::{Depth, Resampler};
