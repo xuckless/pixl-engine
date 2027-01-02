@@ -1,14 +1,16 @@
 //! `Boxes`: rounded boxes with borders and shadows, drawn by formula: what an
 //! interface or a web page is mostly made of, as one node.
 //!
-//! Each box, in order, draws its shadow (outside the box only), its fill and
-//! its border, each Normal on what lies below.
+//! Each box, in order, draws its shadow (outside the box only), then its fill
+//! and border, each Normal on what lies below.
 //!
 //! - **Coverage** is the exact area of the pixel's square inside the rounded
 //!   box: the product of two spans, less at each corner the part of the pixel
 //!   past the corner's quarter ellipse. A border is the outer box's coverage
 //!   less the inner's, and the inner corners are ellipses where the widths
 //!   differ.
+//!   Within a pixel the border, laid on the fill, and the fill inside it are
+//!   side by side: the box is one colour there by their shares of the area.
 //! - **A shadow** is the shadow box (offset, then grown by `spread`) under a
 //!   Gaussian of `sigma`, at the pixel's centre. Where no corner reaches, it is
 //!   the product of two error-function differences; the rows the top corners
@@ -355,11 +357,26 @@ impl Placed {
             let s = f64::from(self.shade[3]) * cast * (1.0 - cover);
             over(below, self.shade, s as f32);
         }
-        over(below, self.fill, (f64::from(self.fill[3]) * cover) as f32);
-        if self.border[3] > 0.0 {
-            let ring = (cover - self.inner.area(x, y)).max(0.0);
-            over(below, self.border, (f64::from(self.border[3]) * ring) as f32);
+        let ring = match self.border[3] > 0.0 {
+            true => (cover - self.inner.area(x, y)).max(0.0) as f32,
+            false => 0.0,
+        };
+        let cover = cover as f32;
+        if ring == 0.0 {
+            return over(below, self.fill, self.fill[3] * cover);
         }
+        // The ring, the border over the fill, and what is inside it lie side
+        // by side in the pixel: one colour by their shares, so that no fill
+        // shows round a border's outer edge.
+        let under = (1.0 - self.border[3]) * self.fill[3];
+        let inside = (cover - ring) * self.fill[3] + ring * under;
+        let border = ring * self.border[3];
+        let share = inside + border;
+        let mixed = std::array::from_fn(|c| match c {
+            3 => share,
+            _ => (inside * self.fill[c] + border * self.border[c]) / share,
+        });
+        over(below, mixed, share);
     }
 
     /// Its record (`ops/boxes.wgsl`): the pixels it touches of `out`, the

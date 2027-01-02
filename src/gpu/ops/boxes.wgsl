@@ -165,11 +165,16 @@ fn lay_record(r: u32, below: vec4<f32>, x: i32, y: i32) -> vec4<f32> {
         held = box_over(held, shade, shade.w * lit * (1.0 - cover));
     }
     let fill = box_words(r + 14u);
-    held = box_over(held, fill, fill.w * cover);
     let border = box_words(r + 30u);
+    var ring = 0.0;
     if (border.w > 0.0) {
-        let inner = box_area(box_words(r + 18u), box_words(r + 22u), box_words(r + 26u), at);
-        held = box_over(held, border, border.w * max(cover - inner, 0.0));
+        ring = max(cover - box_area(box_words(r + 18u), box_words(r + 22u), box_words(r + 26u), at), 0.0);
     }
-    return held;
+    if (ring == 0.0) {
+        return box_over(held, fill, fill.w * cover);
+    }
+    let inside = (cover - ring) * fill.w + ring * (1.0 - border.w) * fill.w;
+    let edge = ring * border.w;
+    let share = inside + edge;
+    return box_over(held, vec4<f32>((inside * fill.xyz + edge * border.xyz) / share, share), share);
 }
