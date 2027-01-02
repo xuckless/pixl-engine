@@ -2501,6 +2501,7 @@ mod tests {
             adapter: "test (no device)".into(),
             backend: GpuBackend::Metal,
             open_ms: 0.0,
+            unheard: Default::default(),
         });
         let up = GpuFrame::upload(session, spec(1, 1, GpuSample::F32, false), &f32s(&[0.0; 3]));
         assert!(matches!(up, Err(PixlError::NotImplemented { .. })));
