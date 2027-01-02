@@ -738,6 +738,32 @@ impl PdfFile {
         }
     }
 
+    /// `dict[key][name]` as written there. The dictionary between is read where
+    /// it lies, not copied: a page asks it once an operator.
+    pub fn entry(
+        &mut self,
+        dict: &Dict,
+        key: &str,
+        name: &str,
+    ) -> Result<Option<Object>, PixlError> {
+        let mut num = match dict.get(key) {
+            Some(Object::Dict(d)) => return Ok(d.get(name).cloned()),
+            Some(Object::Ref(r)) => r.num,
+            _ => return Ok(None),
+        };
+        for _ in 0..MAX_REF_CHAIN {
+            if !self.cache.contains_key(&num) {
+                self.get(num)?;
+            }
+            match self.cache.get(&num) {
+                Some(Object::Ref(r)) => num = r.num,
+                Some(Object::Dict(d)) => return Ok(d.get(name).cloned()),
+                _ => return Ok(None),
+            }
+        }
+        Err(bad("a reference chain is longer than 32: it loops"))
+    }
+
     /// A number array resolved to `f64`s (elements may be references).
     pub fn numbers(&mut self, o: &Object) -> Result<Vec<f64>, PixlError> {
         let Object::Array(a) = self.resolve(o)? else {

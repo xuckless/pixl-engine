@@ -37,7 +37,7 @@ pub use crate::pdf::crypt::{PdfAccess, PdfEncryption, PdfPermission};
 pub use colour::DeviceCmyk;
 pub use layers::{PdfLayer, PdfLayers};
 
-use super::LowerBuilder;
+use super::{LowerBuilder, runs};
 
 /// The glyph name at `code` in StandardEncoding.
 pub(crate) fn standard_name(code: u8) -> Option<&'static str> {
@@ -418,6 +418,7 @@ fn import(
             &[("image", picture)],
             Vec::new(),
         );
+        runs::gather(b.nodes_mut());
         let graph = b.finish(&[("picture", crop)]);
         nodes += graph.nodes.len();
         out.pages.push(PdfPageGraph {
@@ -438,9 +439,11 @@ fn import(
             supplied: made.is_some(),
         })
         .collect();
+    let graphs: Vec<_> = out.pages.iter().map(|p| &p.graph).collect();
     out.line = format!(
-        "pdf import: {} page(s), {nodes} nodes, {} skipped",
+        "pdf import: {} page(s), {nodes} nodes, {}, {} skipped",
         out.pages.len(),
+        runs::said(&graphs),
         out.skipped.len() + out.pages.iter().map(|p| p.skipped.len()).sum::<usize>()
     );
     Ok(out)

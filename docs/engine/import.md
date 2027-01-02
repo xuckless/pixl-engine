@@ -17,6 +17,31 @@ that is a decision (fonts, CMYK profile, resampler).
 | `graph_from_lottie(request, namespace)` | Lottie JSON | one `picture` output over time, `LottieImportReport` | `src/graph/lower/lottie.rs` |
 | glTF | 3D scenes | see [scene.md](scene.md) | `src/graph/lower/gltf.rs` |
 
+## Runs of paints
+
+The SVG and PDF imports give three or more plain paints one after another as one
+`Shapes` node ([graph.md](graph.md)) in place of a `PathLiteral`, a `VectorFill`
+or `VectorStroke` and a `Composite` each (`src/graph/lower/runs.rs`). In a group,
+a pattern cell or a soft mask's group the same is done inside it.
+
+- **A plain paint:** a document path filled or stroked with a colour or a
+  gradient a vector node holds, Normal, at any opacity. An SVG element's fill
+  and stroke in one layer count, at opacity 1.
+- **Ends a run:** a clip, mask or soft mask (on the paint, not only round it), a
+  blend mode, an isolated group, a filter, a pattern, an image, text drawn from
+  glyph runs, and an SVG gradient (a `RampFill` picture). An SVG fill and stroke
+  in one layer below opacity 1 ends it too: they are composited together.
+- **One or two** stay nodes of their own (`MIN_RUN`): few nodes, each path under
+  its own id.
+- **Where a path went:** the `Shapes` is named `first..last` by the names of the
+  run's first and last `Composite`, and has the last one's id. `shapes[i]` is the
+  i-th path in paint order; a fill followed by the stroke of the same path at the
+  same opacity is one item. An element's id was never a node's name; `skipped`
+  still names elements by it. The report's `line` counts paths and `Shapes`.
+- **Pixels:** the same bits as the chain, but for an SVG element's fill and
+  stroke that were one layer: laid one after the other, a sample may round
+  differently.
+
 ## SVG
 
 Nodes are built while the tree is walked. A leaf shape becomes `PathLiteral` +

@@ -85,6 +85,7 @@ use crate::document::{
 use crate::error::PixlError;
 use crate::graph::lower::LowerBuilder;
 use crate::graph::lower::document::{blank, layer_to_nodes, plain_span, text_outline};
+use crate::graph::lower::runs;
 use crate::graph::nodes::comp::alpha_to_plane::AlphaToPlane;
 use crate::graph::nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane;
 use crate::graph::nodes::composite::Composite;
@@ -475,11 +476,15 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
         &[("image", picture)],
         Vec::new(),
     );
-    let Imp { b, skipped, .. } = imp;
+    let Imp {
+        mut b, skipped, ..
+    } = imp;
+    runs::gather(b.nodes_mut());
     let graph = b.finish(&[("picture", crop)]);
     let line = format!(
-        "svg import: {width}x{height} canvas, {} nodes, {} skipped",
+        "svg import: {width}x{height} canvas, {} nodes, {}, {} skipped",
         graph.nodes.len(),
+        runs::said(&[&graph]),
         skipped.len()
     );
     Ok(SvgImportReport {
@@ -3144,9 +3149,8 @@ impl<'a> Imp<'a> {
         ];
         let mut entries: Vec<(String, String)> = Vec::new();
         for (k, v) in &self.nodes[idx].attrs {
-            let lk = k.to_lowercase();
-            if PRES.contains(&lk.as_str()) {
-                entries.push((lk, v.clone()));
+            if let Some(name) = PRES.iter().find(|p| p.eq_ignore_ascii_case(k)) {
+                entries.push((name.to_string(), v.clone()));
             }
         }
         // `xml:space`, its prefix stripped by the reader; it inherits.
@@ -3376,7 +3380,8 @@ impl<'a> Imp<'a> {
         self.isolated += 1;
         let drawn = draw(self);
         self.isolated -= 1;
-        let inner = std::mem::replace(&mut self.b, outer);
+        let mut inner = std::mem::replace(&mut self.b, outer);
+        runs::gather(inner.nodes_mut());
         Ok(drawn?.map(|top| {
             self.b.add(
                 &format!("{path}/content"),
@@ -3792,7 +3797,8 @@ impl<'a> Imp<'a> {
         use_stack: &mut Vec<Used>,
         under: Option<Uid>,
     ) -> Result<Option<Uid>, PixlError> {
-        let name = self.name_of(idx).to_string();
+        let nodes = self.nodes;
+        let name = nodes[idx].name.as_str();
         let props = self.props_of(idx);
         if hidden_by(&props) {
             let why = if props
@@ -3817,10 +3823,14 @@ impl<'a> Imp<'a> {
 
         // What meets the picture under it as one thing is drawn by itself first.
         let opacity = opacity_of(&props).unwrap_or(1.0);
-        let blend = blend_of(&props, &self.desc(idx))?;
+        // Named only where a mode is stated: a name is a string an element.
+        let blend = match props.get("mix-blend-mode") {
+            Some(_) => blend_of(&props, &self.desc(idx))?,
+            None => Blend::NORMAL,
+        };
         let mask = self.masks(idx, &props, aff)?;
         let whole = opacity < 1.0 || blend.mode != BlendMode::Normal;
-        let several = matches!(name.as_str(), "g" | "a" | "svg" | "symbol" | "use")
+        let several = matches!(name, "g" | "a" | "svg" | "symbol" | "use")
             || style.in_two()
             || style.markers.iter().any(Option::is_some);
         let filter = props.filter();
@@ -3848,9 +3858,10 @@ impl<'a> Imp<'a> {
         use_stack: &mut Vec<Used>,
         under: Option<Uid>,
     ) -> Result<Option<Uid>, PixlError> {
-        let name = self.name_of(idx).to_string();
+        let nodes = self.nodes;
+        let name = nodes[idx].name.as_str();
         let (style, aff) = (&ctx.style, ctx.aff);
-        match name.as_str() {
+        match name {
             "g" | "a" => {
                 let mut top = under;
                 for c in self.children_of(idx) {
@@ -4421,10 +4432,11 @@ impl<'a> Imp<'a> {
     }
 
     fn shape_path(&mut self, idx: usize) -> Option<PathB> {
-        let name = self.name_of(idx).to_string();
+        let nodes = self.nodes;
+        let name = nodes[idx].name.as_str();
         let desc = self.desc(idx);
         let mut pb = PathB::default();
-        match name.as_str() {
+        match name {
             "rect" => {
                 let (x, y) = (self.geom(idx, "x", 0.0), self.geom(idx, "y", 0.0));
                 let (w, h) = (self.geom(idx, "width", 0.0), self.geom(idx, "height", 0.0));

@@ -21,7 +21,7 @@ use crate::document::{
     VectorPaint, VectorPath, VectorStroke, flatten, stroke_runs,
 };
 use crate::error::PixlError;
-use crate::graph::lower::LowerBuilder;
+use crate::graph::lower::{LowerBuilder, runs};
 use crate::graph::nodes::comp::{
     alpha_to_plane::AlphaToPlane, encoded_luma_to_plane::EncodedLumaToPlane,
     luma_to_plane::LumaToPlane, matrix4::Matrix4,
@@ -296,6 +296,11 @@ pub(super) struct Interp<'a> {
     patterns: HashMap<PatternKey, Built>,
     /// Solid colours, and each one's space kept alive so its address is its own.
     colours: HashMap<(usize, Vec<u64>), SolidColour>,
+    /// DeviceGray, DeviceRGB and DeviceCMYK, one each, so that a colour stated
+    /// again is found in `colours` and not converted again.
+    device: [Rc<Cs>; 3],
+    /// ICCBased spaces by their profile's object: read once.
+    profiles: HashMap<u32, Rc<Cs>>,
     /// A clip and a soft mask together, once made.
     masks: HashMap<(Uid, Uid), Uid>,
 }
@@ -370,6 +375,8 @@ impl<'a> Interp<'a> {
             ticks: 0,
             patterns: HashMap::new(),
             colours: HashMap::new(),
+            device: [Cs::Gray, Cs::Rgb, Cs::Cmyk].map(Rc::new),
+            profiles: HashMap::new(),
             masks: HashMap::new(),
         }
     }
@@ -467,7 +474,7 @@ impl<'a> Interp<'a> {
 
     /// The graphics state a page, or an annotation on it, starts in.
     fn initial(&self) -> Gs {
-        let gray = Rc::new(Cs::Gray);
+        let gray = self.device[0].clone();
         let colour = Colour {
             cs: gray.clone(),
             comps: gray.initial(),
@@ -768,8 +775,7 @@ impl<'a> Interp<'a> {
             "K" => self.set_colour(gs, true, "DeviceCMYK", &n),
             "cs" | "CS" => {
                 if let Some(o) = args.first() {
-                    let spaces = self.sub(res, "ColorSpace")?;
-                    let cs = colour::parse(self.file, o, &spaces, 0)?;
+                    let cs = self.space(o, res)?;
                     let c = Colour {
                         comps: cs.initial(),
                         cs,
@@ -834,6 +840,46 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
+    /// The colour space `cs` and `CS` name: a device's, or a profile read
+    /// before, else parsed.
+    fn space(&mut self, o: &Object, res: &Dict) -> Result<Rc<Cs>, PixlError> {
+        let [gray, rgb, cmyk] = &self.device;
+        let entry = match o {
+            Object::Name(n) => match n.as_str() {
+                "DeviceGray" => return Ok(gray.clone()),
+                "DeviceRGB" => return Ok(rgb.clone()),
+                "DeviceCMYK" => return Ok(cmyk.clone()),
+                _ => self.file.entry(res, "ColorSpace", n)?,
+            },
+            other => Some(other.clone()),
+        };
+        let profile = match entry.map(|e| self.file.resolve(&e)).transpose()? {
+            Some(Object::Array(a)) => match a.as_slice() {
+                [Object::Name(family), Object::Ref(r)] if family == "ICCBased" => Some(r.num),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(cs) = profile.and_then(|n| self.profiles.get(&n)) {
+            return Ok(cs.clone());
+        }
+        let spaces = self.sub(res, "ColorSpace")?;
+        let cs = colour::parse(self.file, o, &spaces, 0)?;
+        if let Some(n) = profile {
+            self.profiles.insert(n, cs.clone());
+        }
+        Ok(cs)
+    }
+
+    /// `res[key][name]`, resolved, without copying the dictionary between;
+    /// `None` when absent or null.
+    fn named(&mut self, res: &Dict, key: &str, name: &str) -> Result<Option<Object>, PixlError> {
+        Ok(match self.file.entry(res, key, name)? {
+            Some(raw) => Some(self.file.resolve(&raw)?).filter(|o| *o != Object::Null),
+            None => None,
+        })
+    }
+
     fn sub(&mut self, res: &Dict, key: &str) -> Result<Dict, PixlError> {
         Ok(match self.file.get_key(res, key)? {
             Some(Object::Dict(d)) => d,
@@ -846,7 +892,7 @@ impl<'a> Interp<'a> {
     fn in_layer(&mut self, res: &Dict, of: &Object) -> Result<bool, PixlError> {
         let oc = match of {
             Object::Name(name) => {
-                let Some(oc) = self.sub(res, "Properties")?.get(name).cloned() else {
+                let Some(oc) = self.file.entry(res, "Properties", name)? else {
                     self.note(format!(
                         "`BDC` names {name}, which the resources do not define: it is drawn"
                     ));
@@ -929,11 +975,13 @@ impl<'a> Interp<'a> {
     }
 
     fn set_colour(&mut self, gs: &mut Gs, stroke: bool, space: &str, comps: &[f64]) {
-        let cs = Rc::new(match space {
-            "DeviceGray" => Cs::Gray,
-            "DeviceRGB" => Cs::Rgb,
-            _ => Cs::Cmyk,
-        });
+        let [gray, rgb, cmyk] = &self.device;
+        let cs = match space {
+            "DeviceGray" => gray,
+            "DeviceRGB" => rgb,
+            _ => cmyk,
+        }
+        .clone();
         let c = Colour {
             cs,
             comps: comps.to_vec(),
@@ -953,8 +1001,7 @@ impl<'a> Interp<'a> {
         res: &Dict,
         depth: usize,
     ) -> Result<(), PixlError> {
-        let states = self.sub(res, "ExtGState")?;
-        let Some(Object::Dict(d)) = self.file.get_key(&states, name)? else {
+        let Some(Object::Dict(d)) = self.named(res, "ExtGState", name)? else {
             self.note(format!(
                 "`gs` names {name}, which the resources do not define"
             ));
@@ -1417,8 +1464,8 @@ impl<'a> Interp<'a> {
         ink: Option<Colour>,
         depth: usize,
     ) -> Result<Result<Ink, String>, PixlError> {
-        let patterns = self.sub(res, "Pattern")?;
-        let Some(p) = self.file.get_key(&patterns, name)? else {
+        let raw = self.file.entry(res, "Pattern", name)?;
+        let Some(p) = self.named(res, "Pattern", name)? else {
             return Ok(Err(format!(
                 "a pattern `{name}` that the resources do not define"
             )));
@@ -1435,7 +1482,7 @@ impl<'a> Interp<'a> {
             .then(self.base);
         // Built once for each place and ink; every building counts as a paint.
         let kept = ink.as_ref().map(|c| c.cs.clone());
-        let key = patterns.get(name).and_then(object_number).map(|num| {
+        let key = raw.as_ref().and_then(object_number).map(|num| {
             let ink = ink.as_ref().map(|c| {
                 let comps: Vec<u64> = c.comps.iter().map(|v| v.to_bits()).collect();
                 (Rc::as_ptr(&c.cs) as usize, comps)
@@ -1546,8 +1593,7 @@ impl<'a> Interp<'a> {
     }
 
     fn paint_shading(&mut self, gs: &mut Gs, res: &Dict, name: &str) -> Result<(), PixlError> {
-        let shadings = self.sub(res, "Shading")?;
-        let Some(sh) = shadings.get(name).cloned() else {
+        let Some(sh) = self.file.entry(res, "Shading", name)? else {
             self.note(format!(
                 "`sh` names {name}, which the resources do not define"
             ));
@@ -1584,7 +1630,8 @@ impl<'a> Interp<'a> {
         let off = std::mem::take(&mut self.off);
         let drawn = draw(self);
         self.off = off;
-        let inner = std::mem::replace(&mut self.b, outer);
+        let mut inner = std::mem::replace(&mut self.b, outer);
+        runs::gather(inner.nodes_mut());
         let own = std::mem::replace(&mut self.top, top);
         self.masks = masks;
         self.patterns = patterns;
@@ -1744,8 +1791,7 @@ impl<'a> Interp<'a> {
         name: &str,
         depth: usize,
     ) -> Result<(), PixlError> {
-        let xs = self.sub(res, "XObject")?;
-        let Some(raw) = xs.get(name).cloned() else {
+        let Some(raw) = self.file.entry(res, "XObject", name)? else {
             self.note(format!(
                 "`Do` names {name}, which the resources do not define"
             ));
@@ -1972,8 +2018,7 @@ impl<'a> Interp<'a> {
     // ── Text ─────────────────────────────────────────────────────────────────
 
     fn font(&mut self, res: &Dict, name: &str) -> Result<Rc<PdfFont>, PixlError> {
-        let fonts = self.sub(res, "Font")?;
-        let Some(raw) = fonts.get(name).cloned() else {
+        let Some(raw) = self.file.entry(res, "Font", name)? else {
             return Ok(Rc::new(PdfFont::unusable(format!(
                 "font {name} is not in the resources"
             ))));

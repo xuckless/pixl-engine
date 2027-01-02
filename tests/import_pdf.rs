@@ -12,7 +12,7 @@ use pixl_engine::graph::lower::pdf::{
     PdfFontFile, PdfGlyphsBy, PdfImportReport, PdfImportRequest, PdfLayers, PdfOverprint,
     graph_from_pdf,
 };
-use pixl_engine::graph::{ImageValue, Resources, Uid};
+use pixl_engine::graph::{ImageValue, NodeKind, Resources, Uid};
 use pixl_engine::{FontFormat, Resampler, Source, Time};
 use std::sync::Arc;
 
@@ -1260,4 +1260,21 @@ fn a_pdf_composite_font_reads_named_cmaps() {
     ));
     let skipped = unnamed.pages[0].skipped.join("; ");
     assert!(skipped.contains("UniGB-UTF16-H"), "{skipped}");
+}
+
+/// Three paints one after another are one `Shapes`: a fill and the stroke of
+/// its path are one item of it.
+#[test]
+fn a_pdf_run_of_paints_is_one_node() {
+    let content = "0 0 4 4 re f 6 0 4 4 re B 12 0 4 4 re f";
+    let report = imported(page("", content, &[]));
+    let runs = report.pages[0].graph.nodes.iter().filter_map(|n| match &*n.kind {
+        NodeKind::Shapes(s) => Some(s.shapes.len()),
+        _ => None,
+    });
+    assert_eq!(runs.collect::<Vec<_>>(), [3]);
+    let i = rendered(report);
+    for (x, want) in [(2, 1.0), (4, 0.0), (8, 1.0), (14, 1.0)] {
+        assert_eq!(alpha(&i, x, 18), want, "{x}");
+    }
 }
