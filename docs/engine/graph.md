@@ -214,7 +214,10 @@ from its payload, and its mask with it where that is paths' coverage (an
 as they are. Every blend mode, space and opacity folds, a mode a tile at a time.
 A run of layers made from payloads alone (`Shapes` included), each the next's
 `under` and no value the cache keeps, is one evaluation, by `Shapes`' rows of
-tiles. Sample for sample what the nodes make one at a time, at any thread count.
+tiles. A layer that is not one colour by its coverage alone goes a span of a
+row at a time: its weights (clips, mask, opacity), its paint only from the
+first pixel they let through to the last, then the source-over over slices,
+eight pixels at a time, a whole opaque eight a copy. Sample for sample what the nodes make one at a time, at any thread count.
 A node that would save neither a picture nor a copy is evaluated by itself.
 A `RampFill` made by itself walks its stops from the last point's and computes
 one colour for a run of points as far along, the same bits as each alone.

@@ -14,14 +14,20 @@
 //! coverage and opacity weighs is laid a run at a time too: where the run has
 //! one coverage, one weight, and where that is 1 over alphas of 0 and 1, the
 //! colour itself; whether what was written is a number is noted once.
+//!
+//! Every other layer goes a span of a row at a time: the weights first (its
+//! clips' coverage, its mask's row, its opacity), nothing more where they are
+//! all 0; then its paint from the first pixel they let through to the last;
+//! then the source-over of the span ([`lay_over_run`]). A paint whose samples
+//! could be no number is read everywhere, as what reports it.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use super::composite::{dissolved, joined_colour, lay_over};
-use super::document::ramp_fill::RampFill;
+use super::composite::{dissolved, joined_colour, lay_over, lay_over_run};
+use super::document::ramp_fill::{Painter, RampFill};
 use super::document::{DOCUMENT_COLOUR, Proxy, path_ink, run_ctx};
 use crate::cancel::Cancel;
 use crate::color::grade_run::{self, BlendPlan};
@@ -80,6 +86,9 @@ pub(crate) const UNDER: usize = 0;
 
 /// The rows of a tile: the unit of the processor's work.
 const TILE: usize = 32;
+
+/// The most pixels of a row weighed and painted at once.
+const SPAN: usize = 256;
 
 /// One layer of a shape.
 #[derive(Clone, Copy)]
@@ -170,35 +179,47 @@ impl Cover<'_> {
     }
 }
 
-/// What [`Cover::run`] last gave, for what reads a pixel at a time: the
-/// coverage of the pixels `x` of row `y`.
-struct Held {
-    y: i64,
-    x: Range<i64>,
-    even: Option<f32>,
-    each: [f32; RUN],
+/// The coverage of the pixels of row `y` from `x` on, one a place of `out`.
+fn covered(cover: &Cover, x: i64, y: i64, out: &mut [f32]) {
+    let mut each = [0.0; RUN];
+    let (end, mut done) = (x + out.len() as i64, 0);
+    while done < out.len() {
+        let (n, even) = cover.run(x + done as i64..end, y, &mut each);
+        let part = &mut out[done..done + n];
+        match even {
+            Some(v) => part.fill(v),
+            None => part.copy_from_slice(&each[..n]),
+        }
+        done += n;
+    }
 }
 
-impl Held {
-    fn new() -> Held {
-        Held {
-            y: 0,
-            x: 0..0,
-            even: None,
-            each: [0.0; RUN],
-        }
-    }
+/// From the first place of `0..n` that `live` holds for to the last.
+fn lively(n: usize, live: impl Fn(usize) -> bool) -> Option<Range<usize>> {
+    let first = (0..n).find(|&i| live(i))?;
+    let last = (first..n).rev().find(|&i| live(i))?;
+    Some(first..last + 1)
+}
 
-    /// The coverage of pixel `(x, y)`; `right` is the end of the row read.
-    #[inline]
-    fn at(&mut self, cover: &Cover, x: i64, y: i64, right: i64) -> f32 {
-        if y != self.y || !self.x.contains(&x) {
-            let (n, even) = cover.run(x..right, y, &mut self.each);
-            (self.y, self.x, self.even) = (y, x..x + n as i64, even);
-        }
-        self.even
-            .unwrap_or_else(|| self.each[(x - self.x.start) as usize])
-    }
+/// A layer's paint as it is read along a row.
+enum Source<'s> {
+    Path {
+        cover: &'s Cover<'s>,
+        paint: &'s ResolvedPaint,
+        proxy: Proxy,
+    },
+    Ramp {
+        painter: Painter<'s>,
+        /// [`RampFill::sound`].
+        sound: bool,
+        proxy: Proxy,
+    },
+    Picture {
+        rgb: &'s [f32],
+        alpha: Option<&'s [f32]>,
+        rect: Rect,
+        channels: u8,
+    },
 }
 
 /// One paint laid over the planes: its samples' alpha times `opacity`, times
@@ -374,7 +395,7 @@ pub(crate) fn lay(
                     .iter()
                     .map(|&m| {
                         let cover = paths[m].cover.get().ok_or_else(no_cover)?;
-                        Ok::<_, PixlError>((&paths[m], cover, Held::new()))
+                        Ok::<_, PixlError>((&paths[m], cover))
                     })
                     .collect::<Result<Vec<_>, PixlError>>()?;
                 let mut tile = Tile {
@@ -386,14 +407,14 @@ pub(crate) fn lay(
                     alpha,
                     saw: &mut saw,
                 };
-                match &layer.paint {
+                let source = match &layer.paint {
                     Paint::Path { path, paint } => {
                         let t = &paths[*path];
                         let cover = t.cover.get().ok_or_else(no_cover)?;
                         // A finite colour that its coverage and its opacity
                         // alone weigh is laid by runs.
                         if let ResolvedPaint::Solid(colour) = paint
-                            && colour.iter().all(|v| v.is_finite())
+                            && paint.sound()
                             && layer.blend.is_none()
                             && layer.clips.is_empty()
                             && layer.mask.is_none()
@@ -402,38 +423,30 @@ pub(crate) fn lay(
                             tile.solid(cover, *colour);
                             continue;
                         }
-                        let (mut held, right) = (Held::new(), tile.at.right());
-                        tile.lay(|x, y| {
-                            let cov = held.at(cover, x, y, right);
-                            (cov > 0.0).then(|| {
-                                let p = t.proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                                let c = paint.at(p);
-                                ([c[0], c[1], c[2]], cov * c[3])
-                            })
-                        })?;
+                        Source::Path {
+                            cover,
+                            paint,
+                            proxy: t.proxy,
+                        }
                     }
-                    Paint::Ramp { ramp, rows, proxy } => {
-                        let mut painter = ramp.painter(*rows);
-                        tile.lay(|x, y| {
-                            let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                            let [r, g, b, a] = painter.at(p);
-                            Some(([r, g, b], a))
-                        })?
-                    }
+                    Paint::Ramp { ramp, rows, proxy } => Source::Ramp {
+                        painter: ramp.painter(*rows),
+                        sound: ramp.sound(),
+                        proxy: *proxy,
+                    },
                     Paint::Picture {
                         rgb,
                         alpha,
                         rect,
                         channels,
-                    } => tile.lay(|x, y| {
-                        let k = (y - rect.y) as usize * rect.width as usize + (x - rect.x) as usize;
-                        let c = match channels {
-                            1 => [rgb[k]; 3],
-                            _ => [rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]],
-                        };
-                        Some((c, alpha.map_or(1.0, |a| a[k])))
-                    })?,
-                }
+                    } => Source::Picture {
+                        rgb,
+                        alpha: *alpha,
+                        rect: *rect,
+                        channels: *channels,
+                    },
+                };
+                tile.lay(source)?;
             }
             Ok::<Saw, PixlError>(saw)
         },
@@ -451,7 +464,7 @@ pub(crate) fn lay(
 /// A layer on one row of tiles.
 struct Tile<'t, 'p, 'a> {
     layer: &'t Layer<'a>,
-    clips: Vec<(&'t Traced<'p>, &'t Cover<'p>, Held)>,
+    clips: Vec<(&'t Traced<'p>, &'t Cover<'p>)>,
     /// The row's pixels, which `rgb` and `alpha` are the planes of.
     row: Rect,
     /// The layer's among them.
@@ -462,41 +475,58 @@ struct Tile<'t, 'p, 'a> {
 }
 
 impl Tile<'_, '_, '_> {
-    /// Lay the layer, `sample` giving the straight colour and alpha of a
-    /// pixel, `None` where there is nothing.
-    fn lay(
-        &mut self,
-        mut sample: impl FnMut(i64, i64) -> Option<([f32; 3], f32)>,
-    ) -> Result<(), PixlError> {
+    /// Lay the layer, a span of a row at a time.
+    fn lay(&mut self, mut source: Source<'_>) -> Result<(), PixlError> {
         let (layer, at) = (self.layer, self.at);
         if at.is_empty() {
             return Ok(());
         }
-        let Some(plan) = layer.blend else {
-            for y in at.y..at.bottom() {
-                for x in at.x..at.right() {
-                    if let Some((c, s)) = self.weigh(x, y, &mut sample) {
-                        self.put(x, y, &c, &c, s);
+        let (mut cs, mut s) = ([[0.0f32; 3]; SPAN], [0.0f32; SPAN]);
+        // A blend takes the tile whole: what lies under and over, then each
+        // pixel is laid.
+        let (n, w) = (at.pixels(), at.width as usize);
+        let mut held = layer
+            .blend
+            .map(|plan| (plan, vec![0.0; n * 3], vec![0.0; n * 3], vec![0.0; n]));
+        let mut any = false;
+        for (j, y) in (at.y..at.bottom()).enumerate() {
+            if let Some((_, under, ..)) = &mut held {
+                let from = self.place(at.x, y) * 3;
+                under[j * w * 3..(j + 1) * w * 3].copy_from_slice(&self.rgb[from..from + w * 3]);
+            }
+            for x in (at.x..at.right()).step_by(SPAN) {
+                let len = SPAN.min((at.right() - x) as usize);
+                let Some((run, over)) = self.span(&mut source, (x, y), len, &mut cs, &mut s) else {
+                    continue;
+                };
+                any = true;
+                match &mut held {
+                    Some((_, _, all, by)) => {
+                        let k = j * w + (x - at.x) as usize;
+                        let to = k + run.start..k + run.end;
+                        all[to.start * 3..to.end * 3].copy_from_slice(over.as_flattened());
+                        by[to].copy_from_slice(&s[run]);
+                    }
+                    None => {
+                        let from = self.place(x + run.start as i64, y);
+                        let to = from + run.len();
+                        let (laid, sound) = lay_over_run(
+                            self.rgb[from * 3..to * 3].as_chunks_mut::<3>().0,
+                            &mut self.alpha[from..to],
+                            over,
+                            &s[run],
+                        );
+                        self.saw.samples += 4 * laid;
+                        if !sound {
+                            self.wrote_no_number();
+                        }
                     }
                 }
             }
+        }
+        let Some((plan, under, over, by)) = held.filter(|_| any) else {
             return Ok(());
         };
-        // The blend takes the tile whole: what lies under and over, then each
-        // pixel is laid.
-        let (n, w) = (at.pixels(), at.width as usize);
-        let (mut under, mut over, mut by) = (vec![0.0; n * 3], vec![0.0; n * 3], vec![0.0; n]);
-        for (j, y) in (at.y..at.bottom()).enumerate() {
-            let from = self.place(at.x, y) * 3;
-            under[j * w * 3..(j + 1) * w * 3].copy_from_slice(&self.rgb[from..from + w * 3]);
-            for (i, x) in (at.x..at.right()).enumerate() {
-                if let Some((c, s)) = self.weigh(x, y, &mut sample) {
-                    let k = j * w + i;
-                    over[k * 3..k * 3 + 3].copy_from_slice(&c);
-                    by[k] = s;
-                }
-            }
-        }
         let blended = grade_run::blended(plan, &under, &over, 3, 1)?;
         for (j, y) in (at.y..at.bottom()).enumerate() {
             for (i, x) in (at.x..at.right()).enumerate() {
@@ -511,6 +541,140 @@ impl Tile<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The `len <= SPAN` pixels of a row from `(x, y)`: the places among them
+    /// that may be laid, their straight colours, and at those places of `s`
+    /// what each is laid by. `None` where nothing is laid.
+    fn span<'s: 'c, 'c>(
+        &mut self,
+        source: &mut Source<'s>,
+        (x, y): (i64, i64),
+        len: usize,
+        cs: &'c mut [[f32; 3]; SPAN],
+        s: &mut [f32; SPAN],
+    ) -> Option<(Range<usize>, &'c [[f32; 3]])> {
+        let layer = self.layer;
+        // The clips' coverage, multiplied in their order.
+        let (mut clipped, mut each) = ([0.0f32; SPAN], [0.0f32; SPAN]);
+        for (k, (clip, cover)) in self.clips.iter().enumerate() {
+            let view = clip.view;
+            each[..len].fill(0.0);
+            let (lo, hi) = (view.x.max(x), view.right().min(x + len as i64));
+            if y >= view.y && y < view.bottom() && lo < hi {
+                covered(cover, lo, y, &mut each[(lo - x) as usize..(hi - x) as usize]);
+            }
+            for (held, &v) in clipped[..len].iter_mut().zip(&each) {
+                let v = if v <= 0.0 { 0.0 } else { v };
+                *held = if k == 0 { v } else { *held * v };
+            }
+        }
+        let clipped = (!self.clips.is_empty()).then_some(&clipped[..len]);
+        let mask = layer.mask.map(|m| {
+            let from = (y - m.rect.y) as usize * m.rect.width as usize + (x - m.rect.x) as usize;
+            &m.data[from..from + len]
+        });
+        // What a sample of alpha `a` at place `i` is laid by.
+        let weigh = |i: usize, a: f32| {
+            let mut s = layer.opacity * a;
+            if let Some(c) = clipped {
+                s *= c[i];
+            }
+            if let Some(m) = mask {
+                s *= m[i];
+            }
+            match layer.dissolve {
+                Some(frame) => dissolved(s, frame, x + i as i64, y),
+                None => s,
+            }
+        };
+        // Whether a sample at place `i` can be laid at all.
+        let open = |i: usize| {
+            layer.opacity != 0.0
+                && clipped.is_none_or(|c| c[i] != 0.0)
+                && mask.is_none_or(|m| m[i] != 0.0)
+        };
+        // A layer's own sample is looked at as it is read.
+        let own = layer.own;
+        let looked = |saw: &mut Saw, c: [f32; 3], a: f32| {
+            if own.is_some() && !(c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)) {
+                saw.own = own;
+            }
+        };
+        let centre = |i: usize| [(x + i as i64) as f64 + 0.5, y as f64 + 0.5];
+        match source {
+            Source::Path {
+                cover,
+                paint,
+                proxy,
+            } => {
+                let mut cov = [0.0f32; SPAN];
+                covered(cover, x, y, &mut cov[..len]);
+                let sound = paint.sound();
+                let run = lively(len, |i| cov[i] > 0.0 && (!sound || open(i)))?;
+                for i in run.clone() {
+                    s[i] = 0.0;
+                    if cov[i] > 0.0 {
+                        let c = paint.at(proxy.point(centre(i)));
+                        let (c, a) = ([c[0], c[1], c[2]], cov[i] * c[3]);
+                        looked(self.saw, c, a);
+                        (cs[i], s[i]) = (c, weigh(i, a));
+                    }
+                }
+                Some((run.clone(), &cs[run]))
+            }
+            Source::Ramp {
+                painter,
+                sound,
+                proxy,
+            } => {
+                let run = match sound {
+                    true => lively(len, open)?,
+                    false => 0..len,
+                };
+                for i in run.clone() {
+                    let [r, g, b, a] = painter.at(proxy.point(centre(i)));
+                    looked(self.saw, [r, g, b], a);
+                    (cs[i], s[i]) = ([r, g, b], weigh(i, a));
+                }
+                Some((run.clone(), &cs[run]))
+            }
+            Source::Picture {
+                rgb,
+                alpha,
+                rect,
+                channels,
+            } => {
+                let rgb: &'s [f32] = rgb;
+                let from = (y - rect.y) as usize * rect.width as usize + (x - rect.x) as usize;
+                match alpha {
+                    Some(alpha) => {
+                        let alpha = &alpha[from..from + len];
+                        for (i, (s, &a)) in s.iter_mut().zip(alpha).enumerate() {
+                            *s = weigh(i, a);
+                        }
+                    }
+                    None => {
+                        for (i, s) in s[..len].iter_mut().enumerate() {
+                            *s = weigh(i, 1.0);
+                        }
+                    }
+                }
+                // A `s` that is no number is not 0: it is laid and reported.
+                let run = lively(len, |i| s[i] != 0.0)?;
+                let over = match channels {
+                    1 => {
+                        let grey = &rgb[from + run.start..from + run.end];
+                        for (c, &v) in cs[run.clone()].iter_mut().zip(grey) {
+                            *c = [v; 3];
+                        }
+                        &cs[run.clone()]
+                    }
+                    _ => &rgb[from * 3..(from + len) * 3].as_chunks::<3>().0[run.clone()],
+                };
+                Some((run, over))
+            }
+        }
     }
 
     /// Lay a solid paint that its coverage and the layer's opacity alone
@@ -578,43 +742,6 @@ impl Tile<'_, '_, '_> {
     /// Where pixel `(x, y)` lies in the row's planes.
     fn place(&self, x: i64, y: i64) -> usize {
         (y - self.row.y) as usize * self.row.width as usize + (x - self.row.x) as usize
-    }
-
-    /// The colour the layer has at a pixel, and the `s` it is laid by.
-    #[inline]
-    fn weigh(
-        &mut self,
-        x: i64,
-        y: i64,
-        sample: &mut impl FnMut(i64, i64) -> Option<([f32; 3], f32)>,
-    ) -> Option<([f32; 3], f32)> {
-        let layer = self.layer;
-        let (c, a) = sample(x, y)?;
-        if layer.own.is_some() && !(c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)) {
-            self.saw.own = layer.own;
-        }
-        let mut s = layer.opacity * a;
-        let mut clipped = None;
-        for (clip, cover, held) in &mut self.clips {
-            let here = clip.view.intersect(Rect::new(x, y, 1, 1));
-            let v = match here.is_empty() {
-                true => 0.0,
-                false => held.at(cover, x, y, clip.view.right()),
-            };
-            let v = if v <= 0.0 { 0.0 } else { v };
-            clipped = Some(clipped.map_or(v, |held: f32| held * v));
-        }
-        if let Some(clipped) = clipped {
-            s *= clipped;
-        }
-        if let Some(m) = layer.mask {
-            let k = (y - m.rect.y) as usize * m.rect.width as usize + (x - m.rect.x) as usize;
-            s *= m.data[k];
-        }
-        if let Some(frame) = layer.dissolve {
-            s = dissolved(s, frame, x, y);
-        }
-        Some((c, s))
     }
 
     #[inline]
@@ -837,12 +964,14 @@ mod tests {
         GradientStopPaint, Knot, LineCap, LineJoin, PathOp, StrokeAlign, Subpath,
     };
     use crate::graph::PlaneRole;
+    use crate::graph::nodes::document::ramp_fill::{RampShape, RampSpread, RampStop};
 
-    const CANVAS: [u32; 2] = [100, 80];
+    const CANVAS: [u32; 2] = [300, 80];
+    /// Wider than a span.
     const OUT: Rect = Rect {
         x: 3,
         y: 5,
-        width: 90,
+        width: 290,
         height: 70,
     };
 
@@ -873,7 +1002,7 @@ mod tests {
     fn case(next: &mut impl FnMut() -> f32, k: usize) -> Case {
         let knots = (0..3 + k % 5)
             .map(|_| {
-                let anchor = [next() * 120.0 - 10.0, next() * 100.0 - 10.0];
+                let anchor = [next() * 320.0 - 10.0, next() * 100.0 - 10.0];
                 let bulge = next() * 12.0;
                 Knot {
                     anchor,
@@ -934,14 +1063,42 @@ mod tests {
         }
     }
 
-    /// Layers laid by runs are each pixel covered, weighed and laid by itself.
+    /// Layers laid by runs and spans (paths, ramps and pictures, under clips
+    /// and masks, blended or not) are each pixel covered, weighed and laid by
+    /// itself.
     #[test]
     fn runs_lay_what_pixels_lay() {
         let mut next = dice(0x2545_f491_4f6c_dd1d);
+        // Stretches of 0, of 1 and of anything.
+        let mut stretched = |i: usize, run: usize| match (i / run) % 4 {
+            0 => 0.0,
+            1 | 2 => 1.0,
+            _ => next(),
+        };
         let mask = PlaneValue {
             rect: OUT,
-            data: (0..OUT.pixels()).map(|_| next()).collect(),
+            data: (0..OUT.pixels()).map(|i| stretched(i, 23)).collect(),
             role: PlaneRole::Coverage,
+        };
+        // A picture larger than what is laid, and one channel of it.
+        let whole = Rect::new(0, 0, CANVAS[0], CANVAS[1]);
+        let picture_alpha: Vec<f32> = (0..whole.pixels()).map(|i| stretched(i, 37)).collect();
+        let picture: Vec<f32> = (0..whole.pixels() * 3).map(|_| next()).collect();
+        let ramp = RampFill {
+            canvas: CANVAS,
+            to_ramp: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            shape: RampShape::Linear {
+                from: [40.0, 10.0],
+                to: [220.0, 60.0],
+            },
+            spread: RampSpread::Pad,
+            stops: [(0.0, 0.0), (0.4, 1.0), (1.0, 0.6)]
+                .map(|(position, alpha)| RampStop {
+                    position,
+                    colour: [position, 0.3, 1.0 - position],
+                    alpha,
+                })
+                .to_vec(),
         };
         let multiply = Blend {
             mode: BlendMode::Multiply,
@@ -977,25 +1134,38 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(k, c)| Layer {
-                    paint: Paint::Path {
-                        path: k,
-                        paint: if c.ramped {
-                            ResolvedPaint::Linear {
-                                stops: vec![
-                                    GradientStopPaint {
-                                        position: 0.0,
-                                        colour: c.paint,
-                                    },
-                                    GradientStopPaint {
-                                        position: 1.0,
-                                        colour: [0.1, 0.5, 0.9],
-                                    },
-                                ],
-                                start: [0.0, 0.0],
-                                end: [90.0, 60.0],
-                            }
-                        } else {
-                            ResolvedPaint::Solid(c.paint)
+                    paint: match (k + trial) % 10 {
+                        2 => Paint::Picture {
+                            rgb: &picture[..whole.pixels() * if k % 4 < 2 { 3 } else { 1 }],
+                            alpha: (trial % 3 != 0).then_some(&picture_alpha[..]),
+                            rect: whole,
+                            channels: if k % 4 < 2 { 3 } else { 1 },
+                        },
+                        6 => Paint::Ramp {
+                            ramp: &ramp,
+                            rows: [[1.0, 0.1, -3.0], [0.0, 1.0, 0.0]],
+                            proxy,
+                        },
+                        _ => Paint::Path {
+                            path: k,
+                            paint: if c.ramped {
+                                ResolvedPaint::Linear {
+                                    stops: vec![
+                                        GradientStopPaint {
+                                            position: 0.0,
+                                            colour: c.paint,
+                                        },
+                                        GradientStopPaint {
+                                            position: 1.0,
+                                            colour: [0.1, 0.5, 0.9],
+                                        },
+                                    ],
+                                    start: [0.0, 0.0],
+                                    end: [90.0, 60.0],
+                                }
+                            } else {
+                                ResolvedPaint::Solid(c.paint)
+                            },
                         },
                     },
                     clips: if c.clipped {
@@ -1025,10 +1195,6 @@ mod tests {
             let (mut want_rgb, mut want_alpha) = (rgb.clone(), alpha.clone());
             let mut written = 0;
             for layer in &layers {
-                let Paint::Path { path, paint } = &layer.paint else {
-                    panic!("only paths are laid here");
-                };
-                let cover = paths[*path].cover.get().expect("filed");
                 for (i, (px, ab)) in want_rgb
                     .as_chunks_mut::<3>()
                     .0
@@ -1038,13 +1204,37 @@ mod tests {
                 {
                     let x = OUT.x + (i % OUT.width as usize) as i64;
                     let y = OUT.y + (i / OUT.width as usize) as i64;
-                    let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                    let cov = one(cover, p);
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                    let c = paint.at(p);
-                    let mut s = layer.opacity * (cov * c[3]);
+                    let centre = [x as f64 + 0.5, y as f64 + 0.5];
+                    let p = proxy.point(centre);
+                    let (over, a) = match &layer.paint {
+                        Paint::Path { path, paint } => {
+                            let cov = one(paths[*path].cover.get().expect("filed"), p);
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            let c = paint.at(p);
+                            ([c[0], c[1], c[2]], cov * c[3])
+                        }
+                        Paint::Ramp { ramp, rows, proxy } => {
+                            let [r, g, b, a] = ramp.painter(*rows).at(proxy.point(centre));
+                            ([r, g, b], a)
+                        }
+                        Paint::Picture {
+                            rgb,
+                            alpha,
+                            rect,
+                            channels,
+                        } => {
+                            let k = (y - rect.y) as usize * rect.width as usize
+                                + (x - rect.x) as usize;
+                            let c = match channels {
+                                1 => [rgb[k]; 3],
+                                _ => [rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]],
+                            };
+                            (c, alpha.map_or(1.0, |a| a[k]))
+                        }
+                    };
+                    let mut s = layer.opacity * a;
                     for &m in &layer.clips {
                         s *= one(paths[m].cover.get().expect("filed"), p).max(0.0);
                     }
@@ -1054,7 +1244,6 @@ mod tests {
                     if s <= 0.0 {
                         continue;
                     }
-                    let over = [c[0], c[1], c[2]];
                     let bl = match layer.blend {
                         Some(plan) => grade_run::blended(plan, px, &over, 3, 1)
                             .expect("blended")

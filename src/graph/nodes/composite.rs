@@ -102,6 +102,70 @@ pub(crate) fn lay_over(px: &mut [f32], cs: &[f32], bl: &[f32], s: f32, ab: f32) 
     a_out
 }
 
+/// [`lay_over`] of `cs`, unblended (`bl` is `cs`), by `s` on a run of pixels of
+/// alpha `alpha`, every slice as long: eight lanes at a time, each the same
+/// operations in the same order, and eight laid whole on alphas of 0 or 1 are
+/// `cs` copied. Gives how many were laid (`s` not at or under 0) and whether
+/// each of those holds a finite colour and an alpha in `0..=1`.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn lay_over_run(
+    px: &mut [[f32; 3]],
+    alpha: &mut [f32],
+    cs: &[[f32; 3]],
+    s: &[f32],
+) -> (usize, bool) {
+    const LANES: usize = 8;
+    // Over an alpha of 0 or 1, opaque, the source-over is the colour to the
+    // bit, but for a -0.0.
+    let minus_zero = (-0.0f32).to_bits();
+    let sound_px = |px: &[f32; 3], a: f32| {
+        px.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)
+    };
+    let (mut laid, mut sound) = (0, true);
+    let (px, px_rest) = px.as_chunks_mut::<LANES>();
+    let (alpha, alpha_rest) = alpha.as_chunks_mut::<LANES>();
+    let (cs, cs_rest) = cs.as_chunks::<LANES>();
+    let (s, s_rest) = s.as_chunks::<LANES>();
+    for (((px, ab), cs), s) in px.iter_mut().zip(alpha).zip(cs).zip(s) {
+        if s.iter().all(|&s| s == 1.0)
+            && ab.iter().all(|&a| a == 0.0 || a == 1.0)
+            && cs
+                .as_flattened()
+                .iter()
+                .all(|v| v.is_finite() && v.to_bits() != minus_zero)
+        {
+            *px = *cs;
+            *ab = [1.0; LANES];
+            laid += LANES;
+            continue;
+        }
+        let skip: [bool; LANES] = std::array::from_fn(|i| s[i] <= 0.0);
+        let a_out: [f32; LANES] = std::array::from_fn(|i| s[i] + ab[i] * (1.0 - s[i]));
+        for c in 0..3 {
+            for i in 0..LANES {
+                let (s, ab, v) = (s[i], ab[i], px[i][c]);
+                let made =
+                    (s * (1.0 - ab) * cs[i][c] + s * ab * cs[i][c] + (1.0 - s) * ab * v) / a_out[i];
+                px[i][c] = if !skip[i] && a_out[i] > 0.0 { made } else { v };
+            }
+        }
+        for i in 0..LANES {
+            ab[i] = if skip[i] { ab[i] } else { a_out[i] };
+            laid += usize::from(!skip[i]);
+            sound &= skip[i] || sound_px(&px[i], ab[i]);
+        }
+    }
+    for (((px, ab), cs), &s) in px_rest.iter_mut().zip(alpha_rest).zip(cs_rest).zip(s_rest) {
+        if s <= 0.0 {
+            continue;
+        }
+        *ab = lay_over(px, cs, cs, s, *ab);
+        laid += 1;
+        sound &= sound_px(px, *ab);
+    }
+    (laid, sound)
+}
+
 /// The refusal of `under` and `over` whose channels do not go together.
 pub(crate) fn unlike_channels() -> PixlError {
     PixlError::invalid(

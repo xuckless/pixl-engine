@@ -3194,6 +3194,19 @@ impl ResolvedPaint {
         })
     }
 
+    /// Whether every sample of it is a finite colour of alpha 1. A pattern's
+    /// is whatever its tile holds.
+    pub(crate) fn sound(&self) -> bool {
+        let finite = |c: &[f32; 3]| c.iter().all(|v| v.is_finite());
+        match self {
+            ResolvedPaint::Solid(colour) => finite(colour),
+            ResolvedPaint::Linear { stops, .. } | ResolvedPaint::Radial { stops, .. } => {
+                stops.iter().all(|s| finite(&s.colour))
+            }
+            ResolvedPaint::Pattern { .. } => false,
+        }
+    }
+
     /// Straight-alpha colour at layer-space point `p` (alpha 1 except a
     /// pattern texel's own alpha).
     pub(crate) fn at(&self, p: [f64; 2]) -> [f32; 4] {
