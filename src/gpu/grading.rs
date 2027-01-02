@@ -45,17 +45,13 @@ struct Grading<'a, 'c> {
     shape: Shape,
     work: GpuWork,
     /// A `GradeOps`'s, with a render cache.
-    cuts: Option<Cuts<'c>>,
+    cuts: Option<Cuts>,
 }
 
 /// Where a `GradeOps` render with a cache stops to keep its picture between
 /// two ops, or to start from one kept there, as `Retouch` does between its
 /// steps.
-struct Cuts<'c> {
-    cache: &'c RenderCache,
-    /// The key of the picture before each op, and after the last: the input's,
-    /// the space and the ops before it.
-    before: Vec<NodeKey>,
+struct Cuts {
     /// The latest picture the cache holds, and the op it stands before.
     from: Option<(usize, Arc<Resident>)>,
     /// The op before which this render keeps its picture: the first that
@@ -63,10 +59,10 @@ struct Cuts<'c> {
     keep: Option<(usize, NodeKey)>,
 }
 
-impl<'c> Cuts<'c> {
+impl Cuts {
     /// `node`'s over `rect`; none without a cache. The ops asked for are kept
     /// for the next render to compare with.
-    fn of(node: &GradeOps, cx: &GpuCx<'c>, rect: Rect) -> Result<Option<Cuts<'c>>, PixlError> {
+    fn of(node: &GradeOps, cx: &GpuCx, rect: Rect) -> Result<Option<Cuts>, PixlError> {
         let Some((cache, under)) = cx.kept else {
             return Ok(None);
         };
@@ -86,13 +82,8 @@ impl<'c> Cuts<'c> {
         let done = from.as_ref().map_or(0, |(n, _)| *n);
         let keep = (same > done && same < node.ops.len()).then(|| (same, before[same]));
         let bytes = std::mem::size_of_val(before.as_slice());
-        cache.put_state(asked, Arc::new(before.clone()), bytes);
-        Ok(Some(Cuts {
-            cache,
-            before,
-            from,
-            keep,
-        }))
+        cache.put_state(asked, Arc::new(before), bytes);
+        Ok(Some(Cuts { from, keep }))
     }
 }
 
