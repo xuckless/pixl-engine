@@ -459,14 +459,18 @@ fn margin(largest: f64) -> f64 {
     1.0 / 16.0 + 32.0 * f64::from(f32::EPSILON) * largest
 }
 
+/// The largest of `from` and the coordinates of `points`, signs aside.
+fn greatest(from: f64, points: &[[f64; 2]]) -> f64 {
+    points
+        .as_flattened()
+        .iter()
+        .fold(from, |l, v| l.max(v.abs()))
+}
+
 /// Whether a subpath in `bounds`, whose segments change no coverage further
 /// than `reach` from them, can change a point of `area`.
 fn meets(bounds: Bounds, reach: f64, [first, last]: Bounds) -> bool {
-    let largest = [bounds[0], bounds[1], first, last]
-        .as_flattened()
-        .iter()
-        .fold(0.0f64, |l, v| l.max(v.abs()));
-    let r = reach + margin(largest);
+    let r = reach + margin(greatest(0.0, &[bounds[0], bounds[1], first, last]));
     (0..2).all(|axis| bounds[0][axis] - r <= last[axis] && bounds[1][axis] + r >= first[axis])
 }
 
@@ -565,11 +569,12 @@ impl Tiles {
 
     /// The lists over `grid`, its side doubled where they are too long, with
     /// room after them for the `tail` words [`Tiles::packed`] appends.
+    /// `largest` is the [`greatest`] coordinate of `edges`.
     fn of(
         grid: Grid,
         edges: &[Edge],
         groups: &[Group],
-        tail: usize,
+        (largest, tail): (f64, usize),
         work: (&Threads, Cancel),
         field: &str,
         scratch: &mut Scratch,
@@ -580,12 +585,7 @@ impl Tiles {
                 "more path segments than a GPU word counts",
             ));
         }
-        let largest = edges
-            .iter()
-            .flat_map(|e| e.pts.into_iter().flatten())
-            .chain(grid.area().into_iter().flatten())
-            .fold(0.0f64, |l, v| l.max(v.abs()));
-        let margin = margin(largest);
+        let margin = margin(greatest(largest, &grid.area()));
         // Of the tiles' own pixels, not the scale's: one octave, one answer.
         let [across, down] = grid.count.map(u64::from);
         let budget = (across * down)
@@ -1060,6 +1060,7 @@ impl Fill {
         edges.reserve(points);
         ops.clear();
         groups.clear();
+        let mut largest = 0.0;
         for comp in components(flats) {
             let first = edges.len();
             let op = flats[comp.start].op;
@@ -1069,9 +1070,12 @@ impl Fill {
                 if n >= 2 {
                     drawn = true;
                     if meets(f.bounds, reach, grid.area()) {
-                        edges.extend((0..n).map(|i| Edge {
-                            pts: [f.pts[i], f.pts[(i + 1) % n]],
-                            reach,
+                        // Each point to the next, then the last to the first.
+                        let sides = f.pts.windows(2).map(|w| [w[0], w[1]]);
+                        let sides = sides.chain([[f.pts[n - 1], f.pts[0]]]);
+                        edges.extend(sides.map(|pts| {
+                            largest = greatest(largest, &pts);
+                            Edge { pts, reach }
                         }));
                     }
                 }
@@ -1092,7 +1096,7 @@ impl Fill {
         // A group is a word, a segment four.
         let tail = groups.len() + 4 * edges.len();
         let work = (threads, cancel);
-        let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        let tiles = Tiles::of(grid, &edges, &groups, (largest, tail), work, field, scratch)?;
         scratch.groups = groups;
         Ok(Fill {
             edges,
@@ -1303,13 +1307,16 @@ impl<'a> Stroke<'a> {
         along.clear();
         along.reserve(points);
         groups.clear();
+        let mut largest = 0.0;
         for run in &runs {
             let first_edge = edges.len();
             let n = run.pts.len();
             let mut arc = 0.0;
             let counts = if run.closed {
                 for i in 0..n {
-                    let pts = [run.pts[i], run.pts[(i + 1) % n]];
+                    let next = if i + 1 == n { 0 } else { i + 1 };
+                    let pts = [run.pts[i], run.pts[next]];
+                    largest = greatest(largest, &pts);
                     edges.push(Edge {
                         pts,
                         reach: band + past,
@@ -1328,6 +1335,7 @@ impl<'a> Stroke<'a> {
                 Counts::Loop
             } else if n == 1 {
                 if run.caps != [LineCap::Butt; 2] {
+                    largest = greatest(largest, &run.pts);
                     edges.push(Edge {
                         pts: [run.pts[0]; 2],
                         reach: widest / 2.0 + past,
@@ -1355,6 +1363,7 @@ impl<'a> Stroke<'a> {
                         // A square cap's corner is two half widths out.
                         let half = if square { widest } else { widest / 2.0 };
                         let place = edges.len() as u32;
+                        largest = greatest(largest, &[w[0], w[1]]);
                         edges.push(Edge {
                             pts: [w[0], w[1]],
                             reach: half + past,
@@ -1381,7 +1390,7 @@ impl<'a> Stroke<'a> {
         // A run is five words, a segment nine.
         let tail = 5 * runs.len() + 9 * edges.len();
         let work = (threads, cancel);
-        let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        let tiles = Tiles::of(grid, &edges, &groups, (largest, tail), work, field, scratch)?;
         scratch.groups = groups;
         let side = (view.1[0] * view.1[1]).sqrt().recip();
         Ok(Stroke {
