@@ -1931,18 +1931,21 @@ the threads it is given, while renders run (a host calls it from a thread of
 its own once its first picture is up). A kernel that does not build is that
 render's error, kept: it would fail again.
 
-A scene's kernel (`ops/scene.wgsl`) has four builds, so a first picture of a
+A scene's kernel (`ops/scene.wgsl`) has six builds, so a first picture of a
 scene waits only for what it holds. The scene's own data picks one as the work
 is recorded (`OpSpec::build`):
 
 | Build | Holds |
 |---|---|
 | `Bare` | solid meshes and their lights |
-| `Untextured` | and see-through surfaces, shadows, environments |
-| `Lean` | and textures |
+| `SolidUntextured` | and shadows, environments |
+| `Untextured` | and see-through surfaces |
+| `SolidLean` | textures, shadows, environments; nothing see-through |
+| `Lean` | textures, shadows, environments, see-through surfaces |
 | `Whole` | and traced reflections, filters wider than bilinear |
 
-Each leaves out only what the scene cannot take. A scene always runs its own build, never
+Without see-through surfaces a sample is the nearest solid's fragment or what
+lies behind, with no walk of a blended list and nothing kept for one. Each leaves out only what the scene cannot take. A scene always runs its own build, never
 another that happens to be compiled: two builds may differ in a sample's last bit
 (700 of 17,000 samples by 1.2e-7 on an RTX 5060, none on an M2 Pro), and a picture may not depend on what was
 drawn before it.

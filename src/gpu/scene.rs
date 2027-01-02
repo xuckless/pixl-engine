@@ -223,6 +223,7 @@ fn fields(
         .u("wide", u32::from(scene.wide))
         .u("textured", u32::from(scene.textured))
         .u("effects", u32::from(scene.effects))
+        .u("blended", u32::from(scene.blended))
         .u("card", count)
         .u("records", records)
         .u("ids", planes.first)
