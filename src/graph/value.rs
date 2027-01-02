@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{Flat, VectorPath, flatten, outline_bytes};
 use crate::error::PixlError;
+use crate::par::{self, Threads};
 use crate::time::{Rational, Time};
 
 /// An integer pixel rectangle on the render's one canvas grid. It may lie
@@ -135,18 +136,63 @@ impl Rect {
 /// into `dst` (covering `dst_rect`); samples of `dst` outside `src_rect`
 /// are left as they are. The one crop/paste every node uses.
 pub fn copy_overlap(src: &[f32], src_rect: Rect, dst: &mut [f32], dst_rect: Rect, ch: usize) {
+    copy_overlap_on(src, src_rect, dst, dst_rect, ch, &Threads::Scoped(1));
+}
+
+/// [`copy_overlap`] on the caller's threads.
+pub(crate) fn copy_overlap_on(
+    src: &[f32],
+    src_rect: Rect,
+    dst: &mut [f32],
+    dst_rect: Rect,
+    ch: usize,
+    threads: &Threads,
+) {
+    overlap_rows(src_rect, dst, dst_rect, ch, threads, |row, at| {
+        row.copy_from_slice(&src[at..at + row.len()]);
+    });
+}
+
+/// `row` on the part of every row of `dst` (a buffer on `dst_rect`) that lies
+/// in `src_rect`, with where that part starts in a buffer on `src_rect`.
+fn overlap_rows(
+    src_rect: Rect,
+    dst: &mut [f32],
+    dst_rect: Rect,
+    ch: usize,
+    threads: &Threads,
+    row: impl Fn(&mut [f32], usize) + Sync,
+) {
     let o = src_rect.intersect(dst_rect);
     if o.is_empty() {
         return;
     }
-    let row = o.width as usize * ch;
-    for y in o.y..o.bottom() {
-        let s = ((y - src_rect.y) as usize * src_rect.width as usize + (o.x - src_rect.x) as usize)
-            * ch;
-        let d = ((y - dst_rect.y) as usize * dst_rect.width as usize + (o.x - dst_rect.x) as usize)
-            * ch;
-        dst[d..d + row].copy_from_slice(&src[s..s + row]);
-    }
+    let line = dst_rect.width as usize * ch;
+    let len = o.width as usize * ch;
+    let left = (o.x - dst_rect.x) as usize * ch;
+    par::for_each_run_min(dst, line, par::min_rows(len), threads, |first, run| {
+        for (k, whole) in run.chunks_exact_mut(line).enumerate() {
+            let y = dst_rect.y + (first + k) as i64;
+            if y >= o.y && y < o.bottom() {
+                let at = (y - src_rect.y) as usize * src_rect.width as usize
+                    + (o.x - src_rect.x) as usize;
+                row(&mut whole[left..left + len], at * ch);
+            }
+        }
+    });
+}
+
+/// `src` copied, on the caller's threads.
+pub(crate) fn copy_on(src: &[f32], threads: &Threads) -> Vec<f32> {
+    let mut out = vec![0f32; src.len()];
+    par::for_each_run_min(
+        &mut out,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| run.copy_from_slice(&src[first..first + run.len()]),
+    );
+    out
 }
 
 /// The type of a port and of the value on its edge. The plan checks every
@@ -470,6 +516,14 @@ impl Pixels {
         self.len() == 0
     }
 
+    /// A copy of these samples, host memory copied on the caller's threads.
+    pub(crate) fn copied(&self, threads: &Threads) -> Pixels {
+        match self {
+            Pixels::Cpu(v) => Pixels::Cpu(copy_on(v, threads)),
+            Pixels::Gpu(g) => Pixels::Gpu(g.clone()),
+        }
+    }
+
     /// The samples, on the CPU.
     pub fn cpu(&self) -> Result<&[f32], PixlError> {
         match self {
@@ -577,23 +631,31 @@ impl ImageValue {
     /// outside it. Alpha is kept absent only when the image had none and
     /// `rect` lies inside it. The same `Arc` when `rect` is its own.
     pub fn cut(this: &Arc<ImageValue>, rect: Rect) -> Result<Arc<ImageValue>, PixlError> {
+        ImageValue::cut_on(this, rect, &Threads::Scoped(1))
+    }
+
+    /// [`Self::cut`] on the caller's threads.
+    pub(crate) fn cut_on(
+        this: &Arc<ImageValue>,
+        rect: Rect,
+        threads: &Threads,
+    ) -> Result<Arc<ImageValue>, PixlError> {
         if rect == this.rect {
             return Ok(this.clone());
         }
         let ch = this.channels as usize;
         let mut rgb = vec![0f32; rect.pixels() * ch];
-        copy_overlap(this.rgb.cpu()?, this.rect, &mut rgb, rect, ch);
+        copy_overlap_on(this.rgb.cpu()?, this.rect, &mut rgb, rect, ch, threads);
         let inside = rect.intersect(this.rect) == rect;
         let alpha = match (&this.alpha, inside) {
             (None, true) => None,
             (a, _) => {
                 let mut out = vec![0f32; rect.pixels()];
                 match a {
-                    Some(a) => copy_overlap(a.cpu()?, this.rect, &mut out, rect, 1),
-                    None => {
-                        let ones = vec![1f32; this.rect.pixels()];
-                        copy_overlap(&ones, this.rect, &mut out, rect, 1);
-                    }
+                    Some(a) => copy_overlap_on(a.cpu()?, this.rect, &mut out, rect, 1, threads),
+                    None => overlap_rows(this.rect, &mut out, rect, 1, threads, |row, _| {
+                        row.fill(1.0);
+                    }),
                 }
                 Some(Pixels::Cpu(out))
             }
@@ -1195,6 +1257,39 @@ pub enum DepthOfField {
 mod tests {
     use super::*;
     use crate::document::{FillRule, Knot, PathOp, Subpath};
+
+    /// A cut on several threads, over a rectangle partly outside an opaque
+    /// picture: each pixel is the picture's where it lies and clear where not.
+    #[test]
+    fn a_cut_on_many_threads_is_the_overlap_and_zeros() {
+        let have = Rect::new(-3, 2, 200, 150);
+        let colour = ColourState {
+            headroom_nits: None,
+            referred: Referred::Display,
+            unbounded: false,
+        };
+        let rgb: Vec<f32> = (0..have.pixels() * 3).map(|i| i as f32).collect();
+        let img = Arc::new(ImageValue::new(have, 3, Pixels::Cpu(rgb), None, colour));
+        let want = Rect::new(5, -4, 220, 130);
+        let cut = ImageValue::cut_on(&img, want, &Threads::Scoped(7)).unwrap();
+        let (rgb, alpha) = (
+            cut.rgb.cpu().unwrap(),
+            cut.alpha.as_ref().unwrap().cpu().unwrap(),
+        );
+        for k in 0..want.pixels() {
+            let x = want.x + (k % 220) as i64;
+            let y = want.y + (k / 220) as i64;
+            let inside = (-3..197).contains(&x) && (2..152).contains(&y);
+            assert_eq!(alpha[k], if inside { 1.0 } else { 0.0 });
+            for c in 0..3 {
+                let at = match inside {
+                    true => (((y - 2) * 200 + x + 3) * 3 + c as i64) as f32,
+                    false => 0.0,
+                };
+                assert_eq!(rgb[k * 3 + c], at);
+            }
+        }
+    }
 
     /// A square of 10 px sides: each side is flattened into 5 chords, and the
     /// value is charged for them before they are made.

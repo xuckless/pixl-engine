@@ -103,8 +103,7 @@ impl Flat<'_> {
                     })
                     .collect();
                 let own: Vec<f32> = here.iter().flat_map(|k| of(*k).rgb).collect();
-                let weights: Vec<f32> = here.iter().map(|k| of(*k).alpha).collect();
-                let (mixed, _) = grade_run::blended(plan, &behind, &own, 3, &weights, 1)?;
+                let mixed = grade_run::blended(plan, &behind, &own, 3, 1)?;
                 for (k, mixed) in here.iter().zip(mixed.as_chunks::<3>().0) {
                     let f = of(*k);
                     let ab = over[*k][3];

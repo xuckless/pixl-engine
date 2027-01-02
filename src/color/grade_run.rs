@@ -8,6 +8,7 @@
 //! second copy of the image except the qualifier's mask plane and the
 //! denoiser's four working planes ([`super::denoise`]).
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use crate::cancel::Cancel;
@@ -2447,18 +2448,16 @@ pub(crate) fn dissolved(w: f32, k: usize, (frame_w, buf_w, ox, oy): (u32, u32, u
 /// `B = blend.mode(backdrop, source)` per channel, computed in the blend's
 /// space and returned in the working space — what an overlay composites
 /// with. A display-range mode in an SDR encoded space clamps its inputs into
-/// `0..=1` as a layer's does, and counts the clamped samples of the pixels
-/// whose `weight` is above 0. `Normal` is the source itself.
-pub(crate) fn blended(
+/// `0..=1` as a layer's does. `Normal` is the source itself, borrowed.
+pub(crate) fn blended<'a>(
     blend: &BlendPlan,
     backdrop: &[f32],
-    source: &[f32],
+    source: &'a [f32],
     channels: u8,
-    weights: &[f32],
     threads: usize,
-) -> Result<(Vec<f32>, u64), PixlError> {
+) -> Result<Cow<'a, [f32]>, PixlError> {
     if blend.mode == BlendMode::Normal {
-        return Ok((source.to_vec(), 0));
+        return Ok(Cow::Borrowed(source));
     }
     let ch = channels as usize;
     let mut a = backdrop.to_vec();
@@ -2466,26 +2465,18 @@ pub(crate) fn blended(
     to_blend_space(&mut a, channels, blend, threads)?;
     to_blend_space(&mut b, channels, blend, threads)?;
     let (mode, clamp, a) = (blend.mode, blend.clamp_inputs, &a);
-    let clamped: u64 = par::map_runs(&mut b, ch, threads, |first, run| {
-        let mut clamped = 0u64;
+    par::for_each_run(&mut b, ch, threads, |first, run| {
         for (i, px) in run.chunks_exact_mut(ch).enumerate() {
             let k = first + i;
-            let reached = weights[k] > 0.0;
             if mode.is_nonseparable() {
                 // plan_blend refused this mode on one channel.
                 let ain = [a[k * ch], a[k * ch + 1], a[k * ch + 2]];
                 let bin = [px[0], px[1], px[2]];
                 let (x, y) = if clamp {
-                    let (x, y) = (
+                    (
                         ain.map(|v| v.clamp(0.0, 1.0)),
                         bin.map(|v| v.clamp(0.0, 1.0)),
-                    );
-                    if reached {
-                        clamped += (0..3)
-                            .map(|c| u64::from(x[c] != ain[c]) + u64::from(y[c] != bin[c]))
-                            .sum::<u64>();
-                    }
-                    (x, y)
+                    )
                 } else {
                     (ain, bin)
                 };
@@ -2493,11 +2484,7 @@ pub(crate) fn blended(
             } else {
                 for (c, &a0) in px.iter_mut().zip(&a[k * ch..(k + 1) * ch]) {
                     let (x, y) = if clamp {
-                        let (x, y) = (a0.clamp(0.0, 1.0), c.clamp(0.0, 1.0));
-                        if reached {
-                            clamped += u64::from(x != a0) + u64::from(y != *c);
-                        }
-                        (x, y)
+                        (a0.clamp(0.0, 1.0), c.clamp(0.0, 1.0))
                     } else {
                         (a0, *c)
                     };
@@ -2505,12 +2492,9 @@ pub(crate) fn blended(
                 }
             }
         }
-        clamped
-    })
-    .into_iter()
-    .sum();
+    });
     from_blend_space(&mut b, channels, blend, threads)?;
-    Ok((b, clamped))
+    Ok(Cow::Owned(b))
 }
 
 fn to_blend_space(
@@ -3138,7 +3122,7 @@ fn run_ops(
                 // A keyed mask moves them from the working space into its
                 // own, so it is shown them out of the stage's.
                 let mask_field = format!("{path}.mask");
-                let mut seen = std::borrow::Cow::Borrowed(buf.as_slice());
+                let mut seen = Cow::Borrowed(buf.as_slice());
                 if mask.reads_picture() && stage.space_moves() {
                     leave_stage(stage, seen.to_mut(), channels, threads)?;
                 }

@@ -3148,40 +3148,45 @@ pub(crate) fn warp_displacement(warp: &WarpGrid, rect: [f64; 4], p: [f64; 2]) ->
     [mix(0), mix(1)]
 }
 
+impl LiquifyDab {
+    /// The dab's centre and radius in layer pixels, on the box `rect`
+    /// (`[x0, y0, x1, y1]`).
+    pub(crate) fn circle(&self, [x0, y0, x1, y1]: [f64; 4]) -> ([f64; 2], f64) {
+        let (bw, bh) = (x1 - x0, y1 - y0);
+        let c = [x0 + f64::from(self.x) * bw, y0 + f64::from(self.y) * bh];
+        (c, f64::from(self.radius) * bw.min(bh))
+    }
+}
+
 /// The summed liquify displacement at `p` (see [`LiquifyDab`]), clamped in
-/// magnitude to the content box's diagonal.
+/// magnitude to the content box's diagonal. `dabs` are in stroke order, and
+/// hold at least those that reach `p`.
 pub(crate) fn liquify_displacement(
     p: [f64; 2],
     content: &Content,
-    liquify: &[LiquifyStroke],
+    dabs: &[&LiquifyDab],
 ) -> [f64; 2] {
-    if liquify.is_empty() || content.is_empty() {
+    if content.is_empty() {
         return [0.0, 0.0];
     }
-    let [x0, y0, x1, y1] = content.rect();
+    let rect = content.rect();
+    let [x0, y0, x1, y1] = rect;
     let (bw, bh) = (x1 - x0, y1 - y0);
-    let shorter = bw.min(bh);
-    if shorter <= 0.0 {
-        return [0.0, 0.0];
-    }
     let mut acc = [0.0f64; 2];
-    for st in liquify {
-        for d in &st.dabs {
-            let c = [x0 + f64::from(d.x) * bw, y0 + f64::from(d.y) * bh];
-            let r = f64::from(d.radius) * shorter;
-            if r <= 0.0 {
-                continue;
-            }
-            let dist = (p[0] - c[0]).hypot(p[1] - c[1]);
-            if dist >= r {
-                continue;
-            }
-            let rho = dist / r;
-            let u = (1.0 - rho).clamp(0.0, 1.0);
-            let influence = u * u * (3.0 - 2.0 * u);
-            acc[0] += f64::from(d.push[0]) * influence;
-            acc[1] += f64::from(d.push[1]) * influence;
+    for d in dabs {
+        let (c, r) = d.circle(rect);
+        if r <= 0.0 {
+            continue;
         }
+        let dist = (p[0] - c[0]).hypot(p[1] - c[1]);
+        if dist >= r {
+            continue;
+        }
+        let rho = dist / r;
+        let u = (1.0 - rho).clamp(0.0, 1.0);
+        let influence = u * u * (3.0 - 2.0 * u);
+        acc[0] += f64::from(d.push[0]) * influence;
+        acc[1] += f64::from(d.push[1]) * influence;
     }
     let mag = acc[0].hypot(acc[1]);
     let diag = bw.hypot(bh);

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
@@ -54,13 +55,18 @@ impl Op for SetAlpha {
             return Err(PixlError::invariant(&cx.field, "no image"));
         };
         cx.cancel.check(&cx.field)?;
-        let img = ImageValue::cut(img, rect)?;
+        let img = ImageValue::cut_on(img, rect, &cx.threads)?;
         let alpha = inputs
             .plane(1)
-            .map(|p| Pixels::Cpu(PlaneValue::cut(p, rect).data.clone()));
+            .map(|p| Pixels::Cpu(copy_on(&PlaneValue::cut(p, rect).data, &cx.threads)));
         Ok(Value::Image(Arc::new(ImageValue {
+            rect: img.rect,
+            channels: img.channels,
+            rgb: img.rgb.copied(&cx.threads),
             alpha,
-            ..(*img).clone()
+            colour: img.colour,
+            planes: img.planes,
+            primaries: img.primaries,
         })))
     }
 }

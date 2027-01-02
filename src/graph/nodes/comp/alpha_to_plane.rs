@@ -47,7 +47,7 @@ impl Op for AlphaToPlane {
             return Err(PixlError::invariant(&cx.field, "no image"));
         };
         cx.cancel.check(&cx.field)?;
-        let img = ImageValue::cut(img, rect)?;
+        let img = ImageValue::cut_on(img, rect, &cx.threads)?;
         let data = match &img.alpha {
             Some(a) => a.cpu()?.to_vec(),
             None => vec![1.0; rect.pixels()],

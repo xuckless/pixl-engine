@@ -52,7 +52,7 @@ impl Op for LumaToPlane {
         let (Some(img), Some(rect)) = (inputs.image(0), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no image"));
         };
-        let img = ImageValue::cut(img, rect)?;
+        let img = ImageValue::cut_on(img, rect, &cx.threads)?;
         let rgb = img.rgb.cpu()?;
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let w = pixlrgb::luma();

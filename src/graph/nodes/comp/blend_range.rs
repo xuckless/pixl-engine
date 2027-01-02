@@ -98,23 +98,28 @@ impl Op for BlendRange {
             return Err(PixlError::invalid("inputs", "the image must be RGB"));
         }
         cx.cancel.check(&cx.field)?;
-        let img = ImageValue::cut(img, rect)?;
+        let img = ImageValue::cut_on(img, rect, &cx.threads)?;
         let mut encoded = img.rgb.cpu()?.to_vec();
         SpaceMove::into_named(&self.space, 3, RenderingIntent::RelativeColorimetric, false)?
             .apply(&mut encoded, cx.threads.workers())?;
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let w = self.weights;
-        let data = encoded
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(k, c)| {
-                let v = w[0] * c[0] + w[1] * c[1] + w[2] * c[2];
-                let a = alpha.map_or(1.0, |a| a[k]);
-                (1.0 + a * (self.shown(v) - 1.0)).clamp(0.0, 1.0)
-            })
-            .collect();
+        let mut data = vec![0f32; rect.pixels()];
+        par::for_each_run_min(
+            &mut data,
+            1,
+            par::MIN_UNITS_PER_RUN,
+            &cx.threads,
+            |first, run| {
+                for (i, v) in run.iter_mut().enumerate() {
+                    let k = first + i;
+                    let c = &encoded[k * 3..k * 3 + 3];
+                    let y = w[0] * c[0] + w[1] * c[1] + w[2] * c[2];
+                    let a = alpha.map_or(1.0, |a| a[k]);
+                    *v = (1.0 + a * (self.shown(y) - 1.0)).clamp(0.0, 1.0);
+                }
+            },
+        );
         cx.cancel.check(&cx.field)?;
         Ok(Value::Plane(Arc::new(PlaneValue {
             rect,

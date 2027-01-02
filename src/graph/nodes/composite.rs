@@ -24,7 +24,7 @@ use super::grade_ops::hdr_scale;
 use crate::color::grade::{Blend, BlendMode, dissolve_fraction};
 use crate::color::grade_run;
 use crate::error::PixlError;
-use crate::graph::value::copy_overlap;
+use crate::graph::value::{copy_on, copy_overlap_on};
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue,
     PortSpec, Reach, Rect, Stated, Value, ValueType,
@@ -227,7 +227,7 @@ impl Op for Composite {
         let mask = coverage(inputs, out)?;
         let n = out.pixels();
         let ch_n = ch as usize;
-        let over = ImageValue::cut(over, out)?;
+        let over = ImageValue::cut_on(over, out, &cx.threads)?;
         // A grey over, expanded to the colour output's three channels.
         let expanded: Vec<f32>;
         let src: &[f32] = if over.channels == 1 && ch == 3 {
@@ -236,48 +236,57 @@ impl Op for Composite {
         } else {
             over.rgb.cpu()?
         };
-        let mut weights = vec![self.opacity; n];
-        if let Some(a) = &over.alpha {
-            for (w, a) in weights.iter_mut().zip(a.cpu()?) {
-                *w *= a;
+        let over_alpha = over.alpha.as_ref().map(Pixels::cpu).transpose()?;
+        let mask = mask.as_ref().map(|m| m.data.as_slice());
+        let dissolve = match self.blend.mode == BlendMode::Dissolve {
+            true => Some(
+                cx.plan
+                    .extent
+                    .ok_or_else(|| PixlError::invariant(&cx.field, "no frame to dissolve in"))?,
+            ),
+            false => None,
+        };
+        // Pixel `k`'s `s`.
+        let weight = |k: usize| {
+            let mut w = self.opacity;
+            if let Some(a) = over_alpha {
+                w *= a[k];
             }
-        }
-        if let Some(m) = &mask {
-            for (w, m) in weights.iter_mut().zip(&m.data) {
-                *w *= m;
+            if let Some(m) = mask {
+                w *= m[k];
             }
-        }
-        if self.blend.mode == BlendMode::Dissolve {
-            let Some(frame) = cx.plan.extent else {
-                return Err(PixlError::invariant(&cx.field, "no frame to dissolve in"));
-            };
-            for (k, w) in weights.iter_mut().enumerate() {
+            match dissolve {
                 // A fraction only where `over` is, inside the frame: a step of
                 // a stack is made past it, where `w` is 0.
-                if *w > 0.0 && *w < 1.0 {
+                Some(frame) if w > 0.0 && w < 1.0 => {
                     let x = (k as u64 % u64::from(out.width)) as i64;
                     let y = (k as u64 / u64::from(out.width)) as i64;
                     let at = (out.y + y - frame.y) as u64 * u64::from(frame.width);
                     let at = at + (out.x + x - frame.x) as u64;
-                    *w = if dissolve_fraction(at) < *w { 1.0 } else { 0.0 };
+                    if dissolve_fraction(at) < w {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 }
+                _ => w,
             }
-        }
-        let (mut rgb, ab) = match under {
-            Some(u) => {
-                let u = ImageValue::cut(u, out)?;
-                let ab = match &u.alpha {
-                    Some(a) => a.cpu()?.to_vec(),
-                    None => vec![1.0; n],
-                };
-                (u.rgb.cpu()?.to_vec(), ab)
-            }
-            None => (vec![0.0; n * ch_n], vec![0.0; n]),
+        };
+        let below = under
+            .map(|u| ImageValue::cut_on(u, out, &cx.threads))
+            .transpose()?;
+        // `ab` is the under's alpha, or `bare` where it has no plane.
+        let (mut rgb, ab, bare) = match &below {
+            Some(u) => (
+                copy_on(u.rgb.cpu()?, &cx.threads),
+                u.alpha.as_ref().map(Pixels::cpu).transpose()?,
+                1.0,
+            ),
+            None => (vec![0.0; n * ch_n], None, 0.0),
         };
         let plan = grade_run::plan_blend(&self.blend, "blend", ch == 1, hdr_scale(&colour))?;
-        let (blended, _) =
-            grade_run::blended(&plan, &rgb, src, ch, &weights, cx.threads.workers())?;
-        let (w, ab, b) = (&weights, &ab, &blended);
+        let blended = grade_run::blended(&plan, &rgb, src, ch, cx.threads.workers())?;
+        let b: &[f32] = &blended;
         let alpha: Vec<f32> = par::map_runs_min(
             &mut rgb,
             ch_n,
@@ -287,7 +296,7 @@ impl Op for Composite {
                 let mut a_run = Vec::with_capacity(run.len() / ch_n);
                 for (i, px) in run.chunks_exact_mut(ch_n).enumerate() {
                     let k = first + i;
-                    let (s, ab) = (w[k], ab[k]);
+                    let (s, ab) = (weight(k), ab.map_or(bare, |a| a[k]));
                     if s <= 0.0 {
                         a_run.push(ab);
                         continue;
@@ -305,19 +314,17 @@ impl Op for Composite {
                 a_run
             },
         )
-        .into_iter()
-        .flatten()
-        .collect();
+        .concat();
         let (rgb, alpha) = match under {
             Some(u) if out != whole => {
-                let u = ImageValue::cut(u, whole)?;
-                let mut all = u.rgb.cpu()?.to_vec();
-                copy_overlap(&rgb, out, &mut all, whole, ch_n);
+                let u = ImageValue::cut_on(u, whole, &cx.threads)?;
+                let mut all = copy_on(u.rgb.cpu()?, &cx.threads);
+                copy_overlap_on(&rgb, out, &mut all, whole, ch_n, &cx.threads);
                 let mut all_alpha = match &u.alpha {
-                    Some(a) => a.cpu()?.to_vec(),
+                    Some(a) => copy_on(a.cpu()?, &cx.threads),
                     None => vec![1.0; whole.pixels()],
                 };
-                copy_overlap(&alpha, out, &mut all_alpha, whole, 1);
+                copy_overlap_on(&alpha, out, &mut all_alpha, whole, 1, &cx.threads);
                 (all, all_alpha)
             }
             _ => (rgb, alpha),
@@ -389,7 +396,8 @@ impl Op for LayerMix {
                 "under and over have different channel counts; make both grey or both RGB",
             ));
         }
-        let (under, over) = (ImageValue::cut(under, out)?, ImageValue::cut(over, out)?);
+        let under = ImageValue::cut_on(under, out, &cx.threads)?;
+        let over = ImageValue::cut_on(over, out, &cx.threads)?;
         let mask = coverage(inputs, out)?;
         let plan = grade_run::plan_blend(
             &self.blend,
@@ -397,7 +405,7 @@ impl Op for LayerMix {
             under.channels == 1,
             hdr_scale(&under.colour),
         )?;
-        let mut rgb = over.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(over.rgb.cpu()?, &cx.threads);
         grade_run::composite(
             &mut rgb,
             under.rgb.cpu()?,
@@ -417,7 +425,7 @@ impl Op for LayerMix {
             out,
             under.channels,
             Pixels::Cpu(rgb),
-            under.alpha.clone(),
+            under.alpha.as_ref().map(|a| a.copied(&cx.threads)),
             under.colour,
         ))))
     }

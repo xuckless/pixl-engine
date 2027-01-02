@@ -204,7 +204,7 @@ impl Op for Retouch {
                 format!("the steps need {need:?}, the input covers {:?}", img.rect),
             ));
         }
-        let img = ImageValue::cut(img, needed)?;
+        let img = ImageValue::cut_on(img, needed, &cx.threads)?;
         let Resume { from, keep } = self.resume::<ImageValue>(
             cx.cache.zip(cx.under),
             &cx.plan,
@@ -270,7 +270,7 @@ impl Op for Retouch {
             img.rect,
             img.channels,
             Pixels::Cpu(rgb),
-            img.alpha.clone(),
+            img.alpha.as_ref().map(|a| a.copied(&cx.threads)),
             img.colour,
         ));
         Ok(Value::Image(ImageValue::cut(&whole, out)?))
