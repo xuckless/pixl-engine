@@ -3,9 +3,9 @@
 //! [`Bloom`].
 //!
 //! The kernel is three exact box means of radius `r` in a row
-//! ([`crate::color::detail::box_mean`]: the clipped `(2r + 1)²` mean summed
-//! on a fixed-point grid), a Gaussian of standard deviation `√(r(r + 1))`
-//! to within the box shape. Each pass is the exact mean of its taps, so a
+//! ([`crate::color::detail::box_means`]: the clipped `(2r + 1)²` mean summed
+//! on a fixed-point grid, the three in one walk), a Gaussian of standard
+//! deviation `√(r(r + 1))` to within the box shape. Each pass is the exact mean of its taps, so a
 //! pixel's glow is a function of the `3r` pixels around it alone: the same
 //! at any thread count, and the same in a region whose margin covers `3r`
 //! as in the full frame (the clipped mean at the frame's own edge is the
@@ -21,7 +21,7 @@
 //! pipeline with headroom. Each op returns before it allocates at its
 //! identity, and a sample whose addend is 0 keeps its bits.
 
-use crate::color::detail::box_mean;
+use crate::color::detail::box_means;
 use crate::color::effects::smoothstep;
 use crate::color::grade::{Bloom, BloomSource, Halation};
 use crate::error::PixlError;
@@ -51,12 +51,10 @@ pub(crate) fn bloom_reach(b: &Bloom, shorter: u32) -> usize {
     reach(box_radius(b.radius, shorter))
 }
 
-/// `plane` spread by three box means of radius `r`, in place, through
-/// `scratch` (the plane's size).
-fn spread(plane: &mut [f32], scratch: &mut [f32], w: usize, h: usize, r: usize, threads: usize) {
-    for _ in 0..3 {
-        box_mean(plane, scratch, w, h, r, threads);
-    }
+/// `plane` spread by three box means of radius `r`, into `out` (the plane's
+/// size).
+fn spread(plane: &[f32], out: &mut [f32], w: usize, h: usize, r: usize, threads: usize) {
+    box_means(plane, out, w, h, r, 3, threads);
 }
 
 /// Halation — the maths is stated on [`Halation`]. `colour` is the glow's
@@ -98,11 +96,11 @@ pub fn halation(
             }
         });
     }
-    let mut scratch = vec![0f32; w * h];
-    spread(&mut e, &mut scratch, w, h, r, threads);
-    drop(scratch);
+    let mut glow = vec![0f32; w * h];
+    spread(&e, &mut glow, w, h, r, threads);
+    drop(e);
 
-    let g = &e;
+    let g = &glow;
     let lit: u64 = crate::par::map_runs(buf, ch, threads, |first, run| {
         let mut lit = 0u64;
         for (k, px) in run.chunks_exact_mut(ch).enumerate() {
@@ -173,7 +171,7 @@ pub fn bloom(
     let keep = 1.0 - op.amount;
 
     let mut plane = vec![0f32; w * h];
-    let mut scratch = vec![0f32; w * h];
+    let mut glow = vec![0f32; w * h];
     for c in 0..ch {
         {
             let src: &[f32] = buf;
@@ -190,9 +188,9 @@ pub fn bloom(
                 }
             });
         }
-        spread(&mut plane, &mut scratch, w, h, r, threads);
+        spread(&plane, &mut glow, w, h, r, threads);
         let a = op.amount * colour[c];
-        let b = &plane;
+        let b = &glow;
         crate::par::for_each_run(buf, ch, threads, |first, run| {
             for (i, px) in run.chunks_exact_mut(ch).enumerate() {
                 let v = &mut px[c];
@@ -346,6 +344,28 @@ mod tests {
         assert_eq!(box_radius(0.02, 500), 10);
         assert_eq!(box_radius(0.001, 100), 1, "never below one pixel");
         assert_eq!(reach(10), 30);
+    }
+
+    /// [`spread`] is three [`crate::color::detail::box_mean`]s, on planes it
+    /// cuts into runs and on ones narrower than its window.
+    #[test]
+    fn the_spread_is_three_box_means() {
+        for (w, h) in [(1usize, 9usize), (9, 1), (160, 300)] {
+            let mut src: Vec<f32> = scene(w, h).into_iter().step_by(3).collect();
+            src[w * h / 3] = f32::INFINITY;
+            for r in [1usize, 11, 400] {
+                let mut want = src.clone();
+                let mut scratch = vec![0f32; w * h];
+                for _ in 0..3 {
+                    crate::color::detail::box_mean(&mut want, &mut scratch, w, h, r, 1);
+                }
+                for threads in [1, 3, 8] {
+                    let mut got = vec![0f32; w * h];
+                    spread(&src, &mut got, w, h, r, threads);
+                    assert_eq!(bits(&got), bits(&want), "{w}x{h} r {r} threads {threads}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -393,8 +393,8 @@ field path, `grade.layers[L].stages[S].ops[O]`;
 `gpu::tests::the_looks_are_refused_on_the_gpu_by_the_ops_field`).
 
 **`GradeOp::Halation`** (E41) and **`GradeOp::Bloom`** (E42), one kernel
-(`src/color/glow.rs`): three exact box means of radius `r` (`detail::box_mean`,
-fixed point), `r = max(1, round(√(σ² + ¼) − ½))` for `σ = radius × the
+(`src/color/glow.rs`): three exact box means of radius `r` (`detail::box_means`,
+fixed point, the three in one walk), `r = max(1, round(√(σ² + ¼) − ½))` for `σ = radius × the
 frame's shorter side` — the `r` whose `√(r(r + 1))` is nearest `σ`.
 - Halation: `e = smoothstep(threshold, threshold + softness, l) × max(L, 0)`
   (one plane), `v_c += amount × c_c × B³(e)`, `c` the caller's colour moved
@@ -632,6 +632,16 @@ comes out at 203.0 / 406.1 / 382.5.
 once to `f32`, so a mean is a function of its taps alone (an `f64` running sum carries a passed highlight's rounding into dim means). Every caller uses it:
 the guided filters, `segment`'s Guided planes, JPEG `LumaGuided`. `BOX_F64`
 (`cfg(test)`) keeps the `f64` sums as the reference.
+
+**A chain of box means is one walk** (`detail::box_walk`): local contrast's
+guided filter, bloom and halation's three boxes and the mask's feather read
+their plane once. Each thread's run of rows goes row by row through the rows
+pass, the running column sums and the step between two means, holding
+`2r + 1` rows a pass; it also walks the `r` rows a pass beyond each end of
+its run. Those rows are the walk's only memory besides the output, kept
+within 512 MiB over all runs (one run may need more, and then it is the only
+one). The sums are the same integers, so the bytes are those of one plane a
+pass.
 
 Tests: `tests/grading.rs` (a swapping LUT swaps, an identity LUT within a code,
 a blue key leaves skin alone, grade and conversion compose in order, a 16-bit
