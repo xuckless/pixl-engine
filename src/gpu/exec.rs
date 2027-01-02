@@ -23,7 +23,7 @@ use super::kernels::{
     frame_pack_fields,
 };
 use super::spec::{
-    CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, MOVED, PATHS, ParityClass, Template,
+    CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, MOVED, PATCH, PATHS, ParityClass, Template,
 };
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::cancel::Cancel;
@@ -587,28 +587,26 @@ impl Direct {
     }
 }
 
-/// The picture on `rect` of `strips` where they lie and of `held` elsewhere,
-/// which together cover it, in a buffer of its own, tagged as the strips are
-/// (the newer render). Submitted; nothing waits, and nothing is checked again.
+/// The picture on `rect` of `held` where that lies and of `strips` where they
+/// do (over it), which together cover it. In `held`'s own buffer where that is
+/// the same picture but for the one strip and nothing else has it, so nobody
+/// can see it change; else in a new one. Submitted; nothing waits, and nothing
+/// is checked again.
 pub(crate) fn moved(
     session: &Arc<GpuSession>,
-    held: &Resident,
+    held: Resident,
     strips: &[Resident],
     rect: Rect,
 ) -> Result<Resident, PixlError> {
-    let mut sources = [Some(held), None, None];
-    for (to, strip) in sources[1..].iter_mut().zip(strips) {
-        *to = Some(strip);
-    }
     // An alpha plane where any of them has one.
-    let mut layout = strips.first().unwrap_or(held).shape.layout;
+    let mut layout = strips.first().unwrap_or(&held).shape.layout;
     if let Layout::Image { alpha, .. } = &mut layout {
         *alpha |=
             held.shape.layout.has_alpha() || strips.iter().any(|s| s.shape.layout.has_alpha());
     }
     if strips
         .iter()
-        .chain([held])
+        .chain([&held])
         .any(|s| s.shape.layout.channels() != layout.channels())
     {
         return Err(PixlError::invariant(
@@ -617,7 +615,33 @@ pub(crate) fn moved(
         ));
     }
     let mut direct = Direct::new(session)?;
-    let out = direct.value(Shape { rect, layout }, "moved")?;
+    let shape = Shape { rect, layout };
+    if let [part] = strips
+        && held.shape.rect == rect
+        && held.shape.layout.has_alpha() == layout.has_alpha()
+        && Arc::strong_count(&held.buffer) == 1
+    {
+        let out = Resident {
+            buffer: held.buffer,
+            shape,
+        };
+        direct.run(Run {
+            spec: &PATCH,
+            threads: part.shape.rect.pixels() as u32,
+            dst: &out,
+            sources: [Some(part), None, None],
+            tmp: None,
+            flags: None,
+            fields: PATCH.pack(),
+        })?;
+        direct.submit()?;
+        return Ok(out);
+    }
+    let mut sources = [Some(&held), None, None];
+    for (to, strip) in sources[1..].iter_mut().zip(strips) {
+        *to = Some(strip);
+    }
+    let out = direct.value(shape, "moved")?;
     direct.run(Run {
         spec: &MOVED,
         threads: rect.pixels() as u32,

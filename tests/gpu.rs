@@ -10638,9 +10638,14 @@ fn an_edited_picture_starts_from_the_last_view() {
     let one = at(&[0.2], 27.5, 0.3);
     check("cards removed", &one, &first, true);
     check("a resource replaced", &one, &other, true);
-    // An undo the cache still holds the picture of.
-    check("an undo", &start, &first, false);
-    let mut graph = start;
+    // A picture the host holds is not written over, and an undo is an edit.
+    let handed = view(&one, &other, Some(&cache));
+    let bits = seen(&handed).0;
+    check("the resource back", &one, &first, true);
+    check("a card again", &at(&two, 27.5, 0.3), &first, true);
+    check("an undo", &one, &first, true);
+    assert!(seen(&handed).0 == bits, "a picture handed out was written");
+    let mut graph = one;
     for step in 0..20u8 {
         graph = drag(&graph, 1.0 + f32::from(step) * 0.75);
         check(&format!("drag {step}"), &graph, &first, true);

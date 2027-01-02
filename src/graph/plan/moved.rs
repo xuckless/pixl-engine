@@ -48,6 +48,8 @@ pub(super) struct Last {
 /// What a picture starts from.
 pub(super) struct Start {
     held: Resident,
+    /// What the cache has it under.
+    output: NodeKey,
     said: Said,
     made: Made,
 }
@@ -119,7 +121,12 @@ impl View {
             }
             Made::But(part_or_pixel(rect, asked))
         };
-        Some(Start { held, said, made })
+        Some(Start {
+            held,
+            output: last.output,
+            said,
+            made,
+        })
     }
 
     /// This view in place of the last, whose picture is let go where it is
@@ -145,11 +152,16 @@ impl Run<'_> {
         targets: &[At],
         kept: &[bool],
         ((uid, at), kind): (At, &'static str),
-        asked: Rect,
+        (asked, cache): (Rect, &RenderCache),
         start: Start,
     ) -> Result<(Slot, Said), PixlError> {
         let started = Instant::now();
-        let Start { held, said, made } = start;
+        let Start {
+            held,
+            output,
+            said,
+            made,
+        } = start;
         let parts: &[Rect] = match &made {
             Made::Beside(shown) => shown,
             Made::But(rect) => std::slice::from_ref(rect),
@@ -180,7 +192,14 @@ impl Run<'_> {
             inexact: Vec::new(),
         });
         let parity = parities.into_iter().fold(said.parity, ParityClass::max);
-        let picture = moved(&held.buffer.session, &held, &strips, asked)?;
+        // An edit takes the last view's buffer where the host has let it go: an
+        // undo is then one more edit. A scroll cannot, and `View::leave` drops
+        // what it started from.
+        if matches!(made, Made::But(_)) {
+            cache.remove(&output);
+        }
+        let session = held.buffer.session.clone();
+        let picture = moved(&session, held, &strips, asked)?;
         let line = match made {
             // Full-width strips are rows, those beside what is held columns.
             Made::Beside(shown) => {

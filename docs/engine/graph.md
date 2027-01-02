@@ -1790,7 +1790,10 @@ x,y" (1x1 where nothing shows differently). The rectangle is `changed_rect`'s
 comparison, made from what the cache kept of the last render's plan, which is
 not planned again. A plan of more than 256 nodes (`EDIT_NODES`) is not kept and
 its edits are drawn whole: each changed node is bisected once for every reader
-above it, and a long chain would cost the host as much as it saves. A scroll and
+above it, and a long chain would cost the host as much as it saves. Where nothing but
+the cache has the last view, the rectangle is drawn into its own buffer and nothing
+is copied; a picture the host still holds is never written. So the cache lets the
+last view go, and an undo is drawn as one more edit. A scroll and
 an edit in one frame are drawn whole. An edited frame keeps no picture under the
 changed layer.
 

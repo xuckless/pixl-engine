@@ -2105,7 +2105,7 @@ impl<'r> Run<'r> {
             })
         {
             let of = &order[*n];
-            let (slot, said) = self.moved(targets, kept, (of.at, of.kind), asked, start)?;
+            let (slot, said) = self.moved(targets, kept, (of.at, of.kind), (asked, c), start)?;
             c.put(view.output, &slot, Verdict::Passed, said.clone());
             view.clone().leave(c);
             return Ok(vec![Done {
