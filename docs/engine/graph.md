@@ -287,6 +287,8 @@ facts and keys from it where the node is the same object (`Kind::is`; the one wa
 change a kind makes another), its edges read what they read, and the outputs, time, span
 and scale are the last ones'. Every node has to be where it was, or nothing is taken and
 the plan is made anew: a layer that became a wire, another branch chosen, an edge moved.
+A node that reads parameters is taken with their values where each one's maker was taken
+too, names nothing outside its payload, and no node is pinned (`Run::takes`).
 Neither a sample, a key nor the report can tell the two apart
 (`a_plan_taken_up_is_the_plan_made_anew`, which makes each kind of change). So a host keeps
 the graph it has and edits it: one built afresh each frame is planned afresh. `clear`

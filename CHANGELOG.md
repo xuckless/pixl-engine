@@ -4,6 +4,9 @@
 
 ### New
 
+* **A scene of many placed objects is planned quicker.** A node that reads
+  parameters (a mesh's transform) is taken over from the last render with them
+  where what makes them is unchanged too. The same plan, reports and keys.
 * **A shadow map that is drawn every frame is quicker on the card.** A map
   and `SceneDepth` have a kernel of their own with nothing that shades, a texel
   whose tile lists nothing reads the card's mark and little else, only the

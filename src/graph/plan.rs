@@ -84,6 +84,10 @@ struct Done {
     varies: bool,
     scales: bool,
     said: Said,
+    /// Whether it follows from the graph alone: a parameter made by
+    /// [`Run::parameter`] of an instance that lasts, naming nothing outside its
+    /// payload, in a render with no pin.
+    lasts: bool,
 }
 
 impl Done {
@@ -174,7 +178,8 @@ struct Facts {
     /// Its own parameters or op vary with time.
     varies: bool,
     /// Whether it follows from its stated payload and from what its edges read
-    /// at its own time, and from nothing else: a later render may take it.
+    /// at its own time, parameters that last among them, and from nothing else:
+    /// a later render may take it.
     lasts: bool,
 }
 
@@ -507,6 +512,8 @@ pub(crate) struct Run<'r> {
     dropped: Vec<NodeReport>,
     /// Of each instance, whether it was taken from there.
     stood: Vec<bool>,
+    /// Whether parameters may be taken from there: no node is pinned.
+    standing: bool,
     /// Of each instance, its keys, once a render has them.
     keyed: Vec<Option<Keyed>>,
     /// The plan of the last set of targets made, for the trail.
@@ -771,6 +778,7 @@ impl<'r> Run<'r> {
             before,
             dropped: Vec::new(),
             stood: Vec::new(),
+            standing: false,
             keyed: Vec::new(),
             shape: None,
             cancel: Cancel::of(req.cancel.as_ref()),
@@ -852,6 +860,7 @@ impl<'r> Run<'r> {
         let Some(before) = self.before.take() else {
             return;
         };
+        self.standing = self.unpinned();
         // One each a stop, but for a driver's: no list grows as it is taken up.
         let n = before.stops.len();
         self.insts.reserve(n);
@@ -883,7 +892,8 @@ impl<'r> Run<'r> {
         let (node, at) = match stop {
             Stop::Stood(f, _)
                 if nodes[f.node].curves.is_empty()
-                    && nodes[f.node].kind.is(&before.kinds[f.node]) =>
+                    && nodes[f.node].kind.is(&before.kinds[f.node])
+                    && self.takes(f) =>
             {
                 self.ids.insert((f.node, f.at.1), self.insts.len());
                 let op = self.g.base[f.node].clone();
@@ -965,6 +975,51 @@ impl<'r> Run<'r> {
         };
         self.params[id] = Some(d.clone());
         Ok(d)
+    }
+
+    /// Whether the cache has no pin, which would stand for some node's value.
+    fn unpinned(&self) -> bool {
+        self.req.cache.as_deref().is_none_or(|c| c.unpinned())
+    }
+
+    /// Whether `facts`, the last render's, may be taken: its parameters' makers
+    /// were all taken themselves, so each still makes the value it holds. Each
+    /// not asked for yet in this render is then reported as found.
+    fn takes(&mut self, facts: &Facts) -> bool {
+        let held = || {
+            facts
+                .srcs
+                .iter()
+                .filter_map(|s| Some((s.from, s.param.as_ref()?)))
+        };
+        if held().next().is_none() {
+            return true;
+        }
+        if !self.standing || !held().all(|(from, _)| self.stood[from]) {
+            return false;
+        }
+        for (from, made) in held() {
+            if self.params[from].is_some() {
+                continue;
+            }
+            self.params[from] = Some(Done::clone(made));
+            let i = &self.insts[from];
+            self.reports.push(NodeReport {
+                uid: i.at.0,
+                kind: i.kind,
+                at: i.at.1,
+                micros: 0,
+                rect: None,
+                cache_hit: true,
+                exact: i.op.exact(),
+                detail: None,
+                device: NodeDevice::Cpu,
+                parity: ParityClass::Exact,
+            });
+            self.cancel.plan(1);
+            self.cancel.step();
+        }
+        true
     }
 
     /// What [`Run::render_done`] makes of instance `id` alone, where it reads
@@ -1086,6 +1141,7 @@ impl<'r> Run<'r> {
             varies,
             scales,
             said,
+            lasts: i.lasts && self.g.written[i.node].names.is_empty() && self.unpinned(),
         };
         if made.ty() != i.op.output() {
             return Err(wrong_type(&field, &made, i.op.output()));
@@ -1302,7 +1358,9 @@ impl<'r> Run<'r> {
         let lasts = now
             && matches!((&op, &kind_of), (OpOf::Stated(_), KindOf::Stated))
             && node.curves.is_empty()
-            && srcs.iter().all(|s| s.param.is_none());
+            && srcs
+                .iter()
+                .all(|s| s.param.as_ref().is_none_or(|d| d.lasts));
         let facts = Arc::new(Facts {
             at: (uid, t),
             node: ni,
@@ -2203,6 +2261,7 @@ impl<'r> Run<'r> {
                             detail: None,
                             parity,
                         },
+                        lasts: false,
                     })
                     .collect());
             }
@@ -2225,6 +2284,7 @@ impl<'r> Run<'r> {
                 varies: stood[*n].varies,
                 scales: stood[*n].scales,
                 said,
+                lasts: false,
             }]);
         }
         // Whose value is still read, from the wanted outputs back. A composite
@@ -3723,6 +3783,7 @@ impl<'r> Run<'r> {
                 varies,
                 scales,
                 said,
+                lasts: false,
             };
             if made.ty() != i.op.output() {
                 return Err(wrong_type(&field, &made, i.op.output()));
@@ -4150,8 +4211,10 @@ mod tests {
     use super::super::nodes::crop::Crop;
     use super::super::nodes::document::path_literal::PathLiteral;
     use super::super::nodes::document::vector_fill::VectorFill;
+    use super::super::nodes::place::Place;
     use super::super::nodes::solid::Solid;
     use super::super::nodes::time::switch::Switch;
+    use super::super::nodes::transform3::Transform3;
     use super::super::{
         ColourState, Input, Node, Output, ParamCurve, Placement, Referred, RenderReport,
         RenderSpan, Resources, render,
@@ -4162,6 +4225,7 @@ mod tests {
     use crate::document::{Knot, PathOp, Subpath, VectorPaint, VectorPath};
     use crate::graph::RenderCache;
     use crate::par::Threads;
+    use crate::request::Resampler;
 
     fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
         let inputs = inputs.iter().map(|(port, from)| Input {
@@ -4466,6 +4530,16 @@ mod tests {
                     8 + next(8) as u32,
                 ),
             }),
+            // The same in two nodes at times; none at all makes a wire.
+            "Transform3" => NodeKind::Transform3(Transform3 {
+                translate: [next(3) as f64, next(2) as f64 * 1.5, 0.0],
+                rotate: [0.0; 3],
+                scale: [1.0; 3],
+                anchor: [0.0; 3],
+            }),
+            "Place" => NodeKind::Place(Place {
+                resampler: [Resampler::Bilinear, Resampler::Nearest][next(2) as usize],
+            }),
             // Opacity 0 makes a wire of it.
             _ => lay([0.0, 0.4, 0.7, 1.0, 0.9][next(5) as usize]),
         }
@@ -4479,7 +4553,7 @@ mod tests {
             graph.nodes.push(node(uid, payload(name, next), inputs));
             uid
         };
-        let sort = graph.nodes.len() % 3;
+        let sort = graph.nodes.len() % 4;
         let leaf = if sort == 0 {
             let path = add(graph, "PathLiteral", &[]);
             add(graph, "VectorFill", &[("geometry", path)])
@@ -4487,6 +4561,11 @@ mod tests {
             let solid = add(graph, "Solid", &[]);
             if sort == 1 {
                 add(graph, "Crop", &[("image", solid)])
+            } else if sort == 2 {
+                // A parameter that reads a parameter.
+                let parent = add(graph, "Transform3", &[]);
+                let own = add(graph, "Transform3", &[("parent", parent)]);
+                add(graph, "Place", &[("image", solid), ("transform", own)])
             } else {
                 solid
             }
@@ -4549,13 +4628,18 @@ mod tests {
                     2 => {
                         let pictures: Vec<Uid> = f.graph.nodes[..pick]
                             .iter()
-                            .filter(|n| n.kind.name() != "PathLiteral")
+                            .filter(|n| !["PathLiteral", "Transform3"].contains(&n.kind.name()))
                             .map(|n| n.uid)
                             .collect();
                         let n = &mut f.graph.nodes[pick];
-                        if n.kind.name() != "VectorFill" && !pictures.is_empty() {
+                        if !["VectorFill", "Transform3"].contains(&n.kind.name())
+                            && !pictures.is_empty()
+                        {
                             let from = pictures[next(pictures.len() as u64) as usize];
-                            let ports = n.inputs.len() as u64;
+                            let ports = match n.kind.name() {
+                                "Place" => 1,
+                                _ => n.inputs.len() as u64,
+                            };
                             if ports > 0 {
                                 n.inputs[next(ports) as usize].from = from;
                             }

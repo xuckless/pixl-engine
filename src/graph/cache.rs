@@ -623,6 +623,11 @@ impl RenderCache {
         g.of = [0; 2];
     }
 
+    /// Whether no node is pinned.
+    pub(crate) fn unpinned(&self) -> bool {
+        self.lock().pins.is_empty()
+    }
+
     pub(crate) fn pinned(&self, uid: Uid) -> Option<(Value, NodeKey)> {
         self.lock().pins.get(&uid).cloned()
     }
