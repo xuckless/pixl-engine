@@ -22,6 +22,8 @@ pub mod jxl;
 pub mod png;
 pub mod psd;
 mod psd_adjust;
+mod psd_descriptor;
+mod psd_look;
 pub mod tiff;
 #[cfg_attr(not(feature = "webp"), path = "webp_absent.rs")]
 pub mod webp;

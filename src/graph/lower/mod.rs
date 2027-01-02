@@ -15,6 +15,7 @@ pub mod layered_files;
 pub mod lottie;
 pub mod masks;
 pub mod pdf;
+mod psd_look;
 pub mod styles;
 pub mod timeline;
 

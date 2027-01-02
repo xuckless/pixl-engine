@@ -716,6 +716,7 @@ are the one keyframe conversion.
 | `CornerPin` | Image → Image | `src`, `dst` | Whole |
 | `MaskStabilise`, `MaskTransport` | frames (+masks/mask) → Plane | window + flow params (`flow_block` 1..=256, `search` 0..=256) | Whole |
 | `AlphaToPlane`, `LumaToPlane`, `Matrix4` | Image → Plane; → Transform | none; `matrix` | rect |
+| `BlendRange` | Image → Plane | `space`, `weights`, `range`: Photoshop's Blend If for one channel of a picture; a clear pixel shows in full | rect |
 | `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
 | `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
 | `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
@@ -886,7 +887,8 @@ Groups nest 16 deep at most, `Subgraph`s 64. An adjustment layer is an `Adjustme
 is below it (`decode/psd_adjust.rs`): Levels, Curves (the natural spline through
 the file's points, as 256 codes), Exposure, Invert, Posterize, Threshold,
 Gradient Map, Channel Mixer and Selective Color, on the encoded values of
-`blend_space` (exposure in linear light). Layers clipped to a picture layer
+`blend_space` (exposure in linear light). What else a PSD states is in
+[import.md](import.md#psd-in-full). Layers clipped to a picture layer
 or a group, adjustments among them, are drawn on it made opaque and take its
 alpha back (`SetAlpha`); the whole then has the base's blend, opacity and mask.
 That is Photoshop's own default: a layer that states otherwise (`clbl`), a
@@ -1353,7 +1355,8 @@ case of theirs has run.
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
 
 **CPU-only by nature** (no raster output, or the work is a codec, a
-library, a model or a serial algorithm): Constant, Math, Matrix4,
+library, a model or a serial algorithm): BlendRange (its move into the stated
+space is the CPU's; no kernel is written), Constant, Math, Matrix4,
 Transform3, Camera, SubgraphInput, SourceMetadata,
 ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
 kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,

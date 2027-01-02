@@ -10,7 +10,7 @@
 //! (`Mix`); layer styles grow the content's silhouette by their reach. A
 //! field a layer's kind does not read is refused, never dropped.
 
-use super::styles::styles_to_nodes;
+use super::styles::{Laid, styles_to_nodes};
 use super::{LowerBuilder, masks};
 use crate::color::grade::Blend;
 use crate::document::{
@@ -629,8 +629,10 @@ fn content_and_kernel(
             &[("image", content)],
         );
     }
+    let styles: Vec<Laid> = layer.styles.iter().map(Laid::whole).collect();
     let (mut out, styled) = styles_to_nodes(
-        &layer.styles,
+        &styles,
+        1.0,
         (content, covers),
         canvas,
         &format!("{path}/styles"),

@@ -2,6 +2,7 @@
 //! matte reads from a picture.
 
 pub mod alpha_to_plane;
+pub mod blend_range;
 pub mod encoded_luma_to_plane;
 pub mod luma_to_plane;
 pub mod matrix4;
