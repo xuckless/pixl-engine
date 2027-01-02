@@ -1680,6 +1680,10 @@ impl<'r> Run<'r> {
         // (`Op::ink`), and as many clear pixels round that as one of them
         // reads; an output is made as asked.
         let stacks = |k: usize| order[k].kind == "Composite";
+        // What lays its own work on the picture on its first port: a layer of a
+        // stack, as a composite is.
+        let layers =
+            |k: usize| stacks(k) || matches!(order[k].kind, "Shapes" | "Boxes" | "Sprites");
         // A clear picture is not trimmed: a composite over it takes it whole.
         let mut trim: Vec<Option<Ink>> = order
             .iter()
@@ -1898,10 +1902,10 @@ impl<'r> Run<'r> {
                 measured::find(c, self.kind(i), &of)
             })
             .collect::<Result<Vec<Option<Measured>>, PixlError>>()?;
-        // The composites each node's picture lies under.
+        // The layers each node's picture lies under.
         let mut lies_under: Vec<Few<usize>> = vec![Few::new(); len];
         for (r, i) in order.iter().enumerate() {
-            if stacks(r) {
+            if layers(r) {
                 for (_, m) in wired(i, &places[r]).filter(|(s, _)| s.port == 0) {
                     lies_under[m].push(r);
                 }
@@ -1912,7 +1916,7 @@ impl<'r> Run<'r> {
         let now: Keys = stills
             .iter()
             .enumerate()
-            .filter(|&(n, _)| stacks(n) || order[n].kind == "Place" || !lies_under[n].is_empty())
+            .filter(|&(n, _)| layers(n) || order[n].kind == "Place" || !lies_under[n].is_empty())
             .map(|(_, k)| *k)
             .collect();
         let before = cache
@@ -2324,7 +2328,7 @@ impl<'r> Run<'r> {
                     })
             })
             .collect();
-        // A link of a stack: a composite whose samples one other alone reads,
+        // A link of a stack: a layer whose samples one other alone reads,
         // as what that one lies on, both made on one device. Its reader, by
         // place. (A mask whose shape only stands on it reads none.)
         let link: Vec<Option<usize>> = (0..len)
@@ -2337,7 +2341,7 @@ impl<'r> Run<'r> {
                     uses[n] == 1 + looks[n]
                         && hits[n].is_none()
                         && whole[n].is_none()
-                        && stacks(n)
+                        && layers(n)
                         && lies_under[n].contains(&r)
                         && on(n) == on(r)
                 })

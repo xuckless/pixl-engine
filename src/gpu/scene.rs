@@ -496,7 +496,7 @@ fn readied(
         reflections,
         output,
         mips,
-        cache.map(|c| (c, cx.session.id)),
+        cx.kept.map(|(c, scene)| (c, scene, cx.session.id)),
         |keys| {
             let mut tree = None;
             if let Some(keys) = keys {
