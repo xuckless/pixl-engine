@@ -6,7 +6,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pixl_engine::graph::lower::pdf::{
-    graph_from_pdf, DeviceCmyk, PageBox, PageSelection, PdfImportRequest, PdfLayers,
+    graph_from_pdf, DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfImportRequest, PdfLayers,
 };
 use pixl_engine::{Resampler, Source, graph::Uid};
 use pixl_engine_fuzz::{LIMITS, THREADS};
@@ -29,6 +29,9 @@ fuzz_target!(|data: &[u8]| {
             resampler: Resampler::Bilinear,
             overprint: pixl_engine::graph::lower::pdf::PdfOverprint::Multiply,
             max_paint_operations: 10_000,
+            annotations: PdfAnnotations::Draw,
+            cmaps: Default::default(),
+            fonts: Default::default(),
         },
         Uid(0),
     );

@@ -1,6 +1,8 @@
 //! Codes, glyph names and characters: PDF's predefined simple encodings
 //! (ISO 32000-1 Annex D).
 
+use crate::pdf::crypt::PDF_DOC_HIGH;
+
 /// The glyph names of the predefined encodings, with their characters.
 #[rustfmt::skip]
 const NAMES: &[(&str, char)] = &[
@@ -184,4 +186,35 @@ pub(super) fn character(name: &str) -> Option<char> {
         return Some(c);
     }
     NAMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+/// PDFDocEncoding (ISO 32000-2, table D.2) from byte 0x18, where it is not
+/// Latin-1; [`PDF_DOC_HIGH`] has it from 0x80.
+const DOC_LOW: &str = "\u{2D8}\u{2C7}\u{2C6}\u{2D9}\u{2DD}\u{2DB}\u{2DA}\u{2DC}";
+
+/// A text string (§7.9.2.2): UTF-16BE or UTF-8 by its mark, else
+/// PDFDocEncoding.
+pub(super) fn text_string(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFE, 0xFF, rest @ ..] => {
+            let units = rest.as_chunks::<2>().0.iter();
+            char::decode_utf16(units.map(|p| u16::from_be_bytes(*p)))
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
+        }
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => {
+            let of = |b: u8| {
+                let special = match b {
+                    0x18..=0x1F => DOC_LOW.chars().nth(usize::from(b - 0x18)),
+                    0x80..=0x9E => PDF_DOC_HIGH.get(usize::from(b - 0x80)).copied(),
+                    0xA0 => Some('\u{20AC}'),
+                    0x7F | 0x9F | 0xAD => Some(char::REPLACEMENT_CHARACTER),
+                    _ => None,
+                };
+                special.unwrap_or(char::from(b))
+            };
+            bytes.iter().map(|b| of(*b)).collect()
+        }
+    }
 }

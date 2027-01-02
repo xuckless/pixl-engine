@@ -167,8 +167,32 @@ PostScript `.ai`) is refused by `source`.
 | images: raw samples, DCT, JPEG 2000, fax, JBIG2, inline ones; `SMask`, stencil `Mask`, colour key, `ImageMask` | `Still` -> `Matrix4` -> `Place` (stencil: `LumaToPlane` -> `PaintFill`). A picture and its mask meet at the larger one's size | a mask's `/Matte` is undone in the image's own space, at a mask of the image's size; a colour key under an `/SMask` is ignored, as the standard says. JPEG 2000's high-throughput blocks (Part 15) |
 | form XObjects | expanded in place; a Group that is isolated (`/I`), or met with alpha < 1, a blend or a soft mask is a `Subgraph` | cycles, depth over 12 |
 | ExtGState: `LW LC LJ ML D Font CA ca BM SMask` | applied; `OP op OPM` as the request's `PdfOverprint` states: `Knockout` lists them, `Multiply` multiplies an object that names only some inks (Separation, DeviceN, DeviceCMYK under `OPM` 1) onto the page in linear light, so an ink both hold counts twice; a soft mask is its group's alpha (`AlphaToPlane`) or luminosity (`EncodedLumaToPlane`), intersected with the clip; its `/TR` as a `PlaneCurve` of 256 values | an unknown blend mode (Normal) |
-| text: embedded TrueType, OpenType, CFF, Type 1 and Type 3; simple fonts (every predefined encoding, `Differences`) and CID fonts under Identity-H, Identity-V or an embedded CMap (vertical ones by `/W2` and `/DW2`) | `GlyphRun` -> `GlyphOutlines` -> `VectorFill`/`VectorStroke` at the file's own glyph positions (no shaping); a CFF or Type 1 program, and any font skewed or mirrored, as paths; a Type 3 glyph as its content | non-embedded; the other predefined CMaps (`UniJIS-UTF16-H` and the like), whose tables a file only names |
-| annotations, forms, optional content, marked content | no | not read; a page with `/Annots` and a file with `/OCProperties` (every layer is drawn) say so |
+| text: embedded TrueType, OpenType, CFF, Type 1 and Type 3, and the caller's `fonts` for those not embedded; simple fonts (every predefined encoding, `Differences`) and CID fonts under Identity-H, Identity-V, an embedded CMap or one of the caller's `cmaps` (vertical ones by `/W2` and `/DW2`) | `GlyphRun` -> `GlyphOutlines` -> `VectorFill`/`VectorStroke` at the file's own glyph positions (no shaping); a CFF or Type 1 program, and any font skewed or mirrored, as paths; a Type 3 glyph as its content | a font neither embedded nor stated; a CMap neither in the file nor in `cmaps` |
+| annotations and form widgets, under `annotations: Draw` | the normal appearance (`/AP /N`, in the state `/AS` names) as a form, its `BBox` under `Matrix` laid on `Rect` (§12.5.5), over the page's content in `/Annots` order | hidden, no-view, invisible non-standard ones and ones with no appearance are listed; popups are closed, so nothing; `NoRotate` on a turned page is drawn turned. Under `Leave` a page with `/Annots` says so |
+| form fields | not nodes: `PdfImportReport.fields`, by full name, with type and `/V` | XFA; a field of no known type; `/NeedAppearances` is noted, the stored appearances drawn |
+| optional content, marked content | no | not read; a file with `/OCProperties` (every layer is drawn) says so |
+
+### CMaps and fonts the file only names
+
+The predefined CMaps of ISO 32000-2 table 116 other than `Identity-H/V` are
+data PIXL does not hold: the caller gives their files in `cmaps`, by name, read
+by the parser embedded ones use (`usecmap` looks there too, eight deep).
+
+`fonts` maps a `/BaseFont` name, exactly, to a font file (`PdfFontFile`: bytes,
+`format`, face `index`, `glyphs_by`). `PdfImportReport.fonts_asked` lists every
+name asked for on the imported pages, stated or not.
+
+- A simple font finds glyphs by its encoding; a non-symbolic one with no base
+  encoding starts from StandardEncoding (§9.6.6.1), `Symbol` and
+  `ZapfDingbats` excepted. The file's `/Widths` place the glyphs; with none (the
+  standard 14), the supplied font's advances do.
+- A composite font, `glyphs_by: Unicode`: each code's character, from
+  `/ToUnicode` or from a `Uni*` CMap's own codes, is looked up in the font's
+  `cmap`; a character it lacks is its `.notdef`, and a `/ToUnicode` entry of
+  several characters is one. Widths stay the file's. No vertical glyph variants
+  are substituted.
+- `glyphs_by: Cid`: as for an embedded program. Right only for the font the
+  file was made with or one of the same character collection.
 
 Page output `image` = a `Crop` of the composited picture; pictures are in
 `PdfImportReport.stills`, font programs in `fonts` (both go to

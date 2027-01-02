@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::encoding::text_string;
 use crate::error::PixlError;
-use crate::pdf::crypt::PDF_DOC_HIGH;
 use crate::pdf::{Dict, Object, PdfFile};
 
 /// The most groups one file's are read for.
@@ -38,27 +38,6 @@ pub struct PdfLayer {
     pub name: String,
     /// Whether it was on for this import.
     pub on: bool,
-}
-
-/// A PDF text string (§7.9.2.2): UTF-16BE or UTF-8 after its mark, else
-/// PDFDocEncoding.
-pub(super) fn text_string(s: &[u8]) -> String {
-    if let Some(rest) = s.strip_prefix(&[0xFE, 0xFF]) {
-        let units = rest.as_chunks::<2>().0.iter();
-        return char::decode_utf16(units.map(|p| u16::from_be_bytes(*p)))
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect();
-    }
-    if let Some(rest) = s.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    s.iter()
-        .map(|&b| match b {
-            0x80..=0x9E => PDF_DOC_HIGH[usize::from(b - 0x80)],
-            0xA0 => '\u{20ac}',
-            _ => char::from(b),
-        })
-        .collect()
 }
 
 fn bad(msg: impl Into<String>) -> PixlError {

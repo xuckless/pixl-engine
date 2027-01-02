@@ -5,10 +5,12 @@
 //! (fill, stroke, even-odd, clips as mask planes), every colour space, every
 //! shading type, tiling patterns, images of every filter with their masks,
 //! form XObjects, soft masks, constant alpha and blend modes, and embedded
-//! text of every font type laid at the file's own glyph positions. Everything
-//! else is listed in
+//! text of every font type laid at the file's own glyph positions, with the
+//! CMaps and the fonts the caller supplies for those the file only names, and
+//! annotations by their appearance streams. Everything else is listed in
 //! `skipped`, never dropped silently and never guessed.
 
+mod annot;
 mod colour;
 mod encoding;
 mod font;
@@ -17,6 +19,7 @@ mod layers;
 mod ops;
 mod shading;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::cancel::{Cancel, CancelToken};
@@ -28,7 +31,7 @@ use crate::image::Image;
 use crate::limits::{Cap, Limits};
 use crate::pdf::{Object, PdfFile};
 use crate::request::{Resampler, Source};
-use crate::text::FontData;
+use crate::text::{FontData, FontFormat};
 
 pub use crate::pdf::crypt::{PdfAccess, PdfEncryption, PdfPermission};
 pub use colour::DeviceCmyk;
@@ -61,6 +64,19 @@ pub enum PageSelection {
     Only(Vec<u32>),
 }
 
+/// An encrypted file's password. It is not printed by `Debug`, so that a
+/// logged request does not tell it.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct PdfPassword(pub String);
+
+impl std::fmt::Debug for PdfPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PdfPassword(..)")
+    }
+}
+
 /// What one PDF or AI import needs.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -73,7 +89,7 @@ pub struct PdfImportRequest {
     /// none or a wrong one, and when another file has one. Revisions 2 to 4
     /// read it in PDFDocEncoding; 5 and 6 as UTF-8, its first 127 bytes, with
     /// no SASLprep.
-    pub password: Option<String>,
+    pub password: Option<PdfPassword>,
     /// Which optional content groups are on.
     pub layers: PdfLayers,
     /// `1..=1024`: colour conversions and image decodes use it.
@@ -102,6 +118,107 @@ pub struct PdfImportRequest {
     /// most form, soft mask and tiling cell streams it may run; past either the
     /// import is refused by this field (each is a handful of nodes).
     pub max_paint_operations: u32,
+    /// Whether annotations and form fields are drawn.
+    pub annotations: PdfAnnotations,
+    /// CMap files by name, for the predefined ones of ISO 32000-2 table 116
+    /// (`UniJIS-UTF16-H` and the like), whose data is not in PIXL: a font or a
+    /// CMap that names one not here is listed, naming it. `Identity-H` and
+    /// `Identity-V` need none.
+    pub cmaps: BTreeMap<String, Vec<u8>>,
+    /// Fonts for those the file does not carry, by the file's `/BaseFont`
+    /// name exactly. Refused by `fonts` when one asked for is no font. Every
+    /// name asked for is in [`PdfImportReport::fonts_asked`].
+    pub fonts: BTreeMap<String, PdfFontFile>,
+}
+
+/// What a page's annotations (form fields' widgets among them) do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PdfAnnotations {
+    /// They are not drawn, and a page that has some says so.
+    Leave,
+    /// Each is drawn over the page from its normal appearance stream
+    /// (`/AP /N`, in the state `/AS` names); a hidden or no-view one is not,
+    /// and one with no appearance is listed in `skipped`.
+    Draw,
+}
+
+/// A font the caller supplies for one the file does not carry.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PdfFontFile {
+    /// The font file's bytes.
+    pub bytes: Vec<u8>,
+    /// What the file is.
+    pub format: FontFormat,
+    /// The face in a collection, 0 for a single font.
+    pub index: u32,
+    /// How a composite (`Type0`) font's glyphs are found in it; a simple
+    /// font's are found by its encoding, whatever this says.
+    pub glyphs_by: PdfGlyphsBy,
+}
+
+/// How a composite font's codes find glyphs in a supplied font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PdfGlyphsBy {
+    /// By character: the font's `/ToUnicode` map, else the codes of a `Uni*`
+    /// CMap. For a font of another make than the one named. With neither, the
+    /// font is listed.
+    Unicode,
+    /// By CID, as for an embedded program (`/CIDToGIDMap`, a CID-keyed
+    /// charset, else the CID is the glyph number). Only for the very font the
+    /// file was made with, or one of the same character collection.
+    Cid,
+}
+
+/// A font the file does not carry.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PdfFontAsked {
+    /// Its `/BaseFont` name.
+    pub name: String,
+    /// Whether the request states a font for it.
+    pub supplied: bool,
+}
+
+/// One form field of a file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PdfFormField {
+    /// The full name: the partial names from the root, joined by full stops.
+    pub name: String,
+    /// What it is.
+    pub kind: PdfFieldKind,
+    /// What it holds (`/V`).
+    pub value: PdfFieldValue,
+}
+
+/// A form field's type (`/FT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum PdfFieldKind {
+    /// A push button, check box or radio buttons.
+    Button,
+    /// Text.
+    Text,
+    /// A list or combo box.
+    Choice,
+    /// A signature.
+    Signature,
+}
+
+/// A form field's value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub enum PdfFieldValue {
+    /// The file states none.
+    Unstated,
+    /// A button's state.
+    Name(String),
+    /// Text.
+    Text(String),
+    /// The chosen entries of a list of several.
+    List(Vec<String>),
+    /// A signature is there; it is not verified.
+    Signed,
 }
 
 /// What the file's overprint parameters (`OP`, `op`, `OPM`) do to the picture.
@@ -152,6 +269,11 @@ pub struct PdfImportReport {
     pub layers: Vec<PdfLayer>,
     /// How an encrypted file was opened; `None` for one that is not.
     pub encryption: Option<PdfEncryption>,
+    /// The file's form fields and their values, drawn or not.
+    pub fields: Vec<PdfFormField>,
+    /// Every font name asked for that the file does not carry, on the pages
+    /// imported, by name.
+    pub fonts_asked: Vec<PdfFontAsked>,
     /// Pages, nodes and skip counts, in words.
     pub line: String,
 }
@@ -217,7 +339,7 @@ fn import(
             "this Illustrator file carries no PDF stream (it was saved without PDF compatibility, or is an old PostScript-based .ai): re-save it with \"Create PDF Compatible File\", or export a PDF or SVG from Illustrator; PIXL does not interpret PostScript",
         ));
     }
-    let mut file = PdfFile::open_with(&bytes, request.password.as_deref())?;
+    let mut file = PdfFile::open_with(&bytes, request.password.as_ref().map(|p| p.0.as_str()))?;
     let mut doc_skipped = Vec::new();
     if file.repaired {
         doc_skipped.push("the cross-reference table was damaged: objects were found by scanning the file, which can pick an outdated revision of an object".to_string());
@@ -229,6 +351,7 @@ fn import(
     let root = file.root()?;
     let (layers, listed) =
         layers::Layers::read(&mut file, &root, &request.layers, &mut doc_skipped)?;
+    let fields = annot::fields(&mut file, &root, request.annotations, &mut doc_skipped)?;
     let wanted: Vec<u32> = match &request.pages {
         PageSelection::All => (1..=pages.len() as u32).collect(),
         PageSelection::Only(list) => {
@@ -248,6 +371,8 @@ fn import(
         skipped: doc_skipped,
         layers: listed,
         encryption: file.encryption().cloned(),
+        fields,
+        fonts_asked: Vec::new(),
         line: String::new(),
     };
     let mut shared = ops::Shared {
@@ -273,9 +398,14 @@ fn import(
         );
         let picture = interp.run_page(page)?;
         let (b, mut skipped) = interp.finish();
-        let annots = file.get_key(&page.dict, "Annots")?;
-        if annots.is_some_and(|a| a.array().is_some_and(|a| !a.is_empty())) {
-            skipped.push("the page's annotations (/Annots) are not drawn".to_string());
+        match request.annotations {
+            PdfAnnotations::Leave => {
+                let annots = file.get_key(&page.dict, "Annots")?;
+                if annots.is_some_and(|a| a.array().is_some_and(|a| !a.is_empty())) {
+                    skipped.push("the page's annotations (/Annots) are not drawn".to_string());
+                }
+            }
+            PdfAnnotations::Draw => {}
         }
         let mut b: LowerBuilder = b;
         let picture = match picture {
@@ -302,6 +432,14 @@ fn import(
     }
     out.stills = shared.stills;
     out.fonts = shared.programs;
+    out.fonts_asked = shared
+        .asked
+        .into_iter()
+        .map(|(name, made)| PdfFontAsked {
+            name,
+            supplied: made.is_some(),
+        })
+        .collect();
     out.line = format!(
         "pdf import: {} page(s), {nodes} nodes, {} skipped",
         out.pages.len(),

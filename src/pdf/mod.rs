@@ -38,9 +38,11 @@ pub mod fuzz {
         let _ = super::jpx::decode(data, &|w, h| w.saturating_mul(h) <= 1 << 22);
     }
 
-    /// The map, then its first codes over its own bytes.
+    /// The map, then its first codes over its own bytes; the bytes as a
+    /// `/ToUnicode` map too.
     pub fn cmap(data: &[u8]) {
-        if let Ok(map) = super::cmap::CMap::parse(data, None) {
+        let _ = super::cmap::to_unicode(data);
+        if let Ok(map) = super::cmap::CMap::parse(data, None, &Default::default()) {
             let mut at = 0;
             while at < data.len().min(1 << 12) {
                 at += map.first(&data[at..]).0.max(1);

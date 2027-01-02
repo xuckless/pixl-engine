@@ -1,19 +1,21 @@
 //! PDF fonts: the map from a string's codes to glyphs and advances (the
 //! file's own widths), and the glyphs. A TrueType or OpenType program is
 //! `FontData` handed back for `Resources::fonts`; a bare CFF or Type 1 program
-//! gives outlines, and a Type 3 font content streams. A font that cannot be
-//! drawn (not embedded, a predefined CMap that is not read) says why, which becomes a
-//! `skipped` line.
+//! gives outlines, and a Type 3 font content streams. A font the file does not
+//! carry is the one the caller states under its name, and every such name is
+//! kept for the report. A font that cannot be drawn (not embedded and not
+//! stated, a CMap neither the file nor the caller holds) says why, which
+//! becomes a `skipped` line.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use rustybuzz::ttf_parser::{self, GlyphId, OutlineBuilder, cff};
 
-use super::Mat;
 use super::encoding::{Base, character};
+use super::{Mat, PdfFontFile, PdfGlyphsBy, PdfImportRequest};
 use crate::error::PixlError;
-use crate::pdf::cmap::CMap;
+use crate::pdf::cmap::{self, CMap, Utf};
 use crate::pdf::type1::{Segment, Type1};
 use crate::pdf::{Dict, Object, PdfFile, Stream};
 use crate::text::{FontData, FontFormat};
@@ -21,6 +23,10 @@ use crate::text::{FontData, FontFormat};
 /// The most CID widths read from one `/W` (or `/W2`) array, repeats
 /// included: sixteen times the CIDs there are, past which it is only work.
 const MAX_WIDTHS: usize = 1 << 20;
+
+/// Every font name the file asked for and does not carry, with the program
+/// made of the caller's file for it.
+pub(super) type Asked = BTreeMap<String, Option<(String, Arc<FontData>)>>;
 
 /// One code of a shown string.
 #[derive(Debug, Clone, Copy)]
@@ -48,7 +54,26 @@ enum Metrics {
         dw: f64,
         widths: HashMap<u32, f64>,
         down: Down,
+        keys: Keys,
     },
+}
+
+/// What a composite font's `Code::code` is.
+#[derive(Debug)]
+enum Keys {
+    /// The CID.
+    Cid,
+    /// The glyph a supplied font holds for the code's character.
+    Unicode { face: Arc<FontData>, text: Text },
+}
+
+/// Where a code's character is read.
+#[derive(Debug)]
+enum Text {
+    /// The font's `/ToUnicode` map.
+    Map(HashMap<(usize, u32), char>),
+    /// The codes themselves, under a `Uni*` CMap.
+    Codes(Utf),
 }
 
 /// A composite font's vertical metrics (§9.7.4.3).
@@ -278,7 +303,13 @@ impl PdfFont {
                 dw,
                 widths,
                 down,
+                keys,
             } => {
+                // A parsed font parses again.
+                let face = match keys {
+                    Keys::Cid => None,
+                    Keys::Unicode { face, .. } => face.face().ok(),
+                };
                 let (mut rest, mut out) = (s, Vec::new());
                 while !rest.is_empty() {
                     let (bytes, cid) = cmap.first(rest);
@@ -290,8 +321,22 @@ impl PdfFont {
                     } else {
                         (width, [0.0; 2])
                     };
+                    let code = match keys {
+                        Keys::Cid => cid,
+                        Keys::Unicode { text, .. } => {
+                            let c = match text {
+                                Text::Map(m) => {
+                                    m.get(&(bytes, cmap::value(&rest[..bytes]))).copied()
+                                }
+                                Text::Codes(utf) => utf.character(&rest[..bytes]),
+                            };
+                            // A character the font lacks is its `.notdef`.
+                            let glyph = c.and_then(|c| face.as_ref()?.glyph_index(c));
+                            glyph.map_or(0, |g| g.0.into())
+                        }
+                    };
                     out.push(Code {
-                        code: cid,
+                        code,
                         advance,
                         origin,
                         is_space: rest[..bytes] == [32],
@@ -388,12 +433,15 @@ fn simple_metrics(
 }
 
 /// Read the font dictionary `dict` (from `/Font`). A program that is
-/// `FontData` joins `programs` under `key`.
+/// `FontData` joins `programs` under `key`; a font the file does not carry
+/// joins `asked` under its name.
 pub(super) fn load(
     file: &mut PdfFile,
     dict: &Dict,
     key: String,
+    request: &PdfImportRequest,
     programs: &mut Vec<(String, Arc<FontData>)>,
+    asked: &mut Asked,
 ) -> Result<PdfFont, PixlError> {
     let subtype = name_at(file, dict, "Subtype")?.unwrap_or_default();
     let base = name_at(file, dict, "BaseFont")?.unwrap_or_else(|| "?".into());
@@ -402,23 +450,43 @@ pub(super) fn load(
         "Type3" => return type3(file, dict),
         "Type0" => {}
         "TrueType" | "Type1" | "MMType1" => {
-            let Some(Object::Dict(descriptor)) = file.get_key(dict, "FontDescriptor")? else {
-                return unusable(
-                    "no font descriptor, so no embedded program (not embedded)".into(),
-                );
+            // The standard 14 may state no descriptor.
+            let descriptor = match file.get_key(dict, "FontDescriptor")? {
+                Some(Object::Dict(d)) => d,
+                _ => Dict::default(),
             };
-            let metrics = simple_metrics(file, dict, &descriptor)?;
-            let encoding = Encoding::read(file, dict)?;
-            let program = match embedded(file, &descriptor)? {
+            let mut metrics = simple_metrics(file, dict, &descriptor)?;
+            let mut encoding = Encoding::read(file, dict)?;
+            let held = held(file, &descriptor, &base, key, request, programs, asked)?;
+            let program = match held {
                 Err(why) => Program::None(format!("font {base}: {why}")),
-                Ok(Embedded::Face(data)) => {
+                Ok(Held::Face { key, data, given }) => {
                     let symbolic = int_at(file, &descriptor, "Flags")? & 4 != 0;
-                    let glyphs = Glyphs::Listed(face_glyphs(&data, &encoding, symbolic)?);
-                    let data = Arc::new(data);
-                    programs.push((key.clone(), data.clone()));
-                    Program::Face { key, data, glyphs }
+                    let own = symbolic || matches!(base.as_str(), "Symbol" | "ZapfDingbats");
+                    // §9.6.6.1: one the file does not carry, and that has no
+                    // encoding of its own, starts from StandardEncoding.
+                    if given.is_some() && !own {
+                        encoding.base = encoding.base.or(Some(Base::Standard));
+                    }
+                    let glyphs = face_glyphs(&data, &encoding, symbolic)?;
+                    // A file that states no widths leaves them to the font.
+                    if given.is_some() && dict.get("Widths").is_none() {
+                        let face = data.face()?;
+                        let s = 1000.0 / f64::from(face.units_per_em());
+                        let of = |g: &u16| face.glyph_hor_advance(GlyphId(*g)).unwrap_or(0);
+                        metrics = Metrics::Simple {
+                            first: 0,
+                            widths: glyphs.iter().map(|g| f64::from(of(g)) * s).collect(),
+                            missing: 0.0,
+                        };
+                    }
+                    Program::Face {
+                        key,
+                        data,
+                        glyphs: Glyphs::Listed(glyphs),
+                    }
                 }
-                Ok(Embedded::Cff(data)) => match cff_glyphs(&data, &encoding) {
+                Ok(Held::Cff(data)) => match cff_glyphs(&data, &encoding) {
                     Some(m) => Program::Cff {
                         data,
                         glyphs: Glyphs::Named(m),
@@ -427,7 +495,7 @@ pub(super) fn load(
                         Program::None(format!("font {base}: a CFF program that is not readable"))
                     }
                 },
-                Ok(Embedded::Type1(font)) => {
+                Ok(Held::Type1(font)) => {
                     let own = font.encoding.clone();
                     let name = |code: u8| {
                         let stated = encoding.name(code).map(str::to_string);
@@ -455,11 +523,14 @@ pub(super) fn load(
     let Object::Dict(own) = descendant else {
         return unusable("a Type0 font with no descendant".into());
     };
-    let Some(Object::Dict(descriptor)) = file.get_key(&own, "FontDescriptor")? else {
-        return unusable("no font descriptor, so no embedded program (not embedded)".into());
+    let descriptor = match file.get_key(&own, "FontDescriptor")? {
+        Some(Object::Dict(d)) => d,
+        _ => Dict::default(),
     };
-    let cmap = match file.get_key(dict, "Encoding")? {
-        Some(o) => cmap(file, &o, 0)?,
+    let encoding = file.get_key(dict, "Encoding")?;
+    let utf = encoding.as_ref().and_then(|o| Utf::of_cmap(o.name()?));
+    let cmap = match encoding {
+        Some(o) => cmap(file, &o, &request.cmaps, 0)?,
         None => Err("no CMap".into()),
     };
     let cmap = match cmap {
@@ -469,25 +540,46 @@ pub(super) fn load(
     let (Some(down), Some(widths)) = (down(file, &own)?, cid_widths(file, &own)?) else {
         return unusable(format!("more than {MAX_WIDTHS} CID widths"));
     };
-    let metrics = Metrics::Cid {
-        cmap,
-        down,
-        dw: file
-            .get_key(&own, "DW")?
-            .and_then(|o| o.num())
-            .unwrap_or(1000.0),
-        widths,
-    };
-    let program = match embedded(file, &descriptor)? {
+    let mut keys = Keys::Cid;
+    let held = held(file, &descriptor, &base, key, request, programs, asked)?;
+    let program = match held {
         Err(why) => Program::None(format!("font {base}: {why}")),
-        Ok(Embedded::Type1(_)) => {
+        Ok(Held::Type1(_)) => {
             Program::None(format!("font {base}: a Type 1 program in a CID font"))
         }
-        Ok(Embedded::Cff(data)) => match cff::Table::parse(&data).map(|t| cid_glyphs(&t)) {
+        Ok(Held::Cff(data)) => match cff::Table::parse(&data).map(|t| cid_glyphs(&t)) {
             Some(glyphs) => Program::Cff { data, glyphs },
             None => Program::None(format!("font {base}: a CFF program that is not readable")),
         },
-        Ok(Embedded::Face(data)) => {
+        Ok(Held::Face { key, data, given })
+            if given.is_some_and(|g| g.glyphs_by == PdfGlyphsBy::Unicode) =>
+        {
+            let text = match file.get_key(dict, "ToUnicode")? {
+                Some(Object::Stream(s)) => {
+                    cmap::to_unicode(&file.stream_bytes(&s)?).map(Text::Map)
+                }
+                _ => utf.map(Text::Codes).ok_or_else(|| {
+                    "no /ToUnicode map and no Uni* CMap says what its codes are: state its \
+                     glyphs by CID"
+                        .into()
+                }),
+            };
+            match text {
+                Ok(text) => {
+                    keys = Keys::Unicode {
+                        face: data.clone(),
+                        text,
+                    };
+                    Program::Face {
+                        key,
+                        data,
+                        glyphs: Glyphs::Same,
+                    }
+                }
+                Err(why) => Program::None(format!("font {base}: {why}")),
+            }
+        }
+        Ok(Held::Face { key, data, .. }) => {
             let map = match file.get_key(&own, "CIDToGIDMap")? {
                 Some(Object::Stream(s)) => Some(file.stream_bytes(&s)?),
                 _ => None,
@@ -503,12 +595,76 @@ pub(super) fn load(
                 (None, Some(t)) => cid_glyphs(&t),
                 (None, None) => Glyphs::Same,
             };
-            let data = Arc::new(data);
-            programs.push((key.clone(), data.clone()));
             Program::Face { key, data, glyphs }
         }
     };
+    let metrics = Metrics::Cid {
+        cmap,
+        down,
+        dw: file
+            .get_key(&own, "DW")?
+            .and_then(|o| o.num())
+            .unwrap_or(1000.0),
+        widths,
+        keys,
+    };
     Ok(PdfFont { metrics, program })
+}
+
+/// A font's program: the file's, or the caller's for one it does not carry.
+enum Held<'a> {
+    Face {
+        key: String,
+        data: Arc<FontData>,
+        /// What the caller stated, for a program that is theirs.
+        given: Option<&'a PdfFontFile>,
+    },
+    Cff(Vec<u8>),
+    Type1(Type1),
+}
+
+/// The program `descriptor` embeds, else the one stated for `base`, or why
+/// neither draws. A `FontData` joins `programs`, once a supplied one.
+fn held<'a>(
+    file: &mut PdfFile,
+    descriptor: &Dict,
+    base: &str,
+    key: String,
+    request: &'a PdfImportRequest,
+    programs: &mut Vec<(String, Arc<FontData>)>,
+    asked: &mut Asked,
+) -> Result<Result<Held<'a>, String>, PixlError> {
+    match embedded(file, descriptor)? {
+        Err(why) => return Ok(Err(why)),
+        Ok(Some(Embedded::Cff(data))) => return Ok(Ok(Held::Cff(data))),
+        Ok(Some(Embedded::Type1(font))) => return Ok(Ok(Held::Type1(font))),
+        Ok(Some(Embedded::Face(data))) => {
+            let data = Arc::new(data);
+            programs.push((key.clone(), data.clone()));
+            let given = None;
+            return Ok(Ok(Held::Face { key, data, given }));
+        }
+        Ok(None) => {}
+    }
+    let kept = asked.entry(base.to_string()).or_default();
+    let Some(given) = request.fonts.get(base) else {
+        return Ok(Err(format!(
+            "not embedded (state a font for `{base}` in `fonts`)"
+        )));
+    };
+    let (key, data) = match kept {
+        Some(made) => made.clone(),
+        None => {
+            let data = FontData::parse(given.bytes.clone(), given.format, given.index).map_err(
+                |e| PixlError::invalid("fonts", format!("the font stated for `{base}`: {e}")),
+            )?;
+            let made = (key, Arc::new(data));
+            programs.push(made.clone());
+            kept.insert(made).clone()
+        }
+    };
+    let given = Some(given);
+    Ok(Ok(Held::Face { key, data, given }))
 }
 
 /// A font program as its stream holds it.
@@ -518,10 +674,14 @@ enum Embedded {
     Type1(Type1),
 }
 
-fn embedded(file: &mut PdfFile, descriptor: &Dict) -> Result<Result<Embedded, String>, PixlError> {
+/// The program `descriptor` holds; `None` when it holds none.
+fn embedded(
+    file: &mut PdfFile,
+    descriptor: &Dict,
+) -> Result<Result<Option<Embedded>, String>, PixlError> {
     let face = |bytes: Vec<u8>| {
         FontData::parse(bytes, FontFormat::OpenType, 0)
-            .map(Embedded::Face)
+            .map(|f| Some(Embedded::Face(f)))
             .map_err(|e| format!("the embedded program is not readable ({e})"))
     };
     if let Some(Object::Stream(s)) = file.get_key(descriptor, "FontFile2")? {
@@ -534,18 +694,18 @@ fn embedded(file: &mut PdfFile, descriptor: &Dict) -> Result<Result<Embedded, St
             face(bytes)
         } else {
             match crate::text::budget::cff(&bytes) {
-                Ok(()) => Ok(Embedded::Cff(bytes)),
+                Ok(()) => Ok(Some(Embedded::Cff(bytes))),
                 Err(e) => Err(format!("the embedded program is not usable ({e})")),
             }
         });
     }
     if let Some(Object::Stream(s)) = file.get_key(descriptor, "FontFile")? {
         return Ok(match Type1::parse(&file.stream_bytes(&s)?) {
-            Some(f) => Ok(Embedded::Type1(f)),
+            Some(f) => Ok(Some(Embedded::Type1(f))),
             None => Err("a Type 1 program that is not readable".into()),
         });
     }
-    Ok(Err("not embedded".into()))
+    Ok(Ok(None))
 }
 
 /// CIDs to glyphs: a CID-keyed program's own charset, else one to one.
@@ -612,21 +772,27 @@ fn face_glyphs(
     Ok((0..=255u8).map(of).collect())
 }
 
-/// The CMap `o` names or holds; `deep` is how many extend it already.
-fn cmap(file: &mut PdfFile, o: &Object, deep: usize) -> Result<Result<CMap, String>, PixlError> {
+/// The CMap `o` names or holds, `files` holding those the caller gives;
+/// `deep` is how many extend it already.
+fn cmap(
+    file: &mut PdfFile,
+    o: &Object,
+    files: &BTreeMap<String, Vec<u8>>,
+    deep: usize,
+) -> Result<Result<CMap, String>, PixlError> {
     let s = match o {
-        Object::Name(n) => return Ok(CMap::named(n)),
+        Object::Name(n) => return Ok(CMap::named(n, files)),
         Object::Stream(s) if deep < 8 => s,
         _ => return Ok(Err("a CMap that is not readable".into())),
     };
     let base = match file.get_key(&s.dict, "UseCMap")? {
-        Some(o) => match cmap(file, &o, deep + 1)? {
+        Some(o) => match cmap(file, &o, files, deep + 1)? {
             Ok(m) => Some(m),
             Err(why) => return Ok(Err(why)),
         },
         None => None,
     };
-    Ok(CMap::parse(&file.stream_bytes(s)?, base))
+    Ok(CMap::parse(&file.stream_bytes(s)?, base, files))
 }
 
 /// A CID font's `/DW2` and `/W2`; `None` past [`MAX_WIDTHS`].

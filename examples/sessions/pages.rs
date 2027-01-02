@@ -8,7 +8,7 @@ use super::*;
 
 use pixl_engine::graph::lower::layered_files::graph_from_psd;
 use pixl_engine::graph::lower::pdf::{
-    DeviceCmyk, PageBox, PageSelection, PdfImportRequest, PdfLayers, PdfOverprint, graph_from_pdf,
+    graph_from_pdf, DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfImportRequest, PdfLayers, PdfOverprint,
 };
 use pixl_engine::graph::nodes::pipeline::SourceColour;
 use pixl_engine::{
@@ -74,6 +74,9 @@ impl File {
                     overprint: PdfOverprint::Knockout,
                     resampler: Resampler::Bilinear,
                     max_paint_operations: 10_000,
+                    annotations: PdfAnnotations::Leave,
+                    cmaps: Default::default(),
+                    fonts: Default::default(),
                 };
                 let report = graph_from_pdf(request, Uid(1))?;
                 let mut skipped = report.skipped;

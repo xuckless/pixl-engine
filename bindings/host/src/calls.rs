@@ -922,6 +922,8 @@ fn pdf_reply(done: PdfImportReport) -> Answer {
         "skipped": done.skipped,
         "layers": to_json(&done.layers)?,
         "encryption": to_json(&done.encryption)?,
+        "fields": to_json(&done.fields)?,
+        "fonts_asked": to_json(&done.fonts_asked)?,
         "line": done.line,
     });
     Ok(reply)
