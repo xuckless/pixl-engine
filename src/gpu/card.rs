@@ -130,6 +130,7 @@ impl Targets {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;

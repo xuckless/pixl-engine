@@ -87,7 +87,7 @@ memory-stats = "1.2"
 # WebGPU-conformant WGSL, for the web build to come.
 # Nothing native ships with it: Metal and the Vulkan loader are the
 # system's.
-wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
 pollster = { version = "1", optional = true }
 
 # Behind `libheif`: HEIC and AVIF through the system's libheif (LGPL). In no binary
