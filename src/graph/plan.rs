@@ -1913,6 +1913,7 @@ impl<'r> Run<'r> {
                             Some(_) | None => None,
                         }
                     })
+                    .filter(|path| !path.outlined())
                     .collect();
                 let knots = |path: &&Geometry| -> usize {
                     path.subpaths.iter().map(|s| s.knots.len()).sum()

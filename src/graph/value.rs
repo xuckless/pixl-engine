@@ -213,6 +213,11 @@ impl Geometry {
         self.outline.get_or_init(|| flatten(&self.path))
     }
 
+    /// Whether [`Geometry::outline`] has been made.
+    pub(crate) fn outlined(&self) -> bool {
+        self.outline.get().is_some()
+    }
+
     /// The knots, and the outline whether or not it has been made yet: the
     /// cache asks a value's size only once, when it is put in.
     fn bytes(&self) -> usize {
