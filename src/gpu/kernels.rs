@@ -1519,6 +1519,13 @@ impl ShapesList {
             + std::mem::size_of_val(self.made.as_slice())
             + made.sum::<usize>()
     }
+
+    /// Whether over half of `earlier`'s shapes are this list's too, each at
+    /// its place.
+    fn holds_most_of(&self, earlier: &ShapesList) -> bool {
+        let same = self.names.iter().zip(&earlier.names);
+        2 * same.filter(|(a, b)| a == b).count() > earlier.names.len()
+    }
 }
 
 /// The key of the list a node last kept, which its next one starts from.
@@ -1555,7 +1562,12 @@ fn shapes_list(
     cache: Option<(&RenderCache, NodeKey)>,
     cx: &GpuCx,
 ) -> Result<Arc<ShapesList>, PixlError> {
-    let empty = || node.shapes.iter().map(|_| OnceLock::new()).collect::<Vec<_>>();
+    let empty = || {
+        node.shapes
+            .iter()
+            .map(|_| OnceLock::new())
+            .collect::<Vec<_>>()
+    };
     let Some((cache, key)) = cache else {
         return Ok(Arc::new(ShapesList {
             names: Vec::new(),
@@ -1609,9 +1621,20 @@ fn keep_list(cache: &RenderCache, uid: Uid, key: NodeKey, list: &Arc<ShapesList>
     }
     let note = NodeKey::listed(uid);
     let latest = cache.state(&note).and_then(|s| s.downcast::<Latest>().ok());
-    if latest.is_none_or(|l| l.0 != key) {
-        cache.put_state(note, Arc::new(Latest(key)), std::mem::size_of::<Latest>());
+    if latest.as_ref().is_some_and(|l| l.0 == key) {
+        return;
     }
+    // One that is mostly this list is this list before an edit: a drag leaves
+    // one behind a frame, each charged whole.
+    if let Some(latest) = latest
+        && let Some(earlier) = cache
+            .state(&latest.0)
+            .and_then(|s| s.downcast::<ShapesList>().ok())
+        && list.holds_most_of(&earlier)
+    {
+        cache.remove(&latest.0);
+    }
+    cache.put_state(note, Arc::new(Latest(key)), std::mem::size_of::<Latest>());
 }
 
 /// Make each of `seen` that `list` lacks, outlined side by side. Whether any
@@ -1630,20 +1653,14 @@ fn make_shapes(
     cx.cancel.check(cx.field)?;
     let threads = par::Threads::Scoped(cx.threads as u32);
     let work = unmade.iter().map(|&k| node.shapes[k].knots()).sum();
-    let made = par::map_shared(
-        &unmade,
-        work,
-        LEAF_KNOTS,
-        &threads,
-        |&k, _: &mut (), _| {
-            let made = ShapeMade {
-                geometry: Geometry::from(node.shapes[k].path.clone()),
-                first: Default::default(),
-            };
-            made.geometry.outline();
-            Arc::new(made)
-        },
-    );
+    let made = par::map_shared(&unmade, work, LEAF_KNOTS, &threads, |&k, _: &mut (), _| {
+        let made = ShapeMade {
+            geometry: Geometry::from(node.shapes[k].path.clone()),
+            first: Default::default(),
+        };
+        made.geometry.outline();
+        Arc::new(made)
+    });
     for (&k, made) in unmade.iter().zip(made) {
         list.made[k].get_or_init(|| made);
     }
@@ -1651,7 +1668,7 @@ fn make_shapes(
 }
 
 /// Where the words of one of a `Shapes` node's paths stand.
-enum Words<'a> {
+enum FiledAt<'a> {
     /// In the node's list.
     Held(Arc<Filed>),
     /// Nowhere yet: its shape keeps them in the list, by these tiles.
@@ -1663,12 +1680,12 @@ enum Words<'a> {
 /// The words of each of `jobs`: the list's, else under a key of their own the
 /// cache's (found under one lock), else filed side by side and kept where they
 /// stand.
-fn filed_words(jobs: &[(InkJob, Words)], cx: &GpuCx) -> Result<Vec<Arc<Filed>>, PixlError> {
+fn filed_words(jobs: &[(InkJob, FiledAt)], cx: &GpuCx) -> Result<Vec<Arc<Filed>>, PixlError> {
     let keys: Vec<NodeKey> = jobs
         .iter()
         .filter_map(|(_, from)| match from {
-            Words::Own(key) => Some(*key),
-            Words::Held(_) | Words::First(..) => None,
+            FiledAt::Own(key) => Some(*key),
+            FiledAt::Held(_) | FiledAt::First(..) => None,
         })
         .collect();
     let mut held = cx
@@ -1680,9 +1697,9 @@ fn filed_words(jobs: &[(InkJob, Words)], cx: &GpuCx) -> Result<Vec<Arc<Filed>>, 
     let mut words: Vec<Option<Arc<Filed>>> = jobs
         .iter()
         .map(|(_, from)| match from {
-            Words::Held(filed) => Some(filed.clone()),
-            Words::First(..) => None,
-            Words::Own(_) => held.next().flatten().and_then(|s| s.downcast().ok()),
+            FiledAt::Held(filed) => Some(filed.clone()),
+            FiledAt::First(..) => None,
+            FiledAt::Own(_) => held.next().flatten().and_then(|s| s.downcast().ok()),
         })
         .collect();
     let missing: Vec<usize> = (0..jobs.len()).filter(|&k| words[k].is_none()).collect();
@@ -1700,14 +1717,14 @@ fn filed_words(jobs: &[(InkJob, Words)], cx: &GpuCx) -> Result<Vec<Arc<Filed>>, 
     let mut own = Vec::new();
     for (&k, filed) in missing.iter().zip(made) {
         match &jobs[k].1 {
-            Words::First(slot, grid) => {
+            FiledAt::First(slot, grid) => {
                 slot.get_or_init(|| (*grid, filed.clone()));
             }
-            Words::Own(key) => {
+            FiledAt::Own(key) => {
                 let state: Arc<dyn Any + Send + Sync> = filed.clone();
                 own.push((*key, state, filed.bytes()));
             }
-            Words::Held(_) => {}
+            FiledAt::Held(_) => {}
         }
         words[k] = Some(filed);
     }
@@ -1783,18 +1800,18 @@ pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
             };
             let grid = job.grid()?;
             let from = match made.first[at].get() {
-                Some((by, filed)) if *by == grid => Words::Held(filed.clone()),
+                Some((by, filed)) if *by == grid => FiledAt::Held(filed.clone()),
                 // Without a cache a list is new, and this is never reached.
                 Some(_) => {
                     let name = list
                         .names
                         .get(k)
                         .ok_or_else(|| PixlError::invariant(cx.field, "a shape with no digest"))?;
-                    Words::Own(Grid::key(layer_path(name, at), grid))
+                    FiledAt::Own(Grid::key(layer_path(name, at), grid))
                 }
                 None => {
                     grown = true;
-                    Words::First(&made.first[at], grid)
+                    FiledAt::First(&made.first[at], grid)
                 }
             };
             jobs.push((job, from));

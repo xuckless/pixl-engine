@@ -11,7 +11,7 @@ use crate::color::grade::Blend;
 use crate::document::{VectorPaint, VectorPath};
 use crate::graph::nodes::document::DOCUMENT_COLOUR;
 use crate::graph::nodes::shapes::{Shape, Shapes};
-use crate::graph::{Graph, Input, Kind, Node, NodeKind, Rect, Uid};
+use crate::graph::{Graph, Input, Node, NodeKind, Rect, Uid};
 
 /// The fewest paints one after another that become a `Shapes`. One or two are
 /// few nodes, and who edits them has each path under an id of its own; from
