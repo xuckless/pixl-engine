@@ -2,13 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
+use super::{Proxy, check_canvas, paint_image, run_ctx};
 use crate::document::{ResolvedPaint, VectorPaint, validate_paint};
 use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
-use crate::vector_tiles::{Fill, Scratch};
+use crate::vector_tiles::{self, Fill, Scratch};
 
 /// The path's interior (its own fill rule, `inverted` honoured), painted with
 /// `paint` (a solid, a linear or radial ramp, or a tiled pattern, in canvas
@@ -73,9 +73,7 @@ impl Op for VectorFill {
             &cx.field,
             &mut Scratch::default(),
         )?;
-        let cov = coverage_from(rect, &proxy, &cx.threads, |held, p| {
-            fill.coverage_held(p, held)
-        });
+        let cov = vector_tiles::plane(rect, &cx.threads, |x, y, out| fill.run(x, y, out));
         Ok(paint_image(
             &paint,
             Some(cov.into()),

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Proxy, check_canvas, coverage_from, paint_image, run_ctx};
+use super::{Proxy, check_canvas, paint_image, run_ctx};
 use crate::document::VectorStroke as Stroke;
 use crate::document::{ResolvedPaint, validate_stroke};
 use crate::error::PixlError;
@@ -77,8 +77,8 @@ impl Op for VectorStroke {
             &cx.field,
             &mut vector_tiles::Scratch::default(),
         )?;
-        let cov = coverage_from(rect, &proxy, &cx.threads, |_: &mut (), p| {
-            tiled.coverage(p) * opacity
+        let cov = vector_tiles::plane(rect, &cx.threads, |x, y, out| {
+            tiled.run(x, y, opacity, out)
         });
         Ok(paint_image(
             &paint,
