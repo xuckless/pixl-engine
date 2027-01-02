@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{images, luma_of, proxy_px, proxy_quad, same_size, window_times};
+use super::{images, proxy_px, proxy_quad, same_size, window_times};
 use crate::error::PixlError;
+use crate::graph::nodes::multi::luma_of;
 use crate::graph::{
     Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
@@ -68,7 +69,7 @@ impl Op for PlanarTrack {
         let first = same_size(&frames, "frames")?;
         let lumas = frames
             .iter()
-            .map(|f| luma_of(f))
+            .map(|f| luma_of(f, &cx.threads))
             .collect::<Result<Vec<_>, _>>()?;
         let quads = track_corners(
             &lumas,

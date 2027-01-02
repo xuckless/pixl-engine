@@ -20,6 +20,7 @@ pub mod stabilise;
 use crate::error::PixlError;
 use crate::graph::{ImageValue, Inputs};
 use crate::time::{Rational, Time, scaled};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// The most frames a window may hold (over two minutes at 30 a second): every
@@ -95,28 +96,14 @@ pub(crate) fn images<'a>(inputs: &Inputs<'a>, port: usize) -> Vec<&'a Arc<ImageV
     inputs.images(port).collect()
 }
 
-/// An image's PixlRGB luma, one sample per pixel.
-pub(crate) fn luma_of(img: &ImageValue) -> Result<Vec<f32>, PixlError> {
-    let rgb = img.rgb.cpu()?;
-    let w = crate::color::pixlrgb::luma();
-    Ok(if img.channels == 1 {
-        rgb.to_vec()
-    } else {
-        rgb.as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| w[0] * p[0] + w[1] * p[1] + w[2] * p[2])
-            .collect()
-    })
-}
-
-/// An image's samples as three channels per pixel.
-pub(crate) fn rgb3_of(img: &ImageValue) -> Result<Vec<f32>, PixlError> {
+/// An image's samples as three channels per pixel, borrowed where it has
+/// them.
+pub(crate) fn rgb3_of(img: &ImageValue) -> Result<Cow<'_, [f32]>, PixlError> {
     let rgb = img.rgb.cpu()?;
     Ok(if img.channels == 3 {
-        rgb.to_vec()
+        Cow::Borrowed(rgb)
     } else {
-        rgb.iter().flat_map(|g| [*g; 3]).collect()
+        Cow::Owned(rgb.iter().flat_map(|g| [*g; 3]).collect())
     })
 }
 

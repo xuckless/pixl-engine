@@ -7,8 +7,9 @@
 //! matched).
 use serde::{Deserialize, Serialize};
 
-use super::{check_flow, images, luma_of, proxy_px, same_size, window_times};
+use super::{check_flow, images, proxy_px, same_size, window_times};
 use crate::error::PixlError;
+use crate::graph::nodes::multi::luma_of;
 use crate::graph::{
     Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
@@ -79,7 +80,7 @@ impl Op for MaskStabilise {
         let first = same_size(&frames, "frames")?;
         let lumas = frames
             .iter()
-            .map(|f| luma_of(f))
+            .map(|f| luma_of(f, &cx.threads))
             .collect::<Result<Vec<_>, _>>()?;
         let masks: Vec<Vec<f32>> = inputs
             .planes(1)

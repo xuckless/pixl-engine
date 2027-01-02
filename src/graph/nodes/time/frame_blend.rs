@@ -68,41 +68,39 @@ pub(crate) fn blend_images(
         return Err(PixlError::invalid(field, "the weights sum to 0"));
     }
     let any_alpha = alphas.iter().any(Option::is_some);
-    // One interleaved buffer: `ch` colour samples then the alpha.
-    let unit = ch + 1;
-    let mut out = vec![0f32; rect.pixels() * unit];
-    par::for_each_run_min(
-        &mut out,
-        unit,
+    let mut rgb = vec![0f32; rect.pixels() * ch];
+    let alpha: Vec<f32> = par::map_runs_min(
+        &mut rgb,
+        ch,
         par::MIN_UNITS_PER_RUN,
         threads,
         |first_px, run| {
-            for (i, px) in run.chunks_exact_mut(unit).enumerate() {
-                let k = first_px + i;
-                let mut acc = vec![0f64; unit];
-                for (n, w) in weights.iter().enumerate() {
-                    let a = f64::from(alphas[n].map_or(1.0, |a| a[k]));
-                    for c in 0..ch {
-                        acc[c] += w * f64::from(rgbs[n][k * ch + c]) * a;
+            let pixels = run.chunks_exact_mut(ch).enumerate();
+            pixels
+                .map(|(i, px)| {
+                    let k = first_px + i;
+                    // Colour, then the alpha: four at most.
+                    let mut acc = [0f64; 4];
+                    for (n, w) in weights.iter().enumerate() {
+                        let a = f64::from(alphas[n].map_or(1.0, |a| a[k]));
+                        for c in 0..ch {
+                            acc[c] += w * f64::from(rgbs[n][k * ch + c]) * a;
+                        }
+                        acc[ch] += w * a;
                     }
-                    acc[ch] += w * a;
-                }
-                let a_out = acc[ch] / wsum;
-                px[ch] = a_out as f32;
-                if acc[ch] > 0.0 {
-                    for c in 0..ch {
-                        px[c] = (acc[c] / acc[ch]) as f32;
+                    if acc[ch] > 0.0 {
+                        for c in 0..ch {
+                            px[c] = (acc[c] / acc[ch]) as f32;
+                        }
                     }
-                }
-            }
+                    (acc[ch] / wsum) as f32
+                })
+                .collect::<Vec<f32>>()
         },
-    );
-    let mut rgb = Vec::with_capacity(rect.pixels() * ch);
-    let mut alpha = Vec::with_capacity(rect.pixels());
-    for px in out.chunks_exact(unit) {
-        rgb.extend_from_slice(&px[..ch]);
-        alpha.push(px[ch]);
-    }
+    )
+    .into_iter()
+    .flatten()
+    .collect();
     Ok(ImageValue::new(
         rect,
         first.channels,
