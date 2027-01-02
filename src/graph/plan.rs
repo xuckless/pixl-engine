@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod changed;
+mod folded;
 mod measured;
 mod moved;
 
@@ -36,9 +37,11 @@ use super::nodes::transform3::inv3;
 use super::render::{FastPath, NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
     Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
-    Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
+    Pictures, PlanCx, PlanIn, PlaneRole, PlaneValue, Pixels, Reach, Rect, Stated, Uid, Value,
+    ValueType, under,
 };
 use crate::cancel::Cancel;
+use crate::color::grade::{BlendMode, GradeSpace};
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::expr;
@@ -2380,10 +2383,15 @@ impl<'r> Run<'r> {
             wired(i, of).find(|(s, _)| s.port == p).map(|r| r.1)
         };
         let drawable = |n: usize| hits[n].is_none() && on_gpu(n) && !validation_on();
+        // The CPU folds such layers too (`folded`), with lists of its own
+        // nodes: no node draws from one of the other device.
+        let on_cpu = |n: usize| hits[n].is_none() && !on_gpu(n);
+        let listed = |n: usize| drawable(n) || on_cpu(n);
+        let near = |n: usize, p: usize| port_of(n, p).filter(|&k| on_gpu(k) == on_gpu(n));
         let mut paints: Vec<Few<usize>> = vec![Few::new(); len];
         let mut outlines: Vec<Few<usize>> = vec![Few::new(); len];
         for n in 0..len {
-            if !drawable(n) {
+            if !listed(n) {
                 continue;
             }
             let kind = self.kind(&seen[n].i);
@@ -2392,8 +2400,8 @@ impl<'r> Run<'r> {
             } else if let NodeKind::Composite(c) = kind {
                 if let (true, Some(under), Some(over), None) = (
                     c.plain(),
-                    port_of(n, composite::UNDER),
-                    port_of(n, composite::OVER),
+                    near(n, composite::UNDER),
+                    near(n, composite::OVER),
                     port_of(n, composite::MASK),
                 ) && !paints[under].is_empty()
                     && paints[over].len() == 1
@@ -2404,18 +2412,18 @@ impl<'r> Run<'r> {
                     paints[n] = both(&paints[under], &paints[over]);
                 }
             } else if let NodeKind::AlphaToPlane(_) = kind {
-                let Some(mut from) = port_of(n, 0) else {
+                let Some(mut from) = near(n, 0) else {
                     continue;
                 };
                 // A layer alone over nothing has its own alpha.
                 if let NodeKind::Composite(c) = self.kind(&seen[from].i)
                     && c.plain()
-                    && drawable(from)
+                    && listed(from)
                     && port_of(from, composite::MASK).is_none()
                     && let Some(under) = port_of(from, composite::UNDER)
                     && let NodeKind::Solid(nothing) = self.kind(&seen[under].i)
                     && nothing.alpha == 0.0
-                    && let Some(over) = port_of(from, composite::OVER)
+                    && let Some(over) = near(from, composite::OVER)
                 {
                     from = over;
                 }
@@ -2431,7 +2439,7 @@ impl<'r> Run<'r> {
                 }
             } else if let NodeKind::PlaneCombine(c) = kind
                 && c.mode == MaskMode::Intersect
-                && let (Some(base), Some(layer)) = (port_of(n, 0), port_of(n, 1))
+                && let (Some(base), Some(layer)) = (near(n, 0), near(n, 1))
                 && !outlines[base].is_empty()
                 // Left-deep only: the order the plane multiplies in.
                 && outlines[layer].len() == 1
@@ -2447,9 +2455,41 @@ impl<'r> Run<'r> {
                 drawable(n)
                     && matches!(self.kind(&seen[n].i), NodeKind::Composite(_))
                     && port_of(n, composite::UNDER).is_some()
-                    && port_of(n, composite::OVER)
+                    && near(n, composite::OVER)
                         .is_some_and(|o| uses[o] == 1 && !paints[o].is_empty())
-                    && port_of(n, composite::MASK).is_none_or(|m| !outlines[m].is_empty())
+                    && port_of(n, composite::MASK).is_none_or(|m| {
+                        on_gpu(m) && !outlines[m].is_empty()
+                    })
+            })
+            .collect();
+        // A composite the CPU lays from its path, with no picture of it.
+        let folds: Vec<bool> = (0..len)
+            .map(|n| {
+                let NodeKind::Composite(c) = self.kind(&seen[n].i) else {
+                    return false;
+                };
+                let (mode, space) = (c.blend.mode, c.blend.space);
+                on_cpu(n)
+                    && mode == BlendMode::Normal
+                    && space == GradeSpace::LinearWorking
+                    && near(n, composite::OVER).is_some_and(|o| {
+                        uses[o] == 1
+                            && whole[o].is_none()
+                            && paints[o].as_slice() == [o]
+                            && matches!(
+                                self.kind(&seen[o].i),
+                                NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
+                            )
+                    })
+                    && port_of(n, composite::MASK)
+                        .is_none_or(|m| !on_gpu(m) && !outlines[m].is_empty())
+            })
+            .collect();
+        // Of those, the ones laid by the composite over them: a step of a
+        // stack, which is no value to keep.
+        let joined: Vec<bool> = (0..len)
+            .map(|n| {
+                folds[n] && step_of_a_stack[n] && uses[n] == 1 && reader[n].is_some_and(|r| folds[r])
             })
             .collect();
         // A raster no reader needs as a picture is not made, nor what only it
@@ -2465,15 +2505,27 @@ impl<'r> Run<'r> {
             }
             let Seen { i, of, .. } = &seen[n];
             let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
-            unmade[n] = !held[n] && raster && drawable(n);
+            unmade[n] = !held[n] && raster && listed(n);
             for (s, m) in wired(i, of) {
-                let from_words =
-                    absorbs[n] && (s.port == composite::OVER || s.port == composite::MASK);
+                let from_words = (absorbs[n] || folds[n])
+                    && (s.port == composite::OVER || s.port == composite::MASK);
                 // On the device a shape needs only where its frame lies.
                 let stands = drawable(n) && looking.contains(&(n, s.port));
-                held[m] |= !(unmade[n] || from_words || stands);
+                // Only a reader on a node's own device leaves it unmade.
+                held[m] |= !(on_gpu(n) == on_gpu(m) && (unmade[n] || from_words || stands));
             }
         }
+        // The path nodes whose outlines a folded composite will read, and those
+        // outlines once their turn has come.
+        let mut traces = vec![false; len];
+        for n in (0..len).filter(|&n| folds[n] && !unmade[n] && uses[n] > 0) {
+            let over = port_of(n, composite::OVER);
+            let clips = port_of(n, composite::MASK).map_or(&[][..], |m| &outlines[m]);
+            for p in over.into_iter().chain(clips.iter().copied()) {
+                traces[p] = true;
+            }
+        }
+        let mut traced: Vec<Option<Arc<Geometry>>> = vec![None; len];
         // The paths whose words a composite that is made will draw from.
         let mut leaf = vec![false; len];
         for n in 0..len {
@@ -2810,6 +2862,12 @@ impl<'r> Run<'r> {
                     (slot, said)
                 }
                 (None, _) => {
+                    if traces[n]
+                        && let Some(from) = wired(i, of).next().map(|r| r.1)
+                        && let Some(Value::Geometry(path)) = vals[from].as_ref().and_then(Done::host)
+                    {
+                        traced[n] = Some(path.clone());
+                    }
                     // Each raster input moved to where this node runs (a
                     // transfer only for a value not there yet, kept beside
                     // the cached value so no later render repeats it).
@@ -3199,6 +3257,57 @@ impl<'r> Run<'r> {
                         }
                         (NodeDevice::Gpu, None) => {
                             return Err(PixlError::invariant(&field, "a GPU node with no device"));
+                        }
+                        (NodeDevice::Cpu, _) if unmade[n] || joined[n] => {
+                            // Not run: its reader lays it. A link of a chain
+                            // hands on what lies under it, as it lies.
+                            detail = Some("drawn with its reader".into());
+                            let mut edges = ins.iter().zip(&cuts);
+                            let handed = edges
+                                .find(|((port, _), _)| joined[n] && *port == composite::UNDER)
+                                .and_then(|((_, d), piece)| piece.as_ref().or_else(|| d.host()));
+                            Slot::Host(match handed {
+                                Some(v) => v.clone(),
+                                None => nothing(i.op.output()),
+                            })
+                        }
+                        (NodeDevice::Cpu, _) if folds[n] => {
+                            let mut edges = ins.iter().zip(&cuts);
+                            let base = edges
+                                .find(|((port, _), _)| *port == composite::UNDER)
+                                .and_then(|((_, d), piece)| piece.as_ref().or_else(|| d.host()));
+                            let base = match base {
+                                Some(Value::Image(img)) => Some(img),
+                                Some(_) | None => None,
+                            };
+                            let fold = folded::Fold {
+                                seen: &seen,
+                                rect: &rect,
+                                traced: &traced,
+                                outlines: &outlines,
+                                joined: &joined,
+                            };
+                            let chain = fold.chain(n);
+                            let pinned = fold
+                                .from(chain[0], composite::UNDER)
+                                .is_some_and(|u| stood[u].pinned.is_some());
+                            let ecx = EvalCx {
+                                uid,
+                                field: (*field).clone(),
+                                rect: rect[n],
+                                threads: threads.clone(),
+                                cancel: self.cancel,
+                                limits: req.limits.as_ref(),
+                                plan: plan_cx(t, &inputs, ext[n], req),
+                                cache,
+                                under: first,
+                                measured: None,
+                                read: &read,
+                                checks: &self.checks,
+                                detail: None,
+                            };
+                            let made = fold.draw(self, &chain, base, pinned, &ecx);
+                            Slot::Host(made.map_err(|e| under(e, &field))?)
                         }
                         (NodeDevice::Cpu, x) => {
                             let mut items = Vec::with_capacity(ins.len());
@@ -3712,6 +3821,27 @@ fn to_scale(
     let (from, size) = ((own.width, own.height), (to.width, to.height));
     let work = resized((0, r.shape), from, size, out, Resampler::Bilinear, field)?;
     x.run(n, uid, field, out, work, &[r], &[spent], cancel)
+}
+
+/// What stands for the raster of a node its reader draws: no pixel.
+fn nothing(output: ValueType) -> Value {
+    let rect = Rect::new(0, 0, 0, 0);
+    if output == ValueType::Plane {
+        return Value::Plane(Arc::new(PlaneValue {
+            rect,
+            data: Vec::new(),
+            role: PlaneRole::Coverage,
+        }));
+    }
+    let colour = crate::graph::nodes::document::DOCUMENT_COLOUR;
+    let empty = || Pixels::Cpu(Vec::new());
+    Value::Image(Arc::new(ImageValue::new(
+        rect,
+        3,
+        empty(),
+        Some(empty()),
+        colour,
+    )))
 }
 
 /// The checks after a node (Pass 98): a raster value covers exactly its

@@ -20,6 +20,10 @@
   a changed colour or a changed light no longer remakes the whole scene's
   tables: the meshes' geometry, the faces' table, the materials and the shadow
   maps are each kept by what they are made from.
+||||||| 5535c36
+* **Drawings are quicker on the CPU.** A chain of composites of fills, strokes
+  and text is one evaluation: each path is laid where it lies, with no picture of
+  its own and no copy of the canvas a layer. The same bits.
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.

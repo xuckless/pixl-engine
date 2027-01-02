@@ -150,7 +150,9 @@ impl Checks {
         }
     }
 
-    fn record(&self, stage: &str, op: Option<&str>, samples: usize, took: Duration) {
+    /// Keep the report of a check made by the caller itself (the graph's
+    /// folded composites, which look as they lay).
+    pub(crate) fn record(&self, stage: &str, op: Option<&str>, samples: usize, took: Duration) {
         let report = CheckReport {
             stage: stage.to_string(),
             op: op.map(str::to_string),

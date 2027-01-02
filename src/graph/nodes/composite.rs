@@ -85,6 +85,14 @@ pub(crate) fn lay_over(px: &mut [f32], cs: &[f32], bl: &[f32], s: f32, ab: f32) 
     a_out
 }
 
+/// The refusal of `under` and `over` whose channels do not go together.
+pub(crate) fn unlike_channels() -> PixlError {
+    PixlError::invalid(
+        "inputs",
+        "under and over have different channel counts; make both grey or both RGB",
+    )
+}
+
 /// The colour state of `over` laid on or mixed into `under` (`over`'s with no
 /// `under`): the larger headroom, unbounded if either is; scene and display
 /// are refused by `inputs`.
@@ -234,10 +242,7 @@ impl Op for Composite {
         // under's channels (the over's, with no under).
         let out_ch = under.map_or_else(|| over.channels, |u| u.channels);
         if over.channels != out_ch && !(over.channels == 1 && out_ch == 3) {
-            return Err(PixlError::invalid(
-                "inputs",
-                "under and over have different channel counts; make both grey or both RGB",
-            ));
+            return Err(unlike_channels());
         }
         let ch = out_ch;
         let colour = joined_colour(under.map(|u| u.colour), over.colour)?;

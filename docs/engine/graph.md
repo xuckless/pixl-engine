@@ -198,6 +198,25 @@ in it: a driver is made over its whole picture.
    alpha and coverage lie in `0..=1` (`sanity::Checks`, `Invariant` naming
    `nodes[<uid>]`).
 
+**Folded composites on the CPU** (`plan/folded.rs`). A `Composite` (Normal in
+linear light, any opacity) whose `over` is a `VectorFill` or `VectorStroke`
+(gradient or solid paint; text is a fill of `GlyphOutlines`) that nothing else
+reads makes no picture of it: it lays the path where it lies. A run of such
+composites, each the next's `under` and no value the cache keeps, is one
+evaluation on one copy of what lies under the first, by `Shapes`' rows of
+tiles, sample for sample what the nodes make one at a time, at any thread count.
+A mask folds too where it is paths' coverage (an `AlphaToPlane` of a fill or
+stroke, such planes `Intersect`ed), and is then not made. Each folded node still
+has its report (`drawn with its reader`), and is not kept in the cache: a later
+render lays its path again. Not folded: another blend or space, a pattern paint,
+a picture or group as `over`, any `over` something else reads (an output, a
+pin), other masks.
+
+The check looks at what was laid, not at the rest of the canvas: that is a copy
+of a picture its own node checked, or clear (under a pinned picture, which no
+node made, all of it is looked at). On a bad sample the layers are laid one at a
+time, and the composite that made it is named, as evaluated one by one.
+
 ## Cache (`cache.rs`)
 
 `RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
