@@ -119,6 +119,10 @@ impl Kind {
 
     /// The ports of `op`, this kind's.
     pub(crate) fn ports(&self, op: &dyn Op) -> Cow<'_, [PortSpec]> {
+        // Kept only for a stated op: no need to ask which this is again.
+        if let Some(ports) = self.0.known.ports.get() {
+            return Cow::Borrowed(ports);
+        }
         match self.0.kind.stated() {
             Some(_) => Cow::Borrowed(self.0.known.ports.get_or_init(|| op.ports())),
             None => Cow::Owned(op.ports()),
@@ -128,13 +132,15 @@ impl Kind {
     /// Whether `op`, this kind's, is valid: a payload asked once. A refusal is
     /// returned, not kept.
     pub(crate) fn validate(&self, op: &dyn Op) -> Result<(), PixlError> {
+        // Set only for a stated op.
+        if self.0.known.valid.get().is_some() {
+            return Ok(());
+        }
         if self.0.kind.stated().is_none() {
             return op.validate();
         }
-        if self.0.known.valid.get().is_none() {
-            op.validate()?;
-            self.0.known.valid.get_or_init(|| ());
-        }
+        op.validate()?;
+        self.0.known.valid.get_or_init(|| ());
         Ok(())
     }
 }
