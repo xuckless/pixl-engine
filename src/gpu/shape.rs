@@ -3,7 +3,7 @@
 //! CPU's does, and cuts the answer to the node's rectangle.
 
 use super::kernels::{
-    Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Shape, Step, Threads, algebra, boxes, cut,
+    Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Shape, Step, Threads, algebra, box_means, cut,
     f32s, i32_of, step, words,
 };
 use super::spec::{BAND, BEVEL, DISC, EXTREME, PLANE_ALGEBRA, Pack};
@@ -105,7 +105,7 @@ pub(crate) fn plane_smooth(m: &PlaneSmooth, cx: &GpuCx) -> Result<GpuKernel, Pix
         [Some(Buf::Work(0)), None, None],
         PLANE_ALGEBRA.pack().u("operation", 8).f("amount", k as f32),
     )?;
-    boxes(cx, s, [1.0; 4], harden)
+    box_means(cx, s, [1.0; 4], harden)
 }
 
 pub(crate) fn plane_shift(p: &PlaneShift, cx: &GpuCx) -> Result<GpuKernel, PixlError> {

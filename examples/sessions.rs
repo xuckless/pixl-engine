@@ -1791,10 +1791,8 @@ fn game_2d_batched(mut host: Host, count: u64) -> Res<Ready> {
 
 /// How a 2D game's graph holds its sprites: what the row says after their
 /// count, and what makes it.
-const GAME_2D: [(&str, fn(Host, u64) -> Res<Ready>); 2] = [
-    ("", game_2d_frames),
-    (", one node", game_2d_batched),
-];
+const GAME_2D: [(&str, fn(Host, u64) -> Res<Ready>); 2] =
+    [("", game_2d_frames), (", one node", game_2d_batched)];
 
 fn game_2d(b: &mut Bench) -> Res<()> {
     for count in SPRITES {

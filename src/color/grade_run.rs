@@ -2865,9 +2865,7 @@ fn pointwise_op<'a>(
         PlannedOp::Vibrance(v) if v.is_identity() => untouched(),
         PlannedOp::Vibrance(v) => per_pixel(3, luma, move |px, c| apply_vibrance(px, v, c)),
         PlannedOp::LumaPrimary(l) if l.is_identity() => untouched(),
-        PlannedOp::LumaPrimary(l) => {
-            per_pixel(ch, luma, move |px, c| apply_luma_primary(px, l, c))
-        }
+        PlannedOp::LumaPrimary(l) => per_pixel(ch, luma, move |px, c| apply_luma_primary(px, l, c)),
         PlannedOp::GainBalance { op: g, .. } if g.is_identity() => untouched(),
         PlannedOp::GainBalance { gains, .. } => per_pixel(3, luma, move |px, _| {
             for (v, g) in px.iter_mut().zip(gains) {
@@ -2919,9 +2917,7 @@ fn pointwise_op<'a>(
         PlannedOp::Levels(l) => per_pixel(ch, luma, move |px, c| apply_levels(px, l, c)),
         PlannedOp::Threshold(t) => per_pixel(ch, luma, move |px, c| apply_threshold(px, t, c)),
         PlannedOp::Posterize(p) => per_pixel(ch, luma, move |px, c| apply_posterize(px, p, c)),
-        PlannedOp::GradientMap(g) => {
-            per_pixel(ch, luma, move |px, c| apply_gradient_map(px, g, c))
-        }
+        PlannedOp::GradientMap(g) => per_pixel(ch, luma, move |px, c| apply_gradient_map(px, g, c)),
         PlannedOp::SelectiveColour(s) if s.is_identity() => untouched(),
         PlannedOp::SelectiveColour(s) => {
             per_pixel(ch, luma, move |px, c| apply_selective_color(px, s, c))

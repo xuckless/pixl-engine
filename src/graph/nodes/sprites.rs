@@ -271,11 +271,7 @@ impl Op for Sprites {
             .shown(cx.scale, self.canvas(cx.scale), &pictures)
             .ok()?;
         let marked = shown.iter().map(|s| s.area).chain(cx.input_extent(UNDER));
-        Some(
-            marked
-                .reduce(Rect::union)
-                .unwrap_or(Rect::new(0, 0, 0, 0)),
-        )
+        Some(marked.reduce(Rect::union).unwrap_or(Rect::new(0, 0, 0, 0)))
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

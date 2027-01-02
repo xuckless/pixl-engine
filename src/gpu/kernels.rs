@@ -2036,13 +2036,13 @@ pub(crate) fn plane_feather(
         extend(e.top),
         extend(e.bottom),
     ];
-    boxes(cx, px, sides, cut(Buf::Work(0), Buf::Output)?)
+    box_means(cx, px, sides, cut(Buf::Work(0), Buf::Output)?)
 }
 
 /// `mask_raster::feather`'s three box passes of radius `r` over the plane on
 /// port 0, each side 1 where the taps past it are left out, into work buffer
 /// 0; then `last`, which takes that buffer to the output.
-pub(super) fn boxes(
+pub(super) fn box_means(
     cx: &GpuCx,
     r: usize,
     extend: [f32; 4],

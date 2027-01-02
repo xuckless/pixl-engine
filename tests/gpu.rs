@@ -638,17 +638,17 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
     // A box with every layer, unequal borders and ellipse inner corners; a
     // sharp one with a shadow of sigma 0 past the frame's edge.
     let boxes: NodeKind = serde_json::from_value(serde_json::json!({"Boxes": {
-        "width": W, "height": H, "boxes": [
-            {"rect": [1.3, 0.7, 9.4, 8.2], "radii": [4.0, 2.5, 5.0, 0.0],
-             "fill": [0.8, 0.3, 0.1, 0.7],
-             "border": {"widths": [1.5, 0.5, 2.0, 1.0], "colour": [0.1, 0.2, 0.9, 0.9]},
-             "shadow": {"offset": [1.5, 2.0], "sigma": 1.25, "spread": 0.5,
-                        "colour": [0.0, 0.0, 0.0, 0.6]}},
-            {"rect": [9.5, 5.25, 12.0, 4.0], "radii": [0.0, 0.0, 0.0, 0.0],
-             "fill": [0.2, 0.9, 0.4, 0.5], "border": null,
-             "shadow": {"offset": [-2.0, 1.0], "sigma": 0.0, "spread": 0.0,
-                        "colour": [0.5, 0.0, 0.5, 1.0]}}
-        ]}}))
+    "width": W, "height": H, "boxes": [
+        {"rect": [1.3, 0.7, 9.4, 8.2], "radii": [4.0, 2.5, 5.0, 0.0],
+         "fill": [0.8, 0.3, 0.1, 0.7],
+         "border": {"widths": [1.5, 0.5, 2.0, 1.0], "colour": [0.1, 0.2, 0.9, 0.9]},
+         "shadow": {"offset": [1.5, 2.0], "sigma": 1.25, "spread": 0.5,
+                    "colour": [0.0, 0.0, 0.0, 0.6]}},
+        {"rect": [9.5, 5.25, 12.0, 4.0], "radii": [0.0, 0.0, 0.0, 0.0],
+         "fill": [0.2, 0.9, 0.4, 0.5], "border": null,
+         "shadow": {"offset": [-2.0, 1.0], "sigma": 0.0, "spread": 0.0,
+                    "colour": [0.5, 0.0, 0.5, 1.0]}}
+    ]}}))
     .expect("a Boxes payload");
     add("boxes", vec![node(1, boxes.clone(), &[])], 1);
     add(
@@ -4280,10 +4280,7 @@ fn sprites_hold_parity() {
         .map(|k| {
             let (sin, cos) = (f64::from(k % 9) * 0.7).sin_cos();
             let scale = 0.3 + 0.15 * f64::from(k % 5);
-            let at = [
-                f64::from(k * 29 % PW) - 10.0,
-                f64::from(k * 17 % PH) - 10.0,
-            ];
+            let at = [f64::from(k * 29 % PW) - 10.0, f64::from(k * 17 % PH) - 10.0];
             Sprite {
                 picture: k % PICTURES as u32,
                 part: (k % 3 == 0).then_some(Rect::new(20, 12, 31, 23)),
@@ -4340,9 +4337,7 @@ fn sprites_hold_parity() {
                     .pixels
                     .insert(format!("p{id}"), picture(4, id as f32 * 0.4));
             }
-            req.resources
-                .pixels
-                .insert("under".into(), picture(3, 0.5));
+            req.resources.pixels.insert("under".into(), picture(3, 0.5));
             cases.push((format!("sprites_{resampler:?}_{under}"), req));
         }
     }
@@ -7011,21 +7006,23 @@ fn hairlines_and_small_text_hold_parity() {
         ]
     };
     // The font's glyph 3 is a colour glyph, 1 and 2 plain.
-    let run = |wide| node(
-        7,
-        NodeKind::GlyphRun(glyph_run::GlyphRun {
-            glyphs: [(wide, 4.3), (1, 15.6), (wide, 27.1)]
-                .map(|(glyph_id, x)| glyph_run::RunGlyph {
-                    font: "colour".into(),
-                    glyph_id,
-                    origin: [x, 20.4],
-                    size_px: 10.0,
-                    rotation_radians: 0.0,
-                })
-                .to_vec(),
-        }),
-        &[],
-    );
+    let run = |wide| {
+        node(
+            7,
+            NodeKind::GlyphRun(glyph_run::GlyphRun {
+                glyphs: [(wide, 4.3), (1, 15.6), (wide, 27.1)]
+                    .map(|(glyph_id, x)| glyph_run::RunGlyph {
+                        font: "colour".into(),
+                        glyph_id,
+                        origin: [x, 20.4],
+                        size_px: 10.0,
+                        rotation_radians: 0.0,
+                    })
+                    .to_vec(),
+            }),
+            &[],
+        )
+    };
     let filled = vec![
         run(2),
         node(

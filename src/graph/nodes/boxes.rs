@@ -306,10 +306,10 @@ impl Placed {
                 [less(bl, left), less(bl, bottom)],
             ],
         };
-        let ([dx, dy], sigma, spread, mut shade) = b.shadow.map_or(
-            ([0.0; 2], 0.0, 0.0, [0.0; 4]),
-            |s| (s.offset, s.sigma, s.spread, s.colour),
-        );
+        let ([dx, dy], sigma, spread, mut shade) =
+            b.shadow.map_or(([0.0; 2], 0.0, 0.0, [0.0; 4]), |s| {
+                (s.offset, s.sigma, s.spread, s.colour)
+            });
         let cast = [
             edges[0] + dx - spread,
             edges[1] + dy - spread,
@@ -327,7 +327,8 @@ impl Placed {
             };
             (r + spread * eased).max(0.0)
         });
-        let around = |e: [f64; 4], by: f64| Rect::around(e[0] - by, e[1] - by, e[2] + by, e[3] + by);
+        let around =
+            |e: [f64; 4], by: f64| Rect::around(e[0] - by, e[1] - by, e[2] + by, e[3] + by);
         let nothing = Rect::new(0, 0, 0, 0);
         let mut bounds = nothing;
         if (fill[3] > 0.0 || border[3] > 0.0) && w > 0.0 && h > 0.0 {
@@ -384,15 +385,12 @@ impl Placed {
     fn record(&self, out: Rect, words: &mut Vec<u32>) {
         let seen = self.bounds.intersect(out);
         let whole = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
-        words.extend(
-            [seen.x, seen.y, seen.right(), seen.bottom()].map(|v| whole(v) as u32),
-        );
+        words.extend([seen.x, seen.y, seen.right(), seen.bottom()].map(|v| whole(v) as u32));
         let origin = [self.outer.edges[0], self.outer.edges[1]].map(|v| whole(v.floor() as i64));
         words.extend(origin.map(|v| v as u32));
         let from = origin.map(f64::from);
-        let edges = |r: &Rounded| {
-            [0, 1, 2, 3].map(|k| ((r.edges[k] - from[k % 2]) as f32).to_bits())
-        };
+        let edges =
+            |r: &Rounded| [0, 1, 2, 3].map(|k| ((r.edges[k] - from[k % 2]) as f32).to_bits());
         let radii = |r: &Rounded, axis: usize| r.radii.map(|v| (v[axis] as f32).to_bits());
         words.extend(edges(&self.outer));
         words.extend(radii(&self.outer, 0));
@@ -481,9 +479,8 @@ impl Boxes {
         let placed = self.placed();
         let (starts, entries) = binned(&placed, out, [TILE, TILE])?;
         let tiles = starts.len() as u32 - 1;
-        let mut words = Vec::with_capacity(
-            2 + placed.len() * RECORD_WORDS + 2 * starts.len() + entries.len(),
-        );
+        let mut words =
+            Vec::with_capacity(2 + placed.len() * RECORD_WORDS + 2 * starts.len() + entries.len());
         words.extend([placed.len() as u32, tiles]);
         for b in &placed {
             b.record(out, &mut words);

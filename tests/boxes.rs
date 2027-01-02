@@ -113,9 +113,7 @@ fn drawn(
 
 /// The coverage of each pixel: the alpha of white layers drawn on clear.
 fn coverage(shapes: Vec<BoxShape>) -> Vec<f32> {
-    drawn(boxes(shapes), None, ONE, FULL, 2)
-        .expect("renders")
-        .1
+    drawn(boxes(shapes), None, ONE, FULL, 2).expect("renders").1
 }
 
 /// Whether `(x, y)` lies in the box `[x0, y0, x1, y1]` whose corners, top left
@@ -130,10 +128,13 @@ fn inside(x: f64, y: f64, [x0, y0, x1, y1]: [f64; 4], radii: [[f64; 2]; 4]) -> b
         (x1 - radii[2][0], y1 - radii[2][1], 1.0, 1.0),
         (x0 + radii[3][0], y1 - radii[3][1], -1.0, 1.0),
     ];
-    centres.iter().zip(radii).all(|(&(cx, cy, sx, sy), [rx, ry])| {
-        let (u, v) = ((x - cx) * sx, (y - cy) * sy);
-        u <= 0.0 || v <= 0.0 || (u / rx).powi(2) + (v / ry).powi(2) <= 1.0
-    })
+    centres
+        .iter()
+        .zip(radii)
+        .all(|(&(cx, cy, sx, sy), [rx, ry])| {
+            let (u, v) = ((x - cx) * sx, (y - cy) * sy);
+            u <= 0.0 || v <= 0.0 || (u / rx).powi(2) + (v / ry).powi(2) <= 1.0
+        })
 }
 
 /// A 64 × 64 grid of points in each pixel. A monotone arc of the edge through a
@@ -143,7 +144,12 @@ fn inside(x: f64, y: f64, [x0, y0, x1, y1]: [f64; 4], radii: [[f64; 2]; 4]) -> b
 fn coverage_is_the_area_of_the_pixel_inside() {
     let circles = |r: [f64; 4]| r.map(|r| [r; 2]);
     let cases = [
-        ("unequal corners", [3.3, 2.6, 20.5, 17.2], [7.0, 2.5, 5.5, 0.0], None),
+        (
+            "unequal corners",
+            [3.3, 2.6, 20.5, 17.2],
+            [7.0, 2.5, 5.5, 0.0],
+            None,
+        ),
         (
             "a border of four widths",
             [5.25, 3.75, 22.0, 18.5],
@@ -305,12 +311,23 @@ fn a_shadow_is_the_box_under_a_gaussian() {
     for (k, &a) in sharp.iter().enumerate() {
         let (cx, cy) = ((k as u32 % W) as f64 + 0.5, (k as u32 / W) as f64 + 0.5);
         let want = mass(x0 - cx, x1 - cx, sigma) * mass(y0 - cy, y1 - cy, sigma);
-        assert!((f64::from(a) - want).abs() < 1e-4, "({cx}, {cy}): {a} != {want}");
+        assert!(
+            (f64::from(a) - want).abs() < 1e-4,
+            "({cx}, {cy}): {a} != {want}"
+        );
     }
     // Rounded: the mass over the shape, cell by cell, at the corners, edges
     // and middle.
     let round = coverage(vec![cast(4.0)]);
-    let pixels = [(21, 29), (23, 31), (27, 29), (21, 34), (27, 34), (32, 38), (35, 41)];
+    let pixels = [
+        (21, 29),
+        (23, 31),
+        (27, 29),
+        (21, 34),
+        (27, 34),
+        (32, 38),
+        (35, 41),
+    ];
     for (x, y) in pixels {
         let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
         const CELL: f64 = 0.04;
@@ -381,7 +398,10 @@ fn a_region_a_thread_count_and_a_scale_draw_the_same() {
             full[from..from + roi.width as usize].to_vec()
         })
         .collect();
-    assert!(cut == draw(page(1.0), ONE, roi, 3), "a region is the render cut");
+    assert!(
+        cut == draw(page(1.0), ONE, roi, 3),
+        "a region is the render cut"
+    );
     let half = Rational { num: 1, den: 2 };
     let small = Rect::new(0, 0, W / 2, H / 2);
     assert!(
@@ -402,7 +422,9 @@ fn what_cannot_be_drawn_is_refused_by_its_field() {
         ("width", |b| b.width = 0),
         ("boxes[1].rect", |b| b.boxes[1].rect[2] = -1.0),
         ("boxes[0].radii", |b| b.boxes[0].radii[3] = f64::NAN),
-        ("boxes[1].fill", |b| b.boxes[1].fill = Some([0.0, 0.0, 0.0, 1.5])),
+        ("boxes[1].fill", |b| {
+            b.boxes[1].fill = Some([0.0, 0.0, 0.0, 1.5])
+        }),
         ("boxes[0].border.widths", |b| {
             b.boxes[0].border.as_mut().unwrap().widths[0] = -0.5
         }),
@@ -419,13 +441,13 @@ fn what_cannot_be_drawn_is_refused_by_its_field() {
             b.boxes[0].shadow.as_mut().unwrap().offset[1] = f64::INFINITY
         }),
     ];
-    let refused = |node, under: Option<([f32; 3], Referred)>, want: &str| {
-        match drawn(node, under, ONE, FULL, 1) {
-            Err(PixlError::InvalidRequest { field, .. }) => {
-                assert!(field.ends_with(want), "{field} != {want}")
-            }
-            other => panic!("{want}: {other:?}"),
+    let refused = |node, under: Option<([f32; 3], Referred)>, want: &str| match drawn(
+        node, under, ONE, FULL, 1,
+    ) {
+        Err(PixlError::InvalidRequest { field, .. }) => {
+            assert!(field.ends_with(want), "{field} != {want}")
         }
+        other => panic!("{want}: {other:?}"),
     };
     for (field, breaks) in cases {
         let mut node = good();
@@ -452,8 +474,15 @@ fn a_border_and_its_fill_share_a_pixel_by_area() {
     for (x, green, alpha) in [(2.25, 0.5 / 0.75, 0.75), (2.5, 1.0, 0.5)] {
         let (rgb, a) = drawn(boxes(vec![shape(x)]), None, ONE, FULL, 1).expect("renders");
         let k = (5 * W + 2) as usize;
-        assert!((f64::from(a[k]) - alpha).abs() < 1e-6, "{x}: alpha {}", a[k]);
+        assert!(
+            (f64::from(a[k]) - alpha).abs() < 1e-6,
+            "{x}: alpha {}",
+            a[k]
+        );
         let [r, g] = [rgb[3 * k], rgb[3 * k + 1]].map(f64::from);
-        assert!((r - 1.0).abs() < 1e-6 && (g - green).abs() < 1e-6, "{x}: {r} {g}");
+        assert!(
+            (r - 1.0).abs() < 1e-6 && (g - green).abs() < 1e-6,
+            "{x}: {r} {g}"
+        );
     }
 }

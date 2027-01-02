@@ -674,7 +674,8 @@ pub unsafe extern "C" fn pixl_gpu_from_compiled(
     let made = || -> Result<Reply, PixlError> {
         // SAFETY: the caller's promise.
         let (spec, compiled) = unsafe { (slice(spec, spec_len), slice(compiled, compiled_len)) };
-        let spec = serde_json::from_slice(spec).map_err(|e| PixlError::invalid("spec", e.to_string()))?;
+        let spec =
+            serde_json::from_slice(spec).map_err(|e| PixlError::invalid("spec", e.to_string()))?;
         // SAFETY: the caller's promise is this function's own.
         let session = unsafe { GpuSession::open_compiled(spec, compiled) }?;
         let used = session.compiled_used();

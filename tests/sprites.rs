@@ -292,7 +292,11 @@ fn refusals_name_their_field() {
     let plain = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let bilinear = Resampler::Bilinear;
     let cases = [
-        (bilinear, vec![sprite(2, None, plain, 1.0)], "sprites[0].picture"),
+        (
+            bilinear,
+            vec![sprite(2, None, plain, 1.0)],
+            "sprites[0].picture",
+        ),
         (
             bilinear,
             vec![sprite(0, None, [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0)],
@@ -303,7 +307,11 @@ fn refusals_name_their_field() {
             vec![sprite(0, None, [1.0, 1.0, 1.0, 1.0, 0.0, 0.0], 1.0)],
             "sprites[0].transform",
         ),
-        (bilinear, vec![sprite(0, None, plain, 1.5)], "sprites[0].opacity"),
+        (
+            bilinear,
+            vec![sprite(0, None, plain, 1.5)],
+            "sprites[0].opacity",
+        ),
         (Resampler::Ai, Vec::new(), "resampler"),
         // Colour laid on grey: the first drawn sprite's picture is grey.
         (
