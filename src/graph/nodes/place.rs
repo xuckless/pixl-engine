@@ -30,7 +30,7 @@ use crate::graph::{
 use crate::par;
 use crate::request::Resampler;
 use crate::time::Rational;
-use crate::warp::{self, Axes, Sample, WarpSource};
+use crate::warp::{self, Axes, RowAlpha, RowSource, Sample, WarpSource};
 
 /// A picture moved by a Transform into the canvas, seen through an optional camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,12 +131,47 @@ impl PlaneMap {
         }
         let back = self.inverse()?;
         match (back.axes(), warp::support_of(resampler)) {
-            (Some(axes), Some(support)) => resampled(img, out, threads, |source, alpha, from| {
-                let (xs, ys) = back.tables(axes, out, from);
-                let kernel = (resampler, support);
-                let (rgb, a) = warp::warp_axes(source, alpha, kernel, threads, axes, &xs, &ys);
-                (rgb, Some(a))
-            }),
+            (Some(axes), Some(support)) => {
+                let (window, ch) = (img.rect, usize::from(img.channels));
+                let (w, h) = (window.width as usize, window.height as usize);
+                let rgb = img.rgb.cpu()?;
+                let a = match &img.alpha {
+                    Some(a) => Some(a.cpu()?),
+                    None => None,
+                };
+                let source = RowSource {
+                    size: (w, h),
+                    ch,
+                    alpha: a.map_or(RowAlpha::Opaque, |_| RowAlpha::Premultiplied),
+                    row: |(x, y): (usize, usize), colour: &mut [f32], alpha: &mut [f32]| {
+                        let first = y * w + x;
+                        let rgb = &rgb[first * ch..][..colour.len()];
+                        let Some(a) = a else {
+                            colour.copy_from_slice(rgb);
+                            return;
+                        };
+                        alpha.copy_from_slice(&a[first..][..alpha.len()]);
+                        let of = rgb.chunks_exact(ch).zip(alpha.iter());
+                        for (to, (from, &a)) in colour.chunks_exact_mut(ch).zip(of) {
+                            for (to, &v) in to.iter_mut().zip(from) {
+                                *to = v * a;
+                            }
+                        }
+                    },
+                };
+                let way = (axes, resampler, support);
+                let (rgb, alpha) = back.rows(&source, window, out, way, threads);
+                let placed = ImageValue::new(
+                    out,
+                    img.channels,
+                    Pixels::Cpu(rgb),
+                    Some(Pixels::Cpu(alpha)),
+                    img.colour,
+                );
+                Ok(Arc::new(
+                    placed.on_planes(img.planes).on_primaries(img.primaries),
+                ))
+            }
             (None, _) | (_, None) => {
                 warp_image(img, out, resampler, threads, move |x, y| back.at(x, y))
             }
@@ -213,6 +248,25 @@ impl Inverse {
         } else {
             None
         }
+    }
+
+    /// [`warp::warp_axes`] of `source`, which holds the canvas's `window`,
+    /// onto `out`.
+    fn rows<F>(
+        &self,
+        source: &RowSource<F>,
+        window: Rect,
+        out: Rect,
+        (axes, resampler, support): (Axes, Resampler, usize),
+        threads: &crate::par::Threads,
+    ) -> (Vec<f32>, Vec<f32>)
+    where
+        F: Fn((usize, usize), &mut [f32], &mut [f32]) + Sync,
+    {
+        // Its border begins a pixel left of and above the window.
+        let from = ((window.x - 1) as f64, (window.y - 1) as f64);
+        let (xs, ys) = self.tables(axes, out, from);
+        warp::warp_axes(source, (resampler, support), threads, axes, &xs, &ys)
     }
 
     /// [`warp::warp_axes`]'s two tables for `out`: each source axis's point,
@@ -401,36 +455,24 @@ pub(crate) fn warp_image(
     map: impl Fn(f64, f64) -> ((f64, f64), (f64, f64)) + Sync,
 ) -> Result<Arc<ImageValue>, PixlError> {
     let map = &map;
-    resampled(img, out, threads, |source, _, (ox, oy)| {
-        warp::warp(source, (out.width, out.height), resampler, threads, || {
-            move |i: u32, j: u32| {
-                let (x, y) = (
-                    out.x as f64 + f64::from(i) + 0.5,
-                    out.y as f64 + f64::from(j) + 0.5,
-                );
-                let ((u, v), scale) = map(x, y);
-                let at = (u - ox, v - oy);
-                Sample {
-                    at: [at; 3],
-                    scale: [scale; 3],
-                }
-            }
-        })
-    })
-}
-
-/// `out` of `img` as `run` samples it: from `img` premultiplied in its border,
-/// that buffer's alpha, and the source point its first sample stands at.
-fn resampled(
-    img: &Arc<ImageValue>,
-    out: Rect,
-    threads: &crate::par::Threads,
-    run: impl FnOnce(&WarpSource, &[f32], (f64, f64)) -> (Vec<f32>, Option<Vec<f32>>),
-) -> Result<Arc<ImageValue>, PixlError> {
     let r = img.rect;
     let bordered = Bordered::new(img, r, threads)?;
-    let from = ((r.x - 1) as f64, (r.y - 1) as f64);
-    let (rgb, alpha) = run(&bordered.source(), &bordered.alpha, from);
+    let (ox, oy) = ((r.x - 1) as f64, (r.y - 1) as f64);
+    let size = (out.width, out.height);
+    let (rgb, alpha) = warp::warp(&bordered.source(), size, resampler, threads, || {
+        move |i: u32, j: u32| {
+            let (x, y) = (
+                out.x as f64 + f64::from(i) + 0.5,
+                out.y as f64 + f64::from(j) + 0.5,
+            );
+            let ((u, v), scale) = map(x, y);
+            let at = (u - ox, v - oy);
+            Sample {
+                at: [at; 3],
+                scale: [scale; 3],
+            }
+        }
+    });
     Ok(Arc::new(
         ImageValue::new(
             out,
@@ -574,11 +616,13 @@ mod tests {
                 .map(|_| random() as f32)
                 .collect();
             let alpha = (0..src.pixels()).map(|_| random() as f32).collect();
+            // A third of them opaque, whose rows are their colour alone.
+            let alpha = (case % 3 != 0).then_some(Pixels::Cpu(alpha));
             let img = Arc::new(ImageValue::new(
                 src,
                 channels,
                 Pixels::Cpu(rgb),
-                Some(Pixels::Cpu(alpha)),
+                alpha,
                 colour,
             ));
             let mut side = || {
