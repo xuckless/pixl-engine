@@ -5,7 +5,7 @@
 //!    own profile (1.0 = the base's white).
 //! 2. The map is resampled to the base's size, bilinearly, on its own values.
 //! 3. Per pixel and channel, `(e + offset_base) · 2^(w · lerp(min, max,
-//!    v^(1/gamma))) − offset_alternate` ([`super::Metadata::apply`]), with
+//!    v^(1/gamma))) − offset_alternate` ([`super::Metadata::applier`]), with
 //!    `w` the weight of the display headroom asked for.
 //!
 //! A one-channel map with one set of numbers multiplies all three channels by
@@ -124,6 +124,7 @@ pub(crate) fn apply(
             *v = (m3[k][0] * r + m3[k][1] * g + m3[k][2] * b) as f32;
         }
     };
+    let apply = m.applier(weight);
     crate::par::for_each_run(&mut lin, c, threads, |first, run| {
         for (i, px) in run.chunks_exact_mut(c).enumerate() {
             let at = (first + i) * mch;
@@ -132,7 +133,7 @@ pub(crate) fn apply(
             }
             for (k, e) in px.iter_mut().enumerate() {
                 let v = gains[at + if mch == 1 { 0 } else { k }];
-                *e = m.apply(k, *e, v, weight);
+                *e = apply(k, *e, v);
             }
             if let Some((_, back)) = &base_matrices {
                 mul3(back, px);

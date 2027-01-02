@@ -2,13 +2,15 @@
 //! the node) as linear PixlRGB. `EncodeFrame`: a picture as an encoder's
 //! frame. The layouts and the arithmetic are [`crate::frame`]'s.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::pipeline::encode_file::{OutputSignal, egress};
-use super::pipeline::{cut_to, image_in, stated_colour};
+use super::pipeline::{asked, cut_to, image_in, stated_colour};
 use super::pixel_source::{PixelAlpha, PixelSource, raise};
+use crate::color::apply::samples_to_f32;
 use crate::error::PixlError;
 use crate::frame::{Encoded, FrameLayout, MemoryFrame};
 use crate::graph::{
@@ -29,7 +31,7 @@ pub struct MemoryFrameRead {
     pub frame: MemoryFrame,
 }
 
-/// `bytes` as the picture `frame` says they are.
+/// `bytes` as the picture `frame` says they are, as much of it as is asked.
 pub(crate) fn memory_value(
     frame: &MemoryFrame,
     bytes: &[u8],
@@ -39,14 +41,15 @@ pub(crate) fn memory_value(
     frame.colour.validate(&format!("{field}.colour"))?;
     frame.validate(field, Some(bytes.len() as u64))?;
     Cap::new(cx.limits, &cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
-    let (pixels, range) = frame.read(bytes, &cx.threads);
+    let window = asked((frame.width, frame.height), cx)?;
+    let (pixels, range) = frame.read(bytes, window, &cx.threads);
     let described = PixelSource {
         key: String::new(),
         colour: frame.colour.clone(),
         range,
         alpha: frame.layout.alpha(),
     };
-    described.enter(&pixels, cx)
+    described.enter(Cow::Owned(pixels), window, cx)
 }
 
 /// What a frame described as `frame` states of its picture before its bytes
@@ -174,12 +177,7 @@ impl Op for EncodeFrame {
             ("signal", "layout"),
             cx,
         )?;
-        let colour: Vec<f32> = colour
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-            .collect();
+        let colour = samples_to_f32(&colour, Depth::F32, cx.threads.workers());
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let (width, height) = (img.rect.width, img.rect.height);
         let bytes = Encoded {

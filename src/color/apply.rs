@@ -199,10 +199,10 @@ impl FloatFrame {
         }
         let ch = self.colour_ch as usize;
         FloatFrame {
-            colour: framing::crop_f32(&self.colour, ch, self.width, rect),
+            colour: framing::crop_rows(&self.colour, ch, self.width, rect),
             alpha: self
                 .alpha
-                .map(|a| framing::crop_f32(&a, 1, self.width, rect)),
+                .map(|a| framing::crop_rows(&a, 1, self.width, rect)),
             width: rect.width,
             height: rect.height,
             ..self

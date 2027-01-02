@@ -333,18 +333,36 @@ fn rgb3(img: &Arc<ImageValue>) -> Result<Arc<ImageValue>, PixlError> {
     )))
 }
 
-/// `top` source-over `acc` at `opacity`, in linear light.
-fn over(cx: &mut EvalCx, acc: &Value, top: Value, opacity: f32) -> Result<Value, PixlError> {
-    Composite {
+/// `top` source-over `acc` at `opacity`, in linear light. With no `acc`, the
+/// first layer, it is laid on nothing, no clear canvas being made to lay it
+/// on; `canvas` is the colour state that canvas would have had.
+fn over(
+    cx: &mut EvalCx,
+    acc: Option<&Value>,
+    canvas: ColourState,
+    top: Arc<ImageValue>,
+    opacity: f32,
+) -> Result<Value, PixlError> {
+    let colour = match acc {
+        None => Some(joined_colour(Some(canvas), top.colour)?),
+        Some(_) => None,
+    };
+    let top = Value::Image(top);
+    let items = acc.map(|acc| (0, acc)).into_iter().chain([(1, &top)]);
+    let mut made = Composite {
         blend: Blend::NORMAL,
         opacity,
     }
     .eval(
         cx,
         &Inputs {
-            items: vec![(0, acc), (1, &top)],
+            items: items.collect(),
         },
-    )
+    )?;
+    if let (Some(colour), Value::Image(img)) = (colour, &mut made) {
+        Arc::make_mut(img).colour = colour;
+    }
+    Ok(made)
 }
 
 impl Op for Sequence {
@@ -511,15 +529,15 @@ impl Op for Sequence {
         };
         let n = rect.pixels();
         let layer = |rgb: Vec<f32>, alpha: Vec<f32>| {
-            Value::Image(Arc::new(ImageValue::new(
+            Arc::new(ImageValue::new(
                 rect,
                 3,
                 Pixels::Cpu(rgb),
                 Some(Pixels::Cpu(alpha)),
                 self.colour,
-            )))
+            ))
         };
-        let mut acc = layer(vec![0.0; n * 3], vec![0.0; n]);
+        let mut acc: Option<Value> = None;
         let mut active: Vec<(usize, &Value)> = inputs.items.clone();
         active.sort_by_key(|(p, _)| *p);
         for (port, value) in active {
@@ -532,14 +550,16 @@ impl Op for Sequence {
             let (fade, dip) = c.at(cx.plan.at);
             if let Some((colour, weight)) = dip {
                 let solid = layer(colour.repeat(n), vec![1.0; n]);
-                acc = over(cx, &acc, solid, weight)?;
+                acc = Some(over(cx, acc.as_ref(), self.colour, solid, weight)?);
             }
             let mut img = rgb3(img)?;
             for motion in c.moves(cx.plan.at, self.canvas) {
                 img = motion.moved(img, rect, &cx.threads)?;
             }
-            acc = over(cx, &acc, Value::Image(img), c.opacity * fade)?;
+            let opacity = c.opacity * fade;
+            acc = Some(over(cx, acc.as_ref(), self.colour, img, opacity)?);
         }
-        Ok(acc)
+        // With no clip playing, the clear canvas itself.
+        Ok(acc.unwrap_or_else(|| Value::Image(layer(vec![0.0; n * 3], vec![0.0; n]))))
     }
 }

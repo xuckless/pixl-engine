@@ -1048,8 +1048,8 @@ impl FramingPlan {
                 return Ok((colour, alpha, w, h));
             }
             return Ok((
-                crop_f32(&colour, ch, w, rect),
-                alpha.map(|a| crop_f32(&a, 1, w, rect)),
+                crop_rows(&colour, ch, w, rect),
+                alpha.map(|a| crop_rows(&a, 1, w, rect)),
                 rect.width,
                 rect.height,
             ));
@@ -1327,25 +1327,25 @@ pub(crate) fn crop_image(img: Image, rect: MaskBounds) -> Image {
     if rect.x == 0 && rect.y == 0 && rect.width == img.width && rect.height == img.height {
         return img;
     }
+    cut_image(&img, rect)
+}
+
+/// A copy of `img`'s pixels in `rect`, which lies inside it.
+pub(crate) fn cut_image(img: &Image, rect: MaskBounds) -> Image {
     let px = img.channels as usize * img.depth.bytes();
-    let stride = img.width as usize * px;
-    let row = rect.width as usize * px;
-    let mut out = Vec::with_capacity(row * rect.height as usize);
-    for y in rect.y as usize..(rect.y + rect.height) as usize {
-        let start = y * stride + rect.x as usize * px;
-        out.extend_from_slice(&img.data[start..start + row]);
-    }
     Image {
         width: rect.width,
         height: rect.height,
-        data: out,
-        ..img
+        channels: img.channels,
+        depth: img.depth,
+        data: crop_rows(&img.data, px, img.width, rect),
+        meta: img.meta.clone(),
     }
 }
 
-/// Keep a rectangle of interleaved `f32` samples, `ch` per pixel, from a
-/// buffer `width` pixels wide.
-pub(crate) fn crop_f32(buf: &[f32], ch: usize, width: u32, rect: MaskBounds) -> Vec<f32> {
+/// Keep a rectangle of interleaved samples, `ch` per pixel, from a buffer
+/// `width` pixels wide.
+pub(crate) fn crop_rows<T: Copy>(buf: &[T], ch: usize, width: u32, rect: MaskBounds) -> Vec<T> {
     let stride = width as usize * ch;
     let row = rect.width as usize * ch;
     let mut out = Vec::with_capacity(row * rect.height as usize);

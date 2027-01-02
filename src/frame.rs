@@ -29,6 +29,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::color::dither::noise;
+use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
 use crate::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, SignalRange,
@@ -206,6 +207,7 @@ impl FrameSample {
     }
 
     /// The code at `at` of `row`.
+    #[inline(always)]
     fn code(self, row: &[u8], at: usize) -> f32 {
         let word = || u16::from_le_bytes([row[at], row[at + 1]]);
         match self {
@@ -573,25 +575,34 @@ fn field_lines(y: usize, h: usize, kept: usize) -> (usize, usize) {
     (above, below)
 }
 
-/// `made`, its other field's lines interpolated where one field is `kept`.
+/// Lines `y0..y0 + count` of `h`, their other field's interpolated where one
+/// field is `kept`. `made` holds the lines from `top`, those about them among
+/// them; with no field kept it is the lines asked and is handed back.
 fn deinterlaced(
     made: Vec<f32>,
     (width, h): (usize, usize),
+    top: usize,
+    (y0, count): (usize, usize),
     kept: Option<usize>,
     threads: &Threads,
 ) -> Vec<f32> {
     let Some(kept) = kept else {
         return made;
     };
-    rows((width, h), threads, |y, line: &mut [f32]| {
-        let (above, below) = field_lines(y, h, kept);
-        let pairs = made[above * width..][..width]
-            .iter()
-            .zip(&made[below * width..][..width]);
-        for (o, (a, b)) in line.iter_mut().zip(pairs) {
-            *o = (a + b) * 0.5;
-        }
-    })
+    rows(
+        (width, count),
+        threads,
+        || (),
+        |i, line: &mut [f32], ()| {
+            let (above, below) = field_lines(y0 + i, h, kept);
+            let pairs = made[(above - top) * width..][..width]
+                .iter()
+                .zip(&made[(below - top) * width..][..width]);
+            for (o, (a, b)) in line.iter_mut().zip(pairs) {
+                *o = (a + b) * 0.5;
+            }
+        },
+    )
 }
 
 impl FrameLayout {
@@ -994,69 +1005,158 @@ impl MemoryFrame {
         Ok(())
     }
 
-    /// The samples `bytes` holds, with what is left to undo of them. The
-    /// frame is validated against `bytes`.
-    pub(crate) fn read(&self, bytes: &[u8], threads: &Threads) -> (CallerPixels, SignalRange) {
+    /// The samples `bytes` holds of the frame's pixels in `window`, with
+    /// what is left to undo of them: those of the whole frame, cut. The frame
+    /// is validated against `bytes`.
+    pub(crate) fn read(
+        &self,
+        bytes: &[u8],
+        window: MaskBounds,
+        threads: &Threads,
+    ) -> (CallerPixels, SignalRange) {
+        // One arm a kind of sample, so each load is made for its own.
+        match self.layout.sample() {
+            FrameSample::U8 => self.read_as(
+                bytes,
+                window,
+                |row, at| FrameSample::U8.code(row, at),
+                threads,
+            ),
+            FrameSample::Low { bits } => self.read_as(
+                bytes,
+                window,
+                move |row, at| FrameSample::Low { bits }.code(row, at),
+                threads,
+            ),
+            FrameSample::High { bits } => self.read_as(
+                bytes,
+                window,
+                move |row, at| FrameSample::High { bits }.code(row, at),
+                threads,
+            ),
+            FrameSample::F16 => self.read_as(
+                bytes,
+                window,
+                |row, at| FrameSample::F16.code(row, at),
+                threads,
+            ),
+            FrameSample::F32 => self.read_as(
+                bytes,
+                window,
+                |row, at| FrameSample::F32.code(row, at),
+                threads,
+            ),
+        }
+    }
+
+    /// [`MemoryFrame::read`], `load` being the code at a byte of a row.
+    fn read_as(
+        &self,
+        bytes: &[u8],
+        window: MaskBounds,
+        load: impl Fn(&[u8], usize) -> f32 + Sync,
+        threads: &Threads,
+    ) -> (CallerPixels, SignalRange) {
         let sizes = self.layout.plane_sizes(self.width, self.height);
         let stored = |plane: usize, y: usize| -> &[u8] {
             let at = self.planes[plane];
             let from = (at.offset + at.stride * y as u64) as usize;
             &bytes[from..from + sizes[plane].row_bytes as usize]
         };
-        // A row as whole samples.
+        // A packed layout is one plane: its line `y` as whole samples.
         let packed = self.layout.packing_of_bits();
-        let row = |plane: usize, y: usize| match packed {
-            Some(k) => Cow::Owned(k.unpack(stored(plane, y))),
-            None => Cow::Borrowed(stored(plane, y)),
-        };
+        let unpacked = |y: usize| packed.map(|k| k.unpack(stored(0, y)));
         let kept = self.fields.kept();
         let (colour, fourth) = self.layout.components();
         let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
         let parts: Vec<Component> = colour.iter().copied().chain(fourth).collect();
         let (w, h, n) = (self.width as usize, self.height as usize, parts.len());
-        let shape = (w * n, h);
-        // Component `c`'s code at `x` of its row.
-        let code = |sample: FrameSample, row: &[u8], c: Component, x: usize| {
-            sample.code(row, (c.first + x * c.step) * sample.bytes())
+        let [x0, y0, across_asked, down_asked] =
+            [window.x, window.y, window.width, window.height].map(|v| v as usize);
+        // An interpolated line is made of the lines about it too.
+        let (top, bottom) = match kept {
+            None => (y0, y0 + down_asked),
+            Some(_) => (y0.saturating_sub(1), (y0 + down_asked + 1).min(h)),
         };
+        let shape = (across_asked * n, bottom - top);
+        let sample = self.layout.sample();
+        let size = sample.bytes();
+        // Component `c`'s code at `x` of its row.
+        let code = |row: &[u8], c: Component, x: usize| load(row, (c.first + x * c.step) * size);
         let (samples, range) = match self.layout {
             FrameLayout::Rgb { range, .. }
             | FrameLayout::Planar { range, .. }
             | FrameLayout::R210 { range }
             | FrameLayout::Grey { range, .. } => {
-                let sample = self.layout.sample();
-                let each = |y: usize, put: &mut dyn FnMut(usize, usize, f32)| {
-                    for (c, part) in parts.iter().enumerate() {
-                        let row = row(part.plane, y);
-                        for x in 0..w {
-                            put(x * n + c, c, code(sample, &row, *part, x));
-                        }
-                    }
-                };
                 // A line interpolated is a mean, which is not rounded to a code.
                 match sample.bits().filter(|_| kept.is_none()) {
                     Some(8) => (
-                        PixelSamples::U8(rows(shape, threads, |y, line| {
-                            each(y, &mut |at, _, v| line[at] = v as u8);
-                        })),
+                        PixelSamples::U8(rows(
+                            shape,
+                            threads,
+                            || (),
+                            |i, line, ()| {
+                                let whole = unpacked(top + i);
+                                for (c, part) in parts.iter().enumerate() {
+                                    let row = whole
+                                        .as_deref()
+                                        .unwrap_or_else(|| stored(part.plane, top + i));
+                                    for (x, o) in (x0..).zip(line[c..].iter_mut().step_by(n)) {
+                                        *o = code(row, *part, x) as u8;
+                                    }
+                                }
+                            },
+                        )),
                         range,
                     ),
                     Some(16) => (
-                        PixelSamples::U16(rows(shape, threads, |y, line| {
-                            each(y, &mut |at, _, v| line[at] = v as u16);
-                        })),
+                        PixelSamples::U16(rows(
+                            shape,
+                            threads,
+                            || (),
+                            |i, line, ()| {
+                                let whole = unpacked(top + i);
+                                for (c, part) in parts.iter().enumerate() {
+                                    let row = whole
+                                        .as_deref()
+                                        .unwrap_or_else(|| stored(part.plane, top + i));
+                                    for (x, o) in (x0..).zip(line[c..].iter_mut().step_by(n)) {
+                                        *o = code(row, *part, x) as u16;
+                                    }
+                                }
+                            },
+                        )),
                         range,
                     ),
                     Some(_) | None => {
                         let scale = Scale::of(sample, range, false);
                         let alpha = Scale::of(sample, SignalRange::Full, false);
-                        let made = rows(shape, threads, |y, line: &mut [f32]| {
-                            each(y, &mut |at, c, v| {
-                                line[at] = if c < colour.len() { scale } else { alpha }.value(v);
-                            });
-                        });
+                        let made = rows(
+                            shape,
+                            threads,
+                            || (),
+                            |i, line: &mut [f32], ()| {
+                                let whole = unpacked(top + i);
+                                for (c, part) in parts.iter().enumerate() {
+                                    let row = whole
+                                        .as_deref()
+                                        .unwrap_or_else(|| stored(part.plane, top + i));
+                                    let scale = if c < colour.len() { scale } else { alpha };
+                                    for (x, o) in (x0..).zip(line[c..].iter_mut().step_by(n)) {
+                                        *o = scale.value(code(row, *part, x));
+                                    }
+                                }
+                            },
+                        );
                         (
-                            PixelSamples::F32(deinterlaced(made, shape, kept, threads)),
+                            PixelSamples::F32(deinterlaced(
+                                made,
+                                (shape.0, h),
+                                top,
+                                (y0, down_asked),
+                                kept,
+                                threads,
+                            )),
                             SignalRange::Full,
                         )
                     }
@@ -1064,7 +1164,6 @@ impl MemoryFrame {
             }
             FrameLayout::Yuv {
                 planes,
-                sample,
                 range,
                 matrix,
                 ..
@@ -1077,48 +1176,94 @@ impl MemoryFrame {
                 let tint = Scale::of(sample, range, true);
                 let full = Scale::of(sample, SignalRange::Full, false);
                 let (kr, kb) = matrix.weights();
-                let made = rows(shape, threads, |y, line: &mut [f32]| {
-                    let (above, below, t) = between(y, ch, down);
-                    // Cb and Cr of this row, still at their own width.
-                    let [cb, cr] = [colour[1], colour[2]].map(|c| {
-                        let (a, b) = (row(c.plane, above), row(c.plane, below));
-                        (0..cw)
-                            .map(|x| {
-                                let (a, b) = (
-                                    tint.value(code(sample, &a, c, x)),
-                                    tint.value(code(sample, &b, c, x)),
-                                );
-                                a + t * (b - a)
-                            })
-                            .collect::<Vec<f32>>()
-                    });
-                    let luma_row = row(colour[0].plane, y);
-                    let alpha_row = fourth.map(|a| (a, row(a.plane, y)));
-                    for (x, px) in line.chunks_exact_mut(n).enumerate() {
-                        let (left, right, t) = between(x, cw, across);
-                        let at = |v: &[f32]| v[left] + t * (v[right] - v[left]);
-                        let l = luma.value(code(sample, &luma_row, colour[0], x));
-                        let r = l + 2.0 * (1.0 - kr) * at(&cr);
-                        let b = l + 2.0 * (1.0 - kb) * at(&cb);
-                        let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
-                        for (o, v) in px.iter_mut().zip([r, g, b]) {
-                            *o = v.clamp(0.0, 1.0);
+                // The chroma columns the asked pixels lie between.
+                let low = between(x0, cw, across).0;
+                let wide = between(x0 + across_asked - 1, cw, across).1 + 1 - low;
+                let pair = || [vec![0f32; wide], vec![0f32; wide]];
+                // Two chroma rows' Cb and Cr, by the row they are, and the
+                // line's own between them.
+                let state = || ([(None, pair()), (None, pair())], pair());
+                let made = rows(
+                    shape,
+                    threads,
+                    state,
+                    |i, line: &mut [f32], (held, mixed)| {
+                        let y = top + i;
+                        let whole = unpacked(y);
+                        let (above, below, t) = between(y, ch, down);
+                        // A packing is never halved down: `j` is then `y`.
+                        let fill = |into: &mut (Option<usize>, [Vec<f32>; 2]), j: usize| {
+                            if into.0 == Some(j) {
+                                return;
+                            }
+                            into.0 = Some(j);
+                            for (c, out) in [colour[1], colour[2]].into_iter().zip(&mut into.1) {
+                                let row = whole.as_deref().unwrap_or_else(|| stored(c.plane, j));
+                                for (x, o) in (low..).zip(out.iter_mut()) {
+                                    *o = tint.value(code(row, c, x));
+                                }
+                            }
+                        };
+                        let [first, second] = held;
+                        // The line below's upper row is often this one's lower.
+                        if second.0 == Some(above) && first.0 != Some(above) {
+                            std::mem::swap(first, second);
                         }
-                        if let Some((a, row)) = &alpha_row {
-                            px[3] = full.value(code(sample, row, *a, x));
+                        fill(first, above);
+                        let lower = if below == above {
+                            &*first
+                        } else {
+                            fill(second, below);
+                            &*second
+                        };
+                        for ((m, a), b) in mixed.iter_mut().zip(&first.1).zip(&lower.1) {
+                            for ((m, a), b) in m.iter_mut().zip(a).zip(b) {
+                                *m = a + t * (b - a);
+                            }
                         }
-                    }
-                });
+                        let [cb, cr] = &*mixed;
+                        let luma_row = whole
+                            .as_deref()
+                            .unwrap_or_else(|| stored(colour[0].plane, y));
+                        let alpha_row = fourth.map(|a| {
+                            (a, whole.as_deref().unwrap_or_else(|| stored(a.plane, y)))
+                        });
+                        for (x, px) in (x0..).zip(line.chunks_exact_mut(n)) {
+                            let (left, right, t) = between(x, cw, across);
+                            let at = |v: &[f32]| {
+                                let (l, r) = (v[left - low], v[right - low]);
+                                l + t * (r - l)
+                            };
+                            let l = luma.value(code(luma_row, colour[0], x));
+                            let r = l + 2.0 * (1.0 - kr) * at(cr);
+                            let b = l + 2.0 * (1.0 - kb) * at(cb);
+                            let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
+                            for (o, v) in px.iter_mut().zip([r, g, b]) {
+                                *o = v.clamp(0.0, 1.0);
+                            }
+                            if let Some((a, row)) = alpha_row {
+                                px[3] = full.value(code(row, a, x));
+                            }
+                        }
+                    },
+                );
                 (
-                    PixelSamples::F32(deinterlaced(made, shape, kept, threads)),
+                    PixelSamples::F32(deinterlaced(
+                        made,
+                        (shape.0, h),
+                        top,
+                        (y0, down_asked),
+                        kept,
+                        threads,
+                    )),
                     SignalRange::Full,
                 )
             }
         };
         (
             CallerPixels {
-                width: self.width,
-                height: self.height,
+                width: window.width,
+                height: window.height,
                 channels: n as u8,
                 samples,
             },
@@ -1326,11 +1471,14 @@ impl FrameLayout {
     }
 }
 
-/// `h` rows of `width` samples, each filled on its own.
-fn rows<T: Copy + Default + Send + 'static>(
+/// `h` rows of `width` samples. A run of rows is filled in order with one
+/// `state` of its own, so what a row leaves there only saves the next the
+/// work of making it.
+fn rows<T: Copy + Default + Send + 'static, S>(
     (width, h): (usize, usize),
     threads: &Threads,
-    fill: impl Fn(usize, &mut [T]) + Sync,
+    state: impl Fn() -> S + Sync,
+    fill: impl Fn(usize, &mut [T], &mut S) + Sync,
 ) -> Vec<T> {
     let mut out = vec![T::default(); width * h];
     par::for_each_run_min(
@@ -1339,8 +1487,9 @@ fn rows<T: Copy + Default + Send + 'static>(
         par::min_rows(width),
         threads,
         |first, run| {
+            let mut kept = state();
             for (y, line) in run.chunks_exact_mut(width).enumerate() {
-                fill(first + y, line);
+                fill(first + y, line, &mut kept);
             }
         },
     );
@@ -1541,9 +1690,18 @@ mod tests {
         }
     }
 
+    fn all(frame: &MemoryFrame) -> MaskBounds {
+        MaskBounds {
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height,
+        }
+    }
+
     fn floats(frame: &MemoryFrame, bytes: &[u8]) -> Vec<f32> {
         frame.validate("frame", Some(bytes.len() as u64)).unwrap();
-        match frame.read(bytes, &ONE).0.samples {
+        match frame.read(bytes, all(frame), &ONE).0.samples {
             PixelSamples::F32(v) => v,
             other => panic!("{other:?}"),
         }
@@ -1714,6 +1872,87 @@ mod tests {
         }
     }
 
+    /// A window of a frame is the whole frame's samples there: halved chroma
+    /// across the window's edges, a packing and an interpolated field line at
+    /// the window's first row too.
+    #[test]
+    fn a_window_of_a_frame_is_the_whole_one_cut() {
+        let (w, h) = (13u32, 9u32);
+        let rgb: Vec<f32> = (0..w * h * 3)
+            .map(|i| ((i * 7919) % 1009) as f32 / 1008.0)
+            .collect();
+        let interlaced = FrameFields::Interlaced {
+            first: Field::Top,
+            deinterlace: Deinterlace::First,
+        };
+        let ten = FrameSample::Low { bits: 10 };
+        let v210 = YuvPlanes::V210 {
+            siting: RowSiting::Middle,
+        };
+        let cases = [
+            (
+                yuv(
+                    YuvPlanes::Planar { chroma: LEFT },
+                    FrameSample::U8,
+                    SignalRange::Limited,
+                    YuvMatrix::Bt709,
+                ),
+                FrameFields::Progressive,
+            ),
+            (
+                yuv(v210, ten, SignalRange::Limited, YuvMatrix::Bt2020),
+                interlaced,
+            ),
+            (
+                FrameLayout::R210 {
+                    range: SignalRange::Limited,
+                },
+                interlaced,
+            ),
+            (
+                FrameLayout::Rgb {
+                    order: RgbOrder::Bgr,
+                    sample: FrameSample::U8,
+                    range: SignalRange::Full,
+                    alpha: PixelAlpha::None,
+                },
+                FrameFields::Progressive,
+            ),
+        ];
+        let window = MaskBounds {
+            x: 3,
+            y: 4,
+            width: 5,
+            height: 3,
+        };
+        for (layout, fields) in cases {
+            let bytes = write((w, h), &rgb, &layout);
+            let frame = MemoryFrame {
+                fields,
+                ..memory((w, h), layout)
+            };
+            let whole = frame.read(&bytes, all(&frame), &ONE).0.samples;
+            let part = frame.read(&bytes, window, &Threads::Scoped(3)).0.samples;
+            let rows = (window.y..window.y + window.height).map(|y| {
+                let from = ((y * w + window.x) * 3) as usize;
+                from..from + window.width as usize * 3
+            });
+            let want = match whole {
+                PixelSamples::U8(v) => {
+                    PixelSamples::U8(rows.flat_map(|r| v[r].to_vec()).collect())
+                }
+                PixelSamples::U16(v) => {
+                    PixelSamples::U16(rows.flat_map(|r| v[r].to_vec()).collect())
+                }
+                PixelSamples::F32(v) => {
+                    PixelSamples::F32(rows.flat_map(|r| v[r].to_vec()).collect())
+                }
+                PixelSamples::F16(_) => panic!("no frame is read as halves"),
+            };
+            assert_eq!(part, want, "{layout:?} {fields:?}");
+        }
+    }
+
     /// Bytes of one pixel, 1, 2, 3 and 4 being red, green, blue and alpha.
     #[test]
     fn an_rgb_order_puts_each_sample_in_its_place() {
@@ -1737,7 +1976,8 @@ mod tests {
                     assert!(layout.validate("layout").is_err());
                     continue;
                 }
-                let (pixels, _) = memory((1, 1), layout).read(&bytes, &ONE);
+                let frame = memory((1, 1), layout);
+                let (pixels, _) = frame.read(&bytes, all(&frame), &ONE);
                 let want = [1, 2, 3, 4][..if alpha == PixelAlpha::None { 3 } else { 4 }].to_vec();
                 assert_eq!(pixels.samples, PixelSamples::U8(want), "{order:?}");
                 let rgb = [1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0];
@@ -1821,7 +2061,8 @@ mod tests {
             .write(&layout, Dither::None, &ONE)
             .unwrap();
             assert_eq!(made, want, "{order:?}");
-            let (pixels, _) = memory((2, 1), layout).read(&made, &ONE);
+            let frame = memory((2, 1), layout);
+            let (pixels, _) = frame.read(&made, all(&frame), &ONE);
             assert_eq!(
                 pixels.samples,
                 PixelSamples::U8(vec![10, 20, 30, 40, 11, 21, 31, 41]),
@@ -1845,7 +2086,7 @@ mod tests {
                 ..memory((1, 3), grey)
             };
             frame.validate("frame", Some(3)).unwrap();
-            frame.read(&codes, &ONE).0.samples
+            frame.read(&codes, all(&frame), &ONE).0.samples
         };
         let floats = |v: [u8; 3]| PixelSamples::F32(v.map(|v| f32::from(v) / 255.0).to_vec());
         let (top, bottom) = (floats([10, 30, 50]), floats([20, 20, 20]));

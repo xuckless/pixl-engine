@@ -1006,11 +1006,6 @@ pub fn correction_path(offsets: &[[f32; 2]], window: usize) -> Vec<[f32; 2]> {
         .collect()
 }
 
-fn luma3(buf: &[f32], w: u32, x: i32, y: i32) -> f32 {
-    let idx = ((y as u32 * w + x as u32) * 3) as usize;
-    (buf[idx] + buf[idx + 1] + buf[idx + 2]) / 3.0
-}
-
 /// Coarse block-matching motion `a → b` between two 3-channel `f32`
 /// pictures of `w × h`. Block centres sit every `block` pixels starting
 /// at `block / 2`; each centre's block (`block × block`, clipped to the
@@ -1035,11 +1030,44 @@ pub fn block_flow(
     threads: usize,
     cancel: Cancel<'_>,
 ) -> Result<Vec<[i32; 2]>, PixlError> {
-    if block == 0 || w == 0 || h == 0 {
-        return Ok(Vec::new());
-    }
     let expected = w as usize * h as usize * 3;
     if a.len() != expected || b.len() != expected {
+        return Ok(Vec::new());
+    }
+    // Each picture's luma once, however many shifts read it.
+    let luma = |rgb: &[f32]| {
+        let mut out = vec![0f32; rgb.len() / 3];
+        par::for_each_run_min(
+            &mut out,
+            1,
+            par::MIN_UNITS_PER_RUN,
+            &par::Threads::Scoped(threads as u32),
+            |first, run| {
+                let pixels = rgb[first * 3..].as_chunks::<3>().0;
+                for (v, p) in run.iter_mut().zip(pixels) {
+                    *v = (p[0] + p[1] + p[2]) / 3.0;
+                }
+            },
+        );
+        out
+    };
+    luma_flow(&luma(a), &luma(b), w, h, block, search, threads, cancel)
+}
+
+/// [`block_flow`] between two luma planes of `w × h`.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn luma_flow(
+    a: &[f32],
+    b: &[f32],
+    w: u32,
+    h: u32,
+    block: u32,
+    search: i32,
+    threads: usize,
+    cancel: Cancel<'_>,
+) -> Result<Vec<[i32; 2]>, PixlError> {
+    let expected = w as usize * h as usize;
+    if block == 0 || w == 0 || h == 0 || a.len() != expected || b.len() != expected {
         return Ok(Vec::new());
     }
     // A shift of a whole side or more meets nothing, so none is looked at.
@@ -1075,21 +1103,24 @@ pub fn block_flow(
                         for dx in -search_x..=search_x {
                             let mut sum = 0.0f32;
                             let mut count = 0usize;
-                            // The block's part of the picture only.
+                            // The block's part of the picture that the shift
+                            // keeps in the picture.
                             let (left, top) = (cx - half, cy - half);
-                            for y in top.max(0)..top.saturating_add(size).min(h as i32) {
-                                let by = y + dy;
-                                if by < 0 || by >= h as i32 {
-                                    continue;
+                            let x0 = left.max(0).max(-dx);
+                            let x1 = left.saturating_add(size).min(w as i32).min(w as i32 - dx);
+                            let y0 = top.max(0).max(-dy);
+                            let y1 = top.saturating_add(size).min(h as i32).min(h as i32 - dy);
+                            if x0 >= x1 {
+                                continue;
+                            }
+                            let long = (x1 - x0) as usize;
+                            for y in y0..y1 {
+                                let from = y as usize * w as usize + x0 as usize;
+                                let to = (y + dy) as usize * w as usize + (x0 + dx) as usize;
+                                for (p, q) in a[from..][..long].iter().zip(&b[to..][..long]) {
+                                    sum += (p - q).abs();
                                 }
-                                for x in left.max(0)..left.saturating_add(size).min(w as i32) {
-                                    let bx = x + dx;
-                                    if bx < 0 || bx >= w as i32 {
-                                        continue;
-                                    }
-                                    sum += (luma3(a, w, x, y) - luma3(b, w, bx, by)).abs();
-                                    count += 1;
-                                }
+                                count += long;
                             }
                             if count == 0 {
                                 continue;
@@ -1279,6 +1310,63 @@ pub fn smooth_mask(prev: &[f32], curr: &[f32], alpha_pass: f32, alpha_cut: f32) 
 mod tests {
     use super::*;
     use crate::cancel::CancelToken;
+
+    /// Every shift's difference is over the pixels both pictures hold at it:
+    /// the flow is that of the plain search, blocks cut by the picture's
+    /// edges and shifts that leave it included.
+    #[test]
+    fn block_flow_matches_the_plain_search_at_every_edge() {
+        let (w, h, block, search) = (11i32, 7i32, 4i32, 5i32);
+        let picture = |seed: usize| -> Vec<f32> {
+            (0..(w * h * 3) as usize)
+                .map(|i| ((i * seed) % 97) as f32 / 96.0)
+                .collect()
+        };
+        let (a, b) = (picture(31), picture(53));
+        let luma = |p: &[f32], x: i32, y: i32| {
+            let i = ((y * w + x) * 3) as usize;
+            (p[i] + p[i + 1] + p[i + 2]) / 3.0
+        };
+        let mut want = Vec::new();
+        for cy in (block / 2..h).step_by(block as usize) {
+            for cx in (block / 2..w).step_by(block as usize) {
+                let mut best = (f32::INFINITY, 0, 0, 0);
+                for dy in -search.min(h - 1)..=search.min(h - 1) {
+                    for dx in -search.min(w - 1)..=search.min(w - 1) {
+                        let (mut sum, mut count) = (0.0f32, 0);
+                        for y in cy - block / 2..cy - block / 2 + block {
+                            for x in cx - block / 2..cx - block / 2 + block {
+                                let inside = |x, y| (0..w).contains(&x) && (0..h).contains(&y);
+                                if inside(x, y) && inside(x + dx, y + dy) {
+                                    sum += (luma(&a, x, y) - luma(&b, x + dx, y + dy)).abs();
+                                    count += 1;
+                                }
+                            }
+                        }
+                        if count == 0 {
+                            continue;
+                        }
+                        let found = (sum / count as f32, dx.abs() + dy.abs(), dx, dy);
+                        if found < best {
+                            best = found;
+                        }
+                    }
+                }
+                want.push([best.2, best.3]);
+            }
+        }
+        let got = block_flow(
+            &a,
+            &b,
+            w as u32,
+            h as u32,
+            block as u32,
+            search,
+            2,
+            Cancel::NONE,
+        );
+        assert_eq!(got.unwrap(), want);
+    }
 
     /// A radius or search far past the picture is the whole picture, not an
     /// overflow or an allocation of that size.

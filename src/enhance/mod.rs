@@ -305,7 +305,7 @@ mod models {
 
     /// `rect` of a `width`-wide buffer of `ch` interleaved channels.
     fn cut(buf: &[f32], width: u32, ch: usize, rect: MaskBounds) -> Vec<f32> {
-        crate::framing::crop_f32(buf, ch, width, rect)
+        crate::framing::crop_rows(buf, ch, width, rect)
     }
 
     /// BT.709 luma of three-channel samples.

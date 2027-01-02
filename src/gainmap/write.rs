@@ -148,10 +148,10 @@ pub(crate) fn make(
         };
         for (i, out) in run.chunks_exact_mut(mch).enumerate() {
             let p = first + i;
-            let hdr_px: Vec<f32> = master_nits[p * c..p * c + c]
-                .iter()
-                .map(|v| v * scale)
-                .collect();
+            let mut hdr_px = [0f32; 3];
+            for (o, v) in hdr_px.iter_mut().zip(&master_nits[p * c..p * c + c]) {
+                *o = v * scale;
+            }
             let sdr_px = &sdr_lin[p * c..p * c + c];
             let pairs: [(f32, f32); 3] = if mch == 1 {
                 let y = |px: &[f32]| -> f32 {

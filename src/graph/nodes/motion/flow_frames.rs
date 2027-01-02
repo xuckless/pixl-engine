@@ -168,61 +168,67 @@ impl Op for FlowFrames {
             })
         };
         let ch = a.channels as usize;
-        let unit = ch + 1;
-        let planes = |img: &Arc<ImageValue>| -> Result<(Vec<f32>, Option<Vec<f32>>), PixlError> {
-            let alpha = match &img.alpha {
-                Some(alpha) => Some(alpha.cpu()?.to_vec()),
-                None => None,
-            };
-            Ok((img.rgb.cpu()?.to_vec(), alpha))
-        };
-        let read = [(planes(a)?, 1.0 - between), (planes(b)?, between)];
-        // One interleaved buffer: the colour's samples, then the alpha.
-        let mut out = vec![0f32; rect.pixels() * unit];
+        let read = [
+            (
+                a.rgb.cpu()?,
+                a.alpha.as_ref().map(Pixels::cpu).transpose()?,
+                1.0 - between,
+            ),
+            (
+                b.rgb.cpu()?,
+                b.alpha.as_ref().map(Pixels::cpu).transpose()?,
+                between,
+            ),
+        ];
+        let mut rgb = vec![0f32; rect.pixels() * ch];
         let width = rect.width as usize;
-        par::for_each_run_min(
-            &mut out,
-            unit,
+        let made: Vec<f32> = par::map_runs_min(
+            &mut rgb,
+            ch,
             par::MIN_UNITS_PER_RUN,
             &cx.threads,
             |first, run| {
-                for (i, px) in run.chunks_exact_mut(unit).enumerate() {
-                    let x = (rect.x - a.rect.x) as f64 + ((first + i) % width) as f64 + 0.5;
-                    let y = (rect.y - a.rect.y) as f64 + ((first + i) / width) as f64 + 0.5;
-                    let [dx, dy] = motion(x, y);
-                    let mut sum = [0f64; 4];
-                    for (((rgb, alpha), weight), way) in read.iter().zip([-between, 1.0 - between])
-                    {
-                        let (x0, x1, fx) = pair(x + dx * way - 0.5, w as usize);
-                        let (y0, y1, fy) = pair(y + dy * way - 0.5, h as usize);
-                        for (sx, sy, part) in [
-                            (x0, y0, (1.0 - fx) * (1.0 - fy)),
-                            (x1, y0, fx * (1.0 - fy)),
-                            (x0, y1, (1.0 - fx) * fy),
-                            (x1, y1, fx * fy),
-                        ] {
-                            let at = sy * w as usize + sx;
-                            let cover = alpha.as_ref().map_or(1.0, |a| f64::from(a[at]));
-                            let part = part * weight * cover;
-                            for (s, v) in sum.iter_mut().zip(&rgb[at * ch..][..ch]) {
-                                *s += part * f64::from(*v);
+                let pixels = run.chunks_exact_mut(ch).enumerate();
+                pixels
+                    .map(|(i, px)| {
+                        let x = (rect.x - a.rect.x) as f64 + ((first + i) % width) as f64 + 0.5;
+                        let y = (rect.y - a.rect.y) as f64 + ((first + i) / width) as f64 + 0.5;
+                        let [dx, dy] = motion(x, y);
+                        let mut sum = [0f64; 4];
+                        for ((rgb, alpha, weight), way) in
+                            read.iter().zip([-between, 1.0 - between])
+                        {
+                            let (x0, x1, fx) = pair(x + dx * way - 0.5, w as usize);
+                            let (y0, y1, fy) = pair(y + dy * way - 0.5, h as usize);
+                            for (sx, sy, part) in [
+                                (x0, y0, (1.0 - fx) * (1.0 - fy)),
+                                (x1, y0, fx * (1.0 - fy)),
+                                (x0, y1, (1.0 - fx) * fy),
+                                (x1, y1, fx * fy),
+                            ] {
+                                let at = sy * w as usize + sx;
+                                let cover = alpha.map_or(1.0, |a| f64::from(a[at]));
+                                let part = part * weight * cover;
+                                for (s, v) in sum.iter_mut().zip(&rgb[at * ch..][..ch]) {
+                                    *s += part * f64::from(*v);
+                                }
+                                sum[3] += part;
                             }
-                            sum[3] += part;
                         }
-                    }
-                    px[ch] = sum[3] as f32;
-                    if sum[3] > 0.0 {
-                        for (p, s) in px[..ch].iter_mut().zip(sum) {
-                            *p = (s / sum[3]) as f32;
+                        if sum[3] > 0.0 {
+                            for (p, s) in px.iter_mut().zip(sum) {
+                                *p = (s / sum[3]) as f32;
+                            }
                         }
-                    }
-                }
+                        sum[3] as f32
+                    })
+                    .collect::<Vec<f32>>()
             },
-        );
-        let pixels = out.chunks_exact(unit);
-        let rgb = pixels.clone().flat_map(|p| p[..ch].to_vec()).collect();
-        let alpha = (a.alpha.is_some() || b.alpha.is_some())
-            .then(|| Pixels::Cpu(pixels.map(|p| p[ch]).collect()));
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        let alpha = (a.alpha.is_some() || b.alpha.is_some()).then_some(Pixels::Cpu(made));
         Ok(Value::Image(Arc::new(ImageValue::new(
             rect,
             a.channels,

@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
+use super::pipeline::{Decoded, SourceColour, asked, ingest_window, source_value, stated_colour};
 use crate::error::PixlError;
+use crate::framing::cut_image;
 use crate::graph::{
     Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value, ValueType,
 };
@@ -62,8 +63,11 @@ impl Op for Still {
 
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let img = self.image(cx.plan.resources)?;
-        let value = ingest(
-            Decoded::Image((**img).clone()),
+        // Only the pixels asked for are copied out of the caller's picture.
+        let window = asked((img.width, img.height), cx)?;
+        let value = ingest_window(
+            Decoded::Image(cut_image(img, window)),
+            window,
             &SourceColour::Embedded,
             "key",
             cx,

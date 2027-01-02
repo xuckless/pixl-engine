@@ -104,7 +104,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::cancel::Cancel;
-use crate::clipfx::{block_flow, chroma_key, smooth_mask};
+use crate::clipfx::{chroma_key, luma_flow, smooth_mask};
 use crate::error::PixlError;
 use crate::par;
 
@@ -459,12 +459,13 @@ pub fn keyer(
     Ok(KeyerOutput { alpha, rgb })
 }
 
-fn grey_to_rgb(grey: &[f32]) -> Vec<f32> {
-    let mut out = Vec::with_capacity(grey.len() * 3);
-    for &v in grey {
-        out.extend_from_slice(&[v, v, v]);
-    }
-    out
+/// The luma [`crate::clipfx::block_flow`] finds in a grey picture replicated
+/// to three channels: the mean of the three, as it rounds.
+fn grey_luma(planes: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    planes
+        .iter()
+        .map(|grey| grey.iter().map(|&v| (v + v + v) / 3.0).collect())
+        .collect()
 }
 
 /// The modal block shift, tie-broken by smaller Manhattan length then
@@ -574,11 +575,12 @@ pub fn stabilise_masks(
     let clamp01 = |v: f32| v.clamp(0.0, 1.0);
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(masks.len());
     out.push(masks[0].iter().map(|&v| clamp01(v)).collect());
+    let moved = grey_luma(frames_luma);
     for i in 1..masks.len() {
         cancel.check("keying.stabilise_masks")?;
-        let flow = block_flow(
-            &grey_to_rgb(&frames_luma[i - 1]),
-            &grey_to_rgb(&frames_luma[i]),
+        let flow = luma_flow(
+            &moved[i - 1],
+            &moved[i],
             width,
             height,
             params.flow_block,
@@ -654,11 +656,12 @@ pub fn track_mask(
     let (nbx, nby) = (blocks(width), blocks(height));
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(lumas.len());
     out.push(mask0.iter().map(|&v| v.clamp(0.0, 1.0)).collect());
+    let moved = grey_luma(lumas);
     for i in 1..lumas.len() {
         cancel.check("keying.track_mask")?;
-        let flow = block_flow(
-            &grey_to_rgb(&lumas[i - 1]),
-            &grey_to_rgb(&lumas[i]),
+        let flow = luma_flow(
+            &moved[i - 1],
+            &moved[i],
             width,
             height,
             params.flow_block,
