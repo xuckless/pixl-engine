@@ -24,7 +24,7 @@ use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::environment::RECORD;
 use crate::graph::nodes::scene::raster::{
     CARD_WORDS, DeviceCard, DeviceMaterials, DeviceScene, DeviceView, Held, Output, POINT_WORDS,
-    SamplePattern, TILE, Tree, VERTEX_WORDS, device,
+    SamplePattern, Stands, TILE, Tree, VERTEX_WORDS, device,
 };
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
@@ -387,25 +387,9 @@ fn readied(
     // `kept` carries the key of the scene, the one input that is no parameter:
     // it stands while the meshes, their transforms, materials and lights do,
     // wherever the camera goes.
-    let key = |kind: &str, payload: &[u8], device: u64| {
-        cx.kept.map(|(cache, scene)| {
-            let (scale, span) = (cx.plan.scale, cx.plan.span);
-            let under = [(SCENE_PORT, scene)];
-            let key = NodeKey::of(
-                kind,
-                payload,
-                &[],
-                &under,
-                None,
-                scale,
-                span,
-                None,
-                device,
-                None,
-            );
-            (cache, key)
-        })
-    };
+    let stands = Stands::of(cx.kept, &cx.plan);
+    let key =
+        |kind: &str, payload: &[u8], device: u64| stands.map(|s| s.key(kind, payload, device));
     let table_key = key("Scene.faces", &[], cx.session.id);
     let maps_key = key("Scene.maps", &size.to_le_bytes(), cx.session.id);
     let tree_key = key("Scene.tree", &[], 0);

@@ -11,8 +11,8 @@ use serde_json::{Value as Json, json};
 use pixl_engine::graph::nodes::pixel_source::{CallerPixels, PixelSamples};
 use pixl_engine::graph::value::{MeshGeometry, MorphTarget, SceneContent, SkinVertex};
 use pixl_engine::graph::{
-    Graph, ImageValue, Input, Node, NodeKind, Output, Placement, Rect, RenderRequest, RenderSpan,
-    Resources, Uid, Value, render,
+    Graph, ImageValue, Input, Node, NodeKind, Output, Placement, Rect, RenderCache, RenderRequest,
+    RenderSpan, Resources, Uid, Value, render,
 };
 use pixl_engine::{Limits, PathOp, PixlError, Rational, Threads, Time, VectorPath};
 
@@ -314,6 +314,82 @@ fn a_box_throws_its_outline_along_the_light() {
         for [x, y] in lit {
             assert_eq!(cast[at(x, y)], open[at(x, y)], "{box_x}: {x},{y}");
         }
+    }
+}
+
+/// The shadow maps and the reflections' tree a caller's cache keeps for a
+/// scene are the ones a render without it makes, through a moved camera and
+/// after the light, a caster or a mirrored box moves.
+#[test]
+fn kept_maps_and_tree_are_the_made_ones() {
+    let nodes = |eye: f64, turn: f64, caster: f64, seen: f64| {
+        let shape = json!({"Primitive": {"Box": {"size": [1.0, 1.0, 0.2]}}});
+        vec![
+            pose(1, [eye, 0.0, 0.0], [0.0; 3]),
+            pose(2, [0.0, 0.0, -10.0], [0.0; 3]),
+            pose(3, [caster, -1.0, -8.0], [0.0; 3]),
+            pose(4, [0.0, 1.0, -5.0], [-45.0, 0.0, 0.0]),
+            pose(5, [seen, 4.0, -5.0], [0.0; 3]),
+            pose(6, [0.0; 3], [0.0, turn, 0.0]),
+            mesh(7, plane(4.0), material(matt(), 1.0), 2),
+            mesh(8, shape.clone(), material(matt(), 1.0), 3),
+            mesh(9, plane(2.0), material(metal(0.0), 1.0), 4),
+            mesh(10, shape, material(json!("Unlit"), 1.0), 5),
+            node(
+                11,
+                json!({"SceneLight": {"light": {"colour": [1.0, 1.0, 1.0],
+                    "kind": {"Directional": {"illuminance_lux": 300.0}}}}}),
+                &[("transform", 6)],
+            ),
+            node(
+                12,
+                json!({"SceneMerge": {}}),
+                &[
+                    ("scenes", 7),
+                    ("scenes", 8),
+                    ("scenes", 9),
+                    ("scenes", 10),
+                    ("scenes", 11),
+                ],
+            ),
+            camera(13, 1),
+            node(
+                14,
+                json!({"SceneRender": {"antialiasing": "RotatedGrid4",
+                    "shadows": {"Maps": {"size": 128, "bias": 0.0, "softness": 1}},
+                    "reflections": traced(1), "exposure_stops": 0.0, "colour": colour()}}),
+                &[("scene", 12), ("camera", 13)],
+            ),
+        ]
+    };
+    let cache = RenderCache::new(64 << 20);
+    let bits = |i: &ImageValue| {
+        let (rgb, alpha) = samples(i);
+        rgb.iter()
+            .chain(&alpha)
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
+    let mut before = Vec::new();
+    for (name, eye, turn, caster, seen) in [
+        ("first", 0.0, 45.0, 1.0, 0.0),
+        ("camera", 0.25, 45.0, 1.0, 0.0),
+        ("light", 0.25, 30.0, 1.0, 0.0),
+        ("caster", 0.25, 30.0, 0.5, 0.0),
+        ("mirrored", 0.25, 30.0, 0.5, 0.75),
+    ] {
+        let nodes = nodes(eye, turn, caster, seen);
+        let mut kept = request(&nodes, 14, None, None);
+        kept.cache = Some(cache.clone());
+        let report = render(kept).unwrap();
+        let Value::Image(held) = &report.outputs[0].1 else {
+            panic!("expected an image");
+        };
+        let made = bits(&picture(&nodes, 14, None));
+        assert_eq!(bits(held), made, "{name}");
+        // Each step shows, so a stale map or tree would too.
+        assert_ne!(made, before, "{name}");
+        before = made;
     }
 }
 

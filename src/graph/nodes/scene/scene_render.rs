@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::place::PlaneMap;
-use super::raster::{self, Output, SamplePattern};
+use super::raster::{self, Output, SamplePattern, Stands};
 use super::reflections::Reflections;
 use super::shadow::Shadows;
 use super::{camera_at, scene_on};
@@ -230,6 +230,7 @@ impl Op for SceneRender {
             self.shadows,
             self.reflections,
             Output::Colour,
+            Stands::of(cx.cache.zip(cx.under), &cx.plan),
             &cx.threads,
             cx.cancel,
             cx.limits,

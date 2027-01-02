@@ -43,14 +43,16 @@ use super::shade::{
 };
 use super::shadow::{self, Shadow, ShadowView, Shadows};
 use crate::error::PixlError;
+use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
 use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, MeshGeometry, SceneContent, SceneMaterial,
     SceneTexture, SceneValue, Shading, TextureCoordinates, TextureSampler, TextureWrap,
 };
-use crate::graph::{ImageValue, Pixels, Rect};
+use crate::graph::{ImageValue, Pixels, PlanCx, Rect, RenderSpan};
 use crate::limits::{Cap, Limits};
 use crate::par;
+use crate::time::Rational;
 use crate::warp::{PointSampler, Sample};
 
 /// Where a pixel's coverage samples sit.
@@ -1291,24 +1293,22 @@ pub(crate) fn render(
     shadows: Shadows,
     reflections: Reflections,
     output: Output,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
-    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
-    // No camera is in the faces: every view and the reflections read one table.
-    let standing = Arc::new(faces(&draws, threads));
-    let lighting = lit(
+    let on = ready(
         scene,
-        (&mats, &draws, &standing),
         shadows,
+        reflections,
+        stands,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, None, || standing.clone());
     let (offsets, lens) = match output {
         Output::Colour => (pattern.offsets(), camera.lens_points()),
         Output::Depth { .. } => (vec![[0.5, 0.5]], vec![[0.0, 0.0]]),
@@ -1321,18 +1321,18 @@ pub(crate) fn render(
     for l in &lens {
         cancel.check(field)?;
         let p = camera.projector(*l)?;
-        let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
+        let tris = triangles(&on.draws, &on.mats, &p, rect, threads, false).0;
         let samples = match output {
             Output::Colour => offsets.len(),
             Output::Depth { .. } => 0,
         };
-        let bins = binned(&tris, &mats, rect, samples, threads, field)?;
+        let bins = binned(&tris, &on.mats, rect, samples, threads, field)?;
         let ctx = TileCx {
             tris: &tris,
-            faces: &standing,
-            mats: &mats,
-            lighting: &lighting,
-            mirror: mirror.as_ref(),
+            faces: &on.faces,
+            mats: &on.mats,
+            lighting: &on.lighting,
+            mirror: on.mirror.as_ref(),
             p: &p,
             offsets: &offsets,
             output,
@@ -1388,12 +1388,120 @@ fn hold_maps(
     Cap::new(limits, &name).check_together(u64::from(size), u64::from(size), maps)
 }
 
+/// The caller's cache and the key of the scene, the one input of a scene's
+/// render that is no parameter: what is kept under it holds no camera, so it
+/// stands while the meshes, their transforms, materials and lights do.
+#[derive(Clone, Copy)]
+pub(crate) struct Stands<'a> {
+    cache: &'a RenderCache,
+    scene: NodeKey,
+    scale: Rational,
+    span: RenderSpan,
+}
+
+impl<'a> Stands<'a> {
+    /// From a node's cache and first raster input's key, and its plan.
+    pub(crate) fn of(
+        kept: Option<(&'a RenderCache, NodeKey)>,
+        plan: &PlanCx,
+    ) -> Option<Stands<'a>> {
+        kept.map(|(cache, scene)| Stands {
+            cache,
+            scene,
+            scale: plan.scale,
+            span: plan.span,
+        })
+    }
+
+    /// Where `kind`, made from the scene and `payload` on `device` (0 the
+    /// host), is kept.
+    pub(crate) fn key(
+        &self,
+        kind: &str,
+        payload: &[u8],
+        device: u64,
+    ) -> (&'a RenderCache, NodeKey) {
+        let under = [(0, self.scene)];
+        let (scale, span) = (self.scale, self.span);
+        let key = NodeKey::of(
+            kind,
+            payload,
+            &[],
+            &under,
+            None,
+            scale,
+            span,
+            None,
+            device,
+            None,
+        );
+        (self.cache, key)
+    }
+}
+
+/// What the CPU draws a scene from through any camera.
+struct Ready<'a> {
+    mats: Vec<Mat<'a>>,
+    draws: Vec<Draw>,
+    faces: Arc<Vec<Face>>,
+    lighting: Lighting<'a>,
+    mirror: Option<Mirror>,
+}
+
+/// `scene` made ready to draw: its shadow maps and reflections' tree are the
+/// caller's cache's where it `stands` and holds them, and are kept there where
+/// it does not.
+#[expect(clippy::too_many_arguments)]
+fn ready<'a>(
+    scene: &'a SceneValue,
+    shadows: Shadows,
+    reflections: Reflections,
+    stands: Option<Stands>,
+    threads: &par::Threads,
+    cancel: crate::cancel::Cancel,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<Ready<'a>, PixlError> {
+    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
+    // No camera is in the faces: every view and the reflections read one table.
+    let table = Arc::new(faces(&draws, threads));
+    let lighting = lit(
+        scene,
+        (&mats, &draws, &table),
+        shadows,
+        stands,
+        threads,
+        cancel,
+        limits,
+        field,
+    )?;
+    // The device keeps the same tree under the same key.
+    let key = stands.map(|s| s.key("Scene.tree", &[], 0));
+    let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
+    let mirror = mirror(reflections, held.clone(), || table.clone());
+    if let (None, Some(m), Some((cache, key))) = (held, &mirror, key) {
+        cache.put_state(key, m.tree.clone(), m.tree.bytes());
+    }
+    Ok(Ready {
+        mats,
+        draws,
+        faces: table,
+        lighting,
+        mirror,
+    })
+}
+
+/// The host's shadow maps, of each light that throws any.
+type HostMaps = Vec<Option<Arc<Vec<ShadowView>>>>;
+
 /// The scene's lights, each with the maps of its shadow when `shadows` asks
 /// for them.
+#[expect(clippy::too_many_arguments)]
 fn lit<'a>(
     scene: &'a SceneValue,
     (mats, draws, faces): (&[Mat], &[Draw], &[Face]),
     shadows: Shadows,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1410,43 +1518,67 @@ fn lit<'a>(
     };
     let ball = shadow_ball(draws, threads);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
-    let mut casters = mats.to_vec();
-    let thrown = casting(scene, &mut casters, draws);
-    let nothing = Lighting {
-        lights: Vec::new(),
-        shadows: Vec::new(),
-        around: Vec::new(),
-    };
-    let rect = Rect::new(0, 0, size, size);
-    for (light, shadow) in lighting.lights.iter().zip(&mut lighting.shadows) {
-        let Some(throw) = light.throw() else {
-            continue;
-        };
-        let mut views = Vec::new();
-        for camera in shadow::cameras(&throw, ball, size) {
-            cancel.check(field)?;
-            let projector = camera.projector([0.0, 0.0])?;
-            let tris = triangles(&thrown, &casters, &projector, rect, threads, false).0;
-            let bins = binned(&tris, &casters, rect, 0, threads, field)?;
-            let ctx = TileCx {
-                tris: &tris,
-                faces,
-                mats: &casters,
-                lighting: &nothing,
-                mirror: None,
-                p: &projector,
-                offsets: &[[0.5, 0.5]],
-                output: Output::Depth {
-                    empty: f32::INFINITY,
-                },
+    // A map holds no camera, bias or softness.
+    let key = stands.map(|s| s.key("Scene.maps", &size.to_le_bytes(), 0));
+    let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<HostMaps>().ok());
+    let maps = match held {
+        Some(maps) => maps,
+        None => {
+            let mut casters = mats.to_vec();
+            let thrown = casting(scene, &mut casters, draws);
+            let nothing = Lighting {
+                lights: Vec::new(),
+                shadows: Vec::new(),
+                around: Vec::new(),
             };
-            let mut depth = vec![0f32; rect.pixels()];
-            for (r, seen, _) in ctx.tiles(rect, &bins, threads).into_iter().flatten() {
-                crate::graph::value::copy_overlap(&seen, r, &mut depth, rect, 1);
+            let rect = Rect::new(0, 0, size, size);
+            let mut maps = HostMaps::with_capacity(lighting.lights.len());
+            for light in &lighting.lights {
+                let Some(throw) = light.throw() else {
+                    maps.push(None);
+                    continue;
+                };
+                let mut views = Vec::new();
+                for camera in shadow::cameras(&throw, ball, size) {
+                    cancel.check(field)?;
+                    let projector = camera.projector([0.0, 0.0])?;
+                    let tris = triangles(&thrown, &casters, &projector, rect, threads, false).0;
+                    let bins = binned(&tris, &casters, rect, 0, threads, field)?;
+                    let ctx = TileCx {
+                        tris: &tris,
+                        faces,
+                        mats: &casters,
+                        lighting: &nothing,
+                        mirror: None,
+                        p: &projector,
+                        offsets: &[[0.5, 0.5]],
+                        output: Output::Depth {
+                            empty: f32::INFINITY,
+                        },
+                    };
+                    let mut depth = vec![0f32; rect.pixels()];
+                    for (r, seen, _) in ctx.tiles(rect, &bins, threads).into_iter().flatten() {
+                        crate::graph::value::copy_overlap(&seen, r, &mut depth, rect, 1);
+                    }
+                    views.push(ShadowView { projector, depth });
+                }
+                maps.push(Some(Arc::new(views)));
             }
-            views.push(ShadowView { projector, depth });
+            let maps = Arc::new(maps);
+            if let Some((cache, key)) = key {
+                let bytes: usize = maps
+                    .iter()
+                    .flatten()
+                    .flat_map(|views| views.iter())
+                    .map(|v| std::mem::size_of_val(v) + std::mem::size_of_val(&v.depth[..]))
+                    .sum();
+                cache.put_state(key, maps.clone(), bytes);
+            }
+            maps
         }
-        *shadow = Some(Shadow {
+    };
+    for (shadow, views) in lighting.shadows.iter_mut().zip(maps.iter()) {
+        *shadow = views.clone().map(|views| Shadow {
             views,
             size,
             bias,
@@ -1482,34 +1614,33 @@ pub(crate) fn deep(
     pattern: SamplePattern,
     shadows: Shadows,
     reflections: Reflections,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeepSamples, PixlError> {
-    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
-    let standing = Arc::new(faces(&draws, threads));
-    let lighting = lit(
+    let on = ready(
         scene,
-        (&mats, &draws, &standing),
         shadows,
+        reflections,
+        stands,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, None, || standing.clone());
     let offsets = pattern.offsets();
     DeepSamples::holds(rect, offsets.len(), field)?;
     let p = camera.projector([0.0, 0.0])?;
-    let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
-    let bins = binned(&tris, &mats, rect, offsets.len(), threads, field)?;
+    let tris = triangles(&on.draws, &on.mats, &p, rect, threads, false).0;
+    let bins = binned(&tris, &on.mats, rect, offsets.len(), threads, field)?;
     let ctx = TileCx {
         tris: &tris,
-        faces: &standing,
-        mats: &mats,
-        lighting: &lighting,
-        mirror: mirror.as_ref(),
+        faces: &on.faces,
+        mats: &on.mats,
+        lighting: &on.lighting,
+        mirror: on.mirror.as_ref(),
         p: &p,
         offsets: &offsets,
         output: Output::Colour,
@@ -3210,6 +3341,7 @@ pub(crate) mod tests {
                     Shadows::None,
                     Reflections::None,
                     Output::Colour,
+                    None,
                     &Threads::Scoped(n),
                     crate::cancel::Cancel::NONE,
                     None,
@@ -3307,6 +3439,7 @@ pub(crate) mod tests {
                             Shadows::None,
                             Reflections::None,
                             Output::Colour,
+                            None,
                             &Threads::Scoped(n),
                             crate::cancel::Cancel::NONE,
                             None,

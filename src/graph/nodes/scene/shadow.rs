@@ -1,6 +1,8 @@
 //! Shadow maps: what each light sees first, drawn by the scene's own
 //! rasteriser, and asked at every lit point.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::super::transform3::IDENTITY;
@@ -61,7 +63,8 @@ impl Shadows {
 
 /// One light's maps.
 pub(crate) struct Shadow {
-    pub views: Vec<ShadowView>,
+    /// Shared with the caller's cache, where it keeps them.
+    pub views: Arc<Vec<ShadowView>>,
     pub size: u32,
     pub bias: f64,
     pub softness: u32,
@@ -168,7 +171,7 @@ impl Shadow {
     /// How much of the light reaches the surface at `at` facing `normal`.
     pub(crate) fn open(&self, at: V3, normal: V3) -> f64 {
         let size = f64::from(self.size);
-        for view in &self.views {
+        for view in self.views.iter() {
             let p = &view.projector;
             let seen = |at: V3| p.project(point(&p.view, at));
             let (_, _, depth) = seen(at);

@@ -81,6 +81,8 @@ impl Op for SceneDepth {
             Output::Depth {
                 empty: self.empty_depth,
             },
+            // No shadow map or tree to keep.
+            None,
             &cx.threads,
             cx.cancel,
             cx.limits,
