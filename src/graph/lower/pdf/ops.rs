@@ -610,10 +610,7 @@ impl<'a> Interp<'a> {
             let Ok(decoded) = self.file.decode_stream(&s) else {
                 continue;
             };
-            if decoded
-                .stopped_at
-                .is_some_and(|f| f.filter == "DCTDecode")
-            {
+            if decoded.stopped_at.is_some_and(|f| f.filter == "DCTDecode") {
                 found.push((num, decoded.data));
             }
         }

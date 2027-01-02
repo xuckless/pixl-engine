@@ -1362,6 +1362,7 @@ pub(crate) fn render(
 /// triangles by the serial the cache gave them, a placed picture's quad (made
 /// anew each render) by its rectangle.
 #[derive(Debug, Clone, Copy)]
+#[expect(dead_code)] // read as written out, in a `NodeKey::part`
 enum Form {
     Mesh(u64),
     Quad(Rect),

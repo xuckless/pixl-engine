@@ -360,9 +360,7 @@ mod tests {
                 },
             };
             let at = format!("e{k}");
-            top = Some(
-                layer_to_nodes(&layer, (SIDE, SIDE), top, &at, None, &mut b).expect("laid"),
-            );
+            top = Some(layer_to_nodes(&layer, (SIDE, SIDE), top, &at, None, &mut b).expect("laid"));
         }
         b
     }
@@ -441,7 +439,10 @@ mod tests {
         ];
         let (one, nodes) = gathered(layered(&plain));
         assert_eq!(nodes, 1);
-        assert!(samples(one) == samples(layered(&plain)), "fills and strokes");
+        assert!(
+            samples(one) == samples(layered(&plain)),
+            "fills and strokes"
+        );
         let (one, nodes) = gathered(painted(3));
         assert_eq!(nodes, 1);
         assert!(samples(one) == samples(painted(3)), "one path twice");

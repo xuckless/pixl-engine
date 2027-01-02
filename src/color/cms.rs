@@ -2413,7 +2413,12 @@ fn eight_bit(tables: [&[f32]; 3], rest: &Analytic, src: &[u8], out: &mut [f32]) 
             }
         }
     }
-    for (px, s) in tail.chunks_exact_mut(3).zip(rest_codes.chunks_exact(3)) {
+    for (px, s) in tail
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(rest_codes.as_chunks::<3>().0)
+    {
         for ((v, &code), table) in px.iter_mut().zip(s).zip(tables) {
             *v = table[usize::from(code)];
         }
@@ -3561,8 +3566,11 @@ mod tests {
     #[test]
     fn eight_bit_pixels_are_their_tables_through_the_matrix() {
         let m = [[0.6, 0.3, 0.1], [0.07, 0.92, 0.01], [0.02, 0.1, 0.88]];
-        let tables: [Vec<f32>; 3] =
-            std::array::from_fn(|c| (0..256).map(|v| (v as f32 / 255.0).powi(c as i32 + 1)).collect());
+        let tables: [Vec<f32>; 3] = std::array::from_fn(|c| {
+            (0..256)
+                .map(|v| (v as f32 / 255.0).powi(c as i32 + 1))
+                .collect()
+        });
         let rest = Analytic {
             decode: Curve::LINEAR,
             matrix: Stage::Joined(Some(m)),
@@ -3577,7 +3585,7 @@ mod tests {
             &src,
             &mut out,
         );
-        for (px, s) in out.chunks_exact(3).zip(src.chunks_exact(3)) {
+        for (px, s) in out.as_chunks::<3>().0.iter().zip(src.as_chunks::<3>().0) {
             for (got, row) in px.iter().zip(m) {
                 let mut t = 0.0f64;
                 for c in 0..3 {

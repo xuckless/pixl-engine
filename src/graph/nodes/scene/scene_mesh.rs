@@ -10,8 +10,8 @@ use super::super::transform3::mul;
 use super::primitives::Primitive;
 use super::{MaterialSpec, deform, one_node, placement, texture_ports};
 use crate::error::PixlError;
-use crate::graph::value::MeshGeometry;
 use crate::graph::cache::{NodeKey, RenderCache};
+use crate::graph::value::MeshGeometry;
 use crate::graph::value::SceneContent;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 

@@ -476,9 +476,7 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
         &[("image", picture)],
         Vec::new(),
     );
-    let Imp {
-        mut b, skipped, ..
-    } = imp;
+    let Imp { mut b, skipped, .. } = imp;
     runs::gather(b.nodes_mut());
     let graph = b.finish(&[("picture", crop)]);
     let line = format!(

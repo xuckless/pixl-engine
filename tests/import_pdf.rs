@@ -1292,10 +1292,14 @@ fn a_pdf_composite_font_reads_named_cmaps() {
 fn a_pdf_run_of_paints_is_one_node() {
     let content = "0 0 4 4 re f 6 0 4 4 re B 12 0 4 4 re f";
     let report = imported(page("", content, &[]));
-    let runs = report.pages[0].graph.nodes.iter().filter_map(|n| match &*n.kind {
-        NodeKind::Shapes(s) => Some(s.shapes.len()),
-        _ => None,
-    });
+    let runs = report.pages[0]
+        .graph
+        .nodes
+        .iter()
+        .filter_map(|n| match &*n.kind {
+            NodeKind::Shapes(s) => Some(s.shapes.len()),
+            _ => None,
+        });
     assert_eq!(runs.collect::<Vec<_>>(), [3]);
     let i = rendered(report);
     for (x, want) in [(2, 1.0), (4, 0.0), (8, 1.0), (14, 1.0)] {
