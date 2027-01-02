@@ -556,7 +556,9 @@ contrast, vignette, grain and the per-channel parts of a primary with equal
 components run on grey. `.cube` files are read when a `GradeOps` node plans (a
 grade operation's plan, before any pixel moves), so an unreadable path is an
 `Io` error before any pixel enters the working space; a malformed one is
-`InvalidRequest` with the line number.
+`InvalidRequest` with the line number. With a render cache the parsed table is
+kept under the file's path, length and modification time (or the inline text),
+and the file is read again only when one of those changes.
 
 **Where a pixel is, and how far a radius reaches, are frame questions.** Every
 executor gets a `Window` (the buffer's rectangle in the frame). Fractional radii
