@@ -10188,7 +10188,9 @@ fn a_ground_not_made_draws_the_same() {
             };
             let folded = |nodes: &[(Uid, bool, bool)]| nodes.contains(&(Uid(1), true, false));
             let (rgb, alpha, made) = drawn(request(false));
-            assert_eq!(folded(&made), !validated(), "{name} {roi:?}");
+            // What lays nothing hands the ground on, so that one is made.
+            let lays = name != "off";
+            assert_eq!(folded(&made), lays && !validated(), "{name} {roi:?}");
             let (apart_rgb, apart_alpha, made) = drawn(request(true));
             assert!(!folded(&made), "{name} {roi:?}");
             assert!((rgb, alpha) == (apart_rgb, apart_alpha), "{name} {roi:?}");
