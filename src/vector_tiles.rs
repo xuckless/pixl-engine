@@ -666,6 +666,8 @@ impl Tiles {
                     };
                     let mut winding = 0i32;
                     steps.clear();
+                    // This row's words, added to the count of all once.
+                    let mut made = 0u64;
                     for column in walked.rev() {
                         let right = if (lo..=hi).contains(&(column + 1)) {
                             enter.get(column + 1 - lo)
@@ -715,10 +717,13 @@ impl Tiles {
                             }
                             let len = (body.len() - before) as u64;
                             parts.push((row * cols + column, len as u32));
-                            if held.fetch_add(len, Ordering::Relaxed) + len > budget {
-                                return Ok(false);
-                            }
+                            made += len;
                         }
+                    }
+                    // Whoever adds the last words sees them all, so the lists
+                    // are refused exactly when they pass the budget.
+                    if made > 0 && held.fetch_add(made, Ordering::Relaxed) + made > budget {
+                        return Ok(false);
                     }
                 }
             }
