@@ -32370,7 +32370,7 @@
           "type": "integer"
         },
         "shapes": {
-          "description": "Drawn in order.",
+          "description": "Drawn in order; an edit of one names and copies that one alone.",
           "items": {
             "$ref": "#/$defs/PathShape"
           },
