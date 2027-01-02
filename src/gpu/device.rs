@@ -441,6 +441,7 @@ pub(super) fn session_on(
     let unbound_read = unbound("unbound read");
     let unbound_write = unbound("unbound write");
     Arc::new(GpuSession {
+        unheard: Default::default(),
         id,
         adapter: adapter_name,
         backend,
@@ -740,6 +741,15 @@ fn submit<T: bytemuck::Pod + Send>(
         };
         Ok((index, got))
     })
+}
+
+/// A recording's queued work, encoded and not yet submitted, and what the
+/// mirror is sent of it.
+struct Batch {
+    encoder: wgpu::CommandEncoder,
+    queued: Vec<Queued>,
+    params: Vec<u8>,
+    clears: Vec<wgpu::Buffer>,
 }
 
 /// A buffer a graph dispatch binds.
@@ -1085,6 +1095,8 @@ pub(crate) struct Recorder {
     counters: Arc<GpuBuffer>,
     tallied: u64,
     open: Option<Open>,
+    /// Whether the host has waited for something it read.
+    waited: bool,
     /// This render's free buffers.
     pool: Arc<Pool>,
     /// The caller's: what compiles the kernels that are not there yet.
@@ -1122,6 +1134,7 @@ impl Recorder {
             tallied: counters.floats,
             counters,
             open: None,
+            waited: false,
             pool,
         })
     }
@@ -1996,16 +2009,20 @@ impl Recorder {
         self.encode(&wants, threads)
     }
 
-    /// The queued work in order, each run of dispatches one compute pass,
-    /// submitted, with what is wanted back, copied out on `threads`. Nothing
-    /// goes once the render is cancelled, nor before the oldest of [`PARTS`]
-    /// unfinished parts is done; with nothing wanted it is one more part, and
-    /// else all of it is waited for.
-    fn encode<T: bytemuck::Pod + Send>(
-        &mut self,
-        wants: &[(&wgpu::Buffer, u64, u64)],
-        threads: &Threads,
-    ) -> Result<Vec<Vec<T>>, PixlError> {
+    /// Whether the host has waited for something it read.
+    pub(crate) fn waited(&self) -> bool {
+        self.waited
+    }
+
+    /// Whether every batch is also the mirror's, which reads it back.
+    pub(crate) fn mirrored(&self) -> bool {
+        self.session.dev.mirror.is_some()
+    }
+
+    /// The queued work taken and encoded, each run of dispatches one compute
+    /// pass. Nothing goes once the render is cancelled, nor before the oldest
+    /// of [`PARTS`] unfinished parts is done.
+    fn batch(&mut self) -> Result<Batch, PixlError> {
         let cancel = Cancel::of(self.cancel.as_ref());
         cancel.check("gpu")?;
         if let Some(oldest) = self.parts.before_next() {
@@ -2114,6 +2131,57 @@ impl Recorder {
                 drop(open);
                 Ok(encoder)
             })?;
+        Ok(Batch {
+            encoder,
+            queued,
+            params,
+            clears,
+        })
+    }
+
+    /// Everything recorded so far submitted, with `words` words of `of` on
+    /// their way back and no wait for them.
+    pub(crate) fn send_off(&mut self, of: &GpuBuffer, words: u64) -> Result<Coming, PixlError> {
+        self.close()?;
+        let mut encoder = self.batch()?.encoder;
+        let session = self.session.clone();
+        let coming = scoped(&session, || {
+            let staging = session.dev.back(words);
+            encoder.copy_buffer_to_buffer(&of.buffer, 0, &staging, 0, words * 4);
+            let index = session.dev.queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            Ok(Coming {
+                staging,
+                words,
+                index,
+                rx,
+                mapped: None,
+            })
+        })?;
+        self.named.clear();
+        self.written = 0;
+        Ok(coming)
+    }
+
+    /// The queued work submitted, with what is wanted back, copied out on
+    /// `threads`. With nothing wanted it is one more part, and else all of it
+    /// is waited for.
+    fn encode<T: bytemuck::Pod + Send>(
+        &mut self,
+        wants: &[(&wgpu::Buffer, u64, u64)],
+        threads: &Threads,
+    ) -> Result<Vec<Vec<T>>, PixlError> {
+        let Batch {
+            encoder,
+            queued,
+            params,
+            clears,
+        } = self.batch()?;
+        let session = &self.session;
+        let kernels = &session.dev.pipelines;
         let mut pipe = session.dev.pipe();
         if let Some(pipe) = &mut pipe {
             pipe.batch(&clears, &params, &queued, kernels)?;
@@ -2127,10 +2195,62 @@ impl Recorder {
             false => {
                 self.parts.waited();
                 self.borrowed.clear();
+                self.waited = true;
             }
         }
         Ok(got)
     }
+}
+
+/// Words on their way back from the card: the buffer they are copied to, what
+/// says it is mapped, and what to wait for it by.
+#[derive(Debug)]
+pub(crate) struct Coming {
+    staging: wgpu::Buffer,
+    words: u64,
+    index: Option<wgpu::SubmissionIndex>,
+    rx: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    /// What `rx` said, once taken from it.
+    mapped: Option<Result<(), wgpu::BufferAsyncError>>,
+}
+
+/// Whether `coming` is here, without a wait.
+pub(crate) fn ready(session: &GpuSession, coming: &mut Coming) -> bool {
+    if coming.mapped.is_none() {
+        // A poll that fails is the wait's to report, which it will.
+        let _ = session.dev.device.poll(wgpu::PollType::Poll);
+        coming.mapped = coming.rx.try_recv().ok();
+    }
+    coming.mapped.is_some()
+}
+
+/// `coming`'s words, waited for where they are not here.
+pub(crate) fn arrive(session: &GpuSession, coming: Coming) -> Result<Vec<u32>, PixlError> {
+    let Coming {
+        staging,
+        words,
+        index,
+        rx,
+        mapped,
+    } = coming;
+    let lost = |e: &dyn std::fmt::Display| PixlError::grade("gpu", format!("readback: {e}"));
+    let mapped = match mapped {
+        Some(mapped) => mapped,
+        None => {
+            wait(session, index)?;
+            rx.recv_timeout(WAIT).map_err(|e| lost(&e))?
+        }
+    };
+    mapped.map_err(|e| lost(&e))?;
+    let view = staging
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| PixlError::grade("gpu", format!("readback: {e:?}")))?;
+    let got = bytemuck::pod_collect_to_vec::<u8, u32>(&view[..words as usize * 4]);
+    drop(view);
+    staging.unmap();
+    session.dev.release_back(staging);
+    Ok(got)
 }
 
 /// Wait until `part`'s submission is done, or with `None` everything

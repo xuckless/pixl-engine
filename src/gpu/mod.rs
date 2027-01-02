@@ -112,6 +112,8 @@ pub struct GpuSession {
     pub(crate) adapter: String,
     pub(crate) backend: GpuBackend,
     pub(crate) open_ms: f64,
+    /// The late renders' checks not yet given to the caller (`exec`).
+    pub(crate) unheard: std::sync::Mutex<exec::Unheard>,
     #[cfg(feature = "gpu")]
     pub(crate) dev: device::Device,
 }
@@ -2499,6 +2501,7 @@ mod tests {
             adapter: "test (no device)".into(),
             backend: GpuBackend::Metal,
             open_ms: 0.0,
+            unheard: Default::default(),
         });
         let up = GpuFrame::upload(session, spec(1, 1, GpuSample::F32, false), &f32s(&[0.0; 3]));
         assert!(matches!(up, Err(PixlError::NotImplemented { .. })));

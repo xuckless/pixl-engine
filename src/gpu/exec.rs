@@ -15,7 +15,8 @@
 //! then its alpha as its own plane when it has one; a plane's samples
 //! alone. Samples are the CPU's, bit for bit, on the way in and out.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use super::kernels::{
     Base, Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words,
@@ -94,6 +95,19 @@ mod dev {
         match b.never {}
     }
 
+    #[derive(Debug)]
+    pub(crate) struct Coming {
+        never: std::convert::Infallible,
+    }
+
+    pub(crate) fn ready(_: &GpuSession, coming: &mut Coming) -> bool {
+        match coming.never {}
+    }
+
+    pub(crate) fn arrive(_: &GpuSession, coming: Coming) -> Result<Vec<u32>, PixlError> {
+        match coming.never {}
+    }
+
     pub(crate) struct Recorder {
         never: std::convert::Infallible,
     }
@@ -166,6 +180,18 @@ mod dev {
             match self.never {}
         }
 
+        pub(crate) fn waited(&self) -> bool {
+            match self.never {}
+        }
+
+        pub(crate) fn mirrored(&self) -> bool {
+            match self.never {}
+        }
+
+        pub(crate) fn send_off(&mut self, _: &GpuBuffer, _: u64) -> Result<Coming, PixlError> {
+            match self.never {}
+        }
+
         pub(crate) fn read<T: bytemuck::Pod + Send>(
             &mut self,
             _: &[(&GpuBuffer, u64, u64)],
@@ -191,6 +217,9 @@ pub struct GpuPixels {
     pub(crate) buffer: Arc<GpuBuffer>,
     pub(crate) offset: u64,
     pub(crate) len: usize,
+    /// The check of the late render that made them (`FastPath::CheckLate`),
+    /// which may still be out.
+    pub(crate) late: Option<Arc<Late>>,
 }
 
 impl GpuPixels {
@@ -214,8 +243,13 @@ impl GpuPixels {
         self.offset
     }
 
-    /// The samples, read back (a transfer the caller asked for).
+    /// The samples, read back (a transfer the caller asked for). Those of a
+    /// render that was checked late wait for its check, and are refused by
+    /// it.
     pub fn read_back(&self) -> Result<Vec<f32>, PixlError> {
+        if let Some(late) = &self.late {
+            late.wait(&self.buffer.session)?;
+        }
         Ok(dev::read(&self.buffer, self.offset, self.len as u64)?
             .into_iter()
             .map(f32::from_bits)
@@ -262,6 +296,7 @@ impl Resident {
                 buffer: self.buffer.clone(),
                 offset,
                 len: len as usize,
+                late: None,
             })
         };
         Some(
@@ -275,6 +310,18 @@ impl Resident {
             .on_planes(basis.planes)
             .on_primaries(basis.primaries),
         )
+    }
+
+    /// [`Resident::as_value`] as the output of a render whose check is
+    /// `late`: reading it back waits for that.
+    pub(crate) fn as_output(&self, late: Option<&Arc<Late>>) -> Option<Value> {
+        let mut image = self.as_image()?;
+        for samples in std::iter::once(&mut image.rgb).chain(image.alpha.as_mut()) {
+            if let Pixels::Gpu(g) = samples {
+                g.late = late.cloned();
+            }
+        }
+        Some(Value::Image(Arc::new(image)))
     }
 
     /// An image value whose samples are already in one device buffer in
@@ -303,6 +350,126 @@ impl Resident {
                 },
             },
         })
+    }
+}
+
+/// The late checks a session has out at most (`FastPath::CheckLate`).
+pub(crate) const LATE_MOST: usize = 2;
+
+/// One late render's checks, on their way back from the card. It holds no
+/// value and no session: the session lists it and the cache files by it, and
+/// neither is kept alive through it.
+#[derive(Debug)]
+pub(crate) struct Late(Mutex<Back>);
+
+#[derive(Debug)]
+enum Back {
+    Out {
+        checked: Vec<(usize, Uid, Shape)>,
+        coming: dev::Coming,
+    },
+    In(Result<(), PixlError>),
+}
+
+impl Late {
+    fn lock(&self) -> MutexGuard<'_, Back> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The verdict, the card waited for where it is still out.
+    pub(crate) fn wait(&self, session: &GpuSession) -> Result<(), PixlError> {
+        let mut back = self.lock();
+        let verdict = match std::mem::replace(&mut *back, Back::In(Ok(()))) {
+            Back::Out { checked, coming } => {
+                dev::arrive(session, coming).and_then(|words| verdict(&checked, &words))
+            }
+            Back::In(verdict) => verdict,
+        };
+        *back = Back::In(verdict.clone());
+        verdict
+    }
+
+    /// Whether the counters are here, without a wait.
+    fn arrived(&self, session: &GpuSession) -> bool {
+        match &mut *self.lock() {
+            Back::Out { coming, .. } => dev::ready(session, coming),
+            Back::In(_) => true,
+        }
+    }
+
+    /// Whether it passed, once it has been read; `None` before that. Never
+    /// waits.
+    pub(crate) fn passed(&self) -> Option<bool> {
+        let back = match self.0.try_lock() {
+            Ok(back) => back,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        match &*back {
+            Back::In(verdict) => Some(verdict.is_ok()),
+            Back::Out { .. } => None,
+        }
+    }
+}
+
+/// What a session's late renders have left to hear of.
+#[derive(Debug, Default)]
+pub(crate) struct Unheard {
+    /// Oldest first.
+    out: VecDeque<Arc<Late>>,
+    /// The first refusal heard and not yet given.
+    refused: Option<PixlError>,
+}
+
+impl Unheard {
+    /// The oldest check read, waiting for it.
+    fn hear(&mut self, session: &GpuSession) {
+        if let Some(late) = self.out.pop_front()
+            && let Err(e) = late.wait(session)
+        {
+            self.refused.get_or_insert(e);
+        }
+    }
+}
+
+impl GpuSession {
+    fn unheard(&self) -> MutexGuard<'_, Unheard> {
+        self.unheard.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Read the late checks that have arrived, and wait for the oldest while
+    /// more than `most` are out. The first refusal not yet given is this
+    /// call's.
+    pub(crate) fn hear(&self, most: usize) -> Result<(), PixlError> {
+        let mut unheard = self.unheard();
+        while unheard.out.len() > most || unheard.out.front().is_some_and(|l| l.arrived(self)) {
+            unheard.hear(self);
+        }
+        unheard.refused.take().map_or(Ok(()), Err)
+    }
+
+    /// Wait for every check a late render (`FastPath::CheckLate`) still has
+    /// out. Refused by the first of them that found a bad sample and that no
+    /// render has yet been refused by (`Invariant` naming `nodes[<uid>]`), or
+    /// by a lost device.
+    pub fn settle(&self) -> Result<(), PixlError> {
+        self.hear(0)
+    }
+
+    /// How many late checks are out, for the tests.
+    #[doc(hidden)]
+    pub fn checks_out(&self) -> usize {
+        self.unheard().out.len()
+    }
+
+    /// `late` listed, once there is room for it.
+    fn send_out(&self, late: Arc<Late>) {
+        let mut unheard = self.unheard();
+        // Renders side by side may each have found room when they began.
+        while unheard.out.len() >= LATE_MOST {
+            unheard.hear(self);
+        }
+        unheard.out.push_back(late);
     }
 }
 
@@ -626,6 +793,8 @@ struct Pending {
     counters: Arc<GpuBuffer>,
     at: u64,
     len: u64,
+    /// Whether the line is worded from the words, or stands without them.
+    reads: bool,
     #[allow(clippy::type_complexity)]
     line: Box<dyn FnOnce(&[u32]) -> Result<Option<String>, PixlError> + Send>,
 }
@@ -637,6 +806,7 @@ impl Pending {
             counters: g.counters.clone(),
             at: g.at,
             len: g.len,
+            reads: !g.tallies.is_empty(),
             line: Box::new(move |w| {
                 let ops = super::lines(&g.settle(w));
                 Ok((!ops.is_empty()).then(|| ops.join("; ")))
@@ -1191,6 +1361,7 @@ impl Exec {
                 counters: flags,
                 at: 0,
                 len: c.len,
+                reads: true,
                 line: Box::new(move |w| (c.line)(w).map(Some).map_err(|e| under(e, &field))),
             });
         }
@@ -1269,48 +1440,100 @@ impl Exec {
         }
         if !self.checked.is_empty() {
             let words = words(got.next());
-            self.verify(&words)?;
+            verdict(&std::mem::take(&mut self.checked), &words)?;
         }
         Ok(got.collect())
+    }
+
+    /// Why the render cannot end without a wait, if it cannot: what the host
+    /// has read or must still read of the card's, the checks apart.
+    pub(crate) fn must_wait(&self) -> Option<&'static str> {
+        if self.waited() {
+            Some("the host read from the card during the render")
+        } else if self.pending.iter().any(|p| p.reads) {
+            Some("a node's counts are read back")
+        } else if self.rec.mirrored() {
+            Some("the WebGPU mirror reads back every batch")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the host has waited on the card for something it read.
+    pub(crate) fn waited(&self) -> bool {
+        self.rec.waited()
+    }
+
+    /// The render's end without a wait, where [`Exec::must_wait`] gives no
+    /// reason against: everything submitted, and the checks on their way back,
+    /// listed on the session. `None` where there was nothing to check.
+    ///
+    /// **The buffers are safe to use again while the card still works on
+    /// them.** No storage buffer is ever mapped for the host: the host reaches
+    /// one only through the queue, whose writes, clears, copies and later
+    /// dispatches all run after what is submitted here. So a buffer that goes
+    /// back to the pool now (the counters among them) is written after this
+    /// frame is done with it, and its counters are copied out before that.
+    /// What the host does read is a buffer of its own, held in the [`Late`]
+    /// until it is mapped. [`GpuTexture::write`](super::texture::GpuTexture)
+    /// and its bound on unfinished copies are the queue's work too, and keep
+    /// the same order.
+    pub(crate) fn send_off(&mut self) -> Result<Option<Arc<Late>>, PixlError> {
+        for p in std::mem::take(&mut self.pending) {
+            if let Some(line) = (p.line)(&[])? {
+                self.details.push((p.n, line));
+            }
+        }
+        if self.checked.is_empty() {
+            self.rec.submit()?;
+            return Ok(None);
+        }
+        let coming = self.rec.send_off(&self.flags, self.flags.floats)?;
+        let late = Arc::new(Late(Mutex::new(Back::Out {
+            checked: std::mem::take(&mut self.checked),
+            coming,
+        })));
+        self.session.send_out(late.clone());
+        Ok(Some(late))
     }
 
     /// The render's end: everything submitted, the checks and counts read.
     pub(crate) fn finish(&mut self) -> Result<(), PixlError> {
         self.collect::<u32>(&[]).map(drop)
     }
+}
 
-    /// The checks so far, from their counters: the first node (in evaluation
-    /// order) whose output held a bad sample fails the render with
-    /// `Invariant` naming `nodes[<uid>]`, as the CPU's check does.
-    fn verify(&mut self, words: &[u32]) -> Result<(), PixlError> {
-        for (n, uid, shape) in self.checked.drain(..) {
-            let bad = words.get(2 * n).copied().unwrap_or(NONE_BAD);
-            if bad == NONE_BAD {
-                continue;
-            }
-            let pixels = shape.rect.pixels() as u64;
-            let ch = u64::from(shape.layout.channels().max(1));
-            let k = u64::from(bad);
-            let at = if k < pixels * ch && shape.layout.channels() > 0 {
-                format!("pixel {}, channel {}", k / ch, k % ch)
-            } else {
-                format!(
-                    "the {} plane's pixel {}",
-                    if shape.layout.channels() > 0 {
-                        "alpha"
-                    } else {
-                        ""
-                    },
-                    k % pixels.max(1)
-                )
-            };
-            return Err(PixlError::invariant(
-                &format!("nodes[{uid}]"),
-                format!(
-                    "the GPU's output holds a sample that is not a number, or a weight outside 0..=1, at {at}"
-                ),
-            ));
+/// The checks in `checked`, from their counters `words`: the first node (in
+/// evaluation order) whose output held a bad sample fails with `Invariant`
+/// naming `nodes[<uid>]`, as the CPU's check does.
+fn verdict(checked: &[(usize, Uid, Shape)], words: &[u32]) -> Result<(), PixlError> {
+    for &(n, uid, shape) in checked {
+        let bad = words.get(2 * n).copied().unwrap_or(NONE_BAD);
+        if bad == NONE_BAD {
+            continue;
         }
-        Ok(())
+        let pixels = shape.rect.pixels() as u64;
+        let ch = u64::from(shape.layout.channels().max(1));
+        let k = u64::from(bad);
+        let at = if k < pixels * ch && shape.layout.channels() > 0 {
+            format!("pixel {}, channel {}", k / ch, k % ch)
+        } else {
+            format!(
+                "the {} plane's pixel {}",
+                if shape.layout.channels() > 0 {
+                    "alpha"
+                } else {
+                    ""
+                },
+                k % pixels.max(1)
+            )
+        };
+        return Err(PixlError::invariant(
+            &format!("nodes[{uid}]"),
+            format!(
+                "the GPU's output holds a sample that is not a number, or a weight outside 0..=1, at {at}"
+            ),
+        ));
     }
+    Ok(())
 }

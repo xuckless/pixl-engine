@@ -121,7 +121,7 @@ As solid as the exact path, and built only where that one is at its limit and ot
 blends the two. The caller states each by name, the report says which ran, the exact path is unchanged and is what an export
 uses, a fast picture is never kept under an exact one's key, and each has a stated error with a test. One that gains under
 a fifth is not built. **There:** a render's `scale` (P2), a page stretched while it moves (P5),
-`FastPath::HardwareEdges` (P8).
+`FastPath::HardwareEdges` (P8), `FastPath::CheckLate` (the exact bits, their check heard of later).
 
 | # | Next | What is given up |
 |---|---|---|
@@ -131,7 +131,7 @@ a fifth is not built. **There:** a render's `scale` (P2), a page stretched while
 
 **If a number asks for it:** P3 wide effects worked out at a quarter size; P4 dehaze's light from a small
 picture; P10 lower shadows, reflections of what is on screen; P11 simpler far meshes; P12 depth sorted a layer; P14 a
-half-size RAW while dragging; P15 a smaller motion search; P16 coarser simulations; P17 checks every so many frames.
+half-size RAW while dragging; P15 a smaller motion search; P16 coarser simulations.
 
 ## Smaller gaps
 
