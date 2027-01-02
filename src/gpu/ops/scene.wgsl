@@ -303,9 +303,6 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
         } else if (kernel == 1u) {
             // Bilinear made smaller: each weight worked out where it is used
             // (`gather_tent_group`), which costs less than a table of them.
-            // A row's x weights are the same in every row: up to four are
-            // worked out once, in a vector, which stays in registers. Texels
-            // that a pixel's samples both read are read again: no cache.
             let f = vec2<f32>(gather_widening(scale.x), gather_widening(scale.y));
             let s = at - 0.5;
             let taps = gather_tent_taps(s, f);
@@ -313,27 +310,12 @@ fn scene_sample(m: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
             let n = taps.zw;
             let across = gather_tent_sum(s.x, first.x, n.x, f.x);
             let down = gather_tent_sum(s.y, first.y, n.y, f.y);
-            let shared_taps = n.x <= 4;
-            var row: vec4<f32>;
-            if (shared_taps) {
-                row = vec4<f32>(
-                    gather_weight(1u, (s.x - f32(first.x)) / f.x),
-                    gather_weight(1u, (s.x - f32(first.x + 1)) / f.x),
-                    gather_weight(1u, (s.x - f32(first.x + 2)) / f.x),
-                    gather_weight(1u, (s.x - f32(first.x + 3)) / f.x),
-                ) / across;
-            }
             for (var j = 0; j < n.y; j++) {
                 let y = clamp(first.y + j, 0, hi.y);
                 var line = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                 for (var i = 0; i < n.x; i++) {
                     let x = clamp(first.x + i, 0, hi.x);
-                    var wx: f32;
-                    if (shared_taps) {
-                        wx = row[i];
-                    } else {
-                        wx = gather_weight(1u, (s.x - f32(first.x + i)) / f.x) / across;
-                    }
+                    let wx = gather_weight(1u, (s.x - f32(first.x + i)) / f.x) / across;
                     line += wx * scene_texel(first_word, w, stride, ch, has_alpha, x, y);
                 }
                 sum += gather_weight(1u, (s.y - f32(first.y + j)) / f.y) / down * line;

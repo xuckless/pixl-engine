@@ -219,9 +219,7 @@ is more than the device's texture side, every triangle is listed.
 triangle it last saw in the pixel: its edges (for the card's, worked out in
 double-single), its record and its material's words, used again by each sample
 that sees the same one. The textures' words and the lights' are read where they
-are used. A shrunk bilinear texture's weights along x are worked out once for
-all its rows where there are at most four; texels two samples both read are
-read twice.
+are used.
 
 **A shadow map's casters by the card** (GPU). Where a map is no larger than the
 device's texture side, and its numbers fit the scratch after the maps, each map

@@ -14,8 +14,7 @@
 * **Four samples of a 3D scene are one pass on the card.** The card's triangles
   are drawn once and their planes cleared once, in place of a pass and a copy a
   sample. The same triangle a sample. The shader reads and works out what a
-  pixel's samples share of one triangle once for a run of them, and a shrunk
-  texture's weights along a row once for its rows.
+  pixel's samples share of one triangle once for a run of them.
 * **A window of its own.** `GpuView` owns a host's view in the window's pixels:
   each frame only what a scroll or an edit changed is rendered and written, a
   scroll shifting the rest inside the card, and no float picture of the window
