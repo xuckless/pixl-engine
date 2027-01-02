@@ -475,7 +475,7 @@ impl PartialEq for OpSpec {
 /// A kernel's builds from one source. Code a dispatch never reaches still
 /// costs it: a table too large for the registers sends the rest to memory too.
 /// So what is large and rarely needed is left out of the others, by the
-/// constants `WHOLE`, `BLENDS`, `TEXTURES`, `EFFECTS`, `BLENDED` and `FAST`, and the words say which
+/// constants `WHOLE`, `BLENDS`, `TEXTURES`, `EFFECTS`, `BLENDED`, `FAST` and `DEPTH_ONLY`, and the words say which
 /// a dispatch takes, and never what happens to be compiled: two builds may differ in
 /// a sample's last bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,6 +505,11 @@ pub(crate) enum Build {
     FastUntextured,
     FastSolidUntextured,
     FastBare,
+    /// A scene's where a sample is a depth and no colour (a shadow map,
+    /// `SceneDepth`): the walk of the solid triangles, with a mask's textures,
+    /// and nothing after it. Without the wide filters, so a scene read by one
+    /// takes another.
+    Depth,
     /// A run of paths each filled with one colour, laid Normal and under no clip:
     /// without the strokes, the ramps and the clips.
     Fills,
@@ -555,6 +560,7 @@ impl OpSpec {
                 Build::FastUntextured,
                 Build::FastSolidUntextured,
                 Build::FastBare,
+                Build::Depth,
             ],
             Template::Pointwise if std::ptr::eq(self, &FRAME_PACK) => &[Build::Whole, Build::Bytes],
             Template::Grade
@@ -609,6 +615,11 @@ impl OpSpec {
                 // A scene's: the least that holds all it states it has.
                 _ => {
                     let has = |name: &str| word(name) != Some(&0);
+                    // Modes 1 and 3 keep a depth and shade nothing.
+                    let deep = matches!(word("mode"), Some(1 | 3));
+                    if deep && !has("wide") && !has("fast") {
+                        return Build::Depth;
+                    }
                     let [exact, fast] = if has("samples") || has("wide") {
                         [Build::Whole, Build::FastWhole]
                     } else if has("textured") {
@@ -2983,7 +2994,8 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
     let mut s = format!(
         "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n\
          const TEXTURES: bool = {};\nconst EFFECTS: bool = {};\n\
-         const BLENDED: bool = {};\nconst FILLS: bool = {};\nconst FAST: bool = {};\n",
+         const BLENDED: bool = {};\nconst FILLS: bool = {};\nconst FAST: bool = {};\n\
+         const DEPTH_ONLY: bool = {};\n",
         matches!(build, Build::Whole | Build::FastWhole),
         !matches!(build, Build::Plain | Build::Fills),
         !matches!(
@@ -2995,10 +3007,11 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
                 | Build::FastSolidUntextured
                 | Build::FastBare
         ),
-        !matches!(build, Build::Bare | Build::FastBare),
+        !matches!(build, Build::Bare | Build::FastBare | Build::Depth),
         !matches!(
             build,
-            Build::SolidLean
+            Build::Depth
+                | Build::SolidLean
                 | Build::SolidUntextured
                 | Build::Bare
                 | Build::FastSolidLean
@@ -3006,7 +3019,8 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
                 | Build::FastBare
         ),
         build == Build::Fills,
-        build.fast()
+        build.fast(),
+        build == Build::Depth
     );
     s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
@@ -3050,7 +3064,7 @@ mod tests {
     /// A scene's dispatch takes the least build that holds what its words state.
     #[test]
     fn a_scenes_words_choose_its_build() {
-        let cases: [(&[&str], Build); 15] = [
+        let cases: [(&[&str], Build); 19] = [
             (&[], Build::Bare),
             (&["effects"], Build::SolidUntextured),
             (&["blended"], Build::Untextured),
@@ -3066,6 +3080,11 @@ mod tests {
             (&["fast", "blended"], Build::FastUntextured),
             (&["fast", "textured"], Build::FastSolidLean),
             (&["fast", "textured", "blended"], Build::FastLean),
+            // A stated `mode` is 1: a depth.
+            (&["mode"], Build::Depth),
+            (&["mode", "textured", "effects", "samples"], Build::Depth),
+            (&["mode", "wide"], Build::Whole),
+            (&["mode", "fast"], Build::FastBare),
         ];
         for (stated, want) in cases {
             let words: Vec<u32> = SCENE

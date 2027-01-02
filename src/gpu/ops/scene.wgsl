@@ -27,7 +27,11 @@
 // first picture waits for a smaller kernel: `WHOLE` is the rays and the wide
 // filters, `TEXTURES` every material's maps, `EFFECTS` shadows and
 // environments, `BLENDED` see-through surfaces: without it a sample is the
-// nearest solid's fragment, or what lies behind.
+// nearest solid's fragment, or what lies behind. `DEPTH_ONLY` is a shadow map or
+// `SceneDepth` (modes 1 and 3): `body` then returns as soon as the walk has its
+// depth, and since that branch is a constant the driver drops what follows it,
+// and with it the surfaces', lights' and rays' functions, which nothing else
+// calls. A mask still reads its material's alpha, so its textures stay.
 
 // Where a material's textures begin, fifteen words each (the texels' place,
 // shape and reading; the two rows that take a corner's coordinates to texels;
@@ -1070,13 +1074,8 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
         }
         // A depth is of one sample.
-        if (scene_mode() == 1u || scene_mode() == 3u) {
-            let seen = select(scene_empty(), depth.x, found.x);
-            if (scene_mode() == 3u) {
-                tmp[scene_first() + i] = seen;
-            } else {
-                dst[i] = seen;
-            }
+        if (DEPTH_ONLY || scene_mode() == 1u || scene_mode() == 3u) {
+            scene_deep(i, select(scene_empty(), depth.x, found.x));
             return;
         }
         // With `ShadeOnce`, the solid fragment each sample's triangle was
@@ -1230,7 +1229,18 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
         }
     }
-    scene_write(i, sum);
+    if (!DEPTH_ONLY) {
+        scene_write(i, sum);
+    }
+}
+
+// What a depth's sample keeps: a map's texel in the scratch, or the output's.
+fn scene_deep(i: u32, seen: f32) {
+    if (scene_mode() == 3u) {
+        tmp[scene_first() + i] = seen;
+    } else {
+        dst[i] = seen;
+    }
 }
 
 // Sample `s`'s place in its pixel.
