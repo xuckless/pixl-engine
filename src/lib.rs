@@ -341,6 +341,10 @@ pub use video::{
     Keyframe, Lerp, ManifestEntry, Param, Side, Timeline, Track, Transition, TransitionKind,
     VideoTrack,
 };
+/// The `wgpu` the engine is built on: what [`GpuSession::on_device`] and
+/// [`GpuTexture::of_wgpu`] take is this version's.
+#[cfg(feature = "gpu")]
+pub use wgpu;
 
 /// This engine's version, as its `Cargo.toml` states it. A binding reports it
 /// so a host can check the compiled library is the release it expects.

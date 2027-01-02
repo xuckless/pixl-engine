@@ -9145,6 +9145,7 @@ fn a_display_write_is_premultiplied_and_lies_at_its_place() {
             format,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let held = GpuTexture::of_wgpu(s.clone(), texture.clone()).expect("the host's");
         let shown = TextureSignal::Display {

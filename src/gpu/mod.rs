@@ -1446,10 +1446,10 @@ pub(crate) fn check_frame(spec: &GpuFrameSpec, pixels: &[u8]) -> Result<(), Pixl
     // Every sample at once first, with no branch a sample (the alphas apart):
     // only a frame that fails is searched for the sample to name.
     let numbers = match spec.sample {
-        GpuSample::F16 => pixels.chunks_exact(2).fold(true, |all, c| {
+        GpuSample::F16 => pixels.as_chunks::<2>().0.iter().fold(true, |all, c| {
             all & half::f16::from_le_bytes([c[0], c[1]]).is_finite()
         }),
-        GpuSample::F32 => pixels.chunks_exact(4).fold(true, |all, c| {
+        GpuSample::F32 => pixels.as_chunks::<4>().0.iter().fold(true, |all, c| {
             all & f32::from_le_bytes([c[0], c[1], c[2], c[3]]).is_finite()
         }),
     };

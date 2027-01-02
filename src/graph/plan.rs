@@ -2629,9 +2629,10 @@ impl<'r> Run<'r> {
                                             NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
                                         )
                                         .then(|| {
-                                            reads(n, &|k| keys[k], &mut read);
+                                            let mut from = Vec::new();
+                                            reads(n, &|k| keys[k], &mut from);
                                             let (s, full) = (&stood[n], Rational::raw(1, 1));
-                                            key_on(s.device_id, i, s, &read, None, full, None)
+                                            key_on(s.device_id, i, s, &from, None, full, None)
                                         });
                                         let gcx = GpuCx {
                                             plan: plan_cx(i.at.1, &inputs, own, req),

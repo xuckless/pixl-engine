@@ -15,7 +15,7 @@ use super::{HeldCtx, ParityClass, Program, lines};
 use crate::color::cms::AnalyticParts;
 use crate::color::grade::{
     Blend, BlendMode, ClampedSamples, Grade, GradeLayer, GradeLayerReport, GradeOp, GradeReport,
-    GradeStage, GradeStageReport,
+    GradeSpace, GradeStage, GradeStageReport,
 };
 use crate::color::grade_run::{
     self, GradePlan, LayerPlan, PlannedOp, StagePlan, qualifiers_in, stage_name,
@@ -751,7 +751,9 @@ impl<'a> Grading<'a, '_> {
             under = before
                 .as_ref()
                 .and_then(|(cache, keys)| keys.last().map(|key| (*cache, *key)));
-            let before = before.as_ref().map(|(cache, keys)| (*cache, keys.as_slice()));
+            let before = before
+                .as_ref()
+                .map(|(cache, keys)| (*cache, keys.as_slice()));
             self.stage(from, result.clone(), &s, before)?;
         }
         if !mixed {

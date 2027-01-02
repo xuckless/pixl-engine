@@ -24,7 +24,6 @@
 //! when it sits on one. Both directions' arithmetic is proved in
 //! `proofs/pixlrgb/PixlRGB/Yuv.lean`; a change here changes it there.
 
-
 use serde::{Deserialize, Serialize};
 
 use crate::color::dither::noise;
