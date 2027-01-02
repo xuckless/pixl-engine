@@ -7,14 +7,15 @@
 //! matched).
 use serde::{Deserialize, Serialize};
 
-use super::{check_flow, images, proxy_px, same_size, window_times};
+use super::{Flows, Luma, check_flow, images, proxy_px, same_size, window_times};
+use crate::clipfx::luma_flow;
 use crate::error::PixlError;
 use crate::graph::nodes::multi::luma_of;
 use crate::graph::{
     Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
-use crate::keying::{StabiliseParams, stabilise_masks};
+use crate::keying::{StabiliseParams, stabilise_masks_by};
 use crate::time::{Rational, Time};
 use std::sync::Arc;
 
@@ -86,19 +87,27 @@ impl Op for MaskStabilise {
             .planes(1)
             .map(|p| PlaneValue::cut(p, first.rect).data.clone())
             .collect();
-        let out = stabilise_masks(
+        let [w, h] = [first.rect.width, first.rect.height];
+        let mut flows = Flows::new(Luma::Weighted, 0, [w, h], self.flow_block, self.search);
+        let out = stabilise_masks_by(
             &lumas,
             &masks,
-            first.rect.width,
-            first.rect.height,
+            w,
+            h,
             &StabiliseParams {
                 search: self.search,
                 flow_block: self.flow_block,
                 blend: self.blend,
             },
-            cx.threads.workers(),
             cx.cancel,
+            |i, a, b| {
+                flows.between(cx.cache, cx.read, [i - 1, i], || {
+                    let workers = cx.threads.workers();
+                    luma_flow(a, b, w, h, self.flow_block, self.search, workers, cx.cancel)
+                })
+            },
         )?;
+        cx.detail = flows.line();
         let data = out
             .into_iter()
             .last()

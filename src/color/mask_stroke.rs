@@ -45,7 +45,7 @@ impl Texture {
 /// A texture fixed to the frame, repeated: `scale` frame pixels a texel,
 /// taking up to `depth` of the ink away where it is dark.
 pub(crate) struct Grain {
-    pub(crate) texture: Texture,
+    pub(crate) texture: Arc<Texture>,
     pub(crate) scale: f64,
     pub(crate) depth: f64,
 }
@@ -55,7 +55,10 @@ pub(crate) enum Stamp {
     Round,
     Square,
     Flat,
-    Bitmap { mask: Texture, grain: Option<Grain> },
+    Bitmap {
+        mask: Arc<Texture>,
+        grain: Option<Grain>,
+    },
 }
 
 impl Stamp {

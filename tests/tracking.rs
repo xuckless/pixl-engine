@@ -10,13 +10,18 @@ use std::sync::Arc;
 use graph::*;
 use pixl_engine::frame::MemoryFrame;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
+use pixl_engine::graph::nodes::motion::flow_frames::FlowFrames;
+use pixl_engine::graph::nodes::motion::mask_stabilise::MaskStabilise;
 use pixl_engine::graph::nodes::motion::mask_transport::MaskTransport;
 use pixl_engine::graph::nodes::motion::planar_track::PlanarTrack;
 use pixl_engine::graph::nodes::motion::stabilise::Stabilise;
 use pixl_engine::graph::nodes::time::frame_source_read::FrameSourceRead;
 use pixl_engine::graph::query::GraphView;
-use pixl_engine::graph::{Frame, FrameProvider, Graph, NodeKind, Op, Resources, Uid, Value};
-use pixl_engine::{Cicp, Depth, Image, Meta, PixlError, Time};
+use pixl_engine::graph::{
+    Frame, FrameProvider, Graph, Node, NodeKind, Op, Output, Placement, RenderCache, RenderRequest,
+    RenderSpan, Resources, Uid, Value, render,
+};
+use pixl_engine::{Cicp, Depth, FrameRate, Image, Meta, PixlError, Rational, Threads, Time};
 
 const SIDE_PX: u32 = 48;
 
@@ -156,5 +161,141 @@ fn a_negative_search_radius_is_refused_by_field() {
     match track.validate() {
         Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "search_radius"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Node `uid` of `nodes` rendered at `at`: its numbers' bits and the line its
+/// report left.
+fn rendered(
+    nodes: &[Node],
+    uid: u128,
+    at: Time,
+    res: &Resources,
+    cache: Option<&Arc<RenderCache>>,
+    threads: u32,
+) -> (Vec<u64>, Option<String>) {
+    let report = render(RenderRequest {
+        graph: Arc::new(Graph {
+            nodes: nodes.to_vec(),
+            outputs: vec![Output {
+                name: "out".into(),
+                from: Uid(uid),
+            }],
+        }),
+        outputs: vec!["out".into()],
+        at,
+        span: RenderSpan::Instant,
+        roi: None,
+        scale: Rational { num: 1, den: 1 },
+        placement: Placement::Cpu,
+        threads: Threads::Scoped(threads),
+        limits: None,
+        cancel: None,
+        cache: cache.cloned(),
+        resources: res.clone(),
+    })
+    .unwrap();
+    let bits = |v: &[f32]| v.iter().map(|v| u64::from(v.to_bits())).collect();
+    let numbers = match &report.outputs[0].1 {
+        Value::Image(i) => bits(i.rgb.cpu().unwrap()),
+        Value::Plane(p) => bits(&p.data),
+        Value::Transform(m) => m.iter().map(|v| v.to_bits()).collect(),
+        other => panic!("{other:?}"),
+    };
+    let line = report.nodes.iter().find(|n| n.uid == Uid(uid));
+    (numbers, line.and_then(|n| n.detail.clone()))
+}
+
+/// A search between two frames is made once: the next render that asks for the
+/// same pair reads it, and makes the numbers a render with no cache makes. A
+/// change to the search's settings searches anew.
+#[test]
+fn a_kept_search_changes_no_sample() {
+    let quarters = |n| Time {
+        ticks: n,
+        timescale: 4,
+    };
+    let between = |block| {
+        NodeKind::FlowFrames(FlowFrames {
+            rate: FrameRate::new(1, 1).expect("a rate"),
+            last: quarters(8),
+            block,
+            search: 4,
+        })
+    };
+    let steady = |smoothing| {
+        NodeKind::Stabilise(Stabilise {
+            frames: 3,
+            step: SECOND,
+            block: 8,
+            search: 4,
+            smoothing,
+        })
+    };
+    let transport = |alpha_pass| {
+        NodeKind::MaskTransport(MaskTransport {
+            frames: 3,
+            step: SECOND,
+            flow_block: 8,
+            search: 4,
+            alpha_pass,
+            alpha_cut: 0.3,
+        })
+    };
+    let hold = |blend| {
+        NodeKind::MaskStabilise(MaskStabilise {
+            frames: 3,
+            step: SECOND,
+            search: 4,
+            flow_block: 8,
+            blend,
+        })
+    };
+    let kept = |n: u32| Some(format!("the cache kept {n} of {n} searches"));
+    // The node, the port its mask goes in, the first render, then the one
+    // that should find its searches kept.
+    let rows = [
+        ("flow", between(8), None, quarters(1), between(8), quarters(3), kept(1)),
+        ("block", between(8), None, quarters(1), between(4), quarters(3), None),
+        ("stabilise", steady(3), None, quarters(8), steady(1), quarters(8), kept(2)),
+        (
+            "transport",
+            transport(0.2),
+            Some("mask"),
+            quarters(8),
+            transport(0.5),
+            quarters(8),
+            kept(2),
+        ),
+        ("hold", hold(0.5), Some("masks"), quarters(8), hold(0.25), quarters(8), kept(2)),
+    ];
+    let mut res = Resources::empty();
+    let shaken = Shaken { shifts: [0, 3, 3] };
+    res.frame_sources.insert("f".into(), Arc::new(shaken));
+    for (name, first, mask, at, then, later, line) in rows {
+        let nodes = |kind: NodeKind| {
+            let read = NodeKind::FrameSourceRead(FrameSourceRead { key: "f".into() });
+            let mut nodes = vec![
+                node(1, read, &[]),
+                node(2, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]),
+            ];
+            let port = if name == "flow" || name == "block" {
+                "source"
+            } else {
+                "frames"
+            };
+            let mut inputs = vec![(port, 1)];
+            inputs.extend(mask.map(|m| (m, 2)));
+            nodes.push(node(3, kind, &inputs));
+            nodes
+        };
+        let cache = RenderCache::new(1 << 24);
+        let cold = rendered(&nodes(first.clone()), 3, at, &res, Some(&cache), 1);
+        assert_eq!(cold, rendered(&nodes(first), 3, at, &res, None, 3), "{name}");
+        assert_eq!(cold.1, None, "{name}: nothing kept yet");
+        let warm = rendered(&nodes(then.clone()), 3, later, &res, Some(&cache), 3);
+        let fresh = rendered(&nodes(then), 3, later, &res, None, 1);
+        assert_eq!(warm.0, fresh.0, "{name}");
+        assert_eq!(warm.1, line, "{name}");
     }
 }

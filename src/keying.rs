@@ -102,6 +102,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::cancel::Cancel;
 use crate::clipfx::{chroma_key, luma_flow, smooth_mask};
@@ -542,6 +543,24 @@ pub fn stabilise_masks(
     threads: usize,
     cancel: Cancel<'_>,
 ) -> Result<Vec<Vec<f32>>, PixlError> {
+    let (block, search) = (params.flow_block, params.search);
+    let find = |_: usize, a: &[f32], b: &[f32]| {
+        luma_flow(a, b, width, height, block, search, threads, cancel).map(Arc::new)
+    };
+    stabilise_masks_by(frames_luma, masks, width, height, params, cancel, find)
+}
+
+/// [`stabilise_masks`], each frame's flow from the one before it (`find`, by
+/// the later frame's place) the caller's to make or to have kept.
+pub(crate) fn stabilise_masks_by(
+    frames_luma: &[Vec<f32>],
+    masks: &[Vec<f32>],
+    width: u32,
+    height: u32,
+    params: &StabiliseParams,
+    cancel: Cancel<'_>,
+    mut find: impl FnMut(usize, &[f32], &[f32]) -> Result<Arc<Vec<[i32; 2]>>, PixlError>,
+) -> Result<Vec<Vec<f32>>, PixlError> {
     if params.search < 0 {
         return Err(PixlError::invalid(
             "params.search",
@@ -578,16 +597,7 @@ pub fn stabilise_masks(
     let moved = grey_luma(frames_luma);
     for i in 1..masks.len() {
         cancel.check("keying.stabilise_masks")?;
-        let flow = luma_flow(
-            &moved[i - 1],
-            &moved[i],
-            width,
-            height,
-            params.flow_block,
-            params.search,
-            threads,
-            cancel,
-        )?;
+        let flow = find(i, &moved[i - 1], &moved[i])?;
         let [dx, dy] = dominant_shift(&flow);
         let held = shift_plane(&out[i - 1], width, height, dx, dy);
         let blended: Vec<f32> = masks[i]
@@ -616,6 +626,24 @@ pub fn track_mask(
     params: &TrackMaskParams,
     threads: usize,
     cancel: Cancel<'_>,
+) -> Result<Vec<Vec<f32>>, PixlError> {
+    let (block, search) = (params.flow_block, params.search);
+    let find = |_: usize, a: &[f32], b: &[f32]| {
+        luma_flow(a, b, width, height, block, search, threads, cancel).map(Arc::new)
+    };
+    track_mask_by(mask0, lumas, width, height, params, cancel, find)
+}
+
+/// [`track_mask`], each frame's flow from the one before it (`find`, by the
+/// later frame's place) the caller's to make or to have kept.
+pub(crate) fn track_mask_by(
+    mask0: &[f32],
+    lumas: &[Vec<f32>],
+    width: u32,
+    height: u32,
+    params: &TrackMaskParams,
+    cancel: Cancel<'_>,
+    mut find: impl FnMut(usize, &[f32], &[f32]) -> Result<Arc<Vec<[i32; 2]>>, PixlError>,
 ) -> Result<Vec<Vec<f32>>, PixlError> {
     if params.search < 0 {
         return Err(PixlError::invalid(
@@ -659,16 +687,7 @@ pub fn track_mask(
     let moved = grey_luma(lumas);
     for i in 1..lumas.len() {
         cancel.check("keying.track_mask")?;
-        let flow = luma_flow(
-            &moved[i - 1],
-            &moved[i],
-            width,
-            height,
-            params.flow_block,
-            params.search,
-            threads,
-            cancel,
-        )?;
+        let flow = find(i, &moved[i - 1], &moved[i])?;
         let prev = out[i - 1].clone();
         let mut warped = Vec::with_capacity(n);
         for y in 0..height as i32 {

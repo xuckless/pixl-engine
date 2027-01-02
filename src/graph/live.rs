@@ -519,6 +519,7 @@ impl LiveStroke {
                     width,
                     height,
                     rect: None,
+                    cache: None,
                 },
             )?),
             LiveBrush::Erase { node, backdrop, .. } => {

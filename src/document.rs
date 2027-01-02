@@ -88,8 +88,12 @@
 //!   on a called-for [`Image`]; there is no carve layer kind — a caller
 //!   carves the source file then places it with an `Image` layer.
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::fmt::Display;
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
 
 use crate::color::grade::{Blend, GradeLayer, GradeStage};
 pub(crate) use crate::color::mask::FillRule;
@@ -102,6 +106,7 @@ use crate::color::{ColourSpaceRef, Resolved, cms};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::Rect as GraphRect;
+use crate::graph::{NodeKey, RenderCache};
 use crate::image::Image;
 use crate::limits::Cap;
 use crate::request::{Depth, Resampler};
@@ -117,6 +122,8 @@ pub(crate) struct RunCtx<'a> {
     pub(crate) height: u32,
     /// The rectangle to make (`cx.rect`); `None` makes the whole canvas.
     pub(crate) rect: Option<GraphRect>,
+    /// The caller's cache, where tiles and tips read once are kept.
+    pub(crate) cache: Option<&'a RenderCache>,
 }
 
 /// A document to composite: a size and its layers, bottom first.
@@ -1777,11 +1784,13 @@ impl Content {
 /// that is not of the pixels' colour model.
 pub(crate) fn layer_picture(
     source: &RasterRef,
+    bytes: &[u8],
     field: &str,
     cap: Cap<'_>,
 ) -> Result<(Image, Resolved), PixlError> {
     let at = format!("{field}.kind.source");
-    let (img, source_field): (Image, String) = mask_run::read_raster_image(source, &at, cap)?;
+    let (img, source_field): (Image, String) =
+        mask_run::decode_raster_image(source, bytes, &at, cap)?;
     let format = source.format_name();
     let resolved =
         crate::color::resolve(img.meta.icc.as_deref(), img.meta.cicp, ColourSpaceRef::Srgb);
@@ -1812,7 +1821,67 @@ pub(crate) fn image_content(
     field: &str,
     ctx: &RunCtx<'_>,
 ) -> Result<Content, PixlError> {
-    let (img, resolved) = layer_picture(source, field, ctx.cap)?;
+    content_of(source, &mask_run::raster_bytes(source)?, field, ctx)
+}
+
+/// A pattern's tile: its [`image_content`], read once for the render cache.
+pub(crate) fn tile_content(
+    source: &RasterRef,
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Arc<Content>, PixlError> {
+    let at = format!("{field}.kind.source");
+    let size = |c: &Content| (c.width, c.height, c.data.len());
+    read_once(source, "tile", &at, ctx, size, |bytes| {
+        content_of(source, bytes, field, ctx)
+    })
+}
+
+/// What `make` reads from `source`'s bytes: the render cache's, where it holds
+/// it under the digest of those bytes, their format and `kind` (what else the
+/// reading depends on), else made and kept. A kept picture is held to the
+/// caller's limits by the field the decoder refuses it by (`at`). `size`: its
+/// width, height and samples.
+fn read_once<T: Any + Send + Sync>(
+    source: &RasterRef,
+    kind: &str,
+    at: &str,
+    ctx: &RunCtx<'_>,
+    size: fn(&T) -> (u32, u32, usize),
+    make: impl FnOnce(&[u8]) -> Result<T, PixlError>,
+) -> Result<Arc<T>, PixlError> {
+    let bytes = mask_run::raster_bytes(source)?;
+    let kept = ctx.cache.map(|cache| {
+        let mut h = Sha256::new();
+        for part in ["read once", kind, source.format_name()] {
+            h.update(part);
+            h.update([0]);
+        }
+        h.update(&bytes);
+        (cache, NodeKey(h.finalize().into()))
+    });
+    let held = kept.and_then(|(cache, key)| cache.state(&key)?.downcast::<T>().ok());
+    if let Some(held) = held {
+        let (width, height, _) = size(&held);
+        let what = format!("{at}.{}", source.variant_name());
+        ctx.cap.at(&what).check(width.into(), height.into())?;
+        return Ok(held);
+    }
+    let made = Arc::new(make(&bytes)?);
+    if let Some((cache, key)) = kept {
+        let samples = size(&made).2;
+        cache.put_state(key, made.clone(), samples * size_of::<f32>());
+    }
+    Ok(made)
+}
+
+fn content_of(
+    source: &RasterRef,
+    bytes: &[u8],
+    field: &str,
+    ctx: &RunCtx<'_>,
+) -> Result<Content, PixlError> {
+    let (img, resolved) = layer_picture(source, bytes, field, ctx.cap)?;
     let own = resize::colour_channels(img.channels);
     let threads = ctx.threads;
     let (colour_bytes, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, threads);
@@ -2009,8 +2078,12 @@ pub(crate) fn pen_dab(
 
 /// A tip with its pictures read, by `tip.Bitmap`.
 pub(crate) fn read_tip(tip: &PaintTip, ctx: &RunCtx<'_>) -> Result<Stamp, PixlError> {
-    let read = |source: &RasterRef, ink: TipInk, field: &str| -> Result<Texture, PixlError> {
-        let (img, at) = mask_run::read_raster_image(source, field, ctx.cap)?;
+    let decode = |source: &RasterRef,
+                  bytes: &[u8],
+                  ink: TipInk,
+                  field: &str|
+     -> Result<Texture, PixlError> {
+        let (img, at) = mask_run::decode_raster_image(source, bytes, field, ctx.cap)?;
         let (grey, alpha) = resize::split_alpha(&img.data, img.channels, img.depth, ctx.threads);
         let samples = match ink {
             TipInk::Alpha => alpha.ok_or_else(|| {
@@ -2035,6 +2108,13 @@ pub(crate) fn read_tip(tip: &PaintTip, ctx: &RunCtx<'_>) -> Result<Stamp, PixlEr
             width: img.width,
             height: img.height,
             data,
+        })
+    };
+    let read = |source: &RasterRef, ink: TipInk, field: &str| {
+        let size = |t: &Texture| (t.width, t.height, t.data.len());
+        let kind = format!("tip.{ink:?}");
+        read_once(source, &kind, field, ctx, size, |bytes| {
+            decode(source, bytes, ink, field)
         })
     };
     Ok(match tip {
@@ -2409,11 +2489,8 @@ pub(crate) fn pattern_paint_content(
     let Some((rect, cover)) = round_coverage(strokes, &format!("{field}.kind"), ctx)? else {
         return Ok(Content::empty());
     };
-    let img = image_content(source, field, ctx)?;
     let pattern = ResolvedPaint::Pattern {
-        data: img.data,
-        width: img.width,
-        height: img.height,
+        tile: tile_content(source, field, ctx)?,
         scale: [f64::from(scale), f64::from(scale)],
     };
     let mut data = vec![0.0f32; cover.len() * 4];
@@ -3013,9 +3090,7 @@ pub(crate) enum ResolvedPaint {
         radius: f64,
     },
     Pattern {
-        data: Vec<f32>,
-        width: u32,
-        height: u32,
+        tile: Arc<Content>,
         scale: [f64; 2],
     },
 }
@@ -3049,15 +3124,10 @@ impl ResolvedPaint {
                 centre: [f64::from(centre[0]), f64::from(centre[1])],
                 radius: f64::from(*radius),
             },
-            VectorPaint::Pattern { source, scale } => {
-                let img = image_content(source, field, ctx)?;
-                ResolvedPaint::Pattern {
-                    data: img.data,
-                    width: img.width,
-                    height: img.height,
-                    scale: [f64::from(scale[0]), f64::from(scale[1])],
-                }
-            }
+            VectorPaint::Pattern { source, scale } => ResolvedPaint::Pattern {
+                tile: tile_content(source, field, ctx)?,
+                scale: [f64::from(scale[0]), f64::from(scale[1])],
+            },
         })
     }
 
@@ -3090,18 +3160,19 @@ impl ResolvedPaint {
                 let c = gradient_at(stops, t);
                 [c[0], c[1], c[2], 1.0]
             }
-            ResolvedPaint::Pattern {
-                data,
-                width,
-                height,
-                scale,
-            } => {
-                if *width == 0 || *height == 0 {
+            ResolvedPaint::Pattern { tile, scale } => {
+                let Content {
+                    width,
+                    height,
+                    ref data,
+                    ..
+                } = **tile;
+                if width == 0 || height == 0 {
                     return [0.0, 0.0, 0.0, 0.0];
                 }
-                let ix = texel(p[0], *width, scale[0]);
-                let iy = texel(p[1], *height, scale[1]);
-                let k = (iy as usize * *width as usize + ix as usize) * 4;
+                let ix = texel(p[0], width, scale[0]);
+                let iy = texel(p[1], height, scale[1]);
+                let k = (iy as usize * width as usize + ix as usize) * 4;
                 [data[k], data[k + 1], data[k + 2], data[k + 3]]
             }
         }

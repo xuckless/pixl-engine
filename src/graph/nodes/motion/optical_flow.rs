@@ -5,7 +5,7 @@
 //! component) make the field.
 use serde::{Deserialize, Serialize};
 
-use super::{proxy_px, rgb3_of, same_size};
+use super::{Flows, Luma, proxy_px, rgb3_of, same_size};
 use crate::clipfx::block_flow;
 use crate::error::PixlError;
 use crate::graph::{
@@ -77,16 +77,20 @@ impl Op for OpticalFlow {
         let first = same_size(&frames, "frames")?;
         let (a, b) = (rgb3_of(frames[0])?, rgb3_of(frames[frames.len() - 1])?);
         let (w, h) = (first.rect.width, first.rect.height);
-        let flow = block_flow(
-            &a,
-            &b,
-            w,
-            h,
-            self.block,
-            self.search,
-            cx.threads.workers(),
-            cx.cancel,
-        )?;
+        let mut flows = Flows::new(Luma::Mean, 0, [w, h], self.block, self.search);
+        let flow = flows.between(cx.cache, cx.read, [0, frames.len() - 1], || {
+            block_flow(
+                &a,
+                &b,
+                w,
+                h,
+                self.block,
+                self.search,
+                cx.threads.workers(),
+                cx.cancel,
+            )
+        })?;
+        cx.detail = flows.line();
         let cols = (w as usize)
             .saturating_sub((self.block / 2) as usize)
             .div_ceil(self.block as usize)
