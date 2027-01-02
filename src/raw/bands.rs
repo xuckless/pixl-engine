@@ -23,6 +23,7 @@
 //!   3 × 3 around a photosite;
 //! - counts are taken on each band's own rows only.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Mutex;
 
@@ -43,6 +44,13 @@ const BAND_PHOTOSITES: usize = 3 << 18;
 /// 10 rows beyond itself either side, which is then under a quarter of its work
 /// again.
 const BAND_ROWS: (usize, usize) = (64, 128);
+/// The most bands in flight, whatever the threads: some 28 MB each, which at
+/// 100 MP is what the frame leaves of 2 GB. Threads past them share a band's
+/// steps.
+const BANDS_AT_ONCE: usize = 8;
+/// Rows of a band a thread hands on at a time, so that what is made of them
+/// stays in its cache and the band's finished form never stands whole.
+const HANDED_ROWS: usize = 32;
 /// Rows of the active area the passes before the bands read at a time.
 const GROUP_ROWS: usize = 256;
 /// darktable's clip level for "inpaint opposed": a photosite at 98.7% of
@@ -379,7 +387,7 @@ pub(crate) type EmitInOrder<'e> = dyn FnMut(usize, usize, &[f32]) -> Result<(), 
 /// Run `plan`, handing each band's kept pixels to `emit` as `(first output
 /// row, rows, pixels, threads)` — `rows × keep.width × channels` samples, row
 /// after row. A thread takes a band through every step by itself, at most
-/// `threads` bands at once; where there are fewer bands than threads a band has
+/// [`BANDS_AT_ONCE`]; where there are fewer bands than threads a band has
 /// its share of them. X-Trans's bands are whole rows of Markesteijn's tiles,
 /// too large to hold several of: they run one at a time on every thread.
 /// Returns what the mosaic step counted.
@@ -401,14 +409,17 @@ fn run_with(
     emit: &Emit<'_>,
 ) -> Result<Counts, PixlError> {
     let (bands, opposed) = prepare(plan, band_rows, threads, cancel)?;
-    let at_once = if plan.xtrans() { 1 } else { threads };
+    let at_once = match plan.xtrans() {
+        true => 1,
+        false => threads.min(BANDS_AT_ONCE).min(bands.len()),
+    };
     let done = par::map_shared(
         &bands,
         at_once,
         1,
         &crate::par::Threads::Scoped(threads as u32),
         |band, _: &mut (), within| {
-            let within = within.max(threads / bands.len().max(1));
+            let within = within.max(threads / at_once.max(1));
             run_band(
                 plan,
                 band.clone(),
@@ -583,19 +594,17 @@ fn run_band(
                 };
                 // Rows of what the rebuild gave, the kept columns.
                 let (r0, r1) = (rows.start - first, rows.end - first);
-                if keep.x == 0 && keep.width == w {
-                    emit(
-                        rows.start - keep.y,
-                        rows.len(),
-                        &pixels[r0 * w * ch..r1 * w * ch],
-                    )?;
-                } else {
-                    let mut out = Vec::with_capacity(rows.len() * keep.width * ch);
-                    for r in r0..r1 {
-                        let at = (r * w + keep.x) * ch;
-                        out.extend_from_slice(&pixels[at..at + keep.width * ch]);
-                    }
-                    emit(rows.start - keep.y, rows.len(), &out)?;
+                let whole = keep.x == 0 && keep.width == w;
+                for at in (r0..r1).step_by(HANDED_ROWS * threads) {
+                    let to = (at + HANDED_ROWS * threads).min(r1);
+                    let cut: Cow<'_, [f32]> = match whole {
+                        true => Cow::Borrowed(&pixels[at * w * ch..to * w * ch]),
+                        false => (at..to)
+                            .flat_map(|r| &pixels[(r * w + keep.x) * ch..][..keep.width * ch])
+                            .copied()
+                            .collect(),
+                    };
+                    emit(first + at - keep.y, to - at, &cut)?;
                 }
             }
         }

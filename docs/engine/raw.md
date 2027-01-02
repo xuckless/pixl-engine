@@ -42,11 +42,10 @@ itself and the threads take the bands from a queue: nothing is joined between
 the steps, and a band's samples stay in one core's caches. A band holds
 786,432 photosites, as 64 to 128 rows (128 up to 6144 wide, 67 at 11648): a
 24 MP frame then has more bands than a machine has cores, and PPG's 10 rows of
-context either side stay under a quarter of the work again. At most `threads`
-bands are in flight, each with its own mosaic, camera RGB and finished rows, so
-the peak above the frame grows with the threads (the peaks above were measured
-before the bands ran side by side). Where there are fewer bands
-than threads, a band has its share of them. X-Trans's bands are whole rows of
+context either side stay under a quarter of the work again. At most 8
+bands are in flight (`BANDS_AT_ONCE`), each with its own mosaic and camera RGB
+and finished 32 rows at a time, so the peak does not grow with the threads past
+that. Where there are fewer bands than threads, a band has its share of them. X-Trans's bands are whole rows of
 Markesteijn's 512-row tiles and run one at a time on every thread, as do the
 passes of the learned demosaic and the pool export, which need the rows in
 order (`bands::run_in_order`). Each band writes its own part of the upright
