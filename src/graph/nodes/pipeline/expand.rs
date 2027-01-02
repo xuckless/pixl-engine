@@ -11,6 +11,7 @@ use super::{image_in, recoloured};
 use crate::color::master::WHITE_NITS;
 use crate::color::{ExpandOperator, hdr, pixlrgb};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
     ValueType,
@@ -82,7 +83,7 @@ impl Op for Expand {
             ));
         }
         let (ch, c) = (img.channels, img.channels as usize);
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let (to_2020, from_2020) = (pixlrgb::to_rec2020(), pixlrgb::from_rec2020());
         crate::par::map_runs_min(
             &mut rgb,

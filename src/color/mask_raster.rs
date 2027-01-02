@@ -35,6 +35,7 @@
 //! Where a window's side is not the frame's edge the feather averages the
 //! taps it has ([`Edges`]); what lies further in is untouched by that.
 
+use crate::color::detail::filter_separably;
 use crate::color::mask::{FeatherEdge, FillRule, Polygon};
 use crate::framing::Window;
 use crate::par;
@@ -712,59 +713,43 @@ pub(crate) fn grow(
         return;
     }
     debug_assert_eq!(plane.len(), w * h);
-    let mut tmp = vec![0f32; w * h];
-    // Horizontal: plane → tmp, over row runs.
-    par::for_each_run_min(
-        &mut tmp,
-        w,
-        par::min_rows(w),
-        &crate::par::Threads::Scoped(threads as u32),
-        |y0, rows| {
-            for (i, row) in rows.chunks_exact_mut(w).enumerate() {
-                let src = &plane[(y0 + i) * w..(y0 + i + 1) * w];
-                slide(
-                    src,
-                    row,
-                    r,
-                    dilate,
-                    edges.left == FeatherEdge::Zero,
-                    edges.right == FeatherEdge::Zero,
-                );
+    let pass = |lo: FeatherEdge, hi: FeatherEdge| {
+        move || {
+            let mut dq = Vec::new();
+            move |src: &[f32], dst: &mut [f32]| {
+                let zero = (lo == FeatherEdge::Zero, hi == FeatherEdge::Zero);
+                slide(src, dst, r, dilate, zero.0, zero.1, &mut dq);
             }
-        },
+        }
+    };
+    filter_separably(
+        plane,
+        w,
+        h,
+        threads,
+        pass(edges.left, edges.right),
+        pass(edges.top, edges.bottom),
     );
-    // Vertical: tmp → plane, one column at a time (the same pass on the
-    // gathered column; exact, so the gather cannot change a sample).
-    let mut col = vec![0f32; h];
-    let mut out = vec![0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = tmp[y * w + x];
-        }
-        slide(
-            &col,
-            &mut out,
-            r,
-            dilate,
-            edges.top == FeatherEdge::Zero,
-            edges.bottom == FeatherEdge::Zero,
-        );
-        for y in 0..h {
-            plane[y * w + x] = out[y];
-        }
-    }
 }
 
 /// One sliding-window max (or min) of half-width `r` over a line: `out[i]`
 /// is the extreme of `src` over `[i − r, i + r]` clipped to the line, with
 /// a `0` tap counting where the line's end is a zero side and `i` is within
 /// `r` of it (erosion at the frame's edge). A monotone deque: each tap
-/// enters and leaves once.
-fn slide(src: &[f32], out: &mut [f32], r: usize, dilate: bool, zero_lo: bool, zero_hi: bool) {
+/// enters and leaves once. `dq` is scratch.
+fn slide(
+    src: &[f32],
+    out: &mut [f32],
+    r: usize,
+    dilate: bool,
+    zero_lo: bool,
+    zero_hi: bool,
+    dq: &mut Vec<usize>,
+) {
     let n = src.len();
     debug_assert_eq!(out.len(), n);
     let better = |a: f32, b: f32| if dilate { b > a } else { b < a };
-    let mut dq: Vec<usize> = Vec::with_capacity(n);
+    dq.clear();
     let mut head = 0usize; // dq[head..] is the deque; dq.len() its back.
     let mut next = 0usize;
     for (i, o) in out.iter_mut().enumerate() {

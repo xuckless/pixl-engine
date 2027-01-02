@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::image_in;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, ImagePlanes, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
@@ -227,9 +228,9 @@ impl Op for LensCorrection {
             source: bounds(img.rect),
             out,
         };
-        let rgb = img.rgb.cpu()?.to_vec();
+        let rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let alpha = match &img.alpha {
-            Some(a) => Some(a.cpu()?.to_vec()),
+            Some(a) => Some(copy_on(a.cpu()?, &cx.threads)),
             None => None,
         };
         // Channels placed apart run in the source's own primaries (pitfall

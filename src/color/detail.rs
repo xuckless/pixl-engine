@@ -1872,46 +1872,68 @@ pub(crate) fn max_filter(plane: &mut [f32], w: usize, h: usize, r: usize, thread
     });
 }
 
-/// The clipped `(2r + 1)²` minimum of `plane`, in place: rows, then columns
-/// through a transpose. Exact, so the split cannot matter.
+/// The clipped `(2r + 1)²` minimum of `plane`, in place. Exact, so the
+/// split cannot matter.
 ///
-/// In place since E24 (0.21.0): the rows one line at a time, the columns a
-/// block of [`MIN_BLOCK`] at a time gathered into lines, so nothing
+/// In place since E24 (0.21.0), by [`filter_separably`], so nothing
 /// frame-sized is allocated. The minimum is exact, so this is the same bits
 /// as the transposing form it replaced (`reference::min_filter_transposed`).
 pub(crate) fn min_filter(plane: &mut [f32], w: usize, h: usize, r: usize, threads: usize) {
+    let pass = || {
+        let (mut g, mut hh) = (Vec::new(), Vec::new());
+        move |src: &[f32], dst: &mut [f32]| min_line(src, dst, r, &mut g, &mut hh)
+    };
+    filter_separably(plane, w, h, threads, pass, pass);
+}
+
+/// How many columns [`filter_separably`] gathers at a time: a cache line of
+/// `f32`.
+const COLUMN_BLOCK: usize = 16;
+
+/// `plane` (`w × h`) filtered along its rows, then along its columns, in
+/// place. `rows` and `columns` each make one run's line filter (with its own
+/// scratch), which writes every sample of `dst` from the whole line `src`.
+///
+/// A column is not walked down the plane, where every tap is another row
+/// away: a block of [`COLUMN_BLOCK`] columns is gathered into lines in one
+/// walk down the rows, filtered, and written back a row at a time.
+pub(crate) fn filter_separably<R, C>(
+    plane: &mut [f32],
+    w: usize,
+    h: usize,
+    threads: usize,
+    rows: impl Fn() -> R + Sync,
+    columns: impl Fn() -> C + Sync,
+) where
+    R: FnMut(&[f32], &mut [f32]),
+    C: FnMut(&[f32], &mut [f32]),
+{
     if w == 0 || h == 0 {
         return;
     }
-    for_lines(plane, w, threads, |_, rows| {
-        let (mut g, mut hh, mut line) = (Vec::new(), Vec::new(), vec![0f32; w]);
-        for row in rows.chunks_exact_mut(w) {
+    for_lines(plane, w, threads, |_, run| {
+        let (mut filter, mut line) = (rows(), vec![0f32; w]);
+        for row in run.chunks_exact_mut(w) {
             line.copy_from_slice(row);
-            min_line(&line, row, r, &mut g, &mut hh);
+            filter(&line, row);
         }
     });
-    for_column_runs(plane, w, h, threads, |_, rows| {
-        let cw = rows.first().map_or(0, |row| row.len());
-        let (mut g, mut hh) = (Vec::new(), Vec::new());
-        let mut src = vec![0f32; MIN_BLOCK * h];
-        let mut dst = vec![0f32; MIN_BLOCK * h];
-        for xb in (0..cw).step_by(MIN_BLOCK) {
-            let bw = MIN_BLOCK.min(cw - xb);
-            for (y, row) in rows.iter().enumerate() {
+    for_column_runs(plane, w, h, threads, |_, run| {
+        let cw = run.first().map_or(0, |row| row.len());
+        let mut filter = columns();
+        let mut src = vec![0f32; COLUMN_BLOCK * h];
+        let mut dst = vec![0f32; COLUMN_BLOCK * h];
+        for xb in (0..cw).step_by(COLUMN_BLOCK) {
+            let bw = COLUMN_BLOCK.min(cw - xb);
+            for (y, row) in run.iter().enumerate() {
                 for (k, &v) in row[xb..xb + bw].iter().enumerate() {
                     src[k * h + y] = v;
                 }
             }
-            for k in 0..bw {
-                min_line(
-                    &src[k * h..][..h],
-                    &mut dst[k * h..][..h],
-                    r,
-                    &mut g,
-                    &mut hh,
-                );
+            for (s, d) in src.chunks_exact(h).zip(dst.chunks_exact_mut(h)).take(bw) {
+                filter(s, d);
             }
-            for (y, row) in rows.iter_mut().enumerate() {
+            for (y, row) in run.iter_mut().enumerate() {
                 for (k, o) in row[xb..xb + bw].iter_mut().enumerate() {
                     *o = dst[k * h + y];
                 }
@@ -1919,9 +1941,6 @@ pub(crate) fn min_filter(plane: &mut [f32], w: usize, h: usize, r: usize, thread
         }
     });
 }
-
-/// How many columns [`min_filter`] gathers at a time: a cache line of `f32`.
-const MIN_BLOCK: usize = 16;
 
 // ── Guided filter ────────────────────────────────────────────────────────────
 

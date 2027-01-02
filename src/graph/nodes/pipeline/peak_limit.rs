@@ -10,6 +10,7 @@ use super::{image_in, recoloured};
 use crate::color::master::WHITE_NITS;
 use crate::color::{HdrLimit, hdr, pixlrgb};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
@@ -64,7 +65,7 @@ impl Op for PeakLimit {
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = image_in(inputs, 0, cx)?;
         let c = img.channels as usize;
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let limit = hdr::Limit::new(self.limit, self.peak_nits);
         let (to_2020, from_2020) = (pixlrgb::to_rec2020(), pixlrgb::from_rec2020());
         let limited: u64 = crate::par::map_runs_min(

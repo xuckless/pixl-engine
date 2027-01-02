@@ -11,6 +11,7 @@ use crate::color::grade_run::{self, HdrScale, HeldRun};
 use crate::color::master::{EFFECTS_PEAK_NITS, WHITE_NITS};
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
     Value, ValueType,
@@ -185,7 +186,7 @@ impl Op for GradeOps {
             width: r.width,
             height: r.height,
         };
-        let mut buf = img.rgb.cpu()?.to_vec();
+        let mut buf = copy_on(img.rgb.cpu()?, &cx.threads);
         grade_run::run_checked(
             &mut buf,
             img.channels,

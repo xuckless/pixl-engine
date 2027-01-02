@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, recoloured};
 use crate::color::master::{self, GamutTarget, MasterReach, WHITE_NITS};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
 };
@@ -105,7 +106,7 @@ impl Op for GamutCompression {
         let img = image_in(inputs, 0, cx)?;
         let c = img.channels as usize;
         let top = img.colour.headroom_nits.map_or(1.0, |n| n / WHITE_NITS);
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let (target, guarded) = match self.target {
             GamutCompressionTarget::DisplayP3 => (GamutTarget::display_p3(top), None),
             GamutCompressionTarget::Rec2020 => (GamutTarget::pq(top * WHITE_NITS), None),

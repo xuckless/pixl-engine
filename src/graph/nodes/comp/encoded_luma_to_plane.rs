@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::cms::SpaceMove;
 use crate::color::{ColourSpaceRef, RenderingIntent};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach,
     Rect, Value, ValueType,
@@ -86,7 +87,7 @@ impl Op for EncodedLumaToPlane {
         }
         cx.cancel.check(&cx.field)?;
         let img = ImageValue::cut_on(img, rect, &cx.threads)?;
-        let mut encoded = img.rgb.cpu()?.to_vec();
+        let mut encoded = copy_on(img.rgb.cpu()?, &cx.threads);
         self.encode()?.apply(&mut encoded, cx.threads.workers())?;
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let w = self.weights;

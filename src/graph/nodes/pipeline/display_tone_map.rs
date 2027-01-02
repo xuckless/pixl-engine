@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{image_in, peak_nits, recoloured};
 use crate::color::master::{self, MasterPeak};
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, ColourState, EvalCx, Ink, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Referred, Value,
     ValueType,
@@ -75,7 +76,7 @@ impl Op for DisplayToneMap {
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = image_in(inputs, 0, cx)?;
         let c = img.channels as usize;
-        let mut rgb = img.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(img.rgb.cpu()?, &cx.threads);
         let guarded = master::final_guard(&mut rgb, c, cx.threads.workers());
         let peak = peak_nits(self.peak, img, cx.threads.workers())?;
         let rolled = match master::display_tone_map(peak) {
