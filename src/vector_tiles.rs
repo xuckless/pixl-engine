@@ -992,8 +992,14 @@ impl Tiles {
 /// it must meet.
 fn x_within([a, b]: [[f64; 2]; 2], lo: f64, hi: f64) -> [f64; 2] {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let held = |y: f64| lo <= y && y <= hi;
     let (u, v) = if dy == 0.0 {
         (a[0], b[0])
+    } else if held(a[1]) && held(b[1]) {
+        // What `at` gives with no division: a bound past one end is 0 of the
+        // way (`a`) and past the other 1, and `a + dx`, not `b`, is the number
+        // that makes. `0.0 * dx` stays so that a `dx` that is no number does.
+        (a[0] + 0.0 * dx, a[0] + dx)
     } else {
         let at = |y: f64| a[0] + ((y - a[1]) / dy).clamp(0.0, 1.0) * dx;
         (at(lo), at(hi))
@@ -2101,6 +2107,30 @@ mod tests {
                 let stroke = Stroke::new(&flats, &s, view, &one, Cancel::NONE, "stroke", scratch)
                     .expect("lists");
                 check_ways(name, stroke.tiles, &stroke.edges, &scratch.groups);
+            }
+        }
+    }
+
+    #[test]
+    fn an_extent_within_a_band_is_the_divided_one() {
+        let mut next = dice(0xbb67_ae85_84ca_a73b);
+        for _ in 0..100_000 {
+            let mut point = || [next() * 900.0 - 100.0, next() * 8.0 - 4.0];
+            let [a, b] = [point(), point()];
+            let [lo, hi] = [a[1].min(b[1]), a[1].max(b[1])];
+            // Bands the segment lies within, on its ends and past them.
+            for past in [0.0, 0.25, 7.0] {
+                let [lo, hi] = [lo - past, hi + past];
+                let at = |y: f64| {
+                    let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+                    a[0] + t * (b[0] - a[0])
+                };
+                let (u, v) = (at(lo), at(hi));
+                assert_eq!(
+                    x_within([a, b], lo, hi).map(f64::to_bits),
+                    [u.min(v), u.max(v)].map(f64::to_bits),
+                    "{a:?} {b:?} {past}"
+                );
             }
         }
     }
