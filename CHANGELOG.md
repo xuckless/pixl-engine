@@ -89,6 +89,18 @@
 
 ### Faster: the same picture
 
+* **Uneven cores no longer wait for the slowest:** shared work is cut in four runs a
+  thread, and a thread takes the next when it is done with one.
+* **Eight-bit files:** a sample's step is read from a table, so a photo's JPEG is written in
+  about half the time.
+* **A window's picture:** its eight-bit pixels and a run of plain solid fills each have a
+  short GPU kernel of their own.
+* **A long render goes to the GPU in parts:** two wait at most, and a cancel is read between
+  them.
+* **With a render cache,** optical flow's block searches and a file's decoded tiles are kept
+  from frame to frame, and pictures make room before the small states that make them.
+* **A grade's measurements are taken once** and used by every part of the picture.
+* **A masked group of layers** on the GPU runs only over what its mask can show.
 * **On the GPU a flat ground costs no pass:** an opaque `Solid` under layers, sprites or boxes
   is not made and not read; what lies on it starts from its colour.
 * **A changed node is named from its values**, not from a JSON text of it: a host that
