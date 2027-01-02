@@ -2155,7 +2155,6 @@ impl Recorder {
                             at,
                             stride,
                         } => {
-                            open = None;
                             // Made when the pass was queued.
                             let card = kernels.card()?;
                             let spread = (targets.samples > 1).then(|| {
@@ -2169,6 +2168,7 @@ impl Recorder {
                             let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
+                                &mut open,
                                 (card, *edges),
                                 &group,
                                 q.at as u32,
