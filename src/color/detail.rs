@@ -709,7 +709,7 @@ pub(crate) fn dehaze_held(
     // the light held from an earlier render. The dark channel is kept: the
     // transmission is the same minimum, scaled (below).
     let (a, from, dark) = match held {
-        Some(a) => (a, "held".to_string(), None),
+        Some(a) => (a, "kept from an earlier render".to_string(), None),
         None => {
             let (dark, a, taken) = dark_and_light(buf, w, h, r, threads);
             (a, format!("from the {taken} haziest px"), Some(dark))

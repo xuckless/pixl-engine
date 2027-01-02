@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::color::grade::{Blend, Grade, GradeLayer};
-use crate::color::grade_run::{self, HeldRun};
+use crate::color::grade_run;
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::nodes::grade_ops::{hdr_scale, is_exact, is_local, reach_of};
@@ -14,6 +14,7 @@ use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
+use crate::held::Measured;
 use crate::limits::Cap;
 
 /// The backdrop's colour run through `layer` (its own opacity, blend, mask
@@ -35,7 +36,7 @@ pub struct Adjustment {
 }
 
 impl Adjustment {
-    fn grade(&self) -> Grade {
+    pub(crate) fn grade(&self) -> Grade {
         Grade {
             layers: vec![self.layer.clone()],
         }
@@ -129,6 +130,7 @@ impl Op for Adjustment {
         };
         let back = part.rgb.cpu()?;
         let mut graded = back.to_vec();
+        let mut held = Measured::run(cx.measured);
         grade_run::run_checked(
             &mut graded,
             img.channels,
@@ -138,9 +140,10 @@ impl Op for Adjustment {
             None,
             cx.cancel,
             cx.checks,
-            &mut HeldRun::off(),
+            &mut held,
             &cx.field,
         )?;
+        Measured::add(cx.measured, held.made);
         let bplan = grade_run::plan_blend(
             &self.blend,
             "blend",

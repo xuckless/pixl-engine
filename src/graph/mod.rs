@@ -516,6 +516,8 @@ pub struct EvalCx<'a> {
     pub(crate) cache: Option<&'a RenderCache>,
     /// The first raster input's key, for a node that keeps values of its own.
     pub(crate) under: Option<NodeKey>,
+    /// A grade node's measurements of its whole input, kept and made.
+    pub(crate) measured: Option<&'a crate::held::Measured>,
     pub(crate) checks: &'a Checks,
     /// One line the node may leave for its [`NodeReport`].
     pub detail: Option<String>,

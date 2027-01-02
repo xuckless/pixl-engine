@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod changed;
+mod measured;
 
 pub use changed::changed_rect;
 
@@ -42,6 +43,7 @@ use crate::gpu::kernels::{
     cut_layout, draws_path, grades, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
+use crate::held::Measured;
 use crate::limits::Cap;
 use crate::par;
 use crate::request::{CheckReport, Resampler};
@@ -405,7 +407,7 @@ pub(crate) fn plan_only(
 ) -> Result<PlanReport, PixlError> {
     let mut run = Run::new(req, None)?;
     let e = run.extents(&[target])?;
-    let rect = run.plan(&e, &e.known(), roi, |_, _| None)?.rect;
+    let rect = run.plan(&e, &e.known(), roi, |_, _| None, &[])?.rect;
     let mut rects: HashMap<Uid, Rect> = HashMap::new();
     for (i, r) in e.order.iter().zip(&rect) {
         if let Some(r) = r {
@@ -962,6 +964,7 @@ impl<'r> Run<'r> {
                     plan,
                     cache,
                     under: None,
+                    measured: None,
                     checks: &self.checks,
                     detail: None,
                 };
@@ -1390,13 +1393,15 @@ impl<'r> Run<'r> {
     /// wanted raster outputs, checked against the limits. Nothing is
     /// evaluated. A node `whole_of` names a key for, given its place and what
     /// is asked of it, is made over its extent, decided before its inputs'
-    /// rectangles are worked out.
+    /// rectangles are worked out. One whose measurements `measured` holds
+    /// reads only its ops' windows round what it makes.
     fn plan(
         &self,
         of: &Extents<'r>,
         known: &Rows<PlanIn<'_>>,
         roi: Option<Rect>,
         whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
+        measured: &[Option<Measured>],
     ) -> Result<Planned, PixlError> {
         let Extents {
             wanted,
@@ -1440,6 +1445,12 @@ impl<'r> Run<'r> {
             if let Some(o) = own {
                 let ports: Few<usize> = asked.iter().map(|a| a.0).collect();
                 i.op.reaches(o, &ports, &c, &mut reaches);
+                if let Some((_, px)) = measured.get(n).and_then(|m| m.as_ref()?.given.as_ref()) {
+                    // The picture graded; a mask's reach is the node's own.
+                    for (reach, _) in reaches.iter_mut().zip(ports.iter()).filter(|r| *r.1 == 0) {
+                        *reach = Reach::Rect(o.grow(*px));
+                    }
+                }
             }
             // What a composite lays shows only where `over` and the mask can
             // both mark.
@@ -1696,6 +1707,30 @@ impl<'r> Run<'r> {
                 stills.push(still);
             }
         }
+        // What each grade node's ops measure of its whole input, as the cache
+        // keeps it: carried from here to the run.
+        let measured = (0..len)
+            .map(|n| {
+                let (i, s) = (&order[n], &stood[n]);
+                let (Some(c), Some(frame), None) = (cache, ext[n], &s.pinned) else {
+                    return Ok(None);
+                };
+                let Some((_, m)) = wired(i, &places[n]).find(|(src, _)| src.port == 0) else {
+                    return Ok(None);
+                };
+                let field = node_field(i.at.0);
+                let of = measured::Of {
+                    field: &field,
+                    on_gpu: on_gpu(n),
+                    device_id: s.device_id,
+                    outside: &s.outside,
+                    scale,
+                    frame,
+                    under: stills[m],
+                };
+                measured::find(c, self.kind(i), &of)
+            })
+            .collect::<Result<Vec<Option<Measured>>, PixlError>>()?;
         // The composites each node's picture lies under.
         let mut lies_under: Vec<Few<usize>> = vec![Few::new(); len];
         for (r, i) in order.iter().enumerate() {
@@ -1758,7 +1793,7 @@ impl<'r> Run<'r> {
             mut rect,
             part,
             whole,
-        } = self.plan(&e, &known, roi, whole_of)?;
+        } = self.plan(&e, &known, roi, whole_of, &measured)?;
         // A picture kept whole is not cut to its ink: its readers are given
         // parts of it.
         for (ink, key) in trim.iter_mut().zip(&whole) {
@@ -2657,6 +2692,7 @@ impl<'r> Run<'r> {
                                             })),
                                             cache: req.cache.as_ref(),
                                             own: path,
+                                            measured: measured[n].as_ref(),
                                         };
                                         let kind = self.kind(i);
                                         if leaf[n] {
@@ -2804,6 +2840,7 @@ impl<'r> Run<'r> {
                                 plan: plan_cx(t, &inputs, own, req),
                                 cache,
                                 under: first,
+                                measured: measured[n].as_ref(),
                                 checks: &self.checks,
                                 detail: None,
                             };
@@ -2898,6 +2935,9 @@ impl<'r> Run<'r> {
                             }
                         }
                     };
+                    if let (Some(m), Some(c)) = (&measured[n], cache) {
+                        m.keep(c);
+                    }
                     if hides[n] {
                         detail = Some("covers what is under it".into());
                     }

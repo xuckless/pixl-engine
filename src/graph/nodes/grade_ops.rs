@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::color::grade::{Blend, Grade, GradeLayer, GradeOp, GradeSpace, GradeStage};
-use crate::color::grade_run::{self, HdrScale, HeldRun};
+use crate::color::grade_run::{self, HdrScale};
 use crate::color::master::{EFFECTS_PEAK_NITS, WHITE_NITS};
 use crate::error::PixlError;
 use crate::framing::Window;
@@ -16,6 +16,7 @@ use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
     Value, ValueType,
 };
+use crate::held::Measured;
 use crate::limits::Cap;
 
 /// The grade's own path to its one stage; refusals are renamed from it to
@@ -78,7 +79,8 @@ pub(crate) fn hdr_scale(colour: &ColourState) -> Option<HdrScale> {
 /// What `grade` reads for `out` of its frame (the node's extent): `out` grown by
 /// its window, or the whole input where an op measures what it is shown
 /// (Dehaze's atmospheric light, Denoise's noise), whatever its window is
-/// (pitfalls item 19).
+/// (pitfalls item 19). Where a cache keeps every such measurement, the plan
+/// asks for the grown part instead ([`crate::held::Measured`]).
 pub(crate) fn reach_of(grade: &Grade, out: Rect, cx: &PlanCx) -> Reach {
     let e = cx.extent.unwrap_or(out);
     let reach = grade_run::grade_reach_held(grade, "grade", e.width, e.height, None);
@@ -187,6 +189,7 @@ impl Op for GradeOps {
             height: r.height,
         };
         let mut buf = copy_on(img.rgb.cpu()?, &cx.threads);
+        let mut held = Measured::run(cx.measured);
         grade_run::run_checked(
             &mut buf,
             img.channels,
@@ -196,10 +199,11 @@ impl Op for GradeOps {
             None,
             cx.cancel,
             cx.checks,
-            &mut HeldRun::off(),
+            &mut held,
             &cx.field,
         )
         .map_err(renamed)?;
+        Measured::add(cx.measured, held.made);
         let graded = Arc::new(ImageValue::new(
             r,
             img.channels,

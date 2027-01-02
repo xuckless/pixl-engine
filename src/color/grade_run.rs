@@ -12,6 +12,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
 use crate::cancel::Cancel;
 use crate::color::cms::AnalyticParts;
 use crate::color::grade::{
@@ -559,6 +561,94 @@ fn in_sequence(reaches: impl Iterator<Item = usize>) -> usize {
     reaches.fold(0, usize::saturating_add)
 }
 
+/// One op of a grade that measures the whole picture it is shown.
+pub(crate) struct Measuring {
+    /// Below its layer: `stages[0].ops[2]`, a group's `….ops[2].ops[0]`.
+    pub path: String,
+    /// A digest of what its measurement is made of beside the layer's input:
+    /// the spaces and ops before it, and what of the op itself the
+    /// measurement depends on. Nothing after it, and not a group's mask or
+    /// opacity, which change nothing the op is shown.
+    pub made_of: [u8; 32],
+}
+
+/// Every [`Measuring`] op of a one-layer `grade` (a graph node's) that runs,
+/// in order; `None` where something else measures too (a mask's whole-frame
+/// refine), which no kept value stands for.
+pub(crate) fn measuring(grade: &Grade) -> Result<Option<Vec<Measuring>>, serde_json::Error> {
+    fn walk(
+        ops: &[GradeOp],
+        prefix: &str,
+        before: &mut Sha256,
+        out: &mut Vec<Measuring>,
+    ) -> Result<(), serde_json::Error> {
+        for (oi, op) in ops.iter().enumerate() {
+            let path = format!("{prefix}.ops[{oi}]");
+            if let Some((_, measured_with)) = measured_by(op) {
+                let mut of = before.clone();
+                of.update(serde_json::to_vec(&measured_with)?);
+                out.push(Measuring {
+                    path: path.clone(),
+                    made_of: of.finalize().into(),
+                });
+            }
+            if let GradeOp::Masked { ops, .. } = op {
+                walk(ops, &path, &mut before.clone(), out)?;
+            }
+            before.update(serde_json::to_vec(op)?);
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    for layer in grade
+        .layers
+        .iter()
+        .filter(|l| l.enabled && l.opacity != 0.0)
+    {
+        let mut before = Sha256::new();
+        for (si, stage) in layer.stages.iter().enumerate() {
+            before.update(serde_json::to_vec(&stage.space)?);
+            walk(
+                &stage.ops,
+                &format!("stages[{si}]"),
+                &mut before,
+                &mut found,
+            )?;
+        }
+    }
+    // The count a reach reports, whatever the frame.
+    let all = grade_reach_held(grade, "grade", 1, 1, None).measured.len();
+    Ok((found.len() == all).then_some(found))
+}
+
+/// What `op` measures of the picture it is shown, and the op cut down to what
+/// that measurement depends on: a Dehaze's light on its patch, a Denoise's
+/// noise on its reach and on which planes it denoises.
+fn measured_by(op: &GradeOp) -> Option<(&'static str, GradeOp)> {
+    match op {
+        GradeOp::Denoise(d) => {
+            let on = |strength: f32| if strength > 0.0 { 1.0 } else { 0.0 };
+            let with = Denoise {
+                luminance: on(d.luminance),
+                luminance_detail: 0.0,
+                colour: on(d.colour),
+                colour_detail: 0.0,
+                reach: d.reach,
+            };
+            Some((denoise_measures(d)?, GradeOp::Denoise(with)))
+        }
+        GradeOp::Dehaze(d) => {
+            let with = Dehaze {
+                amount: 1.0,
+                radius: d.radius,
+                smoothing: None,
+            };
+            Some((dehaze_measures(d)?, GradeOp::Dehaze(with)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn denoise_measures(d: &Denoise) -> Option<&'static str> {
     (d.luminance > 0.0 || d.colour > 0.0).then_some("Denoise: the noise it estimates")
 }
@@ -648,17 +738,10 @@ pub(crate) fn grade_reach_held(
             _ => own,
         }
     }
-    fn measures(op: &GradeOp) -> Option<&'static str> {
-        match op {
-            GradeOp::Denoise(d) => denoise_measures(d),
-            GradeOp::Dehaze(d) => dehaze_measures(d),
-            _ => None,
-        }
-    }
     fn measured(ops: &[GradeOp], field: &str, out: &mut Vec<String>) {
         for (oi, op) in ops.iter().enumerate() {
             let field = format!("{field}.ops[{oi}]");
-            if let Some(what) = measures(op) {
+            if let Some((what, _)) = measured_by(op) {
                 out.push(format!("{field}: {what}"));
             }
             if let GradeOp::Masked { mask, ops, .. } = op {

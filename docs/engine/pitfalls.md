@@ -115,7 +115,11 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     `Op::reach` (and the grade planner's `PlannedOp::reach` / `grade_reach`)
     or the region tests fail. **Dehaze and Denoise measure what they're
     shown** (the atmospheric light, the noise), so their reach is
-    `Reach::Whole` (`exact: false`) unless a measurement is pinned. **A
+    `Reach::Whole` (`exact: false`) unless a measurement is pinned, or a grade
+    node's render cache keeps every one it needs (`plan/measured.rs`): the
+    plan's override, keyed by the whole input and what precedes the op, never
+    by what is asked. A new measuring op gets a row in
+    `grade_run::measured_by`, which states what its value depends on. **A
     pinned value** (`RenderCache::pin`) stands for a node's output in every
     render: pinned measurements and a pinned `PlaneRefine` make a region of
     them the full render, cut, and change no sample. A new op that measures

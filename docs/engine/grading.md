@@ -589,7 +589,9 @@ buffer-dependent. **The graph plans a region by each node's reach** (Pass
 run one after another add along the run; a mask beside its ops asks the wider;
 an op that measures what it is shown (`Denoise`, `Dehaze`) has
 `Reach::Whole` (its grade node marks `exact: false`) and names itself through
-`Reach::measured` in the planner. A region has no caller margin: the plan
+`Reach::measured` in the planner. Once a render cache holds what it measured,
+a part asks only for its window ([graph.md](graph.md), "What a grade measures
+is measured once"; `grade_run::measuring`). A region has no caller margin: the plan
 computes the rectangle each node needs ([graph.md](graph.md#planning-order-planrs),
 item 19, item 82). The detail and effects constants are set for
 display-referred values: run them in an `Encoded` stage. Above 1.0 (on each

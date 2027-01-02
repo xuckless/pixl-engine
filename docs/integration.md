@@ -140,9 +140,12 @@ The complete field list, units, refusals and examples are in
 - **What the hand is at, first.** `roi` renders a rectangle exactly as the full
   render has it: ask for the part under the pointer, then the rest, and cancel the
   rest by its `CancelToken` when the next input comes. Ask for a few large parts:
-  each render has its own fixed cost. **It gains nothing yet** on a picture with Dehaze
-  or Denoise: they measure the whole, so each part costs about what the whole does. That
-  is to change in 0.24.0. Where the whole frame is too slow even so,
+  each render has its own fixed cost. On a picture with Dehaze or Denoise, which
+  measure the whole, give every render the same `RenderCache`: the first measures
+  over the whole input (a whole render does too), and each part after it reads only
+  its own neighbourhood, until something under the measuring op changes (an op
+  before it, its radius or reach, the picture), which measures again, once.
+  Where the whole frame is too slow even so,
   render at a smaller `scale` while the hand moves, and at 1/1 when it stops.
 - **Ahead of time.** A render fills the caller's `RenderCache`, so while nothing
   moves, render the next frame of a timeline or the next screen of a page into it
