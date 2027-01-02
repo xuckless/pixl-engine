@@ -107,16 +107,20 @@ impl Op for TextAnimatorOpacity {
                 })
                 .collect();
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
+        let half = proxy.half();
         let plane = coverage_from(rect, &proxy, &cx.threads, |p| {
             let (mut sum, mut total) = (0.0f64, 0.0f64);
             for glyph in &glyphs {
-                // One pixel of margin: the coverage's edge band reaches past the outline.
+                // A pixel whose square misses the box holds none of the glyph.
                 let b = glyph.bounds;
-                if p[0] < b[0] - 1.0 || p[0] > b[2] + 1.0 || p[1] < b[1] - 1.0 || p[1] > b[3] + 1.0
+                if p[0] < b[0] - half[0]
+                    || p[0] > b[2] + half[0]
+                    || p[1] < b[1] - half[1]
+                    || p[1] > b[3] + half[1]
                 {
                     continue;
                 }
-                let c = f64::from(fill_coverage(p, &glyph.flats, glyph.rule, false));
+                let c = f64::from(fill_coverage(p, half, &glyph.flats, glyph.rule, false));
                 sum += c * glyph.multiplier;
                 total += c;
             }

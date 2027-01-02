@@ -404,6 +404,31 @@ of the map. The nodes that rasterise on the canvas grid (the stroke family,
 `scale`. Each replaces the same-named `DocumentLayerKind` arm of
 `document.rs`.
 
+**Coverage of a path is the area covered** (`vector_tiles.rs`,
+`document::fill_coverage`), of the output pixel's square at the render's scale,
+on both devices.
+
+- A fill: the winding averaged over the square, from the segments that cross its
+  rows (each open subpath closed), then non-zero `min(|a|, 1)` or even-odd `a`
+  folded into 0..=1, each component folded by its op as coverages. This is the
+  area where the outline does not overlap itself inside the pixel. Where it does,
+  windings average before the rule reads them: two turns in opposite directions
+  cancel, a doubled turn under even-odd reads as a hole in proportion.
+- A stroke: along a segment the box of the band across the pixel,
+  `clamp(hw − d + ½) − clamp(−hw − d + ½)` with `hw` the half width and `d` the
+  distance, in pixels, so a band half a pixel wide covers half wherever it lies.
+  A pixel takes the most any segment, cap, join or run covers, so two parts of a
+  stroke sharing a pixel are not added. A band beside its loop (`Inside`,
+  `Outside`) is the same box read from the edge. A butt end is a straight edge
+  across the pixel. A stroke a pixel wide or more has the value
+  `clamp(½ − signed distance)` where one edge is in reach. Where the two axes'
+  scales differ, a stroke's pixel side is their geometric mean.
+- A coverage within `1/65536` of 0 or 1 is 0 or 1 (`LEAST_COVER`), so that both
+  devices paint the same pixels. The device sums a winding in units of `2⁻²⁰` in
+  an `i32`, which holds 2047 turns; the CPU in `2⁻³²` in an `i64`.
+- `PathBoolean` and `PathOffset` read a distance field (`document::fill_field`),
+  not coverage.
+
 **Vector paths by tile** (`vector_tiles.rs`). `VectorFill` and `VectorStroke`
 do not walk every segment at every pixel. One CPU function files the segments
 by tiles, for both devices: a pixel reads its tile's list.
@@ -447,17 +472,22 @@ by tiles, for both devices: a pixel reads its tile's list.
 - A subpath whose box is past that reach from the region filed is not filed,
   nor walked for dashes. Rows of tiles are filed on the caller's threads from
   4096 segments, into the same lists at any count.
-- A segment is listed where it comes within reach of the tile: half a pixel for
-  a fill; for a stroke its widest half width (twice at a square cap), or its
-  widest band beside a loop, plus a pixel. Past the reach its term is a
-  saturated coverage, so the minimum over the listed segments is the same.
-- A segment wholly to the right of a tile changes the inside test only by a step
-  at each end. Steps above or below the tile are a constant winding, steps level
-  with it are listed, and opposite steps at one height cancel.
+- A segment is listed where it comes within reach of the tile. The grid states a
+  `pixel`, a power of two no side of an output pixel is longer than (an eighth
+  of the tile's starting side, more where the axes' scales differ), so the lists
+  stay the same through an octave; it is part of their key. Reach is half of it
+  for a fill, as no further segment enters a pixel's square, and for a stroke its
+  widest half width (twice at a square cap), or its widest band beside a loop,
+  plus half of it: past that the box of the band holds none of the pixel.
+- A segment wholly to the right of a tile's pixels adds the rows it crosses, a
+  step at each end. Steps above or below all of them are a constant winding,
+  steps level with them are listed, and opposite steps at one height cancel. One
+  wholly to the left adds nothing.
 - The margin on every comparison is `1/16 + 32 ε L` canvas pixels (`ε` of f32,
   `L` the largest coordinate), so nothing left out can round into reach on
   either device, nor a point at a tile's edge that reads the neighbour. The
-  CPU's coverage is bit for bit the walk over every segment.
+  CPU sums windings in whole numbers, so its coverage is bit for bit the walk
+  over every segment, in any region.
 - The lists hold at most 256 words a tile of the region at the starting side
   (at least 262144 in all), a count no scale changes within an octave; a path
   too dense for that takes twice the side, and again, down to two tiles an

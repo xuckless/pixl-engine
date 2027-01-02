@@ -2,6 +2,14 @@
 // this gives `flat_data(i)`, the words they are read from: each flat `n`,
 // closed, its effective PathOp (0 Combine, 1 Join, 2 Subtract, 3 Intersect, 4
 // Exclude), then n points.
+
+// A winding averaged over a pixel is summed in whole numbers, this many to one,
+// so that segments which cancel do so exactly (`document::winding_units`; the
+// device's holds 2047 turns).
+const WINDING_ONE: i32 = 1048576;
+// `document::LEAST_COVER`: 1/65536.
+const LEAST_COVER: f32 = 0.0000152587890625;
+
 fn flat_point(at: u32) -> vec2<f32> {
     return vec2<f32>(flat_data(at), flat_data(at + 1u));
 }
@@ -17,49 +25,67 @@ fn seg_near(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(length(p - (a + t * d)), t);
 }
 
-fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    return seg_near(p, a, b).x;
-}
-
-// A flat's points begin at `at`; `n` of them, the loop closing.
-fn loop_dist(p: vec2<f32>, at: u32, n: u32) -> f32 {
-    var m = 3.4e38;
-    for (var i = 0u; i < n; i++) {
-        m = min(m, seg_dist(p, flat_point(at + 2u * i), flat_point(at + 2u * ((i + 1u) % n))));
-    }
-    return m;
-}
-
 // Whether the segment crosses the ray from `p` towards +x.
 fn crosses(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> bool {
     return (a.y > p.y) != (b.y > p.y) && a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) > p.x;
 }
 
-// What the segment adds to the winding number around `p`.
-fn winds(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> i32 {
-    let cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
-    if (a.y <= p.y) {
-        return select(0i, 1i, b.y > p.y && cross > 0.0);
-    }
-    return select(0i, -1i, b.y <= p.y && cross < 0.0);
+fn winding_units(v: f32) -> i32 {
+    return i32(round(v * f32(WINDING_ONE)));
 }
 
-fn loop_parity(p: vec2<f32>, at: u32, n: u32) -> bool {
-    var inside = false;
-    for (var i = 0u; i < n; i++) {
-        if (crosses(p, flat_point(at + 2u * i), flat_point(at + 2u * ((i + 1u) % n)))) {
-            inside = !inside;
-        }
-    }
-    return inside;
+// `document::row_share`: how far down the rows of the pixel of half sides `pix`
+// round `p` the height `y` lies.
+fn row_share(p: vec2<f32>, pix: vec2<f32>, y: f32) -> f32 {
+    return clamp((y - (p.y - pix.y)) / (2.0 * pix.y), 0.0, 1.0);
 }
 
-fn loop_winding(p: vec2<f32>, at: u32, n: u32) -> i32 {
-    var wn = 0;
-    for (var i = 0u; i < n; i++) {
-        wn += winds(p, flat_point(at + 2u * i), flat_point(at + 2u * ((i + 1u) % n)));
+// `document::winding_area`: the rows of the pixel the segment crosses, each for
+// the share of the pixel to its left.
+fn winding_area(p: vec2<f32>, pix: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> i32 {
+    let first = row_share(p, pix, a.y);
+    let last = row_share(p, pix, b.y);
+    if (first == last) {
+        return 0;
     }
-    return wn;
+    let ys = vec2<f32>(p.y - pix.y) + vec2<f32>(first, last) * (2.0 * pix.y);
+    let t = clamp((ys - vec2<f32>(a.y)) / (b.y - a.y), vec2<f32>(0.0), vec2<f32>(1.0));
+    let u = (vec2<f32>(a.x) + t * (b.x - a.x) - vec2<f32>(p.x - pix.x)) / (2.0 * pix.x);
+    let lo = min(u.x, u.y);
+    let hi = max(u.x, u.y);
+    if (hi <= 0.0) {
+        return 0;
+    }
+    if (lo >= 1.0) {
+        return winding_units(last) - winding_units(first);
+    }
+    let c = clamp(lo, 0.0, 1.0);
+    let d = clamp(hi, 0.0, 1.0);
+    var left = c;
+    if (hi > lo) {
+        left = ((d - c) * (c + d) / 2.0 + max(hi - max(lo, 1.0), 0.0)) / (hi - lo);
+    }
+    return winding_units((last - first) * left);
+}
+
+// `document::snapped`.
+fn snapped(cover: f32) -> f32 {
+    if (cover < LEAST_COVER) {
+        return 0.0;
+    }
+    if (cover > 1.0 - LEAST_COVER) {
+        return 1.0;
+    }
+    return cover;
+}
+
+// `document::winding_cover`: under the rule (0 non-zero, 1 even-odd).
+fn winding_cover(winding: i32, rule: u32) -> f32 {
+    let a = f32(winding) / f32(WINDING_ONE);
+    if (rule == 0u) {
+        return snapped(min(abs(a), 1.0));
+    }
+    return snapped(abs(a - 2.0 * round(a / 2.0)));
 }
 
 fn fold(acc: f32, cov: f32, op: u32) -> f32 {
@@ -79,54 +105,39 @@ fn fold(acc: f32, cov: f32, op: u32) -> f32 {
     }
 }
 
-// `fill_coverage`: each component (a flat not Join starts one) filled
-// under the rule (0 non-zero, 1 even-odd), folded by its head's op. The
+// `fill_coverage` of the pixel of half sides `pix` round `p`: each component (a
+// flat not Join starts one) wound together, folded by its head's op. The
 // `count` flats begin at `first`.
-fn fill_cov(p: vec2<f32>, first: u32, count: u32, rule: u32, inverted: u32) -> f32 {
+fn fill_cov(p: vec2<f32>, pix: vec2<f32>, first: u32, count: u32, rule: u32, inverted: u32) -> f32 {
     var acc = 0.0;
     var at = first;
     var head = 0u;
-    var inside = false;
     var winding = 0;
-    var dmin = 3.4e38;
     var open = false;
+    var drawn = false;
     for (var f = 0u; f < count; f++) {
         let n = u32(flat_data(at));
         let op = u32(flat_data(at + 2u));
-        if (open && op != 1u) {
-            if (rule == 0u) {
-                inside = winding != 0;
-            }
-            if (dmin < 3.4e38) {
-                acc = fold(acc, clamp(0.5 - select(dmin, -dmin, inside), 0.0, 1.0), head);
-            }
+        if (drawn && op != 1u) {
+            acc = fold(acc, winding_cover(winding, rule), head);
         }
         if (!open || op != 1u) {
             head = op;
-            inside = false;
             winding = 0;
-            dmin = 3.4e38;
+            drawn = false;
             open = true;
         }
         let pts = at + 3u;
         if (n >= 2u) {
-            dmin = min(dmin, loop_dist(p, pts, n));
-            if (rule == 0u) {
-                winding += loop_winding(p, pts, n);
-            } else if (loop_parity(p, pts, n)) {
-                inside = !inside;
+            drawn = true;
+            for (var i = 0u; i < n; i++) {
+                winding += winding_area(p, pix, flat_point(pts + 2u * i), flat_point(pts + 2u * ((i + 1u) % n)));
             }
         }
         at = pts + 2u * n;
     }
-    if (open) {
-        if (rule == 0u) {
-            inside = winding != 0;
-        }
-        if (dmin < 3.4e38) {
-            acc = fold(acc, clamp(0.5 - select(dmin, -dmin, inside), 0.0, 1.0), head);
-        }
+    if (drawn) {
+        acc = fold(acc, winding_cover(winding, rule), head);
     }
     return clamp(select(acc, 1.0 - acc, inverted == 1u), 0.0, 1.0);
 }
-

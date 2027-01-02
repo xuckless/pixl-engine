@@ -8,6 +8,12 @@
 //! two nearest [`TILE`] output pixels. A zoom inside one octave and a pan over
 //! the region filed leave the lists as they are.
 //!
+//! **What a pixel's coverage is.** A fill's is the area of the pixel's square
+//! inside it: the winding averaged over the square, from the segments that
+//! cross its rows ([`winding_area`]), then the rule ([`winding_cover`]). A
+//! stroke's is the box of its band across the pixel ([`band_cover`]). Either
+//! is exact where one edge, or two parallel ones, cross the pixel.
+//!
 //! **Why leaving a segment out is exact.** `p` runs over the pixel centres in
 //! the tile's closed square, in canvas pixels. A device's f32 point picks its
 //! tile by `floor(p / side)`, an exact division, so the point lies in the
@@ -16,18 +22,20 @@
 //! for the distance, for the winding of what is not listed and for the steps
 //! alike. A point past the region is read in the nearest tile, as close to it.
 //!
-//! * Distance. A segment is near the tile when its part within `reach + margin`
-//!   of the tile's rows comes within `reach + margin` of its columns. `reach`
-//!   is the distance past which its term is a saturated coverage: ½ for a
-//!   fill (`clamp(½ ∓ d)` is exactly 0 or 1 past it, so the least distance
-//!   matters only below it), and a stroke's widest half width, cap or band
-//!   plus a pixel (its term is then at least ½, its coverage exactly 0).
-//! * Inside. A segment that is not near crosses a pixel's `+x` ray only if it
-//!   is wholly to the right, and then by `[b.y > p.y] − [a.y > p.y]`: a step
-//!   at each end. An end above or below the tile is a constant (the tile's
-//!   winding); an end level with the tile is listed as a step, and opposite
-//!   steps at one height cancel, so a shape wholly to the right leaves
-//!   nothing.
+//! * Near. A segment is near the tile when its part within `reach + margin`
+//!   of the tile's rows comes within `reach + margin` of its columns. A pixel's
+//!   side is at most [`Grid`]'s `pixel`, a power of two fixed by the octave, so
+//!   `reach` is half of it for a fill (no further segment enters the pixel's
+//!   square), and for a stroke its widest half width, cap or band and half
+//!   of it (the box of the band there holds none of the pixel).
+//! * Winding. A segment that is not near is wholly left of the pixel's square
+//!   and adds nothing, or wholly right of it and adds the rows it crosses:
+//!   `share(b.y) − share(a.y)` of [`row_share`], a step at each end. An end
+//!   above or below every pixel of the tile is a constant (the tile's
+//!   winding); an end level with them is listed as a step, and opposite steps
+//!   at one height cancel, so a shape wholly to the right leaves nothing. The
+//!   sum is in whole numbers ([`winding_units`]), so a list gives the walk
+//!   over every segment, bit for bit.
 //! * A whole subpath whose box is past `reach + margin` from the region filed,
 //!   on any side, is not filed at all: it is near none of its points, and a
 //!   loop that lies wholly to one side winds round none of them.
@@ -45,7 +53,8 @@ use sha2::{Digest, Sha256};
 use crate::cancel::Cancel;
 use crate::document::{
     Bounds, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun, VectorStroke,
-    components, crosses, dist, seg_dist, stroke_runs, union, winds,
+    components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union, winding_area,
+    winding_cover, winding_units,
 };
 use crate::error::PixlError;
 use crate::graph::{NodeKey, Rect};
@@ -80,6 +89,9 @@ pub(crate) struct Grid {
     side: f64,
     first: [i64; 2],
     count: [u32; 2],
+    /// No side of an output pixel is longer, in canvas pixels: a power of two,
+    /// an eighth of the starting side unless the two axes' scales differ.
+    pixel: f64,
 }
 
 impl Grid {
@@ -96,6 +108,8 @@ impl Grid {
     ) -> Grid {
         let per = per_canvas[0].max(per_canvas[1]);
         let side = 2f64.powi((f64::from(TILE) / per).log2().round() as i32);
+        let least = per_canvas[0].min(per_canvas[1]);
+        let pixel = 2f64.powi((1.0 / least).log2().ceil() as i32).max(side / 8.0);
         let tile = |v: f64| (v / side).floor();
         // The first and last tiles of the pixel centres asked.
         let asked = [
@@ -110,7 +124,7 @@ impl Grid {
         ];
         // The ink's reach, and a tile for what a rectangle rounded out to
         // whole pixels adds.
-        let grow = stroke.map_or(1.0, |s| widest(s) + 1.0) + side;
+        let grow = stroke.map_or(0.0, widest) + pixel / 2.0 + side;
         let [lo, hi] = flats.iter().map(|f| f.bounds).fold(NOWHERE, union);
         let own = [lo.map(|v| tile(v - grow)), hi.map(|v| tile(v + grow))];
         let holds = (0..2).all(|a| own[0][a] <= asked[0][a] && asked[1][a] <= own[1][a]);
@@ -130,6 +144,7 @@ impl Grid {
             side,
             first: first.map(|v| v as i64),
             count: [0, 1].map(|a| (last[a] - first[a] + 1.0) as u32),
+            pixel,
         }
     }
 
@@ -146,8 +161,15 @@ impl Grid {
     /// and the tiles.
     pub(crate) fn key(path: NodeKey, grid: Option<Grid>) -> NodeKey {
         let mut h = Sha256::new().chain_update(b"filed").chain_update(path.0);
-        if let Some(Grid { side, first, count }) = grid {
+        if let Some(Grid {
+            side,
+            first,
+            count,
+            pixel,
+        }) = grid
+        {
             h.update(side.to_bits().to_le_bytes());
+            h.update(pixel.to_bits().to_le_bytes());
             for v in first {
                 h.update(v.to_le_bytes());
             }
@@ -273,6 +295,20 @@ fn meets(bounds: Bounds, reach: f64, [first, last]: Bounds) -> bool {
     (0..2).all(|axis| bounds[0][axis] - r <= last[axis] && bounds[1][axis] + r >= first[axis])
 }
 
+/// The share of a pixel `side` canvas pixels long short of an edge `past` of
+/// its centre: all of it half a side inside, none half a side out.
+fn ramp(past: f64, side: f64) -> f64 {
+    (0.5 - past / side).clamp(0.0, 1.0)
+}
+
+/// The box of a band `width` across over a pixel `side` long whose centre
+/// lies `past` the band's near edge (negative inside it): the length of the
+/// pixel the band holds, so a band of half a pixel covers half wherever it
+/// lies, and one wider than a pixel has [`ramp`]'s value at a lone edge.
+fn band_cover(past: f64, width: f64, side: f64) -> f64 {
+    ramp(past, side) - ramp(past + width, side)
+}
+
 /// Whether a winding (or a count of crossings) is inside under `rule`.
 fn inside(rule: FillRule, winding: i32) -> bool {
     match rule {
@@ -300,6 +336,21 @@ struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// What everything not listed as a segment adds to the winding averaged
+    /// over the pixel of half sides `half` round `p`, in [`winding_units`].
+    fn winding_over(&self, edges: &[Edge], p: [f64; 2], half: [f64; 2]) -> i64 {
+        let whole = winding_units(1.0) * i64::from(self.winding);
+        self.steps.iter().fold(whole, |wind, &r| {
+            let end = edges[((r & !DOWN) >> 1) as usize].pts[(r & 1) as usize];
+            let part = winding_units(row_share(p, half, end[1]));
+            if r & DOWN == 0 {
+                wind + part
+            } else {
+                wind - part
+            }
+        })
+    }
+
     /// The winding at height `y` of everything not listed as a segment.
     fn winding_at(&self, edges: &[Edge], y: f64) -> i32 {
         self.steps.iter().fold(self.winding, |wind, &r| {
@@ -361,9 +412,15 @@ impl Tiles {
             if tiles.file(edges, groups, bounds, work, field, scratch)? {
                 return Ok(tiles);
             }
-            let Grid { side, first, count } = tiles.grid;
+            let Grid {
+                side,
+                first,
+                count,
+                pixel,
+            } = tiles.grid;
             let wider = first.map(|f| f.div_euclid(2));
             tiles.grid = Grid {
+                pixel,
                 side: 2.0 * side,
                 first: wider,
                 count: [0, 1].map(|a| {
@@ -377,7 +434,9 @@ impl Tiles {
     /// The tiles of the region along `axis` whose closed square meets
     /// `lo..=hi` canvas pixels.
     fn span(&self, lo: f64, hi: f64, axis: usize) -> Range<usize> {
-        let Grid { side, first, count } = self.grid;
+        let Grid {
+            side, first, count, ..
+        } = self.grid;
         let (origin, count) = (first[axis] as f64, count[axis] as usize);
         let from = ((lo / side).ceil() - 1.0 - origin).max(0.0);
         let last = (hi / side).floor() - origin;
@@ -410,6 +469,8 @@ impl Tiles {
     ) -> Result<bool, PixlError> {
         let [cols, rows] = self.grid.count.map(|n| n as usize);
         let count = cols * rows;
+        // How far above and below the tile its pixels' squares reach.
+        let rise = self.grid.pixel / 2.0;
         let Scratch {
             met,
             filed,
@@ -521,9 +582,9 @@ impl Tiles {
                         for &s in right {
                             for (end, sign) in [(1, 1), (0, -1)] {
                                 let y = edges[s as usize].pts[end][1];
-                                if y > bottom + margin {
+                                if y > bottom + rise + margin {
                                     winding += sign;
-                                } else if y >= top - margin {
+                                } else if y >= top - rise - margin {
                                     let bits = y.to_bits();
                                     match steps.iter().position(|t| t.0 == bits) {
                                         Some(k) => {
@@ -627,7 +688,9 @@ impl Tiles {
     /// The entries of the tile the canvas point `p` lies in, or of the
     /// nearest one of the region.
     fn at(&self, p: [f64; 2]) -> impl Iterator<Item = Entry<'_>> {
-        let Grid { side, first, count } = self.grid;
+        let Grid {
+            side, first, count, ..
+        } = self.grid;
         let tile = |axis: usize| {
             let k = (p[axis] / side).floor() as i64 - first[axis];
             k.clamp(0, i64::from(count[axis]) - 1) as usize
@@ -667,7 +730,9 @@ impl Tiles {
         let segments_at = words(all.len())?;
         all.extend(segments);
         words(all.len())?;
-        let Grid { side, first, count } = self.grid;
+        let Grid {
+            side, first, count, ..
+        } = self.grid;
         let near = |v: i64| {
             i32::try_from(v)
                 .map_err(|_| PixlError::invalid(field, "a tile past what a GPU word counts"))
@@ -708,6 +773,8 @@ pub(crate) struct Fill {
     tiles: Tiles,
     rule: FillRule,
     inverted: bool,
+    /// Half the sides of an output pixel, in canvas pixels.
+    half: [f64; 2],
 }
 
 /// A fill op as the kernels read it (`flats.wgsl`'s `fold`).
@@ -739,6 +806,8 @@ impl Fill {
         scratch: &mut Scratch,
     ) -> Result<Fill, PixlError> {
         let grid = Grid::of(flats, None, view);
+        // No segment further off enters a pixel's square.
+        let reach = grid.pixel / 2.0;
         let points = flats.iter().map(|f| f.pts.len()).sum();
         let mut edges = Vec::with_capacity(points);
         let (mut ops, mut groups) = (Vec::new(), Vec::new());
@@ -750,10 +819,10 @@ impl Fill {
                 let n = f.pts.len();
                 if n >= 2 {
                     drawn = true;
-                    if meets(f.bounds, 0.5, grid.area()) {
+                    if meets(f.bounds, reach, grid.area()) {
                         edges.extend((0..n).map(|i| Edge {
                             pts: [f.pts[i], f.pts[(i + 1) % n]],
-                            reach: 0.5,
+                            reach,
                         }));
                     }
                 }
@@ -781,35 +850,21 @@ impl Fill {
             tiles,
             rule,
             inverted,
+            half: view.1.map(|per| 0.5 / per),
         })
     }
 
-    /// `fill_coverage` at the canvas point `p`, a pixel centre of the output.
+    /// `fill_coverage` of the output pixel whose centre is the canvas point
+    /// `p`.
     pub(crate) fn coverage(&self, p: [f64; 2]) -> f32 {
         let mut acc = 0.0f64;
         for e in self.tiles.at(p) {
-            let mut winding = e.winding_at(&self.edges, p[1]);
-            let mut dmin = f64::INFINITY;
+            let mut winding = e.winding_over(&self.edges, p, self.half);
             for &s in e.edges {
                 let [a, b] = self.edges[s as usize].pts;
-                dmin = dmin.min(seg_dist(p, a, b).0);
-                winding += match self.rule {
-                    FillRule::NonZero => winds(p, a, b),
-                    FillRule::EvenOdd => i32::from(crosses(p, a, b)),
-                };
+                winding += winding_area(p, self.half, a, b);
             }
-            let signed = if inside(self.rule, winding) {
-                -dmin
-            } else {
-                dmin
-            };
-            let cov = (0.5 - signed).clamp(0.0, 1.0);
-            acc = match self.ops[e.group] {
-                PathOp::Combine | PathOp::Join => acc + cov - acc * cov,
-                PathOp::Subtract => acc * (1.0 - cov),
-                PathOp::Intersect => acc * cov,
-                PathOp::Exclude => acc * (1.0 - cov) + cov * (1.0 - acc),
-            };
+            acc = self.ops[e.group].fold(acc, winding_cover(winding, self.rule));
         }
         let cov = if self.inverted { 1.0 - acc } else { acc };
         cov.clamp(0.0, 1.0) as f32
@@ -856,6 +911,9 @@ pub(crate) struct Stroke<'a> {
     runs: Vec<StrokeRun<'a>>,
     tiles: Tiles,
     stroke: &'a VectorStroke,
+    /// The side of an output pixel, in canvas pixels: across both axes where
+    /// their scales differ, by their geometric mean.
+    side: f64,
 }
 
 /// How much of its width a loop's band reaches from the edge.
@@ -866,14 +924,18 @@ fn band_share(align: StrokeAlign) -> f64 {
     }
 }
 
-/// How far a point `within` a loop or not lies outside its band: `near` from
-/// its edge, and `past` the least over its segments of the distance less the
-/// band's reach there.
-fn band_excess(align: StrokeAlign, within: bool, [near, past]: [f64; 2]) -> f64 {
-    match (align, within) {
-        (StrokeAlign::Centre, _) => past,
-        (StrokeAlign::Inside, true) | (StrokeAlign::Outside, false) => past.max(-near),
-        (StrokeAlign::Inside, false) | (StrokeAlign::Outside, true) => near,
+/// The cover of a loop's band aligned to one side of its edge, for a pixel of
+/// `side` whose centre lies `near` from the edge, `within` the loop or not.
+/// `past` is the least over the segments of the distance less the width there,
+/// so the width read at the edge is `near - past`.
+fn aligned_cover(align: StrokeAlign, within: bool, [near, past]: [f64; 2], side: f64) -> f64 {
+    if within == (align == StrokeAlign::Inside) {
+        // The centre lies `near` into the band from its edge.
+        ramp(-near, side) - ramp(-past, side)
+    } else if ramp(near, side) > 0.0 {
+        band_cover(near, near - past, side)
+    } else {
+        0.0
     }
 }
 
@@ -889,10 +951,12 @@ impl<'a> Stroke<'a> {
         scratch: &mut Scratch,
     ) -> Result<Stroke<'a>, PixlError> {
         let widest = widest(stroke);
-        // No cap or band reaches further than the widest width and a pixel.
         let grid = Grid::of(flats, Some(stroke), view);
+        // No cap or band covers a pixel further than the widest width and half
+        // of the pixel.
+        let past = grid.pixel / 2.0;
         let runs = stroke_runs(flats, stroke, |f| {
-            meets(f.bounds, widest + 1.0, grid.area())
+            meets(f.bounds, widest + past, grid.area())
         })?;
         // A band beside its loop reaches the whole width from it.
         let band = match stroke.align {
@@ -911,7 +975,7 @@ impl<'a> Stroke<'a> {
                     let pts = [run.pts[i], run.pts[(i + 1) % n]];
                     edges.push(Edge {
                         pts,
-                        reach: band + 1.0,
+                        reach: band + past,
                     });
                     along.push(Along {
                         arc,
@@ -927,7 +991,7 @@ impl<'a> Stroke<'a> {
                 if run.caps != [LineCap::Butt; 2] {
                     edges.push(Edge {
                         pts: [run.pts[0]; 2],
-                        reach: widest / 2.0 + 1.0,
+                        reach: widest / 2.0 + past,
                     });
                     along.push(Along {
                         arc,
@@ -952,7 +1016,7 @@ impl<'a> Stroke<'a> {
                         let place = edges.len() as u32;
                         edges.push(Edge {
                             pts: [w[0], w[1]],
-                            reach: half + 1.0,
+                            reach: half + past,
                         });
                         along.push(Along {
                             arc,
@@ -982,47 +1046,58 @@ impl<'a> Stroke<'a> {
             runs,
             tiles,
             stroke,
+            side: (view.1[0] * view.1[1]).sqrt().recip(),
         })
     }
 
-    /// The union of the runs' bands at the canvas point `p`, a pixel centre
-    /// of the output, before the stroke's opacity. Joins render round; with
-    /// a `width_profile` each segment reaches as far as its own width.
+    /// The union of the runs' bands over the output pixel whose centre is the
+    /// canvas point `p`, before the stroke's opacity: the most any of them
+    /// covers. Joins render round; with a `width_profile` each segment reaches
+    /// as far as its own width.
     pub(crate) fn coverage(&self, p: [f64; 2]) -> f32 {
         let mut cov = 0.0f64;
         for e in self.tiles.at(p) {
             let run = &self.runs[e.group];
-            let outside = if run.closed {
-                self.loop_excess(p, run, &e)
+            cov = cov.max(if run.closed {
+                self.loop_cover(p, run, &e)
             } else {
-                self.open_excess(p, run, e.edges)
-            };
-            cov = cov.max((0.5 - outside).clamp(0.0, 1.0));
+                self.open_cover(p, run, e.edges)
+            });
         }
-        cov as f32
+        snapped(cov) as f32
     }
 
-    /// How far `p` lies outside the band of a loop (negative inside). Each
-    /// segment reaches as far as its own width there, so a profile's band is
-    /// whole where two segments are as near.
-    fn loop_excess(&self, p: [f64; 2], run: &StrokeRun, e: &Entry) -> f64 {
+    /// The cover of a loop's band. A centred one is the most of its segments'
+    /// boxes, each as wide as it is there; one beside its edge is read from the
+    /// edge ([`aligned_cover`]), so a profile's band is whole where two
+    /// segments are as near.
+    fn loop_cover(&self, p: [f64; 2], run: &StrokeRun, e: &Entry) -> f64 {
         let share = band_share(self.stroke.align);
         let mut least = [f64::INFINITY; 2];
+        let mut centred = 0.0f64;
         let mut winding = e.winding_at(&self.edges, p[1]);
         for &s in e.edges {
             let [a, b] = self.edges[s as usize].pts;
             let (d, t) = seg_dist(p, a, b);
             let w = run.width_at(self.stroke, self.along[s as usize].arc + t * dist(a, b));
             least = [least[0].min(d), least[1].min(d - w * share)];
+            centred = centred.max(band_cover(d - w / 2.0, w, self.side));
             winding += i32::from(crosses(p, a, b));
         }
-        band_excess(self.stroke.align, inside(FillRule::EvenOdd, winding), least)
+        match self.stroke.align {
+            StrokeAlign::Centre => centred,
+            StrokeAlign::Inside | StrokeAlign::Outside => {
+                let within = inside(FillRule::EvenOdd, winding);
+                aligned_cover(self.stroke.align, within, least, self.side)
+            }
+        }
     }
 
-    /// How far `p` lies outside an open run's band under its caps: the least,
-    /// over the candidates the caps admit, of `distance − half width there`.
-    /// A `Butt` end is a straight edge through the endpoint.
-    fn open_excess(&self, p: [f64; 2], run: &StrokeRun, listed: &[u32]) -> f64 {
+    /// The cover of an open run's band under its caps: the most, over the
+    /// candidates the caps admit, of the band's box at the distance to it.
+    /// A `Butt` end is a straight edge through the endpoint, smoothed across
+    /// the pixel.
+    fn open_cover(&self, p: [f64; 2], run: &StrokeRun, listed: &[u32]) -> f64 {
         // How far along the segment `s` `p` lies, and its length squared.
         let project = |s: u32| {
             let [a, b] = self.edges[s as usize].pts;
@@ -1030,19 +1105,22 @@ impl<'a> Stroke<'a> {
             let dd = d[0] * d[0] + d[1] * d[1];
             (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd, dd)
         };
-        let mut m = f64::INFINITY;
+        let mut m = 0.0f64;
         for &s in listed {
             let [a, b] = self.edges[s as usize].pts;
             let along = &self.along[s as usize];
             if along.dot {
-                m = m.min(dist(p, a) - run.width_at(self.stroke, 0.0) / 2.0);
+                let w = run.width_at(self.stroke, 0.0);
+                m = m.max(band_cover(dist(p, a) - w / 2.0, w, self.side));
                 continue;
             }
             let d = [b[0] - a[0], b[1] - a[1]];
             let (t, dd) = project(s);
             let l = dd.sqrt();
             let across = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / l;
-            let hw = run.width_at(self.stroke, along.arc + t.clamp(0.0, 1.0) * l) / 2.0;
+            let w = run.width_at(self.stroke, along.arc + t.clamp(0.0, 1.0) * l);
+            let hw = w / 2.0;
+            let at = |from: f64| band_cover(from - hw, w, self.side);
             // The band of this segment between its ends, and how far past
             // each end `p` lies where the path ends there.
             let ends = [
@@ -1052,22 +1130,22 @@ impl<'a> Stroke<'a> {
             let body = ends
                 .iter()
                 .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
-                .fold(across - hw, |e, (_, _, past, _)| e.max(*past));
+                .fold(at(across), |c, (_, _, past, _)| c.min(ramp(*past, self.side)));
             for (here, cap, past, end) in ends {
                 if here && past > 0.0 {
-                    m = m.min(match cap {
+                    m = m.max(match cap {
                         LineCap::Butt => body,
-                        LineCap::Round => dist(p, end) - hw,
-                        LineCap::Square => across.hypot((past - hw).max(0.0)) - hw,
+                        LineCap::Round => at(dist(p, end)),
+                        LineCap::Square => at(across.hypot((past - hw).max(0.0))),
                     });
                 }
             }
             if (0.0..=1.0).contains(&t) {
-                m = m.min(body);
+                m = m.max(body);
             } else if t < 0.0 && along.prev.is_some_and(|q| project(q).0 >= 1.0) {
                 // A join covers the wedge between its two segments only: past
                 // that it would show beyond a butt end close by.
-                m = m.min(dist(p, a) - hw);
+                m = m.max(at(dist(p, a)));
             }
         }
         m
@@ -1119,42 +1197,47 @@ mod tests {
 
     /// The stroke walk over every segment of every run: what the tiled one
     /// must give, bit for bit.
-    fn plain_stroke(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke) -> f32 {
+    fn plain_stroke(p: [f64; 2], runs: &[StrokeRun], s: &VectorStroke, side: f64) -> f32 {
         let mut cov = 0.0f64;
         for run in runs {
-            let outside = if run.closed {
+            cov = cov.max(if run.closed {
                 let n = run.pts.len();
                 let mut least = [f64::INFINITY; 2];
-                let (mut arc, mut odd) = (0.0f64, false);
+                let (mut arc, mut odd, mut centred) = (0.0f64, false, 0.0f64);
                 for i in 0..n {
                     let (a, b) = (run.pts[i], run.pts[(i + 1) % n]);
                     let l = dist(a, b);
                     let (d, t) = seg_dist(p, a, b);
                     let w = run.width_at(s, arc + t * l);
                     least = [least[0].min(d), least[1].min(d - w * band_share(s.align))];
+                    centred = centred.max(band_cover(d - w / 2.0, w, side));
                     arc += l;
                     odd ^= crosses(p, a, b);
                 }
-                band_excess(s.align, odd, least)
+                match s.align {
+                    StrokeAlign::Centre => centred,
+                    StrokeAlign::Inside | StrokeAlign::Outside => {
+                        aligned_cover(s.align, odd, least, side)
+                    }
+                }
             } else {
-                plain_open(p, run, s)
-            };
-            cov = cov.max((0.5 - outside).clamp(0.0, 1.0));
+                plain_open(p, run, s, side)
+            });
         }
-        cov as f32
+        snapped(cov) as f32
     }
 
-    fn plain_open(p: [f64; 2], run: &StrokeRun, s: &VectorStroke) -> f64 {
+    fn plain_open(p: [f64; 2], run: &StrokeRun, s: &VectorStroke, side: f64) -> f64 {
         let pts = &run.pts;
-        let half = |arc: f64| run.width_at(s, arc) / 2.0;
+        let wide = |arc: f64| run.width_at(s, arc);
         if pts.len() == 1 {
             return if run.caps == [LineCap::Butt; 2] {
-                f64::INFINITY
+                0.0
             } else {
-                dist(p, pts[0]) - half(0.0)
+                band_cover(dist(p, pts[0]) - wide(0.0) / 2.0, wide(0.0), side)
             };
         }
-        let (mut m, mut arc, mut before) = (f64::INFINITY, 0.0f64, 0.0f64);
+        let (mut m, mut arc, mut before) = (0.0f64, 0.0f64, 0.0f64);
         let last = pts.len() - 2;
         for i in 0..pts.len() - 1 {
             let (a, b) = (pts[i], pts[i + 1]);
@@ -1168,7 +1251,9 @@ mod tests {
             let l = dd.sqrt();
             let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / dd;
             let across = ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() / l;
-            let hw = half(cum + t.clamp(0.0, 1.0) * l);
+            let w = wide(cum + t.clamp(0.0, 1.0) * l);
+            let hw = w / 2.0;
+            let at = |from: f64| band_cover(from - hw, w, side);
             let ends = [
                 (i == 0, run.caps[0], -t * l, a),
                 (i == last, run.caps[1], (t - 1.0) * l, b),
@@ -1176,20 +1261,20 @@ mod tests {
             let body = ends
                 .iter()
                 .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
-                .fold(across - hw, |e, (_, _, past, _)| e.max(*past));
+                .fold(at(across), |c, (_, _, past, _)| c.min(ramp(*past, side)));
             for (here, cap, past, end) in ends {
                 if here && past > 0.0 {
-                    m = m.min(match cap {
+                    m = m.max(match cap {
                         LineCap::Butt => body,
-                        LineCap::Round => dist(p, end) - hw,
-                        LineCap::Square => across.hypot((past - hw).max(0.0)) - hw,
+                        LineCap::Round => at(dist(p, end)),
+                        LineCap::Square => at(across.hypot((past - hw).max(0.0))),
                     });
                 }
             }
             if (0.0..=1.0).contains(&t) {
-                m = m.min(body);
+                m = m.max(body);
             } else if t < 0.0 && i > 0 && before >= 1.0 {
-                m = m.min(dist(p, a) - hw);
+                m = m.max(at(dist(p, a)));
             }
             before = t;
         }
@@ -1341,10 +1426,11 @@ mod tests {
                 &mut Scratch::default(),
             )
             .expect("lists");
+            let half = per.map(|per| 0.5 / per);
             for p in centres(view) {
                 assert_eq!(
                     tiled.coverage(p).to_bits(),
-                    fill_coverage(p, flats, rule, inverted).to_bits(),
+                    fill_coverage(p, half, flats, rule, inverted).to_bits(),
                     "{name} {rule:?} {view:?} at {p:?}"
                 );
             }
@@ -1411,7 +1497,7 @@ mod tests {
         for p in centres(([0, 0], [96, 80], [1.0, 1.0])).step_by(13) {
             assert_eq!(
                 one.coverage(p).to_bits(),
-                fill_coverage(p, &flats, FillRule::EvenOdd, false).to_bits(),
+                fill_coverage(p, [0.5; 2], &flats, FillRule::EvenOdd, false).to_bits(),
                 "at {p:?}"
             );
         }
@@ -1459,7 +1545,7 @@ mod tests {
         for p in centres(([0, 0], [256, 256], [1.0, 1.0])) {
             assert_eq!(
                 tiled.coverage(p).to_bits(),
-                plain_stroke(p, &runs, &s).to_bits(),
+                plain_stroke(p, &runs, &s, 1.0).to_bits(),
                 "at {p:?}"
             );
         }
@@ -1474,6 +1560,9 @@ mod tests {
         });
         // Width, side, cap, dashes, profile.
         let looks = [
+            (0.3, Centre, Butt, vec![], None),
+            (0.5, Inside, Round, vec![], None),
+            (0.5, Outside, Square, vec![], None),
             (1.0, Centre, Butt, vec![], None),
             (14.0, Centre, Round, vec![], None),
             (7.0, Inside, Square, vec![], None),
@@ -1517,15 +1606,171 @@ mod tests {
                         scratch,
                     )
                     .expect("lists");
+                    let side = (per[0] * per[1]).sqrt().recip();
                     for p in centres(view) {
                         assert_eq!(
                             tiled.coverage(p).to_bits(),
-                            plain_stroke(p, &runs, &s).to_bits(),
+                            plain_stroke(p, &runs, &s, side).to_bits(),
                             "{name} {width} {align:?} {cap:?} {view:?} at {p:?}"
                         );
                     }
                 }
             }
+        }
+    }
+
+    enum Drawn<'a> {
+        Fill(FillRule),
+        Stroke(&'a VectorStroke),
+    }
+
+    /// The coverage of `subpaths`, filled or stroked, at every pixel of a
+    /// `w × h` picture at scale 1, row by row.
+    fn drawn(subpaths: Vec<Subpath>, how: Drawn, [w, h]: [u32; 2]) -> Vec<f64> {
+        let flats = flats(subpaths);
+        let view = (Rect::new(0, 0, w, h), [1.0, 1.0]);
+        let one = Threads::Scoped(1);
+        let scratch = &mut Scratch::default();
+        let at = centres(([0, 0], [w, h], [1.0, 1.0]));
+        match how {
+            Drawn::Fill(rule) => {
+                let fill = Fill::new(
+                    &flats,
+                    rule,
+                    false,
+                    view,
+                    &one,
+                    Cancel::NONE,
+                    "fill",
+                    scratch,
+                )
+                .expect("lists");
+                at.map(|p| f64::from(fill.coverage(p))).collect()
+            }
+            Drawn::Stroke(s) => {
+                let stroke = Stroke::new(&flats, s, view, &one, Cancel::NONE, "stroke", scratch)
+                    .expect("lists");
+                at.map(|p| f64::from(stroke.coverage(p))).collect()
+            }
+        }
+    }
+
+    /// A stem half a pixel wide covers half a pixel of each row wherever it
+    /// lies: filled, stroked down its middle, and as a band beside a loop's
+    /// edge.
+    #[test]
+    fn a_half_pixel_stem_covers_half_wherever_it_lies() {
+        let line = |x: f32| poly(false, PathOp::Combine, &[[x, -4.0], [x, 20.0]]);
+        let bar = |x: f32, w: f32| {
+            let pts = [[x, -4.0], [x + w, -4.0], [x + w, 20.0], [x, 20.0]];
+            poly(true, PathOp::Combine, &pts)
+        };
+        let look = |align| VectorStroke {
+            width: 0.5,
+            paint: VectorPaint::Solid([1.0; 3]),
+            opacity: 1.0,
+            align,
+            cap: LineCap::Butt,
+            join: LineJoin::Round,
+            miter_limit: 4.0,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            width_profile: None,
+        };
+        let centred = look(StrokeAlign::Centre);
+        let inside = look(StrokeAlign::Inside);
+        let outside = look(StrokeAlign::Outside);
+        // Columns 0..8 hold one of the stem's edges and not a loop's other.
+        for k in 0..8u8 {
+            let x = 3.0 + f32::from(k) / 8.0;
+            let cases = [
+                ("fill", bar(x, 0.5), Drawn::Fill(FillRule::NonZero)),
+                ("stroke", line(x + 0.25), Drawn::Stroke(&centred)),
+                ("inside", bar(x, 40.0), Drawn::Stroke(&inside)),
+                ("outside", bar(x + 0.5, 40.0), Drawn::Stroke(&outside)),
+            ];
+            for (name, path, how) in cases {
+                for (row, values) in drawn(vec![path], how, [8, 8]).chunks(8).enumerate() {
+                    let sum: f64 = values.iter().sum();
+                    assert!((sum - 0.5).abs() < 1e-6, "{name} at {x}, row {row}: {sum}");
+                }
+            }
+        }
+    }
+
+    /// Each pixel holds the product of its column's and row's overlap with the
+    /// rectangle, at a whole scale and at half of one.
+    #[test]
+    fn a_rectangle_with_fractional_sides_covers_its_area() {
+        let [x0, y0, x1, y1] = [1.3f32, 2.7, 6.8, 5.2];
+        let flats = flats(vec![poly(
+            true,
+            PathOp::Combine,
+            &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        )]);
+        for per in [1.0f64, 0.5] {
+            let overlap = |i: u32, lo: f32, hi: f32| {
+                let (lo, hi) = (f64::from(lo) * per, f64::from(hi) * per);
+                (hi.min(f64::from(i) + 1.0) - lo.max(f64::from(i))).max(0.0)
+            };
+            let fill = Fill::new(
+                &flats,
+                FillRule::NonZero,
+                false,
+                (Rect::new(0, 0, 8, 8), [per, per]),
+                &Threads::Scoped(1),
+                Cancel::NONE,
+                "fill",
+                &mut Scratch::default(),
+            )
+            .expect("lists");
+            for (k, p) in centres(([0, 0], [8, 8], [per, per])).enumerate() {
+                let (i, j) = (k as u32 % 8, k as u32 / 8);
+                let want = overlap(i, x0, x1) * overlap(j, y0, y1);
+                let got = f64::from(fill.coverage(p));
+                assert!((got - want).abs() < 1e-6, "{per} ({i}, {j}): {got} != {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_triangles_coverage_sums_to_its_area() {
+        let [a, b, c] = [[1.25f32, 1.5], [7.25, 2.5], [3.25, 6.5]];
+        let side = |p: [f32; 2]| [f64::from(p[0] - a[0]), f64::from(p[1] - a[1])];
+        let ([ux, uy], [vx, vy]) = (side(b), side(c));
+        let area = (ux * vy - uy * vx).abs() / 2.0;
+        let triangle = vec![poly(true, PathOp::Combine, &[a, b, c])];
+        let sum: f64 = drawn(triangle, Drawn::Fill(FillRule::NonZero), [9, 8])
+            .iter()
+            .sum();
+        assert!((sum - area).abs() < 1e-6, "{sum} != {area}");
+    }
+
+    /// Two squares wound the same way: solid under non-zero, a hole under
+    /// even-odd, each pixel by the area the rule keeps of it.
+    #[test]
+    fn the_fill_rules_on_nested_squares() {
+        let squares = || {
+            vec![
+                square(PathOp::Combine, [1.5, 1.5], 9.0),
+                square(PathOp::Join, [3.5, 3.5], 5.0),
+            ]
+        };
+        // The pixel, then its cover non-zero and even-odd.
+        let cases = [
+            ([0, 0], 0.0, 0.0),
+            ([1, 5], 0.5, 0.5),
+            ([2, 5], 1.0, 1.0),
+            // Half inside the inner square, then a quarter of it.
+            ([3, 5], 1.0, 0.5),
+            ([3, 3], 1.0, 0.75),
+            ([5, 5], 1.0, 0.0),
+        ];
+        let nonzero = drawn(squares(), Drawn::Fill(FillRule::NonZero), [12, 12]);
+        let evenodd = drawn(squares(), Drawn::Fill(FillRule::EvenOdd), [12, 12]);
+        for ([x, y], n, e) in cases {
+            let k = y * 12 + x;
+            assert_eq!((nonzero[k], evenodd[k]), (n, e), "({x}, {y})");
         }
     }
 

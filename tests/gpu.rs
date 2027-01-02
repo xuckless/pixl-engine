@@ -61,7 +61,7 @@ use pixl_engine::graph::nodes::planes::{
     mask_strokes, plane_combine, plane_contrast, plane_curve, plane_feather, plane_grow,
     plane_invert, plane_opacity, plane_refine, plane_shift, plane_smooth,
 };
-use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_run};
+use pixl_engine::graph::nodes::text::{glyph_colour_layers, glyph_outlines, glyph_run};
 use pixl_engine::graph::nodes::time::{
     frame_blend, frame_source_read, sequence, shutter_integrate, switch, temporal_denoise,
     time_remap,
@@ -1044,8 +1044,8 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
     );
 
     // A pentagram over many tiles: filled even-odd, and stroked wide, dashed
-    // and not. No edge lies half a pixel from a row of pixel centres: coverage
-    // 0 there is black, and the device's least coverage above 0 is the paint.
+    // and not. Where coverage is 0 the picture is black and above it the paint,
+    // which both devices tell apart (`document::LEAST_COVER`).
     let star = || {
         let knot = |p: [f32; 2]| Knot {
             anchor: p,
@@ -6775,6 +6775,124 @@ fn paint_and_glyphs_hold_parity() {
     let Some(s) = open() else { return };
     check_over_pictures(&s, case_paint());
     check_requests(cases_glyphs(&s));
+}
+
+/// Strokes thinner than a pixel, and text 10 px high as outlines filled and
+/// as colour layers: where two edges share a pixel both devices cover its area.
+#[test]
+fn hairlines_and_small_text_hold_parity() {
+    let Some(session) = open() else { return };
+    let knot = |p: [f32; 2]| Knot {
+        anchor: p,
+        in_ctrl: p,
+        out_ctrl: p,
+    };
+    let line = |pts: &[[f32; 2]]| Subpath {
+        closed: false,
+        knots: pts.iter().map(|&p| knot(p)).collect(),
+        op: PathOp::Combine,
+    };
+    let hairline = |width, align| {
+        vec![
+            node(
+                7,
+                NodeKind::PathLiteral(path_literal::PathLiteral {
+                    path: VectorPath {
+                        subpaths: vec![
+                            line(&[[3.3, 2.0], [3.55, 40.0]]),
+                            line(&[[6.0, 8.125], [60.0, 8.125]]),
+                            line(&[[8.0, 40.0], [20.4, 11.7], [33.1, 39.2], [58.9, 12.3]]),
+                        ],
+                        fill_rule: FillRule::NonZero,
+                        inverted: false,
+                    },
+                }),
+                &[],
+            ),
+            node(
+                8,
+                NodeKind::VectorStroke(vector_stroke::VectorStroke {
+                    canvas: [PW, PH],
+                    stroke: VectorStroke {
+                        width,
+                        paint: VectorPaint::Solid([0.9, 0.8, 0.2]),
+                        opacity: 1.0,
+                        align,
+                        cap: LineCap::Round,
+                        join: LineJoin::Round,
+                        miter_limit: 4.0,
+                        dashes: Vec::new(),
+                        dash_offset: 0.0,
+                        width_profile: None,
+                    },
+                }),
+                &[("geometry", 7)],
+            ),
+        ]
+    };
+    let run = node(
+        7,
+        NodeKind::GlyphRun(glyph_run::GlyphRun {
+            glyphs: [(3, 4.3), (1, 15.6), (3, 27.1)]
+                .map(|(glyph_id, x)| glyph_run::RunGlyph {
+                    font: "colour".into(),
+                    glyph_id,
+                    origin: [x, 20.4],
+                    size_px: 10.0,
+                    rotation_radians: 0.0,
+                })
+                .to_vec(),
+        }),
+        &[],
+    );
+    let filled = vec![
+        run.clone(),
+        node(
+            8,
+            NodeKind::GlyphOutlines(glyph_outlines::GlyphOutlines {}),
+            &[("glyphs", 7)],
+        ),
+        node(
+            9,
+            NodeKind::VectorFill(vector_fill::VectorFill {
+                canvas: [PW, PH],
+                paint: VectorPaint::Solid([0.6, 0.3, 0.1]),
+            }),
+            &[("geometry", 8)],
+        ),
+    ];
+    let layered = vec![
+        run,
+        node(
+            8,
+            NodeKind::GlyphColourLayers(glyph_colour_layers::GlyphColourLayers {
+                canvas: [PW, PH],
+                palette: 0,
+                foreground: [0.2, 0.7, 0.4],
+                resampler: Resampler::Bilinear,
+            }),
+            &[("glyphs", 7)],
+        ),
+    ];
+    let font = Arc::new(
+        FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font"),
+    );
+    let requests = [
+        ("hairline_centre", hairline(0.25, StrokeAlign::Centre)),
+        ("hairline_half", hairline(0.5, StrokeAlign::Centre)),
+        ("text_10px_filled", filled),
+        ("text_10px_layered", layered),
+    ]
+    .into_iter()
+    .flat_map(|(name, nodes)| {
+        let mut cases = over_pictures(&session, name, nodes);
+        for (_, req) in &mut cases {
+            req.resources.fonts.insert("colour".into(), font.clone());
+        }
+        cases
+    })
+    .collect();
+    check_requests(requests);
 }
 
 /// The last stroke of every brush drawn dab by dab on a canvas of four pages:

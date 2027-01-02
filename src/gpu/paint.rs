@@ -517,7 +517,8 @@ pub(crate) fn glyph_colour_layers(
     let per_canvas = Proxy::of(g.canvas, cx.plan.scale).per_canvas;
     let across = (cx.out.width as usize).div_ceil(TILE);
     let down = (cx.out.height as usize).div_ceil(TILE);
-    // The steps that can reach each tile: their box and a pixel.
+    // The steps that can reach each tile: their box and a pixel, of the canvas
+    // or of the output, the wider.
     let mut tiles: Vec<Vec<usize>> = vec![Vec::new(); across * down];
     for (n, (reach, _)) in steps.steps.iter().enumerate() {
         let [x0, y0, x1, y1] = match reach {
@@ -532,8 +533,9 @@ pub(crate) fn glyph_colour_layers(
         };
         let range = |lo: f64, hi: f64, per: f64, from: i64, count: usize| {
             let tile = |v: f64| ((v * per - from as f64) / TILE as f64).floor();
-            let first = tile(lo - 1.0).max(0.0) as usize;
-            let last = tile(hi + 1.0);
+            let pad = per.min(1.0).recip();
+            let first = tile(lo - pad).max(0.0) as usize;
+            let last = tile(hi + pad);
             first..if last < 0.0 {
                 0
             } else {

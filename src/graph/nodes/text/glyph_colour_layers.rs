@@ -38,7 +38,7 @@ const MAX_SVG: u64 = 64 << 20;
 /// itself rather than (Geometry, colour) pairs a lowering would have to know
 /// in advance.
 ///
-/// Outlines are filled non-zero by the same signed-distance coverage as
+/// Outlines are filled non-zero by the same area coverage as
 /// `VectorFill`. The palette, `foreground`, SVG and bitmap colours are
 /// sRGB-encoded and become linear PixlRGB the way every document colour does;
 /// layers meet in linear light, as everywhere in the engine, and a gradient
@@ -100,21 +100,22 @@ impl Outline {
         Outline { flats, bounds }
     }
 
-    fn cover(&self, p: [f64; 2]) -> f32 {
-        if near(self.bounds, p) {
-            crate::document::fill_coverage(p, &self.flats, FillRule::NonZero, false)
+    /// The area of the pixel of half sides `half` round `p` the outline fills.
+    fn cover(&self, p: [f64; 2], half: [f64; 2]) -> f32 {
+        if near(self.bounds, p, half) {
+            crate::document::fill_coverage(p, half, &self.flats, FillRule::NonZero, false)
         } else {
             0.0
         }
     }
 }
 
-/// Whether `p` is inside `bounds` and the pixel around it.
-fn near(bounds: [f64; 4], p: [f64; 2]) -> bool {
-    p[0] >= bounds[0] - 1.0
-        && p[0] <= bounds[2] + 1.0
-        && p[1] >= bounds[1] - 1.0
-        && p[1] <= bounds[3] + 1.0
+/// Whether the pixel of half sides `half` round `p` can meet `bounds`.
+fn near(bounds: [f64; 4], p: [f64; 2], half: [f64; 2]) -> bool {
+    p[0] >= bounds[0] - half[0]
+        && p[0] <= bounds[2] + half[0]
+        && p[1] >= bounds[1] - half[1]
+        && p[1] <= bounds[3] + half[1]
 }
 
 /// One filled outline: straight linear PixlRGB and its alpha.
@@ -484,6 +485,7 @@ impl Op for GlyphColourLayers {
             }
         }
         let proxy = Proxy::of(self.canvas, cx.plan.scale);
+        let half = proxy.half();
         let w = rect.width as usize;
         let mut rgba = vec![0.0f32; rect.pixels() * 4];
         if w > 0 {
@@ -502,8 +504,8 @@ impl Op for GlyphColourLayers {
                             let mut acc = [0.0f32; 4];
                             for glyph in &ready {
                                 acc = match glyph {
-                                    Ready::Steps(b, steps) if near(*b, p) => {
-                                        paint(steps, p, acc, &mut open)
+                                    Ready::Steps(b, steps) if near(*b, p, half) => {
+                                        paint(steps, (p, half), acc, &mut open)
                                     }
                                     Ready::Steps(..) => acc,
                                     Ready::Drawn(image) => over(acc, sample(image, x, y)),
@@ -551,15 +553,21 @@ struct Open {
     layers: Vec<([f32; 4], f32, Meeting)>,
 }
 
-/// `steps` painted over the premultiplied `acc` at `p`.
-fn paint(steps: &[Step], p: [f64; 2], mut acc: [f32; 4], open: &mut Open) -> [f32; 4] {
+/// `steps` painted over the premultiplied `acc` at the pixel of half sides
+/// `half` round `p`.
+fn paint(
+    steps: &[Step],
+    (p, half): ([f64; 2], [f64; 2]),
+    mut acc: [f32; 4],
+    open: &mut Open,
+) -> [f32; 4] {
     open.clips.clear();
     open.layers.clear();
     let mut cover = 1.0f32;
     for step in steps {
         match step {
             Step::Fill(l) => {
-                let a = l.outline.cover(p) * l.alpha * cover;
+                let a = l.outline.cover(p, half) * l.alpha * cover;
                 if a > 0.0 {
                     acc = over(acc, [l.rgb[0] * a, l.rgb[1] * a, l.rgb[2] * a, a]);
                 }
@@ -567,7 +575,7 @@ fn paint(steps: &[Step], p: [f64; 2], mut acc: [f32; 4], open: &mut Open) -> [f3
             Step::Clip(outline) => {
                 open.clips.push(cover);
                 if cover > 0.0 {
-                    cover *= outline.cover(p);
+                    cover *= outline.cover(p, half);
                 }
             }
             Step::Unclip => cover = open.clips.pop().unwrap_or(1.0),

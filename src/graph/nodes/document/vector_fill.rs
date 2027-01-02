@@ -10,10 +10,10 @@ use crate::graph::{
 };
 use crate::vector_tiles::{Fill, Scratch};
 
-/// The path's interior (its own fill rule, `inverted` honoured), by signed
-/// distance to the flattened outline (`clamp(½ − d)`), painted with `paint`
-/// (a solid, a linear or radial ramp, or a tiled pattern, in canvas
-/// pixels). Alpha is the coverage times the paint's alpha. Several fills
+/// The path's interior (its own fill rule, `inverted` honoured), painted with
+/// `paint` (a solid, a linear or radial ramp, or a tiled pattern, in canvas
+/// pixels). Alpha is the coverage times the paint's alpha, the coverage the
+/// area of the output pixel's square the flattened outline fills. Several fills
 /// (a `VectorStack`) are several of these under `Composite`s, first at the
 /// bottom.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,7 +48,9 @@ impl Op for VectorFill {
         Reach::Whole
     }
     fn ink(&self) -> Option<Ink> {
-        // The edge's ramp is half a canvas pixel; one leaves the devices room.
+        // The ink's rectangle is rounded out to whole pixels, which holds every
+        // pixel whose square meets the outline; one more leaves the devices
+        // room.
         Some(Ink::Path {
             canvas: self.canvas,
             grow: 1.0,

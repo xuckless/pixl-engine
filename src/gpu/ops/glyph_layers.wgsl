@@ -163,6 +163,7 @@ fn glyph_gradient(at: u32, q: vec2<f32>) -> vec4<f32> {
 
 fn body(i: u32, x: i32, y: i32) {
     let p = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5, 0.5)) / glyph_layers_per_canvas();
+    let pix = vec2<f32>(0.5, 0.5) / glyph_layers_per_canvas();
     let d = out_desc();
     let tile = (i / d.w) / 64u * ((d.w + 63u) / 64u) + (i % d.w) / 64u;
     var clips: array<f32, 16>;
@@ -178,7 +179,7 @@ fn body(i: u32, x: i32, y: i32) {
         switch src0[at] {
             case 0u: {
                 let ink = glyph_rgba(at + 3u);
-                let a = fill_cov(p, src0[at + 1u], src0[at + 2u], 0u, 0u) * ink.w * cover;
+                let a = fill_cov(p, pix, src0[at + 1u], src0[at + 2u], 0u, 0u) * ink.w * cover;
                 if (a > 0.0) {
                     c = glyph_over(c, vec4<f32>(ink.xyz * a, a));
                 }
@@ -187,7 +188,7 @@ fn body(i: u32, x: i32, y: i32) {
                 clips[min(clip, GLYPH_DEPTH - 1u)] = cover;
                 clip += 1u;
                 if (cover > 0.0) {
-                    cover *= fill_cov(p, src0[at + 1u], src0[at + 2u], 0u, 0u);
+                    cover *= fill_cov(p, pix, src0[at + 1u], src0[at + 2u], 0u, 0u);
                 }
             }
             case 2u: {
