@@ -31,8 +31,8 @@ CFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
 CFLAGS_aarch64_linux_android = "-ffp-contract=off"
 ```
 
-Without the first, an x86-64 build runs, to the same bits, and is slower on the
-CPU. The released C libraries are built with both.
+Without the first, an x86-64 build makes the same bits, a few per cent slower on
+the CPU. The released C libraries are built with both.
 
 **C.** Each [release](https://github.com/xuckless/pixl-engine/releases) has the
 library for Linux, Windows, Mac, iPhone and iPad, and Android, with its header
