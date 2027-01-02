@@ -1079,10 +1079,16 @@ fn body(t: u32, _x: i32, _y: i32) {
             return;
         }
         // With `ShadeOnce`, the solid fragment each sample's triangle was
-        // shaded as, by the first of them to reach it.
+        // shaded as, by the first of them to reach it; without see-through
+        // surfaces nothing is kept, and the samples that fragment was added
+        // for are `done`.
         var shades: array<vec4<f32>, 4>;
         var shaded = vec4<bool>(false, false, false, false);
+        var done = vec4<bool>(false, false, false, false);
         for (var s = 0u; s < taps; s++) {
+            if (FAST && done[s]) {
+                continue;
+            }
             let d = corner + scene_tap(four + s);
             let solid = found[s];
             // From the front back, so that nothing behind what hides it is
@@ -1093,6 +1099,8 @@ fn body(t: u32, _x: i32, _y: i32) {
             // there are more, they are laid and the list is walked again for
             // what lies behind the last. The nearest solid comes after them.
             var c = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+            // How many samples `c` is the colour of.
+            var times = 1.0;
             if (BLENDED) {
                 let limit = depth[s];
                 var through = 1.0;
@@ -1193,11 +1201,27 @@ fn body(t: u32, _x: i32, _y: i32) {
                     c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
                 }
             } else if (solid) {
-                c += vec4<f32>(scene_fragment(scene_again(nearest[s], carded[s], vec2<f32>(tile * SCENE_TILE), d)).xyz, 1.0);
+                var at = d;
+                if (FAST && (scene_fast() & 1u) != 0u) {
+                    // Those of the four that see this sample's triangle,
+                    // shaded at their middle, which is inside it.
+                    let same = found & (carded == vec4<bool>(carded[s])) & (nearest == vec4<u32>(nearest[s]));
+                    var middle = vec2<f32>(0.0, 0.0);
+                    times = 0.0;
+                    for (var t = 0u; t < taps; t++) {
+                        if (same[t]) {
+                            middle += scene_tap(four + t);
+                            times += 1.0;
+                        }
+                    }
+                    at = corner + middle / times;
+                    done |= same;
+                }
+                c += vec4<f32>(scene_fragment(scene_again(nearest[s], carded[s], vec2<f32>(tile * SCENE_TILE), at)).xyz, 1.0);
             } else if (EFFECTS) {
                 c += scene_behind(vec2<f32>(px) + scene_tap(four + s));
             }
-            let share = c * scene_weight();
+            let share = c * scene_weight() * times;
             if (scene_mode() == 2u && four + s == 0u) {
                 sum = share;
             } else {

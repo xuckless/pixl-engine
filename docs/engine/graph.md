@@ -1945,7 +1945,9 @@ is recorded (`OpSpec::build`):
 | `Whole` | and traced reflections, filters wider than bilinear |
 
 Without see-through surfaces a sample is the nearest solid's fragment or what
-lies behind, with no walk of a blended list and nothing kept for one. Each leaves out only what the scene cannot take. A scene always runs its own build, never
+lies behind, with no walk of a blended list and nothing kept for one; with
+`ShadeOnce` the samples that see one triangle are added together, its colour
+times their count, and no colour is kept either. Each leaves out only what the scene cannot take. A scene always runs its own build, never
 another that happens to be compiled: two builds may differ in a sample's last bit
 (700 of 17,000 samples by 1.2e-7 on an RTX 5060, none on an M2 Pro), and a picture may not depend on what was
 drawn before it.
