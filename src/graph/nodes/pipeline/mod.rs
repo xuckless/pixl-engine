@@ -218,6 +218,19 @@ pub(crate) fn source_primaries(
     })
 }
 
+/// The built-in space `resolved`'s pixels are, when PIXL can name one: a
+/// stated space, or an embedded PixlRGB profile byte for byte (a Scene
+/// frame's), as in `color::apply`'s egress. A CICP description names primaries
+/// too.
+pub(crate) fn known_space(resolved: &Resolved) -> Option<ColourSpaceRef> {
+    match resolved.icc.as_deref() {
+        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColourSpaceRef::LinearPixlRgb),
+        Some(icc) if cms::is_pixlrgb(icc) => Some(ColourSpaceRef::PixlRgb),
+        Some(_) => None,
+        None => resolved.space.clone(),
+    }
+}
+
 /// A frame's own primaries `p` into the working space, as the image carries
 /// them for a per-channel stage (pitfall 32).
 pub(crate) fn carried(p: [[f64; 2]; 3]) -> [[f32; 3]; 3] {
@@ -417,15 +430,7 @@ pub(crate) fn ingest_window(
         ));
     }
     let resolved = colour.resolve(&meta, field)?;
-    // The built-in space these pixels are, when PIXL can name one: a stated
-    // space, or an embedded PixlRGB profile byte for byte (a Scene frame's),
-    // as in `color::apply`'s egress. A CICP description names primaries too.
-    let known = match resolved.icc.as_deref() {
-        Some(icc) if cms::is_linear_pixlrgb(icc) => Some(ColourSpaceRef::LinearPixlRgb),
-        Some(icc) if cms::is_pixlrgb(icc) => Some(ColourSpaceRef::PixlRgb),
-        Some(_) => None,
-        None => resolved.space.clone(),
-    };
+    let known = known_space(&resolved);
     let primaries = source_primaries(known.as_ref(), &resolved);
     let frame_primaries = primaries.map(carried);
     let planes = entered_planes(&meta, primaries);
@@ -478,7 +483,8 @@ pub(crate) fn ingest_window(
             } else {
                 (img.data, None)
             };
-            let linearise = entry.in_pieces(colour_ch, img.depth, threads)?;
+            let kept = cx.cache.zip(resolved.icc.as_deref());
+            let linearise = entry.in_pieces(colour_ch, img.depth, threads, kept)?;
             let lin = resize::floats_of(samples, usize::from(colour_ch), img.depth, linearise)?;
             return Ok(ImageValue::new(
                 rect,

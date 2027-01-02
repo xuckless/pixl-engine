@@ -97,15 +97,29 @@ pub enum FastPath {
     /// one made larger is read bilinearly whatever its filter. A `Nearest`
     /// one, and what a reflection's ray meets, are read as ever.
     MipTextures,
+    /// `DecodeFile`: a JPEG shown under half its size (the render's `scale`)
+    /// is decoded at 1/2, 1/4 or 1/8 by its own reduced inverse DCT
+    /// (libjpeg-turbo's), the least that is still no smaller than it is shown,
+    /// and resized from there. One with a gain map, a lossless one and one
+    /// that states its own `DecodeScale` are decoded as ever, and so is a
+    /// `Still`, which holds no file.
+    ReducedStills,
 }
 
 impl FastPath {
+    /// This path's bit in a node's key, past any session's number: a fast
+    /// path's picture is never an exact one's.
+    pub(crate) fn bit(self) -> u64 {
+        1 << (63 - self as u32)
+    }
+
     /// Whether a node of this kind has it.
     pub(crate) fn of(self, kind: &super::NodeKind) -> bool {
         match self {
             FastPath::HardwareEdges | FastPath::ShadeOnce | FastPath::MipTextures => {
                 matches!(kind, super::NodeKind::SceneRender(_))
             }
+            FastPath::ReducedStills => matches!(kind, super::NodeKind::DecodeFile(_)),
             // The render's, and no node's: its samples are the exact ones.
             FastPath::CheckLate => false,
         }

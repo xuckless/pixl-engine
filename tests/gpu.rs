@@ -47,7 +47,7 @@ use pixl_engine::graph::nodes::pipeline::encode_file::{
 };
 use pixl_engine::graph::nodes::pipeline::raw_decode::{RawDecode, RawFrame};
 use pixl_engine::graph::nodes::pipeline::raw_develop::{RawDevelop, RawDevelopMode};
-use pixl_engine::graph::nodes::pipeline::{FileSource, SourceColour};
+use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour, decode_file};
 use pixl_engine::graph::nodes::pipeline::{
     channels, display_tone_map, expand, framing as framing_node, gamut_compression,
     headroom_ceiling, inspect_plane, master_guard, master_look, peak_limit, plane_image, resample,
@@ -9858,6 +9858,145 @@ fn picture_sources_hold_parity() {
     check_requests(cases);
 }
 
+/// A JPEG shown under half its size is decoded small where that is stated, and
+/// lies near the exact picture; shown larger it is the exact one.
+#[test]
+fn a_reduced_still_is_nearly_the_exact_one() {
+    let Some(s) = open() else { return };
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/images/jpeg_test.jpeg"
+    ))
+    .expect("the test photograph");
+    let kind = NodeKind::DecodeFile(decode_file::DecodeFile {
+        source: FileSource::Key("photo".into()),
+        input: InputFormat::Jpeg,
+        colour: SourceColour::Stated {
+            space: ColourSpaceRef::Srgb,
+        },
+        gain_map: None,
+        scale: DecodeScale::Full,
+    });
+    let mut res = Resources::empty();
+    res.files.insert("photo".into(), Arc::new(file));
+    let cache = RenderCache::new(1 << 30);
+    let drawn = |(num, den): (i64, i64), fast: Vec<FastPath>| {
+        let placement = Placement::PerNode {
+            gpu: GpuTarget {
+                session: s.clone(),
+                device_outputs: Vec::new(),
+                fast,
+            },
+            cpu_nodes: vec![Uid(1)],
+        };
+        let mut req = request_at(graph(vec![node(1, kind.clone(), &[])], 1), placement, Time::ZERO);
+        req.scale = Rational { num, den };
+        req.resources = res.clone();
+        req.cache = Some(cache.clone());
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(i) = &report.outputs[0].1 else {
+            panic!("a picture");
+        };
+        let line = report.nodes[0].detail.clone().unwrap_or_default();
+        (i.rgb.cpu().expect("read back").to_vec(), line)
+    };
+    let (fast, said) = drawn((1, 5), vec![FastPath::ReducedStills]);
+    assert!(said.contains("ReducedStills"), "{said}");
+    // After the fast one, with its cache: never handed its picture.
+    let (exact, said) = drawn((1, 5), Vec::new());
+    assert!(!said.contains("ReducedStills"), "{said}");
+    assert_eq!(fast.len(), exact.len());
+    let mean = fast
+        .iter()
+        .zip(&exact)
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .sum::<f64>()
+        / exact.len() as f64;
+    assert!(mean > 0.0 && mean < 0.02, "a mean of {mean}");
+    let half = drawn((1, 2), vec![FastPath::ReducedStills]);
+    assert_eq!(half.0, drawn((1, 2), Vec::new()).0);
+}
+
+/// A still's 8-bit codes under a profile are converted on the device, through
+/// the CPU's own tables and matrix; on the CPU a cache, which keeps the
+/// profile's tables, changes no bit.
+#[test]
+fn a_still_s_profile_is_read_on_the_device() {
+    let Some(s) = open() else { return };
+    let d65 = lcms2::CIExyY {
+        x: 0.3127,
+        y: 0.3290,
+        Y: 1.0,
+    };
+    let xy = |x, y| lcms2::CIExyY { x, y, Y: 1.0 };
+    let rgb = |green: lcms2::CIExyY, red: lcms2::CIExyY, curve: &lcms2::ToneCurve| {
+        let primaries = lcms2::CIExyYTRIPLE {
+            Red: red,
+            Green: green,
+            Blue: xy(0.150, 0.060),
+        };
+        lcms2::Profile::new_rgb(&d65, &primaries, &[curve, curve, curve]).expect("a profile")
+    };
+    let srgb =
+        lcms2::ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045])
+            .expect("a curve");
+    let adobe = lcms2::ToneCurve::new(563.0 / 256.0);
+    let spaces = [
+        ("srgb", lcms2::Profile::new_srgb(), [3u8, 4]),
+        ("p3", rgb(xy(0.265, 0.690), xy(0.680, 0.320), &srgb), [3, 4]),
+        ("adobe", rgb(xy(0.210, 0.710), xy(0.640, 0.330), &adobe), [3, 4]),
+        (
+            "grey",
+            lcms2::Profile::new_gray(&d65, &lcms2::ToneCurve::new(2.2)).expect("a profile"),
+            [1, 2],
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (name, profile, channels) in spaces {
+        let icc = profile.icc().expect("a profile's bytes");
+        for channels in channels {
+            let mut res = Resources::empty();
+            let image = Image {
+                width: PW,
+                height: PH,
+                channels,
+                depth: Depth::Eight,
+                data: eight(channels),
+                meta: Meta {
+                    icc: Some(icc.clone()),
+                    ..Meta::default()
+                },
+            };
+            res.stills.insert("s".into(), Arc::new(image));
+            let kind = NodeKind::Still(still::Still { key: "s".into() });
+            let cache = RenderCache::new(1 << 24);
+            for (view, roi) in [("", None), ("_region", Some(Rect::new(31, 14, 40, 29)))] {
+                let source = graph(vec![node(1, kind.clone(), &[])], 1);
+                let asked = || {
+                    let mut req = request_at(source.clone(), Placement::Cpu, Time::ZERO);
+                    req.roi = roi;
+                    req.resources = res.clone();
+                    req
+                };
+                let samples = |req: RenderRequest| {
+                    let report = pixl_engine::graph::render(req).expect("renders");
+                    let Value::Image(i) = &report.outputs[0].1 else {
+                        panic!("a picture");
+                    };
+                    i.rgb.cpu().expect("on the host").to_vec()
+                };
+                let mut kept = asked();
+                kept.cache = Some(cache.clone());
+                assert_eq!(samples(kept), samples(asked()), "{name} {channels}{view}");
+                let mut req = asked();
+                req.placement = on(&s);
+                cases.push((format!("still_{name}_{channels}{view}"), req));
+            }
+        }
+    }
+    check_requests(cases);
+}
+
 /// A source's samples go up once, as they are stored: with no room to keep its
 /// picture whole, another scale still uploads nothing, and makes the same
 /// samples as a render with no cache.
@@ -9910,7 +10049,7 @@ fn a_source_s_samples_are_uploaded_once() {
     }
 }
 
-/// A profile's move is Little CMS's: a still that carries one has no kernel,
+/// A profile's move past 8 bits is Little CMS's: such a still has no kernel,
 /// and says so by its node.
 #[test]
 fn a_source_with_an_icc_profile_has_no_kernel() {
@@ -9920,8 +10059,8 @@ fn a_source_with_an_icc_profile_has_no_kernel() {
         width: 1,
         height: 1,
         channels: 3,
-        depth: Depth::Eight,
-        data: vec![0; 3],
+        depth: Depth::Sixteen,
+        data: vec![0; 6],
         meta: Meta {
             icc: Some(vec![0]),
             ..Meta::default()

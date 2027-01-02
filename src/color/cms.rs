@@ -47,7 +47,7 @@
 //! (`held`) and read after that, so a frame builds no profile for it.
 //! Nothing a caller passes is held.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use lcms2::{
     CIExyY, CIExyYTRIPLE, DisallowCache, Flags, GlobalContext, Intent, PixelFormat, Profile, Tag,
@@ -56,8 +56,10 @@ use lcms2::{
 
 use crate::color::{Cicp, ColourSpaceRef, RenderingIntent, Resolved, pixlrgb};
 use crate::error::PixlError;
+use crate::graph::{NodeKey, RenderCache, RenderSpan};
 use crate::par;
 use crate::request::Depth;
+use crate::time::Rational;
 
 const D65: CIExyY = CIExyY {
     x: 0.3127,
@@ -2303,25 +2305,58 @@ impl Entry {
     }
 
     /// [`Self::linearise`] of one picture handed over in pieces: a profile's
-    /// tables are built and checked once, not for every piece.
+    /// tables are built and checked once ([`profile_tables`]), not for every
+    /// piece.
     pub(crate) fn in_pieces(
         &self,
         channels: u8,
         depth: Depth,
         threads: usize,
-    ) -> Result<impl Fn(&[u8]) -> Result<Vec<f32>, PixlError> + '_, PixlError> {
+        kept: Option<(&RenderCache, &[u8])>,
+    ) -> Result<impl Fn(&[u8]) -> Result<Vec<f32>, PixlError> + use<'_>, PixlError> {
         let tables = match self {
-            Entry::Profile(profile, None) => tabulated_ingest(profile, channels, depth, threads)?,
+            Entry::Profile(profile, None) => {
+                profile_tables(profile, channels, depth, threads, kept)?
+            }
             Entry::Profile(_, Some(_)) | Entry::Held(_) | Entry::Log(_) => None,
         };
-        Ok(move |src: &[u8]| match &tables {
-            Some(t) => {
+        Ok(move |src: &[u8]| match (&tables, self) {
+            (Some(t), _) => {
                 let mut out = vec![0f32; src.len() / depth.bytes()];
                 t.ingest(src, depth, &mut out, threads);
                 Ok(out)
             }
-            None => self.linearise(src, channels, depth, threads),
+            // The guard has said no: Little CMS, without asking it again.
+            (None, Entry::Profile(profile, None)) => {
+                to_linear_f32(src, channels, depth, profile, None, threads)
+            }
+            (None, _) => self.linearise(src, channels, depth, threads),
         })
+    }
+
+    /// The way in of `channels`-channel 8-bit samples as a table a channel and
+    /// a matrix, for the device: [`Self::linearise`]'s own tables and matrix.
+    /// `None` where Little CMS or a log curve does it.
+    pub(crate) fn codes(
+        &self,
+        channels: u8,
+        threads: usize,
+        kept: Option<(&RenderCache, &[u8])>,
+    ) -> Result<Option<Codes>, PixlError> {
+        let t = match self {
+            Entry::Held(a) => Some(Arc::new(Tabulated::of(a))),
+            Entry::Profile(profile, Some(known)) => {
+                analytic_out_of(Some(known), profile, channels)?
+                    .map(|a| Arc::new(Tabulated::of(&a)))
+            }
+            Entry::Profile(profile, None) => {
+                profile_tables(profile, channels, Depth::Eight, threads, kept)?
+            }
+            Entry::Log(_) => None,
+        };
+        // Into the working space the output curve is the identity.
+        Ok(t.filter(|t| matches!(t.rest.encode, Curve::Gamma { g, .. } if g == 1.0))
+            .map(|t| t.codes()))
     }
 
     /// The float move into the working space: relative colorimetric with
@@ -2345,6 +2380,69 @@ impl Entry {
                 true,
             ),
         }
+    }
+}
+
+/// An 8-bit way in as the device runs it: each channel's 256 entries end to
+/// end, then the matrix (`None` the identity).
+pub(crate) struct Codes {
+    pub(crate) tables: Vec<f32>,
+    pub(crate) matrix: Option<[[f64; 3]; 3]>,
+}
+
+/// [`tabulated_ingest`], its guard against Little CMS and all, made once for a
+/// profile, a channel count and a depth while `kept`'s cache holds it; the
+/// bytes are the profile's. A profile the guard refuses is remembered too.
+fn profile_tables(
+    from: &Profile,
+    channels: u8,
+    depth: Depth,
+    threads: usize,
+    kept: Option<(&RenderCache, &[u8])>,
+) -> Result<Option<Arc<Tabulated>>, PixlError> {
+    let kept = kept.map(|(cache, icc)| {
+        let shape = [channels, depth.bytes() as u8];
+        let (one, span) = (Rational::raw(1, 1), RenderSpan::Instant);
+        let key = NodeKey::of("Colour.tables", icc, &shape, &[], None, one, span, None, 0, None);
+        (cache, key)
+    });
+    let found = kept.and_then(|(cache, key)| {
+        cache
+            .state(&key)?
+            .downcast::<Option<Arc<Tabulated>>>()
+            .ok()
+    });
+    if let Some(t) = found {
+        return Ok((*t).clone());
+    }
+    let t = tabulated_ingest(from, channels, depth, threads)?.map(Arc::new);
+    if let Some((cache, key)) = kept {
+        let bytes = t
+            .as_ref()
+            .map_or(0, |t| 4 * t.tables.iter().map(Vec::len).sum::<usize>());
+        cache.put_state(key, Arc::new(t.clone()), bytes);
+    }
+    Ok(t)
+}
+
+/// `matrix` as 8-bit input takes it: for 8-bit RGB lcms2's matrix-shaper
+/// optimisation rebuilds the pipeline, and drops a joined matrix within
+/// 1/65535 of the identity (`_cmsMAT3isIdentity`) where the float pipeline
+/// alone keeps anything further than 1e-5 from it. It needs three channels:
+/// grey keeps its float pipeline at every depth.
+fn eight_bit_matrix(matrix: Stage) -> Stage {
+    let Stage::Joined(Some(m)) = matrix else {
+        return matrix;
+    };
+    let near_identity = m.iter().enumerate().all(|(i, row)| {
+        row.iter().enumerate().all(|(j, &v)| {
+            let want = if i == j { 1.0 } else { 0.0 };
+            (want - v).abs() < 1.0 / 65535.0
+        })
+    });
+    match near_identity {
+        true => Stage::Joined(None),
+        false => matrix,
     }
 }
 
@@ -2431,23 +2529,8 @@ fn eight_bit(tables: [&[f32]; 3], rest: &Analytic, src: &[u8], out: &mut [f32]) 
 /// value's result, then the matrix and the output curve.
 fn analytic_ingest(a: &Analytic, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
     let mut a = *a;
-    // For 8-bit RGB input lcms2's matrix-shaper optimisation rebuilds the
-    // pipeline, and drops a joined matrix within 1/65535 of the identity
-    // (`_cmsMAT3isIdentity`) where the float pipeline alone keeps anything
-    // further than 1e-5 from it. It needs three channels: grey keeps its
-    // float pipeline at every depth.
-    if depth == Depth::Eight
-        && let Stage::Joined(Some(m)) = a.matrix
-    {
-        let near_identity = m.iter().enumerate().all(|(i, row)| {
-            row.iter().enumerate().all(|(j, &v)| {
-                let want = if i == j { 1.0 } else { 0.0 };
-                (want - v).abs() < 1.0 / 65535.0
-            })
-        });
-        if near_identity {
-            a.matrix = Stage::Joined(None);
-        }
+    if depth == Depth::Eight {
+        a.matrix = eight_bit_matrix(a.matrix);
     }
     let ch = a.channels();
     if depth == Depth::F32 {
@@ -2552,6 +2635,38 @@ struct Tabulated {
 }
 
 impl Tabulated {
+    /// `a`'s way in at 8 bits, as [`analytic_ingest`] takes it.
+    fn of(a: &Analytic) -> Tabulated {
+        let table: Vec<f32> = (0..=255u32)
+            .map(|v| a.decode.eval(v as f32 / 255.0))
+            .collect();
+        Tabulated {
+            tables: vec![table; a.channels()],
+            rest: Analytic {
+                decode: Curve::LINEAR,
+                matrix: eight_bit_matrix(a.matrix),
+                encode: a.encode,
+            },
+        }
+    }
+
+    /// For the device, of 8-bit tables and a linear output curve. A grey
+    /// pixel's whole way is a function of its one code: the table holds it,
+    /// its two matrices and all.
+    fn codes(&self) -> Codes {
+        let mut tables = self.tables.concat();
+        let matrix = match self.rest.matrix {
+            Stage::Joined(m) => m,
+            Stage::Grey => {
+                for v in &mut tables {
+                    self.rest.finish(std::slice::from_mut(v));
+                }
+                None
+            }
+        };
+        Codes { tables, matrix }
+    }
+
     fn ingest(&self, src: &[u8], depth: Depth, out: &mut [f32], threads: usize) {
         let ch = self.tables.len();
         par::for_each_run(out, ch, threads, |first, run| match depth {
@@ -2817,21 +2932,11 @@ fn matrix_stage(
     if channels == 1 {
         return Ok(Stage::Grey);
     }
-    let mut matrix = joined_matrix(colorants(from)?, colorants(to)?)?;
-    if depth == Depth::Eight
-        && let Some(m) = matrix
-    {
-        let near_identity = m.iter().enumerate().all(|(i, row)| {
-            row.iter().enumerate().all(|(j, &v)| {
-                let want = if i == j { 1.0 } else { 0.0 };
-                (want - v).abs() < 1.0 / 65535.0
-            })
-        });
-        if near_identity {
-            matrix = None;
-        }
-    }
-    Ok(Stage::Joined(matrix))
+    let matrix = Stage::Joined(joined_matrix(colorants(from)?, colorants(to)?)?);
+    Ok(match depth {
+        Depth::Eight => eight_bit_matrix(matrix),
+        Depth::Sixteen | Depth::F32 => matrix,
+    })
 }
 
 /// The guard of Passes 108 and 110: `t` against `reference` (Little CMS's

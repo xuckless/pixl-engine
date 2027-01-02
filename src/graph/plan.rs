@@ -1669,6 +1669,17 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
+        // Under `ReducedStills` a file may bring a smaller picture than it
+        // holds. The plan kept for the next render has the file's own.
+        let mut brought = brought.clone();
+        if target.is_some_and(|t| t.fast.contains(&FastPath::ReducedStills)) {
+            for ((i, own), to) in order.iter().zip(&mut brought).zip(ext) {
+                if let (NodeKind::DecodeFile(d), Some(full), Some(to)) = (self.kind(i), *own, *to) {
+                    let small = d.reduced(res, full, to);
+                    *own = Some(small.map_err(|e| under(e, &node_field(i.at.0)))?);
+                }
+            }
+        }
         let on_gpu = |k: usize| {
             req.placement
                 .of(order[k].at.0, order[k].kind, order[k].op.output())
@@ -1779,6 +1790,16 @@ impl<'r> Run<'r> {
                             .filter_map(|s| s.param.as_ref())
                             .any(|d| d.scales)
                         || wired(i, &places[n]).any(|(_, m)| stood[m].scales));
+            // A reduced still is made on the CPU, and its key says so.
+            let reduced = match target {
+                Some(t)
+                    if t.fast.contains(&FastPath::ReducedStills)
+                        && FastPath::ReducedStills.of(self.kind(i)) =>
+                {
+                    FastPath::ReducedStills.bit()
+                }
+                Some(_) | None => 0,
+            };
             let device_id = match (req.placement.of(uid, i.kind, out), target) {
                 // A fast path's picture is never an exact one's: each that this
                 // kind takes is a bit of its own, past any session's number.
@@ -1786,10 +1807,10 @@ impl<'r> Run<'r> {
                     .fast
                     .iter()
                     .filter(|f| f.of(self.kind(i)))
-                    .fold(t.session.id, |id, f| id | 1 << (63 - *f as u32)),
+                    .fold(t.session.id, |id, f| id | f.bit()),
                 // A scene that holds a device's pictures is that session's.
-                (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
-                (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
+                (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id | reduced,
+                (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => reduced,
             };
             let outside = match &pinned {
                 Some(_) => Vec::new(),
@@ -1989,7 +2010,7 @@ impl<'r> Run<'r> {
                 outside: outside.clone(),
                 pins: pins.iter().map(|p| p.as_ref().map(|p| p.1)).collect(),
                 ext: ext.clone(),
-                brought: brought.clone(),
+                brought: e.brought.clone(),
                 marked,
                 cuts,
                 rect: rect.clone(),
@@ -2046,7 +2067,8 @@ impl<'r> Run<'r> {
                 })
                 .map(|all| {
                     // At its own size a lifted one is the CPU's.
-                    let device = if lifted[n] { 0 } else { s.device_id };
+                    let reduced = s.device_id & FastPath::ReducedStills.bit();
+                    let device = if lifted[n] { reduced } else { s.device_id };
                     let full = Rational::raw(1, 1);
                     key_on(device, i, s, &read, Some(all), full, None)
                 });

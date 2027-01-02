@@ -1323,6 +1323,7 @@ heard of, not a bit of any sample, and shares the exact picture's keys.
 | `CheckLate` | the render | No sample. The refusal of a bad one comes after the render has returned ("Checked late", below) | `a_late_check_changes_no_bit_and_two_are_out_at_most`, `a_late_checks_bad_sample_is_refused` (tests/gpu.rs) |
 | `ShadeOnce` | `SceneRender` | A triangle is shaded once a pixel, at the middle of the samples that see it; coverage is the exact path's ([scene.md](scene.md)) | `the_scenes_fast_paths_are_nearly_ours` (tests/gpu.rs): a mean under 0.01, fewer than 1 pixel in 10 away by more than 1/32; a flat unlit scene is the exact one |
 | `MipTextures` | `SceneRender` | Textures read trilinearly from halved levels, not by the exact footprint's weights ([scene.md](scene.md)) | the same test |
+| `ReducedStills` | `DecodeFile` | A JPEG shown under half its size (the render's `scale`) is decoded at 1/2, 1/4 or 1/8 by its reduced inverse DCT, the least still no smaller than shown, and resized from there; stated on a GPU placement, the decode itself the CPU's (`cpu_nodes`). Not one with a gain map, a lossless one, one with its own `DecodeScale`, nor a `Still`, which holds no file | `a_reduced_still_is_nearly_the_exact_one` (tests/gpu.rs): on a photograph at 1/4, a mean under 0.02; at half size or over, the exact picture |
 | `HardwareEdges` | `SceneRender` | The card decides what an opaque triangle covers and hides: corners on a grid of 1/256 pixel, its own depth. The light is the exact path's | `the_hardwares_edges_are_nearly_ours` (tests/gpu.rs): fewer than 1 pixel in 1,000 away from the exact picture by more than 1/64 |
 
 **A page that stays smooth however much is on it** needs no path of its own. Leave
@@ -1469,7 +1470,16 @@ uploads nothing: the kernel reads the kept samples, and a proxy's resize
 follows on the device. A node named in `cpu_nodes` is made on the CPU as
 before. One with no kernel is refused like any other: samples or a file in an
 ICC profile, a colour whose move is Little CMS's, an applied gain map, and a
-source larger than one binding.
+source larger than one binding. The one profile read on the device is an 8-bit
+`Still`'s whose way in is a table a channel and a matrix (sRGB, Display P3,
+Adobe RGB, a grey curve): its codes go up as the caller holds them and
+`frame_unpack` reads each through the CPU's own 256-entry table, then the
+matrix (`cms::Codes`). A grey pixel is a function of its one code, which the
+table holds whole.
+
+**A profile's tables** (either device) are built and held against Little CMS's
+own transform once for a profile, a channel count and a depth while the render
+cache holds them; with no cache, once a render.
 
 **Batching.** A render is one recording (`device::Recorder`), submitted
 when something must come back (a wanted output, a CPU node's input, a
@@ -1685,7 +1695,7 @@ case of theirs has run.
 | Smudge, Mixer | `paint`: the colour each segment lays down on one thread, then the segments laid on all | Spatial |
 | GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
 | GpuFrameRead | `frame_ingest` | Exact |
-| PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
+| PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. An 8-bit `Still` under a matrix or grey profile is read through its tables; any other ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, fields, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | EncodeFrame | `frame_pack`, a thread a word of the frame: the move out of working light, gamut compression, then layout, range, chroma, matrix, alpha, dither and the one rounding, as `frame::Encoded::write`. Every `FrameLayout`. An HDR signal (its MaxCLL and MaxFALL are measured on the CPU) and one through an ICC profile have none | Pointwise; of 8 and 10 bits a code at most one off, 76 in 1.2 million. For who wants bytes: where the device shares the CPU's memory (Apple's) a picture left as floats comes back sooner, 27 ms of a 4K video frame to 38 on an M2 Pro |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |

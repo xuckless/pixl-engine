@@ -19,7 +19,7 @@ use crate::color::{ColourSpaceRef, cms};
 use crate::error::PixlError;
 use crate::graph::{Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 use crate::limits::Cap;
-use crate::request::InputFormat;
+use crate::request::{DecodeReduce, InputFormat};
 
 /// Which rendition of a file that carries a gain map is read.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -61,6 +61,43 @@ impl DecodeFile {
         crate::decode::check_declared(self.input, &data)?;
         Ok(data)
     }
+
+    /// The size this brings under `FastPath::ReducedStills`, of a file of
+    /// `full` shown at `shown`: reduced where it is shown under half its size,
+    /// else `full`.
+    pub(crate) fn reduced(
+        &self,
+        res: &crate::graph::Resources,
+        full: Rect,
+        shown: Rect,
+    ) -> Result<Rect, PixlError> {
+        let small = u64::from(shown.width) * 2 < u64::from(full.width)
+            && u64::from(shown.height) * 2 < u64::from(full.height);
+        let plain = self.input == InputFormat::Jpeg
+            && self.scale == super::DecodeScale::Full
+            && self.gain_map.is_none();
+        if !(small && plain)
+            || crate::jpeg_sys::header(&self.bytes(res)?, "turbojpeg header")?.lossless
+        {
+            return Ok(full);
+        }
+        let reduce = reduction((full.width, full.height), (shown.width, shown.height));
+        Ok(reduce.map_or(full, |r| {
+            Rect::new(0, 0, r.side(full.width), r.side(full.height))
+        }))
+    }
+}
+
+/// The largest reduction of a `width × height` JPEG that is still at least
+/// `least` on both sides.
+fn reduction((width, height): (u32, u32), least: (u32, u32)) -> Option<DecodeReduce> {
+    let all = [
+        DecodeReduce::Eighth,
+        DecodeReduce::Quarter,
+        DecodeReduce::Half,
+    ];
+    all.into_iter()
+        .find(|r| r.side(width) >= least.0 && r.side(height) >= least.1)
 }
 
 impl Op for DecodeFile {
@@ -113,13 +150,24 @@ impl Op for DecodeFile {
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let data = self.bytes(cx.plan.resources)?;
         let cap = Cap::new(cx.limits, &cx.field);
-        let mut img = match self.scale {
-            super::DecodeScale::Reduced { .. } => {
-                crate::decode::jpeg::decode_jpeg_reduced(&data, cap, self.scale.reduce())?
-            }
+        let reduce = match self.scale {
+            super::DecodeScale::Reduced { .. } => self.scale.reduce(),
+            // The size planned is the file's own but under `ReducedStills`.
             super::DecodeScale::Full => {
-                crate::decode::decode_capped(self.input, &data, cx.threads.workers(), cap)?
+                let (w, h, _) = crate::probe_declared(self.input, &data)?;
+                let planned = cx.plan.extent.map(|r| (r.width, r.height));
+                let small = planned.filter(|&p| p != (w, h));
+                let reduce = small.and_then(|p| reduction((w, h), p));
+                if let Some(r) = reduce {
+                    let d = r.denominator();
+                    cx.detail = Some(format!("decoded at 1/{d} (ReducedStills)"));
+                }
+                reduce
             }
+        };
+        let mut img = match reduce {
+            Some(_) => crate::decode::jpeg::decode_jpeg_reduced(&data, cap, reduce)?,
+            None => crate::decode::decode_capped(self.input, &data, cx.threads.workers(), cap)?,
         };
         cx.cancel.check(&cx.field)?;
         // Two decoders read a HEIF, one a platform, and their samples differ.

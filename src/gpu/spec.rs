@@ -1617,7 +1617,9 @@ pub(crate) static FRAME_INGEST: OpSpec = OpSpec {
 
 /// A decoder's bytes (`frame::Unpacking`) into linear PixlRGB: codes, range,
 /// chroma, matrix, fields and alpha as `MemoryFrame::read` does them, then the move
-/// the ingest makes. `FrameSourceRead`.
+/// the ingest makes. A still with a profile is read by its codes' tables
+/// (`tabled` 1, `cms::Codes`) in place of the move's curves. `FrameSourceRead`
+/// and the picture sources.
 pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
     name: "frame_unpack",
     template: Template::Pointwise,
@@ -1641,7 +1643,9 @@ pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
         field("chroma_h", FieldKind::U32),
         field("across", FieldKind::U32),
         field("down", FieldKind::U32),
+        field("tabled", FieldKind::U32),
         field("move", FieldKind::Move),
+        field("tables", FieldKind::Tail),
     ],
     parity: ParityClass::Pointwise,
 };

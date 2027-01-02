@@ -4,6 +4,13 @@
 
 ### New
 
+* **`FastPath::ReducedStills`.** A `DecodeFile` JPEG shown under half its size
+  is decoded at 1/2, 1/4 or 1/8 by its own reduced inverse DCT.
+* **Photographs on the card.** An 8-bit `Still` under a matrix or grey profile
+  (a PDF page's JPEGs) now runs on the GPU: its codes go up as they are held and
+  are read through the CPU's own tables and matrix there. A profile's tables are
+  checked against Little CMS once while a render cache holds them, on both
+  devices, with the same CPU bits.
 * **SVG filters are quicker, and run on the GPU.** On the CPU a blur, offset,
   flood, blend, composite, merge or colour matrix works a row at a time, only on
   what is read, with the same bits. A filter of those and component transfers has
