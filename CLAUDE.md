@@ -16,56 +16,28 @@ It does not sniff formats, probe the device, pick a model, own a thread pool,
 batch, call back, or fall back to a second-best path. Batching, concurrency,
 progress, storage and every "is this worth it?" judgement are the caller's.
 
-## Direction (2026-12-15)
+## What holds everywhere
 
-Stabilise, harden, unify — toward one **True Media Engine** capable of powering
-Lightroom, Photoshop, After Effects, Premiere Pro / DaVinci, Illustrator /
-Procreate, 2D animation, and FL Studio. One typed graph replaces the six
-evaluation paths.
+One typed graph runs everything: `convert`, documents, comps, timelines, scenes.
 
-- Every edge carries linear PixlRGB; a node may compute inside in a stated
-  space.
-- Every node has a permanent caller-made UID.
-- Every parameter is a curve over time; a constant is a stated constant curve.
-- Every node declares the area and the frames it needs.
-- Edits are small per-property changes addressed by UID.
-- Everything has a third dimension; a 2D layer is the z=0 identity.
-- Text is internal (shaping, OpenType); font bytes are the caller's.
-- **The CPU is the oracle**: bit-exact, the same at any thread count. **The
-  GPU is the workhorse** (80–90% of visual work), held to a stated tolerance
-  per op and per graph, not to bit-identity. `wgpu` on **Metal and Vulkan**,
-  then tuning for both; WebGPU comes with the web.
-- **Platforms:** Mac, Windows, Linux, iPhone, iPad and Android, all first-class,
-  each with binaries. The web is next, first-class too: every kernel stays
-  WebGPU-conformant WGSL. No code or doc treats one of them as a lesser target.
-- **SIMD waits** (2026-12-23). It is added only where a CPU path is measured to
-  hold back 120 Hz, a high frame rate or an audio deadline.
-- **FLAC is the engine's audio format**, as JXL is its picture format. There is
-  no video format, project format or container: those are the host's.
-- **Audio / DAW runtime:** real-time FL-style audio shares the `Graph` / `Uid`
-  / `Edit` / `Curve` authoring model, but executes on a dedicated compiled,
-  stateful, zero-alloc CPU DSP runtime (not the stateless visual frame pull).
-- Solve the general case. A special case needs a stated reason.
-
-## State of the tree
-
-- 0.23.0 (2026-12-30) is the first public release: one graph, in Rust and C.
-  `convert`, documents, comps and timelines all lower onto `src/graph/`.
-- The order now is 0.24.0, PIXL timed beside other engines, LCD text and a PDF
-  writer, the budgets still missed, then M4 (TODO.md, "The order"). Apps are
-  built in their own projects.
-- The GPU executor holds parity on Vulkan (RTX 5060) and Metal (M2 Pro). DX12
-  is dropped: Windows runs on Vulkan (TODO.md D24), not yet tried there.
-- Every node kind is held to its numbers by a test. A new one comes with a test
-  that fails when its output is 3% wrong: "present" is not "proven".
-- Its kernels hold parity on Chrome's WebGPU too (`webgpu-mirror`,
-  `tools/webgpu/mirror.mjs`); the engine is not built for wasm yet.
-- One crate (D34). No model is built into it: a client brings its own through
-  three ports ([model-ports.md](docs/engine/model-ports.md)).
-- **PIXL supplies Rust and C only** (D42): the source, and one C library for each
-  platform ([shipping.md](docs/engine/shipping.md)). Wrappers over C come next
-  (TODO.md "Wrappers"); Node's is built, not published. Nothing has run on an iPhone, iPad or Android device yet.
-- **libheif is an off-by-default feature** (D45): the host decodes HEIC and AVIF.
+- Every edge carries linear PixlRGB; a node may compute inside in a stated space.
+- Every node has a permanent UID the caller makes, and declares the area and the
+  frames it needs. Every parameter is a curve over time. An edit is a small change
+  to a property, addressed by UID.
+- **The CPU is the oracle**: bit-exact, the same at any thread count. **The GPU does
+  most of the visual work**, held to a stated tolerance per op, through `wgpu` on
+  Metal and Vulkan (Windows too: no DX12). Kernels stay WebGPU-conformant WGSL.
+- **Platforms:** Mac, Windows, Linux, iPhone, iPad and Android, all first-class; the
+  web is next, first-class too.
+- PIXL supplies Rust and C ([shipping.md](docs/engine/shipping.md)). One crate. No
+  model is built in: a client brings its own ([model-ports.md](docs/engine/model-ports.md)).
+  libheif is off by default: the host decodes HEIC and AVIF.
+- FLAC is the audio format, JXL the picture format; video formats, project formats and
+  containers are the host's. Real-time audio shares the graph's authoring model and runs
+  on its own CPU runtime (`audio/`).
+- SIMD by hand is added only where a CPU path is measured to miss a frame rate or an audio
+  deadline. Solve the general case; a special case needs a stated reason.
+- Every node kind is held to its numbers by a test that fails when its output is 3 % wrong.
 
 ## Contracts
 
@@ -158,60 +130,5 @@ ci/package.sh linux-x64                                 # the C library as it sh
 | A host's guide | [integration.md](docs/integration.md) | — |
 
 
-## The numbered items, one line each ([pitfalls.md](docs/engine/pitfalls.md))
-
-Read the item in full before touching the code it names.
-
-- **Pipeline and colour:** 1 pipeline order · 7 alpha never enters the colour
-  engine · 12 one rounding to the output depth · 13 `Dither::None` is not a new
-  path · 14 Assign builds its profile from the assigned space · 21 the analytic
-  path is lcms2 transcribed · 22 8-bit egress among 255 step points · 31 a tone
-  map's operator runs after the ingest · 71 the master's limits move only what
-  they hold down · 76 Rec.2020 is a signal's primaries, PixlRGB the working
-  space's · 79 an embedded profile must
-  describe the pixels' colour model (refused by field).
-- **Grade, masks, regions, threads:** 15 identities are bit-exact · 16 a mask
-  reads the layer's input · 17 geometry is normalised · 18 a masked group crops
-  by its reach · 19 a region is the full render, cut · 20 `threads` never
-  changes a sample · 28 cancel checks never change a sample · 53
-  `par::map_ranges_min` can hand out empty runs · 81 a smoothed op's field
-  at a negative sample; an HSV read decides on the in-gamut copy, never
-  clamps · 82 reaches add along the run, a mask beside its ops takes the
-  wider (`RegionReport::reach`).
-- **Geometry and retouch:** 32 lateral CA in the source's primaries (camera
-  planes) · 33 straighten through `warp::warp` · 34 a heal's coarse levels ·
-  35 a region with a retouch decodes more · 36 a fill's randomness is keyed ·
-  61 a warp's sampler answers per pixel.
-- **Codecs and libraries:** 2 `uses_original_profile` lossless only · 3
-  libjxl distance before lossless · 4 libjxl buffers · 5 native-endian 16-bit ·
-  6 HEIF samples right-aligned · 8 JPEG APP order · 11 HEIF through libheif's C
-  API · 29 libheif's wrong item ID · 42 libjxl declarations committed · 52 a JXL
-  tile's bit depth · 62 a grid tile per encoder · 63 libheif read strictly · 64
-  AVIF 1 thread ≠ 2 · 65 libheif told the range · 66 libavif's ISO
-  denominators · 67 libheif writes the Exif offset · 73 libheif stays open ·
-  80 a caller's file is written through `atomic_write`, never `fs::write`.
-- **GPU:** 83 Metal compiles WGSL with fast math, so an error-free transform
-  goes through the opaque word.
-- **JPEG reconstruction:** 23 the coefficient callback inside libjpeg · 24 the
-  fidelity term skips DC.
-- **Models:** 9 a model never sees linear light as it stands: an encoded space, or PixlRGB through a stated curve · 10 ONNX Runtime once per
-  process · 25 ort cannot be asked twice after a failure · 26 Windows DLLs
-  beside the runtime · 27 a model package's version is its content's · 37 mask
-  polarity stated · 38 a fixed grid never enlarges a small crop · 39 one session
-  guard at a time · 40 the embedding's bytes are a format · 41 a session's
-  digest is guarded · 59 runs stop only through `run_until_cancelled` · 78 a part
-  plane's left is the subject's or the image's, stated.
-- **RAW and LibRaw:** 43 Scene's demosaic vs rawler · 44 Markesteijn's tiles ·
-  45 no C++ exception reaches Rust · 46 `LIBRAW_NOTHREADS` undefined · 47
-  levels final after `unpack` · 48 LibRaw reads no DNG · 49 the MakerNote stays
-  with the RAW · 55 a band runs the whole frame's arithmetic · 56 the banded
-  denoise · 57 the shim owns LibRaw's stream · 58 fuzzers need clang-built
-  LibRaw · 60 pixl_libraw built one way · 77 a learned demosaic sees its own
-  pattern from every window's origin (a PIXL student's trained phase is placed inside its exported graph; a noise map is per photosite, `Measured` read once over the whole area).
-- **DNG:** 50 a DNG's levels are the spec's · 51 value maps always run,
-  OpcodeList3 never · 54 OriginalRawFileDigest is MD5 of the tag's data · 74 an
-  opcode list is planned whole.
-- **Camera colour:** 68 a profile is baked one way · 69 the colour-matrix path
-  balances in camera space · 70 the sweep's lists are the database · 75 a
-  database version is frozen, names match exactly.
-- **Master cache:** 72 a field before the seam joins the cache's record.
+The pitfalls are numbered; code and docs name them ("item 12"). Read the items of
+an area in full before touching its code.
