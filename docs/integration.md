@@ -16,6 +16,24 @@ pixl-engine = { git = "https://github.com/xuckless/pixl-engine", tag = "v0.23.0"
 
 [building.md](engine/building.md) lists the native prerequisites.
 
+Cargo does not read a dependency's build settings, so put PIXL's into your own
+`.cargo/config.toml`, as in [the engine's](../.cargo/config.toml):
+
+```toml
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]   # AVX2: Intel from 2013, AMD from 2015
+
+[env]
+# One rounding a step in Little CMS, as on every other platform.
+CFLAGS_aarch64_apple_darwin = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios = "-ffp-contract=off"
+CFLAGS_aarch64_apple_ios_sim = "-ffp-contract=off"
+CFLAGS_aarch64_linux_android = "-ffp-contract=off"
+```
+
+Without the first, an x86-64 build runs, to the same bits, and is slower on the
+CPU. The released C libraries are built with both.
+
 **C.** Each [release](https://github.com/xuckless/pixl-engine/releases) has the
 library for Linux, Windows, Mac, iPhone and iPad, and Android, with its header
 [pixl.h](../bindings/c/include/pixl.h) ([shipping.md](engine/shipping.md)). Every
