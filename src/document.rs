@@ -3903,7 +3903,8 @@ mod tests {
                     }));
                 }
             }
-            let near = |a: [f64; 2], b: [f64; 2]| [0, 1].iter().all(|&i| (a[i] - b[i]).abs() < 1e-12);
+            let near =
+                |a: [f64; 2], b: [f64; 2]| [0, 1].iter().all(|&i| (a[i] - b[i]).abs() < 1e-12);
             if closed && want.len() > 1 && near(want[0], want[want.len() - 1]) {
                 want.pop();
             }
