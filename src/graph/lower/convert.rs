@@ -171,7 +171,8 @@ pub fn sdr_space(space: &ColourSpaceRef, field: &str) -> Result<SdrSpace, PixlEr
         | ColourSpaceRef::Rec2100Hlg
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => Err(PixlError::invalid(
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => Err(PixlError::invalid(
             field,
             format!("{} is not an SDR file space", space.name()),
         )),
@@ -317,7 +318,8 @@ fn signal_of(
         | ColourSpaceRef::Icc(_)
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => Ok(OutputSignal::Sdr(SdrSignal {
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => Ok(OutputSignal::Sdr(SdrSignal {
             space: sdr_space(space, field)?,
             intent,
             black_point_compensation,

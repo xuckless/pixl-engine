@@ -15,6 +15,7 @@
 //! Both are first class. [`Meta`](crate::metadata::Meta) carries either or both.
 
 pub mod apply;
+pub mod camera_log;
 pub mod cms;
 pub mod denoise;
 pub mod detail;
@@ -222,6 +223,13 @@ pub enum ColourSpaceRef {
     /// peak: 8 }`, unclamped past the peak: 18% grey at 0.405, white at
     /// 0.669, 8× white at 1. A grading space only, as `AcesCct`.
     PixlLog,
+    /// A camera's log curve in its own primaries
+    /// ([`camera_log`](camera_log)): what footage is recorded in. A grading
+    /// space as `AcesCct`, and also the colour of a source
+    /// (`PixelColour::Space`, `SourceColour::Stated`) and the signal of an
+    /// `EncodeFrame` (`OutputSignal::Camera`). No ICC profile or code point
+    /// says it, so no file is written in it.
+    Camera(camera_log::CameraLog),
 }
 
 impl ColourSpaceRef {
@@ -244,6 +252,7 @@ impl ColourSpaceRef {
             ColourSpaceRef::AcesCct => "ACEScct",
             ColourSpaceRef::DavinciIntermediate => "DaVinci Intermediate",
             ColourSpaceRef::PixlLog => "PixlLog",
+            ColourSpaceRef::Camera(camera) => camera.name(),
         }
     }
 
@@ -269,7 +278,8 @@ impl ColourSpaceRef {
             | ColourSpaceRef::Icc(_)
             | ColourSpaceRef::AcesCct
             | ColourSpaceRef::DavinciIntermediate
-            | ColourSpaceRef::PixlLog => return None,
+            | ColourSpaceRef::PixlLog
+            | ColourSpaceRef::Camera(_) => return None,
         };
         Some(Cicp {
             primaries,
@@ -291,8 +301,8 @@ impl ColourSpaceRef {
     }
 
     /// Whether this is a log grading space (`AcesCct`,
-    /// `DavinciIntermediate`, `PixlLog`): entered and left analytically,
-    /// never a file's space.
+    /// `DavinciIntermediate`, `PixlLog`, a camera's): entered and left
+    /// analytically, never a file's space.
     pub fn is_log(&self) -> bool {
         log::LogCurve::of(self).is_some()
     }

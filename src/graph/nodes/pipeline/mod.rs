@@ -257,6 +257,17 @@ pub(crate) fn entered(
         referred: Referred::Display,
         unbounded,
     };
+    // A camera's log records the scene's light, as far past SDR white as its
+    // curve reaches.
+    if let Some(ColourSpaceRef::Camera(camera)) = &resolved.space {
+        let white = crate::color::log::LogCurve::camera(*camera).decode(1.0) as f32;
+        let state = ColourState {
+            headroom_nits: Some((white * WHITE_NITS).min(crate::color::master::MAX_NITS)),
+            referred: Referred::Scene,
+            unbounded: true,
+        };
+        return Ok((state, None));
+    }
     if !resolved.is_hdr() {
         return Ok((display(None, float), None));
     }
