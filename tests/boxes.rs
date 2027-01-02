@@ -434,3 +434,26 @@ fn what_cannot_be_drawn_is_refused_by_its_field() {
     }
     refused(good(), Some(([0.5; 3], Referred::Scene)), "inputs");
 }
+
+/// A white border 0.5 wide on a red box from 2.25: in the edge's pixel the
+/// border covers a half, the fill inside it a quarter, and the rest is clear;
+/// half the border's pixel past it is border, none of it red.
+#[test]
+fn a_border_and_its_fill_share_a_pixel_by_area() {
+    let shape = |x: f64| {
+        let mut b = filled([x, 2.0, 10.0, 10.0], [0.0; 4]);
+        b.fill = Some([1.0, 0.0, 0.0, 1.0]);
+        b.border = Some(Border {
+            widths: [0.0, 0.0, 0.0, 0.5],
+            colour: WHITE,
+        });
+        b
+    };
+    for (x, green, alpha) in [(2.25, 0.5 / 0.75, 0.75), (2.5, 1.0, 0.5)] {
+        let (rgb, a) = drawn(boxes(vec![shape(x)]), None, ONE, FULL, 1).expect("renders");
+        let k = (5 * W + 2) as usize;
+        assert!((f64::from(a[k]) - alpha).abs() < 1e-6, "{x}: alpha {}", a[k]);
+        let [r, g] = [rgb[3 * k], rgb[3 * k + 1]].map(f64::from);
+        assert!((r - 1.0).abs() < 1e-6 && (g - green).abs() < 1e-6, "{x}: {r} {g}");
+    }
+}
