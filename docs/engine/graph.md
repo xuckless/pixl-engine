@@ -198,24 +198,30 @@ in it: a driver is made over its whole picture.
    alpha and coverage lie in `0..=1` (`sanity::Checks`, `Invariant` naming
    `nodes[<uid>]`).
 
-**Folded composites on the CPU** (`plan/folded.rs`). A `Composite` (Normal in
-linear light, any opacity) whose `over` is a `VectorFill` or `VectorStroke`
-(gradient or solid paint; text is a fill of `GlyphOutlines`) that nothing else
-reads makes no picture of it: it lays the path where it lies. A run of such
-composites, each the next's `under` and no value the cache keeps, is one
-evaluation on one copy of what lies under the first, by `Shapes`' rows of
-tiles, sample for sample what the nodes make one at a time, at any thread count.
-A mask folds too where it is paths' coverage (an `AlphaToPlane` of a fill or
-stroke, such planes `Intersect`ed), and is then not made. Each folded node still
-has its report (`drawn with its reader`), and is not kept in the cache: a later
-render lays its path again. Not folded: another blend or space, a pattern paint,
-a picture or group as `over`, any `over` something else reads (an output, a
-pin), other masks.
+**Folded layers on the CPU** (`plan/folded.rs`). A `Composite` or a `Shapes`
+lays on its chain's one canvas: the picture under is taken from its maker where
+this node is its last reader and nothing of it is cut away, and copied where the
+cache, an output or a pin holds it too. A `Composite`'s `over` that is a
+`VectorFill`, a `VectorStroke` (gradient or solid paint; text is a fill of
+`GlyphOutlines`) or a `RampFill` that nothing else reads is not made: it is laid
+from its payload, and its mask with it where that is paths' coverage (an
+`AlphaToPlane` of a fill or stroke, such planes `Intersect`ed). Any other `over`
+(a placed picture, a filter's or a group's result) and any other mask are read
+as they are. Every blend mode, space and opacity folds, a mode a tile at a time.
+A run of layers made from payloads alone (`Shapes` included), each the next's
+`under` and no value the cache keeps, is one evaluation, by `Shapes`' rows of
+tiles. Sample for sample what the nodes make one at a time, at any thread count.
+A node that would save neither a picture nor a copy is evaluated by itself.
+A node not made has its report (`drawn with its reader`) and is not kept in the
+cache: a later render lays it again. Not folded: a pattern paint or a group of
+paths as a payload (their pictures are made and read), `LinearGradientFill` and
+`RadialGradientFill` (the same), `Boxes`, `Sprites`, `LayerMix`.
 
-The check looks at what was laid, not at the rest of the canvas: that is a copy
-of a picture its own node checked, or clear (under a pinned picture, which no
-node made, all of it is looked at). On a bad sample the layers are laid one at a
-time, and the composite that made it is named, as evaluated one by one.
+Each sample is looked at as it is written, in the walk that writes it; the rest
+of the canvas is a copy of a picture its own node checked, or clear (a pinned
+picture, which no node made, is looked at first, on what is taken of it). A bad
+sample names the first node of the chain that wrote one, or the path or ramp
+whose own sample is bad.
 
 ## Cache (`cache.rs`)
 

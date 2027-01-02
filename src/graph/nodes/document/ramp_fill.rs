@@ -144,7 +144,7 @@ impl RampFill {
     /// `focus + t·axis` that `p` is on: with `d = p − focus`,
     /// `lead·t² + 2(d·axis + r0·k)·t − (d² − r0²) = 0`, and the greater root is
     /// the circle drawn last.
-    fn along(&self, p: [f64; 2]) -> f64 {
+    pub(crate) fn along(&self, p: [f64; 2]) -> f64 {
         match self.shape {
             RampShape::Linear { from, to } => {
                 let from = from.map(f64::from);
@@ -172,7 +172,7 @@ impl RampFill {
     }
 
     /// The straight colour and alpha `t` along.
-    fn at(&self, t: f64) -> [f32; 4] {
+    pub(crate) fn at(&self, t: f64) -> [f32; 4] {
         let t = match self.spread {
             RampSpread::Pad => t.clamp(0.0, 1.0),
             RampSpread::Repeat => t - t.floor(),

@@ -2465,32 +2465,47 @@ impl<'r> Run<'r> {
                         .is_none_or(|m| on_gpu(m) && !outlines[m].is_empty())
             })
             .collect();
-        // A composite the CPU lays from its path, with no picture of it.
+        // What the CPU may lay on its chain's canvas (`folded`).
         let folds: Vec<bool> = (0..len)
             .map(|n| {
-                let NodeKind::Composite(c) = self.kind(&seen[n].i) else {
-                    return false;
-                };
-                on_cpu(n)
-                    && c.blend == Blend::NORMAL
-                    && near(n, composite::OVER).is_some_and(|o| {
-                        uses[o] == 1
-                            && whole[o].is_none()
-                            && paints[o].as_slice() == [o]
-                            && matches!(
-                                self.kind(&seen[o].i),
-                                NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
-                            )
-                    })
-                    && port_of(n, composite::MASK)
-                        .is_none_or(|m| !on_gpu(m) && !outlines[m].is_empty())
+                let kind = self.kind(&seen[n].i);
+                on_cpu(n) && matches!(kind, NodeKind::Composite(_) | NodeKind::Shapes(_))
             })
             .collect();
-        // Of those, the ones laid by the composite over them: a step of a
-        // stack, which is no value to keep.
-        let joined: Vec<bool> = (0..len)
+        // The composites whose `over` is a fill, a stroke or a ramp that
+        // nothing else reads: laid from its payload, with no picture of it.
+        let drawn_over: Vec<bool> = (0..len)
             .map(|n| {
                 folds[n]
+                    && matches!(self.kind(&seen[n].i), NodeKind::Composite(_))
+                    && near(n, composite::OVER).is_some_and(|o| {
+                        let kind = self.kind(&seen[o].i);
+                        let path = matches!(
+                            kind,
+                            NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
+                        ) && paints[o].as_slice() == [o];
+                        on_cpu(o)
+                            && uses[o] == 1
+                            && whole[o].is_none()
+                            && (path || matches!(kind, NodeKind::RampFill(_)))
+                    })
+            })
+            .collect();
+        // Of those, the ones whose mask is paths' coverage.
+        let clipped: Vec<bool> = (0..len)
+            .map(|n| {
+                drawn_over[n]
+                    && near(n, composite::MASK).is_some_and(|m| !outlines[m].is_empty())
+            })
+            .collect();
+        // The layers laid by the one over them: made from payloads alone, and
+        // a step of a stack, which is no value to keep.
+        let joined: Vec<bool> = (0..len)
+            .map(|n| {
+                let payloads = matches!(self.kind(&seen[n].i), NodeKind::Shapes(_))
+                    || drawn_over[n] && (clipped[n] || port_of(n, composite::MASK).is_none());
+                folds[n]
+                    && payloads
                     && step_of_a_stack[n]
                     && uses[n] == 1
                     && reader[n].is_some_and(|r| folds[r])
@@ -2511,25 +2526,36 @@ impl<'r> Run<'r> {
             let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
             unmade[n] = !held[n] && raster && listed(n);
             for (s, m) in wired(i, of) {
-                let from_words = (absorbs[n] || folds[n])
-                    && (s.port == composite::OVER || s.port == composite::MASK);
+                let from_words = absorbs[n]
+                    && (s.port == composite::OVER || s.port == composite::MASK)
+                    || drawn_over[n] && s.port == composite::OVER
+                    || clipped[n] && s.port == composite::MASK;
                 // On the device a shape needs only where its frame lies.
                 let stands = drawable(n) && looking.contains(&(n, s.port));
                 // Only a reader on a node's own device leaves it unmade.
                 held[m] |= !(on_gpu(n) == on_gpu(m) && (unmade[n] || from_words || stands));
             }
         }
-        // The path nodes whose outlines a folded composite will read, and those
-        // outlines once their turn has come.
+        // The path nodes whose outlines a folded composite will read, and the
+        // ramps whose rows it will, and those once their turn has come.
         let mut traces = vec![false; len];
-        for n in (0..len).filter(|&n| folds[n] && !unmade[n] && uses[n] > 0) {
-            let over = port_of(n, composite::OVER);
-            let clips = port_of(n, composite::MASK).map_or(&[][..], |m| &outlines[m]);
-            for p in over.into_iter().chain(clips.iter().copied()) {
-                traces[p] = true;
+        let mut ramped = vec![false; len];
+        for n in (0..len).filter(|&n| drawn_over[n] && !unmade[n] && uses[n] > 0) {
+            if let Some(o) = port_of(n, composite::OVER) {
+                if let NodeKind::RampFill(_) = self.kind(&seen[o].i) {
+                    ramped[o] = true;
+                } else {
+                    traces[o] = true;
+                }
+            }
+            if let Some(m) = port_of(n, composite::MASK).filter(|_| clipped[n]) {
+                for &p in &outlines[m] {
+                    traces[p] = true;
+                }
             }
         }
         let mut traced: Vec<Option<Arc<Geometry>>> = vec![None; len];
+        let mut ramps: Vec<Option<[[f64; 3]; 2]>> = vec![None; len];
         // The paths whose words a composite that is made will draw from.
         let mut leaf = vec![false; len];
         for n in 0..len {
@@ -2939,6 +2965,24 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
+                    // A fold's canvas: what it lays on, taken from its maker
+                    // where this node is its last reader.
+                    let mut taken = None;
+                    if folds[n]
+                        && !joined[n]
+                        && !unmade[n]
+                        && let Some(u) = port_of(n, composite::UNDER)
+                        && uses[u] == 1
+                        && part[u].is_none()
+                        && let Some(Done {
+                            slot: Slot::Host(v),
+                            ..
+                        }) = &mut vals[u]
+                        && matches!(v, Value::Image(img) if img.channels == 3)
+                        && let Value::Image(img) = std::mem::replace(v, nothing(ValueType::Image))
+                    {
+                        taken = Some(img);
+                    }
                     let mut ins: Few<(usize, &Done)> = Few::with_capacity(i.srcs.len());
                     let mut spent: Few<bool> = Few::with_capacity(i.srcs.len());
                     for (s, m) in i.srcs.iter().zip(of.iter()) {
@@ -3323,6 +3367,15 @@ impl<'r> Run<'r> {
                             // Not run: its reader lays it. A link of a chain
                             // hands on what lies under it, as it lies.
                             detail = Some("drawn with its reader".into());
+                            if ramped[n]
+                                && let NodeKind::RampFill(r) = self.kind(i)
+                            {
+                                for ((_, d), pi) in ins.iter().zip(inputs.iter_mut()) {
+                                    pi.value = d.host();
+                                }
+                                let cx = plan_cx(i.at.1, &inputs, ext[n], req);
+                                ramps[n] = Some(r.rows(&cx).map_err(|e| under(e, &field))?);
+                            }
                             let mut edges = ins.iter().zip(&cuts);
                             let handed = edges
                                 .find(|((port, _), _)| joined[n] && *port == composite::UNDER)
@@ -3332,20 +3385,41 @@ impl<'r> Run<'r> {
                                 None => nothing(i.op.output()),
                             })
                         }
-                        (NodeDevice::Cpu, _) if folds[n] => {
-                            let mut edges = ins.iter().zip(&cuts);
-                            let base = edges
-                                .find(|((port, _), _)| *port == composite::UNDER)
-                                .and_then(|((_, d), piece)| piece.as_ref().or_else(|| d.host()));
-                            let base = match base {
-                                Some(Value::Image(img)) => Some(img),
+                        // A fold where it saves something: a picture not
+                        // made, or a canvas not copied. Else the node's own.
+                        (NodeDevice::Cpu, _)
+                            if folds[n]
+                                && (drawn_over[n]
+                                    || taken.is_some()
+                                    || port_of(n, composite::UNDER).is_some_and(|u| joined[u])) =>
+                        {
+                            let value = |port: usize| {
+                                let mut edges = ins.iter().zip(&cuts);
+                                edges.find(|((p, _), _)| *p == port).and_then(
+                                    |((_, d), piece)| piece.as_ref().or_else(|| d.host()),
+                                )
+                            };
+                            let base = taken.take().or_else(|| match value(composite::UNDER) {
+                                Some(Value::Image(img)) => Some(img.clone()),
+                                Some(_) | None => None,
+                            });
+                            let over = match value(composite::OVER) {
+                                Some(Value::Image(img)) => Some(&**img),
+                                Some(_) | None => None,
+                            };
+                            let mask = match value(composite::MASK) {
+                                Some(Value::Plane(p)) => Some(&**p),
                                 Some(_) | None => None,
                             };
                             let fold = folded::Fold {
                                 seen: &seen,
                                 rect: &rect,
+                                ext,
                                 traced: &traced,
+                                ramps: &ramps,
                                 outlines: &outlines,
+                                drawn: &drawn_over,
+                                clipped: &clipped,
                                 joined: &joined,
                             };
                             let chain = fold.chain(n);
@@ -3367,7 +3441,7 @@ impl<'r> Run<'r> {
                                 checks: &self.checks,
                                 detail: None,
                             };
-                            let made = fold.draw(self, &chain, base, pinned, &ecx);
+                            let made = fold.draw(self, &chain, base, pinned, (over, mask), &ecx);
                             Slot::Host(made.map_err(|e| under(e, &field))?)
                         }
                         (NodeDevice::Cpu, x) => {
