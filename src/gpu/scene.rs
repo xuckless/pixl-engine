@@ -97,8 +97,6 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
     let starts = std::mem::take(&mut view.starts);
     let listed = std::mem::take(&mut view.listed);
     let [at_starts, at_listed] = [made.len(), made.len() + starts.len()];
-    let from = Buf::Work(work.buffers.len());
-    work.buffers.push(words(at_listed + listed.len(), 1));
     let to = Buf::Work(work.buffers.len());
     let records = view
         .card
@@ -110,11 +108,20 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
     let tail = std::mem::take(&mut view.tail);
     let past = (view.len - tail.len()) as u64;
     work.steps.extend([
+        Step::Write(to.clone(), 0, std::mem::take(&mut view.head)),
+        Step::Write(to.clone(), past, tail),
+    ]);
+    // A view that lists nothing (the card draws it whole) has no box or entry
+    // to make.
+    if listed.is_empty() {
+        return Ok(to);
+    }
+    let from = Buf::Work(work.buffers.len());
+    work.buffers.push(words(at_listed + listed.len(), 1));
+    work.steps.extend([
         Step::Write(from.clone(), 0, made),
         Step::Write(from.clone(), at_starts as u64, starts),
         Step::Write(from.clone(), at_listed as u64, listed),
-        Step::Write(to.clone(), 0, std::mem::take(&mut view.head)),
-        Step::Write(to.clone(), past, tail),
     ]);
     // The device binds the buffer, so its words fit a u32.
     let fields = SCENE_EXPAND
