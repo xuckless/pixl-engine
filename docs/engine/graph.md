@@ -1928,7 +1928,7 @@ adapter }`. Opening compiles no kernel: a render compiles those it is the first
 to need, together on its threads, and waits for them (a grade's chain holds only
 the pixel kernels it runs until the whole one is there; the bits are the same), and `GpuSession::prepare` compiles every other on
 the threads it is given, while renders run (a host calls it from a thread of
-its own once its first picture is up). A kernel that does not build is that
+its own once its first picture is up), the fast paths' builds last. A kernel that does not build is that
 render's error, kept: it would fail again.
 
 A scene's kernel (`ops/scene.wgsl`) has six builds, so a first picture of a
