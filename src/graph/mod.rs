@@ -17,6 +17,7 @@ pub mod live;
 pub mod lower;
 pub mod nodes;
 mod plan;
+pub use plan::changed_rect;
 pub mod query;
 pub mod render;
 pub mod value;

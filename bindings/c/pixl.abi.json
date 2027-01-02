@@ -288,6 +288,32 @@
       "platform": "apple"
     },
     {
+      "name": "pixl_gpu_from_metal",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "device",
+          "type": "void *"
+        },
+        {
+          "name": "queue",
+          "type": "void *"
+        }
+      ],
+      "platform": "apple"
+    },
+    {
+      "name": "pixl_gpu_from_vulkan",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "host",
+          "type": "const PixlVulkanDevice *"
+        }
+      ],
+      "platform": null
+    },
+    {
       "name": "pixl_program_take",
       "returns": "PixlProgram *",
       "params": [
@@ -575,7 +601,7 @@
     {
       "name": "PixlFrameSource",
       "opaque": false,
-      "size": 40,
+      "size": 48,
       "align": 8,
       "fields": [
         {
@@ -606,6 +632,92 @@
           "name": "release",
           "type": "void (*)(void *)",
           "offset": 32,
+          "size": 8
+        },
+        {
+          "name": "described",
+          "type": "bool",
+          "offset": 40,
+          "size": 1
+        }
+      ]
+    },
+    {
+      "name": "PixlVulkanDevice",
+      "opaque": false,
+      "size": 88,
+      "align": 8,
+      "fields": [
+        {
+          "name": "size",
+          "type": "size_t",
+          "offset": 0,
+          "size": 8
+        },
+        {
+          "name": "instance",
+          "type": "void *",
+          "offset": 8,
+          "size": 8
+        },
+        {
+          "name": "api_version",
+          "type": "uint32_t",
+          "offset": 16,
+          "size": 4
+        },
+        {
+          "name": "physical_device",
+          "type": "void *",
+          "offset": 24,
+          "size": 8
+        },
+        {
+          "name": "device",
+          "type": "void *",
+          "offset": 32,
+          "size": 8
+        },
+        {
+          "name": "queue",
+          "type": "void *",
+          "offset": 40,
+          "size": 8
+        },
+        {
+          "name": "queue_family",
+          "type": "uint32_t",
+          "offset": 48,
+          "size": 4
+        },
+        {
+          "name": "queue_index",
+          "type": "uint32_t",
+          "offset": 52,
+          "size": 4
+        },
+        {
+          "name": "instance_extensions",
+          "type": "const char *const *",
+          "offset": 56,
+          "size": 8
+        },
+        {
+          "name": "instance_extension_count",
+          "type": "size_t",
+          "offset": 64,
+          "size": 8
+        },
+        {
+          "name": "device_extensions",
+          "type": "const char *const *",
+          "offset": 72,
+          "size": 8
+        },
+        {
+          "name": "device_extension_count",
+          "type": "size_t",
+          "offset": 80,
           "size": 8
         }
       ]

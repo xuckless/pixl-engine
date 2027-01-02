@@ -593,7 +593,7 @@ static napi_value frame_source(napi_env env, napi_callback_info info) {
     }
     // A source held keeps no process alive; a call that asks it does.
     napi_unref_threadsafe_function(env, s->answer);
-    PixlFrameSource source = {sizeof source, s, source_frame, source_done, source_release};
+    PixlFrameSource source = {sizeof source, s, source_frame, source_done, source_release, false};
     PixlReply *reply = pixl_frame_source(&source, (const uint8_t *)spec, len);
     free(spec);
     return take_reply(env, reply);

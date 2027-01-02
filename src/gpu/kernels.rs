@@ -30,11 +30,11 @@ use crate::color::master::WHITE_NITS;
 use crate::document::layer_picture;
 use crate::error::PixlError;
 use crate::frame::FrameLayout;
-use crate::frame::{FrameSample, Unpacking};
+use crate::frame::{FrameSample, Packing, Unpacking};
 use crate::graph::nodes::document::DOCUMENT_COLOUR;
 use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::document::raster_image::RasterImage;
-use crate::graph::nodes::pipeline::encode_file::way_out;
+use crate::graph::nodes::pipeline::encode_file::{OutputSignal, way_out};
 use crate::graph::nodes::pipeline::{
     SourceColour, carried, entered, entered_planes, source_primaries,
 };
@@ -2215,10 +2215,6 @@ pub(crate) fn encode_frame(
             "a grey frame cannot hold colour — make the image grey first",
         ));
     }
-    let way = match way_out(&colour, channels, &e.signal, ("signal", "layout"))? {
-        Ok(way) => way,
-        Err(why) => return Ok(GpuKernel::none(why)),
-    };
     let (width, height) = (cx.out.width, cx.out.height);
     let packing = e.layout.packing(width, height);
     if !cx.session.binds(packing.bytes) {
@@ -2226,6 +2222,44 @@ pub(crate) fn encode_frame(
             "the frame is larger than the device's largest binding",
         ));
     }
+    let fields = match frame_pack_fields(
+        (&e.layout, &packing),
+        (channels, &colour),
+        &e.signal,
+        e.dither,
+    )? {
+        Ok(fields) => fields.done()?,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    Ok(GpuKernel::Work(GpuWork {
+        steps: vec![
+            Step::Kernel(KernelStep {
+                spec: &FRAME_PACK,
+                entry: "main",
+                threads: Threads::Count(packing.bytes.div_ceil(4) as u32),
+                dst: Buf::Output,
+                sources: [Some(Buf::Input(k)), None, None],
+                fields,
+            }),
+            Step::Line(format!("a {width}×{height} frame, {} bytes", packing.bytes)),
+        ],
+        ..GpuWork::of(Layout::Bytes { len: packing.bytes })
+    }))
+}
+
+/// `frame_pack`'s fields for a picture of `channels` in `colour` written by
+/// `signal` into `layout` as `packing` places it; the inner `Err` says why the
+/// device has no way out to `signal`.
+pub(crate) fn frame_pack_fields(
+    (layout, packing): (&FrameLayout, &Packing),
+    (channels, colour): (u8, &ColourState),
+    signal: &OutputSignal,
+    dither: Dither,
+) -> Result<Result<Pack, &'static str>, PixlError> {
+    let way = match way_out(colour, channels, signal, ("signal", "layout"))? {
+        Ok(way) => way,
+        Err(why) => return Ok(Err(why)),
+    };
     let to = &packing.to;
     let [kind, shift, _] = to.sample;
     let [chroma_w, chroma_h] = to.chroma_size;
@@ -2236,7 +2270,7 @@ pub(crate) fn encode_frame(
         None => way.hold,
     };
     let held = low.is_finite();
-    let (dither, seed) = match e.dither {
+    let (dither, seed) = match dither {
         Dither::None => (0, 0),
         // A float sample is its own code: nothing rounds.
         Dither::TriangularNoise { .. } if packing.top.is_none() => (0, 0),
@@ -2247,13 +2281,13 @@ pub(crate) fn encode_frame(
         decode: way.parts.decode,
         ..AnalyticParts::SAME
     };
-    let fields = FRAME_PACK
+    Ok(Ok(FRAME_PACK
         .pack()
         .u("kind", kind)
         .u("shift", shift)
         .u("size", packing.sample_bytes)
         .u("v210", u32::from(to.v210))
-        .u("alpha_mode", alpha_mode(e.layout.alpha()))
+        .u("alpha_mode", alpha_mode(layout.alpha()))
         .bits("planes", &to.planes)
         .u("yuv", u32::from(to.weights.is_some()))
         .v2("weights", to.weights.unwrap_or_default())
@@ -2272,22 +2306,7 @@ pub(crate) fn encode_frame(
         .u("hold", u32::from(held))
         .v2("held", if held { [low, high] } else { [0.0; 2] })
         .u("dither", dither)
-        .bits("seed", &[seed as u32, (seed >> 32) as u32])
-        .done()?;
-    Ok(GpuKernel::Work(GpuWork {
-        steps: vec![
-            Step::Kernel(KernelStep {
-                spec: &FRAME_PACK,
-                entry: "main",
-                threads: Threads::Count(packing.bytes.div_ceil(4) as u32),
-                dst: Buf::Output,
-                sources: [Some(Buf::Input(k)), None, None],
-                fields,
-            }),
-            Step::Line(format!("a {width}×{height} frame, {} bytes", packing.bytes)),
-        ],
-        ..GpuWork::of(Layout::Bytes { len: packing.bytes })
-    }))
+        .bits("seed", &[seed as u32, (seed >> 32) as u32])))
 }
 
 /// A frame's alpha as its kernels are told of it.

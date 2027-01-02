@@ -1,6 +1,7 @@
 //! Textures of the platform's, in and out of a session without passing through
 //! the CPU: a Metal texture on Apple's systems, a DMA-BUF on Linux, a shared
-//! D3D11 texture on Windows (through Vulkan's external memory).
+//! D3D11 texture on Windows (through Vulkan's external memory), and on a
+//! session made on the host's own `wgpu` device, that device's textures.
 //!
 //! The kernels work on buffers, so a frame is copied **once, on the device**,
 //! each way: `GpuTexture::frame` out of the texture, `GpuTexture::write` into
@@ -12,13 +13,99 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::{GpuFrame, GpuSample, GpuSession};
+#[cfg(feature = "gpu")]
+use crate::frame::{FrameLayout, FrameSample, RgbOrder};
+#[cfg(feature = "gpu")]
+use crate::graph::nodes::pixel_source::{PixelAlpha, SignalRange};
+
+#[cfg(feature = "gpu")]
+use super::GpuSample;
+use super::{GpuFrame, GpuSession};
 use crate::error::PixlError;
 use crate::graph::ImageValue;
+use crate::graph::nodes::pipeline::encode_file::OutputSignal;
+use crate::request::Dither;
+
+/// How a caller's texture keeps a pixel's four samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GpuTexel {
+    /// RGBA half floats: Metal's `RGBA16Float`, Vulkan's
+    /// `R16G16B16A16_SFLOAT`.
+    F16,
+    /// RGBA floats.
+    F32,
+    /// RGBA bytes, unorm: a display's encoded picture only.
+    Rgba8,
+    /// BGRA bytes, unorm: a display's encoded picture only.
+    Bgra8,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuTexel {
+    fn bytes(self) -> u32 {
+        match self {
+            GpuTexel::F16 => 8,
+            GpuTexel::F32 => 16,
+            GpuTexel::Rgba8 | GpuTexel::Bgra8 => 4,
+        }
+    }
+
+    /// The frame sample the texel's floats are; `None` for bytes.
+    fn float(self) -> Option<GpuSample> {
+        match self {
+            GpuTexel::F16 => Some(GpuSample::F16),
+            GpuTexel::F32 => Some(GpuSample::F32),
+            GpuTexel::Rgba8 | GpuTexel::Bgra8 => None,
+        }
+    }
+
+    /// The frame an encoder's kernel makes of a picture for the texel: alpha
+    /// premultiplied, every code from black to white.
+    fn layout(self) -> FrameLayout {
+        let (order, sample) = match self {
+            GpuTexel::F16 => (RgbOrder::Rgba, FrameSample::F16),
+            GpuTexel::F32 => (RgbOrder::Rgba, FrameSample::F32),
+            GpuTexel::Rgba8 => (RgbOrder::Rgba, FrameSample::U8),
+            GpuTexel::Bgra8 => (RgbOrder::Bgra, FrameSample::U8),
+        };
+        FrameLayout::Rgb {
+            order,
+            sample,
+            range: SignalRange::Full,
+            alpha: PixelAlpha::Premultiplied,
+        }
+    }
+
+    /// Texels from one line of a copy of `width` to the next: a copy's lines
+    /// start every 256 bytes.
+    fn row(self, width: u32) -> u32 {
+        width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / self.bytes())
+    }
+}
+
+/// What a picture becomes on its way into a texture.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum TextureSignal {
+    /// As it stands: linear PixlRGB with straight alpha, which
+    /// [`GpuTexture::frame`] reads back. Float textures only.
+    Working,
+    /// A display's own primaries and curve, alpha premultiplied, as
+    /// `EncodeFrame` writes them: `Sdr` in a stated space, or `Linear`, which a
+    /// float texture keeps past 1.0 (extended linear). An `Hdr` signal is
+    /// measured on the CPU and is refused here by `signal`.
+    Display {
+        /// The space and curve.
+        signal: OutputSignal,
+        /// Before the one rounding, on colour.
+        dither: Dither,
+    },
+}
 
 /// What a caller's texture is: two-dimensional, one level, one sample, RGBA in
-/// `sample`s. Its numbers are linear PixlRGB, 1.0 at SDR white, with straight
-/// alpha, as a [`super::GpuFrameSpec`]'s are.
+/// `sample`s. A float one's numbers are linear PixlRGB, 1.0 at SDR white, with
+/// straight alpha, as a [`super::GpuFrameSpec`]'s are, unless it was written by
+/// a [`TextureSignal::Display`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GpuTextureSpec {
@@ -26,8 +113,8 @@ pub struct GpuTextureSpec {
     pub width: u32,
     /// Refused by `texture.height` at 0.
     pub height: u32,
-    /// `F16` is Metal's `RGBA16Float` and Vulkan's `R16G16B16A16_SFLOAT`.
-    pub sample: GpuSample,
+    /// How it keeps a pixel.
+    pub sample: GpuTexel,
 }
 
 /// A platform's texture on a session's device. Dropping it lets go of the
@@ -37,6 +124,10 @@ pub struct GpuTexture {
     spec: GpuTextureSpec,
     #[cfg(feature = "gpu")]
     texture: wgpu::Texture,
+    /// The state a native texture is put back in after each use, for whatever
+    /// else holds it. `None`: wgpu's own texture, whose state wgpu keeps.
+    #[cfg(feature = "gpu")]
+    hand_back: Option<wgpu::wgt::TextureUses>,
     #[cfg(not(feature = "gpu"))]
     never: std::convert::Infallible,
 }
@@ -64,23 +155,25 @@ impl GpuTexture {
     /// What the texture holds now, as a frame a `GpuFrameRead` reads. The
     /// frame is its own: writing the texture later does not change it. Its
     /// samples are checked where a render's are, on the device. Refused by
-    /// `placement` past the device's largest buffer.
+    /// `texture.sample` for a texture of bytes, and by `placement` past the
+    /// device's largest buffer.
     #[cfg(feature = "gpu")]
     pub fn frame(&self) -> Result<Arc<GpuFrame>, PixlError> {
         let started = std::time::Instant::now();
         let GpuTextureSpec {
             width,
             height,
-            sample,
+            sample: texel,
         } = self.spec;
-        let row = self.row();
-        let bytes = u64::from(row) * u64::from(height) * 4 * sample.bytes() as u64;
+        let sample = self.float()?;
+        let row = texel.row(width);
+        let bytes = u64::from(row) * u64::from(height) * u64::from(texel.bytes());
         let buffer = super::device::lines_buffer(&self.session, bytes)?;
         super::device::copy_texture(
             &self.session,
-            &self.texture,
-            &buffer,
-            (row, sample),
+            (&self.texture, self.hand_back),
+            (&buffer, row * texel.bytes()),
+            ([0, 0], [width, height]),
             super::device::TextureCopy::OutOfTexture,
         )?;
         Ok(Arc::new(GpuFrame {
@@ -103,10 +196,11 @@ impl GpuTexture {
         match self.never {}
     }
 
-    /// `image` into the texture: a render's output left on this session's
-    /// device (`GpuTarget::device_outputs`), or one on the CPU, which is
-    /// uploaded. An `F16` texture rounds once. Refused by `image` when it is
-    /// not the texture's size.
+    /// `image` into the whole texture as [`TextureSignal::Working`]: a render's
+    /// output left on this session's device (`GpuTarget::device_outputs`), or
+    /// one on the CPU, which is uploaded. An `F16` texture rounds once. Refused
+    /// by `image` when it is not the texture's size, and by `texture.sample`
+    /// for a texture of bytes.
     #[cfg(feature = "gpu")]
     pub fn write(&self, image: &Arc<ImageValue>) -> Result<(), PixlError> {
         let (w, h) = (image.rect.width, image.rect.height);
@@ -119,15 +213,7 @@ impl GpuTexture {
                 ),
             ));
         }
-        let half = self.spec.sample == GpuSample::F16;
-        let lines = super::exec::interleaved(&self.session, image, half, self.row())?;
-        super::device::copy_texture(
-            &self.session,
-            &self.texture,
-            &lines.buffer,
-            (self.row(), self.spec.sample),
-            super::device::TextureCopy::IntoTexture,
-        )
+        self.lay(image, [0, 0], &TextureSignal::Working)
     }
 
     /// [`GpuTexture::write`] in a build without the device.
@@ -136,14 +222,92 @@ impl GpuTexture {
         match self.never {}
     }
 
-    /// Texels from one line of a copy to the next: a copy's lines start every
-    /// 256 bytes.
+    /// `image` at its place, the texture's texel (0, 0) being canvas pixel
+    /// (0, 0) of the render's scale: a render of a `roi` written over a texture
+    /// that holds the last frame, whose other texels keep what they held
+    /// ([`crate::graph::changed_rect`] gives the `roi`). An empty image writes
+    /// nothing. Refused by `image` where it does not lie inside the texture, by
+    /// `texture.sample` for [`TextureSignal::Working`] into a texture of bytes,
+    /// and by `signal` where the device has no way out to it.
     #[cfg(feature = "gpu")]
-    fn row(&self) -> u32 {
-        let texel = 4 * self.spec.sample.bytes() as u32;
-        self.spec
-            .width
-            .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / texel)
+    pub fn write_at(
+        &self,
+        image: &Arc<ImageValue>,
+        signal: &TextureSignal,
+    ) -> Result<(), PixlError> {
+        let r = image.rect;
+        if r.is_empty() {
+            return Ok(());
+        }
+        let inside = r.x >= 0
+            && r.y >= 0
+            && r.right() <= i64::from(self.spec.width)
+            && r.bottom() <= i64::from(self.spec.height);
+        if !inside {
+            return Err(PixlError::invalid(
+                "image",
+                format!(
+                    "a {}x{} image at ({}, {}) does not lie in a {}x{} texture",
+                    r.width, r.height, r.x, r.y, self.spec.width, self.spec.height
+                ),
+            ));
+        }
+        self.lay(image, [r.x as u32, r.y as u32], signal)
+    }
+
+    /// [`GpuTexture::write_at`] in a build without the device.
+    #[cfg(not(feature = "gpu"))]
+    pub fn write_at(
+        &self,
+        _image: &Arc<ImageValue>,
+        _signal: &TextureSignal,
+    ) -> Result<(), PixlError> {
+        match self.never {}
+    }
+
+    /// `image` into the texels from `origin`, which hold it.
+    #[cfg(feature = "gpu")]
+    fn lay(
+        &self,
+        image: &Arc<ImageValue>,
+        origin: [u32; 2],
+        signal: &TextureSignal,
+    ) -> Result<(), PixlError> {
+        let texel = self.spec.sample;
+        let size = [image.rect.width, image.rect.height];
+        let row = texel.row(size[0]);
+        let bytes_per_row = row * texel.bytes();
+        let lines = match signal {
+            TextureSignal::Working => {
+                let half = self.float()? == GpuSample::F16;
+                super::exec::interleaved(&self.session, image, half, row)?
+            }
+            TextureSignal::Display { signal, dither } => super::exec::displayed(
+                &self.session,
+                image,
+                (&texel.layout(), bytes_per_row),
+                signal,
+                *dither,
+            )?,
+        };
+        super::device::copy_texture(
+            &self.session,
+            (&self.texture, self.hand_back),
+            (&lines.buffer, bytes_per_row),
+            (origin, size),
+            super::device::TextureCopy::IntoTexture,
+        )
+    }
+
+    /// The float sample of a texture of floats.
+    #[cfg(feature = "gpu")]
+    fn float(&self) -> Result<GpuSample, PixlError> {
+        self.spec.sample.float().ok_or_else(|| {
+            PixlError::invalid(
+                "texture.sample",
+                "a texture of bytes holds a display's picture, not linear light",
+            )
+        })
     }
 }
 
@@ -206,6 +370,58 @@ mod import {
     }
 
     impl GpuTexture {
+        /// A texture of the host's own `wgpu` device, on a session made on
+        /// that device ([`GpuSession::on_device`]): a swap chain's frame, or
+        /// one the host draws from. Two-dimensional, one level and sample, of
+        /// `Rgba16Float`, `Rgba32Float`, `Rgba8Unorm` or `Bgra8Unorm`, with
+        /// `COPY_DST` usage (and `COPY_SRC` for [`GpuTexture::frame`]); wgpu
+        /// keeps its state. Refused by `session` for a session PIXL opened,
+        /// whose device no texture of the host's is on, and by
+        /// `texture.format`, `texture.usage` or `texture` otherwise.
+        pub fn of_wgpu(
+            session: Arc<GpuSession>,
+            texture: wgpu::Texture,
+        ) -> Result<GpuTexture, PixlError> {
+            if !session.dev.hosted() {
+                return Err(PixlError::invalid(
+                    "session",
+                    "was not made on the host's device",
+                ));
+            }
+            let sample = match texture.format() {
+                wgpu::TextureFormat::Rgba16Float => GpuTexel::F16,
+                wgpu::TextureFormat::Rgba32Float => GpuTexel::F32,
+                wgpu::TextureFormat::Rgba8Unorm => GpuTexel::Rgba8,
+                wgpu::TextureFormat::Bgra8Unorm => GpuTexel::Bgra8,
+                other => {
+                    return Err(PixlError::invalid(
+                        "texture.format",
+                        format!("is {other:?}, which PIXL does not write"),
+                    ));
+                }
+            };
+            if !texture.usage().contains(wgpu::TextureUsages::COPY_DST) {
+                return Err(PixlError::invalid("texture.usage", "needs COPY_DST"));
+            }
+            if texture.dimension() != wgpu::TextureDimension::D2
+                || texture.depth_or_array_layers() != 1
+                || texture.mip_level_count() != 1
+                || texture.sample_count() != 1
+            {
+                return Err(refused("is not two-dimensional, one level and one sample"));
+            }
+            Ok(GpuTexture {
+                session,
+                spec: GpuTextureSpec {
+                    width: texture.width(),
+                    height: texture.height(),
+                    sample,
+                },
+                texture,
+                hand_back: None,
+            })
+        }
+
         /// A texture of the engine's own, for the tests of the copies.
         #[doc(hidden)]
         pub fn own(session: Arc<GpuSession>, spec: GpuTextureSpec) -> Result<Self, PixlError> {
@@ -215,6 +431,7 @@ mod import {
                 session,
                 spec,
                 texture,
+                hand_back: Some(HANDED_OVER),
             })
         }
     }
@@ -267,8 +484,10 @@ mod import {
                     return Err(refused("the texture is on another device than the session"));
                 }
                 let format = match spec.sample {
-                    GpuSample::F16 => MTLPixelFormat::RGBA16Float,
-                    GpuSample::F32 => MTLPixelFormat::RGBA32Float,
+                    GpuTexel::F16 => MTLPixelFormat::RGBA16Float,
+                    GpuTexel::F32 => MTLPixelFormat::RGBA32Float,
+                    GpuTexel::Rgba8 => MTLPixelFormat::RGBA8Unorm,
+                    GpuTexel::Bgra8 => MTLPixelFormat::BGRA8Unorm,
                 };
                 let size = (raw.width(), raw.height());
                 let stated = (spec.width as usize, spec.height as usize);
@@ -314,6 +533,7 @@ mod import {
                     session,
                     spec,
                     texture,
+                    hand_back: Some(HANDED_OVER),
                 })
             }
         }
@@ -339,8 +559,10 @@ mod import {
         }
 
         impl GpuTexture {
-            /// A DMA-BUF of `DRM_FORMAT_ABGR16161616F` (`F16`), in Vulkan's
-            /// `GENERAL` layout before and after every call. Refused by
+            /// A DMA-BUF of the DRM format `spec` states
+            /// (`DRM_FORMAT_ABGR16161616F` for `F16`, `ABGR8888` for `Rgba8`,
+            /// `ARGB8888` for `Bgra8`), in Vulkan's `GENERAL` layout before and
+            /// after every call. Refused by
             /// `texture` when the driver cannot import one or this one.
             ///
             /// # Safety
@@ -387,6 +609,7 @@ mod import {
                     session,
                     spec,
                     texture,
+                    hand_back: Some(HANDED_OVER),
                 })
             }
         }
@@ -448,6 +671,7 @@ mod import {
                     session,
                     spec,
                     texture,
+                    hand_back: Some(HANDED_OVER),
                 })
             }
         }

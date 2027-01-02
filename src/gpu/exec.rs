@@ -17,15 +17,20 @@
 
 use std::sync::Arc;
 
-use super::kernels::{Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words};
-use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, PATHS, ParityClass};
+use super::kernels::{
+    Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words, frame_pack_fields,
+};
+use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::error::PixlError;
+use crate::frame::FrameLayout;
+use crate::graph::nodes::pipeline::encode_file::OutputSignal;
 use crate::graph::{
     ImageValue, NodeKey, Pixels, PlaneRole, PlaneValue, Rect, RenderCache, Uid, Value, ValueType,
     under,
 };
 use crate::par;
+use crate::request::Dither;
 
 #[cfg(feature = "gpu")]
 use super::device as dev;
@@ -433,6 +438,52 @@ pub(crate) fn interleaved(
         tmp: None,
         flags: Some(&out),
         fields: FRAME_EGRESS.pack().u("f16", u32::from(half)).u("row", row),
+    })?;
+    direct.submit()?;
+    Ok(out)
+}
+
+/// `image`, on `session`'s device or the CPU, as a display's picture: the
+/// bytes `EncodeFrame`'s kernel makes of it by `signal` in `layout`, one plane
+/// whose lines are `stride` bytes apart, on the device.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) fn displayed(
+    session: &Arc<GpuSession>,
+    image: &Arc<ImageValue>,
+    (layout, stride): (&FrameLayout, u32),
+    signal: &OutputSignal,
+    dither: Dither,
+) -> Result<Arc<GpuBuffer>, PixlError> {
+    let rect = image.rect;
+    let mut packing = layout.packing(rect.width, rect.height);
+    for plane in packing.to.planes.as_chunks_mut::<4>().0 {
+        plane[1] = stride;
+    }
+    packing.bytes = u64::from(stride) * u64::from(rect.height);
+    let fields = frame_pack_fields(
+        (layout, &packing),
+        (image.channels, &image.colour),
+        signal,
+        dither,
+    )?
+    .map_err(|why| PixlError::invalid("signal", why))?;
+    let mut direct = Direct::new(session)?;
+    let from = direct.picture(image)?;
+    let words = packing.bytes.div_ceil(4);
+    let out = direct.zeroed(words)?;
+    // The picture's shape, on a buffer the kernel does not write.
+    let spare = Resident {
+        buffer: direct.zeroed(1)?,
+        shape: from.shape,
+    };
+    direct.run(Run {
+        spec: &FRAME_PACK,
+        threads: words as u32,
+        dst: &spare,
+        sources: [Some(&from), None, None],
+        tmp: None,
+        flags: Some(&out),
+        fields,
     })?;
     direct.submit()?;
     Ok(out)

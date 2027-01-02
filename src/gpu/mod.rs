@@ -31,6 +31,7 @@ pub(crate) mod effects;
 pub mod exec;
 pub(crate) mod frame;
 pub(crate) mod grading;
+pub mod host;
 pub(crate) mod kernels;
 mod laplacian;
 pub(crate) mod lens;
@@ -180,11 +181,14 @@ impl GpuSession {
 
 #[cfg(feature = "gpu")]
 fn open_session(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
+    device::open(spec, next_id())
+}
+
+/// The next session's [`GpuSession::id`].
+#[cfg(feature = "gpu")]
+fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    device::open(
-        spec,
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    )
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(not(feature = "gpu"))]

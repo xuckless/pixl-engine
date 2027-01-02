@@ -158,10 +158,11 @@ pub use dng::lens::{DngLensSuggestion, dng_lens_correction};
 pub use error::PixlError;
 pub use expand::expand_canvas_edits;
 pub use framing::framing_crop;
+pub use gpu::host::VulkanDevice;
 pub use gpu::parity::{OutputParity, ParityReport, parity};
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 pub use gpu::texture::DmaBuf;
-pub use gpu::texture::{GpuTexture, GpuTextureSpec};
+pub use gpu::texture::{GpuTexel, GpuTexture, GpuTextureSpec, TextureSignal};
 pub use gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
 pub use gpu::{GpuFrame, GpuFrameSpec, GpuSample};
 pub use graph::lower::convert::{ConvertGraphReport, Written};

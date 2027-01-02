@@ -107,9 +107,13 @@ impl Pipelines {
         make: impl FnOnce() -> Result<T, PixlError>,
     ) -> Result<&'a T, PixlError> {
         slot.get_or_init(|| {
+            // Both kinds a pipeline's making raises, so that neither reaches a
+            // host's handler.
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
             let made = make();
-            if let Some(e) = pollster::block_on(scope.pop()) {
+            let first = pollster::block_on(internal.pop());
+            if let Some(e) = first.or(pollster::block_on(scope.pop())) {
                 return Err(e.to_string());
             }
             if let Some(m) = &self.mirror {

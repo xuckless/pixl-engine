@@ -1419,22 +1419,53 @@ errors 14 to 60 times smaller where it is used) and pinned PPG's choices with
 `opaque` (item 83). Vulkan has not run on Windows, nor either on a phone.
 
 **A platform's textures** (`gpu/texture.rs`, F10). `GpuTexture` is a caller's
-RGBA texture, f16 or f32, linear PixlRGB with straight alpha, on the session's
-device: `from_metal` takes an `id<MTLTexture>` made on
+texture on the session's device, of `GpuTexel` F16 or F32 (RGBA) or Rgba8 or
+Bgra8: `from_metal` takes an `id<MTLTexture>` made on
 `GpuSession::metal_device()` (a `CVMetalTexture` or one over an `IOSurface`
 included), `from_dma_buf` a one-plane DMA-BUF on Linux, `from_d3d11` a legacy
 shared handle on Windows. All three are `unsafe`: the engine can check a Metal
-texture's device, size and format, and nothing of the other two.
+texture's device, size and format, and nothing of the other two. A session on
+the host's own `wgpu` device takes its `wgpu::Texture` with `of_wgpu` (usage
+`COPY_DST`).
 
-- `frame()` makes a `GpuFrame` for a `GpuFrameRead`; `write(&image)` puts a
-  render's output into the texture. **One copy each way, on the device**: the
+- `frame()` makes a `GpuFrame` for a `GpuFrameRead` (floats only); `write(&image)`
+  puts a render's output into the texture, linear PixlRGB with straight alpha
+  (floats only). **One copy each way, on the device**: the
   kernels read and write buffers. Nothing passes through the CPU when the image
   was left on the device (`GpuTarget::device_outputs`).
 - Both wait for the device, so on return the texture is the caller's again, in
   the layout it came in (Vulkan's `GENERAL`). The caller's own work on it must
   be finished before each call: no fence, semaphore or shared event is taken.
-- Not taken: 8- and 10-bit formats, YUV planes, texture arrays, NT handles and
+- `write_at(&image, &TextureSignal)` writes the picture at its own rectangle's
+  place (texel (0, 0) is canvas (0, 0)) and leaves the rest of the texture as it
+  was. `Working` is `write`'s samples; `Display { signal, dither }` is the
+  display's picture: `EncodeFrame`'s signals (`f16` extended linear among them),
+  alpha premultiplied after the coding. PQ, HLG and profile moves through Little
+  CMS are refused by `signal`. One rounding, to the texture's sample.
+- Not taken: 10-bit formats, YUV planes, texture arrays, NT handles and
   Android's `AHardwareBuffer` (wgpu has no import for it).
+
+**The host's device** (`gpu/host.rs`). `GpuSession::on_device(&device, &queue)`
+is a session on a `wgpu` device and queue the host owns (Metal or Vulkan, with
+at least WebGPU's default limits; what is missing is refused by
+`device.limits.<name>`). `on_metal` takes an `id<MTLDevice>` and
+`id<MTLCommandQueue>`, `on_vulkan` a `VulkanDevice`: both `unsafe`, and what the
+host promises is on each. PIXL sets the device's lost callback and uncaptured
+error handler only on a device it makes: on a host's it pushes error scopes
+round its own work and pops them, and reports a lost device by asking it. The
+host submits nothing to the queue from another thread while a render runs where
+its API demands that (`VkQueue`), and PIXL's wait for its work waits for the
+host's too. `examples/window.rs` draws on a handed device.
+
+**Only what changed** (`plan/changed.rs`). `changed_rect(&before, &after)` is
+the rectangle outside which every output shows what it showed: both requests
+are planned, a node is the same where its payload, what it names and what it
+reads are, a difference is carried forward through each node's `reaches`, and a
+changed node marks no more than `Op::ink` says. A layer put on or taken off a
+composite is where it marks. What cannot be known (another scale, span or
+placement, a node that measures what it sees, a pinned node) is the whole.
+The host renders `after` with that `roi` and `write_at`s it over the last
+frame.
 
 **The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,

@@ -38,8 +38,10 @@ profile) cross as arrays of numbers: name a file instead.
 `PIXL_ABI_VERSION`, which `pixl_abi_version` answers for the linked library
 (`pixl_version` answers its release). Within 0.x a removal or a change raises the
 number; from 1.0 nothing is removed or changed. An addition raises nothing, nor
-does growth at the end of a struct that starts with `size`. `pixl_frame_source` still takes one size only:
-the release that grows `PixlFrameSource` must accept the old one too.
+does growth at the end of a struct that starts with `size`. `pixl_frame_source`
+takes the struct with or without `described`, and a later growth keeps both.
+A source that sets `described` is asked what its frames are
+(`FrameProvider::describes`) by the planes' descriptors alone.
 
 Two committed files describe it, and wrappers in other languages are generated
 from them:
@@ -147,6 +149,15 @@ Names in brackets are optional. `resources` stands for `stills/<key>`,
 | `bounce` | `from`, `frames` | `program` (used up), [`cancel`] | `sound` |
 
 A measurement or an analysis is a node, and its report an output of a `render`.
+
+### A device the host owns
+
+`pixl_gpu_from_metal` (Apple) and `pixl_gpu_from_vulkan` (elsewhere) make the
+`gpu` object from the host's own handles rather than from `gpu`'s spec; the
+header states what the host promises for as long as that object, and anything
+made on it, lives. A picture drawn into a `textures/<name>` there is the
+working space's samples, whole: the display write and `changed_rect` are Rust's
+only.
 
 ### `render`
 
