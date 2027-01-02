@@ -17,6 +17,7 @@ use std::time::Instant;
 
 mod changed;
 mod measured;
+mod moved;
 
 pub use changed::changed_rect;
 
@@ -506,6 +507,8 @@ pub(crate) struct Run<'r> {
     transfers: Vec<Transfer>,
     /// Set by the walk that has a `roi`, which is the render's own.
     region: Option<RegionReport>,
+    /// Set while the walks make the strips of a moved picture.
+    moving: bool,
 }
 
 fn node_field(uid: Uid) -> String {
@@ -762,6 +765,7 @@ impl<'r> Run<'r> {
             reports: Vec::new(),
             transfers: Vec::new(),
             region: None,
+            moving: false,
         })
     }
 
@@ -2049,6 +2053,43 @@ impl<'r> Run<'r> {
             keys.push(key);
             full_keys.push(full);
         }
+        // One picture left on the device with every node under it true of a
+        // region, on the session's exact path: a scroll of it starts from the
+        // last view (`moved`), and this one is left for the next.
+        let view = match (cache, target, wanted.as_slice(), kept) {
+            (Some(_), Some(t), &[n], &[true]) if !self.moving => {
+                let exact = order.iter().zip(&stood).all(|(i, s)| {
+                    i.op.exact() && s.pinned.is_none() && [0, t.session.id].contains(&s.device_id)
+                });
+                let picture = order[n].op.output() == ValueType::Image && on_gpu(n);
+                (exact && picture).then(|| {
+                    let view = moved::View {
+                        at: NodeKey::view(order[n].at.0, t.session.id),
+                        of: stills[n],
+                        output: keys[n],
+                    };
+                    (view, n, t)
+                })
+            }
+            _ => None,
+        };
+        if let (Some((view, n, t)), Some(c)) = (&view, cache)
+            && hits[*n].is_none()
+            && let Some(asked) = rect[*n]
+            && let Some(start) = view.start(c, &t.session, asked)
+        {
+            let of = &order[*n];
+            let (slot, said) = self.moved(targets, kept, (of.at, of.kind), asked, start)?;
+            c.put(view.output, &slot, Verdict::Passed, said.clone());
+            view.leave(c);
+            return Ok(vec![Done {
+                slot,
+                key: view.output,
+                varies: stood[*n].varies,
+                scales: stood[*n].scales,
+                said,
+            }]);
+        }
         // Whose value is still read, from the wanted outputs back. A composite
         // that is made, and whose `over` hides its `under`
         // (`Composite::covers`), does not read it: what lies only under it is
@@ -2773,6 +2814,8 @@ impl<'r> Run<'r> {
                     // A step of a pass is no value to keep, nor a stamp, nor
                     // what is not made.
                     let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
+                    // Nor is a strip of a moved picture.
+                    keep &= !(self.moving && wanted.contains(&n));
                     // The source's picture at its own size, made here to keep.
                     let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
@@ -3308,6 +3351,10 @@ impl<'r> Run<'r> {
                 }
             }
             self.transfers.append(&mut x.transfers);
+        }
+        // Past the checks: the next view may start from this one.
+        if let (Some((view, ..)), Some(c)) = (view, cache) {
+            view.leave(c);
         }
         Ok(out)
     }

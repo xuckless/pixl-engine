@@ -10297,3 +10297,157 @@ fn shapes_hold_parity_and_a_cached_pan_is_an_uncached_one() {
         assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "pan {step}");
     }
 }
+
+/// With a cache, a picture left on the device starts from the last view of it:
+/// scrolled down, up, sideways, diagonally, further than a screen and shrunk,
+/// every view is the very bits of one rendered with no cache, and says what of
+/// it was made. An edit between two views draws it all, and a picture handed
+/// out is never written again.
+#[test]
+fn a_scrolled_page_starts_from_the_last_view() {
+    use pixl_engine::graph::nodes::boxes::{BoxShape, Boxes};
+    let Some(s) = open() else { return };
+    let placed = picture(4, 0.4);
+    let font = Arc::new(
+        FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font"),
+    );
+    // A ground, boxes on it, a line of text filled, and a picture placed.
+    let page = |red: f32| {
+        let solid = NodeKind::Solid(solid::Solid {
+            rect: Rect::new(0, 0, PW, PH),
+            rgb: [0.2, 0.3, 0.4],
+            alpha: 1.0,
+            colour: sdr(),
+        });
+        let boxes = NodeKind::Boxes(Boxes {
+            width: PW,
+            height: PH,
+            boxes: (0..6)
+                .map(|k| BoxShape {
+                    rect: [4.5 + 11.0 * f64::from(k), 3.25 + 9.0 * f64::from(k), 30.0, 7.5],
+                    radii: [3.0; 4],
+                    fill: Some([red, 0.1, 0.3, 0.6]),
+                    border: None,
+                    shadow: None,
+                })
+                .collect(),
+        });
+        let run = NodeKind::GlyphRun(glyph_run::GlyphRun {
+            glyphs: (0..12)
+                .map(|k| glyph_run::RunGlyph {
+                    font: "colour".into(),
+                    glyph_id: 1 + k % 2,
+                    origin: [3.3 + 7.5 * k as f32, 14.4 + 3.5 * k as f32],
+                    size_px: 11.0,
+                    rotation_radians: 0.0,
+                })
+                .collect(),
+        });
+        let fill = NodeKind::VectorFill(vector_fill::VectorFill {
+            canvas: [PW, PH],
+            paint: VectorPaint::Solid([0.9, 0.6, 0.1]),
+        });
+        let source = NodeKind::PixelSource(PixelSource {
+            key: "a".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::Straight,
+        });
+        let transform = NodeKind::Transform3(transform3::Transform3 {
+            translate: [30.25, 20.5, 0.0],
+            rotate: [0.0, 0.0, 9.0],
+            scale: [0.5, 0.5, 1.0],
+            anchor: [0.0; 3],
+        });
+        let place = NodeKind::Place(place::Place {
+            resampler: Resampler::Bilinear,
+        });
+        let lay = |id, under, over| {
+            let kind = NodeKind::Composite(composite::Composite {
+                blend: Blend::NORMAL,
+                opacity: 0.8,
+            });
+            node(id, kind, &[("under", under), ("over", over)])
+        };
+        let outlines = NodeKind::GlyphOutlines(glyph_outlines::GlyphOutlines {});
+        graph(
+            vec![
+                node(1, solid, &[]),
+                node(2, boxes, &[("under", 1)]),
+                node(3, run, &[]),
+                node(4, outlines, &[("glyphs", 3)]),
+                node(5, fill, &[("geometry", 4)]),
+                lay(6, 2, 5),
+                node(7, source, &[]),
+                node(8, transform, &[]),
+                node(10, place, &[("image", 7), ("transform", 8)]),
+                lay(9, 6, 10),
+            ],
+            9,
+        )
+    };
+    let on = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: vec!["out".into()],
+        fast: Vec::new(),
+    });
+    let view = |red: f32, roi: Rect, cache: Option<&Arc<RenderCache>>| {
+        let mut req = request_at(page(red), on.clone(), Time::ZERO);
+        req.roi = Some(roi);
+        req.cache = cache.cloned();
+        req.resources.pixels.insert("a".into(), placed.clone());
+        req.resources.fonts.insert("colour".into(), font.clone());
+        pixl_engine::graph::render(req).expect("renders")
+    };
+    let bits = |image: &ImageValue| -> Vec<u32> {
+        let planes = [Some(&image.rgb), image.alpha.as_ref()];
+        planes
+            .into_iter()
+            .flatten()
+            .flat_map(|p| {
+                let Pixels::Gpu(g) = p else {
+                    panic!("left on the device");
+                };
+                g.read_back().expect("read back")
+            })
+            .map(f32::to_bits)
+            .collect()
+    };
+    let image = |r: &pixl_engine::graph::RenderReport| {
+        let Value::Image(image) = &r.outputs[0].1 else {
+            panic!("an image");
+        };
+        image.clone()
+    };
+    let screen = |x, y| Rect::new(x, y, 40, 24);
+    let views = [
+        (0.8, screen(8, 8), None),
+        (0.8, screen(8, 15), Some("moved: 7 rows made")),
+        (0.8, screen(8, 8), Some("moved: 7 rows made")),
+        (0.8, screen(13, 8), Some("moved: 5 columns made")),
+        (0.8, screen(16, 12), Some("moved: 4 rows and 3 columns made")),
+        // Further than a screen: nothing of the last view is in it.
+        (0.8, screen(16, 37), None),
+        (0.8, Rect::new(18, 39, 30, 16), Some("moved: 0 rows made")),
+        // An edit.
+        (0.3, Rect::new(18, 36, 30, 16), None),
+        (0.3, Rect::new(18, 33, 30, 16), Some("moved: 3 rows made")),
+    ];
+    let cache = RenderCache::new(1 << 26);
+    let mut handed = Vec::new();
+    for (k, (red, roi, want)) in views.into_iter().enumerate() {
+        let report = view(red, roi, Some(&cache));
+        let of: Vec<_> = report.nodes.iter().filter(|n| n.uid == Uid(9)).collect();
+        assert_eq!(of.len(), 1, "view {k}");
+        let said = of[0].detail.as_deref().filter(|d| d.starts_with("moved:"));
+        assert_eq!(said, want, "view {k}");
+        let got = image(&report);
+        assert_eq!(got.rect, roi, "view {k}");
+        let fresh = bits(&image(&view(red, roi, None)));
+        assert!(bits(&got) == fresh, "view {k}");
+        handed.push((got, fresh));
+    }
+    for (k, (got, fresh)) in handed.iter().enumerate() {
+        assert!(bits(got) == *fresh, "view {k} was written over");
+    }
+}
