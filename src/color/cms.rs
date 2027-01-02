@@ -2802,6 +2802,24 @@ fn analytic_egress(a: &Analytic, src: &[f32], depth: Depth, out: &mut [u8], thre
         Depth::Eight => {
             let steps = Steps::of(a.encode);
             let steps = &steps;
+            // From linear light, as most pictures come: the matrix alone.
+            if let (Curve::Gamma { g: 1.0, .. }, Stage::Joined(Some(m))) = (a.decode, &a.matrix) {
+                return par::for_each_run(out, 3, threads, |first, run| {
+                    let src = src[first * 3..].as_chunks::<3>().0;
+                    for (px, s) in run.as_chunks_mut::<3>().0.iter_mut().zip(src) {
+                        let v = s.map(f64::from);
+                        let held = |v: &f64| *v > lcms::MINUS_INF && *v <= lcms::PLUS_INF;
+                        let to = if v.iter().all(held) {
+                            m.map(|row| (v[0] * row[0] + v[1] * row[1] + v[2] * row[2]) as f32)
+                        } else {
+                            let mut to = *s;
+                            a.to_matrix(&mut to);
+                            to
+                        };
+                        *px = to.map(|v| steps.code(v));
+                    }
+                });
+            }
             par::for_each_run(out, ch, threads, |first, run| {
                 let src = &src[first * ch..];
                 let mut m = [0f32; 3];
@@ -2855,8 +2873,9 @@ fn code8(curve: Curve, m: f32) -> u8 {
 
 /// [`code8`] as the 255 inputs at which it steps up, found once per egress
 /// by bisection over `f32` bit patterns with `code8` itself; a sample's code
-/// is then how many steps lie at or below it — eight comparisons instead of a
-/// `pow`.
+/// is then how many steps lie at or below it: those below the inputs that share
+/// its sign, exponent and first [`STEP_BITS`] bits, from a table, and one
+/// comparison or two instead of a `pow`.
 ///
 /// Exact because `code8` is non-decreasing inside the curve's domain: every
 /// stage is (the curves' `pow` runs on inputs that are distinct `f32`s, whose
@@ -2869,37 +2888,64 @@ fn code8(curve: Curve, m: f32) -> u8 {
 /// every input within 4096 `f32`s of every step.
 struct Steps {
     curve: Curve,
-    up: Vec<f32>,
+    /// The steps, and an infinity that no input in the domain reaches.
+    up: [f32; 256],
+    /// From the first step's run of inputs on, how many steps lie at or below
+    /// each run's first input.
+    runs: Vec<u8>,
+}
+
+/// The bits of an input's fraction that say which run it is in. No run of
+/// seven holds many steps, and the table of a curve is under 4 KB.
+const STEP_BITS: u32 = 7;
+
+fn step_run(m: f32) -> usize {
+    (m.to_bits() >> (f32::MANTISSA_DIGITS - 1 - STEP_BITS)) as usize
 }
 
 impl Steps {
     fn of(curve: Curve) -> Steps {
         // code8(0) is 0 and code8(PLUS_INF) is 255 for every curve here.
         let top = (lcms::PLUS_INF as f32).to_bits();
-        let up = (1..=255u8)
-            .map(|k| {
-                let (mut lo, mut hi) = (0u32, top);
-                while lo + 1 < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if code8(curve, f32::from_bits(mid)) >= k {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
+        let up = std::array::from_fn(|k| {
+            if k == 255 {
+                return f32::INFINITY;
+            }
+            let k = k as u8 + 1;
+            let (mut lo, mut hi) = (0u32, top);
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if code8(curve, f32::from_bits(mid)) >= k {
+                    hi = mid;
+                } else {
+                    lo = mid;
                 }
-                f32::from_bits(hi)
+            }
+            f32::from_bits(hi)
+        });
+        let runs = (step_run(up[0])..=step_run(up[254]))
+            .map(|run| {
+                let first = f32::from_bits((run as u32) << (f32::MANTISSA_DIGITS - 1 - STEP_BITS));
+                up.partition_point(|&t| t <= first) as u8
             })
             .collect();
-        Steps { curve, up }
+        Steps { curve, up, runs }
     }
 
     #[inline]
     fn code(&self, m: f32) -> u8 {
+        if m >= self.up[0] && m < self.up[254] {
+            let mut code = self.runs[step_run(m) - step_run(self.up[0])];
+            while m >= self.up[usize::from(code)] {
+                code += 1;
+            }
+            return code;
+        }
         let r = m as f64;
         if !(r > lcms::MINUS_INF && r <= lcms::PLUS_INF) {
             return code8(self.curve, m);
         }
-        self.up.partition_point(|&t| t <= m) as u8
+        if m < self.up[0] { 0 } else { 255 }
     }
 }
 
