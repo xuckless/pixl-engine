@@ -139,7 +139,11 @@ pub trait Op: Send + Sync {
   `nodes::transform3::{IDENTITY, mul, inv3, inv_affine}`; the sampler is
   `crate::warp::warp` (per-pixel inverse map, taps widened where it
   minifies), used by `Place` with a one-pixel transparent border so the
-  warp's edge clamp reads alpha 0.
+  warp's edge clamp reads alpha 0. Where `Place`'s map keeps its axes (a
+  scale, a flip, a shift or a quarter turn, with no perspective) the taps and
+  weights are made once a column and once a row, and a source row summed under
+  the columns' taps is kept while it is read: the same sums in the same order,
+  so the same bits.
 
 ## Builders
 

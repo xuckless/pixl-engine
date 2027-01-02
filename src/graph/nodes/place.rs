@@ -30,7 +30,7 @@ use crate::graph::{
 use crate::par;
 use crate::request::Resampler;
 use crate::time::Rational;
-use crate::warp::{self, Sample, WarpSource};
+use crate::warp::{self, Axes, Sample, WarpSource};
 
 /// A picture moved by a Transform into the canvas, seen through an optional camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,7 +130,20 @@ impl PlaneMap {
             return ImageValue::cut(img, out);
         }
         let back = self.inverse()?;
-        warp_image(img, out, resampler, threads, move |x, y| back.at(x, y))
+        match (back.axes(), warp::support_of(resampler)) {
+            (Some(axes), Some(support)) => {
+                resampled(img, out, threads, |source, alpha, from| {
+                    let (xs, ys) = back.tables(axes, out, from);
+                    let kernel = (resampler, support);
+                    let (rgb, a) =
+                        warp::warp_axes(source, alpha, kernel, threads, axes, &xs, &ys);
+                    (rgb, Some(a))
+                })
+            }
+            (None, _) | (_, None) => {
+                warp_image(img, out, resampler, threads, move |x, y| back.at(x, y))
+            }
+        }
     }
 
     /// The map turned round, as [`Self::place`] samples through it.
@@ -181,6 +194,43 @@ impl Inverse {
                 }
             }
             None => far_point,
+        }
+    }
+
+    /// Where each source axis moves along one output axis alone, which. Only
+    /// exact zeros say so: then a source coordinate and its minification are
+    /// the same numbers all along the other output axis (a zero times a
+    /// coordinate adds nothing), so one of each stands for a column or a row.
+    pub(crate) fn axes(&self) -> Option<Axes> {
+        let m = &self.inv;
+        let affine = m[6] == 0.0 && m[7] == 0.0 && m.iter().all(|v| v.is_finite());
+        let level = self.depth[0] == 0.0
+            && self.depth[1] == 0.0
+            && (self.clip.0..=self.clip.1).contains(&self.depth[2]);
+        if !(affine && level) {
+            None
+        } else if m[1] == 0.0 && m[3] == 0.0 {
+            Some(Axes::Straight)
+        } else if m[0] == 0.0 && m[4] == 0.0 {
+            Some(Axes::Crossed)
+        } else {
+            None
+        }
+    }
+
+    /// [`warp::warp_axes`]'s two tables for `out`: each source axis's point,
+    /// from `from`, and minification, at each pixel of the output axis it
+    /// moves along — [`Self::at`]'s own numbers.
+    #[expect(clippy::type_complexity)]
+    fn tables(&self, axes: Axes, out: Rect, from: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+        let first = (out.x as f64 + 0.5, out.y as f64 + 0.5);
+        let across = (0..out.width).map(|i| self.at(out.x as f64 + f64::from(i) + 0.5, first.1));
+        let down = (0..out.height).map(|j| self.at(first.0, out.y as f64 + f64::from(j) + 0.5));
+        let x = |(p, scale): ((f64, f64), (f64, f64))| (p.0 - from.0, scale.0);
+        let y = |(p, scale): ((f64, f64), (f64, f64))| (p.1 - from.1, scale.1);
+        match axes {
+            Axes::Straight => (across.map(x).collect(), down.map(y).collect()),
+            Axes::Crossed => (down.map(x).collect(), across.map(y).collect()),
         }
     }
 }
@@ -349,25 +399,37 @@ pub(crate) fn warp_image(
     threads: &crate::par::Threads,
     map: impl Fn(f64, f64) -> ((f64, f64), (f64, f64)) + Sync,
 ) -> Result<Arc<ImageValue>, PixlError> {
+    let map = &map;
+    resampled(img, out, threads, |source, _, (ox, oy)| {
+        warp::warp(source, (out.width, out.height), resampler, threads, || {
+            move |i: u32, j: u32| {
+                let (x, y) = (
+                    out.x as f64 + f64::from(i) + 0.5,
+                    out.y as f64 + f64::from(j) + 0.5,
+                );
+                let ((u, v), scale) = map(x, y);
+                let at = (u - ox, v - oy);
+                Sample {
+                    at: [at; 3],
+                    scale: [scale; 3],
+                }
+            }
+        })
+    })
+}
+
+/// `out` of `img` as `run` samples it: from `img` premultiplied in its border,
+/// that buffer's alpha, and the source point its first sample stands at.
+fn resampled(
+    img: &Arc<ImageValue>,
+    out: Rect,
+    threads: &crate::par::Threads,
+    run: impl FnOnce(&WarpSource, &[f32], (f64, f64)) -> (Vec<f32>, Option<Vec<f32>>),
+) -> Result<Arc<ImageValue>, PixlError> {
     let r = img.rect;
     let bordered = Bordered::new(img, r, threads)?;
-    let source = bordered.source();
-    let (ox, oy) = ((r.x - 1) as f64, (r.y - 1) as f64);
-    let map = &map;
-    let (rgb, alpha) = warp::warp(&source, (out.width, out.height), resampler, threads, || {
-        move |i: u32, j: u32| {
-            let (x, y) = (
-                out.x as f64 + f64::from(i) + 0.5,
-                out.y as f64 + f64::from(j) + 0.5,
-            );
-            let ((u, v), scale) = map(x, y);
-            let at = (u - ox, v - oy);
-            Sample {
-                at: [at; 3],
-                scale: [scale; 3],
-            }
-        }
-    });
+    let from = ((r.x - 1) as f64, (r.y - 1) as f64);
+    let (rgb, alpha) = run(&bordered.source(), &bordered.alpha, from);
     Ok(Arc::new(
         ImageValue::new(
             out,
@@ -482,6 +544,90 @@ mod tests {
     use super::*;
     use crate::graph::{ColourState, Referred};
     use crate::par::Threads;
+
+    /// Scales, flips, shifts and quarter turns take the tables a column and a
+    /// row, and give the bits of the sampler that places its taps a pixel:
+    /// every kernel, grey and RGB, whole and a region, on 1 and 7 threads.
+    #[test]
+    fn a_map_that_keeps_its_axes_is_the_general_sampler() {
+        let colour = ColourState {
+            headroom_nits: None,
+            referred: Referred::Display,
+            unbounded: false,
+        };
+        let mut seed = 0x2545_F491_u32;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            f64::from(seed % 100_000) / 100_000.0
+        };
+        let bits = |p: &Pixels| -> Vec<u32> {
+            let samples = p.cpu().unwrap().iter();
+            samples.map(|v| v.to_bits()).collect()
+        };
+        let src = Rect::new(3, -2, 61, 47);
+        for case in 0..48 {
+            let channels = if case % 2 == 0 { 3u8 } else { 1 };
+            let rgb = (0..src.pixels() * usize::from(channels))
+                .map(|_| random() as f32)
+                .collect();
+            let alpha = (0..src.pixels()).map(|_| random() as f32).collect();
+            let img = Arc::new(ImageValue::new(
+                src,
+                channels,
+                Pixels::Cpu(rgb),
+                Some(Pixels::Cpu(alpha)),
+                colour,
+            ));
+            let mut side = || {
+                let flip = if random() < 0.5 { -1.0 } else { 1.0 };
+                flip * (0.15 + random() * 3.0)
+            };
+            let (a, b) = (side(), side());
+            let mut model = IDENTITY;
+            if case % 4 < 2 {
+                (model[0], model[5]) = (a, b);
+            } else {
+                (model[0], model[1], model[4], model[5]) = (0.0, a, b, 0.0);
+            }
+            (model[12], model[13]) = (random() * 40.0 - 20.0, random() * 40.0 - 20.0);
+            let map = PlaneMap::canvas(&model);
+            let back = map.inverse().unwrap();
+            assert!(back.axes().is_some(), "{model:?}");
+            let whole = map.extent(src).unwrap();
+            let region = Rect::new(
+                whole.x + i64::from(whole.width / 3),
+                whole.y + i64::from(whole.height / 4),
+                (whole.width / 2).max(1),
+                (whole.height / 2).max(1),
+            );
+            for resampler in [
+                Resampler::Nearest,
+                Resampler::Bilinear,
+                Resampler::CatmullRom,
+                Resampler::Lanczos3,
+            ] {
+                for out in [whole, region] {
+                    let want = warp_image(&img, out, resampler, &Threads::Scoped(1), |x, y| {
+                        back.at(x, y)
+                    })
+                    .unwrap();
+                    for threads in [1, 7] {
+                        let got = map
+                            .place(&img, out, resampler, &Threads::Scoped(threads))
+                            .unwrap();
+                        assert_eq!(bits(&got.rgb), bits(&want.rgb), "{model:?} {resampler:?}");
+                        assert_eq!(
+                            bits(got.alpha.as_ref().unwrap()),
+                            bits(want.alpha.as_ref().unwrap()),
+                            "{model:?} {resampler:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     /// A turned and moved picture, placed on several threads, is bit for bit
     /// what each pixel's own source point and scale give on one.

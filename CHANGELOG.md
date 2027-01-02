@@ -4,6 +4,9 @@
 
 ### New
 
+* **A placed picture is quicker on the CPU.** A `Place` that only scales,
+  flips, shifts or turns by quarters makes its resampling weights once a column
+  and a row, and sums each source row once. The same bits.
 * **`FastPath::ReducedStills`.** A `DecodeFile` JPEG shown under half its size
   is decoded at 1/2, 1/4 or 1/8 by its own reduced inverse DCT.
 * **Photographs on the card.** An 8-bit `Still` under a matrix or grey profile

@@ -23,6 +23,11 @@
 //!   bit for bit, so a rotation alone (for which `f` is 1) samples exactly as
 //!   it always has. `Nearest` is never widened: it is a point sample by name.
 //!
+//! **One axis to one axis.** Where each source axis moves along one output
+//! axis alone (scales, shifts, flips and quarter turns), the taps and weights
+//! are made once a column and once a row ([`warp_axes`]): the same sums in the
+//! same order, so the same bits.
+//!
 //! Every output pixel is computed from its own taps alone, so the result is
 //! the same whatever the thread count, and whatever rectangle of the output
 //! is asked for: a region of a warp is the full warp cut, sample for sample.
@@ -398,6 +403,219 @@ impl PointSampler {
     }
 }
 
+/// Which output axis each source axis moves along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Axes {
+    /// Source x along output x, source y along output y.
+    Straight,
+    /// Source x along output y, source y along output x: a quarter turn.
+    Crossed,
+}
+
+/// One source axis's taps at each place of the output axis it moves along,
+/// end to end, as indices into the source buffer.
+struct TapTable {
+    /// Where each place's taps begin, and where the last's end.
+    from: Vec<usize>,
+    index: Vec<usize>,
+    weight: Vec<f32>,
+}
+
+impl TapTable {
+    /// `points`: the source point and minification at each place. The buffer
+    /// holds `held` pixels of the canvas's `len` from `first` on.
+    fn new(
+        points: &[(f64, f64)],
+        (support, kernel): (usize, Resampler),
+        len: usize,
+        (first, held): (usize, usize),
+    ) -> TapTable {
+        let mut table = TapTable {
+            from: vec![0],
+            index: Vec::new(),
+            weight: Vec::new(),
+        };
+        let mut taps = AxisTaps::default();
+        for &(p, factor) in points {
+            taps.fill(p - 0.5, support, factor, len, kernel);
+            table
+                .index
+                .extend(taps.index.iter().map(|&i| i.saturating_sub(first).min(held - 1)));
+            table.weight.extend_from_slice(&taps.weight);
+            table.from.push(table.index.len());
+        }
+        table
+    }
+
+    fn at(&self, place: usize) -> (&[usize], &[f32]) {
+        let taps = self.from[place]..self.from[place + 1];
+        (&self.index[taps.clone()], &self.weight[taps])
+    }
+}
+
+/// One source row's sums under one set of x taps: `CH` colour channels, then
+/// alpha.
+#[inline]
+fn along_x<const CH: usize>(
+    (colour, alpha): (&[f32], &[f32]),
+    row: usize,
+    (index, weight): (&[usize], &[f32]),
+    out: &mut [f32],
+) {
+    let mut line = [0f32; CH];
+    for (&x, &wx) in index.iter().zip(weight) {
+        let v = &colour[(row + x) * CH..][..CH];
+        for c in 0..CH {
+            line[c] += wx * v[c];
+        }
+    }
+    let mut line_a = 0f32;
+    for (&x, &wx) in index.iter().zip(weight) {
+        line_a += wx * alpha[row + x];
+    }
+    out[..CH].copy_from_slice(&line);
+    out[CH] = line_a;
+}
+
+/// A pixel's gathered sums into its straight colour and alpha, as
+/// [`PointSampler::sample`] ends.
+#[inline]
+fn straightened(px: &mut [f32]) {
+    if let Some((alpha, colour)) = px.split_last_mut() {
+        for v in colour {
+            *v = if *alpha >= crate::resize::UNPREMULTIPLY_FLOOR {
+                *v / *alpha
+            } else {
+                0.0
+            };
+        }
+        *alpha = alpha.clamp(0.0, 1.0);
+    }
+}
+
+/// [`warp`] of a picture with alpha through a map that keeps its axes, by a
+/// kernel of `support`: `xs` is the source x point and minification at each
+/// place of the output axis source x moves along, `ys` the same for source y.
+/// Bit for bit what [`warp`] gives for the samples `(xs, ys)` name.
+///
+/// A source row summed under a column's x taps is the same for every output
+/// row that reads it, so it is summed once and kept while it is read.
+pub(crate) fn warp_axes(
+    src: &WarpSource,
+    alpha: &[f32],
+    (kernel, support): (Resampler, usize),
+    threads: &crate::par::Threads,
+    axes: Axes,
+    xs: &[(f64, f64)],
+    ys: &[(f64, f64)],
+) -> (Vec<f32>, Vec<f32>) {
+    let (rw, rh) = (src.rect.width as usize, src.rect.height as usize);
+    let (cw, chh) = (src.canvas.0 as usize, src.canvas.1 as usize);
+    let tx = TapTable::new(xs, (support, kernel), cw, (src.rect.x as usize, rw));
+    let ty = TapTable::new(ys, (support, kernel), chh, (src.rect.y as usize, rh));
+    let (width, height) = match axes {
+        Axes::Straight => (xs.len(), ys.len()),
+        Axes::Crossed => (ys.len(), xs.len()),
+    };
+    let unit = src.ch + 1;
+    let mut out = vec![0f32; width * height * unit];
+    if out.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let along = match src.ch {
+        1 => along_x::<1>,
+        _ => along_x::<3>,
+    };
+    let planes = (src.colour, alpha);
+    let stride = width * unit;
+    par::for_each_run_min(
+        &mut out,
+        stride,
+        par::min_rows(width),
+        threads,
+        |first, rows| match axes {
+            Axes::Straight => {
+                // The rows a pixel reads follow one another, no more of them
+                // than its taps: each has a slot of its own.
+                let slots = ty.from.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(1);
+                let mut held: Vec<Option<usize>> = vec![None; slots];
+                let mut lines = vec![0f32; slots * stride];
+                for (r, row) in rows.chunks_exact_mut(stride).enumerate() {
+                    let (iys, wys) = ty.at(first + r);
+                    for (&iy, &wy) in iys.iter().zip(wys) {
+                        let slot = iy % slots;
+                        let line = &mut lines[slot * stride..][..stride];
+                        if held[slot] != Some(iy) {
+                            for (i, px) in line.chunks_exact_mut(unit).enumerate() {
+                                along(planes, iy * rw, tx.at(i), px);
+                            }
+                            held[slot] = Some(iy);
+                        }
+                        for (acc, v) in row.iter_mut().zip(line.iter()) {
+                            *acc += wy * v;
+                        }
+                    }
+                    row.chunks_exact_mut(unit).for_each(straightened);
+                }
+            }
+            Axes::Crossed => {
+                // An output row has one set of x taps: every source row the
+                // columns read is summed under it.
+                let lo = ty.index.iter().copied().min().unwrap_or(0);
+                let hi = ty.index.iter().copied().max().unwrap_or(0);
+                let mut lines = vec![0f32; (hi - lo + 1) * unit];
+                for (r, row) in rows.chunks_exact_mut(stride).enumerate() {
+                    for (k, line) in lines.chunks_exact_mut(unit).enumerate() {
+                        along(planes, (lo + k) * rw, tx.at(first + r), line);
+                    }
+                    for (i, px) in row.chunks_exact_mut(unit).enumerate() {
+                        let (iys, wys) = ty.at(i);
+                        for (&iy, &wy) in iys.iter().zip(wys) {
+                            for (acc, v) in px.iter_mut().zip(&lines[(iy - lo) * unit..]) {
+                                *acc += wy * v;
+                            }
+                        }
+                        straightened(px);
+                    }
+                }
+            }
+        },
+    );
+    parted(&out, src.ch, threads)
+}
+
+/// A buffer of `ch` colour samples and an alpha a pixel as its two planes.
+fn parted(out: &[f32], ch: usize, threads: &crate::par::Threads) -> (Vec<f32>, Vec<f32>) {
+    let unit = ch + 1;
+    let n = out.len() / unit;
+    let mut colour = vec![0f32; n * ch];
+    par::for_each_run_min(
+        &mut colour,
+        ch,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            let from = out[first * unit..].chunks_exact(unit);
+            for (px, both) in run.chunks_exact_mut(ch).zip(from) {
+                px.copy_from_slice(&both[..ch]);
+            }
+        },
+    );
+    let mut alpha = vec![0f32; n];
+    par::for_each_run_min(
+        &mut alpha,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (a, both) in run.iter_mut().zip(out[first * unit..].chunks_exact(unit)) {
+                *a = both[ch];
+            }
+        },
+    );
+    (colour, alpha)
+}
+
 /// Warp `src` into an `out_w × out_h` buffer: output pixel `(i, j)` reads
 /// where its sampler says, with `kernel`. Returns the colour (straight, no
 /// longer premultiplied) and, when the source has alpha, the alpha.
@@ -448,32 +666,7 @@ where
     if !has_alpha {
         return (out, None);
     }
-    let n = out_w as usize * out_h as usize;
-    let mut colour = vec![0f32; n * ch];
-    par::for_each_run_min(
-        &mut colour,
-        ch,
-        par::MIN_UNITS_PER_RUN,
-        threads,
-        |first, run| {
-            let from = out[first * unit..].chunks_exact(unit);
-            for (px, both) in run.chunks_exact_mut(ch).zip(from) {
-                px.copy_from_slice(&both[..ch]);
-            }
-        },
-    );
-    let mut alpha = vec![0f32; n];
-    par::for_each_run_min(
-        &mut alpha,
-        1,
-        par::MIN_UNITS_PER_RUN,
-        threads,
-        |first, run| {
-            for (a, both) in run.iter_mut().zip(out[first * unit..].chunks_exact(unit)) {
-                *a = both[ch];
-            }
-        },
-    );
+    let (colour, alpha) = parted(&out, ch, threads);
     (colour, Some(alpha))
 }
 
