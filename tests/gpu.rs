@@ -3631,6 +3631,8 @@ fn a_shadow_maps_card_casters_are_the_tiles_own() {
             pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
             pose(11, [-1.2, -0.2, -4.8], [0.0, 30.0, 0.0]),
             pose(12, [0.3, 1.2, -4.0], [0.0, 0.0, 0.0]),
+            // The camera's.
+            pose(17, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
             mesh(5, box_of.clone(), solid.clone(), 1),
             mesh(
                 6,
@@ -3662,7 +3664,7 @@ fn a_shadow_maps_card_casters_are_the_tiles_own() {
                     "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
                     "far": "Infinite"}}, "depth_of_field": "Off",
                     "frame": {"x": 0, "y": 0, "width": 96, "height": 64}}})),
-                &[],
+                &[("transform", 17)],
             ),
             node(
                 10,
