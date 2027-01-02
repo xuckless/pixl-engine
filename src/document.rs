@@ -2559,8 +2559,19 @@ fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
     if c1 == p0 && c2 == p1 {
         return 1;
     }
-    let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
-    ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize
+    let half = |side: fn([f64; 2], [f64; 2]) -> f64| {
+        (side(p0, c1) + side(c1, c2) + side(c2, p1)) / 2.0
+    };
+    // The square root of the squares is within a few units in the last place of
+    // `dist`, and quicker: its count is `dist`'s but next to a whole number,
+    // and there (or where it is no number) `dist` is asked.
+    let near = half(|a, b| {
+        let [x, y] = [a[0] - b[0], a[1] - b[1]];
+        (x * x + y * y).sqrt()
+    });
+    let clear = (near - near.round()).abs() > near * 1e-12;
+    let half = if clear { near } else { half(dist) };
+    (half.ceil() as i64).clamp(1, 64) as usize
 }
 
 /// The most points [`flatten`] makes of a subpath.
@@ -3741,6 +3752,15 @@ fn carve_horizontal_seam(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cubic is cut into a chord for every two pixels of its control polygon,
+    /// rounded up: sides of 5, so on a whole number and beside one.
+    #[test]
+    fn a_curves_chords_are_half_its_polygon() {
+        let (a, b, c) = ([0.0, 0.0], [3.0, 4.0], [6.0, 8.0]);
+        assert_eq!(chords([a, b, c, [6.0, 8.0]]), 5);
+        assert_eq!(chords([a, b, c, [9.0, 12.0]]), 8);
+    }
 
     /// The field of a square with a square hole, against the boxes' own
     /// signed distances, from lists built for each height.
