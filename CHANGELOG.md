@@ -52,6 +52,13 @@
 * **`Shapes`:** many filled and stroked paths as one node, the picture of a
   `VectorFill`, `VectorStroke` and `Composite` of each; one run on the GPU, and an
   edit of one shape files only that shape again, and names and copies it alone (`Kept`).
+* **Breaking: what an SVG or PDF import's graph looks like.** Three or more plain
+  paints one after another are one `Shapes` node, not three nodes each; it is
+  named `first..last` and its items are the paths in paint order
+  (`docs/engine/import.md`). The same pixels, but for the rounding of an SVG fill
+  and stroke that shared a layer.
+* **A PDF page is read quicker:** a colour stated again is converted once, an ICC
+  space is read once, and no resource dictionary is copied for each operator.
 * **`Resources::empty()`**: resources with nothing under any key.
 * **Edges are the area covered.** A fill's or a stroke's coverage is the area of the pixel inside
   it, on the CPU and the GPU: hairlines and small text keep their weight wherever they lie, and an

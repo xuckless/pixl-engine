@@ -1205,3 +1205,27 @@ fn an_svg_filter_not_taken_is_listed() {
         assert_eq!(alpha(&drawn_svg(report), 8, 8), 1.0, "{body}");
     }
 }
+
+/// Three plain paints one after another are one `Shapes`, and a clip between
+/// them leaves the two on either side as nodes of their own.
+#[test]
+fn an_svg_run_of_paints_is_one_node() {
+    let square =
+        |x: u32| format!(r#"<rect x="{x}" y="2" width="4" height="4" fill="black"/>"#);
+    let (a, b, c) = (square(0), square(6), square(12));
+    let report = read_svg("0 0 20 20", &format!("{a}{b}{c}")).unwrap();
+    assert!(report.line.contains("3 paths in 1 Shapes"), "{}", report.line);
+    let runs = report.graph.nodes.iter().filter_map(|n| match &*n.kind {
+        NodeKind::Shapes(s) => Some(s.shapes.len()),
+        _ => None,
+    });
+    assert_eq!(runs.collect::<Vec<_>>(), [3]);
+    assert_alpha(
+        &drawn_svg(report),
+        &[(1, 3, 1.0), (5, 3, 0.0), (7, 3, 1.0), (13, 3, 1.0)],
+        "a run",
+    );
+    let cut = r##"<clipPath id="c"><rect width="20" height="20"/></clipPath><rect width="4" height="4" clip-path="url(#c)"/>"##;
+    let report = read_svg("0 0 20 20", &format!("{a}{b}{cut}{c}")).unwrap();
+    assert!(report.line.contains("0 paths in 0 Shapes"), "{}", report.line);
+}
