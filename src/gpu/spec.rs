@@ -1319,6 +1319,16 @@ pub(crate) static CUT: OpSpec = OpSpec {
     parity: ParityClass::Exact,
 };
 
+/// A held picture and the strips a scroll shows beside it, as one
+/// (`plan::moved`).
+pub(crate) static MOVED: OpSpec = OpSpec {
+    name: "moved",
+    template: Template::Pointwise,
+    body: include_str!("ops/moved.wgsl"),
+    fields: &[],
+    parity: ParityClass::Exact,
+};
+
 /// `Framing`'s orientation, and its crop when nothing warps.
 pub(crate) static TURN: OpSpec = OpSpec {
     name: "turn",
@@ -2689,8 +2699,9 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 82] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 83] = [
     &CUT,
+    &MOVED,
     &TURN,
     &SET_ALPHA,
     &SOLID,

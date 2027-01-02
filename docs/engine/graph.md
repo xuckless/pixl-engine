@@ -1715,6 +1715,22 @@ host submits nothing to the queue from another thread while a render runs where
 its API demands that (`VkQueue`), and PIXL's wait for its work waits for the
 host's too. `examples/window.rs` draws on a handed device.
 
+**A scrolled view** (`plan/moved.rs`). With a cache, a render of one picture
+left on the device starts from the last view of it: the same node at the same
+still key (its key but for rectangles: so the same graph, scale, time where it
+varies, and session). Where the asked rectangle B has at least half its pixels
+in the last one, A, what both show is copied on the device and only what B shows
+beside it is rendered, each strip as a region of its own: one strip, or two for a
+diagonal move, none where B lies in A. The bits are those of B rendered whole,
+by the region contract, so only where every node under the output is exact
+(`Op::exact`), none is pinned and no fast path is taken; and only for a single
+output. The node's report says "moved: N rows made" (or columns, or both). The
+NaN and infinity check covers the strips: what was copied had passed it. Each
+view is a buffer of its own, so a picture handed out is never written again. The
+cache holds one view a node, and a new view of the same picture drops the last
+one's. Each strip waits for the card as a render does, and plans the graph once
+more. The CPU renders a scrolled view whole, as ever.
+
 **Only what changed** (`plan/changed.rs`). `changed_rect(&before, &after)` is
 the rectangle outside which every output shows what it showed: both requests
 are planned, a node is the same where its payload, what it names and what it

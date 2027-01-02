@@ -21,7 +21,9 @@ use super::kernels::{
     Base, Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words,
     frame_pack_fields,
 };
-use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass, Template};
+use super::spec::{
+    CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, MOVED, PATHS, ParityClass, Template,
+};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::cancel::Cancel;
 use crate::error::PixlError;
@@ -416,6 +418,48 @@ impl Direct {
     pub(crate) fn submit(mut self) -> Result<(), PixlError> {
         self.rec.submit()
     }
+}
+
+/// The picture on `rect` of `held` where that lies and of `strips` where they
+/// do, which together cover it, in a buffer of its own. Submitted; nothing
+/// waits, and nothing is checked again.
+pub(crate) fn moved(
+    session: &Arc<GpuSession>,
+    held: &Resident,
+    strips: &[Resident],
+    rect: Rect,
+) -> Result<Resident, PixlError> {
+    let mut sources = [Some(held), None, None];
+    for (to, strip) in sources[1..].iter_mut().zip(strips) {
+        *to = Some(strip);
+    }
+    // An alpha plane where any of them has one.
+    let mut layout = held.shape.layout;
+    if let Layout::Image { alpha, .. } = &mut layout {
+        *alpha |= strips.iter().any(|s| s.shape.layout.has_alpha());
+    }
+    if strips
+        .iter()
+        .any(|s| s.shape.layout.channels() != layout.channels())
+    {
+        return Err(PixlError::invariant(
+            "moved",
+            "a strip of other channels than the picture held",
+        ));
+    }
+    let mut direct = Direct::new(session)?;
+    let out = direct.value(Shape { rect, layout }, "moved")?;
+    direct.run(Run {
+        spec: &MOVED,
+        threads: rect.pixels() as u32,
+        dst: &out,
+        sources,
+        tmp: None,
+        flags: None,
+        fields: MOVED.pack(),
+    })?;
+    direct.submit()?;
+    Ok(out)
 }
 
 /// `image`, on `session`'s device or the CPU, as interleaved RGBA of f16 or

@@ -130,6 +130,19 @@ impl NodeKey {
         )
     }
 
+    /// The key node `uid`'s last view on device `device` is kept under
+    /// (`plan::moved`).
+    pub(crate) fn view(uid: Uid, device: u64) -> NodeKey {
+        NodeKey(
+            Sha256::new()
+                .chain_update(b"last view")
+                .chain_update(uid.0.to_le_bytes())
+                .chain_update(device.to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The key a pinned value stands under: its node and the pin's serial,
     /// so a re-pin invalidates everything computed from the old value.
     fn pinned(uid: Uid, serial: u64) -> NodeKey {
@@ -498,6 +511,16 @@ impl RenderCache {
         g.ages[class].insert(tick, key);
         g.of[class] += bytes;
         g.shrink(self.budget);
+    }
+
+    /// Drop the entry under `key`, if there is one.
+    pub(crate) fn remove(&self, key: &NodeKey) {
+        let mut g = self.lock();
+        if let Some(e) = g.map.remove(key) {
+            let class = e.value.class();
+            g.of[class] -= e.bytes;
+            g.ages[class].remove(&e.used_at);
+        }
     }
 
     /// Evict until `bytes` more would fit the budget.
