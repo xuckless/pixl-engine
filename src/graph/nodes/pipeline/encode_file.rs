@@ -25,6 +25,7 @@ use crate::color::{
     ColourSpaceRef, GamutMap, HdrLimit, RenderingIntent, cms, dither, hdr, pixlrgb,
 };
 use crate::error::PixlError;
+use crate::graph::nodes::pixel_source::SignalRange;
 use crate::graph::{
     Arity, ColourState, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value,
     ValueType,
@@ -368,6 +369,36 @@ fn grey_p3(field: &str) -> PixlError {
         &format!("{field}.space"),
         "Display P3 describes colour pixels — use LinearSpace::PixlRgb for grey",
     )
+}
+
+/// The way out of a colour picture straight into a frame's 8-bit codes of
+/// `range`, where [`egress`] would clip, move it by a matrix and a curve and
+/// round; `None` for every other. Refused as [`egress`] refuses the signal.
+pub(crate) fn code_way(
+    img: &ImageValue,
+    signal: &OutputSignal,
+    range: SignalRange,
+    names: (&str, &str),
+) -> Result<Option<cms::FrameCodes>, PixlError> {
+    let OutputSignal::Sdr(sdr) = signal else {
+        return Ok(None);
+    };
+    if img.channels != 3 || sdr.gamut != GamutMap::Clip {
+        return Ok(None);
+    }
+    let (space, built_in) = sdr_space(sdr, &img.colour, false, None, Depth::F32, names)?;
+    if !built_in {
+        return Ok(None);
+    }
+    let dst = cms::profile_for(&space)?;
+    let way = cms::SpaceMove::into_space(
+        Some(&space),
+        &dst,
+        img.channels,
+        sdr.intent,
+        sdr.black_point_compensation,
+    )?;
+    Ok(way.frame_codes(range))
 }
 
 /// The egress: `img`'s colour samples at `depth` and the description of

@@ -14,6 +14,10 @@
   markers eight bytes at a time.
 * **`FastPath::ReducedStills`.** A `DecodeFile` JPEG shown under half its size
   is decoded at 1/2, 1/4 or 1/8 by its own reduced inverse DCT.
+* **A page is encoded for a screen in a fraction of the time on the CPU.** An
+  interleaved 8-bit `EncodeFrame` with no dither, of an SDR signal that is a
+  matrix and a curve, reads each code from a table and writes the frame in one
+  pass. An 8-bit file's tables are made once a process. The same bytes.
 * **Photographs on the card.** An 8-bit `Still` under a matrix or grey profile
   (a PDF page's JPEGs) now runs on the GPU: its codes go up as they are held and
   are read through the CPU's own tables and matrix there. A profile's tables are

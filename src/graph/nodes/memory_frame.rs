@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::encode_file::{OutputSignal, egress};
+use super::pipeline::encode_file::{OutputSignal, code_way, egress};
 use super::pipeline::{asked, cut_to, image_in, stated_colour};
 use super::pixel_source::{PixelAlpha, PixelSource, raise};
 use crate::color::apply::samples_to_f32;
 use crate::error::PixlError;
-use crate::frame::{Encoded, FrameLayout, MemoryFrame};
+use crate::frame::{Encoded, FrameLayout, FrameSample, MemoryFrame, write_codes};
 use crate::graph::{
     Arity, Brings, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated, Value,
     ValueType,
@@ -168,31 +168,56 @@ impl Op for EncodeFrame {
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let img = &cut_to(image_in(inputs, IMAGE, cx)?, cx)?;
-        let (colour, meta) = egress(
-            img,
-            &self.signal,
-            Depth::F32,
-            Dither::None,
-            None,
-            ("signal", "layout"),
-            cx,
-        )?;
-        let colour = samples_to_f32(&colour, Depth::F32, cx.threads.workers());
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let (width, height) = (img.rect.width, img.rect.height);
-        let bytes = Encoded {
-            width,
-            height,
-            channels: usize::from(img.channels),
-            colour: &colour,
-            alpha,
-        }
-        .write(&self.layout, self.dither, &cx.threads)?;
-        let light = match (meta.peak_nits, meta.frame_average_nits) {
-            (Some(peak), Some(average)) => {
-                format!(", MaxCLL {peak} cd/m², MaxFALL {average} cd/m²")
+        let names = ("signal", "layout");
+        // An interleaved 8-bit frame with no dither is written in one step
+        // where the signal allows it: the same bytes as the two below.
+        let coded = if let FrameLayout::Rgb {
+            order,
+            sample: FrameSample::U8,
+            range,
+            alpha: kind,
+        } = self.layout
+            && self.dither == Dither::None
+        {
+            code_way(img, &self.signal, range, names)?.map(|to| (to, (order, kind)))
+        } else {
+            None
+        };
+        let (bytes, light) = if let Some((to, shape)) = coded {
+            let rgb = img.rgb.cpu()?;
+            cx.checks
+                .pixels(&cx.field, None, rgb, 3, None, (width, height), &cx.threads)?;
+            self.layout.validate("layout")?;
+            let bytes = write_codes(&to, (width, height), rgb, alpha, shape, &cx.threads);
+            (bytes, String::new())
+        } else {
+            let (colour, meta) = egress(
+                img,
+                &self.signal,
+                Depth::F32,
+                Dither::None,
+                None,
+                names,
+                cx,
+            )?;
+            let colour = samples_to_f32(&colour, Depth::F32, cx.threads.workers());
+            let bytes = Encoded {
+                width,
+                height,
+                channels: usize::from(img.channels),
+                colour: &colour,
+                alpha,
             }
-            _ => String::new(),
+            .write(&self.layout, self.dither, &cx.threads)?;
+            let light = match (meta.peak_nits, meta.frame_average_nits) {
+                (Some(peak), Some(average)) => {
+                    format!(", MaxCLL {peak} cd/m², MaxFALL {average} cd/m²")
+                }
+                _ => String::new(),
+            };
+            (bytes, light)
         };
         cx.detail = Some(format!(
             "a {width}×{height} frame, {} bytes{light}",

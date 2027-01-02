@@ -26,6 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::cms::FrameCodes;
 use crate::color::dither::noise;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
@@ -894,7 +895,7 @@ fn about(i: usize, n: usize, side: Option<bool>) -> [(usize, f32); 3] {
 
 /// `value = (code − zero) / span`.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(crate) struct Scale {
     zero: f32,
     span: f32,
     /// The highest code.
@@ -902,7 +903,7 @@ struct Scale {
 }
 
 impl Scale {
-    fn of(sample: FrameSample, range: SignalRange, chroma: bool) -> Scale {
+    pub(crate) fn of(sample: FrameSample, range: SignalRange, chroma: bool) -> Scale {
         let Some(bits) = sample.bits() else {
             return Scale {
                 zero: 0.0,
@@ -927,7 +928,7 @@ impl Scale {
 
     /// The code of `value`, `noise` steps added before the rounding. A float
     /// sample is its own code.
-    fn code(self, value: f32, noise: f32) -> f32 {
+    pub(crate) fn code(self, value: f32, noise: f32) -> f32 {
         if self.top.is_infinite() {
             return value;
         }
@@ -1633,10 +1634,95 @@ impl Encoded<'_> {
     }
 }
 
+/// A linear RGB picture with its straight alpha as a packed, undithered, 8-bit
+/// RGB frame of `order`: the bytes [`Encoded::write`] makes of it once `to`'s
+/// move has encoded it, written here in one step, a row at a time. Eight pixels
+/// go through the matrix together, and a pixel whose bits are those of the one
+/// before it is copied.
+pub(crate) fn write_codes(
+    to: &FrameCodes,
+    (width, height): (u32, u32),
+    rgb: &[f32],
+    alpha: Option<&[f32]>,
+    (order, kind): (RgbOrder, PixelAlpha),
+    threads: &Threads,
+) -> Vec<u8> {
+    let ([r, g, b], fourth) = order.places();
+    let step = 3 + usize::from(fourth.is_some());
+    let w = width as usize;
+    let mut out = vec![0u8; w * height as usize * step];
+    let full = Scale::of(FrameSample::U8, SignalRange::Full, false);
+    par::for_each_run_min(
+        &mut out,
+        w * step,
+        par::min_rows(w),
+        threads,
+        |first, run| {
+            for (y, line) in run.chunks_exact_mut(w * step).enumerate() {
+                let start = (first + y) * w;
+                let colour = rgb[start * 3..(start + w) * 3].as_chunks::<3>().0;
+                let alpha = alpha.map(|a| &a[start..start + w]);
+                // The last pixel's bits and its bytes.
+                let mut last: Option<([u32; 4], [u8; 4])> = None;
+                for (i, (block, line)) in colour.chunks(8).zip(line.chunks_mut(8 * step)).enumerate()
+                {
+                    let mut px = [[0f32; 3]; 8];
+                    px[..block.len()].copy_from_slice(block);
+                    let mut a = [1f32; 8];
+                    if let Some(alpha) = alpha {
+                        a[..block.len()].copy_from_slice(&alpha[i * 8..i * 8 + block.len()]);
+                    }
+                    let keys: [[u32; 4]; 8] = std::array::from_fn(|k| {
+                        let [r, g, b] = px[k].map(f32::to_bits);
+                        [r, g, b, a[k].to_bits()]
+                    });
+                    if let Some((of, bytes)) = last
+                        && keys[..block.len()].iter().all(|k| *k == of)
+                    {
+                        for o in line.chunks_exact_mut(step) {
+                            o.copy_from_slice(&bytes[..step]);
+                        }
+                        continue;
+                    }
+                    let m = to.matrixed(&px);
+                    for (k, o) in line.chunks_exact_mut(step).enumerate() {
+                        let bytes = match last {
+                            Some((of, bytes)) if of == keys[k] => bytes,
+                            _ => {
+                                let a = a[k].clamp(0.0, 1.0);
+                                let codes = if kind == PixelAlpha::Premultiplied && a != 1.0 {
+                                    to.under(m[k], a)
+                                } else {
+                                    to.opaque(m[k])
+                                };
+                                let mut bytes = [0u8; 4];
+                                (bytes[r], bytes[g], bytes[b]) = (codes[0], codes[1], codes[2]);
+                                if let Some(at) = fourth {
+                                    bytes[at] = match kind {
+                                        PixelAlpha::None => u8::MAX,
+                                        PixelAlpha::Straight | PixelAlpha::Premultiplied => {
+                                            full.code(a, 0.0) as u8
+                                        }
+                                    };
+                                }
+                                bytes
+                            }
+                        };
+                        o.copy_from_slice(&bytes[..step]);
+                        last = Some((keys[k], bytes));
+                    }
+                }
+            }
+        },
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::ColourSpaceRef;
+    use crate::color::cms::SpaceMove;
+    use crate::color::{ColourSpaceRef, RenderingIntent};
 
     const ONE: Threads = Threads::Scoped(1);
     const LEFT: FrameChroma = FrameChroma::Yuv420 {
@@ -2197,6 +2283,120 @@ mod tests {
             match frame.validate("frame", Some(len)) {
                 Err(PixlError::InvalidRequest { field: f, .. }) => assert_eq!(f, field),
                 other => panic!("{field}: {other:?}"),
+            }
+        }
+    }
+
+    /// The frame written in one step is the old two: the move into floats, then
+    /// [`Encoded::write`] of them.
+    #[test]
+    fn a_frame_written_from_linear_is_the_move_then_the_write() {
+        // Runs of one pixel, longer than eight and shorter, among others that
+        // differ, with what lies outside 0..=1 and what is no number.
+        let (w, h) = (61usize, 300usize);
+        let odd = [f32::NAN, f32::INFINITY, -0.0, -0.5, 1.5, 1e30, 0.0031308];
+        let mut z = 0x0DDB_1A5E_5BAD_5EEDu64;
+        let mut next = || {
+            z ^= z << 13;
+            z ^= z >> 7;
+            z ^= z << 17;
+            z
+        };
+        let (mut rgb, mut alpha) = (Vec::new(), Vec::new());
+        while alpha.len() < w * h {
+            let mut sample = || {
+                let bits = next();
+                match bits % 16 {
+                    0 => odd[(bits >> 8) as usize % odd.len()],
+                    _ => (bits >> 40) as f32 / (1u64 << 24) as f32,
+                }
+            };
+            let px = [sample(), sample(), sample()];
+            let a = [1.0, 1.0, 0.0, sample()][next() as usize % 4];
+            let run = 1 + next() as usize % 20;
+            for _ in 0..run.min(w * h - alpha.len()) {
+                rgb.extend(px);
+                alpha.push(a);
+            }
+        }
+        let size = (w as u32, h as u32);
+        let orders = [
+            RgbOrder::Rgb,
+            RgbOrder::Bgr,
+            RgbOrder::Rgba,
+            RgbOrder::Bgra,
+            RgbOrder::Argb,
+            RgbOrder::Abgr,
+        ];
+        for space in [
+            ColourSpaceRef::Srgb,
+            ColourSpaceRef::LinearSrgb,
+            ColourSpaceRef::DisplayP3,
+            ColourSpaceRef::AdobeRgb,
+            ColourSpaceRef::Rec709,
+        ] {
+            let way =
+                SpaceMove::into_named(&space, 3, RenderingIntent::RelativeColorimetric, false)
+                    .unwrap();
+            let mut moved = rgb.clone();
+            way.apply(&mut moved, 1).unwrap();
+            for range in [SignalRange::Full, SignalRange::Limited] {
+                let to = way.frame_codes(range).unwrap();
+                for order in orders {
+                    for kind in [
+                        PixelAlpha::None,
+                        PixelAlpha::Straight,
+                        PixelAlpha::Premultiplied,
+                    ] {
+                        let layout = FrameLayout::Rgb {
+                            order,
+                            sample: FrameSample::U8,
+                            range,
+                            alpha: kind,
+                        };
+                        if layout.validate("layout").is_err() {
+                            continue;
+                        }
+                        for alpha in [Some(alpha.as_slice()), None] {
+                            let want = Encoded {
+                                width: size.0,
+                                height: size.1,
+                                channels: 3,
+                                colour: &moved,
+                                alpha,
+                            }
+                            .write(&layout, Dither::None, &ONE)
+                            .unwrap();
+                            for threads in [1, 7] {
+                                let threads = Threads::Scoped(threads);
+                                let got =
+                                    write_codes(&to, size, &rgb, alpha, (order, kind), &threads);
+                                assert!(got == want, "{space:?} {layout:?} {threads:?}");
+                            }
+                        }
+                        // A window of the picture is the whole frame's, cut.
+                        let (x, y, cut) = (3, 5, (17usize, 9usize));
+                        let rows = |v: &[f32], n: usize| -> Vec<f32> {
+                            (y..y + cut.1)
+                                .flat_map(|y| v[(y * w + x) * n..(y * w + x + cut.0) * n].to_vec())
+                                .collect()
+                        };
+                        let whole = write_codes(&to, size, &rgb, Some(&alpha), (order, kind), &ONE);
+                        let part = write_codes(
+                            &to,
+                            (cut.0 as u32, cut.1 as u32),
+                            &rows(&rgb, 3),
+                            Some(&rows(&alpha, 1)),
+                            (order, kind),
+                            &ONE,
+                        );
+                        let step = whole.len() / (w * h);
+                        for (line, y) in part.chunks(cut.0 * step).zip(y..) {
+                            let at = (y * w + x) * step;
+                            assert_eq!(line, &whole[at..at + cut.0 * step], "{layout:?}");
+                        }
+                    }
+                }
             }
         }
     }

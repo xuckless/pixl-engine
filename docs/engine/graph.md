@@ -421,7 +421,13 @@ field's kept and the other's interpolated), and its colour, a camera's log
 among them.
 `EncodeFrame { layout, signal, dither }` makes one for an encoder,
 → Encoded, its planes where `FrameLayout::packed` says; one rounding. The
-arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
+arithmetic is stated in `src/frame.rs`. On the CPU an interleaved 8-bit RGB
+layout with no dither, of a colour picture in an `Sdr` signal of a space PIXL
+names with `GamutMap::Clip`, is written in one pass (`frame::write_codes`): the
+matrix eight pixels at a time, each code from the inputs at which the curve and
+the rounding step up (`cms::Steps`), a pixel like the one before it copied, the
+same bytes as the move into floats followed by the write. A premultiplied pixel
+that is not opaque takes the curve itself. A `FrameProvider` answers
 `Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run
 where their placement says; `MemoryFrameRead` is made on the CPU. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
 
