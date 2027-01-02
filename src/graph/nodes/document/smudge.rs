@@ -1,5 +1,6 @@
 //! `Smudge`: the backdrop's colour dragged along brush strokes.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -42,12 +43,12 @@ pub struct Smudge {
 /// The backdrop's colour on the input's own rectangle, 3 channels, for
 /// the pickup: no cut to the canvas (zero-padding lived there), so a
 /// region's backdrop is sampled at its own origin. Returns the samples
-/// and the rectangle they cover.
-pub(crate) fn backdrop_rgb(img: &Arc<ImageValue>) -> Result<(Vec<f32>, Rect), PixlError> {
+/// (borrowed, but for a grey picture's) and the rectangle they cover.
+pub(crate) fn backdrop_rgb(img: &Arc<ImageValue>) -> Result<(Cow<'_, [f32]>, Rect), PixlError> {
     let rgb = img.rgb.cpu()?;
     let rgb = match img.channels {
-        1 => rgb.iter().flat_map(|&g| [g, g, g]).collect(),
-        3 => rgb.to_vec(),
+        1 => Cow::Owned(rgb.iter().flat_map(|&g| [g, g, g]).collect()),
+        3 => Cow::Borrowed(rgb),
         n => {
             return Err(PixlError::invariant(
                 "backdrop",

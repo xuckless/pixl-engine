@@ -9,6 +9,7 @@ use crate::graph::{
     Arity, EvalCx, Ink, Inputs, NodeKind, Op, PlanCx, PlaneValue, PortSpec, Reach, Rect, Value,
     ValueType,
 };
+use crate::par;
 use crate::time::Rational;
 
 /// The layer style Stroke's band: from the plane's `> 0.5` mask, a two-pass
@@ -78,8 +79,20 @@ impl Op for PlaneStrokeBand {
         let (w, h) = (p.rect.width as usize, p.rect.height as usize);
         let fg: Vec<bool> = p.data.iter().map(|&a| a > 0.5).collect();
         let bg: Vec<bool> = fg.iter().map(|&f| !f).collect();
-        let d_in = chamfer_distance(&bg, w, h, true);
-        let d_out = chamfer_distance(&fg, w, h, false);
+        // The two transforms share nothing: side by side on the caller's
+        // threads, in this order on one.
+        let sides = [(&bg, true), (&fg, false)];
+        let distances: Vec<Vec<f32>> =
+            par::map_ranges_min(sides.len(), 1, &cx.threads, |first, count| {
+                sides[first..first + count]
+                    .iter()
+                    .map(|&(seed, outside)| chamfer_distance(seed, w, h, outside))
+                    .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        let (d_in, d_out) = (&distances[0], &distances[1]);
         let wd = f64::from(self.width);
         let (lo, hi) = match self.align {
             StrokeAlign::Inside => (-wd, 0.0),
