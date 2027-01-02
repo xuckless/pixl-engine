@@ -9,18 +9,18 @@ fn body(t: u32, _x: i32, _y: i32) {
     let wide = scene_fill_x1() - left;
     let above = scene_fill_y0() * size;
     let beside = size - wide;
-    let level = beside * (scene_fill_y1() - scene_fill_y0());
+    let middle = beside * (scene_fill_y1() - scene_fill_y0());
     var at = t;
     if (t >= above) {
         let u = t - above;
-        if (u < level) {
+        if (u < middle) {
             var x = u % beside;
             if (x >= left) {
                 x += wide;
             }
             at = above + u / beside * size + x;
         } else {
-            at = scene_fill_y1() * size + (u - level);
+            at = scene_fill_y1() * size + (u - middle);
         }
     }
     tmp[scene_fill_first() + at] = scene_fill_empty();
