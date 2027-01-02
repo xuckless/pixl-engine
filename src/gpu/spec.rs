@@ -492,6 +492,9 @@ pub(crate) enum Build {
     /// That one without see-through surfaces, shadows and environments: solid
     /// meshes and their lights.
     Bare,
+    /// A frame of one byte a sample and four a pixel, as a window takes: a
+    /// thread makes one pixel, with no search for what its word holds.
+    Bytes,
 }
 
 /// Whether a layer of blend mode `mode` (its place in `BLEND_MODES`) is laid with
@@ -510,6 +513,7 @@ impl OpSpec {
             Template::Pointwise if std::ptr::eq(self, &SCENE) => {
                 &[Build::Whole, Build::Lean, Build::Untextured, Build::Bare]
             }
+            Template::Pointwise if std::ptr::eq(self, &FRAME_PACK) => &[Build::Whole, Build::Bytes],
             Template::Grade
             | Template::Pointwise
             | Template::Separable
@@ -523,7 +527,7 @@ impl OpSpec {
 
     /// The build a dispatch of these fields' words takes.
     pub(crate) fn build(&self, fields: &[u32]) -> Build {
-        let word = |name: &str| {
+        let words = |name: &str| {
             let mut all = self.template.fields().iter().chain(self.fields);
             let mut at = 0;
             all.find(|f| {
@@ -531,8 +535,9 @@ impl OpSpec {
                 at += if found { 0 } else { f.kind.words() as usize };
                 found
             })
-            .and_then(|_| fields.get(at))
+            .and_then(|f| fields.get(at..at + f.kind.words() as usize))
         };
+        let word = |name: &str| words(name).and_then(<[u32]>::first);
         let when = |lean: bool, build| if lean { build } else { Build::Whole };
         match self.builds() {
             [Build::Whole] => Build::Whole,
@@ -544,6 +549,20 @@ impl OpSpec {
                 }
                 // A run's records say it (`kernels::stamps_build`, `paths_build`).
                 Template::Stamps | Template::Paths => Build::Whole,
+                _ if std::ptr::eq(self, &FRAME_PACK) => {
+                    let is = |name: &str, v: u32| word(name) == Some(&v);
+                    // A component lies nowhere, or once in each four bytes.
+                    let pixels = words("planes").is_some_and(|planes| {
+                        let mut each = planes.as_chunks::<4>().0.iter();
+                        each.all(|&[row, _, first, step]| {
+                            step == 0 || (step == 4 && row == 0 && first < 4)
+                        })
+                    });
+                    when(
+                        pixels && is("size", 1) && is("packed", 0) && is("yuv", 0),
+                        Build::Bytes,
+                    )
+                }
                 // A scene's: the least that holds all it states it has.
                 _ => {
                     let has = |name: &str| word(name) != Some(&0);
@@ -2851,6 +2870,32 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window's eight-bit pixels take the short build; a frame of more bytes a
+    /// sample, or of planes, the whole one.
+    #[test]
+    fn a_windows_pixels_take_the_short_build() {
+        let bgra = [[0, 4, 2, 4], [0, 4, 1, 4], [0, 4, 0, 4], [0, 4, 3, 4]];
+        let apart = [[0, 1, 0, 1], [4, 1, 0, 1], [8, 1, 0, 1], [0; 4]];
+        for (size, planes, want) in [
+            (1, bgra, Build::Bytes),
+            (2, bgra, Build::Whole),
+            (1, apart, Build::Whole),
+        ] {
+            let words: Vec<u32> = FRAME_PACK
+                .template
+                .fields()
+                .iter()
+                .chain(FRAME_PACK.fields)
+                .flat_map(|f| match f.name {
+                    "size" => vec![size],
+                    "planes" => planes.as_flattened().to_vec(),
+                    _ => vec![0; f.kind.words() as usize],
+                })
+                .collect();
+            assert_eq!(FRAME_PACK.build(&words), want, "{size} {planes:?}");
+        }
+    }
 
     /// A scene's dispatch takes the least build that holds what its words state.
     #[test]

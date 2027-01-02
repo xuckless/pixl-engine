@@ -184,7 +184,43 @@ fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
     return frame_store(v, scale, noise);
 }
 
+// One pixel of four bytes, what `frame_sample` gives of each (`Build::Bytes`).
+fn frame_bytes(i: u32) -> u32 {
+    let d = out_desc();
+    let planes = frame_pack_planes_at();
+    let row = p[planes + 1u] / 4u;
+    let y = i / row;
+    let x = i - y * row;
+    if (x >= d.w || y >= d.h) {
+        return 0u;
+    }
+    let q = frame_pixel(x, y);
+    var bits = 0u;
+    for (var c = 0u; c < 4u; c++) {
+        let o = planes + 4u * c;
+        if (p[o + 3u] == 0u) {
+            continue;
+        }
+        let first = p[o + 2u];
+        var v = q[c];
+        var scale = frame_pack_luma();
+        var noise = 0.0;
+        if (c == 3u) {
+            scale = frame_pack_alpha();
+            v = select(v, 1.0, frame_pack_alpha_mode() == 0u);
+        } else {
+            noise = frame_noise(4u * i + first);
+        }
+        bits |= frame_store(v, scale, noise) << (8u * first);
+    }
+    return bits;
+}
+
 fn body(i: u32, px: i32, py: i32) {
+    if (!WHOLE) {
+        atomicStore(&flags[i], frame_bytes(i));
+        return;
+    }
     // `Packed`: v210 holds three ten-bit codes to a word, twelve to a group of
     // four words; Y410 three and two bits of alpha; r210 three, big-endian.
     let packed = frame_pack_packed();

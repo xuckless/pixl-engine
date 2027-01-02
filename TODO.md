@@ -112,21 +112,22 @@ PDF and SVG pages drawn sharp each frame (met when stretched).
 
 **Tried and left, so nobody does it twice:** 16-bit floats between nodes (P1: nothing on an RTX 5060, 6 % on an M2 Pro);
 the card's own samplers (P7); one shade for four 3D samples (P9); 16-byte pixels and textures for sources; a path filed
-only under the tiles it draws in; one square root a path; a third frame in flight; letters' coverage kept in a sheet
-(a scrolled page is kept whole on the card and draws no letter; a zoom changes every one).
+only under the tiles it draws in; one square root a path; a third frame in
+flight.
 
 ### Fast paths, each one stated
 
-The caller states each by name, the report says which ran, the exact path is unchanged and is what an export
+As solid as the exact path, and built only where that one is at its limit and others are still quicker (D47): an app
+blends the two. The caller states each by name, the report says which ran, the exact path is unchanged and is what an export
 uses, a fast picture is never kept under an exact one's key, and each has a stated error with a test. One that gains under
-a fifth is not built (D47). **There:** a render's `scale` (P2), a page stretched while it moves (P5),
+a fifth is not built. **There:** a render's `scale` (P2), a page stretched while it moves (P5),
 `FastPath::HardwareEdges` (P8).
 
 | # | Next | What is given up |
 |---|---|---|
 | P13 | Healing solved on the GPU in 32-bit | Not the same bits as the export |
 | P18 | The frame before shown while this one is made | One frame later to the hand |
-| P6 | Shapes and glyphs from a few samples a pixel, or a distance field for small text | Edges slightly rougher |
+| P6 | Shapes and glyphs from a few samples a pixel; letters drawn once and laid again at whole pixels | Edges slightly rougher; a letter at the nearest quarter pixel |
 
 **If a number asks for it:** P3 wide effects worked out at a quarter size; P4 dehaze's light from a small
 picture; P10 lower shadows, reflections of what is on screen; P11 simpler far meshes; P12 depth sorted a layer; P14 a
@@ -316,7 +317,7 @@ These bind contributions. To change one, open an issue first. Numbers not here w
 | D43 | **CI is the minimum** (the owner, 2026-12-30): one Linux check on a pull request, the wiki, and the libraries by hand for a release. Nothing is added without the owner |
 | D44 | **The platforms are Mac, Windows, Linux, iPhone, iPad and Android, each first-class with binaries of the C library. The web follows, first-class too** (the owner, 2026-12-30). Replaces every earlier line that made one of them lesser |
 | D45 | **The host decodes HEIC and AVIF** (the owner, 2026-12-30). libheif is an off-by-default feature and in no library PIXL ships; iPhone and iPad use Apple's ImageIO (D27) |
-| D47 | **What M5 finds slow is fixed for quality and speed together, then timed again.** The exact path is fixed first; only then, where speed would still cost quality, the graph gets a fast path beside it (the owner, 2026-12-31). *Why:* The caller states which it wants and the report says which ran: never a silent fallback. The exact path stays the oracle |
+| D47 | **Exact first, then a fast path beside it** (the owner, 2026-12-31 and 2027-01-02). The exact path is improved until it is at its limit; only there, where others are still quicker, a fast path is built that reaches them. It is first-party: tested, documented and reported like the exact one, chosen by the caller for each render, so an app blends the two. *Why:* never a silent fallback; the exact path stays the oracle and what an export uses |
 
 ## Rules that hold until 1.0
 
