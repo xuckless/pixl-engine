@@ -4,6 +4,12 @@
 
 ### New
 
+* **A shadow map that is drawn every frame is quicker on the card.** A map
+  and `SceneDepth` have a kernel of their own with nothing that shades, a texel
+  whose tile lists nothing reads the card's mark and little else, only the
+  tiles the casters reach are walked, and a map that changes frame after frame
+  is no longer copied out to be kept (a scene that comes to rest draws it once
+  more). The same bits.
 * **Scenes of many small triangles are quicker on the card.** A triangle under a
   pixel high is drawn inside one that fits it closely, as a larger one is, not
   inside half of a box four times its size. The same bits.

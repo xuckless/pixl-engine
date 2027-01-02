@@ -605,9 +605,9 @@ fn readied(
     // being dragged: copying it out would be for nobody. It is kept the second
     // time in a row it is asked for, so a scene that comes to rest draws it
     // once more.
-    let asks = matches!(shadows, Shadows::Maps { .. });
-    let asks = keys.zip(cache).filter(|_| asks);
-    let key = asks.and_then(|(keys, cache)| {
+    let mapped = keys.zip(cache);
+    let mapped = mapped.filter(|_| matches!(shadows, Shadows::Maps { .. }));
+    let key = mapped.and_then(|(keys, cache)| {
         let slot = NodeKey::part("Scene.maps.asked", &cx.uid, cx.session.id);
         let last = cache.state(&slot).and_then(|s| s.downcast::<Asked>().ok());
         let new = last.as_ref().is_none_or(|l| l.key != keys.maps);

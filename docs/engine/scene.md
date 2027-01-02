@@ -231,6 +231,18 @@ flat one `from` is the nearest box, and of two triangles within one f32 step of
 `depth - from` of each other the earlier is kept, so a texel may hold the
 farther by that step. A flat camera view is the same.
 
+**A map's kernel** (GPU) keeps depths and shades nothing, so it has a build of
+its own (`Build::Depth`, also `SceneDepth`'s): the walk of the solid triangles,
+with a mask's textures, and none of the surfaces', lights' or rays' code. A
+scene with a texture read by a filter wider than bilinear takes the shading
+builds, as before. Where a texel's tile lists no triangle, it is the scene's
+empty depth, or, where the card marked it, the depth from that triangle's
+edges, weights and three depths; nothing else of the record is read. The kernel
+is dispatched over the tiles that the casters' boxes reach in the light's view
+(`raster::covered`: all of them where a box reaches behind a perspective near
+plane), and one pass writes the empty depth to every texel outside them
+(`ops/scene_fill.wgsl`). The same bits.
+
 **A pixel's sum is resolved where it is summed** (GPU). The samples are added in
 the output itself, and the last dispatch of the last lens point divides by
 alpha, applies the exposure and counts the peak (`scene_write`): no buffer of
@@ -331,6 +343,10 @@ the box of the moved points to the bit.
 
 Held shadow maps run no kernel: the encoder copies them to the start of the
 node's scratch before its first dispatch, and copies new ones out to be kept.
+A map whose key differs from the last render's, as that one's did from the one
+before, is not copied out: the node keeps the key it last asked for in the
+caller's cache, and keeps the maps the second time in a row it asks for one, so
+a scene that comes to rest after a drag draws them once more.
 The kernel cannot bind the held buffer instead: its three read sources are the
 materials, the view and the faces' table, and it reads the maps in the scratch,
 where the card's planes also lie. A view that lists no triangle (the card draws
