@@ -159,7 +159,8 @@ impl Grid {
         let pixel = 2f64
             .powi((1.0 / least).log2().ceil() as i32)
             .max(side / 8.0);
-        let tile = |v: f64| (v / side).floor();
+        let per_side = side.recip();
+        let tile = |v: f64| (v * per_side).floor();
         // The first and last tiles of the pixel centres asked.
         let asked = [
             [
@@ -404,6 +405,13 @@ fn inside(rule: FillRule, winding: i32) -> bool {
 /// steps (`2 segment + end`, [`DOWN`] for `−1`).
 struct Tiles {
     grid: Grid,
+    /// `1 / grid.side`. The side is a power of two, so this is one too,
+    /// exactly, and `v * per_side` and `v / side` round the same exact number:
+    /// the same bits, subnormal and overflowing ones too. No finite scale
+    /// makes a side below `2⁻¹⁰²³`, the one whose reciprocal is not exact; a
+    /// side of 0 or infinity differs only in which NaN it gives, and every
+    /// reader's `floor`, `max` and `as` pass that by.
+    per_side: f64,
     words: Vec<u32>,
 }
 
@@ -452,6 +460,15 @@ pub(crate) struct Packed {
 }
 
 impl Tiles {
+    /// The tiles of `grid`, nothing filed.
+    fn over(grid: Grid) -> Tiles {
+        Tiles {
+            grid,
+            per_side: grid.side.recip(),
+            words: Vec::new(),
+        }
+    }
+
     /// The lists over `grid`, its side doubled where they are too long, with
     /// room after them for the `tail` words [`Tiles::packed`] appends.
     fn of(
@@ -480,10 +497,7 @@ impl Tiles {
         let budget = (across * down)
             .saturating_mul(u64::from(TILE * TILE))
             .max(LEAST_BUDGET);
-        let mut tiles = Tiles {
-            grid,
-            words: Vec::new(),
-        };
+        let mut tiles = Tiles::over(grid);
         loop {
             // Two tiles an axis may straddle a multiple of any side.
             let whole = tiles.grid.count.iter().all(|&n| n <= 2);
@@ -499,7 +513,7 @@ impl Tiles {
                 pixel,
             } = tiles.grid;
             let wider = first.map(|f| f.div_euclid(2));
-            tiles.grid = Grid {
+            tiles = Tiles::over(Grid {
                 pixel,
                 side: 2.0 * side,
                 first: wider,
@@ -507,19 +521,17 @@ impl Tiles {
                     let last = (first[a] + i64::from(count[a]) - 1).div_euclid(2);
                     (last - wider[a] + 1) as u32
                 }),
-            };
+            });
         }
     }
 
     /// The tiles of the region along `axis` whose closed square meets
     /// `lo..=hi` canvas pixels.
     fn span(&self, lo: f64, hi: f64, axis: usize) -> Range<usize> {
-        let Grid {
-            side, first, count, ..
-        } = self.grid;
+        let Grid { first, count, .. } = self.grid;
         let (origin, count) = (first[axis] as f64, count[axis] as usize);
-        let from = ((lo / side).ceil() - 1.0 - origin).max(0.0);
-        let last = (hi / side).floor() - origin;
+        let from = ((lo * self.per_side).ceil() - 1.0 - origin).max(0.0);
+        let last = (hi * self.per_side).floor() - origin;
         let end = if last < 0.0 {
             0
         } else {
@@ -774,11 +786,9 @@ impl Tiles {
 
     /// The number of that tile.
     fn tile(&self, p: [f64; 2]) -> usize {
-        let Grid {
-            side, first, count, ..
-        } = self.grid;
+        let Grid { first, count, .. } = self.grid;
         let tile = |axis: usize| {
-            let k = (p[axis] / side).floor() as i64 - first[axis];
+            let k = (p[axis] * self.per_side).floor() as i64 - first[axis];
             k.clamp(0, i64::from(count[axis]) - 1) as usize
         };
         tile(1) * count[0] as usize + tile(0)
