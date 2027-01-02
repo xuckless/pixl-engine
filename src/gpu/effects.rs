@@ -5,6 +5,8 @@
 //! held pixels, a LUT's samples beyond its domain) is counted into a
 //! counter word and read back.
 
+use std::sync::Arc;
+
 use super::spec::{COLOR_GRADE, GRAIN, LOG_WHEELS, LUT, VIGNETTE};
 use super::{Kernel, Step, spline_words, with_count};
 use crate::color::cms::AnalyticParts;
@@ -249,7 +251,7 @@ pub(crate) fn log_wheels(w: &LogWheels, st: &Stage) -> Result<Effect, PixlError>
 }
 
 pub(crate) fn lut(
-    table: &Lut,
+    table: &Arc<Lut>,
     name: &str,
     amount: f32,
     ood: OutOfDomain,

@@ -1476,11 +1476,10 @@ pub(crate) static GAUSSIAN: OpSpec = OpSpec {
     body: include_str!("ops/gaussian.wgsl"),
     fields: &[
         field("radius", FieldKind::I32),
-        field("two_sigma_squared", FieldKind::F32),
-        field("total", FieldKind::F32),
         field("most", FieldKind::F32),
         field("from_output", FieldKind::U32),
         field("last", FieldKind::U32),
+        field("weights", FieldKind::Tail),
     ],
     parity: ParityClass::Spatial,
 };
@@ -2131,8 +2130,7 @@ pub(crate) static BLUR_IMAGE: OpSpec = OpSpec {
     fields: &[
         field("axis", FieldKind::U32),
         field("radius", FieldKind::I32),
-        field("two_sigma_squared", FieldKind::F32),
-        field("total", FieldKind::F32),
+        field("weights", FieldKind::Tail),
     ],
     parity: ParityClass::Spatial,
 };

@@ -235,6 +235,9 @@ pub struct GpuCx<'a> {
     pub(crate) kept: Option<(&'a RenderCache, NodeKey)>,
     /// The caller's cache itself, for a host step that outlives this.
     pub(crate) cache: Option<&'a Arc<RenderCache>>,
+    /// A fill's or a stroke's own key at no scale or rectangle, which its
+    /// path's words are filed under in the cache.
+    pub(crate) own: Option<NodeKey>,
 }
 
 impl GpuCx<'_> {
@@ -1809,12 +1812,9 @@ pub(crate) fn plane_blur(
     b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let sigma = f64::from(b.sigma);
-    let k_taps = ((3.0 * sigma).ceil() as i64).max(1);
-    let s2 = 2.0 * sigma * sigma;
-    let total: f64 = (-k_taps..=k_taps)
-        .map(|j| (-((j * j) as f64) / s2).exp())
-        .sum();
+    let weights = f32s(crate::graph::nodes::document::plane_blur::gaussian_kernel(
+        b.sigma,
+    ));
     let most = match cx.plane(0)?.1.layout.bounded_from(1) {
         0 => 1.0,
         _ => f32::MAX,
@@ -1826,12 +1826,11 @@ pub(crate) fn plane_blur(
     for entry in GAUSSIAN.template.entries() {
         let fields = GAUSSIAN
             .pack()
-            .i("radius", k_taps as i32)
-            .f("two_sigma_squared", s2 as f32)
-            .f("total", total as f32)
+            .i("radius", (weights.len() / 2) as i32)
             .f("most", most)
             .u("from_output", 0)
-            .u("last", 1);
+            .u("last", 1)
+            .array("weights", &weights);
         steps.push(Step::Kernel(KernelStep {
             spec: &GAUSSIAN,
             entry,
@@ -3302,7 +3301,24 @@ fn vector(
         out: cx.out,
         field: cx.field.to_string(),
     };
-    let filed = job.file(cx.threads, cx.cancel, &mut Default::default())?;
+    // Those the cache holds, filed by an earlier render or for a reader that
+    // drew the path, else filed here and kept.
+    let file = || job.file(cx.threads, cx.cancel, &mut Default::default());
+    let filed = match cx.cache.zip(cx.own) {
+        Some((cache, own)) => {
+            let key = Grid::key(own, job.grid()?);
+            match cache.state(&key).and_then(|s| s.downcast::<Filed>().ok()) {
+                Some(held) => held,
+                None => {
+                    let filed = Arc::new(file()?);
+                    let bytes = filed.bytes();
+                    cache.put_state(key, filed.clone(), bytes);
+                    filed
+                }
+            }
+        }
+        None => Arc::new(file()?),
+    };
     let ink = job.ink(&filed)?;
     let tile = (!uploads.is_empty()).then_some(Buf::Upload(0));
     // The lists, on source 2, after a pattern's tile.

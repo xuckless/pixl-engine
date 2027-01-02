@@ -104,6 +104,7 @@ impl Op for Adjustment {
             frame.width,
             frame.height,
             Cap::new(cx.limits, &cx.field),
+            cx.cache.map(|c| (c, cx.plan.resources)),
         )?;
         let seen = img.rect;
         let mask = inputs.plane(1).map(|m| PlaneValue::cut(m, seen));

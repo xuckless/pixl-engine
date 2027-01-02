@@ -9,6 +9,7 @@
 //! denoiser's four working planes ([`super::denoise`]).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::cancel::Cancel;
@@ -30,10 +31,12 @@ use crate::color::{
 };
 use crate::error::PixlError;
 use crate::framing::Window;
+use crate::graph::{NodeKey, RenderCache, RenderSpan, Resources};
 use crate::limits::Cap;
 use crate::par;
 use crate::request::MaskProbe;
 use crate::request::PlaneNoise;
+use crate::time::Rational;
 
 /// BT.709 luminance weights: the fallback for a caller-supplied ICC profile,
 /// whose primaries PIXL does not read, and the CDL's weights by specification.
@@ -384,7 +387,7 @@ impl PlannedBase {
 
 pub enum PlannedOp {
     Lut {
-        lut: Lut,
+        lut: Arc<Lut>,
         amount: f32,
         out_of_domain: OutOfDomain,
         name: String,
@@ -778,11 +781,16 @@ pub(crate) fn plan(
     height: u32,
     cap: Cap<'_>,
 ) -> Result<GradePlan, PixlError> {
-    plan_at(grade, "grade", grey, hdr, width, height, cap)
+    plan_at(grade, "grade", grey, hdr, width, height, cap, None)
 }
+
+/// Where a parsed `.cube` is kept from render to render: the caller's cache,
+/// and the resources its path is identified with. `None` parses it each time.
+pub(crate) type Luts<'a> = Option<(&'a RenderCache, &'a Resources)>;
 
 /// [`plan`], with refusals named under `prefix` (`sdr.grade` for the SDR
 /// rendition's look).
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn plan_at(
     grade: &Grade,
     prefix: &str,
@@ -791,6 +799,7 @@ pub(crate) fn plan_at(
     width: u32,
     height: u32,
     cap: Cap<'_>,
+    luts: Luts<'_>,
 ) -> Result<GradePlan, PixlError> {
     let mut layers = Vec::with_capacity(grade.layers.len());
     for (li, layer) in grade.layers.iter().enumerate() {
@@ -819,6 +828,7 @@ pub(crate) fn plan_at(
                 width,
                 height,
                 cap,
+                luts,
             )?);
         }
         layers.push(LayerPlan {
@@ -849,7 +859,7 @@ pub(crate) fn plan_space(
         space: space.clone(),
         ops: Vec::new(),
     };
-    plan_stage(&stage, field, grey, hdr, 1, 1, Cap::NONE)
+    plan_stage(&stage, field, grey, hdr, 1, 1, Cap::NONE, None)
 }
 
 /// Into a stage's space from the working space: its move, or for an HDR
@@ -1012,6 +1022,7 @@ pub(crate) fn plan_blend(
     })
 }
 
+#[expect(clippy::too_many_arguments)]
 fn plan_stage(
     stage: &GradeStage,
     stage_field: &str,
@@ -1020,6 +1031,7 @@ fn plan_stage(
     width: u32,
     height: u32,
     cap: Cap<'_>,
+    luts: Luts<'_>,
 ) -> Result<StagePlan, PixlError> {
     let mut stage_hdr = None;
     let (moves, luma, luma_assumed) = match &stage.space {
@@ -1100,6 +1112,7 @@ fn plan_stage(
             width,
             height,
             cap,
+            luts,
         )?);
     }
     Ok(StagePlan {
@@ -1236,8 +1249,9 @@ fn plan_op(
     width: u32,
     height: u32,
     cap: Cap<'_>,
+    luts: Luts<'_>,
 ) -> Result<PlannedOp, PixlError> {
-    let planned = plan_one(op, field, space, grey, hdr, width, height, cap)?;
+    let planned = plan_one(op, field, space, grey, hdr, width, height, cap, luts)?;
     Ok(match op.smoothing() {
         Some(s) if s.strength > 0.0 => PlannedOp::Smoothed {
             op: Box::new(planned),
@@ -1268,6 +1282,7 @@ fn plan_one(
     width: u32,
     height: u32,
     cap: Cap<'_>,
+    luts: Luts<'_>,
 ) -> Result<PlannedOp, PixlError> {
     Ok(match op {
         GradeOp::Masked { mask, opacity, ops } => {
@@ -1291,6 +1306,7 @@ fn plan_one(
                     width,
                     height,
                     cap,
+                    luts,
                 )?);
             }
             PlannedOp::Masked {
@@ -1304,17 +1320,50 @@ fn plan_one(
             amount,
             out_of_domain,
         } => {
-            let (text, name) = match source {
-                LutRef::Path(path) => (
-                    std::fs::read_to_string(path).map_err(|e| PixlError::io(path, e))?,
-                    std::path::Path::new(path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone()),
-                ),
-                LutRef::Cube(text) => (text.clone(), "inline".to_string()),
+            let name = match source {
+                LutRef::Path(path) => std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone()),
+                LutRef::Cube(_) => "inline".to_string(),
             };
-            let lut = lut::parse_cube(&text, &format!("{field}.lut"))?;
+            // A parsed table is kept under its file's identity, taken before
+            // the file is read so that one changed meanwhile is read again, or
+            // under the digest of its text.
+            let kept = luts.map(|(cache, resources)| {
+                let (kind, said, outside) = match source {
+                    LutRef::Path(path) => {
+                        let names = [(Some("Path".to_string()), path.clone())];
+                        ("Lut.path", path, cache.outside(&names, resources))
+                    }
+                    LutRef::Cube(text) => ("Lut.cube", text, Vec::new()),
+                };
+                let (full, span) = (Rational::raw(1, 1), RenderSpan::Instant);
+                let said = said.as_bytes();
+                let key = NodeKey::of(kind, said, &outside, &[], None, full, span, None, 0, None);
+                (cache, key)
+            });
+            let held = kept.and_then(|(cache, key)| cache.state(&key)?.downcast::<Lut>().ok());
+            let lut = match held {
+                Some(lut) => lut,
+                None => {
+                    let read;
+                    let text = match source {
+                        LutRef::Path(path) => {
+                            read = std::fs::read_to_string(path)
+                                .map_err(|e| PixlError::io(path, e))?;
+                            &read
+                        }
+                        LutRef::Cube(text) => text,
+                    };
+                    let lut = Arc::new(lut::parse_cube(text, &format!("{field}.lut"))?);
+                    if let Some((cache, key)) = kept {
+                        let bytes = std::mem::size_of_val(lut.table.as_slice());
+                        cache.put_state(key, lut.clone(), bytes);
+                    }
+                    lut
+                }
+            };
             // A domain the apply cannot divide by is refused here, by the
             // op's field, whether or not the op goes on to run.
             lut::axes_of(&lut).map_err(|e| match e {
@@ -9470,6 +9519,40 @@ mod log_space_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_kept_cube_is_the_parsed_one_until_its_file_changes() {
+        let cache = RenderCache::new(1 << 20);
+        let resources = Resources::empty();
+        let path = std::env::temp_dir().join(format!("pixl-kept-cube-{}", std::process::id()));
+        let named = path.to_str().expect("utf-8").to_owned();
+        let grade = layer(
+            GradeSpace::LinearWorking,
+            vec![GradeOp::Lut {
+                lut: LutRef::Path(named),
+                amount: 1.0,
+                out_of_domain: OutOfDomain::Clamp,
+            }],
+        );
+        let table = || {
+            let luts = Some((&*cache, &resources));
+            let plan = plan_at(&grade, "grade", false, None, 1, 1, Cap::NONE, luts).expect("plans");
+            let PlannedOp::Lut { lut, .. } = &plan.layers[0].stages[0].ops[0] else {
+                panic!("a LUT planned as another op");
+            };
+            lut.clone()
+        };
+        let bits = |t: &Lut| t.table.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        for text in ["0 0 0\n1 1 1\n", "0 0 0\n0.5 0.25 0.125\n"] {
+            let text = format!("LUT_1D_SIZE 2\n{text}");
+            std::fs::write(&path, &text).expect("written");
+            let (made, kept) = (table(), table());
+            let parsed = lut::parse_cube(&text, "lut").expect("parses");
+            assert_eq!(bits(&made), bits(&parsed));
+            assert!(Arc::ptr_eq(&made, &kept));
+        }
+        std::fs::remove_file(&path).expect("removed");
     }
 
     #[test]

@@ -70,7 +70,8 @@ fn blur(
     }
 }
 
-fn gaussian(sigma: f32) -> Vec<f32> {
+/// `detail::blurred`'s table of weights at `sigma`.
+pub(super) fn gaussian(sigma: f32) -> Vec<f32> {
     detail::gaussian_kernel_f64(sigma)
         .iter()
         .map(|v| *v as f32)
@@ -156,6 +157,12 @@ fn measured(d: &Denoise, levels: usize, window: &Window, luma: [f32; 3]) -> (Vec
     (steps, at)
 }
 
+/// Whether `ops`, or a group among them, holds an op that `is` picks.
+pub(super) fn holds(ops: &[GradeOp], is: fn(&GradeOp) -> bool) -> bool {
+    ops.iter()
+        .any(|op| is(op) || matches!(op, GradeOp::Masked { ops, .. } if holds(ops, is)))
+}
+
 /// Where a device's noise estimates are kept for a node of `grade`: the
 /// caller's cache, and a digest of the picture (the input's key) and of the
 /// grade with what it names outside itself. A grade with one Denoise leaves
@@ -168,6 +175,9 @@ pub(super) fn estimates<'a>(
     cx: &GpuCx<'a>,
     grade: &Grade,
 ) -> Result<Option<(&'a RenderCache, [u8; 32])>, PixlError> {
+    fn is_denoise(op: &GradeOp) -> bool {
+        matches!(op, GradeOp::Denoise(_))
+    }
     fn denoises<'g>(ops: &'g mut [GradeOp], found: &mut Vec<&'g mut Denoise>) {
         for op in ops {
             if let GradeOp::Denoise(d) = op {
@@ -180,23 +190,23 @@ pub(super) fn estimates<'a>(
     let Some((cache, source)) = cx.kept.filter(|_| cx.inputs.len() == 1) else {
         return Ok(None);
     };
+    let mut stages = grade.layers.iter().flat_map(|l| &l.stages);
+    if !stages.any(|s| holds(&s.ops, is_denoise)) {
+        return Ok(None);
+    }
     let mut grade = grade.clone();
     let mut found = Vec::new();
     for stage in grade.layers.iter_mut().flat_map(|l| &mut l.stages) {
         denoises(&mut stage.ops, &mut found);
     }
-    match found.as_mut_slice() {
-        [] => return Ok(None),
-        [d] => {
-            **d = Denoise {
-                luminance: 0.0,
-                luminance_detail: 0.0,
-                colour: 0.0,
-                colour_detail: 0.0,
-                reach: d.reach,
-            }
-        }
-        _ => {}
+    if let [d] = found.as_mut_slice() {
+        **d = Denoise {
+            luminance: 0.0,
+            luminance_detail: 0.0,
+            colour: 0.0,
+            colour_detail: 0.0,
+            reach: d.reach,
+        };
     }
     let json = serde_json::to_vec(&grade)
         .map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))?;

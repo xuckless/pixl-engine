@@ -173,6 +173,7 @@ impl Op for GradeOps {
             frame.width,
             frame.height,
             Cap::new(cx.limits, &cx.field),
+            cx.cache.map(|c| (c, cx.plan.resources)),
         )
         .map_err(renamed)?;
         let r = img.rect;
