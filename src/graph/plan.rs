@@ -31,6 +31,7 @@ use super::{
 use crate::cancel::Cancel;
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
+use crate::expr;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
@@ -338,6 +339,8 @@ struct Checked<'g> {
     deps: Arc<Rows<usize>>,
     /// Whether every node and edge is where the last render had it.
     stands: bool,
+    /// Each expression curve as the check parsed it, by node and curve.
+    parsed: HashMap<(usize, usize), expr::Parsed>,
 }
 
 /// The instances a set of targets reaches and their extents (see
@@ -415,8 +418,7 @@ pub(crate) fn plan_only(
 /// `target`'s extent alone: no node is asked its reach, so a `Subgraph`
 /// asking for its own extent costs one plan a level of nesting.
 pub(crate) fn plan_extent(req: &RenderRequest, target: At) -> Result<Option<Rect>, PixlError> {
-    let p = Run::new(req, None)?.extents(&[target])?;
-    Ok(p.ext[p.wanted[0]])
+    Run::new(req, None)?.extent(target)
 }
 
 pub(crate) struct Run<'r> {
@@ -500,6 +502,7 @@ fn check<'g>(req: &'g RenderRequest, before: Option<&Trail>) -> Result<Checked<'
     let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
     let mut inputs = Rows::with_rows(graph.nodes.len());
     let mut deps = Rows::with_rows(graph.nodes.len());
+    let mut parsed = HashMap::new();
     // The edges on each port of the node in hand.
     let mut count = Vec::new();
     for (ni, n) in graph.nodes.iter().enumerate() {
@@ -569,22 +572,24 @@ fn check<'g>(req: &'g RenderRequest, before: Option<&Trail>) -> Result<Checked<'
             ));
         }
         for (i, c) in n.curves.iter().enumerate() {
-            let cf = format!("{}.curves[{i}]", *field);
+            let cf = || format!("{}.curves[{i}]", *field);
             if n.curves[..i].iter().any(|o| o.path == c.path) {
                 return Err(PixlError::invalid(
-                    &format!("{cf}.path"),
+                    &format!("{}.path", cf()),
                     format!("{:?} has a curve already", c.path),
                 ));
             }
-            c.curve.validate(&format!("{cf}.curve"))?;
+            if let Some(p) = c.curve.check(&|| format!("{}.curve", cf()))? {
+                parsed.insert((ni, i), p);
+            }
             for u in c.curve.refs() {
                 let d = index
                     .get(&u)
                     .copied()
-                    .ok_or_else(|| missing(u, &format!("{cf}.curve")))?;
+                    .ok_or_else(|| missing(u, &format!("{}.curve", cf())))?;
                 if base[d].output() != ValueType::Scalar {
                     return Err(PixlError::invalid(
-                        &format!("{cf}.curve"),
+                        &format!("{}.curve", cf()),
                         format!(
                             "{u} drives a curve but outputs {:?}, not Scalar",
                             base[d].output()
@@ -632,6 +637,7 @@ fn check<'g>(req: &'g RenderRequest, before: Option<&Trail>) -> Result<Checked<'
         inputs: Arc::new(inputs),
         deps: Arc::new(deps),
         stands,
+        parsed,
     })
 }
 
@@ -831,6 +837,19 @@ impl<'r> Run<'r> {
             KindOf::Stated => &self.g.graph.nodes[i.node].kind,
             KindOf::Resolved(k) => k,
         }
+    }
+
+    /// `at`'s extent alone, as [`plan_extent`]'s; one run answers many, its
+    /// graph checked once. A uid the graph has no node of is refused by `node`.
+    pub(crate) fn extent(&mut self, (uid, t): At) -> Result<Option<Rect>, PixlError> {
+        if !self.g.index.contains_key(&uid) {
+            return Err(PixlError::invalid(
+                "node",
+                format!("no node has uid {uid}"),
+            ));
+        }
+        let p = self.extents(&[(uid, t)])?;
+        Ok(p.ext[p.wanted[0]])
     }
 
     /// The instance `at` passes on (itself, or what its wire leads to), by
@@ -1081,11 +1100,12 @@ impl<'r> Run<'r> {
         } else {
             let mut values = Vec::with_capacity(node.curves.len());
             for (i, c) in node.curves.iter().enumerate() {
-                let cf = format!("{}.curves[{i}].curve", *field);
-                values.push(
-                    c.curve
-                        .sample(t, &cf, &mut |u| self.scalar((self.g.index[&u], t)))?,
-                );
+                let cf = || format!("{}.curves[{i}].curve", *field);
+                // Its own handle on the parse: a driver's value borrows the run.
+                let parsed = self.g.parsed.get(&(ni, i)).cloned();
+                values.push(c.curve.sample_with(parsed.as_ref(), t, &cf, &mut |u| {
+                    self.scalar((self.g.index[&u], t))
+                })?);
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
             (
