@@ -74,6 +74,34 @@ pub(crate) fn hdr_scale(colour: &ColourState) -> Option<HdrScale> {
     })
 }
 
+/// What `grade` reads for `out` of its frame (the node's extent): `out` grown by
+/// its window, or the whole input where an op measures what it is shown
+/// (Dehaze's atmospheric light, Denoise's noise), whatever its window is
+/// (pitfalls item 19).
+pub(crate) fn reach_of(grade: &Grade, out: Rect, cx: &PlanCx) -> Reach {
+    let e = cx.extent.unwrap_or(out);
+    let reach = grade_run::grade_reach_held(grade, "grade", e.width, e.height, None);
+    match reach.pixels {
+        px if px < usize::MAX && reach.measured.is_empty() => Reach::Rect(out.grow(px)),
+        _ => Reach::Whole,
+    }
+}
+
+/// Whether nothing in `grade` measures what it is shown ([`Op::exact`]).
+pub(crate) fn is_exact(grade: &Grade) -> bool {
+    grade_run::grade_reach_held(grade, "grade", 1, 1, None)
+        .measured
+        .is_empty()
+}
+
+/// Whether `grade` reads its own pixel alone. A spatial op reaches by a
+/// fraction of the frame, so it is asked on the largest one.
+pub(crate) fn is_local(grade: &Grade) -> bool {
+    let side = u32::from(u16::MAX);
+    let reach = grade_run::grade_reach_held(grade, "grade", side, side, None);
+    reach.pixels == 0 && reach.measured.is_empty()
+}
+
 impl Op for GradeOps {
     fn ports(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("image", ValueType::Image, Arity::Required)]
@@ -97,18 +125,7 @@ impl Op for GradeOps {
     /// The grade's own reach on its frame (the input's extent): `out`
     /// grown by it, or the whole input when an op measures.
     fn reach(&self, out: Rect, _port: usize, cx: &PlanCx) -> Reach {
-        let e = cx.extent.unwrap_or(out);
-        let reach = grade_run::grade_reach_held(&self.grade(), "grade", e.width, e.height, None);
-        // An op that measures what it is shown (Dehaze's atmospheric
-        // light, Denoise's noise) reads the whole input, whatever its
-        // finite window is (pitfalls item 19); `exact()` says so too.
-        if !reach.measured.is_empty() {
-            return Reach::Whole;
-        }
-        match reach.pixels {
-            usize::MAX => Reach::Whole,
-            px => Reach::Rect(out.grow(px)),
-        }
+        reach_of(&self.grade(), out, cx)
     }
 
     /// No op, or sharpening at amount 0 alone: a wire. Any other op at its
@@ -126,12 +143,8 @@ impl Op for GradeOps {
         Some(Ink::All(&[0]))
     }
 
-    // Only ops that read their own pixel. A spatial op reaches by a fraction
-    // of the frame, so it is asked on the largest one.
     fn takes_short(&self, _port: usize) -> Option<usize> {
-        let side = u32::from(u16::MAX);
-        let reach = grade_run::grade_reach_held(&self.grade(), "grade", side, side, None);
-        (reach.pixels == 0 && reach.measured.is_empty()).then_some(0)
+        is_local(&self.grade()).then_some(0)
     }
 
     fn shows_hidden(&self) -> bool {
@@ -139,9 +152,7 @@ impl Op for GradeOps {
     }
 
     fn exact(&self) -> bool {
-        grade_run::grade_reach_held(&self.grade(), "grade", 1, 1, None)
-            .measured
-            .is_empty()
+        is_exact(&self.grade())
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

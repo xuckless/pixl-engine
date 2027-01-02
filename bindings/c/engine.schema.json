@@ -474,7 +474,7 @@
               "type": "null"
             }
           ],
-          "description": "A linear ramp up from silence over this long at the start; `None` for none."
+          "description": "A ramp up from silence over this long at the start; `None` for none."
         },
         "fade_out": {
           "anyOf": [
@@ -485,7 +485,11 @@
               "type": "null"
             }
           ],
-          "description": "A linear ramp down to silence over this long at the end; `None` for none."
+          "description": "A ramp down to silence over this long at the end; `None` for none."
+        },
+        "fade_shape": {
+          "$ref": "#/$defs/FadeShape",
+          "description": "How both ramps run. With `EqualPower` they may not overlap."
         },
         "gain": {
           "$ref": "#/$defs/Param",
@@ -519,7 +523,8 @@
         "trim_start",
         "speed",
         "pitch",
-        "gain"
+        "gain",
+        "fade_shape"
       ],
       "type": "object"
     },
@@ -1588,6 +1593,42 @@
         }
       ]
     },
+    "BlendRange": {
+      "additionalProperties": false,
+      "description": "Port `image`, RGB: the value `v` of each pixel is the weighted sum of its\nchannels as encoded in `space`, and `range` says how much of a pixel of that\nvalue shows: nothing below `range[0]`, all from `range[1]` to `range[2]`,\nnothing above `range[3]`, straight between (two equal ends are a step that\nkeeps the value itself). A clear pixel shows in full, there being nothing to\ncompare: the Coverage plane is `1 + a·(shown − 1)` of the alpha `a`.",
+      "properties": {
+        "range": {
+          "description": "Four values in `0..=1` of the encoding, none below the one before.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "space": {
+          "$ref": "#/$defs/ColourSpaceRef",
+          "description": "The encoding the values are compared in; an RGB space."
+        },
+        "weights": {
+          "description": "What each of red, green and blue counts for, each finite and at least 0.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "space",
+        "weights",
+        "range"
+      ],
+      "type": "object"
+    },
     "BlockAlign": {
       "description": "Where the lines stand in their box, across the way they stack.",
       "oneOf": [
@@ -2001,6 +2042,64 @@
         "pixl_versions"
       ],
       "type": "object"
+    },
+    "CameraLog": {
+      "description": "A camera's log curve with its primaries.",
+      "oneOf": [
+        {
+          "const": "AppleLog",
+          "description": "Apple Log, Rec.2020 primaries. Below its black (`x` −0.0564) it\nrecords 0.",
+          "type": "string"
+        },
+        {
+          "const": "SLog3SGamut3",
+          "description": "S-Log3 in S-Gamut3.",
+          "type": "string"
+        },
+        {
+          "const": "SLog3SGamut3Cine",
+          "description": "S-Log3 in S-Gamut3.Cine.",
+          "type": "string"
+        },
+        {
+          "const": "VLog",
+          "description": "V-Log in V-Gamut.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "LogC3 in ALEXA Wide Gamut 3, at the camera's exposure index.",
+          "properties": {
+            "LogC3": {
+              "additionalProperties": false,
+              "properties": {
+                "exposure_index": {
+                  "$ref": "#/$defs/LogC3Ei",
+                  "description": "The exposure index the footage was recorded at."
+                }
+              },
+              "required": [
+                "exposure_index"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "LogC3"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "LogC4",
+          "description": "LogC4 in ARRI Wide Gamut 4.",
+          "type": "string"
+        },
+        {
+          "const": "CanonLog3",
+          "description": "Canon Log 3 in Cinema Gamut.",
+          "type": "string"
+        }
+      ]
     },
     "CameraNameForm": {
       "description": "Which names a RAW's camera is known by. PIXL's camera database matches\nthem exactly.",
@@ -2847,13 +2946,17 @@
           "type": "number"
         },
         "fade_in": {
-          "description": "Seconds from silence at the start and to it at the end, by a line.",
+          "description": "Seconds from silence at the start and to it at the end.",
           "format": "double",
           "type": "number"
         },
         "fade_out": {
           "format": "double",
           "type": "number"
+        },
+        "fade_shape": {
+          "$ref": "#/$defs/FadeShape",
+          "description": "How both fades run."
         },
         "gain": {
           "description": "`0..=16`.",
@@ -2891,7 +2994,8 @@
         "pitch",
         "gain",
         "fade_in",
-        "fade_out"
+        "fade_out",
+        "fade_shape"
       ],
       "type": "object"
     },
@@ -3805,6 +3909,19 @@
           "const": "PixlLog",
           "description": "PIXL's own log (E73): PixlRGB's primaries (the working space's, so no\nmatrix) under the models' log curve, `ModelEncoding::Log { gain: 64,\npeak: 8 }`, unclamped past the peak: 18% grey at 0.405, white at\n0.669, 8× white at 1. A grading space only, as `AcesCct`.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A camera's log curve in its own primaries\n([`camera_log`](camera_log)): what footage is recorded in. A grading\nspace as `AcesCct`, and also the colour of a source\n(`PixelColour::Space`, `SourceColour::Stated`) and the signal of an\n`EncodeFrame` (`OutputSignal::Camera`). No ICC profile or code point\nsays it, so no file is written in it.",
+          "properties": {
+            "Camera": {
+              "$ref": "#/$defs/CameraLog"
+            }
+          },
+          "required": [
+            "Camera"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3971,6 +4088,59 @@
             "CompRef"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A light of the scene at the layer's pose, shining into the screen\n(a point or spot light at the pose's origin). Needs `DepthSorted`.",
+          "properties": {
+            "Light": {
+              "$ref": "#/$defs/SceneLight"
+            }
+          },
+          "required": [
+            "Light"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A mesh (`Resources::meshes[key]`, or a built-in shape) at the layer's\npose, standing upright: its +Y is up the canvas, its units canvas\npixels. Needs `DepthSorted`.",
+          "properties": {
+            "Mesh": {
+              "$ref": "#/$defs/SceneMesh"
+            }
+          },
+          "required": [
+            "Mesh"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A path or text made solid: its front at the layer's pose, `depth`\ninto the screen. Needs `DepthSorted`.",
+          "properties": {
+            "Extrude": {
+              "properties": {
+                "outline": {
+                  "$ref": "#/$defs/Outline",
+                  "description": "What is filled and made deep, in layer pixels."
+                },
+                "solid": {
+                  "$ref": "#/$defs/SceneExtrude",
+                  "description": "The solid: depth, bevel, sides, material and flatness."
+                }
+              },
+              "required": [
+                "outline",
+                "solid"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Extrude"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4037,6 +4207,17 @@
             "string",
             "null"
           ]
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerSpace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the layer states of itself in three dimensions; `None` for a\nlayer that states nothing."
         },
         "transform4": {
           "description": "A stored 4×4 (column-major) replacing the local affine with its 2D\npart; perspective terms are refused (module docs).",
@@ -5052,6 +5233,81 @@
       ],
       "type": "object"
     },
+    "Convolve": {
+      "additionalProperties": false,
+      "description": "`feConvolveMatrix`.",
+      "properties": {
+        "bias": {
+          "description": "Added, times the input's alpha.",
+          "format": "float",
+          "type": "number"
+        },
+        "divisor": {
+          "description": "The sum is divided by it; not 0.",
+          "format": "float",
+          "type": "number"
+        },
+        "edge": {
+          "$ref": "#/$defs/EdgeMode",
+          "description": "Past the input's edges."
+        },
+        "kernel": {
+          "description": "`columns × rows` numbers, row by row, applied turned half round.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "order": {
+          "description": "Columns and rows, `1..=32` each.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "preserve_alpha": {
+          "description": "The alpha is the input's and colour is convolved unpremultiplied.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "The kernel cell laid on the pixel.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "unit": {
+          "description": "`kernelUnitLength`: canvas pixels between cells, above 0.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "order",
+        "kernel",
+        "divisor",
+        "bias",
+        "target",
+        "edge",
+        "preserve_alpha",
+        "unit"
+      ],
+      "type": "object"
+    },
     "CoordinateSet": {
       "description": "A mesh's sets of texture coordinates: `uvs` and `second_uvs`.",
       "oneOf": [
@@ -5394,6 +5650,100 @@
             "Driven"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "CurveEdit": {
+      "description": "One edit to a [`Curve::Keys`], made by [`Curve::edited`].",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A new key at `at` that leaves the curve as it is: its value is the\ncurve's, and a Bezier segment is split in two by de Casteljau. Before\nthe first key and after the last the curve is level, and the new\nsegment is `Linear`. Refused by `at` where a key stands already, inside\nan `EqualPower` segment (no two keys make a part of a quarter sine),\nand where a half of a Bezier would need a handle outside itself (both\nof the segment's handles very long).",
+          "properties": {
+            "InsertKey": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/Time",
+                  "description": "When the key sits, on the curve's clock."
+                }
+              },
+              "required": [
+                "at"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "InsertKey"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Key `index` to `at` with `value`. It stays between its neighbours. Its\nhandles, offsets from it, go with it; one that no longer fits its\nsegment is shortened along its own direction.",
+          "properties": {
+            "MoveKey": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/Time",
+                  "description": "Its new time, strictly between its neighbours'."
+                },
+                "index": {
+                  "description": "Which key, from 0.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "value": {
+                  "description": "Its new value, finite, in the unit of the leaf driven.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "index",
+                "at",
+                "value"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "MoveKey"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Take key `index` out; a curve keeps at least one. The segment that\njoins its neighbours runs as the earlier one's did; a Bezier there\ntakes the later one's handle at its far end, or none (a zero offset)\nwhere the later segment was not a Bezier.",
+          "properties": {
+            "RemoveKey": {
+              "additionalProperties": false,
+              "properties": {
+                "index": {
+                  "description": "Which key, from 0.",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "index"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "RemoveKey"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "AutoHandles",
+          "description": "Every segment a Bezier with Catmull-Rom tangents, the overshoot\nclamped so a run of keys that only rises (or falls) does so all the\nway. With `d_k` the slope of the line from key `k` to the next, the\ntangent `m_k` of an end key is the slope of its one line; of an inner\nkey it is 0 where `d_(k-1)·d_k ≤ 0`, else\n`(v_(k+1) − v_(k−1)) / (t_(k+1) − t_(k−1))` held to at most\n`3·min(|d_(k−1)|, |d_k|)` in size (Fritsch and Carlson's bound). The\nhandles are a third of the segment in time, so the cubic is the\nHermite one of those tangents.",
+          "type": "string"
         }
       ]
     },
@@ -6119,6 +6469,26 @@
         "radius"
       ],
       "type": "object"
+    },
+    "Deinterlace": {
+      "description": "What is made of an interlaced frame.",
+      "oneOf": [
+        {
+          "const": "First",
+          "description": "The first field's lines; the others interpolated.",
+          "type": "string"
+        },
+        {
+          "const": "Second",
+          "description": "The second field's lines; the others interpolated.",
+          "type": "string"
+        },
+        {
+          "const": "Weave",
+          "description": "Both fields woven: every line as it lies.",
+          "type": "string"
+        }
+      ]
     },
     "DelayTime": {
       "description": "How long a delay is.",
@@ -8985,6 +9355,15 @@
       ],
       "type": "object"
     },
+    "EdgeMode": {
+      "description": "How an input is read past its edges.",
+      "enum": [
+        "Duplicate",
+        "Wrap",
+        "None"
+      ],
+      "type": "string"
+    },
     "EdgeSnap": {
       "additionalProperties": false,
       "description": "A marker-controlled watershed in the band around the plane's 0.5 contour.\nWith `d = max(1, round(distance × shorter side))` pixels, `B = c ≥ 0.5`:\n\n```text\ninside seeds   = B shrunk by the disc of radius d   (every pixel within d selected)\noutside seeds  = B grown by it, complemented        (no pixel within d selected)\nband           = the rest: within d of the contour\nG              = √(Σ over the channels of Scharr_x² + Scharr_y²), on the picture\nc'             = 1 on inside seeds, 0 on outside seeds; each band pixel takes the\n                 seed that floods it first in Meyer's flood by G (4-neighbours,\n                 lowest G first, first come first served on a tie); 1 or 0\n```\n\nThe edge lands on the strongest colour edge within `d` of where the plane\nput it, and is hard: soften it with [`Mask::edge`]'s feather. A part of\nthe selection (or a gap in it) narrower than `2d` has no seed and is\nflooded by its surroundings: it goes. A band pixel no seed reaches keeps\n`B`. The flood runs on one thread in a fixed order, so every thread count\ngives the same plane.",
@@ -11039,6 +11418,21 @@
       ],
       "type": "object"
     },
+    "FadeShape": {
+      "description": "How a fade runs, over `u` from 0 (silent) to 1 (full).",
+      "oneOf": [
+        {
+          "const": "Linear",
+          "description": "The gain is `u`.",
+          "type": "string"
+        },
+        {
+          "const": "EqualPower",
+          "description": "The gain is `sin(u·π/2)`, so fading out it is a cosine: one sound out\nand another in over the same frames keep the squares of their gains\nat 1, and unrelated sounds their power.",
+          "type": "string"
+        }
+      ]
+    },
     "FarPlane": {
       "description": "How far a perspective view draws.",
       "oneOf": [
@@ -11151,6 +11545,21 @@
         "shape"
       ],
       "type": "object"
+    },
+    "Field": {
+      "description": "One of an interlaced frame's two fields, by where its first line lies.",
+      "oneOf": [
+        {
+          "const": "Top",
+          "description": "Lines 0, 2, 4 and so on.",
+          "type": "string"
+        },
+        {
+          "const": "Bottom",
+          "description": "Lines 1, 3, 5 and so on.",
+          "type": "string"
+        }
+      ]
     },
     "FieldOfView": {
       "description": "A perspective view's vertical angle.",
@@ -11290,6 +11699,68 @@
         }
       ]
     },
+    "FilterBlend": {
+      "description": "`feBlend`'s modes (Compositing and Blending 1).",
+      "enum": [
+        "Normal",
+        "Multiply",
+        "Screen",
+        "Overlay",
+        "Darken",
+        "Lighten",
+        "ColorDodge",
+        "ColorBurn",
+        "HardLight",
+        "SoftLight",
+        "Difference",
+        "Exclusion",
+        "Hue",
+        "Saturation",
+        "Color",
+        "Luminosity"
+      ],
+      "type": "string"
+    },
+    "FilterChannel": {
+      "description": "`xChannelSelector`.",
+      "enum": [
+        "R",
+        "G",
+        "B",
+        "A"
+      ],
+      "type": "string"
+    },
+    "FilterIn": {
+      "description": "What a step reads.",
+      "oneOf": [
+        {
+          "const": "Source",
+          "description": "`SourceGraphic`: the `source` input.",
+          "type": "string"
+        },
+        {
+          "const": "SourceAlpha",
+          "description": "`SourceAlpha`: its alpha under black.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The result of the step of this index, which comes before the reader.",
+          "properties": {
+            "Step": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Step"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FilterKind": {
       "description": "What a state-variable filter keeps.",
       "enum": [
@@ -11299,6 +11770,543 @@
         "Notch"
       ],
       "type": "string"
+    },
+    "FilterOp": {
+      "description": "What a primitive does.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`feFlood`: straight sRGB code values and alpha.",
+          "properties": {
+            "Flood": {
+              "additionalProperties": false,
+              "properties": {
+                "colour": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "colour"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Flood"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feOffset`, by pixels; bilinear between them.",
+          "properties": {
+            "Offset": {
+              "additionalProperties": false,
+              "properties": {
+                "by": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input",
+                "by"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Offset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feBlend` of `input` (`in`) on `under` (`in2`).",
+          "properties": {
+            "Blend": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "mode": {
+                  "$ref": "#/$defs/FilterBlend"
+                },
+                "under": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input",
+                "under",
+                "mode"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Blend"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feComposite` of `input` (`a`) and `under` (`b`).",
+          "properties": {
+            "Composite": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "operator": {
+                  "$ref": "#/$defs/FilterOperator"
+                },
+                "under": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input",
+                "under",
+                "operator"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Composite"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feMerge`: each over those before it.",
+          "properties": {
+            "Merge": {
+              "additionalProperties": false,
+              "properties": {
+                "inputs": {
+                  "items": {
+                    "$ref": "#/$defs/FilterIn"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "inputs"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Merge"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feColorMatrix`: four rows of five on unpremultiplied RGBA.",
+          "properties": {
+            "ColourMatrix": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "matrix": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 20,
+                  "minItems": 20,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "input",
+                "matrix"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ColourMatrix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feComponentTransfer`: R, G, B, A.",
+          "properties": {
+            "Transfer": {
+              "additionalProperties": false,
+              "properties": {
+                "functions": {
+                  "items": {
+                    "$ref": "#/$defs/TransferFunction"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input",
+                "functions"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Transfer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feGaussianBlur`: `PlaneBlur`'s Gaussian on the premultiplied channels,\nσ `0..=1000` pixels an axis.",
+          "properties": {
+            "Blur": {
+              "additionalProperties": false,
+              "properties": {
+                "edge": {
+                  "$ref": "#/$defs/EdgeMode"
+                },
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "sigma": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "input",
+                "sigma",
+                "edge"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Blur"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feMorphology`: radius `0..=1000` pixels an axis, rounded (at least 1\nabove 0); 0 on either axis is transparent black.",
+          "properties": {
+            "Morphology": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "operator": {
+                  "$ref": "#/$defs/Morphology"
+                },
+                "radius": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "input",
+                "operator",
+                "radius"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Morphology"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feTile`: the input's rectangle repeated.",
+          "properties": {
+            "Tile": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Tile"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feImage`: the `image` input of this place among them.",
+          "properties": {
+            "Image": {
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "image"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Image"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feDisplacementMap`: `input` read at `x + scale·(map − ½)`, the map's\nchannel unpremultiplied in this step's space; `input` keeps its own.",
+          "properties": {
+            "Displacement": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "map": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "scale": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "x": {
+                  "$ref": "#/$defs/FilterChannel"
+                },
+                "y": {
+                  "$ref": "#/$defs/FilterChannel"
+                }
+              },
+              "required": [
+                "input",
+                "map",
+                "scale",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Displacement"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Convolve": {
+              "additionalProperties": false,
+              "properties": {
+                "convolve": {
+                  "$ref": "#/$defs/Convolve"
+                },
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                }
+              },
+              "required": [
+                "input",
+                "convolve"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Convolve"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Turbulence": {
+              "$ref": "#/$defs/Turbulence"
+            }
+          },
+          "required": [
+            "Turbulence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`feDiffuseLighting` and `feSpecularLighting` over the input's alpha.",
+          "properties": {
+            "Lighting": {
+              "additionalProperties": false,
+              "properties": {
+                "input": {
+                  "$ref": "#/$defs/FilterIn"
+                },
+                "lighting": {
+                  "$ref": "#/$defs/Lighting"
+                }
+              },
+              "required": [
+                "input",
+                "lighting"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Lighting"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FilterOperator": {
+      "description": "`feComposite`'s operator, on premultiplied samples.",
+      "oneOf": [
+        {
+          "const": "Over",
+          "description": "`a + b·(1 − αa)`.",
+          "type": "string"
+        },
+        {
+          "const": "In",
+          "description": "`a·αb`.",
+          "type": "string"
+        },
+        {
+          "const": "Out",
+          "description": "`a·(1 − αb)`.",
+          "type": "string"
+        },
+        {
+          "const": "Atop",
+          "description": "`a·αb + b·(1 − αa)`.",
+          "type": "string"
+        },
+        {
+          "const": "Xor",
+          "description": "`a·(1 − αb) + b·(1 − αa)`.",
+          "type": "string"
+        },
+        {
+          "const": "Lighter",
+          "description": "`a + b`.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`k1·a·b + k2·a + k3·b + k4` on each of the four channels, colour then\nheld to the alpha.",
+          "properties": {
+            "Arithmetic": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            }
+          },
+          "required": [
+            "Arithmetic"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FilterSpace": {
+      "description": "`color-interpolation-filters`.",
+      "oneOf": [
+        {
+          "const": "LinearRgb",
+          "description": "Linear light, sRGB primaries.",
+          "type": "string"
+        },
+        {
+          "const": "Srgb",
+          "description": "sRGB code values.",
+          "type": "string"
+        }
+      ]
+    },
+    "FilterStep": {
+      "additionalProperties": false,
+      "description": "One filter primitive.",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/FilterOp",
+          "description": "What it does."
+        },
+        "rect": {
+          "description": "The primitive subregion `[x, y, width, height]`.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "space": {
+          "$ref": "#/$defs/FilterSpace",
+          "description": "The space the step computes in."
+        }
+      },
+      "required": [
+        "rect",
+        "space",
+        "op"
+      ],
+      "type": "object"
     },
     "Fisheye": {
       "additionalProperties": false,
@@ -12244,6 +13252,44 @@
         }
       ]
     },
+    "FrameFields": {
+      "description": "Whether a frame's lines are one picture or two fields.",
+      "oneOf": [
+        {
+          "const": "Progressive",
+          "description": "One picture.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Two fields, line about.",
+          "properties": {
+            "Interlaced": {
+              "additionalProperties": false,
+              "properties": {
+                "deinterlace": {
+                  "$ref": "#/$defs/Deinterlace",
+                  "description": "What is made of them."
+                },
+                "first": {
+                  "$ref": "#/$defs/Field",
+                  "description": "The field that is first in time."
+                }
+              },
+              "required": [
+                "first",
+                "deinterlace"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Interlaced"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "FrameLayout": {
       "description": "What the memory holds.",
       "oneOf": [
@@ -12282,6 +13328,67 @@
           },
           "required": [
             "Rgb"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "RGB in a plane each, in `order`, then alpha's where there is one.",
+          "properties": {
+            "Planar": {
+              "additionalProperties": false,
+              "properties": {
+                "alpha": {
+                  "$ref": "#/$defs/PixelAlpha",
+                  "description": "Whether there is a fourth plane of alpha, and how it relates to\nthe colour."
+                },
+                "order": {
+                  "$ref": "#/$defs/PlanarOrder",
+                  "description": "The order of the colour planes."
+                },
+                "range": {
+                  "$ref": "#/$defs/SignalRange",
+                  "description": "Which codes stand for black and white."
+                },
+                "sample": {
+                  "$ref": "#/$defs/FrameSample",
+                  "description": "How each sample is stored."
+                }
+              },
+              "required": [
+                "order",
+                "sample",
+                "range",
+                "alpha"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Planar"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One plane of 10-bit RGB, a big-endian word a pixel: two bits unused,\nthen red, green and blue. `r210`.",
+          "properties": {
+            "R210": {
+              "additionalProperties": false,
+              "properties": {
+                "range": {
+                  "$ref": "#/$defs/SignalRange",
+                  "description": "Which codes stand for black and white."
+                }
+              },
+              "required": [
+                "range"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "R210"
           ],
           "type": "object"
         },
@@ -12475,6 +13582,20 @@
       },
       "required": [
         "key"
+      ],
+      "type": "object"
+    },
+    "FrameUse": {
+      "additionalProperties": false,
+      "description": "The frames on the variadic `frames` port, measured as `of` would read them;\nit refuses what `of` refuses. Reads every frame whole.",
+      "properties": {
+        "of": {
+          "$ref": "#/$defs/StackedBy",
+          "description": "The merge or stack asked about."
+        }
+      },
+      "required": [
+        "of"
       ],
       "type": "object"
     },
@@ -15167,6 +16288,65 @@
             "HealSource"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "How sharp the picture is (`FocusReport`).",
+          "properties": {
+            "Focus": {
+              "additionalProperties": false,
+              "properties": {
+                "band": {
+                  "description": "The band measured: two Gaussian sigmas in pixels, `0 < fine <\ncoarse <= 100`.",
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "band"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Focus"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Which way and how far the picture moved (`MotionBlurReport`).",
+          "properties": {
+            "MotionBlur": {
+              "additionalProperties": false,
+              "properties": {
+                "max_length": {
+                  "description": "The longest motion looked for, `2..=500` pixels.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "max_length"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "MotionBlur"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "LookAlike",
+          "description": "The picture's look-alike hash (`LookAlikeReport`).",
+          "type": "string"
         }
       ]
     },
@@ -15591,6 +16771,11 @@
         {
           "const": "Linear",
           "description": "A straight line to the next key.",
+          "type": "string"
+        },
+        {
+          "const": "EqualPower",
+          "description": "A quarter sine to the next key, a fade of equal power: rising from `a`\nto `b` it is `a + (b − a)·sin(u·π/2)`, falling `b + (a − b)·cos(u·π/2)`,\n`u` from 0 to 1 along the segment.",
           "type": "string"
         },
         {
@@ -16075,6 +17260,36 @@
       ],
       "type": "object"
     },
+    "Keyframe3": {
+      "additionalProperties": false,
+      "description": "One key of an animated parameter. `easing` governs the segment that\n*leaves* this key (the segment to the next key).",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time",
+          "description": "When the value is reached."
+        },
+        "easing": {
+          "$ref": "#/$defs/Easing",
+          "description": "The easing of the segment leaving this key."
+        },
+        "value": {
+          "description": "The value at that time, in the unit of the parameter animated.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 16,
+          "minItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "value",
+        "easing"
+      ],
+      "type": "object"
+    },
     "Knot": {
       "additionalProperties": false,
       "description": "A Bézier knot: an anchor and the two handles of the segments leaving and\narriving at it. A knot whose handles equal its anchor is a corner.",
@@ -16426,6 +17641,68 @@
           "type": "object"
         }
       ]
+    },
+    "LayerSpace": {
+      "additionalProperties": false,
+      "description": "A layer in three dimensions. Every field is optional on its own: `None`\nleaves the layer as it is without it.",
+      "properties": {
+        "depth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Param"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The depth over time, in canvas pixels into the screen, in place of\n[`CompLayer::depth`]; read where that is (with a camera, or by\n`DepthSorted`)."
+        },
+        "shading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Shading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether the scene's lights act on a flat layer, and its material;\n`None` is `Unlit`. Needs `DepthSorted`. A mesh and an extrusion state\ntheirs in their kind."
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShadowRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the layer throws on the shadow maps and whether shadows fall on\nit (`CompOptions::shadows` states the maps). Needs `DepthSorted`."
+        },
+        "tilt_degrees": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Param2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`[x, y]` degrees about the canvas X and Y axes through the anchor\n(with the rotation, `Rz · Ry · Rx`)."
+        },
+        "transform4": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Track3"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The 4×4 over time (column-major, element by element between keys), in\nplace of [`CompLayer::transform4`] and refused as it is past affine."
+        }
+      },
+      "type": "object"
     },
     "LayerStyle": {
       "description": "One layer style. Styles are derived from the content's alpha silhouette\nin layer space, before the transform sampling (the styled buffer may be\nlarger than the content; its origin shifts accordingly).\n\nApplication order (stated): the under styles — `DropShadow`,\n`OuterGlow` and an `Outside` `Stroke` — composite under the content in\nlisted order (each over the previous underlay); then the content; then\nthe over styles — an `Inside`/`Centre` `Stroke`, `InnerGlow`, `Bevel`\nand `OverlayFill` — over the content in listed order. A `Stroke` is\ntherefore painted under the content for `Outside` and over it for\n`Inside`/`Centre`.\n\nBlurs are a separable Gaussian with σ = the style's `radius` in layer\npixels (kernel `exp(−j²/2σ²)` for `|j| ≤ ⌈3σ⌉`, normalised, zero\npadding outside the content); `radius` 0 is the sharp silhouette, no\nblur. Colours are linear PixlRGB triples; `opacity` is `0..=1`.",
@@ -17122,6 +18399,116 @@
       ],
       "type": "object"
     },
+    "Light": {
+      "description": "The light source.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Degrees.",
+          "properties": {
+            "Distant": {
+              "additionalProperties": false,
+              "properties": {
+                "azimuth": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "elevation": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "azimuth",
+                "elevation"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Distant"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Point": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "at"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Point"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`cone` is `limitingConeAngle` in degrees.",
+          "properties": {
+            "Spot": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "cone": {
+                  "format": "float",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "exponent": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "to": {
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "at",
+                "to",
+                "exponent"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Spot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "LightKind": {
       "description": "glTF's `KHR_lights_punctual`, in its units, plus an ambient term. A\nlight's radiance in cd/m² is divided by 203 (1.0 = SDR white) and\nscaled by `SceneRender`'s exposure.",
       "oneOf": [
@@ -17308,6 +18695,53 @@
         "direction",
         "length",
         "strength"
+      ],
+      "type": "object"
+    },
+    "Lighting": {
+      "additionalProperties": false,
+      "description": "`feDiffuseLighting` or `feSpecularLighting`.",
+      "properties": {
+        "colour": {
+          "description": "`lighting-color`, sRGB code values.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "light": {
+          "$ref": "#/$defs/Light",
+          "description": "The light; `x` and `y` canvas pixels, `z` towards the viewer."
+        },
+        "model": {
+          "$ref": "#/$defs/Reflection",
+          "description": "The reflection."
+        },
+        "surface_scale": {
+          "description": "The height of alpha 1, canvas pixels.",
+          "format": "float",
+          "type": "number"
+        },
+        "unit": {
+          "description": "`kernelUnitLength`: canvas pixels between the normal's samples.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "surface_scale",
+        "unit",
+        "colour",
+        "light",
+        "model"
       ],
       "type": "object"
     },
@@ -17848,6 +19282,66 @@
         "spacing"
       ],
       "type": "object"
+    },
+    "LogC3Ei": {
+      "description": "The exposure indices LogC3 states this curve for. Above 1600 the camera\nbends its highlights by another one, which is not here.",
+      "oneOf": [
+        {
+          "const": "Ei160",
+          "description": "EI 160.",
+          "type": "string"
+        },
+        {
+          "const": "Ei200",
+          "description": "EI 200.",
+          "type": "string"
+        },
+        {
+          "const": "Ei250",
+          "description": "EI 250.",
+          "type": "string"
+        },
+        {
+          "const": "Ei320",
+          "description": "EI 320.",
+          "type": "string"
+        },
+        {
+          "const": "Ei400",
+          "description": "EI 400.",
+          "type": "string"
+        },
+        {
+          "const": "Ei500",
+          "description": "EI 500.",
+          "type": "string"
+        },
+        {
+          "const": "Ei640",
+          "description": "EI 640.",
+          "type": "string"
+        },
+        {
+          "const": "Ei800",
+          "description": "EI 800.",
+          "type": "string"
+        },
+        {
+          "const": "Ei1000",
+          "description": "EI 1000.",
+          "type": "string"
+        },
+        {
+          "const": "Ei1280",
+          "description": "EI 1280.",
+          "type": "string"
+        },
+        {
+          "const": "Ei1600",
+          "description": "EI 1600.",
+          "type": "string"
+        }
+      ]
     },
     "LogWheels": {
       "additionalProperties": false,
@@ -19734,6 +21228,10 @@
           "$ref": "#/$defs/PixelColour",
           "description": "The space the RGB values are encoded in, YUV's after the matrix. SDR\nvideo is `Rec709`."
         },
+        "fields": {
+          "$ref": "#/$defs/FrameFields",
+          "description": "Whether the lines are two fields, and what is made of them."
+        },
         "height": {
           "description": "Height in pixels.",
           "format": "uint32",
@@ -19763,6 +21261,7 @@
         "height",
         "layout",
         "planes",
+        "fields",
         "colour"
       ],
       "type": "object"
@@ -20305,6 +21804,14 @@
         "t"
       ],
       "type": "object"
+    },
+    "Morphology": {
+      "description": "`feMorphology`'s operator.",
+      "enum": [
+        "Erode",
+        "Dilate"
+      ],
+      "type": "string"
     },
     "MosaicDenoise": {
       "additionalProperties": false,
@@ -21680,6 +23187,19 @@
           "additionalProperties": false,
           "description": "The node of this name; its payload type states what it does and takes.",
           "properties": {
+            "BlendRange": {
+              "$ref": "#/$defs/BlendRange"
+            }
+          },
+          "required": [
+            "BlendRange"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
             "Matrix4": {
               "$ref": "#/$defs/Matrix4"
             }
@@ -21738,6 +23258,19 @@
           },
           "required": [
             "FocusStack"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "FrameUse": {
+              "$ref": "#/$defs/FrameUse"
+            }
+          },
+          "required": [
+            "FrameUse"
           ],
           "type": "object"
         },
@@ -22707,6 +24240,19 @@
           "additionalProperties": false,
           "description": "The node of this name; its payload type states what it does and takes.",
           "properties": {
+            "PathAlong": {
+              "$ref": "#/$defs/PathAlong"
+            }
+          },
+          "required": [
+            "PathAlong"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
             "RepeaterTransform": {
               "$ref": "#/$defs/RepeaterTransform"
             }
@@ -22825,7 +24371,7 @@
           "description": "The node of this name; its payload type states what it does and takes.",
           "properties": {
             "SceneLight": {
-              "$ref": "#/$defs/SceneLight"
+              "$ref": "#/$defs/SceneLight2"
             }
           },
           "required": [
@@ -22869,6 +24415,19 @@
           },
           "required": [
             "SceneTransform"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "SceneShadow": {
+              "$ref": "#/$defs/SceneShadow"
+            }
+          },
+          "required": [
+            "SceneShadow"
           ],
           "type": "object"
         },
@@ -22986,6 +24545,19 @@
           },
           "required": [
             "DeepFlatten"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "SvgFilter": {
+              "$ref": "#/$defs/SvgFilter"
+            }
+          },
+          "required": [
+            "SvgFilter"
           ],
           "type": "object"
         },
@@ -23310,6 +24882,69 @@
         }
       ]
     },
+    "Outline": {
+      "description": "What a [`CompKind::Extrude`] fills.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A vector path, filled by its rule.",
+          "properties": {
+            "Path": {
+              "$ref": "#/$defs/VectorPath"
+            }
+          },
+          "required": [
+            "Path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text, laid out as a document's unframed text layer: lines at `'\\n'`,\n1.25 × `size_px` tall.",
+          "properties": {
+            "Text": {
+              "additionalProperties": false,
+              "properties": {
+                "at": {
+                  "description": "The top-left of the first line.",
+                  "items": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "font": {
+                  "$ref": "#/$defs/TextFont",
+                  "description": "The font."
+                },
+                "size_px": {
+                  "description": "The font size in pixels.",
+                  "format": "float",
+                  "type": "number"
+                },
+                "text": {
+                  "description": "The text.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text",
+                "at",
+                "size_px",
+                "font"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Output": {
       "additionalProperties": false,
       "description": "One named result of a graph.",
@@ -23418,6 +25053,29 @@
           },
           "required": [
             "Linear"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A camera's log curve in its primaries, for a frame whose receiver is\ntold so: light above white is kept as far as the curve reaches, and\nan integer depth clips what lies outside `0..=1` of the encoded\nvalue. `EncodeFile` refuses it by `signal`: no file says it.",
+          "properties": {
+            "Camera": {
+              "additionalProperties": false,
+              "properties": {
+                "curve": {
+                  "$ref": "#/$defs/CameraLog",
+                  "description": "The curve written."
+                }
+              },
+              "required": [
+                "curve"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Camera"
           ],
           "type": "object"
         }
@@ -24044,6 +25702,26 @@
       ],
       "type": "object"
     },
+    "PathAlong": {
+      "additionalProperties": false,
+      "description": "A number from a place on a path: how far along is stated in pixels, so\na curve on `distance` moves along it at a stated speed.",
+      "properties": {
+        "distance": {
+          "description": "Pixels of arc along the first subpath, as the outline is flattened,\nfinite; before its start and past its end it is held there.",
+          "format": "double",
+          "type": "number"
+        },
+        "read": {
+          "$ref": "#/$defs/PathRead",
+          "description": "Which number of that place."
+        }
+      },
+      "required": [
+        "distance",
+        "read"
+      ],
+      "type": "object"
+    },
     "PathArrowhead": {
       "additionalProperties": false,
       "description": "`vector_ops::arrowhead`: a filled arrowhead of length `size` canvas\npixels and half-opening `wing_angle_degrees` at the `ends` of each open\nsubpath.",
@@ -24248,6 +25926,26 @@
         "orient"
       ],
       "type": "object"
+    },
+    "PathRead": {
+      "description": "What [`PathAlong`] reads of the place it has reached.",
+      "oneOf": [
+        {
+          "const": "X",
+          "description": "Its x, in canvas pixels.",
+          "type": "string"
+        },
+        {
+          "const": "Y",
+          "description": "Its y, in canvas pixels.",
+          "type": "string"
+        },
+        {
+          "const": "Angle",
+          "description": "The path's direction there, in degrees from +x with y down,\n-180..=180 (it steps by 360 where the direction passes -x).",
+          "type": "string"
+        }
+      ]
     },
     "PathRoundedCorners": {
       "additionalProperties": false,
@@ -25375,6 +27073,21 @@
         "length"
       ],
       "type": "object"
+    },
+    "PlanarOrder": {
+      "description": "The order of a planar RGB frame's planes.",
+      "oneOf": [
+        {
+          "const": "Rgb",
+          "description": "Red, green, blue.",
+          "type": "string"
+        },
+        {
+          "const": "Gbr",
+          "description": "Green, blue, red: FFmpeg's `gbrp`.",
+          "type": "string"
+        }
+      ]
     },
     "PlanarTrack": {
       "additionalProperties": false,
@@ -28396,6 +30109,62 @@
         }
       ]
     },
+    "Reflection": {
+      "description": "Which reflection is drawn.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`diffuseConstant`, at least 0; opaque.",
+          "properties": {
+            "Diffuse": {
+              "additionalProperties": false,
+              "properties": {
+                "constant": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "constant"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Diffuse"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`specularConstant`, at least 0, and `specularExponent`, `1..=128`;\nthe alpha is the largest colour.",
+          "properties": {
+            "Specular": {
+              "additionalProperties": false,
+              "properties": {
+                "constant": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "exponent": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "constant",
+                "exponent"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Specular"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Reflections": {
       "description": "Whether surfaces mirror the scene.",
       "oneOf": [
@@ -29291,6 +31060,14 @@
           "format": "double",
           "type": "number"
         },
+        "flatness": {
+          "description": "The most, in the path's pixels, a chord of the solid's outline lies off\nits curve, above 0. `None` cuts the outline as a fill of the path does\n(chords of about two pixels).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "material": {
           "$ref": "#/$defs/MaterialSpec",
           "description": "What the solid's surface is made of."
@@ -29335,20 +31112,6 @@
     },
     "SceneLight": {
       "additionalProperties": false,
-      "description": "One light in a 3D scene.",
-      "properties": {
-        "light": {
-          "$ref": "#/$defs/SceneLight2",
-          "description": "Its colour and kind, in the units `LightKind` states."
-        }
-      },
-      "required": [
-        "light"
-      ],
-      "type": "object"
-    },
-    "SceneLight2": {
-      "additionalProperties": false,
       "description": "A light: its colour (linear PixlRGB, a multiplier) and kind.",
       "properties": {
         "colour": {
@@ -29369,6 +31132,20 @@
       "required": [
         "colour",
         "kind"
+      ],
+      "type": "object"
+    },
+    "SceneLight2": {
+      "additionalProperties": false,
+      "description": "One light in a 3D scene.",
+      "properties": {
+        "light": {
+          "$ref": "#/$defs/SceneLight",
+          "description": "Its colour and kind, in the units `LightKind` states."
+        }
+      },
+      "required": [
+        "light"
       ],
       "type": "object"
     },
@@ -29442,6 +31219,20 @@
         "reflections",
         "exposure_stops",
         "colour"
+      ],
+      "type": "object"
+    },
+    "SceneShadow": {
+      "additionalProperties": false,
+      "description": "Port `scene`. Lights and environments are unchanged by it.",
+      "properties": {
+        "shadow": {
+          "$ref": "#/$defs/ShadowRole",
+          "description": "What every node of the scene is given."
+        }
+      },
+      "required": [
+        "shadow"
       ],
       "type": "object"
     },
@@ -30194,6 +31985,64 @@
           "type": "object"
         }
       ]
+    },
+    "ShadowCast": {
+      "description": "What a surface throws on the shadow maps.",
+      "oneOf": [
+        {
+          "const": "AsMaterial",
+          "description": "As its material's alpha mode says: `Opaque` and `Mask` block, `Blend`\n(every image plane) does not.",
+          "type": "string"
+        },
+        {
+          "const": "Nothing",
+          "description": "Nothing.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Where its alpha is at least `cutoff`, `0..=1`, whatever its material\ndraws: how a flat layer casts the shadow of its picture.",
+          "properties": {
+            "Where": {
+              "additionalProperties": false,
+              "properties": {
+                "cutoff": {
+                  "description": "The least alpha that blocks.",
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "cutoff"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Where"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ShadowRole": {
+      "additionalProperties": false,
+      "description": "How a scene node's surfaces stand to shadows (`SceneRender`'s `shadows`).",
+      "properties": {
+        "casts": {
+          "$ref": "#/$defs/ShadowCast",
+          "description": "What they block."
+        },
+        "receives": {
+          "description": "Whether the lights' shadows fall on them.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "casts",
+        "receives"
+      ],
+      "type": "object"
     },
     "Shadows": {
       "description": "Whether a scene's lights are blocked.",
@@ -31592,6 +33441,37 @@
       ],
       "type": "object"
     },
+    "StackedBy": {
+      "description": "Which node's use of its frames is measured, with that node's payload.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`MergeHdr`'s triangle weights.",
+          "properties": {
+            "MergeHdr": {
+              "$ref": "#/$defs/MergeHdr"
+            }
+          },
+          "required": [
+            "MergeHdr"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`FocusStack`'s sharpest frame per pixel.",
+          "properties": {
+            "FocusStack": {
+              "$ref": "#/$defs/FocusStack"
+            }
+          },
+          "required": [
+            "FocusStack"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StepRow": {
       "additionalProperties": false,
       "description": "One row of a step sequencer.",
@@ -31740,6 +33620,34 @@
           "type": "string"
         }
       ]
+    },
+    "SvgFilter": {
+      "additionalProperties": false,
+      "description": "The filter of one element.",
+      "properties": {
+        "region": {
+          "description": "The filter region `[x, y, width, height]`, rounded out to whole\npixels: the node's extent.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "steps": {
+          "description": "The primitives in order; the last one's result is the output. At most\n64.",
+          "items": {
+            "$ref": "#/$defs/FilterStep"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "region",
+        "steps"
+      ],
+      "type": "object"
     },
     "SvgFontFamily": {
       "additionalProperties": false,
@@ -33086,6 +34994,23 @@
       ],
       "type": "object"
     },
+    "Track3": {
+      "additionalProperties": false,
+      "description": "A keyframed parameter over timeline time. Keys are not checked by\nconstruction; a timeline validates them (strictly increasing times)\nat the request, as everywhere in PIXL.",
+      "properties": {
+        "keys": {
+          "description": "At least one key, their times strictly increasing; held before the first and after the last.",
+          "items": {
+            "$ref": "#/$defs/Keyframe3"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
     "TranscodeReport": {
       "description": "What [`crate::transcode`] did: a byte-exact transcode, which never\ndecodes a pixel.",
       "properties": {
@@ -33180,6 +35105,109 @@
         "loss"
       ],
       "type": "object"
+    },
+    "TransferFunction": {
+      "description": "One channel's `feFunc*`, on the unpremultiplied value.",
+      "oneOf": [
+        {
+          "enum": [
+            "Identity"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Straight between the values, evenly spaced; none is the identity.",
+          "properties": {
+            "Table": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "Table"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Steps of equal width; none is the identity.",
+          "properties": {
+            "Discrete": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "Discrete"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Linear": {
+              "properties": {
+                "intercept": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "slope": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "slope",
+                "intercept"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Linear"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`amplitude·c^exponent + offset`.",
+          "properties": {
+            "Gamma": {
+              "properties": {
+                "amplitude": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "exponent": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "offset": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "amplitude",
+                "exponent",
+                "offset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Gamma"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Transform": {
       "additionalProperties": false,
@@ -33519,6 +35547,79 @@
         "end"
       ],
       "type": "object"
+    },
+    "Turbulence": {
+      "additionalProperties": false,
+      "description": "`feTurbulence`, evaluated in the element's user space.",
+      "properties": {
+        "frequency": {
+          "description": "`baseFrequency` across and down, cycles a user unit, at least 0.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/TurbulenceKind",
+          "description": "What is summed."
+        },
+        "octaves": {
+          "description": "`1..=16` is drawn; 0 is transparent black.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "description": "Where user `(0, 0)` lies, canvas pixels.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "scale": {
+          "description": "Canvas pixels a user unit, not 0.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "seed": {
+          "description": "`seed`, truncated.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "stitch": {
+          "description": "`stitchTiles=\"stitch\"`: the noise wraps at the step's rectangle.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "frequency",
+        "octaves",
+        "seed",
+        "stitch",
+        "kind",
+        "origin",
+        "scale"
+      ],
+      "type": "object"
+    },
+    "TurbulenceKind": {
+      "description": "`type`.",
+      "enum": [
+        "FractalNoise",
+        "Turbulence"
+      ],
+      "type": "string"
     },
     "Uid": {
       "description": "A node's identity, minted by the caller and permanent: 32 lowercase hex digits.",
@@ -35688,6 +37789,11 @@
           "type": "string"
         },
         {
+          "const": "Y410",
+          "description": "One plane of 4:4:4 in 10 bits, a little-endian word a pixel: Cb from\nbit 0, Y from 10, Cr from 20 and two bits of alpha from 30. Y410. Its\nsample is `Low { bits: 10 }`.",
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "One plane of 4:2:2 in 10 bits, six pixels to 16 bytes: v210. Its\nsample is `Low { bits: 10 }`.",
           "properties": {
@@ -35862,6 +37968,9 @@
     },
     "crate::framing::Framing": {
       "$ref": "#/$defs/Framing"
+    },
+    "crate::graph::CurveEdit": {
+      "$ref": "#/$defs/CurveEdit"
     },
     "crate::graph::Edit": {
       "$ref": "#/$defs/Edit"

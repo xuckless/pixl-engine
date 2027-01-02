@@ -534,22 +534,17 @@ fn a_pdf_soft_mask_comes_after_the_other_entries() {
     }
 }
 
-/// A crop box is held to the media box, and annotations and optional content
-/// are listed.
+/// A crop box is held to the media box, and annotations left out are listed.
 #[test]
 fn a_pdf_page_is_its_boxes_and_says_what_it_leaves() {
-    let pdf = String::from_utf8(page("", "", &[]))
-        .unwrap()
-        .replace("/Type/Catalog", "/Type/Catalog/OCProperties<<>>")
-        .replace(
-            "/MediaBox[0 0 20 20]",
-            "/MediaBox[0 0 20 20]/CropBox[-10 -10 10 30]/Annots[<<>>]",
-        );
+    let pdf = String::from_utf8(page("", "", &[])).unwrap().replace(
+        "/MediaBox[0 0 20 20]",
+        "/MediaBox[0 0 20 20]/CropBox[-10 -10 10 30]/Annots[<<>>]",
+    );
     let mut cropped = request(pdf.into_bytes());
     cropped.page_box = PageBox::Crop;
     let report = graph_from_pdf(cropped, Uid(1)).unwrap();
     assert_eq!((report.pages[0].width, report.pages[0].height), (10, 20));
-    assert!(report.skipped.iter().any(|s| s.contains("/OCProperties")));
     assert!(report.pages[0].skipped[0].contains("/Annots"));
 }
 

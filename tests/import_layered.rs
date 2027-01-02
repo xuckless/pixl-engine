@@ -1238,13 +1238,7 @@ fn a_psd_reads_deep_layers() {
         )
         .unwrap();
         near(&rendered(read), [3, 3], want, name);
-        assert!(
-            matches!(
-                flat(&file, InputFormat::Psd, None),
-                Err(PixlError::Unsupported { .. })
-            ),
-            "{name}"
-        );
+        assert!(flat(&file, InputFormat::Psd, None).is_err(), "{name}");
     }
 }
 

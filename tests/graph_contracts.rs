@@ -510,6 +510,99 @@ fn dissolve_chooses_each_pixel() {
     }
 }
 
+/// An adjustment that measures the picture it is given (Dehaze's light) is
+/// given the whole of it: a region beside the brightest part is the full
+/// render cut. One that reads only near each pixel, under a mask, changes what
+/// it changes unmasked there and nothing else.
+#[test]
+fn an_adjustments_region_and_mask_are_the_full_render_cut() {
+    let adjusted = |op: GradeOp| {
+        NodeKind::Adjustment(Adjustment {
+            layer: GradeLayer {
+                stages: vec![GradeStage {
+                    space: GradeSpace::LinearWorking,
+                    ops: vec![op],
+                }],
+                ..layer(true, 1.0, BlendMode::Normal, 0.0)
+            },
+            opacity: 1.0,
+            blend: Blend::NORMAL,
+        })
+    };
+    let light = |x: i64| {
+        kind(serde_json::json!({"Solid": {
+            "rect": {"x": x, "y": 0, "width": 5, "height": H},
+            "rgb": [0.9, 0.95, 1.0], "alpha": 1.0,
+            "colour": {"headroom_nits": null, "referred": "Display", "unbounded": false}
+        }}))
+    };
+    let over = NodeKind::Composite(Composite {
+        blend: Blend::NORMAL,
+        opacity: 1.0,
+    });
+    let picture = vec![
+        node(1, solid(UNDER, 1.0), &[]),
+        node(2, light(0), &[]),
+        node(3, over.clone(), &[("under", 1), ("over", 2)]),
+    ];
+    let with = |more: Vec<Node>| picture.iter().cloned().chain(more).collect::<Vec<_>>();
+    let at = |x: i64, y: i64| ((y * i64::from(W) + x) * 3) as usize;
+    let dehaze = GradeOp::Dehaze(Dehaze {
+        amount: 0.8,
+        radius: 0.05,
+        smoothing: None,
+    });
+    let graph = with(vec![node(4, adjusted(dehaze), &[("backdrop", 3)])]);
+    let (full, _) = image(graph.clone(), 4, None);
+    let roi = Rect::new(9, 3, 6, 5);
+    let (cut, _) = image(graph, 4, Some(roi));
+    for y in 0..5 {
+        let row = (y * 6 * 3) as usize;
+        assert_eq!(cut[row..row + 18], full[at(9, 3 + y)..][..18], "row {y}");
+    }
+
+    let blur = || GradeOp::GaussianBlur(GaussianBlur { sigma: 1.0 });
+    let (bare, _) = image(picture.clone(), 3, None);
+    let (all, _) = image(
+        with(vec![node(4, adjusted(blur()), &[("backdrop", 3)])]),
+        4,
+        None,
+    );
+    let (masked, _) = image(
+        with(vec![
+            node(5, solid([0.0; 3], 1.0), &[]),
+            node(
+                6,
+                kind(serde_json::json!({"Solid": {
+                    "rect": {"x": 4, "y": 2, "width": 3, "height": 4},
+                    "rgb": [1.0, 1.0, 1.0], "alpha": 1.0,
+                    "colour": {"headroom_nits": null, "referred": "Display", "unbounded": false}
+                }})),
+                &[],
+            ),
+            node(7, over, &[("under", 5), ("over", 6)]),
+            node(
+                8,
+                kind(serde_json::json!({"LumaToPlane": {}})),
+                &[("image", 7)],
+            ),
+            node(4, adjusted(blur()), &[("backdrop", 3), ("mask", 8)]),
+        ]),
+        4,
+        None,
+    );
+    for y in 0..i64::from(H) {
+        for x in 0..i64::from(W) {
+            let inside = (4..7).contains(&x) && (2..6).contains(&y);
+            let want = if inside { &all } else { &bare };
+            for c in 0..3 {
+                let (got, want) = (masked[at(x, y) + c], want[at(x, y) + c]);
+                assert!((got - want).abs() < 1e-6, "{x},{y}: {got} {want}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_layer_mix_keeps_the_unders_alpha() {
     let (rgb, alpha) = image(

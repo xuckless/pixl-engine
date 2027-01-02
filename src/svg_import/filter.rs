@@ -309,7 +309,11 @@ impl Imp<'_> {
             };
             let mut inputs = vec![("source", source)];
             inputs.extend(images.into_iter().map(|i| ("image", i)));
-            top = Some(self.node(NodeKind::SvgFilter(filter), &inputs));
+            let cut = self.node(NodeKind::SvgFilter(filter), &inputs);
+            // A filter's picture ends at its region; an element's is the canvas.
+            let path = self.next_path();
+            let under = blank(self.canvas, &path, &mut self.b);
+            top = Some(self.composite(cut, Some(under), None, (Blend::NORMAL, 1.0)));
         }
         Ok(top)
     }

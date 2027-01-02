@@ -8,9 +8,10 @@ use crate::color::grade::{Blend, Grade, GradeLayer};
 use crate::color::grade_run::{self, HeldRun};
 use crate::error::PixlError;
 use crate::framing::Window;
-use crate::graph::nodes::grade_ops::hdr_scale;
+use crate::graph::nodes::grade_ops::{hdr_scale, is_exact, is_local, reach_of};
+use crate::graph::value::copy_overlap;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
 use crate::limits::Cap;
@@ -64,12 +65,31 @@ impl Op for Adjustment {
         if port == 1 {
             return Reach::Rect(out);
         }
-        let e = cx.extent.unwrap_or(out);
-        super::super::planes::ReadReach::of_px(
-            grade_run::grade_reach_held(&self.grade(), "layer", e.width, e.height, None).pixels,
-        )
-        .rect(out)
+        reach_of(&self.grade(), out, cx)
     }
+
+    /// At opacity 0 the backdrop stands as it is.
+    fn identity(&self, _cx: &PlanCx) -> Option<usize> {
+        (self.opacity == 0.0).then_some(0)
+    }
+
+    // The alpha is the backdrop's, whatever the layer.
+    fn ink(&self) -> Option<Ink> {
+        Some(Ink::All(&[0]))
+    }
+
+    fn takes_short(&self, port: usize) -> Option<usize> {
+        (port == 0 && is_local(&self.grade())).then_some(0)
+    }
+
+    fn shows_hidden(&self) -> bool {
+        true
+    }
+
+    fn exact(&self) -> bool {
+        is_exact(&self.grade())
+    }
+
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
         let (Some(img), Some(out), Some(frame)) = (inputs.image(0), cx.rect, cx.plan.extent) else {
             return Err(PixlError::invariant(&cx.field, "no backdrop to adjust"));
@@ -85,7 +105,19 @@ impl Op for Adjustment {
             frame.height,
             Cap::new(cx.limits, &cx.field),
         )?;
-        let r = img.rect;
+        let seen = img.rect;
+        let mask = inputs.plane(1).map(|m| PlaneValue::cut(m, seen));
+        // Where the mask is 0 the backdrop stands: the grade runs on the rest,
+        // and on what it reads round it.
+        let r = match mask.as_ref().map(|m| m.marks()) {
+            Some(marks) if marks.is_empty() => return Ok(Value::Image(ImageValue::cut(img, out)?)),
+            Some(marks) => match reach_of(&grade, marks, &cx.plan) {
+                Reach::Rect(read) => read.intersect(seen),
+                Reach::Whole => seen,
+            },
+            None => seen,
+        };
+        let part = ImageValue::cut(img, r)?;
         let window = Window {
             frame_width: frame.width,
             frame_height: frame.height,
@@ -94,7 +126,7 @@ impl Op for Adjustment {
             width: r.width,
             height: r.height,
         };
-        let back = img.rgb.cpu()?;
+        let back = part.rgb.cpu()?;
         let mut graded = back.to_vec();
         grade_run::run_checked(
             &mut graded,
@@ -115,7 +147,7 @@ impl Op for Adjustment {
             hdr_scale(&img.colour),
         )?;
         // The layer's own mix is `grade_run`'s, `Dissolve`'s choice with it.
-        let mask = inputs.plane(1).map(|m| PlaneValue::cut(m, r));
+        let mask = mask.map(|m| PlaneValue::cut(&m, r));
         grade_run::composite(
             &mut graded,
             back,
@@ -126,8 +158,13 @@ impl Op for Adjustment {
             cx.threads.workers(),
             (frame.width, r.width, window.x, window.y),
         )?;
+        if r != seen {
+            let mut whole = img.rgb.cpu()?.to_vec();
+            copy_overlap(&graded, r, &mut whole, seen, usize::from(img.channels));
+            graded = whole;
+        }
         let result = Arc::new(ImageValue::new(
-            r,
+            seen,
             img.channels,
             Pixels::Cpu(graded),
             img.alpha.clone(),

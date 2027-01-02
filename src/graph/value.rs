@@ -634,6 +634,25 @@ pub enum PlaneRole {
 }
 
 impl PlaneValue {
+    /// The smallest rectangle outside which every sample is 0.
+    pub(crate) fn marks(&self) -> Rect {
+        let width = self.rect.width as usize;
+        let mut marks = Rect::new(self.rect.x, self.rect.y, 0, 0);
+        for (y, row) in self.data.chunks_exact(width.max(1)).enumerate() {
+            let Some(first) = row.iter().position(|v| *v != 0.0) else {
+                continue;
+            };
+            let past = row.iter().rposition(|v| *v != 0.0).map_or(first, |x| x + 1);
+            marks = marks.union(Rect::new(
+                self.rect.x + first as i64,
+                self.rect.y + y as i64,
+                (past - first) as u32,
+                1,
+            ));
+        }
+        marks
+    }
+
     /// This plane on `rect`, 0 outside it; the same `Arc` when `rect` is
     /// its own.
     pub fn cut(this: &Arc<PlaneValue>, rect: Rect) -> Arc<PlaneValue> {
