@@ -535,7 +535,10 @@ mod tests {
         let key = |k: u8| NodeKey([k; 32]);
         let picture = |k: u8| {
             let slot = Slot::Host(Value::Scalar(0.0));
-            let said = Said { detail: None, parity: ParityClass::Exact };
+            let said = Said {
+                detail: None,
+                parity: ParityClass::Exact,
+            };
             cache.keep(key(k), Held::Output(slot, Verdict::Passed, said), 15);
         };
         let held = |k: u8| cache.inner.lock().expect("held").map.contains_key(&key(k));
@@ -545,7 +548,7 @@ mod tests {
         }
         assert_eq!([1, 2, 3, 4, 5].map(held), [true, false, false, true, true]);
         cache.put_state(key(6), Arc::new(()), 10);
-assert_eq!([1, 4, 5, 6].map(held), [false, true, true, true]);
+        assert_eq!([1, 4, 5, 6].map(held), [false, true, true, true]);
     }
 
     #[test]

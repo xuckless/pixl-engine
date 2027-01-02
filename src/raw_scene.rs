@@ -1274,9 +1274,7 @@ pub(crate) fn scale(sensor: &Sensor<'_>, area: Area, scaling: bool, threads: usi
                     SampleData::U16(d) => {
                         read_row(line, &d[start..], *per_pixel, channels, f32::from)
                     }
-                    SampleData::F32(d) => {
-                        read_row(line, &d[start..], *per_pixel, channels, |v| v)
-                    }
+                    SampleData::F32(d) => read_row(line, &d[start..], *per_pixel, channels, |v| v),
                 }
                 let Some(((black, black_across), (white, white_across))) = &levels else {
                     for v in line.iter_mut() {
@@ -1530,7 +1528,12 @@ mod tests {
         let levels = |tw: usize, th: usize, base: f32, rows, cols| Levels {
             rows,
             cols,
-            ..Levels::tile(tw, th, 2, (0..tw * th * 2).map(|i| base + i as f32).collect())
+            ..Levels::tile(
+                tw,
+                th,
+                2,
+                (0..tw * th * 2).map(|i| base + i as f32).collect(),
+            )
         };
         // Deltas shorter than the frame, and none.
         let deltas = |n: usize| Some((0..n).map(|i| i as f32 * 0.25 - 1.0).collect::<Vec<_>>());

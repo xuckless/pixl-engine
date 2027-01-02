@@ -153,7 +153,12 @@ pub(super) fn ppg(
                     );
                 }
 
-                for (i, px) in line[3 * BAND..][..3 * n].chunks_exact_mut(3).enumerate() {
+                for (i, px) in line[3 * BAND..][..3 * n]
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
                     let is_green = (BAND + i) % 2 != p;
                     px[1] = g0[i];
                     px[own] = if is_green { across[i] } else { m0[i] };
@@ -354,7 +359,10 @@ mod tests {
                     let got = ppg(&mosaic, width, height, &cfa, threads);
                     assert!(
                         got.len() == want.len()
-                            && got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()),
+                            && got
+                                .iter()
+                                .zip(&want)
+                                .all(|(a, b)| a.to_bits() == b.to_bits()),
                         "{width}×{height} {} {threads}",
                         cfa.name()
                     );

@@ -92,7 +92,8 @@ impl Retouch {
                 kind, payload, &outside, under, None, cx.scale, cx.span, None, device, None,
             )
         };
-        let named = |v: serde_json::Result<Written>| v.map_err(|e| PixlError::invalid("retouch", e));
+        let named =
+            |v: serde_json::Result<Written>| v.map_err(|e| PixlError::invalid("retouch", e));
         let space = named(Written::of(&(&self.retouch.space, self.channels)))?;
         let mut last = key("Retouch.space", &space.digest, &space.names, &[(0, under)]);
         let mut keys = Vec::with_capacity(self.retouch.steps.len());

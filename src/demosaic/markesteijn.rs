@@ -734,9 +734,7 @@ mod tests {
                 }
                 // The tile laid out answers as the filter does.
                 let colours = Colours::new(&shifted);
-                assert!(
-                    (0..13).all(|r| (0..13).all(|c| colours.of(r, c) == shifted.colour(r, c)))
-                );
+                assert!((0..13).all(|r| (0..13).all(|c| colours.of(r, c) == shifted.colour(r, c))));
             }
         }
     }

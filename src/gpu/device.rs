@@ -2270,7 +2270,7 @@ pub(crate) fn copy_texture(
         }
         Ok(index)
     })?;
-    if let Some(c) = &mut unfinished {
+    if let (Some(c), Some(index)) = (&mut unfinished, index) {
         c.sent(index);
     }
     drop(unfinished);

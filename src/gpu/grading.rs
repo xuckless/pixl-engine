@@ -67,7 +67,15 @@ impl Cuts {
             return Ok(None);
         };
         let before = keys_through(cx, cache, rect, &node.space, &node.ops, under)?;
-        let asked = made_of(cx, cache, rect, "Grade.asked", cx.field.as_bytes(), &[], &[]);
+        let asked = made_of(
+            cx,
+            cache,
+            rect,
+            "Grade.asked",
+            cx.field.as_bytes(),
+            &[],
+            &[],
+        );
         let prior = cache
             .state(&asked)
             .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());

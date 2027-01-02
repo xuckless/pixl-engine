@@ -152,7 +152,7 @@ fn run<S: Simulation>(
             None => {
                 h.update(b"simulation");
                 h.update(name.as_bytes());
-                h.update(&payload);
+                h.update(payload);
             }
         }
         for v in pose(k) {

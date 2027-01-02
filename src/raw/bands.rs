@@ -582,7 +582,9 @@ fn repair_defects(
                     let at = row * w + col;
                     let offsets = &phases[(sub.x + col) % tw];
                     let median = if whole_rows && col >= reach && col + reach < w {
-                        let inside = offsets.iter().map(|&(_, _, o)| src[at.wrapping_add_signed(o)]);
+                        let inside = offsets
+                            .iter()
+                            .map(|&(_, _, o)| src[at.wrapping_add_signed(o)]);
                         defect_median(src[at], inside, &mut near)
                     } else {
                         let cut = offsets
