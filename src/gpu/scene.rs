@@ -864,7 +864,8 @@ mod tests {
     fn the_devices_entries_are_the_cpus() {
         let Some(session) = session() else { return };
         for mut case in entry_cases() {
-            let mut rec = Recorder::new(&session).expect("a recorder");
+            let mut rec =
+                Recorder::new(&session, crate::par::Threads::Scoped(1)).expect("a recorder");
             let mut work = GpuWork::of(Layout::Plane {
                 role: PlaneRole::Weight,
             });

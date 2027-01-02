@@ -90,7 +90,7 @@ mod dev {
     }
 
     impl Recorder {
-        pub(crate) fn new(_: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
+        pub(crate) fn new(_: &Arc<GpuSession>, _: par::Threads) -> Result<Recorder, PixlError> {
             Err(off())
         }
 
@@ -326,7 +326,7 @@ pub(crate) struct Run<'a> {
 
 impl Direct {
     pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Direct, PixlError> {
-        let mut rec = dev::Recorder::new(session)?;
+        let mut rec = dev::Recorder::new(session, par::Threads::Scoped(1))?;
         let unused = [rec.zeroed(1)?, rec.zeroed(1)?];
         Ok(Direct {
             session: session.clone(),
@@ -572,7 +572,7 @@ impl Exec {
         cache: Option<Arc<RenderCache>>,
         threads: par::Threads,
     ) -> Result<Exec, PixlError> {
-        let mut rec = dev::Recorder::new(session)?;
+        let mut rec = dev::Recorder::new(session, threads.clone())?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
         let flags = rec.for_writing(init.len() as u64, "counters")?;
         rec.write(&flags, 0, bytemuck::cast_slice(&init))?;

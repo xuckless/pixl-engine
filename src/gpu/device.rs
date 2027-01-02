@@ -13,7 +13,7 @@ use super::card::{self, Targets};
 use super::kernels::Edges;
 use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, stamps_build};
 use super::mirror::{self, Pipe};
-use super::pipelines::{Layouts, Pipelines};
+use super::pipelines::{Layouts, Pipelines, Runs};
 use super::spec::{
     self, Build, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
 };
@@ -699,7 +699,7 @@ pub(super) struct Queued {
 pub(super) enum Pass {
     Compute {
         family: Family,
-        pipeline: wgpu::ComputePipeline,
+        runs: Runs,
         groups: [u32; 2],
     },
     /// [`card::pass`].
@@ -967,10 +967,12 @@ pub(crate) struct Recorder {
     open: Option<Open>,
     /// This render's free buffers.
     pool: Arc<Pool>,
+    /// The caller's: what compiles the kernels that are not there yet.
+    threads: Threads,
 }
 
 impl Recorder {
-    pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Recorder, PixlError> {
+    pub(crate) fn new(session: &Arc<GpuSession>, threads: Threads) -> Result<Recorder, PixlError> {
         let pool = Arc::new(Pool {
             session: session.clone(),
             free: Mutex::new(HashMap::new()),
@@ -980,6 +982,7 @@ impl Recorder {
         let scratch = [one()?, one()?, one()?];
         let counters = one()?;
         Ok(Recorder {
+            threads,
             shelf: None,
             session: session.clone(),
             queued: Vec::new(),
@@ -1091,7 +1094,7 @@ impl Recorder {
     fn queue(
         &mut self,
         family: Family,
-        pipeline: wgpu::ComputePipeline,
+        runs: Runs,
         name: std::fmt::Arguments<'_>,
         words: &[u32],
         binds: Vec<wgpu::Buffer>,
@@ -1112,7 +1115,7 @@ impl Recorder {
         };
         let pass = Pass::Compute {
             family,
-            pipeline,
+            runs,
             groups,
         };
         self.push(pass, words, binds)
@@ -1528,15 +1531,9 @@ impl Recorder {
                 binds.extend(self.scratch[..2].iter().map(|b| b.buffer.clone()));
             }
         }
-        let pipeline = self
-            .session
-            .dev
-            .pipelines
-            .graph(spec, build, "main")?
-            .clone();
         self.queue(
             family,
-            pipeline,
+            Runs::Spec(spec, build, "main"),
             format_args!("{}", spec.name),
             &words,
             binds,
@@ -1553,12 +1550,7 @@ impl Recorder {
         if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
             self.close()?;
         }
-        let pipeline = self
-            .session
-            .dev
-            .pipelines
-            .graph(d.spec, d.spec.build(&d.words[HEADER..]), d.entry)?
-            .clone();
+        let runs = Runs::Spec(d.spec, d.spec.build(&d.words[HEADER..]), d.entry);
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {
                 Bound::Value(b) => self.hold(b),
@@ -1577,7 +1569,7 @@ impl Recorder {
             .collect();
         self.queue(
             Family::Graph,
-            pipeline,
+            runs,
             format_args!("{}::{}", d.spec.name, d.entry),
             &d.words,
             binds,
@@ -1635,7 +1627,7 @@ impl Recorder {
         let binds = self.grade_binds(&chain.on, chain.from.as_ref().map(|(b, _)| &**b));
         self.queue(
             Family::Grade,
-            self.session.dev.pipelines.chain(chain.kernels)?,
+            Runs::Chain(chain.kernels),
             format_args!("chain {:?}", chain.names),
             &words,
             binds,
@@ -1699,11 +1691,10 @@ impl Recorder {
             }
             Way::Grid => {
                 self.close()?;
-                let pipeline = self.session.dev.pipelines.grid(step.kernel)?.clone();
                 let binds = self.grade_binds(on, None);
                 self.queue(
                     Family::Grade,
-                    pipeline,
+                    Runs::Grid(step.kernel),
                     format_args!("{}", step.kernel.name()),
                     &step.words,
                     binds,
@@ -1844,6 +1835,12 @@ impl Recorder {
         let clears = std::mem::take(&mut self.clears);
         let session = &self.session;
         let device = &session.dev.device;
+        let kernels = &session.dev.pipelines;
+        let runs = queued.iter().map(|q| match &q.pass {
+            Pass::Compute { runs, .. } => *runs,
+            Pass::Card { .. } => Runs::Card,
+        });
+        kernels.ready(runs, &self.threads)?;
         let encoder =
             scoped(session, || {
                 let mut encoder = device.create_command_encoder(&Default::default());
@@ -1888,13 +1885,13 @@ impl Recorder {
                     match &q.pass {
                         Pass::Compute {
                             family,
-                            pipeline,
+                            runs,
                             groups,
                         } => {
                             let group = group(match family {
-                                Family::Grade => &session.dev.pipelines.layouts.grade.0,
-                                Family::Graph => &session.dev.pipelines.layouts.graph.0,
-                                Family::Tiles => &session.dev.pipelines.layouts.tiles.0,
+                                Family::Grade => &kernels.layouts.grade.0,
+                                Family::Graph => &kernels.layouts.graph.0,
+                                Family::Tiles => &kernels.layouts.tiles.0,
                             });
                             let pass = open.get_or_insert_with(|| {
                                 encoder
@@ -1904,7 +1901,7 @@ impl Recorder {
                                     })
                                     .forget_lifetime()
                             });
-                            pass.set_pipeline(pipeline);
+                            pass.set_pipeline(&kernels.of(*runs)?);
                             pass.set_bind_group(0, &group, &[q.at as u32]);
                             pass.dispatch_workgroups(groups[0], groups[1], 1);
                         }
@@ -1918,7 +1915,7 @@ impl Recorder {
                         } => {
                             open = None;
                             // Made when the pass was queued.
-                            let card = session.dev.pipelines.card()?;
+                            let card = kernels.card()?;
                             let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
@@ -1937,7 +1934,7 @@ impl Recorder {
             })?;
         let mut pipe = session.dev.pipe();
         if let Some(pipe) = &mut pipe {
-            pipe.batch(&clears, &params, &queued)?;
+            pipe.batch(&clears, &params, &queued, kernels)?;
         }
         let got = submit(session, encoder, wants, pipe, threads)?;
         self.named.clear();
@@ -2209,7 +2206,7 @@ pub(crate) mod tests {
     #[test]
     fn a_write_of_any_length_lands_whole() {
         let Some(session) = session() else { return };
-        let mut rec = super::Recorder::new(&session).expect("a recorder");
+        let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
         let past = super::WRITES_MAX_BYTES as usize + 6;
         for len in [1, 4, 7, past] {
             let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
@@ -2303,7 +2300,7 @@ pub(crate) mod tests {
             let ctx = HeldCtx::off();
             let (program, report) =
                 plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
-            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
             let picture = rec
                 .for_writing(samples.len() as u64, "picture")
                 .expect("a buffer");
@@ -2402,7 +2399,7 @@ pub(crate) mod tests {
             let ctx = HeldCtx::off();
             let (program, report) =
                 plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
-            let mut rec = super::Recorder::new(&session).expect("a recorder");
+            let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
             let picture = rec
                 .for_writing(samples.len() as u64, "picture")
                 .expect("a buffer");
@@ -2475,7 +2472,7 @@ pub(crate) mod tests {
         use std::collections::HashSet;
 
         let Some(session) = session() else { return };
-        let mut rec = super::Recorder::new(&session).expect("a recorder");
+        let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
 
         // 300 layers of 300 sizes, two alive at a time: at most two buffers
         // a class.

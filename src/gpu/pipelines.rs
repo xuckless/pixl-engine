@@ -17,6 +17,33 @@ use crate::par::{self, Threads};
 /// source would fail again).
 type Slot<T> = OnceLock<Result<T, String>>;
 
+/// What a dispatch runs, named where its work is queued and compiled when that
+/// is submitted, all that is missing at once.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Runs {
+    /// The pixel kernels of this set ([`Kernel::bit`]) in one pass.
+    Chain(u128),
+    /// A grid kernel's own entry point.
+    Grid(Kernel),
+    /// A build of a graph spec and one of its entry points.
+    Spec(&'static OpSpec, Build, &'static str),
+    /// The card pass.
+    Card,
+}
+
+impl Runs {
+    /// Whether both are compiled as one.
+    fn is(&self, other: &Runs) -> bool {
+        match (self, other) {
+            (Runs::Chain(a), Runs::Chain(b)) => a == b,
+            (Runs::Grid(a), Runs::Grid(b)) => a == b,
+            (Runs::Spec(a, x, _), Runs::Spec(b, y, _)) => std::ptr::eq(*a, *b) && x == y,
+            (Runs::Card, Runs::Card) => true,
+            (Runs::Chain(_) | Runs::Grid(_) | Runs::Spec(..) | Runs::Card, _) => false,
+        }
+    }
+}
+
 /// Each family's layout, and which of its bindings are read-only.
 pub(super) struct Layouts {
     pub grade: (wgpu::BindGroupLayout, &'static [bool]),
@@ -166,8 +193,8 @@ impl Pipelines {
     /// A chain that holds `kernels`: one that is there, the whole before one of
     /// some, or one of just these. Each makes the same bits
     /// (`a_chain_of_some_kernels_is_the_whole_one`).
-    pub(super) fn chain(&self, kernels: u128) -> Result<wgpu::ComputePipeline, PixlError> {
-        if self.chain.get().is_some() {
+    fn chain(&self, kernels: u128) -> Result<wgpu::ComputePipeline, PixlError> {
+        if kernels == Kernel::EVERY || self.chain.get().is_some() {
             return self.whole_chain().cloned();
         }
         let slot = {
@@ -195,7 +222,7 @@ impl Pipelines {
         .cloned()
     }
 
-    pub(super) fn grid(&self, kernel: Kernel) -> Result<&wgpu::ComputePipeline, PixlError> {
+    fn grid(&self, kernel: Kernel) -> Result<&wgpu::ComputePipeline, PixlError> {
         let (_, slot) = self
             .grids
             .iter()
@@ -218,7 +245,7 @@ impl Pipelines {
         })
     }
 
-    pub(super) fn graph(
+    fn graph(
         &self,
         spec: &OpSpec,
         build: Build,
@@ -248,41 +275,92 @@ impl Pipelines {
         })
     }
 
-    /// Every pipeline nothing has asked for yet, each thread taking the next:
-    /// the longest sources first, which take the driver longest, so a render
-    /// beside this waits for its slowest kernel and not for a queue.
-    pub(super) fn all(&self, threads: &Threads) -> Result<(), PixlError> {
-        #[derive(Clone, Copy)]
-        enum Each {
-            Chain,
-            Grid(Kernel),
-            Spec(usize, usize),
-            Card,
+    /// The pipeline of a dispatch that runs `of`, compiled if it is not there.
+    pub(super) fn of(&self, of: Runs) -> Result<wgpu::ComputePipeline, PixlError> {
+        match of {
+            Runs::Chain(kernels) => self.chain(kernels),
+            Runs::Grid(k) => self.grid(k).cloned(),
+            Runs::Spec(spec, build, entry) => self.graph(spec, build, entry).cloned(),
+            Runs::Card => Err(PixlError::invariant("gpu", "a card pass is no dispatch")),
         }
-        let mut specs: Vec<(usize, usize)> = (0..self.graph.len())
-            .flat_map(|n| (0..self.graph[n].len()).map(move |k| (n, k)))
-            .collect();
-        specs.sort_by_cached_key(|&(n, k)| {
-            std::cmp::Reverse(spec::graph_module(GRAPH_SPECS[n], self.graph[n][k].0).len())
-        });
-        let each: Vec<Each> = [Each::Chain, Each::Card]
-            .into_iter()
-            .chain(specs.into_iter().map(|(n, k)| Each::Spec(n, k)))
-            .chain(self.grids.iter().map(|(k, _)| Each::Grid(*k)))
-            .collect();
+    }
+
+    fn is_built(&self, of: Runs) -> bool {
+        match of {
+            Runs::Chain(kernels) => {
+                let chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+                self.chain.get().is_some()
+                    || chains
+                        .iter()
+                        .any(|(has, slot)| has & kernels == kernels && slot.get().is_some())
+            }
+            Runs::Grid(k) => self
+                .grids
+                .iter()
+                .any(|(of, slot)| *of == k && slot.get().is_some()),
+            Runs::Spec(spec, build, _) => GRAPH_SPECS.iter().zip(&self.graph).any(|(s, builds)| {
+                std::ptr::eq(*s, spec)
+                    && builds
+                        .iter()
+                        .any(|(b, slot)| *b == build && slot.get().is_some())
+            }),
+            Runs::Card => self.card.get().is_some(),
+        }
+    }
+
+    /// Those of `wanted` that are not there, compiled, each thread taking the
+    /// next.
+    pub(super) fn ready(
+        &self,
+        wanted: impl IntoIterator<Item = Runs>,
+        threads: &Threads,
+    ) -> Result<(), PixlError> {
+        let mut missing: Vec<Runs> = Vec::new();
+        for of in wanted {
+            if !missing.iter().any(|m| m.is(&of)) && !self.is_built(of) {
+                missing.push(of);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
         par::map_shared(
-            &each,
-            each.len(),
+            &missing,
+            missing.len(),
             1,
             threads,
-            |each, (): &mut (), _| match *each {
-                Each::Chain => self.whole_chain().map(drop),
-                Each::Grid(k) => self.grid(k).map(drop),
-                Each::Spec(n, k) => self.of_spec(n, k).map(drop),
-                Each::Card => self.card().map(drop),
+            |of, (): &mut (), _| match *of {
+                Runs::Card => self.card().map(drop),
+                of @ (Runs::Chain(_) | Runs::Grid(_) | Runs::Spec(..)) => self.of(of).map(drop),
             },
         )
         .into_iter()
         .collect()
+    }
+
+    /// Every pipeline nothing has asked for yet: the longest sources first, which
+    /// take the driver longest, so a render beside this waits for its slowest
+    /// kernel and not for a queue.
+    pub(super) fn all(&self, threads: &Threads) -> Result<(), PixlError> {
+        let mut specs: Vec<(&OpSpec, Build)> = GRAPH_SPECS
+            .iter()
+            .flat_map(|s| s.builds().iter().map(move |b| (*s, *b)))
+            .collect();
+        specs.sort_by_cached_key(|(s, b)| std::cmp::Reverse(spec::graph_module(s, *b).len()));
+        let specs = specs
+            .into_iter()
+            .map(|(s, b)| Runs::Spec(s, b, s.template.entries()[0]));
+        let grids = self.grids.iter().map(|(k, _)| Runs::Grid(*k));
+        // Some of the chain is not all of it, so that one is asked for by name.
+        let whole = match self.chain.get() {
+            Some(_) => None,
+            None => Some(Runs::Chain(Kernel::EVERY)),
+        };
+        let each = whole
+            .into_iter()
+            .chain([Runs::Card])
+            .chain(specs)
+            .chain(grids);
+        self.ready(each, threads)
     }
 }

@@ -80,25 +80,6 @@ fn frame_about(i: u32, n: u32, side: u32) -> Tint {
     }
 }
 
-// Cb (c 1) or Cr (c 2) at (x, y) of its plane.
-fn frame_tint(c: u32, x: u32, y: u32) -> f32 {
-    let d = out_desc();
-    let rows = frame_about(y, d.h, frame_pack_down());
-    let cols = frame_about(x, d.w, frame_pack_across());
-    var sum = 0.0;
-    for (var j = 0u; j < 3u; j++) {
-        for (var k = 0u; k < 3u; k++) {
-            let w = rows.w[j] * cols.w[k];
-            if (w > 0.0) {
-                let v = frame_pixel(cols.at[k], rows.at[j]);
-                sum += w * (select(v.x, v.z, c == 1u) - frame_luma(v.xyz));
-            }
-        }
-    }
-    let k = frame_pack_weights();
-    return sum / (2.0 * (1.0 - select(k.x, k.y, c == 1u)));
-}
-
 // `dither::noise` of sample i.
 fn frame_unit(z: vec2<u32>) -> f32 {
     return f32(mix64(add64(z, vec2<u32>(0x7f4a7c15u, 0x9e3779b9u))).y >> 8u) / 16777216.0;
@@ -133,17 +114,23 @@ fn frame_store(v: f32, s: vec2<f32>, noise: f32) -> u32 {
     }
 }
 
-// What sample s of the row that starts `row` bytes into the frame holds, the
-// i-th for the noise: 0 where no component lies.
+// What a sample holds: where its row lies in the frame (v210's sample `s_at` of
+// it, else the sample that lies there), and its place for the noise. 0 where no
+// component lies. One call of each part: a copy of them for each kind of sample
+// takes the driver seconds to compile.
 fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
     let d = out_desc();
-    for (var c = 0u; c < 4u; c++) {
+    var c = 0u;
+    var x = 0u;
+    var y = 0u;
+    var chroma = false;
+    for (; c < 4u; c++) {
         let o = frame_pack_planes_at() + 4u * c;
         let step = p[o + 3u];
         if (step == 0u || row_of < p[o]) {
             continue;
         }
-        var y = (row_of - p[o]) / p[o + 1u];
+        y = (row_of - p[o]) / p[o + 1u];
         var s = s_at;
         if (frame_pack_v210() == 0u) {
             s = (row_of - p[o] - y * p[o + 1u]) / frame_pack_size();
@@ -152,53 +139,74 @@ fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
         if (s < first) {
             continue;
         }
-        let x = (s - first) / step;
-        if (x * step != s - first) {
-            continue;
-        }
-        let chroma = frame_pack_yuv() == 1u && (c == 1u || c == 2u);
+        x = (s - first) / step;
+        chroma = frame_pack_yuv() == 1u && (c == 1u || c == 2u);
         let size = select(vec2<u32>(d.w, d.h), vec2<u32>(frame_pack_chroma_w(), frame_pack_chroma_h()), chroma);
-        if (x >= size.x || y >= size.y) {
-            continue;
+        if (x * step == s - first && x < size.x && y < size.y) {
+            break;
         }
-        if (c == 3u) {
-            var a = 1.0;
-            if (frame_pack_alpha_mode() != 0u) {
-                a = frame_pixel(x, y).w;
-            }
-            return frame_store(a, frame_pack_alpha(), 0.0);
-        }
-        if (chroma) {
-            return frame_store(frame_tint(c, x, y), frame_pack_chroma(), frame_noise(i));
-        }
-        let v = frame_pixel(x, y).xyz;
-        if (frame_pack_yuv() == 1u) {
-            return frame_store(frame_luma(v), frame_pack_luma(), frame_noise(i));
-        }
-        return frame_store(v[c], frame_pack_luma(), frame_noise(i));
     }
-    return 0u;
+    if (c == 4u) {
+        return 0u;
+    }
+    // The pixels it is the mean of: the one, but for a halved chroma's.
+    let rows = frame_about(y, d.h, select(0u, frame_pack_down(), chroma));
+    let cols = frame_about(x, d.w, select(0u, frame_pack_across(), chroma));
+    let k = frame_pack_weights();
+    var v = 0.0;
+    for (var t = 0u; t < select(1u, 9u, chroma); t++) {
+        let w = rows.w[t / 3u] * cols.w[t % 3u];
+        if (w > 0.0) {
+            let q = frame_pixel(cols.at[t % 3u], rows.at[t / 3u]);
+            var part = q[c];
+            if (c < 3u && frame_pack_yuv() == 1u) {
+                part = frame_luma(q.xyz);
+                if (chroma) {
+                    // Cb is (B - Y) / 2(1 - Kb), Cr as red.
+                    part = select(q.x, q.z, c == 1u) - part;
+                }
+            }
+            v += w * part;
+        }
+    }
+    var scale = frame_pack_luma();
+    var noise = 0.0;
+    if (c == 3u) {
+        scale = frame_pack_alpha();
+        v = select(v, 1.0, frame_pack_alpha_mode() == 0u);
+    } else {
+        noise = frame_noise(i);
+    }
+    if (chroma) {
+        scale = frame_pack_chroma();
+        v /= 2.0 * (1.0 - select(k.x, k.y, c == 1u));
+    }
+    return frame_store(v, scale, noise);
 }
 
 fn body(i: u32, px: i32, py: i32) {
+    // v210: three ten-bit codes to a word, twelve to a group of four words.
+    let v210 = frame_pack_v210() == 1u;
+    let size = frame_pack_size();
+    let words = max(p[frame_pack_planes_at() + 1u] / 4u, 1u);
+    let y = i / words;
+    let k = i - y * words;
+    let per_row = (out_desc().w + 5u) / 6u * 12u;
     var bits = 0u;
-    if (frame_pack_v210() == 1u) {
-        // Three ten-bit codes to a word, twelve to a group of four.
-        let words = p[frame_pack_planes_at() + 1u] / 4u;
-        let y = i / words;
-        let k = i - y * words;
-        let per_row = (out_desc().w + 5u) / 6u * 12u;
-        for (var j = 0u; j < 3u; j++) {
-            let s = k / 4u * 12u + k % 4u * 3u + j;
-            if (s < per_row) {
-                bits |= frame_sample(4u * y * words, s, y * per_row + s) << (10u * j);
+    for (var j = 0u; j < select(4u / size, 3u, v210); j++) {
+        var row = 4u * i + j * size;
+        var s = 0u;
+        var at = 4u * i / size + j;
+        if (v210) {
+            row = 4u * y * words;
+            s = k / 4u * 12u + k % 4u * 3u + j;
+            at = y * per_row + s;
+            // What fills the row up is clear.
+            if (s >= per_row) {
+                break;
             }
         }
-    } else {
-        let size = frame_pack_size();
-        for (var j = 0u; j < 4u / size; j++) {
-            bits |= frame_sample(4u * i + j * size, 0u, 4u * i / size + j) << (8u * size * j);
-        }
+        bits |= frame_sample(row, s, at) << (j * select(8u * size, 10u, v210));
     }
     atomicStore(&flags[i], bits);
 }

@@ -244,6 +244,7 @@ impl Pipe {
         clears: &[wgpu::Buffer],
         params: &[u8],
         queued: &[Queued],
+        kernels: &super::pipelines::Pipelines,
     ) -> Result<(), PixlError> {
         for buffer in clears {
             let id = self.id(buffer)?;
@@ -259,8 +260,8 @@ impl Pipe {
             // 0 a dispatch and its pipeline, else a card pass and what it
             // draws: 1 with tested edges, 2 with the hardware's.
             match &q.pass {
-                Pass::Compute { pipeline, .. } => {
-                    let Some(&pipeline) = self.pipelines.get(pipeline) else {
+                Pass::Compute { runs, .. } => {
+                    let Some(&pipeline) = self.pipelines.get(&kernels.of(*runs)?) else {
                         return Err(PixlError::invariant(
                             "gpu",
                             "a pipeline the mirror never saw",
