@@ -12,7 +12,7 @@
 //!   or in the MakerNote, applied as Core Image applies it (a linear blend
 //!   on the map raised to 2.2, measured against macOS 27.0's renders).
 //!
-//! [`Metadata`] is that model, in log2 units; [`Metadata::apply`] evaluates
+//! [`Metadata`] is that model, in log2 units; [`Metadata::applier`] evaluates
 //! it by the map's [`Formula`] (ISO 21496-1 § 5, as libultrahdr's
 //! `applyGain` evaluates it, or as Core Image applies Apple's).
 
@@ -156,15 +156,16 @@ impl Metadata {
     }
 
     /// The alternate rendition's linear value from the base's `e`, by the
-    /// map's [`Formula`].
-    #[inline]
-    pub(crate) fn apply(&self, c: usize, e: f32, v: f32, w: f32) -> f32 {
-        match self.formula {
+    /// map's [`Formula`], at weight `w`: `(channel, e, map value)`. What the
+    /// weight alone decides is worked once, here.
+    pub(crate) fn applier(&self, w: f32) -> impl Fn(usize, f32, f32) -> f32 + Sync + '_ {
+        // Apple's headroom is the picture's.
+        let headroom = (self.alternate_headroom * w).exp2();
+        move |c, e, v| match self.formula {
             Formula::Iso21496 => {
                 (e + self.offset_base[c]) * self.gain(c, v, w) - self.offset_alternate[c]
             }
             Formula::AppleLegacy => {
-                let headroom = (self.alternate_headroom * w).exp2();
                 e * (1.0 + (headroom - 1.0) * v.clamp(0.0, 1.0).powf(APPLE_MAP_GAMMA))
             }
         }
@@ -454,23 +455,23 @@ mod tests {
     fn apples_formula_is_a_linear_blend_on_the_map_raised_to_two_point_two() {
         let m = apple::metadata(3.0);
         // Map 0: the base; map 1: ×8; in between, linear in v^2.2.
-        assert_eq!(m.apply(0, 0.25, 0.0, 1.0), 0.25);
-        assert!((m.apply(0, 0.25, 1.0, 1.0) - 2.0).abs() < 1e-6);
+        assert_eq!(m.applier(1.0)(0, 0.25, 0.0), 0.25);
+        assert!((m.applier(1.0)(0, 0.25, 1.0) - 2.0).abs() < 1e-6);
         let v = 0.5f32;
-        assert!((m.apply(0, 0.25, v, 1.0) - 0.25 * (1.0 + 7.0 * v.powf(2.2))).abs() < 1e-6);
+        assert!((m.applier(1.0)(0, 0.25, v) - 0.25 * (1.0 + 7.0 * v.powf(2.2))).abs() < 1e-6);
         // A display of 2^1.5: min(H, h) = 2^1.5, linear in the ratio.
         let h = 2f32.powf(1.5);
-        assert!((m.apply(0, 0.25, 1.0, 0.5) - 0.25 * h).abs() < 1e-6);
-        assert!((m.apply(0, 0.25, v, 0.5) - 0.25 * (1.0 + (h - 1.0) * v.powf(2.2))).abs() < 1e-6);
-        assert_eq!(m.apply(0, 0.25, 1.0, 0.0), 0.25);
+        assert!((m.applier(0.5)(0, 0.25, 1.0) - 0.25 * h).abs() < 1e-6);
+        assert!((m.applier(0.5)(0, 0.25, v) - 0.25 * (1.0 + (h - 1.0) * v.powf(2.2))).abs() < 1e-6);
+        assert_eq!(m.applier(0.0)(0, 0.25, 1.0), 0.25);
         // Two pixels' gains as Core Image applied them on macOS 27.0:
         // IMG_1361 (3 stops) at its full headroom, map 0.302 → 1.501, where
         // rec709⁻¹ gives 1.745; IMG_1348 (1.792 stops) shown at one stop,
         // map 0.349 → 1.099, where rec709⁻¹ gives 1.136.
         let full = apple::metadata(3.0);
-        assert!((full.apply(0, 1.0, 0.302, 1.0) - 1.501).abs() < 3e-3);
+        assert!((full.applier(1.0)(0, 1.0, 0.302) - 1.501).abs() < 3e-3);
         let one = apple::metadata(1.792);
-        assert!((one.apply(0, 1.0, 0.349, one.weight(1.0)) - 1.099).abs() < 1e-3);
+        assert!((one.applier(one.weight(1.0))(0, 1.0, 0.349) - 1.099).abs() < 1e-3);
     }
 
     /// ISO 21496-1 § 5 by hand, at half weight with a gamma and unequal
@@ -487,7 +488,7 @@ mod tests {
             ..iphone()
         };
         let want = 0.4 * std::f32::consts::SQRT_2 - 0.05;
-        assert!((m.apply(0, 0.3, 0.25, 0.5) - want).abs() < 1e-6);
+        assert!((m.applier(0.5)(0, 0.3, 0.25) - want).abs() < 1e-6);
     }
 
     #[test]
@@ -500,6 +501,6 @@ mod tests {
         }
         assert!(m.encode(0, 5.0).1, "beyond max is clamped and says so");
         // At weight 0 nothing moves but the offsets, which cancel.
-        assert!((m.apply(0, 0.3, 0.9, 0.0) - 0.3).abs() < 1e-7);
+        assert!((m.applier(0.0)(0, 0.3, 0.9) - 0.3).abs() < 1e-7);
     }
 }
