@@ -10324,7 +10324,12 @@ fn a_scrolled_page_starts_from_the_last_view() {
             height: PH,
             boxes: (0..6)
                 .map(|k| BoxShape {
-                    rect: [4.5 + 11.0 * f64::from(k), 3.25 + 9.0 * f64::from(k), 30.0, 7.5],
+                    rect: [
+                        4.5 + 11.0 * f64::from(k),
+                        3.25 + 9.0 * f64::from(k),
+                        30.0,
+                        7.5,
+                    ],
                     radii: [3.0; 4],
                     fill: Some([red, 0.1, 0.3, 0.6]),
                     border: None,
@@ -10425,7 +10430,11 @@ fn a_scrolled_page_starts_from_the_last_view() {
         (0.8, screen(8, 15), Some("moved: 7 rows made")),
         (0.8, screen(8, 8), Some("moved: 7 rows made")),
         (0.8, screen(13, 8), Some("moved: 5 columns made")),
-        (0.8, screen(16, 12), Some("moved: 4 rows and 3 columns made")),
+        (
+            0.8,
+            screen(16, 12),
+            Some("moved: 4 rows and 3 columns made"),
+        ),
         // Further than a screen: nothing of the last view is in it.
         (0.8, screen(16, 37), None),
         (0.8, Rect::new(18, 39, 30, 16), Some("moved: 0 rows made")),
@@ -10508,7 +10517,10 @@ fn a_late_check_changes_no_bit_and_two_are_out_at_most() {
         .map(|k| {
             let fast = vec![FastPath::CheckLate];
             let (got, line) = checked_late(&s, (0.5, opacity(k)), None, fast).expect("renders");
-            assert!(line.ends_with("checked late") && !line.contains("not checked"), "{line}");
+            assert!(
+                line.ends_with("checked late") && !line.contains("not checked"),
+                "{line}"
+            );
             assert!(s.checks_out() <= 2, "{} checks out", s.checks_out());
             got
         })
@@ -10516,7 +10528,10 @@ fn a_late_check_changes_no_bit_and_two_are_out_at_most() {
     for (k, got) in (0..20).zip(&late) {
         let (exact, line) = checked_late(&s, (0.5, opacity(k)), None, Vec::new()).expect("renders");
         assert!(!line.contains("checked late"), "{line}");
-        assert_eq!(bits_read_back(got).unwrap(), bits_read_back(&exact).unwrap());
+        assert_eq!(
+            bits_read_back(got).unwrap(),
+            bits_read_back(&exact).unwrap()
+        );
     }
     s.settle().expect("every sample is a number");
     assert_eq!(s.checks_out(), 0);
@@ -10571,6 +10586,9 @@ fn a_render_the_host_reads_is_not_checked_late() {
         pixl_engine::graph::render(request_at(graph(nodes, 4), placement, Time::ZERO)).unwrap();
     let line = report.nodes.iter().find(|n| n.uid == Uid(4));
     let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
-    assert!(line.ends_with("not checked late: an output is read back"), "{line}");
+    assert!(
+        line.ends_with("not checked late: an output is read back"),
+        "{line}"
+    );
     assert_eq!(s.checks_out(), 0);
 }
