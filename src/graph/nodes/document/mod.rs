@@ -330,30 +330,6 @@ pub(crate) fn colour_image(
     Value::Image(Arc::new(image_of_rgba(&rgba, rect, threads)))
 }
 
-/// A coverage plane from a per-pixel function of the pixel centre. `S` is what
-/// a run of rows keeps from one pixel to the next.
-pub(crate) fn coverage_from<S: Default>(
-    rect: Rect,
-    proxy: &Proxy,
-    threads: &par::Threads,
-    f: impl Fn(&mut S, [f64; 2]) -> f32 + Sync,
-) -> Vec<f32> {
-    let w = rect.width as usize;
-    let mut out = vec![0.0f32; rect.pixels()];
-    if w > 0 {
-        par::for_each_run_min(&mut out, w, par::min_rows(w), threads, |first, rows| {
-            let mut held = S::default();
-            for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                let y = rect.y as f64 + (first + r) as f64 + 0.5;
-                for (i, v) in row.iter_mut().enumerate() {
-                    *v = f(&mut held, proxy.point([rect.x as f64 + i as f64 + 0.5, y]));
-                }
-            }
-        });
-    }
-    out
-}
-
 /// A Coverage plane value.
 pub(crate) fn plane_value(rect: Rect, data: Vec<f32>) -> Value {
     Value::Plane(Arc::new(PlaneValue {

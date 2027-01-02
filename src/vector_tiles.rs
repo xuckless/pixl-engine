@@ -43,6 +43,12 @@
 //!   largest coordinate in the region filed or the path: the device's f32 points,
 //!   pixel centres, distances and crossings are each within a few `ε L` of
 //!   the true ones, so nothing left out can round into reach.
+//!
+//! **By runs** ([`Fill::run`], [`Stroke::run`]). The processor reads a row a
+//! tile at a time: the tile's number once, and one value for all of it where
+//! its list states one (a fill's with no segment and no step: wholly inside or
+//! outside; a stroke's with nothing). Both give the pixels the numbers
+//! [`Fill::coverage`] and [`Stroke::coverage`] give one at a time.
 
 use std::iter::from_fn;
 use std::ops::Range;
@@ -52,8 +58,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cancel::Cancel;
 use crate::document::{
-    Bounds, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun, VectorStroke,
-    components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union, winding_area,
+    Bounds, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun,
+    VectorStroke, components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union, winding_area,
     winding_cover, winding_units,
 };
 use crate::error::PixlError;
@@ -64,6 +70,45 @@ use crate::par::{self, Threads};
 /// lists would hold more words than their tiles hold such pixels takes twice
 /// the side, up to two tiles an axis.
 pub(crate) const TILE: u32 = 16;
+
+/// The most pixels a run gives one by one.
+pub(crate) const RUN: usize = 32;
+
+/// The coverage plane of `rect`, its rows shared among the caller's threads
+/// and each read by runs: `run` is [`Fill::run`], or what is made of one.
+pub(crate) fn plane(
+    rect: Rect,
+    threads: &Threads,
+    run: impl Fn(Range<i64>, i64, &mut [f32; RUN]) -> (usize, Option<f32>) + Sync,
+) -> Vec<f32> {
+    let width = rect.width as usize;
+    let mut out = vec![0.0f32; rect.pixels()];
+    if width > 0 {
+        par::for_each_run_min(
+            &mut out,
+            width,
+            par::min_rows(width),
+            threads,
+            |first, rows| {
+                let mut each = [0.0; RUN];
+                for (r, mut row) in rows.chunks_exact_mut(width).enumerate() {
+                    let y = rect.y + (first + r) as i64;
+                    while !row.is_empty() {
+                        let x = rect.right() - row.len() as i64;
+                        let (n, even) = run(x..rect.right(), y, &mut each);
+                        let (to, rest) = std::mem::take(&mut row).split_at_mut(n);
+                        match even {
+                            Some(value) => to.fill(value),
+                            None => to.copy_from_slice(&each[..n]),
+                        }
+                        row = rest;
+                    }
+                }
+            },
+        );
+    }
+    out
+}
 
 /// The most tiles a path's whole box is filed over, so that a pan files
 /// nothing.
@@ -737,6 +782,33 @@ impl Tiles {
         tile(1) * count[0] as usize + tile(0)
     }
 
+    /// The tile the pixel `x.start` of the row at canvas height `y` reads, at
+    /// `per` output pixels a canvas pixel across, and the first pixel of `x`
+    /// that reads another.
+    fn along(&self, x: Range<i64>, y: f64, per: f64) -> (usize, i64) {
+        let tile = |x: i64| self.tile([(x as f64 + 0.5) / per, y]);
+        let t = tile(x.start);
+        let Grid {
+            side, first, count, ..
+        } = self.grid;
+        // The tile's number never falls as x grows, and the last column takes
+        // every pixel past it.
+        let column = t % count[0] as usize;
+        if column + 1 == count[0] as usize {
+            return (t, x.end);
+        }
+        let edge = (first[0] + column as i64 + 1) as f64 * side;
+        let mut end = ((edge * per - 0.5).ceil() as i64).clamp(x.start + 1, x.end);
+        // The guess is put right by the very number each pixel reads.
+        while end < x.end && tile(end) == t {
+            end += 1;
+        }
+        while end > x.start + 1 && tile(end - 1) != t {
+            end -= 1;
+        }
+        (t, end)
+    }
+
     /// The entries of tile `t`.
     fn list(&self, t: usize) -> impl Iterator<Item = Entry<'_>> {
         let mut rest = &self.words[self.words[t] as usize..self.words[t + 1] as usize];
@@ -821,6 +893,8 @@ pub(crate) struct Fill {
     inverted: bool,
     /// Half the sides of an output pixel, in canvas pixels.
     half: [f64; 2],
+    /// Output pixels a canvas pixel on each axis.
+    per: [f64; 2],
 }
 
 /// A fill op as the kernels read it (`flats.wgsl`'s `fold`).
@@ -903,6 +977,7 @@ impl Fill {
             rule,
             inverted,
             half: view.1.map(|per| 0.5 / per),
+            per: view.1,
         })
     }
 
@@ -922,28 +997,32 @@ impl Fill {
         cov.clamp(0.0, 1.0) as f32
     }
 
-    /// [`Fill::coverage`], `held` keeping the last tile met and, where it has
-    /// no edge and no step and so covers all its pixels alike, its one value:
-    /// those pixels are not walked again.
-    pub(crate) fn coverage_held(
+    /// [`Fill::coverage`] of the output pixels of row `y` from `x.start`: how
+    /// many of `x` this answers, and their one value where their tile has no
+    /// segment and no step, else none and each one's at the start of `out`, at
+    /// most [`RUN`] of them.
+    pub(crate) fn run(
         &self,
-        p: [f64; 2],
-        held: &mut Option<(usize, Option<f32>)>,
-    ) -> f32 {
-        let t = self.tiles.tile(p);
-        let flat = match *held {
-            Some((at, flat)) if at == t => flat,
-            _ => {
-                let even = self
-                    .tiles
-                    .list(t)
-                    .all(|e| e.edges.is_empty() && e.steps.is_empty());
-                let flat = even.then(|| self.coverage(p));
-                *held = Some((t, flat));
-                flat
-            }
-        };
-        flat.unwrap_or_else(|| self.coverage(p))
+        x: Range<i64>,
+        y: i64,
+        out: &mut [f32; RUN],
+    ) -> (usize, Option<f32>) {
+        let centre = |x: i64| (x as f64 + 0.5) / self.per[0];
+        let p = [centre(x.start), (y as f64 + 0.5) / self.per[1]];
+        let (t, end) = self.tiles.along(x.clone(), p[1], self.per[0]);
+        let len = (end - x.start) as usize;
+        if self
+            .tiles
+            .list(t)
+            .all(|e| e.edges.is_empty() && e.steps.is_empty())
+        {
+            return (len, Some(self.coverage(p)));
+        }
+        let n = len.min(RUN);
+        for (i, v) in out[..n].iter_mut().enumerate() {
+            *v = self.coverage([centre(x.start + i as i64), p[1]]);
+        }
+        (n, None)
     }
 
     /// The upload: a group is its op, a segment its two points. The arrays
@@ -993,6 +1072,8 @@ pub(crate) struct Stroke<'a> {
     /// The side of an output pixel, in canvas pixels: across both axes where
     /// their scales differ, by their geometric mean.
     side: f64,
+    /// Output pixels a canvas pixel on each axis.
+    per: [f64; 2],
 }
 
 /// How much of its width a loop's band reaches from the edge.
@@ -1126,13 +1207,15 @@ impl<'a> Stroke<'a> {
         let work = (threads, cancel);
         let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
         scratch.groups = groups;
+        let side = (view.1[0] * view.1[1]).sqrt().recip();
         Ok(Stroke {
             edges,
             along,
             runs,
             tiles,
             stroke,
-            side: (view.1[0] * view.1[1]).sqrt().recip(),
+            side,
+            per: view.1,
         })
     }
 
@@ -1141,8 +1224,37 @@ impl<'a> Stroke<'a> {
     /// covers. Joins render round; with a `width_profile` each segment reaches
     /// as far as its own width.
     pub(crate) fn coverage(&self, p: [f64; 2]) -> f32 {
+        self.cover(self.tiles.tile(p), p)
+    }
+
+    /// [`Stroke::coverage`] times `opacity` of the output pixels of row `y`
+    /// from `x.start`, as [`Fill::run`] gives a fill's: a tile that lists
+    /// nothing is all 0.
+    pub(crate) fn run(
+        &self,
+        x: Range<i64>,
+        y: i64,
+        opacity: f32,
+        out: &mut [f32; RUN],
+    ) -> (usize, Option<f32>) {
+        let py = (y as f64 + 0.5) / self.per[1];
+        let (t, end) = self.tiles.along(x.clone(), py, self.per[0]);
+        let len = (end - x.start) as usize;
+        if self.tiles.list(t).next().is_none() {
+            return (len, Some(0.0));
+        }
+        let n = len.min(RUN);
+        for (i, v) in out[..n].iter_mut().enumerate() {
+            let px = ((x.start + i as i64) as f64 + 0.5) / self.per[0];
+            *v = self.cover(t, [px, py]) * opacity;
+        }
+        (n, None)
+    }
+
+    /// The coverage at `p` from the lists of tile `t`.
+    fn cover(&self, t: usize, p: [f64; 2]) -> f32 {
         let mut cov = 0.0f64;
-        for e in self.tiles.at(p) {
+        for e in self.tiles.list(t) {
             let run = &self.runs[e.group];
             cov = cov.max(if run.closed {
                 self.loop_cover(p, run, &e)
@@ -1517,18 +1629,95 @@ mod tests {
             )
             .expect("lists");
             let half = per.map(|per| 0.5 / per);
-            let mut held = None;
-            for p in centres(view) {
+            let three = Threads::Scoped(3);
+            let runs = plane(rect, &three, |x, y, out| tiled.run(x, y, out));
+            for (p, by_runs) in centres(view).zip(runs) {
                 let plain = fill_coverage(p, half, flats, rule, inverted).to_bits();
                 assert_eq!(
-                    [
-                        tiled.coverage(p).to_bits(),
-                        tiled.coverage_held(p, &mut held).to_bits(),
-                    ],
+                    [tiled.coverage(p).to_bits(), by_runs.to_bits()],
                     [plain; 2],
                     "{name} {rule:?} {view:?} at {p:?}"
                 );
             }
+        }
+    }
+
+    /// Numbers in `0..1`, the same every run.
+    fn dice(mut state: u64) -> impl FnMut() -> f64 {
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// `winding_area` as it was before its row's part was taken out of it.
+    fn old_area(p: [f64; 2], half: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i64 {
+        let [from, to] = [a[1], b[1]].map(|y| row_share(p, half, y));
+        if from == to {
+            return 0;
+        }
+        let across = |share: f64| {
+            let y = p[1] - half[1] + share * 2.0 * half[1];
+            let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+            (a[0] + t * (b[0] - a[0]) - (p[0] - half[0])) / (2.0 * half[0])
+        };
+        let (u, v) = (across(from), across(to));
+        let (lo, hi) = (u.min(v), u.max(v));
+        if hi <= 0.0 {
+            0
+        } else if lo >= 1.0 {
+            winding_units(to) - winding_units(from)
+        } else {
+            let (c, d) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
+            let left = if hi > lo {
+                ((d - c) * (c + d) / 2.0 + (hi - lo.max(1.0)).max(0.0)) / (hi - lo)
+            } else {
+                c
+            };
+            winding_units((to - from) * left)
+        }
+    }
+
+    #[test]
+    fn a_segments_area_is_what_it_was() {
+        let mut next = dice(0x9e37_79b9_7f4a_7c15);
+        for i in 0..200_000 {
+            let mut point = || [next() * 8.0 - 4.0, next() * 8.0 - 4.0];
+            let (p, a, mut b) = (point(), point(), point());
+            // Upright and level sides too.
+            if i % 7 == 0 {
+                b[0] = a[0];
+            } else if i % 11 == 0 {
+                b[1] = a[1];
+            }
+            let half = [0.5, 0.375];
+            assert_eq!(
+                winding_area(p, half, a, b),
+                old_area(p, half, a, b),
+                "{p:?} {a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_paths_by_runs_are_the_plain_walk() {
+        let mut next = dice(0x2545_f491_4f6c_dd1d);
+        for i in 0..40 {
+            let ops = [PathOp::Combine, PathOp::Join, PathOp::Subtract, PathOp::Exclude];
+            let subpaths: Vec<Subpath> = (0..1 + i % 4)
+                .map(|k| {
+                    let pts: Vec<[f32; 2]> = (0..3 + (i + k) % 9)
+                        .map(|_| [next() as f32 * 130.0 - 20.0, next() as f32 * 110.0 - 20.0])
+                        .collect();
+                    poly((i + k) % 3 != 0, ops[(i * 3 + k) % 4], &pts)
+                })
+                .collect();
+            let flats = flats(subpaths);
+            let per = 0.3 + next() * 2.0;
+            let view = ([-7, 2], [101, 67], [per, per * 1.25]);
+            check_fill("random", &flats, view);
         }
     }
 
@@ -1754,10 +1943,13 @@ mod tests {
                     )
                     .expect("lists");
                     let side = (per[0] * per[1]).sqrt().recip();
-                    for p in centres(view) {
+                    let three = Threads::Scoped(3);
+                    let by_runs = plane(rect, &three, |x, y, out| tiled.run(x, y, 0.7, out));
+                    for (p, by_runs) in centres(view).zip(by_runs) {
+                        let plain = plain_stroke(p, &runs, &s, side);
                         assert_eq!(
-                            tiled.coverage(p).to_bits(),
-                            plain_stroke(p, &runs, &s, side).to_bits(),
+                            [tiled.coverage(p).to_bits(), by_runs.to_bits()],
+                            [plain.to_bits(), (plain * 0.7).to_bits()],
                             "{name} {width} {align:?} {cap:?} {view:?} at {p:?}"
                         );
                     }

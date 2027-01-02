@@ -584,10 +584,15 @@ by tiles, for both devices: a pixel reads its tile's list.
   segments', ops' and groups'.
 - A value's name for the caches takes a knot as the bits of its six
   coordinates in one run, every other field by name.
-- On the processor, a fill's tile with no edge and no step covers all its
-  pixels alike and is worked out once. `GlyphColourLayers` and
-  `TextAnimatorOpacity` file each outline the same way and paint glyph by glyph,
-  each over the pixels its box reaches.
+- On the processor, `VectorFill`, `VectorStroke`, `Shapes` and the chains of
+  layers read coverage a run of a row at a time (`Fill::run`, `Stroke::run`):
+  a fill's tile with no edge and no step, and a stroke's tile that lists
+  nothing, cover all their pixels alike and are worked out once a run. A solid
+  paint that only its coverage and opacity weigh is laid by runs
+  too. The same bits as a pixel at a time.
+- `GlyphColourLayers` and `TextAnimatorOpacity` file each outline the same way
+  and paint glyph by glyph, each over the pixels its box reaches, a pixel at a
+  time.
 - A subpath whose box is past that reach from the region filed is not filed,
   nor walked for dashes. Rows of tiles are filed on the caller's threads from
   4096 segments, into the same lists at any count.
