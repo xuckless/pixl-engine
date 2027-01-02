@@ -73,7 +73,15 @@ impl Op for VectorFill {
             &cx.field,
             &mut Scratch::default(),
         )?;
-        let cov = coverage_from(rect, &proxy, &cx.threads, |held, p| fill.coverage_held(p, held));
-        Ok(paint_image(&paint, Some(cov.into()), rect, &proxy, &cx.threads))
+        let cov = coverage_from(rect, &proxy, &cx.threads, |held, p| {
+            fill.coverage_held(p, held)
+        });
+        Ok(paint_image(
+            &paint,
+            Some(cov.into()),
+            rect,
+            &proxy,
+            &cx.threads,
+        ))
     }
 }

@@ -80,6 +80,12 @@ impl Op for VectorStroke {
         let cov = coverage_from(rect, &proxy, &cx.threads, |_: &mut (), p| {
             tiled.coverage(p) * opacity
         });
-        Ok(paint_image(&paint, Some(cov.into()), rect, &proxy, &cx.threads))
+        Ok(paint_image(
+            &paint,
+            Some(cov.into()),
+            rect,
+            &proxy,
+            &cx.threads,
+        ))
     }
 }

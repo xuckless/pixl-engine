@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use crate::anim::trim_outline;
+use crate::anim::trim_path;
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -45,6 +45,6 @@ impl Op for TrimPath {
             return Err(PixlError::invariant(&cx.field, "no path"));
         };
         let outline = || Cow::Borrowed(g.outline());
-        Ok(trim_outline(g, self.start, self.end, outline)?.into())
+        Ok(trim_path(g, self.start, self.end, outline)?.into())
     }
 }

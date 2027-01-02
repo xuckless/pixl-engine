@@ -162,7 +162,11 @@ impl Op for TileImage {
                 px[..3].iter_mut().for_each(|c| *c *= by);
             }
         }
-        Ok(Value::Image(Arc::new(image_of_rgba(&all, out, &cx.threads))))
+        Ok(Value::Image(Arc::new(image_of_rgba(
+            &all,
+            out,
+            &cx.threads,
+        ))))
     }
 }
 

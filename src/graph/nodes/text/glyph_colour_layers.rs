@@ -569,7 +569,11 @@ impl Op for GlyphColourLayers {
                 },
             );
         }
-        Ok(Value::Image(Arc::new(image_of_rgba(&rgba, rect, &cx.threads))))
+        Ok(Value::Image(Arc::new(image_of_rgba(
+            &rgba,
+            rect,
+            &cx.threads,
+        ))))
     }
 }
 

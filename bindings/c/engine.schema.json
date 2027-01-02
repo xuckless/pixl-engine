@@ -1791,6 +1791,37 @@
         }
       ]
     },
+    "Border": {
+      "additionalProperties": false,
+      "description": "A border inside a box's edge.",
+      "properties": {
+        "colour": {
+          "description": "Working linear, straight alpha in `0..=1`.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "widths": {
+          "description": "Top, then clockwise, in canvas pixels; finite, at least 0.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "widths",
+        "colour"
+      ],
+      "type": "object"
+    },
     "BoxHeight": {
       "description": "A box's height.",
       "oneOf": [
@@ -1829,6 +1860,103 @@
           "type": "string"
         }
       ]
+    },
+    "BoxShape": {
+      "additionalProperties": false,
+      "description": "One rounded box.",
+      "properties": {
+        "border": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Border"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` draws no border."
+        },
+        "fill": {
+          "description": "The colour inside, under the border; `None` fills nothing.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "radii": {
+          "description": "Corner radii: top left, then clockwise; finite, at least 0. Radii that\noverlap on a side shrink together (CSS Backgrounds 5.5).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "rect": {
+          "description": "`[x, y, width, height]` in canvas pixels, finite, neither side below 0.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "shadow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Shadow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` casts none."
+        }
+      },
+      "required": [
+        "rect",
+        "radii"
+      ],
+      "type": "object"
+    },
+    "Boxes": {
+      "additionalProperties": false,
+      "description": "Rounded boxes drawn on a `width` × `height` canvas, on `under` or on clear.\n\nLengths are canvas pixels and follow the render's scale. Colours are\nworking linear with straight alpha; the picture is a document's (SDR,\ndisplay-referred), and a scene-referred or grey `under` is refused by\n`inputs`. `under` is cut to the canvas.",
+      "properties": {
+        "boxes": {
+          "description": "Drawn in order.",
+          "items": {
+            "$ref": "#/$defs/BoxShape"
+          },
+          "type": "array"
+        },
+        "height": {
+          "description": "Canvas pixels, at least 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "Canvas pixels, at least 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "boxes"
+      ],
+      "type": "object"
     },
     "BrushStroke": {
       "additionalProperties": false,
@@ -14225,7 +14353,7 @@
     },
     "GlyphColourLayers": {
       "additionalProperties": false,
-      "description": "The placed glyphs of a laid text in the colours their font states, as a\ncanvas picture: COLR v0 and v1 over a CPAL palette, then an SVG glyph, then\na colour bitmap; a glyph the font draws without colour is drawn in\n`foreground`. What a glyph is made of is stated by the font, which the\ngraph only knows when it renders, so this node makes the composited picture\nitself rather than (Geometry, colour) pairs a lowering would have to know\nin advance.\n\nOutlines are filled non-zero by the same signed-distance coverage as\n`VectorFill`. The palette, `foreground`, SVG and bitmap colours are\nsRGB-encoded and become linear PixlRGB the way every document colour does;\nlayers meet in linear light, as everywhere in the engine, and a gradient\nruns between its stops as sRGB does. A bitmap is the strike nearest the\nsize and is resampled; an SVG glyph is drawn at the size it is shown at\nand moved into place, its `var(--colorN)` being the palette's entries. Text\ninside an SVG glyph (which OpenType's SVG table does not allow) and paint\nfurther than half an em outside the glyph's box are left out.\n\nRefused by `glyphs` (not laid out, a font missing from the resources, a\nmalformed glyph), by `palette` (the font has no such CPAL palette) and by\n`resampler` (`Ai`).",
+      "description": "The placed glyphs of a laid text in the colours their font states, as a\ncanvas picture: COLR v0 and v1 over a CPAL palette, then an SVG glyph, then\na colour bitmap; a glyph the font draws without colour is drawn in\n`foreground`. What a glyph is made of is stated by the font, which the\ngraph only knows when it renders, so this node makes the composited picture\nitself rather than (Geometry, colour) pairs a lowering would have to know\nin advance.\n\nOutlines are filled non-zero by the same area coverage as\n`VectorFill`. The palette, `foreground`, SVG and bitmap colours are\nsRGB-encoded and become linear PixlRGB the way every document colour does;\nlayers meet in linear light, as everywhere in the engine, and a gradient\nruns between its stops as sRGB does. A bitmap is the strike nearest the\nsize and is resampled; an SVG glyph is drawn at the size it is shown at\nand moved into place, its `var(--colorN)` being the palette's entries. Text\ninside an SVG glyph (which OpenType's SVG table does not allow) and paint\nfurther than half an em outside the glyph's box are left out.\n\nRefused by `glyphs` (not laid out, a font missing from the resources, a\nmalformed glyph), by `palette` (the font has no such CPAL palette) and by\n`resampler` (`Ai`).",
       "properties": {
         "canvas": {
           "description": "The document's `[width, height]`; the picture's extent.",
@@ -24563,6 +24691,32 @@
         },
         {
           "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "Boxes": {
+              "$ref": "#/$defs/Boxes"
+            }
+          },
+          "required": [
+            "Boxes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "Sprites": {
+              "$ref": "#/$defs/Sprites"
+            }
+          },
+          "required": [
+            "Sprites"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A node whose op the caller supplies in `Resources::plugins`.",
           "properties": {
             "Plugin": {
@@ -31986,6 +32140,49 @@
         }
       ]
     },
+    "Shadow": {
+      "additionalProperties": false,
+      "description": "A box's drop shadow, drawn outside and under the box.",
+      "properties": {
+        "colour": {
+          "description": "Working linear, straight alpha in `0..=1`.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "offset": {
+          "description": "`[x, y]` in canvas pixels, finite.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "sigma": {
+          "description": "The Gaussian's standard deviation in canvas pixels, `0..=1000`.",
+          "format": "double",
+          "type": "number"
+        },
+        "spread": {
+          "description": "How far the shadow box is grown on every side (negative shrinks it), in\ncanvas pixels, finite. A radius grows by it as CSS `box-shadow`'s does:\na sharp corner stays sharp.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset",
+        "sigma",
+        "spread",
+        "colour"
+      ],
+      "type": "object"
+    },
     "ShadowCast": {
       "description": "What a surface throws on the shadow maps.",
       "oneOf": [
@@ -33399,6 +33596,86 @@
           "type": "object"
         }
       ]
+    },
+    "Sprite": {
+      "additionalProperties": false,
+      "description": "One picture laid at one place.",
+      "properties": {
+        "opacity": {
+          "description": "`0..=1`; at 0 the sprite is not drawn.",
+          "format": "float",
+          "type": "number"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part of the picture's canvas drawn (an atlas cell), in canvas\npixels; outside it the picture is clear. Its top left is the point\n`(0, 0)` that `transform` maps. `null`: the whole picture."
+        },
+        "picture": {
+          "description": "Which edge of the port `pictures` is drawn, from 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transform": {
+          "description": "`[a, b, c, d, e, f]`: the point `(x, y)` of the picture's canvas lies at\n`(a x + c y + e, b x + d y + f)` of the output's, both in canvas pixels.\nFinite and invertible.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 6,
+          "type": "array"
+        }
+      },
+      "required": [
+        "picture",
+        "transform",
+        "opacity"
+      ],
+      "type": "object"
+    },
+    "Sprites": {
+      "additionalProperties": false,
+      "description": "Pictures laid at many places, first to last, each source-over.",
+      "properties": {
+        "height": {
+          "description": "The output's height in canvas pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resampler": {
+          "$ref": "#/$defs/Resampler",
+          "description": "Nearest, Bilinear, CatmullRom or Lanczos3."
+        },
+        "sprites": {
+          "description": "In the order they are laid.",
+          "items": {
+            "$ref": "#/$defs/Sprite"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "The output's width in canvas pixels; what falls outside is not drawn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "resampler",
+        "sprites"
+      ],
+      "type": "object"
     },
     "Stabilise": {
       "additionalProperties": false,
@@ -36367,7 +36644,7 @@
     },
     "VectorFill": {
       "additionalProperties": false,
-      "description": "The path's interior (its own fill rule, `inverted` honoured), by signed\ndistance to the flattened outline (`clamp(½ − d)`), painted with `paint`\n(a solid, a linear or radial ramp, or a tiled pattern, in canvas\npixels). Alpha is the coverage times the paint's alpha. Several fills\n(a `VectorStack`) are several of these under `Composite`s, first at the\nbottom.",
+      "description": "The path's interior (its own fill rule, `inverted` honoured), painted with\n`paint` (a solid, a linear or radial ramp, or a tiled pattern, in canvas\npixels). Alpha is the coverage times the paint's alpha, the coverage the\narea of the output pixel's square the flattened outline fills. Several fills\n(a `VectorStack`) are several of these under `Composite`s, first at the\nbottom.",
       "properties": {
         "canvas": {
           "description": "The document's `[width, height]`; the node's extent.",
@@ -36692,7 +36969,7 @@
     },
     "VectorStroke2": {
       "additionalProperties": false,
-      "description": "The path's stroke band (`stroke.align` against the flattened outline,\n`stroke.width` pixels, dashes in widths, caps, an optional variable-width\nprofile; joins render round) painted with `stroke.paint` at\n`stroke.opacity`. Refused by `stroke.…` as the document model does. A\nstack of strokes is several of these under `Composite`s.",
+      "description": "The path's stroke band (`stroke.align` against the flattened outline,\n`stroke.width` pixels, dashes in widths, caps, an optional variable-width\nprofile; joins render round) painted with `stroke.paint` at\n`stroke.opacity`, each pixel covered by the box of the band across it. Refused by `stroke.…` as the document model does. A\nstack of strokes is several of these under `Composite`s.",
       "properties": {
         "canvas": {
           "description": "The document's `[width, height]`; the node's extent.",

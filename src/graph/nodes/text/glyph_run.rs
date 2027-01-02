@@ -1,13 +1,13 @@
 //! `GlyphRun`: glyphs a file already placed (a PDF's own positions).
 
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::PixlError;
 use crate::graph::{EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
-use crate::text::layout::{Baseline, Laid, LaidLine, PlacedGlyph};
+use crate::text::layout::{Baseline, Counted, Laid, LaidLine, PlacedGlyph};
 use crate::text::{Flow, Glyph, GlyphStyle, GlyphTurn, GlyphsValue, Paragraph, Stage};
 
 /// The most glyphs one run may hold.
@@ -180,7 +180,7 @@ impl Op for GlyphRun {
                 lines,
                 placed,
                 overflow: Vec::new(),
-                contours: OnceLock::new(),
+                contours: Counted::default(),
             }),
         })))
     }

@@ -113,40 +113,46 @@ impl Op for TextAnimatorOpacity {
         let w = rect.width as usize;
         let mut plane = vec![1.0f32; rect.pixels()];
         if w > 0 {
-            par::for_each_run_min(&mut plane, w, par::min_rows(w), &cx.threads, |first, rows| {
-                let height = (rows.len() / w) as u32;
-                let run = Rect::new(rect.x, rect.y + first as i64, rect.width, height);
-                // Each pixel's weighted and plain sums, glyph by glyph in order.
-                let mut held = vec![(0.0f64, 0.0f64); rows.len()];
-                for glyph in &glyphs {
-                    let area = glyph.area.intersect(run);
-                    let b = glyph.bounds;
-                    for y in area.y..area.bottom() {
-                        let line = (y - run.y) as usize * w;
-                        for x in area.x..area.right() {
-                            let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                            // A pixel whose square misses the box holds none of
-                            // the glyph.
-                            if p[0] < b[0] - half[0]
-                                || p[0] > b[2] + half[0]
-                                || p[1] < b[1] - half[1]
-                                || p[1] > b[3] + half[1]
-                            {
-                                continue;
+            par::for_each_run_min(
+                &mut plane,
+                w,
+                par::min_rows(w),
+                &cx.threads,
+                |first, rows| {
+                    let height = (rows.len() / w) as u32;
+                    let run = Rect::new(rect.x, rect.y + first as i64, rect.width, height);
+                    // Each pixel's weighted and plain sums, glyph by glyph in order.
+                    let mut held = vec![(0.0f64, 0.0f64); rows.len()];
+                    for glyph in &glyphs {
+                        let area = glyph.area.intersect(run);
+                        let b = glyph.bounds;
+                        for y in area.y..area.bottom() {
+                            let line = (y - run.y) as usize * w;
+                            for x in area.x..area.right() {
+                                let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
+                                // A pixel whose square misses the box holds none of
+                                // the glyph.
+                                if p[0] < b[0] - half[0]
+                                    || p[0] > b[2] + half[0]
+                                    || p[1] < b[1] - half[1]
+                                    || p[1] > b[3] + half[1]
+                                {
+                                    continue;
+                                }
+                                let c = f64::from(glyph.fill.coverage(p));
+                                let (sum, total) = &mut held[line + (x - run.x) as usize];
+                                *sum += c * glyph.multiplier;
+                                *total += c;
                             }
-                            let c = f64::from(glyph.fill.coverage(p));
-                            let (sum, total) = &mut held[line + (x - run.x) as usize];
-                            *sum += c * glyph.multiplier;
-                            *total += c;
                         }
                     }
-                }
-                for (v, (sum, total)) in rows.iter_mut().zip(held) {
-                    if total > 0.0 {
-                        *v = (sum / total) as f32;
+                    for (v, (sum, total)) in rows.iter_mut().zip(held) {
+                        if total > 0.0 {
+                            *v = (sum / total) as f32;
+                        }
                     }
-                }
-            });
+                },
+            );
         }
         Ok(plane_value(rect, plane))
     }

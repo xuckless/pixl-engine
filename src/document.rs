@@ -2688,7 +2688,8 @@ pub(crate) fn winding_cover(winding: i64, rule: FillRule) -> f64 {
 /// The area of the pixel of half sides `half` round the canvas point `p` that
 /// `flats` fill: each component's closed subpaths wound together
 /// ([`winding_cover`]), folded in order by its head subpath's effective op,
-/// then inverted if asked.
+/// then inverted if asked. The definition `vector_tiles::Fill` is held to.
+#[cfg(test)]
 pub(crate) fn fill_coverage(
     p: [f64; 2],
     half: [f64; 2],

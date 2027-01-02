@@ -79,6 +79,10 @@ impl Op for Mixer {
             rect,
             (cx.cancel, &cx.field),
         )?;
-        Ok(Value::Image(Arc::new(image_of_rgba(&rgba, rect, &cx.threads))))
+        Ok(Value::Image(Arc::new(image_of_rgba(
+            &rgba,
+            rect,
+            &cx.threads,
+        ))))
     }
 }

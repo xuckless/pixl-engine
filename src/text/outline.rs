@@ -139,14 +139,14 @@ pub(crate) fn contour_counts<'g>(
     cancel: Cancel<'_>,
 ) -> Result<(&'g Laid, &'g [usize]), PixlError> {
     let laid = laid_of(g)?;
-    if let Some(counts) = laid.contours.get() {
+    if let Some(counts) = laid.contours.0.get() {
         return Ok((laid, counts));
     }
     let made: Box<[usize]> = placed_paths(g, fonts, cancel)?
         .iter()
         .map(|p| p.subpaths.len())
         .collect();
-    Ok((laid, laid.contours.get_or_init(|| made)))
+    Ok((laid, laid.contours.0.get_or_init(|| made)))
 }
 
 /// Each placed glyph of a laid value with its opened face (variations

@@ -203,17 +203,29 @@ pub(crate) fn image_of_rgba(rgba: &[f32], rect: Rect, threads: &par::Threads) ->
     let n = rect.pixels();
     let from = rgba.as_chunks::<4>().0;
     let mut rgb = vec![0.0f32; n * 3];
-    par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-        for (to, px) in run.as_chunks_mut::<3>().0.iter_mut().zip(&from[first..]) {
-            to.copy_from_slice(&px[..3]);
-        }
-    });
+    par::for_each_run_min(
+        &mut rgb,
+        3,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (to, px) in run.as_chunks_mut::<3>().0.iter_mut().zip(&from[first..]) {
+                to.copy_from_slice(&px[..3]);
+            }
+        },
+    );
     let mut alpha = vec![0.0f32; n];
-    par::for_each_run_min(&mut alpha, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-        for (to, px) in run.iter_mut().zip(&from[first..]) {
-            *to = px[3];
-        }
-    });
+    par::for_each_run_min(
+        &mut alpha,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (to, px) in run.iter_mut().zip(&from[first..]) {
+                *to = px[3];
+            }
+        },
+    );
     straight_image(rect, rgb, alpha)
 }
 
@@ -254,13 +266,19 @@ pub(crate) fn paint_image(
     match (paint, coverage) {
         (ResolvedPaint::Solid(colour), Some(cover)) => {
             let mut rgb = vec![0.0f32; rect.pixels() * 3];
-            par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, threads, |first, run| {
-                for (to, &c) in run.as_chunks_mut::<3>().0.iter_mut().zip(&cover[first..]) {
-                    if c > 0.0 {
-                        to.copy_from_slice(colour);
+            par::for_each_run_min(
+                &mut rgb,
+                3,
+                par::MIN_UNITS_PER_RUN,
+                threads,
+                |first, run| {
+                    for (to, &c) in run.as_chunks_mut::<3>().0.iter_mut().zip(&cover[first..]) {
+                        if c > 0.0 {
+                            to.copy_from_slice(colour);
+                        }
                     }
-                }
-            });
+                },
+            );
             let mut alpha = cover.into_owned();
             for a in &mut alpha {
                 if *a <= 0.0 {
@@ -269,7 +287,9 @@ pub(crate) fn paint_image(
             }
             Value::Image(Arc::new(straight_image(rect, rgb, alpha)))
         }
-        (paint, coverage) => colour_image(coverage.as_deref(), rect, proxy, threads, |p| paint.at(p)),
+        (paint, coverage) => {
+            colour_image(coverage.as_deref(), rect, proxy, threads, |p| paint.at(p))
+        }
     }
 }
 
@@ -479,13 +499,7 @@ mod tests {
             };
             let rgb: Vec<f32> = cov
                 .iter()
-                .flat_map(|&c| {
-                    if c > 0.0 {
-                        [0.25, 0.5, 0.75]
-                    } else {
-                        [0.0; 3]
-                    }
-                })
+                .flat_map(|&c| if c > 0.0 { [0.25, 0.5, 0.75] } else { [0.0; 3] })
                 .collect();
             assert_eq!(image.rgb.cpu().unwrap(), rgb, "{name}");
             let alpha = image.alpha.as_ref().map(|a| a.cpu().unwrap());

@@ -266,8 +266,25 @@ pub struct Laid {
     /// anyway (empty when nothing overflowed or when `Clip` dropped it).
     pub overflow: Vec<Range<usize>>,
     /// The contours each placed glyph owns, once the text animators have
-    /// counted them (`outline::contour_counts`); empty in a new layout.
-    pub(crate) contours: OnceLock<Box<[usize]>>,
+    /// counted them (`outline::contour_counts`).
+    pub(crate) contours: Counted,
+}
+
+/// A layout's counted contours: no part of what it says, so every two are
+/// equal, and not taken over by a clone, whose glyphs may then be changed.
+#[derive(Debug, Default)]
+pub(crate) struct Counted(pub(crate) OnceLock<Box<[usize]>>);
+
+impl Clone for Counted {
+    fn clone(&self) -> Counted {
+        Counted::default()
+    }
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, _: &Counted) -> bool {
+        true
+    }
 }
 
 /// What a laid [`GlyphsValue`] says of itself, for callers (and the nodes
@@ -981,7 +998,7 @@ pub fn lay_out_flow(
         lines,
         placed,
         overflow,
-        contours: OnceLock::new(),
+        contours: Counted::default(),
     });
     Ok(out)
 }
@@ -1184,7 +1201,7 @@ pub fn lay_out_on_path(
         lines,
         placed,
         overflow,
-        contours: OnceLock::new(),
+        contours: Counted::default(),
     });
     Ok(out)
 }

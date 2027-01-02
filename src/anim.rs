@@ -36,7 +36,7 @@
 
 use std::borrow::Cow;
 
-use crate::document::{Flat, Knot, Subpath, VectorPath, flatten, validate_path};
+use crate::document::{Flat, Knot, Subpath, VectorPath, validate_path};
 use crate::error::PixlError;
 use crate::video::{Easing, Keyframe, Lerp, Time, Track};
 
@@ -514,13 +514,10 @@ fn corner_knot(p: [f64; 2]) -> Knot {
 /// subpath of zero length (or no flattened points) contributes nothing.
 /// `fill_rule`, `inverted`, and each subpath's effective operation are
 /// preserved.
-pub fn trim_path(path: &VectorPath, start_pct: f32, end_pct: f32) -> Result<VectorPath, PixlError> {
-    trim_outline(path, start_pct, end_pct, || Cow::Owned(flatten(path)))
-}
-
-/// [`trim_path`] of `path`, whose [`flatten`] `outline` gives: asked for once
-/// the request stands, so that a caller who holds it lends it.
-pub(crate) fn trim_outline<'a>(
+///
+/// `outline` gives the path flattened, asked for once the request stands,
+/// so that a caller who holds it lends it.
+pub(crate) fn trim_path<'a>(
     path: &VectorPath,
     start_pct: f32,
     end_pct: f32,
