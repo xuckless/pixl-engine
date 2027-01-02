@@ -1733,6 +1733,11 @@ pub(crate) struct DeviceScene {
     pub meshes: Option<DeviceMeshes>,
     /// Whether a texture is read by a filter wider than bilinear.
     pub wide: bool,
+    /// Whether any material has a texture.
+    pub textured: bool,
+    /// Whether any material is `Blend`, shadows are asked for or an
+    /// environment lights it.
+    pub effects: bool,
 }
 
 /// Every draw of an `Opaque` material as the card's passes read it
@@ -2080,6 +2085,10 @@ pub(crate) fn device(
                 crate::request::Resampler::Nearest | crate::request::Resampler::Bilinear
             )
         }),
+        textured: mats.iter().any(|m| !m.textures.is_empty()),
+        effects: !matches!(shadows, Shadows::None)
+            || !lighting.around.is_empty()
+            || mats.iter().any(|m| m.alpha_mode == AlphaMode::Blend),
         offsets: match output {
             Output::Colour => pattern.offsets(),
             Output::Depth { .. } => SamplePattern::Centre.offsets(),
@@ -3833,6 +3842,84 @@ pub(crate) mod tests {
             (made.len, made.words.len()),
             (2 * MATERIAL_WORDS + 2 * 12, made.len)
         );
+    }
+
+    /// What the device's kernel is chosen by: whether a material has a texture,
+    /// and whether any surface is see-through or shadowed.
+    #[test]
+    fn a_scene_states_what_its_kernel_needs() {
+        let mesh = grid(2, 1.0, -5.0, 0.0);
+        let image = Arc::new(ImageValue::new(
+            Rect::new(0, 0, 2, 2),
+            3,
+            Pixels::Cpu(vec![0.5; 12]),
+            None,
+            ColourState {
+                headroom_nits: None,
+                referred: Referred::Display,
+                unbounded: false,
+            },
+        ));
+        let solid = || {
+            let mut scene = two_sheets(&mesh);
+            scene.materials[1].alpha_mode = AlphaMode::Opaque;
+            scene
+        };
+        let mut textured = solid();
+        textured.materials[0].base_colour_texture = SceneTexture::Image {
+            image,
+            sampler: TextureSampler {
+                resampler: Resampler::Bilinear,
+                wrap: [TextureWrap::Repeat; 2],
+                coordinates: TextureCoordinates {
+                    set: CoordinateSet::First,
+                    offset: [0.0; 2],
+                    rotate_degrees: 0.0,
+                    scale: [1.0; 2],
+                },
+            },
+        };
+        let maps = Shadows::Maps {
+            size: 16,
+            bias: 0.01,
+            softness: 0,
+        };
+        // (name, scene, shadows, textured, effects)
+        let cases = [
+            ("solid", solid(), Shadows::None, false, false),
+            ("see-through", two_sheets(&mesh), Shadows::None, false, true),
+            ("shadowed", solid(), maps, false, true),
+            ("textured", textured, Shadows::None, true, false),
+        ];
+        for (name, scene, shadows, textured, effects) in cases {
+            let on = device(
+                &scene,
+                &camera(0.0, 9.0),
+                Rect::new(0, 0, 48, 48),
+                SamplePattern::Centre,
+                shadows,
+                Reflections::None,
+                Output::Colour,
+                &Held {
+                    materials: None,
+                    faces: false,
+                    maps: false,
+                    meshes: false,
+                    tree: None,
+                },
+                &Threads::Scoped(1),
+                crate::cancel::Cancel::NONE,
+                (usize::MAX, u32::MAX),
+                None,
+                "n",
+            )
+            .unwrap();
+            assert_eq!(
+                (on.wide, on.textured, on.effects),
+                (false, textured, effects),
+                "{name}"
+            );
+        }
     }
 
     /// Every built-in mesh is counter-clockwise from the side its normals

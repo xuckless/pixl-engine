@@ -22,6 +22,11 @@
 // A traced reflection is `reflections.rs` and `TileCx::along`, the tree and its
 // triangles in `src0`. A ray's hit is shaded as a fragment but traces nothing:
 // WGSL has no recursion.
+//
+// Builds (`spec::Build`) leave out what the scene at hand cannot take, so the
+// first picture waits for a smaller kernel: `WHOLE` is the rays and the wide
+// filters, `TEXTURES` every material's maps, `EFFECTS` see-through surfaces,
+// shadows and environments.
 
 // Where a material's textures begin, fifteen words each (the texels' place,
 // shape and reading; the two rows that take a corner's coordinates to texels;
@@ -306,7 +311,7 @@ fn scene_corner(h: Hit, m: u32, k: u32) -> vec2<f32> {
 // (`raster::texture_at`); white where there is none.
 fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
     let m = h.mat + place;
-    if (src0[m + 1u] == 0u) {
+    if (!TEXTURES || src0[m + 1u] == 0u) {
         return vec4<f32>(1.0, 1.0, 1.0, 1.0);
     }
     let t = h.tri;
@@ -384,7 +389,7 @@ fn scene_bent(h: Hit, m: u32, n: vec3<f32>, map: vec3<f32>, scale: f32) -> vec3<
 
 // `shadow::Shadow::open`: how much of light `k` reaches `at`, facing `n`.
 fn scene_open(k: u32, at: vec3<f32>, n: vec3<f32>) -> f32 {
-    if (scene_shadows() == 0u) {
+    if (!EFFECTS || scene_shadows() == 0u) {
         return 1.0;
     }
     let maps = scene_shadows() + 2u * k;
@@ -532,7 +537,7 @@ fn scene_surface(h: Hit, base: vec3<f32>, eye: vec3<f32>, from_point: bool) -> S
     let m = h.mat;
     let at = h.w.x * scene_t3(h, 8u) + h.w.y * scene_t3(h, 11u) + h.w.z * scene_t3(h, 14u);
     var n = scene_unit(h.w.x * scene_n(h, 0u) + h.w.y * scene_n(h, 1u) + h.w.z * scene_n(h, 2u));
-    if (src0[m + SCENE_NORMAL + 1u] != 0u) {
+    if (TEXTURES && src0[m + SCENE_NORMAL + 1u] != 0u) {
         n = scene_bent(h, m + SCENE_NORMAL, n, scene_texture(h, SCENE_NORMAL).xyz, scene_m(m + SCENE_BEND));
     }
     if (h.back) {
@@ -610,7 +615,7 @@ fn scene_shade(s: SceneSurface, traced: bool, seen: vec3<f32>) -> vec3<f32> {
     let fit = scene_fit(n_v, roughness);
     let mirrored = f0 * fit.x + fit.y;
     let off = 2.0 * n_v * n - v;
-    for (var k = 0u; k < scene_environments(); k++) {
+    for (var k = 0u; EFFECTS && k < scene_environments(); k++) {
         let e = scene_around() + k * SCENE_AROUND;
         out += scene_around_light(e, n, off, roughness, diffuse, mirrored, traced) * open;
     }
@@ -973,7 +978,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                 var near_d = vec4<f32>(0.0);
                 var far_d = vec4<f32>(0.0);
                 more = false;
-                for (var e = blended; e < last; e++) {
+                for (var e = blended; EFFECTS && e < last; e++) {
                     if (!scene_boxed(e, inner)) {
                         continue;
                     }
@@ -1036,7 +1041,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                     far_d = vec4<f32>(far_d.yzw, 0.0);
                 }
             }
-            if (!solid && through > 0.0) {
+            if (EFFECTS && !solid && through > 0.0) {
                 c += through * scene_behind(vec2<f32>(px) + scene_tap(four + s));
             }
             let share = c * scene_weight();

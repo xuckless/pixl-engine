@@ -1654,6 +1654,22 @@ the threads it is given, while renders run (a host calls it from a thread of
 its own once its first picture is up). A kernel that does not build is that
 render's error, kept: it would fail again.
 
+A scene's kernel (`ops/scene.wgsl`) has four builds, so a first picture of a
+scene waits only for what it holds. The scene's own data picks one as the work
+is recorded (`OpSpec::build`):
+
+| Build | Holds |
+|---|---|
+| `Bare` | solid meshes and their lights |
+| `Untextured` | and see-through surfaces, shadows, environments |
+| `Lean` | and textures |
+| `Whole` | and traced reflections, filters wider than bilinear |
+
+Each leaves out only what the scene cannot take, so all draw the same samples.
+`Bare` and `Untextured` are stopgaps: `prepare` does not make them, and once
+`Lean` or `Whole` is compiled it runs in their place (`OpSpec::stand_ins`).
+`Whole` likewise stands in for a `Lean` that is not yet there.
+
 **Compiled kernels the host keeps.** On a device with wgpu's
 `PIPELINE_CACHE` (Vulkan), every pipeline is made in one cache, and
 `GpuSession::compiled()` returns what it holds: `PIXLKRNL`, the engine's

@@ -9569,3 +9569,128 @@ fn frames_in_flight_are_the_frames_made_alone() {
         }
     });
 }
+
+/// A scene's smaller kernels, compiled for a first picture, draw what the full
+/// one draws: a session that has compiled nothing takes the least build that
+/// holds the scene; one that has drawn traced reflections has the full one,
+/// which stands in.
+#[test]
+fn a_scenes_smaller_builds_draw_as_the_full_one() {
+    use serde_json::{Value as Json, json};
+    let Some(full) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        let kind = json!({"Transform3": {"translate": translate, "rotate": rotate,
+            "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}});
+        node(id, of(kind), &[])
+    };
+    let mesh = |id, primitive: Json, mode: &str, texture: Option<u64>, at: u64| {
+        let sampled = json!({"Port": {"sampler": {"resampler": "Bilinear",
+            "wrap": ["Repeat", "ClampToEdge"], "coordinates": {"set": "First",
+            "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [1.0, 1.0]}}}});
+        let base = texture.map_or(json!("Untextured"), |_| sampled);
+        let kind = json!({"SceneMesh": {"geometry": {"Primitive": primitive}, "morph": [],
+            "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": 0.6,
+            "base_colour_texture": base, "maps": {"metallic_roughness": "Untextured",
+            "normal": "Untextured", "occlusion": "Untextured", "emissive": "Untextured"},
+            "shading": {"MetallicRoughness": {"metallic": 0.3, "roughness": 0.4,
+            "emissive": [0.01, 0.0, 0.02]}}, "alpha_mode": mode, "faces": "Both"}}});
+        let mut edges = vec![("transform", at)];
+        edges.extend(texture.map(|k| ("base_colour_texture", k)));
+        node(id, of(kind), &edges)
+    };
+    let light = |id, kind: Json, at| {
+        let kind = json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8], "kind": kind}}});
+        node(id, of(kind), &[("transform", at)])
+    };
+    let cube = json!({"Box": {"size": [1.2, 1.0, 0.8]}});
+    let ball = json!({"Sphere": {"radius": 0.7, "segments": 24, "rings": 12}});
+    let pane = json!({"Plane": {"width": 1.4, "height": 1.2}});
+    // A box and a ball under three lights, and what a case adds to them.
+    let scene = |added: Vec<Node>, shadows: Json, reflections: Json| {
+        let merged: Vec<u64> = [30, 31, 40, 41, 42]
+            .into_iter()
+            .chain(added.iter().map(|n| n.uid.0 as u64))
+            .collect();
+        let mut nodes = vec![
+            pose(20, [-1.0, 0.1, -5.0], [20.0, 35.0, 5.0]),
+            pose(21, [0.9, 0.2, -4.5], [0.0, 0.0, 0.0]),
+            pose(22, [0.1, 0.1, -3.2], [10.0, -25.0, 15.0]),
+            pose(25, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+            pose(26, [-1.0, 1.0, -2.5], [0.0, 0.0, 0.0]),
+            mesh(30, cube.clone(), "Opaque", None, 20),
+            mesh(31, ball.clone(), "Opaque", None, 21),
+            light(40, json!({"Directional": {"illuminance_lux": 300.0}}), 25),
+            light(
+                41,
+                json!({"Point": {"intensity_candela": 400.0, "range": "Unbounded"}}),
+                26,
+            ),
+            light(42, json!({"Ambient": {"luminance_nits": 25.0}}), 26),
+        ];
+        nodes.extend(added);
+        let edges: Vec<(&str, u64)> = merged.iter().map(|&k| ("scenes", k)).collect();
+        let camera = json!({"Camera": {"projection": {"Perspective": {
+            "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+            "far": {"At": {"distance": 7.0}}}}, "depth_of_field": "Off",
+            "frame": {"x": 0, "y": 0, "width": PW, "height": PH}}});
+        let render = json!({"SceneRender": {"antialiasing": "RotatedGrid4",
+            "shadows": shadows, "reflections": reflections, "exposure_stops": 0.0,
+            "colour": {"headroom_nits": 10000.0, "referred": "Display", "unbounded": true}}});
+        nodes.push(node(50, of(json!({"SceneMerge": {}})), &edges));
+        nodes.push(pose(60, [0.1, 0.2, 0.3], [-3.0, 4.0, 1.0]));
+        nodes.push(node(61, of(camera), &[("transform", 60)]));
+        nodes.push(node(70, of(render), &[("scene", 50), ("camera", 61)]));
+        nodes
+    };
+    let bits = |session: &Arc<GpuSession>, name: &str, nodes: Vec<Node>| {
+        over_pictures(session, name, nodes).map(|(name, req)| {
+            let report = pixl_engine::graph::render(req).expect(&name);
+            let Value::Image(img) = &report.outputs[0].1 else {
+                panic!("{name}: an image");
+            };
+            let alpha = img.alpha.as_ref().expect("alpha");
+            let samples = img.rgb.cpu().expect("read back").iter();
+            let samples = samples.chain(alpha.cpu().expect("read back"));
+            samples.map(|v| v.to_bits()).collect::<Vec<u32>>()
+        })
+    };
+    let none = || json!("None");
+    let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
+    let traced = scene(Vec::new(), none(), traced);
+    bits(&full, "traced", traced);
+    let surroundings = node(
+        44,
+        of(json!({"SceneEnvironment": {"brightness": 0.6, "background": "Shown"}})),
+        &[("image", 2), ("transform", 25)],
+    );
+    // One a build, and one for each thing `Untextured` adds to `Bare`.
+    let cases = [
+        ("bare", Vec::new(), none()),
+        (
+            "see_through",
+            vec![mesh(32, pane.clone(), "Blend", None, 22)],
+            none(),
+        ),
+        (
+            "shadowed",
+            Vec::new(),
+            json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}}),
+        ),
+        ("surrounded", vec![surroundings], none()),
+        (
+            "textured",
+            vec![mesh(32, pane, "Blend", Some(1), 22)],
+            none(),
+        ),
+    ];
+    for (name, added, shadows) in cases {
+        let nodes = scene(added, shadows, none());
+        let fresh = open().expect("a second session");
+        let own = bits(&fresh, name, nodes.clone());
+        let whole = bits(&full, name, nodes);
+        assert!(own == whole, "{name}");
+    }
+}
