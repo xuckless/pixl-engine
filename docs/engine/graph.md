@@ -754,6 +754,13 @@ are the one keyframe conversion.
 | `PathAlong` | `path` Geometry → Scalar | `distance` (pixels of arc along the first subpath, held at its ends), `read` (`X`, `Y`, `Angle`): a path as a motion curve, read by a `Driven` parameter; `Angle` is the tangent in degrees from +x, y down, -180..=180 | — |
 | `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
 
+`SvgFilter` (`source` Image, `image…` Image → Image) is one SVG `<filter>`:
+`region` and `steps` (a primitive, its subregion and its space each), lengths in
+canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
+`0..=1`, so nothing past sRGB's range passes through it. It reads and makes its
+whole region (extent and reach), so a region render is the full render cut.
+Region pixels × steps at most 2²⁹. It is the CPU's: no GPU kernel.
+
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
 while neither passes 1 and `max(x, y)` above it, so a highlight is never
 darkened; a negative light adds nothing and leaves the sample as it is.

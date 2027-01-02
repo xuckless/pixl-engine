@@ -40,8 +40,37 @@ are `Still`/`RasterImage` -> `Place`; `<text>` is `TextShape` -> `TextLayout`
 | `paint-order`, `vector-effect` | fill, stroke and markers in the order stated; `non-scaling-stroke` keeps the stroke's width and dashes in canvas pixels (and `markerUnits="strokeWidth"` follows) | other `vector-effect`s |
 | `mix-blend-mode` | the separable names mapped (`multiply` to `exclusion`); any other mode refuses the import by `source.mix-blend-mode` | |
 | `<text>`, `<tspan>` | `font-family`, `font-weight` and `font-style` through `SvgFonts`; `letter-spacing`, `word-spacing`; the baseline at `y`; `<textPath>` along a `<path>` from `startOffset`; gradients and patterns in user space. Characters keep document order; a `<tspan>` without `x`/`y` is a span of its block with its own font, size and spacing. White space collapses unless `xml:space="preserve"`. Outlines are moved by the transform and then filled on the canvas | a tspan's own paint, opacity or `text-anchor`; a paint measured by the text's box; a stroke; `text-decoration`; `dx`, `dy`, `rotate`, `textLength`, `x`/`y` past the first; `font-size` 0 |
-| `filter` | no | yes |
-| `foreignObject`, scripts | no | yes |
+| `filter` | `<filter>` and the CSS filter functions (below) | a filter under a rotation, shear or mirroring; see below |
+| `foreignObject`, scripts | no: a `foreignObject` holds another language's document, which PIXL does not lay out | yes |
+
+### Filters
+
+Each `filter` item is one `SvgFilter` node ([graph.md](graph.md)) over what the
+element draws, before its `clip-path`, `mask` and `opacity`. A filter that
+cannot be taken whole is listed and the element drawn without it.
+
+- **Primitives:** all of Filter Effects 1's: `feFlood`, `feOffset`, `feBlend`
+  (the sixteen modes), `feComposite` (`arithmetic` too), `feMerge`,
+  `feColorMatrix`, `feComponentTransfer`, `feGaussianBlur` (the exact Gaussian,
+  3σ), `feDropShadow`, `feMorphology`, `feTile`, `feImage` of an embedded PNG,
+  `feDisplacementMap`, `feConvolveMatrix`, `feTurbulence`,
+  `feDiffuseLighting`, `feSpecularLighting`.
+- **Read:** `filterUnits`, `primitiveUnits`, the region and each primitive's
+  subregion, `in`, `in2`, `result`, `href` chains, and
+  `color-interpolation-filters` (`linearRGB` where unstated; sRGB primaries).
+  `kernelUnitLength` unstated is one canvas pixel.
+- **CSS functions:** `blur`, `brightness`, `contrast`, `drop-shadow`,
+  `grayscale`, `hue-rotate`, `invert`, `opacity`, `saturate`, `sepia`, and
+  `url()` among them, applied in order, on sRGB codes over the whole canvas.
+- **Listed:** `BackgroundImage`, `BackgroundAlpha`, `FillPaint`,
+  `StrokePaint`; `feImage` of an element or a file outside the document; a
+  bounding box that is not known (a `<text>`); a filter on a `<tspan>`; values
+  outside a node's bounds (64 steps, kernel order 32, 16 octaves, radius and σ
+  1000 canvas pixels).
+- **Stated limits:** the source is what the element draws on the canvas, and
+  the region is cut to the canvas, so a blur or shadow of what lies outside it
+  is not there. `baseFrequency` is cycles a user unit under either
+  `primitiveUnits`.
 
 `SvgImportRequest.fonts: SvgFonts { families: [SvgFontFamily { family, weights:
 [from, to], weight_axis: Fixed | Variable, slant: Upright | Italic, font,

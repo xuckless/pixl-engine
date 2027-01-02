@@ -223,7 +223,7 @@ impl HueSatMap {
 }
 
 /// The sRGB transfer curve, extended past 1 by its own formula.
-fn srgb_encode(v: f64) -> f64 {
+pub(crate) fn srgb_encode(v: f64) -> f64 {
     if v <= 0.003_130_8 {
         12.92 * v
     } else {
@@ -231,7 +231,8 @@ fn srgb_encode(v: f64) -> f64 {
     }
 }
 
-fn srgb_decode(e: f64) -> f64 {
+/// The curve [`srgb_encode`] undone.
+pub(crate) fn srgb_decode(e: f64) -> f64 {
     if e <= 0.040_45 {
         e / 12.92
     } else {
