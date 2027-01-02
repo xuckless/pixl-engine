@@ -129,19 +129,26 @@ fn lay_record(r: u32, below: vec4<f32>, x: i32, y: i32) -> vec4<f32> {
     }
     let first = entries_begin() + p[r + 46u] * ENTRY_WORDS;
     let paints = p[r + 47u];
-    let clips = first + paints * ENTRY_WORDS;
-    // The mask before any paint's edge is read: nothing shows where it is 0.
+    let clips = p[r + 48u];
+    // The clips (they follow the paints) before any paint's edge is read:
+    // nothing shows where one covers nothing. One call for all of them: the
+    // driver compiles a copy of the path's coverage for each.
     var mask = 1.0;
-    for (var k = 0u; k < p[r + 48u] && mask > 0.0; k++) {
-        mask *= entry_at(clips + k * ENTRY_WORDS, x, y, false).w;
-    }
-    if (mask <= 0.0) {
-        return below;
-    }
-    var top = entry_at(first, x, y, true);
-    for (var k = 1u; k < paints; k++) {
-        let c = entry_at(first + k * ENTRY_WORDS, x, y, true);
-        top = source_over(top.xyz, top.w, c.xyz, c.w, 0u, 0u, 0u, 0u);
+    var top = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    for (var k = 0u; k < clips + paints; k++) {
+        let clip = k < clips;
+        let n = select(k - clips, paints + k, clip);
+        let c = entry_at(first + n * ENTRY_WORDS, x, y, !clip);
+        if (clip) {
+            mask *= c.w;
+            if (mask <= 0.0) {
+                return below;
+            }
+        } else if (n == 0u) {
+            top = c;
+        } else {
+            top = source_over(top.xyz, top.w, c.xyz, c.w, 0u, 0u, 0u, 0u);
+        }
     }
     if (top.w <= 0.0) {
         return below;

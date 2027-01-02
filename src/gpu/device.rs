@@ -11,12 +11,10 @@ use wgpu::util::DeviceExt;
 
 use super::card::{self, Targets};
 use super::kernels::Edges;
-use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, stamps_build};
+use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build};
 use super::mirror::{self, Pipe};
 use super::pipelines::{Layouts, Pipelines, Runs};
-use super::spec::{
-    self, Build, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS,
-};
+use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
@@ -1465,7 +1463,8 @@ impl Recorder {
                     }
                 };
                 let sources = std::iter::once(from).chain(base.map(|b| b.0)).collect();
-                (&PATHS, Build::Whole, Family::Graph, Vec::new(), sources)
+                let build = paths_build(&run.records);
+                (&PATHS, build, Family::Graph, Vec::new(), sources)
             }
         };
         debug_assert_eq!(words.len(), HEADER);

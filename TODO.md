@@ -304,8 +304,8 @@ the same picture, each only for a row above that is still missed:
   a view that only moved last planned is kept first. GPUI draws its whole window again each
   frame, and Iced cuts shapes into triangles: neither is taken.
 - **The output made on the device.** Built: `EncodeFrame` has a kernel, in every layout. Left:
-  an HDR signal, whose light level is measured on the CPU. Then **the grade's chain split**, for
-  the cold start (below).
+  an HDR signal, whose light level is measured on the CPU. **The grade's chain split** is built too
+  (the cold start, below).
 - **3D** (three.js, Bevy, Unreal's Nanite): a mesh outside the view is dropped by its box
   before its points are touched (being built). Then the camera alone is sent: today the
   processor projects every triangle again for a move, in f64, and uploads it. On the
@@ -327,12 +327,17 @@ the same picture, each only for a row above that is still missed:
   move it when a mesh only moves.
 - **Several layers blending in one ICC profile** each build that profile once a frame.
 - **The cold start, as built** (2027-01-01, RTX 5060, the driver's cache empty): opening the GPU takes
-  0.2 s, no longer 14, and each kernel is compiled by the first render that needs it. The first
-  picture then takes 0.5 s (a video), 0.85 (a drawing, text, sprites), 1.7 (3D), 2.1 to 2.4 (a page)
-  and 3.3 to 5.3 (a RAW, a photo, a brush): 3.2 s of that last is one kernel, the chain of
-  every pixel operation. With the driver's cache filled all of it is a few tenths. Left: split
-  the chain, or start with the operations a graph has; a pipeline cache whose bytes the host keeps,
-  for a driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
+  0.2 s, no longer 14, and compiles nothing. A render queues its work, then compiles the kernels that
+  are missing together, on the caller's threads; a grade's are a chain of just the operations it
+  has, until `prepare` has made the one of them all. The first picture takes 0.7 to 0.8 s (a photo, a
+  graded video, 3D, a drawing) and 1.1 (a page, a brush); a photo took 4.3, a brush 5.4. What is left is one
+  kernel, the paths' (0.8 s), then the stamps' (0.65) and the scene's (0.7): the blend formulas
+  a page seldom uses could be a build of their own. Then a pipeline cache whose bytes the
+  host keeps, for a driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
+- **A page's plan is made again each frame** (2,177 nodes, 4 of its 12 ms, and laying out its shapes
+  3 more). To keep it, a graph has to say what changed since the last render: a revision the
+  host holds, or a render that takes the edits. A contract to decide, not a fix. Sending the
+  card its work while the rest is planned was tried: under 3% less, since a page is one pass.
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only

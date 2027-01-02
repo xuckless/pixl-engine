@@ -90,7 +90,9 @@
   and are resized there, not resized on the CPU and uploaded at every step.
 * **Opening the GPU** compiles nothing, 0.2 s in place of 14 with an empty driver cache (RTX
   5060): a render compiles the kernels it is the first to need, and `GpuSession::prepare`
-  (`gpu_prepare` in C) compiles the rest on threads the caller gives.
+  (`gpu_prepare` in C) compiles the rest on threads the caller gives. Those a render needs are
+  compiled together, a grade's only for the operations it has: a photo's first picture 0.8 s
+  in place of 4.3, a brush's 1.1 in place of 5.4.
 * **Bringing a picture back to the CPU** costs less than half: the buffers it lands in are kept
   between renders, and it is copied out on the caller's threads.
 * **Layers and 3D on the GPU** no longer pay for what they do not use: the wide filters that shrink

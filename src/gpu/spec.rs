@@ -444,10 +444,10 @@ impl PartialEq for OpSpec {
     }
 }
 
-/// A kernel's two builds from one source. Code a dispatch never reaches still
+/// A kernel's builds from one source. Code a dispatch never reaches still
 /// costs it: a table too large for the registers sends the rest to memory too.
-/// So what is large and rarely needed is left out of the lean one, by the
-/// constant `WHOLE`, and the words say which a dispatch takes. The picture is
+/// So what is large and rarely needed is left out of the others, by the
+/// constants `WHOLE` and `BLENDS`, and the words say which a dispatch takes. The picture is
 /// the same by either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Build {
@@ -455,21 +455,30 @@ pub(crate) enum Build {
     /// Without the filters that are wider than bilinear and make a picture
     /// smaller, and in a scene without the rays.
     Lean,
+    /// The lean one without the blend formulas: what lies Normal (or Dissolve).
+    /// They take the driver most of a layer kernel's compiling.
+    Plain,
+}
+
+/// Whether a layer of blend mode `mode` (its place in `BLEND_MODES`) is laid with
+/// no formula: Normal and Dissolve (`over.wgsl`).
+pub(crate) fn lies_plain(mode: u32) -> bool {
+    mode < 2
 }
 
 impl OpSpec {
     /// The builds there are.
     pub(crate) fn builds(&self) -> &'static [Build] {
         match self.template {
-            Template::Gather | Template::Stamps => &[Build::Whole, Build::Lean],
+            Template::Stamps => &[Build::Whole, Build::Lean, Build::Plain],
+            Template::Composite | Template::Paths => &[Build::Whole, Build::Plain],
+            Template::Gather => &[Build::Whole, Build::Lean],
             Template::Pointwise if std::ptr::eq(self, &SCENE) => &[Build::Whole, Build::Lean],
             Template::Grade
             | Template::Pointwise
-            | Template::Composite
             | Template::Separable
             | Template::Runs
             | Template::Reduce
-            | Template::Paths
             | Template::Resize
             | Template::Mosaic => &[Build::Whole],
         }
@@ -487,17 +496,23 @@ impl OpSpec {
             })
             .and_then(|_| fields.get(at))
         };
-        let lean = match self.builds() {
-            [Build::Whole] => false,
+        let when = |lean: bool, build| if lean { build } else { Build::Whole };
+        match self.builds() {
+            [Build::Whole] => Build::Whole,
             _ => match self.template {
                 // The narrow kernels' words.
-                Template::Gather => word("kernel").is_some_and(|k| *k < 2),
-                // A run's records say it (`kernels::stamps_build`).
-                Template::Stamps => false,
-                _ => word("samples") == Some(&0) && word("wide") == Some(&0),
+                Template::Gather => when(word("kernel").is_some_and(|k| *k < 2), Build::Lean),
+                Template::Composite => {
+                    when(word("mode").is_some_and(|m| lies_plain(*m)), Build::Plain)
+                }
+                // A run's records say it (`kernels::stamps_build`, `paths_build`).
+                Template::Stamps | Template::Paths => Build::Whole,
+                _ => when(
+                    word("samples") == Some(&0) && word("wide") == Some(&0),
+                    Build::Lean,
+                ),
             },
-        };
-        if lean { Build::Lean } else { Build::Whole }
+        }
     }
 
     /// The header words this spec's family puts before its fields.
@@ -2751,7 +2766,11 @@ pub(crate) fn grade_module(kernels: u128) -> String {
 /// family's bindings and accessors (`graph.wgsl`), the spec's field
 /// accessors, its body, then its template's entry points.
 pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
-    let mut s = format!("const WHOLE: bool = {};\n", build == Build::Whole);
+    let mut s = format!(
+        "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n",
+        build == Build::Whole,
+        build != Build::Plain
+    );
     s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
     s.push_str(include_str!("graph.wgsl"));

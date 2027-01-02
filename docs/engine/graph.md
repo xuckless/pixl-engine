@@ -1428,7 +1428,8 @@ texture's device, size and format, and nothing of the other two.
 **The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
 adapter }`. Opening compiles no kernel: a render compiles those it is the first
-to need and waits for them, and `GpuSession::prepare` compiles every other on
+to need, together on its threads, and waits for them (a grade's chain holds only
+the pixel kernels it runs until the whole one is there; the bits are the same), and `GpuSession::prepare` compiles every other on
 the threads it is given, while renders run (a host calls it from a thread of
 its own once its first picture is up). A kernel that does not build is that
 render's error, kept: it would fail again. A backend or adapter that is not there,

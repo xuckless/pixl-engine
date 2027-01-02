@@ -34,7 +34,7 @@ fn source_over(cu: vec3<f32>, ab: f32, cs: vec3<f32>, s: f32, mode: u32, clamp_i
         return vec4<f32>(cu, a_out);
     }
     var b = cs;
-    if (mode != 0u && mode != 1u) {
+    if (BLENDS && mode != 0u && mode != 1u) {
         b = move_through(blend_rgb(mode, clamped(move_through(cu, enter), clamp_inputs), clamped(move_through(cs, enter), clamp_inputs)), leave);
     }
     return vec4<f32>((s * (1.0 - ab) * cs + s * ab * b + (1.0 - s) * ab * cu) / a_out, a_out);

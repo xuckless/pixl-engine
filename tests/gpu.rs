@@ -3987,6 +3987,59 @@ fn paths_request(session: &Arc<GpuSession>, plain: bool) -> (RenderRequest, Vec<
     (request, asked)
 }
 
+/// A run where nothing blends is drawn by a build without the blend formulas,
+/// and one layer that does brings the others to the whole one: theirs is the
+/// same picture.
+#[test]
+fn a_blended_layer_moves_none_of_the_others() {
+    let Some(s) = open() else { return };
+    let [mut req, mut blended] = [(), ()].map(|()| paths_request(&s, false).0);
+    let normal = Blend {
+        mode: BlendMode::Normal,
+        space: GradeSpace::LinearWorking,
+    };
+    for node in req.graph.nodes.iter_mut().chain(&mut blended.graph.nodes) {
+        if let NodeKind::Composite(c) = &*node.kind {
+            let laid = composite::Composite {
+                blend: normal.clone(),
+                opacity: c.opacity,
+            };
+            node.kind = NodeKind::Composite(laid).into();
+        }
+    }
+    let white = NodeKind::VectorFill(vector_fill::VectorFill {
+        canvas: [PW, PH],
+        paint: VectorPaint::Solid([1.0; 3]),
+    });
+    let multiply = NodeKind::Composite(composite::Composite {
+        blend: Blend {
+            mode: BlendMode::Multiply,
+            space: GradeSpace::LinearWorking,
+        },
+        opacity: 0.5,
+    });
+    let under = blended.graph.outputs[0].from.0 as u64;
+    blended.graph.nodes.extend([
+        path_rect(900),
+        node(901, white, &[("geometry", 900)]),
+        node(902, multiply, &[("under", under), ("over", 901)]),
+    ]);
+    blended.graph.outputs[0].from = Uid(902);
+    let ((rgb, alpha, _), (with_rgb, with_alpha, _)) = (drawn(req), drawn(blended));
+    for i in 0..(PW * PH) as usize {
+        // `path_rect`'s own pixels.
+        let (x, y) = (i as u32 % PW, i as u32 / PW);
+        if !((2..13).contains(&x) && (2..10).contains(&y)) {
+            assert_eq!(
+                rgb[3 * i..3 * i + 3],
+                with_rgb[3 * i..3 * i + 3],
+                "{x}, {y}"
+            );
+            assert_eq!(alpha[i], with_alpha[i], "{x}, {y}");
+        }
+    }
+}
+
 /// Sixty layers of paths and clips drawn as their composites lay them
 /// (validation off) are the very bits of each made by itself, being an output
 /// too. With ramps and groups among them, and for all of them on Metal (pitfall
