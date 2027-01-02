@@ -16,6 +16,9 @@
   through every tap before the next, each source sample widened once, and a
   blur of a picture with no colour (`SourceAlpha`, a shadow) sums the alpha
   alone. The same sums in the same order, so the same bits.
+* **A flat page is encoded quicker on the CPU.** In the one-pass 8-bit
+  `EncodeFrame`, a row that is the one above it is a copy of its bytes and a
+  run of equal pixels one fill. The same bytes.
 * **A large drawing opens quicker on the card.** A `Shapes` node's outlines and
   words are one cache entry, not two a path, and its paths are not hashed again
   after their digest. An edit of one shape starts from the last list and hashes

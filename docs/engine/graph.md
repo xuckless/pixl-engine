@@ -449,7 +449,8 @@ arithmetic is stated in `src/frame.rs`. On the CPU an interleaved 8-bit RGB
 layout with no dither, of a colour picture in an `Sdr` signal of a space PIXL
 names with `GamutMap::Clip`, is written in one pass (`frame::write_codes`): the
 matrix eight pixels at a time, each code from the inputs at which the curve and
-the rounding step up (`cms::Steps`), a pixel like the one before it copied, the
+the rounding step up (`cms::Steps`), a pixel like the one before it copied (a
+run of them one fill, a row that is the one above it a copy of its bytes), the
 same bytes as the move into floats followed by the write. A premultiplied pixel
 that is not opaque takes the curve itself. A `FrameProvider` answers
 `Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run

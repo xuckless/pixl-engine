@@ -1638,7 +1638,8 @@ impl Encoded<'_> {
 /// RGB frame of `order`: the bytes [`Encoded::write`] makes of it once `to`'s
 /// move has encoded it, written here in one step, a row at a time. Eight pixels
 /// go through the matrix together, and a pixel whose bits are those of the one
-/// before it is copied.
+/// before it is copied: a run of them is one fill, and a row that is the one
+/// above it, to the bit, a copy of that row's bytes.
 pub(crate) fn write_codes(
     to: &FrameCodes,
     (width, height): (u32, u32),
@@ -1658,35 +1659,70 @@ pub(crate) fn write_codes(
         par::min_rows(w),
         threads,
         |first, run| {
-            for (y, line) in run.chunks_exact_mut(w * step).enumerate() {
-                let start = (first + y) * w;
-                let colour = rgb[start * 3..(start + w) * 3].as_chunks::<3>().0;
-                let alpha = alpha.map(|a| &a[start..start + w]);
+            // Whether two rows of samples are the same bits.
+            let same = |a: &[f32], b: &[f32]| {
+                a.chunks(64).zip(b.chunks(64)).all(|(a, b)| {
+                    let differ = a.iter().zip(b);
+                    differ.fold(0u32, |d, (a, b)| d | (a.to_bits() ^ b.to_bits())) == 0
+                })
+            };
+            let colours = |y: usize| &rgb[y * w * 3..(y + 1) * w * 3];
+            let alphas = |y: usize| alpha.map(|a| &a[y * w..(y + 1) * w]);
+            for y in 0..run.len() / (w * step) {
+                let (done, rest) = run.split_at_mut(y * w * step);
+                let line = &mut rest[..w * step];
+                let at = first + y;
+                // A run's first row has none above it in its own bytes.
+                if y > 0
+                    && same(colours(at), colours(at - 1))
+                    && alphas(at)
+                        .zip(alphas(at - 1))
+                        .is_none_or(|(a, b)| same(a, b))
+                {
+                    line.copy_from_slice(&done[done.len() - w * step..]);
+                    continue;
+                }
+                let colour = colours(at).as_chunks::<3>().0;
+                let alpha = alphas(at);
+                // A pixel's bits.
+                let key = |i: usize| {
+                    let [r, g, b] = colour[i].map(f32::to_bits);
+                    [r, g, b, alpha.map_or(1.0, |a| a[i]).to_bits()]
+                };
                 // The last pixel's bits and its bytes.
                 let mut last: Option<([u32; 4], [u8; 4])> = None;
-                for (i, (block, line)) in
-                    colour.chunks(8).zip(line.chunks_mut(8 * step)).enumerate()
-                {
+                let mut i = 0;
+                while i < w {
+                    let n = 8.min(w - i);
                     let mut px = [[0f32; 3]; 8];
-                    px[..block.len()].copy_from_slice(block);
+                    px[..n].copy_from_slice(&colour[i..i + n]);
                     let mut a = [1f32; 8];
                     if let Some(alpha) = alpha {
-                        a[..block.len()].copy_from_slice(&alpha[i * 8..i * 8 + block.len()]);
+                        a[..n].copy_from_slice(&alpha[i..i + n]);
                     }
                     let keys: [[u32; 4]; 8] = std::array::from_fn(|k| {
                         let [r, g, b] = px[k].map(f32::to_bits);
                         [r, g, b, a[k].to_bits()]
                     });
                     if let Some((of, bytes)) = last
-                        && keys[..block.len()].iter().all(|k| *k == of)
+                        && keys[..n].iter().all(|k| *k == of)
                     {
-                        for o in line.chunks_exact_mut(step) {
-                            o.copy_from_slice(&bytes[..step]);
+                        // As far as the pixels are this one.
+                        let end = (i + n..w).find(|&j| key(j) != of).unwrap_or(w);
+                        let span = &mut line[i * step..end * step];
+                        match fourth {
+                            Some(_) => span.as_chunks_mut::<4>().0.fill(bytes),
+                            None => span
+                                .as_chunks_mut::<3>()
+                                .0
+                                .fill([bytes[0], bytes[1], bytes[2]]),
                         }
+                        i = end;
                         continue;
                     }
                     let m = to.matrixed(&px);
-                    for (k, o) in line.chunks_exact_mut(step).enumerate() {
+                    let block = &mut line[i * step..(i + n) * step];
+                    for (k, o) in block.chunks_exact_mut(step).enumerate() {
                         let bytes = match last {
                             Some((of, bytes)) if of == keys[k] => bytes,
                             _ => {
@@ -1712,6 +1748,7 @@ pub(crate) fn write_codes(
                         o.copy_from_slice(&bytes[..step]);
                         last = Some((keys[k], bytes));
                     }
+                    i += n;
                 }
             }
         },
@@ -2319,6 +2356,19 @@ mod tests {
                 rgb.extend(px);
                 alpha.push(a);
             }
+        }
+        // Rows that are the one above, and one that is but for its last alpha;
+        // a run longer than a row.
+        for y in (20..h).step_by(11) {
+            for row in y..(y + 4).min(h) {
+                rgb.copy_within((y - 1) * w * 3..y * w * 3, row * w * 3);
+                alpha.copy_within((y - 1) * w..y * w, row * w);
+            }
+            alpha[(y + 1) * w - 1] = 0.25;
+        }
+        for i in 150 * w + 9..152 * w + 30 {
+            rgb.copy_within((150 * w + 8) * 3..(150 * w + 9) * 3, i * 3);
+            alpha[i] = alpha[150 * w + 8];
         }
         let size = (w as u32, h as u32);
         let orders = [
