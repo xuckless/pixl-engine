@@ -34,7 +34,9 @@
 //!   cuts exactly the outline a render would paint. Output knots are
 //!   corners (handles equal anchors): a trimmed path is a polyline.
 
-use crate::document::{Knot, Subpath, VectorPath, flatten, validate_path};
+use std::borrow::Cow;
+
+use crate::document::{Flat, Knot, Subpath, VectorPath, flatten, validate_path};
 use crate::error::PixlError;
 use crate::video::{Easing, Keyframe, Lerp, Time, Track};
 
@@ -513,6 +515,17 @@ fn corner_knot(p: [f64; 2]) -> Knot {
 /// `fill_rule`, `inverted`, and each subpath's effective operation are
 /// preserved.
 pub fn trim_path(path: &VectorPath, start_pct: f32, end_pct: f32) -> Result<VectorPath, PixlError> {
+    trim_outline(path, start_pct, end_pct, || Cow::Owned(flatten(path)))
+}
+
+/// [`trim_path`] of `path`, whose [`flatten`] `outline` gives: asked for once
+/// the request stands, so that a caller who holds it lends it.
+pub(crate) fn trim_outline<'a>(
+    path: &VectorPath,
+    start_pct: f32,
+    end_pct: f32,
+    outline: impl FnOnce() -> Cow<'a, [Flat]>,
+) -> Result<VectorPath, PixlError> {
     finite32("start_pct", start_pct)?;
     finite32("end_pct", end_pct)?;
     if !(0.0..=1.0).contains(&start_pct) {
@@ -536,8 +549,8 @@ pub fn trim_path(path: &VectorPath, start_pct: f32, end_pct: f32) -> Result<Vect
     validate_path(path, "path")?;
     let full = start_pct == 0.0 && end_pct == 1.0;
     let mut subpaths = Vec::new();
-    for flat in flatten(path) {
-        let pts = flat.pts;
+    for flat in outline().iter() {
+        let pts = &flat.pts;
         if pts.is_empty() {
             continue;
         }

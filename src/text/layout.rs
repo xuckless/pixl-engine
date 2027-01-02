@@ -3,6 +3,7 @@
 //! frames (a point, a box, a chain of boxes, a path) and overflow.
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use super::{Flow, GlyphsValue, Stage};
 use crate::error::PixlError;
@@ -264,6 +265,9 @@ pub struct Laid {
     /// Text byte ranges that overflowed and, under `Report`, were laid out
     /// anyway (empty when nothing overflowed or when `Clip` dropped it).
     pub overflow: Vec<Range<usize>>,
+    /// The contours each placed glyph owns, once the text animators have
+    /// counted them (`outline::contour_counts`); empty in a new layout.
+    pub(crate) contours: OnceLock<Box<[usize]>>,
 }
 
 /// What a laid [`GlyphsValue`] says of itself, for callers (and the nodes
@@ -977,6 +981,7 @@ pub fn lay_out_flow(
         lines,
         placed,
         overflow,
+        contours: OnceLock::new(),
     });
     Ok(out)
 }
@@ -1179,6 +1184,7 @@ pub fn lay_out_on_path(
         lines,
         placed,
         overflow,
+        contours: OnceLock::new(),
     });
     Ok(out)
 }

@@ -51,7 +51,7 @@ impl Op for PaintFill {
         let cov = PlaneValue::cut(cov, rect);
         Ok(paint_image(
             &paint,
-            Some(&cov.data),
+            Some(cov.data.as_slice().into()),
             rect,
             &Proxy::of(self.canvas, cx.plan.scale),
             &cx.threads,

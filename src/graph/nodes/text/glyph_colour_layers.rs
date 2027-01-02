@@ -26,6 +26,7 @@ use crate::text::colour::{
 };
 use crate::text::{FontData, GlyphsValue};
 use crate::time::Rational;
+use crate::vector_tiles::{Fill, Scratch};
 
 /// The most bytes a gzipped SVG glyph document may unpack to.
 const MAX_SVG: u64 = 64 << 20;
@@ -70,6 +71,10 @@ pub struct GlyphColourLayers {
 pub(crate) struct Outline {
     pub(crate) flats: Vec<Flat>,
     pub(crate) bounds: [f64; 4],
+    /// The processor's segments by tile, over the pixels of the render the
+    /// outline reaches; `None` where it reaches none (the device reads
+    /// `flats`).
+    filed: Option<Fill>,
 }
 
 const NOWHERE: [f64; 4] = [
@@ -97,15 +102,18 @@ impl Outline {
         });
         let points = flats.iter().flat_map(|f| &f.pts);
         let bounds = points.fold(NOWHERE, |b, p| joined(b, [p[0], p[1], p[0], p[1]]));
-        Outline { flats, bounds }
+        Outline {
+            flats,
+            bounds,
+            filed: None,
+        }
     }
 
     /// The area of the pixel of half sides `half` round `p` the outline fills.
     fn cover(&self, p: [f64; 2], half: [f64; 2]) -> f32 {
-        if near(self.bounds, p, half) {
-            crate::document::fill_coverage(p, half, &self.flats, FillRule::NonZero, false)
-        } else {
-            0.0
+        match &self.filed {
+            Some(fill) if near(self.bounds, p, half) => fill.coverage(p),
+            Some(_) | None => 0.0,
         }
     }
 }
@@ -430,7 +438,8 @@ fn art_of(steps: Vec<ColourStep>) -> Art {
 
 /// A glyph as the pixels read it.
 enum Ready<'a> {
-    Steps([f64; 4], &'a [Step]),
+    /// The pixels its box reaches, the box, and what paints there.
+    Steps(Rect, [f64; 4], &'a [Step]),
     Drawn(Arc<ImageValue>),
 }
 
@@ -467,7 +476,35 @@ impl Op for GlyphColourLayers {
         let (Some(rect), Some(Value::Glyphs(g))) = (cx.rect, inputs.one(0)) else {
             return Err(PixlError::invariant(&cx.field, "no glyphs to paint"));
         };
-        let art = self.art(g, &cx.plan.resources.fonts, cx.threads.workers(), cx.cancel)?;
+        let mut art = self.art(g, &cx.plan.resources.fonts, cx.threads.workers(), cx.cancel)?;
+        let proxy = Proxy::of(self.canvas, cx.plan.scale);
+        // Each outline's segments by tile, so that a pixel walks its tile's.
+        let mut scratch = Scratch::default();
+        for a in &mut art {
+            let Art::Steps(_, steps) = a else {
+                continue;
+            };
+            for step in steps {
+                let outline = match step {
+                    Step::Fill(l) => &mut l.outline,
+                    Step::Clip(outline) => outline,
+                    Step::Unclip | Step::Layer(_) | Step::Unlayer | Step::Paint(_) => continue,
+                };
+                let area = proxy.pixels(outline.bounds).intersect(rect);
+                if !area.is_empty() {
+                    outline.filed = Some(Fill::new(
+                        &outline.flats,
+                        FillRule::NonZero,
+                        false,
+                        (area, proxy.per_canvas),
+                        &cx.threads,
+                        cx.cancel,
+                        &cx.field,
+                        &mut scratch,
+                    )?);
+                }
+            }
+        }
         let drawing = Drawing {
             plan: &cx.plan,
             threads: cx.threads.clone(),
@@ -478,13 +515,15 @@ impl Op for GlyphColourLayers {
         for a in &art {
             cx.cancel.check(&cx.field)?;
             match a {
-                Art::Steps(bounds, steps) => ready.push(Ready::Steps(*bounds, steps)),
+                Art::Steps(bounds, steps) => {
+                    let area = proxy.pixels(*bounds).intersect(rect);
+                    ready.push(Ready::Steps(area, *bounds, steps));
+                }
                 Art::Picture(p) => {
                     ready.extend(self.drawn(p.clone(), rect, &drawing)?.map(Ready::Drawn))
                 }
             }
         }
-        let proxy = Proxy::of(self.canvas, cx.plan.scale);
         let half = proxy.half();
         let w = rect.width as usize;
         let mut rgba = vec![0.0f32; rect.pixels() * 4];
@@ -496,29 +535,41 @@ impl Op for GlyphColourLayers {
                 &cx.threads,
                 |first, rows| {
                     let mut open = Open::default();
-                    for (r, row) in rows.chunks_exact_mut(w * 4).enumerate() {
-                        let y = rect.y + (first + r) as i64;
-                        for (i, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            let x = rect.x + i as i64;
-                            let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                            let mut acc = [0.0f32; 4];
-                            for glyph in &ready {
-                                acc = match glyph {
-                                    Ready::Steps(b, steps) if near(*b, p, half) => {
-                                        paint(steps, (p, half), acc, &mut open)
-                                    }
-                                    Ready::Steps(..) => acc,
-                                    Ready::Drawn(image) => over(acc, sample(image, x, y)),
-                                };
-                            }
-                            let by = if acc[3] > 0.0 { 1.0 / acc[3] } else { 0.0 };
-                            px.copy_from_slice(&[acc[0] * by, acc[1] * by, acc[2] * by, acc[3]]);
+                    let height = (rows.len() / (w * 4)) as u32;
+                    let run = Rect::new(rect.x, rect.y + first as i64, rect.width, height);
+                    let pixels = rows.as_chunks_mut::<4>().0;
+                    // Glyph by glyph, each over the pixels it reaches: every
+                    // pixel still meets them in painting order.
+                    for glyph in &ready {
+                        let area = match glyph {
+                            Ready::Steps(area, ..) => *area,
+                            Ready::Drawn(image) => image.rect,
                         }
+                        .intersect(run);
+                        for y in area.y..area.bottom() {
+                            let line = (y - run.y) as usize * w;
+                            for x in area.x..area.right() {
+                                let acc = &mut pixels[line + (x - run.x) as usize];
+                                match glyph {
+                                    Ready::Steps(_, bounds, steps) => {
+                                        let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
+                                        if near(*bounds, p, half) {
+                                            *acc = paint(steps, (p, half), *acc, &mut open);
+                                        }
+                                    }
+                                    Ready::Drawn(image) => *acc = over(*acc, sample(image, x, y)),
+                                }
+                            }
+                        }
+                    }
+                    for px in pixels {
+                        let by = if px[3] > 0.0 { 1.0 / px[3] } else { 0.0 };
+                        *px = [px[0] * by, px[1] * by, px[2] * by, px[3]];
                     }
                 },
             );
         }
-        Ok(Value::Image(Arc::new(image_of_rgba(&rgba, rect))))
+        Ok(Value::Image(Arc::new(image_of_rgba(&rgba, rect, &cx.threads))))
     }
 }
 

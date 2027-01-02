@@ -67,7 +67,7 @@ impl Op for RasterImage {
             .ok_or_else(|| PixlError::invariant(&cx.field, "no rectangle"))?;
         let content = image_content(&self.source, "source", &run_ctx(cx, self.size))?;
         self.check_size(content.width, content.height)?;
-        Ok(image_of_content(&content, rect))
+        Ok(image_of_content(&content, rect, &cx.threads))
     }
 
     fn brings(&self) -> Brings {

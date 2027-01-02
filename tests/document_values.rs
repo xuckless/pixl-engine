@@ -777,21 +777,27 @@ fn a_tile_lands_where_its_scale_and_steps_put_it() {
     }
     assert_eq!(px(&i, 0, 0)[3], 0.0, "outside the stroke");
 
-    // A copy every three pixels from (1, 0): a column and a row between them
-    // are clear.
+    // A copy every three pixels from `from`: a column and a row between them
+    // are clear. Whole steps keep the cell's samples, the copy at (0, 0) cut
+    // from it and the others one copy moved.
     let cell = json!({"RasterImage": {"source": tile(), "size": [2, 2]}});
-    let tiled = json!({"TileImage": {"canvas": [8, 6], "origin": [1.0, 0.0],
-        "steps": [[3.0, 0.0], [0.0, 3.0]], "resampler": "Nearest"}});
-    let g = graph(&[("cell", cell, &[]), ("tiled", tiled, &[("image", "cell")])]);
-    let i = image(run(g, None).expect("renders"));
-    for y in 0..6usize {
-        for x in 0..8usize {
-            let (u, v) = ((x + 2) % 3, y % 3);
-            let got = px(&i, x as i64, y as i64);
-            if u < 2 && v < 2 {
-                close(&got, &texel(v * 2 + u), 1e-3);
-            } else {
-                assert_eq!(got[3], 0.0, "({x}, {y}) is between copies");
+    for (from, resampler) in [(1, "Nearest"), (0, "Bilinear"), (1, "Lanczos3")] {
+        let tiled = json!({"TileImage": {"canvas": [8, 6], "origin": [from as f64, 0.0],
+            "steps": [[3.0, 0.0], [0.0, 3.0]], "resampler": resampler}});
+        let g = graph(&[
+            ("cell", cell.clone(), &[]),
+            ("tiled", tiled, &[("image", "cell")]),
+        ]);
+        let i = image(run(g, None).expect("renders"));
+        for y in 0..6usize {
+            for x in 0..8usize {
+                let (u, v) = ((x + 3 - from) % 3, y % 3);
+                let got = px(&i, x as i64, y as i64);
+                if u < 2 && v < 2 {
+                    close(&got, &texel(v * 2 + u), 1e-3);
+                } else {
+                    assert!(got[3].abs() < 1e-6, "({x}, {y}) is between copies");
+                }
             }
         }
     }

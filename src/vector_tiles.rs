@@ -690,6 +690,11 @@ impl Tiles {
     /// The entries of the tile the canvas point `p` lies in, or of the
     /// nearest one of the region.
     fn at(&self, p: [f64; 2]) -> impl Iterator<Item = Entry<'_>> {
+        self.list(self.tile(p))
+    }
+
+    /// The number of that tile.
+    fn tile(&self, p: [f64; 2]) -> usize {
         let Grid {
             side, first, count, ..
         } = self.grid;
@@ -697,7 +702,11 @@ impl Tiles {
             let k = (p[axis] / side).floor() as i64 - first[axis];
             k.clamp(0, i64::from(count[axis]) - 1) as usize
         };
-        let t = tile(1) * count[0] as usize + tile(0);
+        tile(1) * count[0] as usize + tile(0)
+    }
+
+    /// The entries of tile `t`.
+    fn list(&self, t: usize) -> impl Iterator<Item = Entry<'_>> {
         let mut rest = &self.words[self.words[t] as usize..self.words[t + 1] as usize];
         from_fn(move || {
             let [group, winding, edges, steps, tail @ ..] = rest else {
@@ -870,6 +879,30 @@ impl Fill {
         }
         let cov = if self.inverted { 1.0 - acc } else { acc };
         cov.clamp(0.0, 1.0) as f32
+    }
+
+    /// [`Fill::coverage`], `held` keeping the last tile met and, where it has
+    /// no edge and no step and so covers all its pixels alike, its one value:
+    /// those pixels are not walked again.
+    pub(crate) fn coverage_held(
+        &self,
+        p: [f64; 2],
+        held: &mut Option<(usize, Option<f32>)>,
+    ) -> f32 {
+        let t = self.tiles.tile(p);
+        let flat = match *held {
+            Some((at, flat)) if at == t => flat,
+            _ => {
+                let even = self
+                    .tiles
+                    .list(t)
+                    .all(|e| e.edges.is_empty() && e.steps.is_empty());
+                let flat = even.then(|| self.coverage(p));
+                *held = Some((t, flat));
+                flat
+            }
+        };
+        flat.unwrap_or_else(|| self.coverage(p))
     }
 
     /// The upload: a group is its op, a segment its two points.
@@ -1431,10 +1464,15 @@ mod tests {
             )
             .expect("lists");
             let half = per.map(|per| 0.5 / per);
+            let mut held = None;
             for p in centres(view) {
+                let plain = fill_coverage(p, half, flats, rule, inverted).to_bits();
                 assert_eq!(
-                    tiled.coverage(p).to_bits(),
-                    fill_coverage(p, half, flats, rule, inverted).to_bits(),
+                    [
+                        tiled.coverage(p).to_bits(),
+                        tiled.coverage_held(p, &mut held).to_bits(),
+                    ],
+                    [plain; 2],
                     "{name} {rule:?} {view:?} at {p:?}"
                 );
             }

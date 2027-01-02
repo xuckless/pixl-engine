@@ -31,6 +31,7 @@
 //! Colours are linear PixlRGB triples, as the document states them; images
 //! out are `ColourState { headroom_nits: None, referred: Display }`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::color::mask::BrushStrokes;
@@ -122,6 +123,19 @@ impl Proxy {
         self.per_canvas.map(|v| 0.5 / v)
     }
 
+    /// The device pixels whose squares can meet the canvas box `[x0, y0, x1,
+    /// y1]`, with one to spare on every side; none for an empty box.
+    pub(crate) fn pixels(&self, [x0, y0, x1, y1]: [f64; 4]) -> Rect {
+        let [px, py] = self.per_canvas;
+        let held = |v: f64| v.clamp(-1e9, 1e9);
+        Rect::around(
+            held(x0 * px) - 1.0,
+            held(y0 * py) - 1.0,
+            held(x1 * px) + 1.0,
+            held(y1 * py) + 1.0,
+        )
+    }
+
     /// The canvas point a device point stands for.
     pub(crate) fn point(&self, p: [f64; 2]) -> [f64; 2] {
         [p[0] / self.per_canvas[0], p[1] / self.per_canvas[1]]
@@ -170,16 +184,9 @@ pub(crate) fn strokes_ink(strokes: &BrushStrokes, [w, h]: [u32; 2], grow: [f64; 
     }))
 }
 
-/// Straight RGBA samples on `rect` as an image (no alpha plane when every
-/// alpha is exactly 1).
-pub(crate) fn image_of_rgba(rgba: &[f32], rect: Rect) -> ImageValue {
-    let n = rect.pixels();
-    let mut rgb = Vec::with_capacity(n * 3);
-    let mut alpha = Vec::with_capacity(n);
-    for px in rgba.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&px[..3]);
-        alpha.push(px[3]);
-    }
+/// Straight colour and alpha planes on `rect` as an image (no alpha plane
+/// when every alpha is exactly 1).
+fn straight_image(rect: Rect, rgb: Vec<f32>, alpha: Vec<f32>) -> ImageValue {
     let opaque = alpha.iter().all(|&a| a == 1.0);
     ImageValue::new(
         rect,
@@ -190,33 +197,80 @@ pub(crate) fn image_of_rgba(rgba: &[f32], rect: Rect) -> ImageValue {
     )
 }
 
+/// Straight RGBA samples on `rect` as an image ([`straight_image`]), split on
+/// the caller's threads.
+pub(crate) fn image_of_rgba(rgba: &[f32], rect: Rect, threads: &par::Threads) -> ImageValue {
+    let n = rect.pixels();
+    let from = rgba.as_chunks::<4>().0;
+    let mut rgb = vec![0.0f32; n * 3];
+    par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, threads, |first, run| {
+        for (to, px) in run.as_chunks_mut::<3>().0.iter_mut().zip(&from[first..]) {
+            to.copy_from_slice(&px[..3]);
+        }
+    });
+    let mut alpha = vec![0.0f32; n];
+    par::for_each_run_min(&mut alpha, 1, par::MIN_UNITS_PER_RUN, threads, |first, run| {
+        for (to, px) in run.iter_mut().zip(&from[first..]) {
+            *to = px[3];
+        }
+    });
+    straight_image(rect, rgb, alpha)
+}
+
 /// A rasterised `Content` (layer space, origin integral) as an image on
 /// `rect`: transparent outside the content.
-pub(crate) fn image_of_content(c: &Content, rect: Rect) -> Value {
-    let mut rgba = vec![0.0f32; rect.pixels() * 4];
-    if c.width > 0 && c.height > 0 {
-        let have = Rect::new(
-            c.origin[0].round() as i64,
-            c.origin[1].round() as i64,
-            c.width,
-            c.height,
-        );
-        crate::graph::copy_overlap(&c.data, have, &mut rgba, rect, 4);
-    }
-    Value::Image(Arc::new(image_of_rgba(&rgba, rect)))
+pub(crate) fn image_of_content(c: &Content, rect: Rect, threads: &par::Threads) -> Value {
+    let have = Rect::new(
+        c.origin[0].round() as i64,
+        c.origin[1].round() as i64,
+        c.width,
+        c.height,
+    );
+    // Content on the very rectangle asked is read where it lies.
+    let rgba = if have == rect {
+        Cow::Borrowed(c.data.as_slice())
+    } else {
+        let mut cut = vec![0.0f32; rect.pixels() * 4];
+        if !have.is_empty() {
+            crate::graph::copy_overlap(&c.data, have, &mut cut, rect, 4);
+        }
+        Cow::Owned(cut)
+    };
+    Value::Image(Arc::new(image_of_rgba(&rgba, rect, threads)))
 }
 
 /// The paint sampled over `rect`, times `coverage` (one value per pixel of
 /// `rect`; `None` is 1), as an image: the paint's own alpha (a pattern
-/// texel's) multiplies the coverage. Rows run on the caller's threads.
+/// texel's) multiplies the coverage. Rows run on the caller's threads. A
+/// solid paint is opaque, so an owned `coverage` becomes the alpha plane as it
+/// stands.
 pub(crate) fn paint_image(
     paint: &ResolvedPaint,
-    coverage: Option<&[f32]>,
+    coverage: Option<Cow<'_, [f32]>>,
     rect: Rect,
     proxy: &Proxy,
     threads: &par::Threads,
 ) -> Value {
-    colour_image(coverage, rect, proxy, threads, |p| paint.at(p))
+    match (paint, coverage) {
+        (ResolvedPaint::Solid(colour), Some(cover)) => {
+            let mut rgb = vec![0.0f32; rect.pixels() * 3];
+            par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, threads, |first, run| {
+                for (to, &c) in run.as_chunks_mut::<3>().0.iter_mut().zip(&cover[first..]) {
+                    if c > 0.0 {
+                        to.copy_from_slice(colour);
+                    }
+                }
+            });
+            let mut alpha = cover.into_owned();
+            for a in &mut alpha {
+                if *a <= 0.0 {
+                    *a = 0.0;
+                }
+            }
+            Value::Image(Arc::new(straight_image(rect, rgb, alpha)))
+        }
+        (paint, coverage) => colour_image(coverage.as_deref(), rect, proxy, threads, |p| paint.at(p)),
+    }
 }
 
 /// The straight colour and alpha `at` gives each canvas point, times
@@ -252,24 +306,26 @@ pub(crate) fn colour_image(
             },
         );
     }
-    Value::Image(Arc::new(image_of_rgba(&rgba, rect)))
+    Value::Image(Arc::new(image_of_rgba(&rgba, rect, threads)))
 }
 
-/// A coverage plane from a per-pixel function of the pixel centre.
-pub(crate) fn coverage_from(
+/// A coverage plane from a per-pixel function of the pixel centre. `S` is what
+/// a run of rows keeps from one pixel to the next.
+pub(crate) fn coverage_from<S: Default>(
     rect: Rect,
     proxy: &Proxy,
     threads: &par::Threads,
-    f: impl Fn([f64; 2]) -> f32 + Sync,
+    f: impl Fn(&mut S, [f64; 2]) -> f32 + Sync,
 ) -> Vec<f32> {
     let w = rect.width as usize;
     let mut out = vec![0.0f32; rect.pixels()];
     if w > 0 {
         par::for_each_run_min(&mut out, w, par::min_rows(w), threads, |first, rows| {
+            let mut held = S::default();
             for (r, row) in rows.chunks_exact_mut(w).enumerate() {
                 let y = rect.y as f64 + (first + r) as f64 + 0.5;
                 for (i, v) in row.iter_mut().enumerate() {
-                    *v = f(proxy.point([rect.x as f64 + i as f64 + 0.5, y]));
+                    *v = f(&mut held, proxy.point([rect.x as f64 + i as f64 + 0.5, y]));
                 }
             }
         });
@@ -392,3 +448,49 @@ pub mod vector_fill;
 pub mod vector_network_paths;
 pub mod vector_stroke;
 pub mod warp_grid;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A solid paint's alpha is its coverage and its colour lies where that
+    /// is above 0; with every alpha 1 there is no alpha plane.
+    #[test]
+    fn a_solid_paint_takes_its_coverage_as_alpha() {
+        let rect = Rect::new(0, 0, 100, 90);
+        let proxy = Proxy::of([100, 90], Rational::raw(1, 1));
+        let paint = ResolvedPaint::Solid([0.25, 0.5, 0.75]);
+        let cases: [(&str, fn(usize) -> f32); 3] = [
+            ("empty, part and whole", |k| (k % 5) as f32 / 4.0),
+            ("all covered", |_| 1.0),
+            ("none covered", |_| 0.0),
+        ];
+        for (name, cover) in cases {
+            let cov: Vec<f32> = (0..rect.pixels()).map(cover).collect();
+            let value = paint_image(
+                &paint,
+                Some(cov.as_slice().into()),
+                rect,
+                &proxy,
+                &par::Threads::Scoped(3),
+            );
+            let Value::Image(image) = value else {
+                panic!("{name}: no image");
+            };
+            let rgb: Vec<f32> = cov
+                .iter()
+                .flat_map(|&c| {
+                    if c > 0.0 {
+                        [0.25, 0.5, 0.75]
+                    } else {
+                        [0.0; 3]
+                    }
+                })
+                .collect();
+            assert_eq!(image.rgb.cpu().unwrap(), rgb, "{name}");
+            let alpha = image.alpha.as_ref().map(|a| a.cpu().unwrap());
+            let opaque = cov.iter().all(|&c| c == 1.0);
+            assert_eq!(alpha, (!opaque).then_some(cov.as_slice()), "{name}");
+        }
+    }
+}

@@ -9,7 +9,9 @@ use super::{canvas_rect, check_canvas, image_of_rgba, unit_scale};
 use crate::error::PixlError;
 use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::transform3::inv3;
-use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
+use crate::graph::{
+    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+};
 use crate::request::Resampler;
 use crate::warp;
 
@@ -88,6 +90,15 @@ impl Op for TileImage {
         let r = cell.rect;
         let margin = self.margin();
         let (first, last) = self.copies(r, out)?;
+        // Copies a whole number of pixels apart hold the same samples, so one
+        // of them is made and then moved. The copy at (0, 0) is a cut of the
+        // cell rather than a resample of it, and is never that one.
+        let whole = self
+            .origin
+            .iter()
+            .chain(self.steps.as_flattened())
+            .all(|v| v.fract() == 0.0);
+        let mut held: Option<([i64; 2], Arc<ImageValue>)> = None;
         // Premultiplied while the copies pile up.
         let mut all = vec![0f32; out.pixels() * 4];
         for j in first[1] as i64..=last[1] as i64 {
@@ -96,13 +107,13 @@ impl Op for TileImage {
                 let at = [0, 1].map(|c| {
                     self.origin[c] + i as f64 * self.steps[0][c] + j as f64 * self.steps[1][c]
                 });
-                let covers = Rect::around(
+                let full = Rect::around(
                     at[0] + r.x as f64 - margin,
                     at[1] + r.y as f64 - margin,
                     at[0] + r.right() as f64 + margin,
                     at[1] + r.bottom() as f64 + margin,
-                )
-                .intersect(out);
+                );
+                let covers = full.intersect(out);
                 if covers.is_empty() {
                     continue;
                 }
@@ -111,17 +122,35 @@ impl Op for TileImage {
                     depth: [0.0; 3],
                     clip: (f64::NEG_INFINITY, f64::INFINITY),
                 };
-                let copy = map.place(cell, covers, self.resampler, &cx.threads)?;
+                // The copy's samples, and how far this one lies from them.
+                let (copy, by) = if whole && !map.is_identity() {
+                    let here = at.map(|v| v as i64);
+                    let (there, copy) = match &held {
+                        Some((there, copy)) => (*there, copy.clone()),
+                        None => {
+                            let copy = map.place(cell, full, self.resampler, &cx.threads)?;
+                            held = Some((here, copy.clone()));
+                            (here, copy)
+                        }
+                    };
+                    (copy, [here[0] - there[0], here[1] - there[1]])
+                } else {
+                    let copy = map.place(cell, covers, self.resampler, &cx.threads)?;
+                    (copy, [0, 0])
+                };
                 let rgb = copy.rgb.cpu()?;
                 let alpha = copy.alpha.as_ref().map(|a| a.cpu()).transpose()?;
                 let across = covers.width as usize;
+                let stride = copy.rect.width as usize;
                 for k in 0..covers.pixels() {
-                    let a = alpha.map_or(1.0, |a| a[k]);
                     let x = (covers.x - out.x) as usize + k % across;
                     let y = (covers.y - out.y) as usize + k / across;
+                    let from = (out.y + y as i64 - by[1] - copy.rect.y) as usize * stride
+                        + (out.x + x as i64 - by[0] - copy.rect.x) as usize;
+                    let a = alpha.map_or(1.0, |a| a[from]);
                     let px = &mut all[(y * out.width as usize + x) * 4..][..4];
                     for c in 0..3 {
-                        px[c] = rgb[k * 3 + c] * a + px[c] * (1.0 - a);
+                        px[c] = rgb[from * 3 + c] * a + px[c] * (1.0 - a);
                     }
                     px[3] = a + px[3] * (1.0 - a);
                 }
@@ -133,7 +162,7 @@ impl Op for TileImage {
                 px[..3].iter_mut().for_each(|c| *c *= by);
             }
         }
-        Ok(Value::Image(Arc::new(image_of_rgba(&all, out))))
+        Ok(Value::Image(Arc::new(image_of_rgba(&all, out, &cx.threads))))
     }
 }
 

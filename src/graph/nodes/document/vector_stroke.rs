@@ -77,7 +77,9 @@ impl Op for VectorStroke {
             &cx.field,
             &mut vector_tiles::Scratch::default(),
         )?;
-        let cov = coverage_from(rect, &proxy, &cx.threads, |p| tiled.coverage(p) * opacity);
-        Ok(paint_image(&paint, Some(&cov), rect, &proxy, &cx.threads))
+        let cov = coverage_from(rect, &proxy, &cx.threads, |_: &mut (), p| {
+            tiled.coverage(p) * opacity
+        });
+        Ok(paint_image(&paint, Some(cov.into()), rect, &proxy, &cx.threads))
     }
 }

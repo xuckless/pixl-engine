@@ -2568,22 +2568,6 @@ pub(crate) fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     (dist(p, [a[0] + t * d[0], a[1] + t * d[1]]), t)
 }
 
-/// Distance from `p` to a closed loop's edges.
-fn loop_dist(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
-    let n = pts.len();
-    if n == 0 {
-        return f64::INFINITY;
-    }
-    if n == 1 {
-        return dist(p, pts[0]);
-    }
-    let mut m = f64::INFINITY;
-    for i in 0..n {
-        m = m.min(seg_dist(p, pts[i], pts[(i + 1) % n]).0);
-    }
-    m
-}
-
 /// Whether the segment `a–b` crosses the ray from `p` towards +x.
 pub(crate) fn crosses(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
     (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > p[0]
@@ -2599,14 +2583,6 @@ pub(crate) fn winds(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i32 {
     } else {
         0
     }
-}
-
-/// Whether `p` is inside the closed loop: ray casting.
-fn loop_parity(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
-    let n = pts.len();
-    (0..n).fold(false, |inside, i| {
-        inside ^ crosses(p, pts[i], pts[(i + 1) % n])
-    })
 }
 
 /// Winding number of `p` around the closed loop.
@@ -2742,41 +2718,53 @@ pub(crate) fn fill_coverage(
     cov.clamp(0.0, 1.0) as f32
 }
 
-/// `clamp(½ − signed distance)` from `p` to the fill of `flats`, components
+/// A component's effective op and the segments of its closed loops.
+pub(crate) type Loops = (PathOp, Vec<[[f64; 2]; 2]>);
+
+/// What [`field_of`] reads of `flats` at heights `y`: each component that
+/// draws, with the segments whose rows come within 1 of `y`. A segment further
+/// off winds round no point of that height and is more than ½ away, so leaving
+/// it out changes no value.
+pub(crate) fn loops_near(flats: &[Flat], y: f64) -> Vec<Loops> {
+    components(flats)
+        .into_iter()
+        .filter_map(|comp| {
+            let op = flats[comp.start].op;
+            let drawn = || flats[comp.clone()].iter().filter(|f| f.pts.len() >= 2);
+            drawn().next()?;
+            let segments = drawn()
+                .flat_map(|f| {
+                    let n = f.pts.len();
+                    (0..n).map(move |i| [f.pts[i], f.pts[(i + 1) % n]])
+                })
+                .filter(|[a, b]| a[1].min(b[1]) <= y + 1.0 && a[1].max(b[1]) >= y - 1.0)
+                .collect();
+            Some((op, segments))
+        })
+        .collect()
+}
+
+/// `clamp(½ − signed distance)` from `p` to the fill of `loops`, components
 /// folded as [`fill_coverage`] folds them: a field, not a coverage, for what
 /// traces an outline or asks whether a point is inside.
-pub(crate) fn fill_field(p: [f64; 2], flats: &[Flat], rule: FillRule, inverted: bool) -> f32 {
+pub(crate) fn field_of(p: [f64; 2], loops: &[Loops], rule: FillRule, inverted: bool) -> f32 {
     let mut acc = 0.0f64;
-    for comp in components(flats) {
-        let mut inside = false;
-        let mut winding = 0i32;
+    for (op, segments) in loops {
         let mut dmin = f64::INFINITY;
-        for f in &flats[comp.clone()] {
-            if f.pts.len() < 2 {
-                continue;
-            }
-            dmin = dmin.min(loop_dist(p, &f.pts));
-            match rule {
-                // The component's subpaths wind together: windings sum, so an
-                // inner subpath wound the other way cuts a hole.
-                FillRule::NonZero => winding += loop_winding(p, &f.pts),
-                FillRule::EvenOdd => {
-                    if loop_parity(p, &f.pts) {
-                        inside = !inside;
-                    }
-                }
-            }
+        let (mut winding, mut odd) = (0i32, false);
+        for &[a, b] in segments {
+            dmin = dmin.min(seg_dist(p, a, b).0);
+            // The component's subpaths wind together: windings sum, so an
+            // inner subpath wound the other way cuts a hole.
+            winding += winds(p, a, b);
+            odd ^= crosses(p, a, b);
         }
-        if rule == FillRule::NonZero {
-            inside = winding != 0;
-        }
-        if !dmin.is_finite() {
-            continue;
-        }
+        let inside = match rule {
+            FillRule::NonZero => winding != 0,
+            FillRule::EvenOdd => odd,
+        };
         let signed = if inside { -dmin } else { dmin };
-        acc = flats[comp.start]
-            .op
-            .fold(acc, (0.5 - signed).clamp(0.0, 1.0));
+        acc = op.fold(acc, (0.5 - signed).clamp(0.0, 1.0));
     }
     let cov = if inverted { 1.0 - acc } else { acc };
     cov.clamp(0.0, 1.0) as f32
@@ -3676,4 +3664,49 @@ fn carve_horizontal_seam(
     }
     *pixels = out;
     *h -= 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The field of a square with a square hole, against the boxes' own
+    /// signed distances, from lists built for each height.
+    #[test]
+    fn a_rows_segments_give_the_field_of_them_all() {
+        let square = |lo: f64, hi: f64, turned: bool, op: PathOp| {
+            let mut pts = vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+            if turned {
+                pts.reverse();
+            }
+            Flat {
+                pts,
+                closed: true,
+                op,
+                bounds: [[lo; 2], [hi; 2]],
+            }
+        };
+        let flats = [
+            square(0.0, 20.0, false, PathOp::Combine),
+            square(6.0, 14.0, true, PathOp::Join),
+        ];
+        // Signed distance to a square: negative inside.
+        let signed = |p: [f64; 2], lo: f64, hi: f64| {
+            let q = p.map(|v| (v - (lo + hi) / 2.0).abs() - (hi - lo) / 2.0);
+            q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0)
+        };
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            for j in -12..=96 {
+                let y = f64::from(j) / 4.0 + 0.0625;
+                let loops = loops_near(&flats, y);
+                for i in -12..=96 {
+                    let p = [f64::from(i) / 4.0 + 0.0625, y];
+                    let d = signed(p, 0.0, 20.0).max(-signed(p, 6.0, 14.0));
+                    let want = (0.5 - d).clamp(0.0, 1.0) as f32;
+                    let got = field_of(p, &loops, rule, false);
+                    assert!((got - want).abs() < 1e-6, "{rule:?} {p:?}: {got} {want}");
+                }
+            }
+        }
+    }
 }

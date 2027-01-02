@@ -62,6 +62,6 @@ impl Op for PatternPaint {
             "pattern",
             &run_ctx(cx, self.canvas),
         )?;
-        Ok(image_of_content(&content, rect))
+        Ok(image_of_content(&content, rect, &cx.threads))
     }
 }

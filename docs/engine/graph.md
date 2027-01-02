@@ -392,7 +392,9 @@ PathRoundedCorners, PathOutlineStroke, PathBoolean, PathOffset, PathArrowhead
 Transform, so a shape is drawn sharp at any pose), (text is its own family, below: `TextShape`, `TextLayout`,
 `TextMetrics`, `GlyphOutlines`),
 PaintStrokes, EraseStrokes, PatternPaint, Smudge and Mixer (serial along the
-stroke: `Reach::Whole`), RasterImage, TileImage (a picture repeated along two steps over the canvas),
+stroke: `Reach::Whole`), RasterImage, TileImage (a picture repeated
+along two steps over the canvas; with a whole-pixel origin and steps one copy
+is made and moved),
 Liquify and WarpGrid (the shared
 `place::warp_image` sampler, `crate::warp`; their grid and dabs span the
 input's extent, or within it the box of a path on the optional `box` port: its
@@ -461,8 +463,9 @@ on both devices.
 - A coverage within `1/65536` of 0 or 1 is 0 or 1 (`LEAST_COVER`), so that both
   devices paint the same pixels. The device sums a winding in units of `2⁻²⁰` in
   an `i32`, which holds 2047 turns; the CPU in `2⁻³²` in an `i64`.
-- `PathBoolean` and `PathOffset` read a distance field (`document::fill_field`),
-  not coverage.
+- `PathBoolean` and `PathOffset` read a distance field (`document::field_of`),
+  not coverage. A boolean samples it from the segments near each row of its
+  grid (`loops_near`), which gives the field of all of them.
 
 **Vector paths by tile** (`vector_tiles.rs`). `VectorFill` and `VectorStroke`
 do not walk every segment at every pixel. One CPU function files the segments
@@ -504,6 +507,10 @@ by tiles, for both devices: a pixel reads its tile's list.
 - The lists are counted and then filled into one buffer, sized for the group
   and segment tables after them, and a worker keeps its buffers from path to
   path (`vector_tiles::Scratch`).
+- On the processor, a fill's tile with no edge and no step covers all its
+  pixels alike and is worked out once. `GlyphColourLayers` and
+  `TextAnimatorOpacity` file each outline the same way and paint glyph by glyph,
+  each over the pixels its box reaches.
 - A subpath whose box is past that reach from the region filed is not filed,
   nor walked for dashes. Rows of tiles are filed on the caller's threads from
   4096 segments, into the same lists at any count.
@@ -794,7 +801,7 @@ are the one keyframe conversion.
 | `AudioMix`, `AudioResample`, `AudioGain`, `AudioDuck`, `AudioEq`, `AudioPeaks`, `AudioLevel` | Audio → Audio / Measurement / Scalar | see docs on each | — |
 | `TrimPath`, `MorphPath`, `PathPoint`, `RepeaterTransform` | Geometry/Transform | see docs | — |
 | `PathAlong` | `path` Geometry → Scalar | `distance` (pixels of arc along the first subpath, held at its ends), `read` (`X`, `Y`, `Angle`): a path as a motion curve, read by a `Driven` parameter; `Angle` is the tangent in degrees from +x, y down, -180..=180 | — |
-| `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
+| `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; the contours each glyph owns are counted once a layout; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
 
 `SvgFilter` (`source` Image, `image…` Image → Image) is one SVG `<filter>`:
 `region` and `steps` (a primitive, its subregion and its space each), lengths in
