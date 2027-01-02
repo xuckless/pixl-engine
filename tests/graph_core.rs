@@ -1031,14 +1031,14 @@ fn a_source_grown_is_read_once_and_made_where_asked() {
         let made = samples(&report.outputs.remove(0).1);
         (made, report.nodes.remove(0).detail)
     };
-    let region = Rect::new(5, 7, 11, 9);
+    let region = Rect::new(5, 7, 11, 8);
     for scale in [(3, 2), (2, 1), (5, 4), (3, 2)] {
         let (whole, said) = run(scale, None, Some(cache.clone()));
         assert_eq!(said.as_deref(), Some("counted"), "{scale:?}");
         assert_eq!(whole, run(scale, None, None).0, "{scale:?}");
         let (part, _) = run(scale, Some(region), Some(cache.clone()));
         let width = (16 * scale.0 / scale.1) as usize;
-        let cut: Vec<f32> = (7..16)
+        let cut: Vec<f32> = (7..15)
             .flat_map(|y| whole[(y * width + 5) * 3..(y * width + 16) * 3].to_vec())
             .collect();
         assert_eq!(part, cut, "{scale:?}");

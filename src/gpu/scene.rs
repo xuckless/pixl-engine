@@ -154,7 +154,7 @@ fn fields(
     weight: f32,
     shadows: Shadows,
     card: Option<Planes>,
-    (finish, once): (Finish, bool),
+    (finish, fast): (Finish, Option<Taken>),
 ) -> Pack {
     let (mode, empty, first) = match how {
         Write::Add => (0, 0.0, 0),
@@ -230,7 +230,10 @@ fn fields(
         .f("gain", gain)
         .v3("under", under)
         .f("cover", cover)
-        .u("once", u32::from(once))
+        .u(
+            "fast",
+            fast.map_or(0, |t| u32::from(t.once) | u32::from(t.mips) << 1),
+        )
         .array(
             "offsets",
             &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
@@ -288,7 +291,7 @@ fn maps(
     let copy = |how| {
         let view = &scene.views[0];
         let none = Finish::Kept;
-        let end = (none, false);
+        let end = (none, None);
         fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None, end)
     };
     if let Some(held) = held {
@@ -347,7 +350,7 @@ fn maps(
                 1.0,
                 shadows,
                 card.map(|_| planes),
-                (Finish::Kept, false),
+                (Finish::Kept, None),
             ),
         )?);
     }
@@ -832,7 +835,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     }
                     let held = card.map(|_| planes);
                     let end = if last { finish } else { Finish::Kept };
-                    let end = (end, taken.once);
+                    let end = (end, Some(taken));
                     let fields = fields(&on, view, taps, how, weight, shadows, held, end);
                     let n = threads(view, cx.out.height);
                     work.steps.push(over(
@@ -996,7 +999,7 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     } = readied(cx, &mut work, &camera, seen, false, &Buf::Output)?;
     // A depth is seen from one lens point, at one sample.
     for (view, buf) in on.views.iter().zip(&bufs) {
-        let (at, end) = (&on.offsets, (Finish::Kept, false));
+        let (at, end) = (&on.offsets, (Finish::Kept, None));
         let fields = fields(&on, view, at, how, 1.0, Shadows::None, None, end);
         let n = threads(view, cx.out.height);
         work.steps

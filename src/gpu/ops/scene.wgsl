@@ -404,7 +404,7 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
     // A texture with levels states where they begin; a ray reads its own
     // texels.
     let levels = src0[m + 14u] >> 1u;
-    if (levels != 0u && !h.traced) {
+    if (FAST && levels != 0u && !h.traced) {
         return scene_trilinear(m, levels, at, scale);
     }
     return scene_sample(m, at, scale);
@@ -1071,7 +1071,7 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
             return;
         }
-        // With `scene_once()`, the solid fragment each sample's triangle was
+        // With `ShadeOnce`, the solid fragment each sample's triangle was
         // shaded as, by the first of them to reach it.
         var shades: array<vec4<f32>, 4>;
         var shaded = vec4<bool>(false, false, false, false);
@@ -1143,13 +1143,13 @@ fn body(t: u32, _x: i32, _y: i32) {
                         r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
                     }
                     // The hit again, by the code that found it; with
-                    // `scene_once()` a solid one is the triangle's, shaded at
+                    // `ShadeOnce` a solid one is the triangle's, shaded at
                     // the middle of the samples that see it, which is inside
                     // it.
                     var f: vec4<f32>;
                     var at = d;
                     var as_one = 4u;
-                    if (behind && scene_once() == 1u) {
+                    if (FAST && behind && (scene_fast() & 1u) != 0u) {
                         var middle = vec2<f32>(0.0, 0.0);
                         var seeing = 0.0;
                         for (var t = 0u; t < taps; t++) {
@@ -1167,7 +1167,7 @@ fn body(t: u32, _x: i32, _y: i32) {
                         f = shades[as_one];
                     } else {
                         f = scene_fragment(scene_hit(r, g, scene_values(g, at)));
-                        if (behind && scene_once() == 1u) {
+                        if (FAST && behind && (scene_fast() & 1u) != 0u) {
                             shades[s] = f;
                             shaded[s] = true;
                         }

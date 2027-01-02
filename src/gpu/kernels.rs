@@ -1645,6 +1645,18 @@ fn filed_words(jobs: &[(InkJob, NodeKey)], cx: &GpuCx) -> Result<Vec<Arc<Filed>>
         .collect()
 }
 
+/// The side of the blocks a shape cut by the view is filed on.
+const FILED_BLOCK: i64 = 256;
+
+/// `view` out to whole blocks within `frame`: what a shape it cuts is filed for,
+/// so the views of a drag or a zoom that share the blocks share the words.
+fn filed_view(view: Rect, frame: Rect) -> Rect {
+    let out = |v: i64, up: i64| (v + up).div_euclid(FILED_BLOCK) * FILED_BLOCK;
+    let [x, y] = [view.x, view.y].map(|v| out(v, 0));
+    let [right, bottom] = [view.right(), view.bottom()].map(|v| out(v, FILED_BLOCK - 1));
+    Rect::new(x, y, (right - x) as u32, (bottom - y) as u32).intersect(frame)
+}
+
 /// `Shapes` as one run of paths on its picture: each shape's fill and stroke
 /// a layer, as a composite draws a fill's or a stroke's words.
 pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
@@ -1671,6 +1683,7 @@ pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     let seen: Vec<usize> = (0..n.shapes.len())
         .filter(|&k| n.shapes[k].in_view(canvas, scale, cx.out))
         .collect();
+    let view = filed_view(cx.out, frame);
     let list = shapes_list(n, cx.cache.map(|c| &**c).zip(cx.own));
     make_shapes(n, &seen, &list, cx)?;
 
@@ -1684,7 +1697,8 @@ pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
         };
         for layer in shape.layers() {
             let boxes = made.geometry.outline().iter().map(|f| f.bounds);
-            let area = shape.mark(layer, boxes, canvas, scale).intersect(cx.out);
+            let mark = shape.mark(layer, boxes, canvas, scale);
+            let area = mark.intersect(cx.out);
             if area.is_empty() {
                 continue;
             }
@@ -1699,7 +1713,7 @@ pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
                     cover,
                     geometry: Some(&made.geometry),
                 },
-                out: area,
+                out: mark.intersect(view),
                 field: Cow::Borrowed(cx.field),
             };
             let key = Grid::key(name, job.grid()?);
@@ -1714,7 +1728,9 @@ pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     }
     let filed = filed_words(&jobs, cx)?;
     let mut entries = Vec::with_capacity(jobs.len());
-    for ((job, _), filed) in jobs.iter().zip(&filed) {
+    for (((job, _), filed), layer) in jobs.iter_mut().zip(&filed).zip(&layers) {
+        // Filed for the view's blocks, drawn on what is asked.
+        job.out = layer.area;
         entries.push((entry_corner(job.out)?, job.ink(filed)?));
     }
 
