@@ -492,6 +492,9 @@ pub(crate) enum Build {
     /// That one without see-through surfaces, shadows and environments: solid
     /// meshes and their lights.
     Bare,
+    /// A run of paths each filled with one colour, laid Normal and under no clip:
+    /// without the strokes, the ramps and the clips.
+    Fills,
     /// A frame of one byte a sample and four a pixel, as a window takes: a
     /// thread makes one pixel, with no search for what its word holds.
     Bytes,
@@ -508,7 +511,8 @@ impl OpSpec {
     pub(crate) fn builds(&self) -> &'static [Build] {
         match self.template {
             Template::Stamps => &[Build::Whole, Build::Lean, Build::Plain],
-            Template::Composite | Template::Paths => &[Build::Whole, Build::Plain],
+            Template::Composite => &[Build::Whole, Build::Plain],
+            Template::Paths => &[Build::Whole, Build::Plain, Build::Fills],
             Template::Gather => &[Build::Whole, Build::Lean],
             Template::Pointwise if std::ptr::eq(self, &SCENE) => {
                 &[Build::Whole, Build::Lean, Build::Untextured, Build::Bare]
@@ -2879,11 +2883,13 @@ pub(crate) fn grade_module(kernels: u128) -> String {
 pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
     let mut s = format!(
         "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n\
-         const TEXTURES: bool = {};\nconst EFFECTS: bool = {};\n",
+         const TEXTURES: bool = {};\nconst EFFECTS: bool = {};\n\
+         const FILLS: bool = {};\n",
         build == Build::Whole,
-        build != Build::Plain,
+        !matches!(build, Build::Plain | Build::Fills),
         !matches!(build, Build::Untextured | Build::Bare),
-        build != Build::Bare
+        build != Build::Bare,
+        build == Build::Fills
     );
     s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));

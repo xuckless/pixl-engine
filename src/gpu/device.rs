@@ -1640,7 +1640,7 @@ impl Recorder {
                     }
                 };
                 let sources = std::iter::once(from).chain(picture).collect();
-                let build = paths_build(&run.records);
+                let build = paths_build(&run.records, &run.tail);
                 (&PATHS, build, Family::Graph, Vec::new(), sources)
             }
         };

@@ -855,12 +855,18 @@ pub(super) fn stamps_build(records: &[u32]) -> Build {
     }
 }
 
-/// The build a run of paths takes (`tpl_paths.wgsl`, 49 words a record): the
-/// plain one where none blends.
-pub(super) fn paths_build(records: &[u32]) -> Build {
-    match records.as_chunks::<49>().0.iter().all(|r| lies_plain(r[8])) {
-        true => Build::Plain,
-        false => Build::Whole,
+/// The build a run of paths takes (`tpl_paths.wgsl`, 49 words a record and 32 an
+/// entry): the plain one where none blends, and of those the one for fills alone.
+pub(super) fn paths_build(records: &[u32], entries: &[u32]) -> Build {
+    let records = || records.as_chunks::<49>().0.iter();
+    // Normal, one paint and no clip; the coverage a fill's (2) and the paint one
+    // colour (0), as `InkJob::ink` writes them.
+    let fills = records().all(|r| r[8] == 0 && r[47..] == [1, 0])
+        && entries.as_chunks::<32>().0.iter().all(|e| e[..2] == [2, 0]);
+    match (fills, records().all(|r| lies_plain(r[8]))) {
+        (true, _) => Build::Fills,
+        (false, true) => Build::Plain,
+        (false, false) => Build::Whole,
     }
 }
 

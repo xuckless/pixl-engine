@@ -320,6 +320,9 @@ fn stops_at(t: f32) -> vec3<f32> {
 }
 
 fn paint_at(p: vec2<f32>) -> vec3<f32> {
+    if (FILLS) {
+        return ink.solid;
+    }
     let a = ink.a;
     switch ink.kind {
         case 1u: {
@@ -348,7 +351,7 @@ fn paint_at(p: vec2<f32>) -> vec3<f32> {
 // stroke's.
 fn path_cover(p: vec2<f32>) -> f32 {
     let entries = tile_entries(p);
-    if (ink.cover == 2u) {
+    if (FILLS || ink.cover == 2u) {
         return fill_tiled(p, entries);
     }
     return stroke_tiled(p, entries);

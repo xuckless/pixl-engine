@@ -96,7 +96,7 @@ fn entry_at(at: u32, x: i32, y: i32, paint: bool) -> vec4<f32> {
     }
     data_at = p[at + 27u];
     let centre = vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5, 0.5);
-    if (p[at] == RAMP_COVER) {
+    if (!FILLS && p[at] == RAMP_COVER) {
         load_ramp(at);
         var c = ramp_at(centre / vec2<f32>(word(at + 2u), word(at + 3u)));
         // An opaque ramp has no alpha plane: its alpha reads as 1 exactly.
@@ -109,7 +109,7 @@ fn entry_at(at: u32, x: i32, y: i32, paint: bool) -> vec4<f32> {
     lists_at = p[at + 26u];
     let q = centre / ink.per_canvas;
     // A gradient over the canvas covers all of its picture.
-    if (ink.cover == 0u) {
+    if (!FILLS && ink.cover == 0u) {
         return vec4<f32>(paint_at(q), 1.0);
     }
     let cov = path_cover(q);
@@ -128,6 +128,13 @@ fn lay_record(r: u32, below: vec4<f32>, x: i32, y: i32) -> vec4<f32> {
         return below;
     }
     let first = entries_begin() + p[r + 46u] * ENTRY_WORDS;
+    if (FILLS) {
+        let c = entry_at(first, x, y, true);
+        if (c.w <= 0.0) {
+            return below;
+        }
+        return source_over(below.xyz, below.w, c.xyz, word(r + 4u) * c.w, 0u, 0u, 0u, 0u);
+    }
     let paints = p[r + 47u];
     let clips = p[r + 48u];
     // The clips (they follow the paints) before any paint's edge is read:
