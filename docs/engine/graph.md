@@ -677,7 +677,7 @@ its opacity, geometry and transition curves share the track's clock.
 
 ### Lowerings (`lower/`)
 
-`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio })`:
+`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio, cuts, shadows })`:
 the comp and every comp under it are first checked as `export_lottie` checks
 them (cycles, self-mattes, animation and shutter ranges; refused by field, a
 cycle by `graph`), nesting is at most 16 and a lowering at most 65536 layers,
@@ -1362,7 +1362,7 @@ PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoin
 RepeaterTransform, TextShape, TextLayout, TextMetrics, GlyphOutlines,
 TextAnimator, TextAnimatorOpacity); the scene values (SceneMesh,
 SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
-SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
+SceneTransform, SceneShadow); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
 OpticalFlow); sources and sinks (MemoryFrameRead, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
@@ -1470,10 +1470,11 @@ picks the composite chain or one scene. glTF 2.0 imports through
 | `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera`, `place::Projection` |
 | `SceneMesh` | transform?, joints (variadic), five textures? → Scene | geometry (primitive or `Resources::meshes` key), morph, skin, material | — | `value::Mesh` |
 | `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — | a 2D layer in 3D |
-| `SceneExtrude` | geometry, transform?, five textures? → Scene | depth, bevel, sides, material | — | extruded text |
+| `SceneExtrude` | geometry, transform?, five textures? → Scene | depth, bevel, sides, material, flatness | — | extruded text |
 | `SceneLight` | transform? → Scene | light | — | `value::Light` |
 | `SceneEnvironment` | image, transform? → Scene | brightness, background (`Hidden`, `Shown`) | the image whole | — |
 | The deep kinds | [scene.md](scene.md) "Deep pictures" | | the output's rectangle / exact | — |
 | `SceneMerge`, `SceneTransform` | scenes / scene, transform → Scene | — | — | — |
+| `SceneShadow` | scene → Scene | shadow (`casts`, `receives`) | — | — |
 | `SceneRender` | scene, camera → Image | antialiasing, shadows, reflections (`None`, `Traced`), exposure_stops, colour | the camera's frame / exact | the comp camera's parallax |
 | `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | the camera's frame / exact | — |

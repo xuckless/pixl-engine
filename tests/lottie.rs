@@ -52,6 +52,7 @@ fn comp_layer(name: &str, kind: CompKind) -> CompLayer {
         expressions: Vec::new(),
         motion_blur: None,
         enabled: true,
+        space: None,
     }
 }
 

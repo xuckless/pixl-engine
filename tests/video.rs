@@ -408,6 +408,7 @@ fn null(name: &str, kind: CompKind) -> CompLayer {
         expressions: Vec::new(),
         motion_blur: None,
         enabled: true,
+        space: None,
     }
 }
 

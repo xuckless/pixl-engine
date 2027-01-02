@@ -237,8 +237,8 @@ pub use color::{
     HdrLimit, HdrWorking, Peak, RenderingIntent, SignalTransfer, ToneMapMode, ToneMapOperator,
 };
 pub use comp::{
-    AnimLayer, Camera, Comp, CompKind, CompLayer, CompLibrary, LayerOrdering, MatteMode, MatteRef,
-    ParamBinding, ParamTarget, Shutter,
+    AnimLayer, Camera, CameraAnimation, CameraCut, Comp, CompKind, CompLayer, CompLibrary,
+    LayerOrdering, LayerSpace, MatteMode, MatteRef, Outline, ParamBinding, ParamTarget, Shutter,
 };
 pub use design::{
     CanvasAlign, DanglingOverride, GraphBinding, HandleCoupling, ModeDef, NetCurve, NetSegment,

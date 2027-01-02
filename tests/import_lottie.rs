@@ -516,6 +516,7 @@ fn nested(name: &str, comp: &str) -> CompLayer {
         expressions: Vec::new(),
         motion_blur: None,
         enabled: true,
+        space: None,
     }
 }
 
