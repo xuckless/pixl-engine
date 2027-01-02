@@ -301,7 +301,16 @@ While it stands, a node's extent, mark and needs are copied where the node is th
 from (its inputs' extents and marks, its own rectangle) equals the kept one; only the
 others are worked out again, so an edit costs what it flows to and stops where a fact
 comes out equal (`a_kept_plan_is_the_plan_made_anew`, random graphs and edits). Keys,
-the cache's look-ups and what is made whole are still decided each render.
+the cache's look-ups and what is made whole are still decided each render; a node
+whose facts, inputs' keys, rectangle and names are the last render's has the key it
+had, unhashed. A node rebuilt each render (one with a parameter on an edge) is hashed
+each render.
+
+What a render pays a node beside that: the cache is locked once a pass for every
+node's names, pins and outputs; a string several payloads state is looked up in the
+caller's resources once a pass; and a read only stamps its entry, the order of use
+being put right when something is evicted, to the order it would have had
+(`eviction_follows_the_order_of_use`).
 
 A source that reads its whole picture whatever part is asked (`Op::brings` =
 `Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
