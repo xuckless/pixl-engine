@@ -761,7 +761,7 @@ impl LiveStroke {
         if let Some(device) = &mut self.device {
             let flow = self.flow;
             let image = match &self.ink {
-                _ if dirty.is_empty() => image_of_rgba(&[], dirty),
+                _ if dirty.is_empty() => image_of_rgba(&[], dirty, threads),
                 Ink::Cover(c) => {
                     let segments = c.lone.map_or_else(|| new.to_vec(), |s| vec![s]);
                     let plan = StrokePlan::of(
@@ -797,7 +797,9 @@ impl LiveStroke {
                 backdrop,
                 mask,
             } => erased(backdrop, &samples, node.opacity, mask.as_ref(), dirty)?,
-            LiveBrush::Smudge { .. } | LiveBrush::Mixer { .. } => image_of_rgba(&samples, dirty),
+            LiveBrush::Smudge { .. } | LiveBrush::Mixer { .. } => {
+                image_of_rgba(&samples, dirty, threads)
+            }
         };
         Ok(LiveUpdate { dirty, image })
     }

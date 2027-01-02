@@ -9,7 +9,7 @@ use rustybuzz::ttf_parser::{self, GlyphId};
 
 use super::colour::Affine;
 use super::font::{FontData, set_variations};
-use super::layout::PlacedGlyph;
+use super::layout::{Laid, PlacedGlyph};
 use super::{GlyphsValue, Stage};
 use crate::cancel::Cancel;
 use crate::document::{Knot, PathOp, Subpath};
@@ -120,6 +120,35 @@ pub(super) fn knots(subpaths: &[Subpath]) -> usize {
     subpaths.iter().map(|s| s.knots.len()).sum()
 }
 
+/// The layout of `g`; refused by `glyphs` when it is only shaped.
+fn laid_of(g: &GlyphsValue) -> Result<&Laid, PixlError> {
+    match &g.stage {
+        Stage::Laid(laid) => Ok(laid),
+        Stage::Shaped => Err(PixlError::invalid(
+            "glyphs",
+            "the glyphs are not laid out yet; connect a TextLayout",
+        )),
+    }
+}
+
+/// `g`'s layout, and how many contours each of its placed glyphs owns, in
+/// placed order: counted by outlining them once and kept on the layout.
+pub(crate) fn contour_counts<'g>(
+    g: &'g GlyphsValue,
+    fonts: &HashMap<String, Arc<FontData>>,
+    cancel: Cancel<'_>,
+) -> Result<(&'g Laid, &'g [usize]), PixlError> {
+    let laid = laid_of(g)?;
+    if let Some(counts) = laid.contours.get() {
+        return Ok((laid, counts));
+    }
+    let made: Box<[usize]> = placed_paths(g, fonts, cancel)?
+        .iter()
+        .map(|p| p.subpaths.len())
+        .collect();
+    Ok((laid, laid.contours.get_or_init(|| made)))
+}
+
 /// Each placed glyph of a laid value with its opened face (variations
 /// applied), glyph and style, mapped by `each` into one result, in placed
 /// order. `each` also says how many knots its result holds. Cancel is
@@ -135,12 +164,7 @@ pub(super) fn each_placed<'f, T>(
         &super::GlyphStyle,
     ) -> Result<(T, usize), PixlError>,
 ) -> Result<Vec<T>, PixlError> {
-    let Stage::Laid(laid) = &g.stage else {
-        return Err(PixlError::invalid(
-            "glyphs",
-            "the glyphs are not laid out yet; connect a TextLayout",
-        ));
-    };
+    let laid = laid_of(g)?;
     let mut faces: Vec<Option<ttf_parser::Face<'f>>> = (0..g.styles.len()).map(|_| None).collect();
     let mut out = Vec::with_capacity(laid.placed.len());
     let mut held = 0usize;

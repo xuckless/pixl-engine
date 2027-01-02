@@ -15,7 +15,7 @@
 //! A path carries no alpha, so the old animator's per-glyph `opacity`
 //! multiplier is the separate `TextAnimatorOpacity` node (a per-glyph
 //! coverage plane beside the filled outline). The outline is re-derived from the glyphs only
-//! to learn how many contours each glyph owns; the path itself is what is
+//! to learn how many contours each glyph owns, once a layout; the path itself is what is
 //! transformed, so geometry edits between the two nodes survive as long as
 //! they keep the contour count.
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::anim::char_weights;
 use crate::document::{Knot, Subpath, VectorPath, finite2};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
-use crate::text::outline::placed_paths;
+use crate::text::outline::contour_counts;
 
 /// The animator's selector and per-glyph properties.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,8 +136,8 @@ pub(crate) fn glyph_contours<'a>(
     (start, end, feather): Selection,
     cancel: crate::cancel::Cancel<'_>,
 ) -> Result<Vec<GlyphContours<'a>>, PixlError> {
-    let groups = placed_paths(g, fonts, cancel)?;
-    let owned: usize = groups.iter().map(|p| p.subpaths.len()).sum();
+    let (laid, counts) = contour_counts(g, fonts, cancel)?;
+    let owned: usize = counts.iter().sum();
     if owned != path.subpaths.len() {
         return Err(PixlError::invalid(
             "path",
@@ -147,16 +147,20 @@ pub(crate) fn glyph_contours<'a>(
             ),
         ));
     }
-    let weights = char_weights(g.text.chars().count(), start, end, feather)?;
-    let char_of = |byte: usize| g.text[..byte].chars().count();
+    // Where each character begins: a byte's character is how many begin
+    // before it.
+    let begins: Vec<usize> = g.text.char_indices().map(|(at, _)| at).collect();
+    let weights = char_weights(begins.len(), start, end, feather)?;
     let mut next = 0;
-    Ok(groups
+    Ok(laid
+        .placed
         .iter()
-        .map(|group| {
-            let n = group.subpaths.len();
+        .zip(counts)
+        .map(|(placed, &n)| {
+            let first = g.glyphs[placed.glyph].cluster.start;
             let weight = f64::from(
                 weights
-                    .get(char_of(g.glyphs[group.glyph].cluster.start))
+                    .get(begins.partition_point(|&at| at < first))
                     .copied()
                     .unwrap_or(0.0),
             );
@@ -164,7 +168,7 @@ pub(crate) fn glyph_contours<'a>(
             GlyphContours {
                 subpaths: &path.subpaths[next - n..next],
                 weight,
-                anchor: group.anchor,
+                anchor: placed.origin,
             }
         })
         .collect())
@@ -201,7 +205,8 @@ impl TextAnimator {
                     out_ctrl: at(k.out_ctrl),
                 })
                 .collect(),
-            ..s.clone()
+            closed: s.closed,
+            op: s.op,
         }
     }
 }

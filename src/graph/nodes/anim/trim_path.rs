@@ -2,9 +2,11 @@
 //! (`anim::trim_path`: flattened, cut, an open subpath stays open, a closed
 //! one opens unless the window is the whole `0..=1`).
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
-use crate::anim::trim_path;
+use crate::anim::trim_outline;
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -42,6 +44,7 @@ impl Op for TrimPath {
         let Some(Value::Geometry(g)) = inputs.one(0) else {
             return Err(PixlError::invariant(&cx.field, "no path"));
         };
-        Ok(trim_path(g, self.start, self.end)?.into())
+        let outline = || Cow::Borrowed(g.outline());
+        Ok(trim_outline(g, self.start, self.end, outline)?.into())
     }
 }

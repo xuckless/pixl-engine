@@ -1,7 +1,7 @@
 //! `GlyphRun`: glyphs a file already placed (a PDF's own positions).
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -180,6 +180,7 @@ impl Op for GlyphRun {
                 lines,
                 placed,
                 overflow: Vec::new(),
+                contours: OnceLock::new(),
             }),
         })))
     }
