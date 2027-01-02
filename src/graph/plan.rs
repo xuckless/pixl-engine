@@ -983,8 +983,9 @@ impl<'r> Run<'r> {
     }
 
     /// Whether `facts`, the last render's, may be taken: its parameters' makers
-    /// were all taken themselves, so each still makes the value it holds. Each
-    /// not asked for yet in this render is then reported as found.
+    /// were all taken themselves, so each still makes the value it holds, and
+    /// the cache holds each not asked for yet in this render, which is then
+    /// found there as [`Run::parameter`] finds it.
     fn takes(&mut self, facts: &Facts) -> bool {
         let held = || {
             facts
@@ -995,7 +996,12 @@ impl<'r> Run<'r> {
         if held().next().is_none() {
             return true;
         }
-        if !self.standing || !held().all(|(from, _)| self.stood[from]) {
+        let Some(cache) = self.req.cache.as_deref().filter(|_| self.standing) else {
+            return false;
+        };
+        if !held().all(|(from, made)| {
+            self.stood[from] && (self.params[from].is_some() || cache.get(&made.key).is_some())
+        }) {
             return false;
         }
         for (from, made) in held() {
