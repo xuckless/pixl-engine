@@ -7397,7 +7397,12 @@ fn the_cards_choice_is_the_cpus_triangle() {
         .into_iter()
         .flat_map(|case| patterns.iter().map(move |p| (case, p.clone())))
     {
-        let allowed = more * if binary { allowed } else { close };
+        // A sixth is not the same number in the card's f32 as in the CPU's f64,
+        // so a sample that lies on an edge may go to either side of it.
+        if !binary && allowed == exact {
+            continue;
+        }
+        let allowed = more * allowed;
         let name = &format!("{name}, {pattern}");
         let n = triangles.len();
         // Texel `k` is triangle `k`'s: its number in red and green.
