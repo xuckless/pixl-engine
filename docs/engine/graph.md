@@ -576,6 +576,8 @@ by tiles, for both devices: a pixel reads its tile's list.
   and segment tables after them, and a worker keeps its buffers from path to
   path (`vector_tiles::Scratch`): the tiles' and, once the words are made, the
   segments', ops' and groups'.
+- A value's name for the caches takes a knot as the bits of its six
+  coordinates in one run, every other field by name.
 - On the processor, a fill's tile with no edge and no step covers all its
   pixels alike and is worked out once. `GlyphColourLayers` and
   `TextAnimatorOpacity` file each outline the same way and paint glyph by glyph,

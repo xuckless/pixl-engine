@@ -877,7 +877,7 @@ impl Subpath {
 
 /// A Bézier knot: an anchor and the two handles of the segments leaving and
 /// arriving at it. A knot whose handles equal its anchor is a corner.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Knot {
@@ -887,6 +887,28 @@ pub struct Knot {
     pub in_ctrl: [f32; 2],
     /// The handle of the segment leaving, in layer pixels.
     pub out_ctrl: [f32; 2],
+}
+
+/// Its three points by field; to a name ([`crate::graph::named`]), their bits
+/// in one run, as a path is mostly knots.
+impl serde::Serialize for Knot {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Taken apart, so that a field added here is named too.
+        let Knot {
+            anchor,
+            in_ctrl,
+            out_ctrl,
+        } = self;
+        if crate::graph::named::naming() {
+            return to.serialize_bytes(bytemuck::cast_slice(&[*anchor, *in_ctrl, *out_ctrl]));
+        }
+        let mut knot = to.serialize_struct("Knot", 3)?;
+        knot.serialize_field("anchor", anchor)?;
+        knot.serialize_field("in_ctrl", in_ctrl)?;
+        knot.serialize_field("out_ctrl", out_ctrl)?;
+        knot.end()
+    }
 }
 
 /// How a subpath combines with the subpaths before it (Photoshop's path
@@ -3760,6 +3782,38 @@ mod tests {
         let (a, b, c) = ([0.0, 0.0], [3.0, 4.0], [6.0, 8.0]);
         assert_eq!(chords([a, b, c, [6.0, 8.0]]), 5);
         assert_eq!(chords([a, b, c, [9.0, 12.0]]), 8);
+    }
+
+    /// A name takes every coordinate of a knot by its bits; text keeps the
+    /// fields.
+    #[test]
+    fn a_knots_name_tells_every_coordinate() {
+        let named = |knot: &Knot| {
+            let kept = crate::graph::Kept::from(*knot);
+            kept.name().expect("named")
+        };
+        let knot = Knot {
+            anchor: [1.0, 2.0],
+            in_ctrl: [3.0, 4.0],
+            out_ctrl: [5.0, 0.0],
+        };
+        for i in 0..6 {
+            let mut points = [knot.anchor, knot.in_ctrl, knot.out_ctrl];
+            let value = &mut points[i / 2][i % 2];
+            // The last is `-0.0`, which is not `0.0`.
+            *value = -*value;
+            let [anchor, in_ctrl, out_ctrl] = points;
+            let other = Knot {
+                anchor,
+                in_ctrl,
+                out_ctrl,
+            };
+            assert_ne!(named(&other), named(&knot), "coordinate {i}");
+        }
+        assert_eq!(
+            serde_json::to_string(&knot).expect("text"),
+            r#"{"anchor":[1.0,2.0],"in_ctrl":[3.0,4.0],"out_ctrl":[5.0,0.0]}"#
+        );
     }
 
     /// The field of a square with a square hole, against the boxes' own
