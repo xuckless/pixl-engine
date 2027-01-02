@@ -236,7 +236,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
     let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1471,13 +1471,13 @@ fn framed_samples(
             }],
         });
         let report = render(RenderRequest {
-            graph: Graph {
+            graph: Arc::new(Graph {
                 nodes,
                 outputs: vec![Output {
                     name: "plane".into(),
                     from: framed,
                 }],
-            },
+            }),
             outputs: vec!["plane".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

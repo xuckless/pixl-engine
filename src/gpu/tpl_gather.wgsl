@@ -108,13 +108,15 @@ fn gather_value(i: u32) -> f32 {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = thread_index(gid, groups);
-    if (i >= p[0]) {
+    let t = thread_index(gid, groups);
+    let d = out_desc();
+    let at = block_pixel(t, d.w, vec2<u32>(16u, 16u));
+    if (t >= p[0] || at.x >= d.w || at.y >= d.h) {
         return;
     }
-    let d = out_desc();
-    let x = d.x + i32(i % d.w);
-    let y = d.y + i32(i / d.w);
+    let i = at.y * d.w + at.x;
+    let x = d.x + i32(at.x);
+    let y = d.y + i32(at.y);
     switch gather_sampler() {
         case 0u: {
             gather_kernel_pixel(i, x, y);

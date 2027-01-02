@@ -1059,7 +1059,7 @@ fn the_subject_model_at_1024() {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

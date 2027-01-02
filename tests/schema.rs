@@ -279,7 +279,7 @@ fn every_grade_op_at_its_hinted_identities_touches_no_sample() {
         .unwrap();
         assert!(matches!(*graph.nodes[1].kind, NodeKind::GradeOps(_)));
         let report = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

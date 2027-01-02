@@ -396,7 +396,8 @@ fn open_frames(mut host: Host, file: File) -> Res<Ready> {
         let opened = file.open(host.threads)?;
         host.resources.stills.extend(opened.stills);
         host.resources.fonts.extend(opened.fonts);
-        host.frame(&opened.graph, Time::ZERO, None)
+        let graph = host.held(opened.graph);
+        host.frame(&graph, Time::ZERO, None)
     });
     Ok(Ready {
         step,
@@ -447,7 +448,7 @@ fn stretched_frames(mut host: Host, file: File) -> Res<Ready> {
     host.resources.stills.extend(opened.stills);
     host.resources.fonts.extend(opened.fonts);
     let out = ["out".to_string()];
-    let kept = host.render(&opened.graph, &out, Time::ZERO, None, &out)?;
+    let kept = host.render(&Arc::new(opened.graph), &out, Time::ZERO, None, &out)?;
     for (_, page) in kept.outputs {
         host.cache.pin(Uid(FIRST.into()), page);
     }

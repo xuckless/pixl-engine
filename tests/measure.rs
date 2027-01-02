@@ -297,7 +297,7 @@ fn measure_source(
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1095,7 +1095,7 @@ fn made(
     cache: Option<Arc<RenderCache>>,
 ) -> Result<RenderReport, PixlError> {
     render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: outputs
                 .iter()
@@ -1104,7 +1104,7 @@ fn made(
                     from: Uid(from),
                 })
                 .collect(),
-        },
+        }),
         outputs: outputs.iter().map(|&(name, _)| name.into()).collect(),
         at: Time::ZERO,
         span: RenderSpan::Instant,

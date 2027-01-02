@@ -493,7 +493,7 @@ fn opcode_lines(data: &[u8], mode: &RawMode) -> Result<Vec<DngOpcodeLine>, PixlE
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["mosaic".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

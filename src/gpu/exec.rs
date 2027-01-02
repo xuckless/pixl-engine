@@ -938,7 +938,13 @@ impl Exec {
                     parity = parity.max(k.spec.parity);
                     let (dst_buf, dst_shape) = pick(&k.dst)?;
                     let threads = match k.threads {
-                        Threads::Destination => dst_shape.rect.pixels() as u32,
+                        Threads::Destination => {
+                            let r = dst_shape.rect;
+                            match k.spec.template.block(k.entry) {
+                                None => r.pixels() as u32,
+                                Some(sides) => super::blocked([r.width, r.height], sides, field)?,
+                            }
+                        }
                         Threads::Count(n) => n,
                     };
                     let mut words = vec![threads];

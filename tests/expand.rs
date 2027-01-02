@@ -56,7 +56,7 @@ fn gradient(canvas: [u32; 2]) -> NodeKind {
 
 fn value(graph: &Graph) -> Value {
     let report = render(RenderRequest {
-        graph: graph.clone(),
+        graph: graph.clone().into(),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

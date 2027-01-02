@@ -147,7 +147,7 @@ pub fn a_change_on_top_leaves_the_layers_under_it(placement: &Placement) {
         for (k, (lower, left, roi, kept)) in renders.into_iter().enumerate() {
             let run = |cache| {
                 let report = render(RenderRequest {
-                    graph: layered(lower, left),
+                    graph: layered(lower, left).into(),
                     outputs: vec!["out".into()],
                     at: Time::ZERO,
                     span: RenderSpan::Instant,
@@ -271,10 +271,10 @@ pub fn a_stack_is_made_on_one_rectangle(placement: &Placement) {
         }
         let report = render(RenderRequest {
             outputs: outputs.iter().map(|o| o.name.clone()).collect(),
-            graph: Graph {
+            graph: std::sync::Arc::new(Graph {
                 nodes: stack(left),
                 outputs,
-            },
+            }),
             at: Time::ZERO,
             span: RenderSpan::Instant,
             roi: None,

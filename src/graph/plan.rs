@@ -3419,7 +3419,7 @@ mod tests {
 
     fn drawn(f: &Frame, cache: &Arc<RenderCache>) -> Result<RenderReport, PixlError> {
         render(RenderRequest {
-            graph: f.graph.clone(),
+            graph: f.graph.clone().into(),
             outputs: vec!["out".into()],
             at: f.at,
             span: RenderSpan::Instant,

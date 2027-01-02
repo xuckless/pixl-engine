@@ -6,7 +6,7 @@
 //! behaviour is its [`NodeKind`]'s payload, which implements [`Op`];
 //! adding a kind is a payload struct with `impl Op` in its own file under
 //! `nodes/` plus one line in the [`node_kinds!`] list below.
-//! [`render`] plans and runs a graph; [`apply_edits`] edits one purely.
+//! [`render`] plans and runs a graph; [`apply_edits`] edits one purely, [`edit_graph`] in place.
 
 pub mod audio;
 pub mod cache;
@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use curve_edit::CurveEdit;
-pub use edit::{Edit, apply_edits};
+pub use edit::{Edit, apply_edits, edit_graph};
 pub use kind::Kind;
 pub(crate) use kind::json_strings;
 pub use render::{

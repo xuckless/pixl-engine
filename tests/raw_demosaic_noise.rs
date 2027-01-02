@@ -227,7 +227,7 @@ fn raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, PixlError> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["noise".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -379,7 +379,7 @@ fn develop(r: ConvertRequest) -> Render {
             .region
             .map(|reg| Rect::new(i64::from(reg.x), i64::from(reg.y), reg.width, reg.height));
         let report = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["image".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
     };
     let request = |graph: Graph| RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["frame".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

@@ -472,13 +472,13 @@ fn analyze_report(req: AnalyzeRequest) -> Result<(RenderReport, ImageStats), Pix
         }],
     });
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "measure".into(),
                 from: measure,
             }],
-        },
+        }),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -976,7 +976,7 @@ fn measure_samples(
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

@@ -271,7 +271,7 @@ mod tests {
     /// The scalar `g` makes.
     fn made(g: &Graph) -> f64 {
         let report = render(RenderRequest {
-            graph: g.clone(),
+            graph: g.clone().into(),
             outputs: vec!["v".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

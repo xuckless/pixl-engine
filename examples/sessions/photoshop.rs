@@ -277,7 +277,13 @@ fn smudge_frames(mut host: Host) -> Res<Ready> {
     // The brush picks its colour up from the photo, in host memory.
     let mut fitted = graph.clone();
     fitted.outputs[0].from = Uid(FIRST.into());
-    let report = host.render(&fitted, &["out".to_string()], Time::ZERO, None, &[])?;
+    let report = host.render(
+        &Arc::new(fitted),
+        &["out".to_string()],
+        Time::ZERO,
+        None,
+        &[],
+    )?;
     let Some((_, Value::Image(backdrop))) = report.outputs.into_iter().next() else {
         return Err(PixlError::invalid("smudge", "no picture under the brush"));
     };
@@ -289,6 +295,7 @@ fn smudge_frames(mut host: Host) -> Res<Ready> {
     let brush = LiveBrush::Smudge { node, backdrop };
     let mut stroke = LiveStroke::begin(brush, 0.4, 0.8, &device, None, &threads)?;
     let cache = host.cache.clone();
+    let graph = host.held(graph);
     let step: Step = Box::new(move |i| {
         let update = stroke.stamp(&[dab(i)], &[], &threads, None)?;
         if update.dirty.is_empty() {

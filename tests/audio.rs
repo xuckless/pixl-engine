@@ -140,7 +140,7 @@ fn render_value(
     cancel: Option<Arc<CancelToken>>,
 ) -> Result<Value, PixlError> {
     let mut report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".into()],
         at,
         span: RenderSpan::Interval { duration },
@@ -372,7 +372,7 @@ fn a_pre_cancelled_token_stops_every_audio_node_kind() {
         let token = CancelToken::new();
         token.cancel();
         let result = render(RenderRequest {
-            graph: g,
+            graph: g.into(),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Interval {

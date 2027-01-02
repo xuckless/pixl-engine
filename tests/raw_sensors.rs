@@ -201,7 +201,7 @@ fn decode_file(
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1566,7 +1566,7 @@ fn measure_scene(raw: &[u8], domain: AnalysisDomain) -> Result<RenderReport, Pix
         }],
     };
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

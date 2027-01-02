@@ -215,7 +215,7 @@ fn decode_file(input: InputFormat, bytes: Vec<u8>) -> (u32, u32, u8, Vec<f32>) {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -747,7 +747,7 @@ fn encode_float_tiff(values: &[f32], width: u32, height: u32) -> Vec<u8> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

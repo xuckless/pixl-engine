@@ -223,7 +223,7 @@ impl Subgraph {
         cancel: Option<Arc<crate::cancel::CancelToken>>,
     ) -> RenderRequest {
         RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec![self.output.clone()],
             at,
             span,

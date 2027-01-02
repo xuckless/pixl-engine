@@ -52,7 +52,7 @@ fn detail_dims(detail: &str) -> (u32, u32, u8) {
 
 fn render_one(graph: Graph, outputs: Vec<String>, resources: Resources) -> RenderReport {
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs,
         at: Time::ZERO,
         span: RenderSpan::Instant,

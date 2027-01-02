@@ -83,7 +83,7 @@ fn run(
         }],
     };
     let report = pixl_engine::graph::render(pixl_engine::graph::RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".to_string()],
         at: Time::ZERO,
         span: pixl_engine::graph::RenderSpan::Instant,

@@ -358,7 +358,7 @@ fn svg_picture(text: String, size: [u32; 2], cx: &Drawing) -> Result<Arc<ImageVa
         Uid(0),
     )?;
     let drawn = render(RenderRequest {
-        graph: report.graph,
+        graph: report.graph.into(),
         outputs: vec!["picture".into()],
         at: cx.plan.at,
         span: RenderSpan::Instant,

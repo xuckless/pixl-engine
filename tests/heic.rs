@@ -167,7 +167,7 @@ fn decode_encoded(input: InputFormat, bytes: &[u8]) -> Image {
     let mut files = std::collections::HashMap::new();
     files.insert("src".to_string(), std::sync::Arc::new(bytes.to_vec()));
     let report = pixl_engine::graph::render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

@@ -129,7 +129,7 @@ fn run() -> Result<(), PixlError> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

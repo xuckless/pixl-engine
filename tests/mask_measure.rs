@@ -244,13 +244,13 @@ fn measure_raw(
         inputs,
     });
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: std::sync::Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "measure".into(),
                 from: measure,
             }],
-        },
+        }),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

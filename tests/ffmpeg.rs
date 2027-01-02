@@ -96,7 +96,8 @@ fn through(from: FrameLayout, bytes: Vec<u8>, to: FrameLayout, space: &Space) ->
         graph: graph(vec![
             NodeKind::MemoryFrameRead(read),
             NodeKind::EncodeFrame(write),
-        ]),
+        ])
+        .into(),
         outputs: vec!["frame".into()],
         at: Time::new(0, 1).unwrap(),
         span: RenderSpan::Instant,

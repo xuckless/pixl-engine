@@ -23,7 +23,7 @@ fn draw(font: FontData) {
     // Apart, so a refusal by one does not keep the other from running.
     for output in ["outlines", "colour"] {
         let _ = render(RenderRequest {
-            graph: graph.clone(),
+            graph: graph.clone().into(),
             outputs: vec![output.into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

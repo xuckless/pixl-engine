@@ -339,7 +339,7 @@ fn segment(r: SegmentRequest) -> Result<SegmentReport, PixlError> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -405,7 +405,7 @@ fn mask_coverage(png_bytes: &[u8], w: u32, h: u32) -> f64 {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["mask".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

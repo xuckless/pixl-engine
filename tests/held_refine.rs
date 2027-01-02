@@ -298,7 +298,7 @@ fn render_setup(
     cache: Option<Arc<RenderCache>>,
 ) -> Result<RenderReport, PixlError> {
     render(RenderRequest {
-        graph: s.lowered.graph.clone(),
+        graph: s.lowered.graph.clone().into(),
         outputs,
         at: Time::ZERO,
         span: RenderSpan::Instant,

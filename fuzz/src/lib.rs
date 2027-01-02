@@ -123,7 +123,7 @@ pub fn render_layers(layers: LayeredGraph) {
         pixels: Default::default(),
     };
     let _ = render(RenderRequest {
-        graph: layers.graph,
+        graph: layers.graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

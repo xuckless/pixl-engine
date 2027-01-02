@@ -445,7 +445,7 @@ mod tests {
 
     fn request(d: &Drawing, scale: Rational) -> RenderRequest {
         RenderRequest {
-            graph: graph(d),
+            graph: graph(d).into(),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

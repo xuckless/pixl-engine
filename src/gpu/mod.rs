@@ -992,6 +992,29 @@ pub(crate) fn prefix_stretch<T: Copy>(stretch: &mut [T; 256], add: impl Fn(T, T)
     }
 }
 
+/// The sides of a workgroup's pixels where a kernel reads its source in any
+/// direction: near pixels read near texels, which rows of 256 do not (a turned
+/// Lanczos takes a third of the time on an RTX 5060, half on an M2 Pro).
+pub(crate) const SQUARE: [u32; 2] = [16, 16];
+/// And where it reads down columns: half the time of rows on the RTX 5060
+/// past a hundred taps, the same on the M2 Pro.
+pub(crate) const UPRIGHT: [u32; 2] = [32, 8];
+
+/// The threads of a dispatch over `width` × `height` pixels in blocks of
+/// `sides`, a workgroup each (`block_pixel` gives a thread its pixel; those
+/// past the picture have none). Refused by `field` past what a dispatch counts.
+pub(crate) fn blocked(
+    [width, height]: [u32; 2],
+    sides: [u32; 2],
+    field: &str,
+) -> Result<u32, PixlError> {
+    width
+        .div_ceil(sides[0])
+        .checked_mul(height.div_ceil(sides[1]))
+        .and_then(|blocks| blocks.checked_mul(WORKGROUP))
+        .ok_or_else(|| PixlError::invalid(field, "more pixels than a GPU dispatch counts"))
+}
+
 /// The workgroups a dispatch of `threads` threads takes, 256 to a group,
 /// as `[x, y]` with `x ≤ max_groups` (the kernels fold `y` back with
 /// `pixel_index`); `None` past what the device dispatches.

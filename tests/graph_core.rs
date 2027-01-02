@@ -109,7 +109,7 @@ fn graph(nodes: Vec<Node>, out: u128) -> Graph {
 
 fn request(graph: Graph, resources: Resources) -> RenderRequest {
     RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1532,10 +1532,12 @@ fn a_plane_is_made_where_its_shape_has_paint() {
                 // An output is made as asked.
                 for n in nodes.iter().filter(|n| ![1, 3, 10].contains(&n.uid.0)) {
                     let named = format!("whole{}", n.uid);
-                    req.graph.outputs.push(Output {
-                        name: named.clone(),
-                        from: n.uid,
-                    });
+                    std::sync::Arc::make_mut(&mut req.graph)
+                        .outputs
+                        .push(Output {
+                            name: named.clone(),
+                            from: n.uid,
+                        });
                     req.outputs.push(named);
                 }
             }

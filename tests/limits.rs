@@ -456,13 +456,13 @@ fn finish_measure(
     let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: std::mem::take(&mut nodes),
             outputs: vec![Output {
                 name: "measure".into(),
                 from: output,
             }],
-        },
+        }),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -495,7 +495,7 @@ fn decode_only(
     let mut resources = Resources::empty();
     resources.files.insert("src".into(), Arc::new(bytes));
     render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![Node {
                 uid,
                 name: "source".into(),
@@ -514,7 +514,7 @@ fn decode_only(
                 name: "image".into(),
                 from: uid,
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1359,7 +1359,7 @@ mod models {
         let mut resources = Resources::empty();
         resources.files.insert("src".into(), Arc::new(bytes));
         render(RenderRequest {
-            graph: Graph {
+            graph: Arc::new(Graph {
                 nodes: vec![
                     Node {
                         uid: src,
@@ -1390,7 +1390,7 @@ mod models {
                     name: "analysis".into(),
                     from: analysis_uid,
                 }],
-            },
+            }),
             outputs: vec!["analysis".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

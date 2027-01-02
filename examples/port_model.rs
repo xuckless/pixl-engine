@@ -156,13 +156,13 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
         from: Uid(1),
     };
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![node(1, source, Vec::new()), node(2, analysis, vec![image])],
             outputs: vec![Output {
                 name: "mask".into(),
                 from: Uid(2),
             }],
-        },
+        }),
         outputs: vec!["mask".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

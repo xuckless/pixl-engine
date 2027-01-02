@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 fn drawn(case: &Case, roi: Option<Rect>, threads: u32) -> Arc<ImageValue> {
     let report = render(RenderRequest {
-        graph: case.graph.clone(),
+        graph: case.graph.clone().into(),
         outputs: vec![case.output.into()],
         at: case.at,
         span: RenderSpan::Instant,

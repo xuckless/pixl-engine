@@ -87,7 +87,7 @@ fn render_one(
     files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 ) -> RenderReport {
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs,
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1792,7 +1792,7 @@ fn sdr_reference_linear() -> Vec<f32> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

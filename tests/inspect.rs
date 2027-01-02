@@ -263,7 +263,7 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
     let mut files = HashMap::new();
     files.insert("src".to_string(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -546,7 +546,7 @@ fn a_layer_masks_plane_is_its_coverage_exactly() {
         from: sink,
     });
     let report = render(RenderRequest {
-        graph: lowered.graph,
+        graph: lowered.graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -962,7 +962,7 @@ fn a_plane_can_be_written_as_a_jpeg() {
         from: sink,
     });
     let render_report = render(RenderRequest {
-        graph: lowered.graph,
+        graph: lowered.graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

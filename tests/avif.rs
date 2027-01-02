@@ -72,7 +72,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
     let mut files = std::collections::HashMap::new();
     files.insert("src".to_string(), std::sync::Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

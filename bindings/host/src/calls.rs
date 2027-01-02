@@ -583,7 +583,7 @@ fn render_request(
         },
     };
     let request = RenderRequest {
-        graph: (*graph_of(o)?).clone(),
+        graph: graph_of(o)?,
         outputs: r.outputs,
         at: r.at,
         span: r.span,

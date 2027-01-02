@@ -297,13 +297,13 @@ fn analysis(
         }],
     });
     render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "analysis".into(),
                 from: node,
             }],
-        },
+        }),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

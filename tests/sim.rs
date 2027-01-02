@@ -58,7 +58,7 @@ fn asked(
     cache: Option<Arc<RenderCache>>,
 ) -> Result<Arc<SceneValue>, PixlError> {
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![Node {
                 uid: Uid(1),
                 name: "sim".into(),
@@ -70,7 +70,7 @@ fn asked(
                 name: "scene".into(),
                 from: Uid(1),
             }],
-        },
+        }),
         outputs: vec!["scene".into()],
         at: time,
         span: RenderSpan::Instant,

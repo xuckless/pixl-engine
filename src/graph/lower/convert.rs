@@ -351,10 +351,10 @@ fn extent_so_far(
     field: &str,
 ) -> Result<Rect, PixlError> {
     let request = RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: b.nodes_mut().clone(),
             outputs: Vec::new(),
-        },
+        }),
         outputs: Vec::new(),
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -2605,7 +2605,7 @@ pub fn lower_convert_request(
 pub fn render_convert_request(request: ConvertRequest) -> Result<ConvertGraphReport, PixlError> {
     let lowered = lower_convert_request(&request, Uid::derive(Uid(0), "convert"))?;
     let report = render(RenderRequest {
-        graph: lowered.graph,
+        graph: lowered.graph.into(),
         outputs: lowered.outputs,
         at: Time::ZERO,
         span: RenderSpan::Instant,

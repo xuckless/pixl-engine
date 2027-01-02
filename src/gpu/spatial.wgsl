@@ -10,13 +10,15 @@
 // p: [n, src, dst, w, h, down, hole, radius], then 2 radius + 1 weights.
 @compute @workgroup_size(256)
 fn plane_blur(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = pixel_index(gid, groups);
-    if (i >= p[0]) {
+    let t = pixel_index(gid, groups);
+    let w = p[3];
+    let pixel = block_pixel(t, w, vec2<u32>(32u, 8u));
+    let x = pixel.x;
+    let y = pixel.y;
+    if (t >= p[0] || x >= w || y >= p[4]) {
         return;
     }
-    let w = p[3];
-    let x = i % w;
-    let y = i / w;
+    let i = y * w + x;
     let radius = i32(p[7]);
     let hole = i32(p[6]);
     // The sample's place on its line, the line's length, and its first word.
@@ -80,15 +82,17 @@ fn picture_across(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wo
 
 @compute @workgroup_size(256)
 fn picture_down(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = pixel_index(gid, groups);
-    if (i >= p[0]) {
+    let t = pixel_index(gid, groups);
+    let w = p[2];
+    let pixel = block_pixel(t, w, vec2<u32>(32u, 8u));
+    if (t >= p[0] || pixel.x >= w || pixel.y >= p[3]) {
         return;
     }
-    let w = p[2];
     let h = i32(p[3]);
     let radius = i32(p[4]);
-    let at = i32(i / w);
-    let x = i % w;
+    let at = i32(pixel.y);
+    let x = pixel.x;
+    let i = pixel.y * w + x;
     let inside = at - radius >= 0 && at + radius < h;
     var sum = vec3<f32>(0.0, 0.0, 0.0);
     for (var j = -radius; j <= radius; j++) {

@@ -156,13 +156,15 @@ fn resize_tmp(ox: u32, sy: i32) -> vec4<f32> {
 
 @compute @workgroup_size(256)
 fn pass_y(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = thread_index(gid, groups);
-    if (i >= p[0]) {
+    let t = thread_index(gid, groups);
+    let d = out_desc();
+    let at = block_pixel(t, d.w, vec2<u32>(32u, 8u));
+    if (t >= p[0] || at.x >= d.w || at.y >= d.h) {
         return;
     }
-    let d = out_desc();
-    let ox = i % d.w;
-    let y = d.y + i32(i / d.w);
+    let i = at.y * d.w + at.x;
+    let ox = at.x;
+    let y = d.y + i32(at.y);
     let units = resize_units();
     let ch = units - resize_alpha_in();
     var v = vec4<f32>(0.0);

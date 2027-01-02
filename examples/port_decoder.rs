@@ -169,7 +169,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let mut ppm = format!("P6 {WIDTH} {} 255\n", HEIGHT * asked.len() as u32).into_bytes();
     for frame in asked {
         let report = render(RenderRequest {
-            graph: graph.clone(),
+            graph: graph.clone().into(),
             outputs: vec!["rgb".into()],
             at: Time {
                 ticks: frame,

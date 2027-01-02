@@ -131,7 +131,7 @@ fn graph(nodes: Vec<Node>, out: u64) -> Graph {
 
 fn request_at(graph: Graph, placement: Placement, at: Time) -> RenderRequest {
     RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".into()],
         at,
         span: RenderSpan::Instant,
@@ -3430,7 +3430,7 @@ fn a_kept_picture_is_moved_where_it_lies() {
     let Some(s) = open() else { return };
     let moved = |mut request: RenderRequest, from: Uid| {
         let Uid(from) = from;
-        request.graph.nodes.extend([
+        std::sync::Arc::make_mut(&mut request.graph).nodes.extend([
             node(
                 900,
                 NodeKind::Transform3(transform3::Transform3 {
@@ -3448,7 +3448,7 @@ fn a_kept_picture_is_moved_where_it_lies() {
                 &[("image", from as u64), ("transform", 900)],
             ),
         ]);
-        request.graph.outputs[0].from = Uid(901);
+        Arc::make_mut(&mut request.graph).outputs[0].from = Uid(901);
         request.roi = Some(Rect::new(0, 0, PW, PH));
         pixl_engine::graph::render(request).expect("renders")
     };
@@ -3491,7 +3491,8 @@ fn a_kept_picture_is_moved_where_it_lies() {
     let solid = json!({"Solid": {"rect": {"x": 0, "y": 0, "width": PW, "height": PH},
         "rgb": [0.0, 0.0, 0.0], "alpha": 1.0,
         "colour": {"headroom_nits": 203.0, "referred": "Display", "unbounded": true}}});
-    held.graph.nodes = vec![node(1, serde_json::from_value(solid).expect("a kind"), &[])];
+    Arc::make_mut(&mut held.graph).nodes =
+        vec![node(1, serde_json::from_value(solid).expect("a kind"), &[])];
     held.cache = Some(cache);
     held.placement = on(&s);
     let report = moved(held, Uid(1));
@@ -3541,7 +3542,7 @@ fn stamped_layers_are_the_placed_ones() {
         let mut alone = request(canvas);
         for k in 0..layers.len() as u64 {
             let name = format!("place{k}");
-            alone.graph.outputs.push(Output {
+            Arc::make_mut(&mut alone.graph).outputs.push(Output {
                 name: name.clone(),
                 from: Uid(u128::from(200 + k)),
             });
@@ -3739,7 +3740,7 @@ fn a_run_of_mixed_layers_is_the_layers_made_alone() {
     let mut alone = request(canvas);
     for uid in [200, 202, 205, 206, 300, 301, 302, 303, 304, 305] {
         let name = format!("alone{uid}");
-        alone.graph.outputs.push(Output {
+        Arc::make_mut(&mut alone.graph).outputs.push(Output {
             name: name.clone(),
             from: Uid(uid),
         });
@@ -4054,7 +4055,11 @@ fn a_blended_layer_moves_none_of_the_others() {
         mode: BlendMode::Normal,
         space: GradeSpace::LinearWorking,
     };
-    for node in req.graph.nodes.iter_mut().chain(&mut blended.graph.nodes) {
+    for node in Arc::make_mut(&mut req.graph)
+        .nodes
+        .iter_mut()
+        .chain(&mut Arc::make_mut(&mut blended.graph).nodes)
+    {
         if let NodeKind::Composite(c) = &*node.kind {
             let laid = composite::Composite {
                 blend: normal.clone(),
@@ -4075,12 +4080,12 @@ fn a_blended_layer_moves_none_of_the_others() {
         opacity: 0.5,
     });
     let under = blended.graph.outputs[0].from.0 as u64;
-    blended.graph.nodes.extend([
+    Arc::make_mut(&mut blended.graph).nodes.extend([
         path_rect(900),
         node(901, white, &[("geometry", 900)]),
         node(902, multiply, &[("under", under), ("over", 901)]),
     ]);
-    blended.graph.outputs[0].from = Uid(902);
+    Arc::make_mut(&mut blended.graph).outputs[0].from = Uid(902);
     let ((rgb, alpha, _), (with_rgb, with_alpha, _)) = (drawn(req), drawn(blended));
     for i in 0..(PW * PH) as usize {
         // `path_rect`'s own pixels.
@@ -4130,7 +4135,7 @@ fn a_run_of_paths_is_the_paths_made_alone() {
         let mut alone = request(canvas);
         for id in asked {
             let name = format!("node{id}");
-            alone.graph.outputs.push(Output {
+            Arc::make_mut(&mut alone.graph).outputs.push(Output {
                 name: name.clone(),
                 from: Uid(u128::from(id)),
             });
@@ -4183,7 +4188,10 @@ fn a_run_of_paths_uploads_only_what_moved() {
                 at[0] += by;
             }
         }
-        let moved = req.graph.nodes.iter_mut().find(|n| n.uid == Uid(101));
+        let moved = Arc::make_mut(&mut req.graph)
+            .nodes
+            .iter_mut()
+            .find(|n| n.uid == Uid(101));
         moved.expect("path 101").kind =
             NodeKind::PathLiteral(path_literal::PathLiteral { path }).into();
         req.cache = cache.cloned();
@@ -6145,10 +6153,12 @@ fn cases_retouch(session: &Arc<GpuSession>) -> Vec<(String, RenderRequest)> {
         ],
     )
     .map(|(name, mut req)| {
-        req.graph.outputs.push(Output {
-            name: "source".into(),
-            from: Uid(1),
-        });
+        std::sync::Arc::make_mut(&mut req.graph)
+            .outputs
+            .push(Output {
+                name: "source".into(),
+                from: Uid(1),
+            });
         req.outputs.push("source".into());
         (name, req)
     });

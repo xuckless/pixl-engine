@@ -88,7 +88,7 @@ impl GraphView {
     pub fn new(graph: &Graph, resources: &Resources) -> GraphView {
         GraphView {
             request: RenderRequest {
-                graph: graph.clone(),
+                graph: graph.clone().into(),
                 outputs: Vec::new(),
                 at: Time::ZERO,
                 span: RenderSpan::Instant,
@@ -130,7 +130,7 @@ impl GraphView {
         )?;
         let r = &self.request;
         let report = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec![NAME.to_string()],
             at,
             span: r.span,
@@ -244,7 +244,7 @@ pub fn hit_test_exact(
             }],
         )?;
         let report = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["hit".to_string()],
             at,
             span: RenderSpan::Instant,

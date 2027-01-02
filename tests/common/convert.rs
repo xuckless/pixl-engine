@@ -541,7 +541,7 @@ pub fn harness_raw_noise(request: RawNoiseRequest) -> Result<RawNoiseReport, Pix
     let limits = request.limits;
     let cancel = request.cancel.clone();
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["noise".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

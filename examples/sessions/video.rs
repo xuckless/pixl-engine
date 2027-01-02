@@ -63,6 +63,7 @@ fn lowered<S: FrameProvider + FrameSource + 'static>(
 /// `graph` played, a frame a step.
 fn playing(mut host: Host, graph: Graph) -> Ready {
     let cache = host.cache.clone();
+    let graph = host.held(graph);
     Ready {
         step: Box::new(move |i| host.frame(&graph, played(i), None)),
         cache: Some(cache),
@@ -136,10 +137,11 @@ fn graded_frames(mut host: Host, size: [u32; 2]) -> Res<Ready> {
         inputs,
     });
     let cache = host.cache.clone();
+    let mut graph = host.held(graph);
     Ok(Ready {
         step: Box::new(move |i| {
             let moved = set(grade, path, json!(from + 40.0 * by * place(i)));
-            graph = apply_edits(&graph, &[moved])?.0;
+            edit_graph(Arc::make_mut(&mut graph), &[moved])?;
             host.frame(&graph, played(i), None)
         }),
         cache: Some(cache),

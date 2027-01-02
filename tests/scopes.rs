@@ -86,13 +86,13 @@ fn run_measure(
         }],
     });
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "measure".into(),
                 from: node,
             }],
-        },
+        }),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

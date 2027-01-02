@@ -611,7 +611,7 @@ fn lateral_ca_with(
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -930,13 +930,13 @@ fn raw_lateral_ca(
         }],
     });
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "analysis".into(),
                 from: analysis,
             }],
-        },
+        }),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1027,7 +1027,7 @@ fn camera_lens_refusal() -> Result<(), PixlError> {
         }],
     };
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1202,7 +1202,7 @@ fn scene_camera_to_working(file: &str, resolution: RawResolution) -> [[f32; 3]; 
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

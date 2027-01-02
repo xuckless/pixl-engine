@@ -75,13 +75,13 @@ fn rgb(
     roi: Option<Rect>,
 ) -> Result<Vec<f32>, PixlError> {
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "out".into(),
                 from: Uid(out.into()),
             }],
-        },
+        }),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

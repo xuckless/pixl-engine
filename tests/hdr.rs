@@ -236,7 +236,7 @@ fn decode_linear_as(input: InputFormat, bytes: &[u8], colour: SourceColour) -> V
     let mut res = Resources::empty();
     res.files.insert("source".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -482,7 +482,7 @@ fn sdr_reference_linear() -> Vec<f32> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -798,7 +798,7 @@ fn linear_expansion_places_white_where_it_is_told() {
             }),
         );
         let report = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["expanded".into(), "held".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,
@@ -2995,13 +2995,13 @@ fn the_display_tone_map_is_bt2390_from_the_stated_peak() {
         }),
     );
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![node(1, source, &[]), node(2, map, &[1])],
             outputs: vec![Output {
                 name: "image".into(),
                 from: Uid(2),
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

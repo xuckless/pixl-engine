@@ -237,7 +237,7 @@ fn render_encoded_f32(
         }),
     );
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

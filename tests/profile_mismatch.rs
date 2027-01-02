@@ -149,7 +149,7 @@ fn decode_then(
     let src = Uid(1);
     let next = Uid(2);
     render(RenderRequest {
-        graph: Graph {
+        graph: std::sync::Arc::new(Graph {
             nodes: vec![
                 Node {
                     uid: src,
@@ -180,7 +180,7 @@ fn decode_then(
                 name: name.into(),
                 from: next,
             }],
-        },
+        }),
         outputs: vec![name.into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

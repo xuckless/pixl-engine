@@ -221,7 +221,7 @@ fn graph(case: &Case) -> Graph {
 
 fn try_render(g: &Graph, roi: Option<Rect>, threads: Threads) -> Result<RenderReport, PixlError> {
     render(RenderRequest {
-        graph: g.clone(),
+        graph: g.clone().into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

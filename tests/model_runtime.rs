@@ -712,7 +712,7 @@ fn analysed_on<T: Send + Sync + 'static>(
         from: Uid(1),
     };
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![
                 node(1, source, Vec::new()),
                 node(
@@ -725,7 +725,7 @@ fn analysed_on<T: Send + Sync + 'static>(
                 name: "report".into(),
                 from: Uid(2),
             }],
-        },
+        }),
         outputs: vec!["report".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

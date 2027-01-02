@@ -129,7 +129,7 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
     let mut files = HashMap::new();
     files.insert("src".to_string(), Arc::new(bytes.to_vec()));
     let report = pixl_engine::graph::render::render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

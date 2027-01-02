@@ -120,7 +120,7 @@ fn segment_path(
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

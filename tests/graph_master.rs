@@ -149,7 +149,7 @@ fn timeline(pictures: &[[f64; WIDTH as usize]]) -> (Timeline, Resources) {
 /// The `"image"` output's colour samples at `at`.
 fn frame(graph: &Graph, resources: &Resources, at: Time) -> Vec<f32> {
     let report = render(RenderRequest {
-        graph: graph.clone(),
+        graph: graph.clone().into(),
         outputs: vec!["image".into()],
         at,
         span: RenderSpan::Instant,

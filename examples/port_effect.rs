@@ -190,7 +190,7 @@ fn picture(roi: Option<Rect>) -> Result<Arc<ImageValue>, Box<dyn Error>> {
     };
     let fringe: Arc<dyn PluginOp> = Arc::new(Fringe);
     let report = render(RenderRequest {
-        graph: graph(),
+        graph: graph().into(),
         outputs: vec!["picture".into()],
         at: Time {
             ticks: 1,

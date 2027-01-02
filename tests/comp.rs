@@ -142,7 +142,7 @@ fn rendered(
         shadows: None,
     };
     let report = render(RenderRequest {
-        graph: graph_from_comp_with(comp, library, Uid(0), &options)?,
+        graph: graph_from_comp_with(comp, library, Uid(0), &options)?.into(),
         outputs: vec!["image".into()],
         at,
         span: RenderSpan::Instant,
@@ -710,10 +710,10 @@ fn a_picture_is_made_where_it_has_paint() {
             }
             let report = render(RenderRequest {
                 outputs: outputs.iter().map(|o| o.name.clone()).collect(),
-                graph: Graph {
+                graph: std::sync::Arc::new(Graph {
                     nodes: nodes.clone(),
                     outputs,
-                },
+                }),
                 at: Time::ZERO,
                 span: RenderSpan::Instant,
                 roi: None,
@@ -814,7 +814,7 @@ fn options(camera: Option<Camera>) -> CompOptions {
 
 fn through(comp: &Comp, options: &CompOptions, at: Time) -> Result<Arc<ImageValue>, PixlError> {
     let report = render(RenderRequest {
-        graph: graph_from_comp_with(comp, &CompLibrary::empty(), Uid(0), options)?,
+        graph: graph_from_comp_with(comp, &CompLibrary::empty(), Uid(0), options)?.into(),
         outputs: vec!["image".into()],
         at,
         span: RenderSpan::Instant,

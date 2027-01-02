@@ -245,7 +245,7 @@ fn run_graph(
 ) -> (Vec<f32>, Rect) {
     let graph = graph_of(colour, space, ops, sink);
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -603,7 +603,7 @@ fn an_onnx_analysis_without_the_model_runtime_is_not_implemented() {
             }],
         };
         let result = render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,
@@ -941,12 +941,12 @@ fn a_rewritten_cube_is_not_answered_from_the_cache() {
     let run = |table: &str| {
         std::fs::write(&path, format!("LUT_1D_SIZE 2\n{table}")).unwrap();
         let report = render(RenderRequest {
-            graph: graph_of(
+            graph: std::sync::Arc::new(graph_of(
                 PixelColour::WorkingLinear { peak_nits: 203.0 },
                 srgb_stage(),
                 ops.clone(),
                 None,
-            ),
+            )),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

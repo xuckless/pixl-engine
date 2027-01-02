@@ -65,7 +65,7 @@ fn render_graph(
     resources: Resources,
 ) -> Result<RenderReport, PixlError> {
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs,
         at: Time::ZERO,
         span: RenderSpan::Instant,

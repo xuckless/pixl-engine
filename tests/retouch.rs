@@ -2001,7 +2001,7 @@ fn suggest(png: Vec<u8>, score: HealSourceScore, threads: u32) -> HealSourceRepo
         }],
     };
     let report = pixl_engine::graph::render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -2761,7 +2761,7 @@ fn a_retouch_beside_another_reader_of_its_source_is_the_straight_render() {
             .files
             .insert("src".into(), Arc::new(textured(300, 200)));
         let report = pixl_engine::graph::render(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: outputs.iter().map(|(n, _)| (*n).to_string()).collect(),
             at: Time::ZERO,
             span: RenderSpan::Instant,
@@ -2860,13 +2860,13 @@ fn a_retouch_with_a_cache_redoes_only_what_changed() {
         let mut resources = Resources::empty();
         resources.pixels.insert("px".into(), Arc::clone(&pixels));
         let report = pixl_engine::graph::render(RenderRequest {
-            graph: Graph {
+            graph: Arc::new(Graph {
                 nodes: vec![node(1, source, Vec::new()), node(2, retouch, vec![image])],
                 outputs: vec![Output {
                     name: "out".into(),
                     from: Uid(2),
                 }],
-            },
+            }),
             outputs: vec!["out".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

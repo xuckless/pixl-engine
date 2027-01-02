@@ -190,7 +190,7 @@ fn encoded(
     pixels: std::collections::HashMap<String, std::sync::Arc<CallerPixels>>,
 ) -> Vec<u8> {
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

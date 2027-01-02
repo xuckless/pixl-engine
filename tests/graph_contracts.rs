@@ -403,13 +403,13 @@ fn request_of(
     limits: Option<Limits>,
 ) -> RenderRequest {
     RenderRequest {
-        graph: Graph {
+        graph: std::sync::Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "out".into(),
                 from: Uid(out),
             }],
-        },
+        }),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

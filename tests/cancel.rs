@@ -281,7 +281,7 @@ fn a_token_cancelled_before_the_call_stops_it_before_a_byte_is_read() {
 
     // A measurement graph's source node is never evaluated either.
     let report = render(RenderRequest {
-        graph: measure_graph(),
+        graph: measure_graph().into(),
         outputs: vec!["measure".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

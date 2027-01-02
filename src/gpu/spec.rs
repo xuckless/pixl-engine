@@ -299,6 +299,25 @@ impl Template {
     }
 }
 
+impl Template {
+    /// The sides of the blocks of pixels the entry point takes, a workgroup
+    /// each; `None` for rows.
+    pub(crate) fn block(self, entry: &str) -> Option<[u32; 2]> {
+        match self {
+            Template::Gather => Some(super::SQUARE),
+            Template::Separable | Template::Resize => (entry == "pass_y").then_some(super::UPRIGHT),
+            Template::Grade
+            | Template::Pointwise
+            | Template::Composite
+            | Template::Reduce
+            | Template::Stamps
+            | Template::Paths
+            | Template::Runs
+            | Template::Mosaic => None,
+        }
+    }
+}
+
 /// The bar a kernel's output is held to against the CPU oracle; the
 /// numbers are [`TOLERANCES`]'s row. Ordered from strict to loose: a
 /// graph's budget is its loosest node's.

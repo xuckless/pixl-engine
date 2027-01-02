@@ -103,7 +103,7 @@ fn resources() -> Resources {
 
 fn made(graph: Graph, output: &str, span: RenderSpan, resources: Resources) -> Value {
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec![output.into()],
         at: Time::ZERO,
         span,

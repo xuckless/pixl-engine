@@ -147,7 +147,7 @@ fn display_p3_icc() -> &'static [u8] {
             }),
         );
         let report = render_graph(RenderRequest {
-            graph,
+            graph: graph.into(),
             outputs: vec!["file".into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,
@@ -192,7 +192,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
     let mut res = Resources::empty();
     res.files.insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render_graph(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -401,7 +401,7 @@ fn try_render(
     res.files.insert("src".into(), Arc::new(tiff.to_vec()));
     let roi = region.map(|r| Rect::new(i64::from(r.x), i64::from(r.y), r.width, r.height));
     let report = render_graph(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

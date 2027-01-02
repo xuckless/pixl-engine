@@ -64,13 +64,13 @@ fn made(
         .collect();
     nodes.push(node(100, kind, &inputs));
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "out".into(),
                 from: Uid(100),
             }],
-        },
+        }),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

@@ -43,13 +43,13 @@ fn request(
     limits: Option<Limits>,
 ) -> RenderRequest {
     RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: nodes.to_vec(),
             outputs: vec![Output {
                 name: "image".into(),
                 from: Uid(of.into()),
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -1875,10 +1875,12 @@ fn a_moved_shape_is_made_where_it_has_paint() {
                 if whole {
                     for &uid in &drawn {
                         let name = format!("whole{uid}");
-                        req.graph.outputs.push(Output {
-                            name: name.clone(),
-                            from: Uid(uid.into()),
-                        });
+                        std::sync::Arc::make_mut(&mut req.graph)
+                            .outputs
+                            .push(Output {
+                                name: name.clone(),
+                                from: Uid(uid.into()),
+                            });
                         req.outputs.push(name);
                     }
                 }

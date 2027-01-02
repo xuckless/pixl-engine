@@ -192,7 +192,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let mut resources = Resources::empty();
     placed.supply(&mut resources);
     let report = render(RenderRequest {
-        graph: edited,
+        graph: edited.into(),
         outputs: vec!["rgb".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

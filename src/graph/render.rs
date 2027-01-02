@@ -216,8 +216,9 @@ pub enum RenderSpan {
 
 /// One render: a graph, the outputs wanted, when, where and under what limits.
 pub struct RenderRequest {
-    /// The nodes and named outputs.
-    pub graph: Graph,
+    /// The nodes and named outputs, shared with the caller: a render copies
+    /// none of it.
+    pub graph: Arc<Graph>,
     /// Names from `graph.outputs`, made together (one plan, shared work).
     pub outputs: Vec<String>,
     /// The time to render, in seconds.
@@ -304,13 +305,13 @@ pub struct RenderReport {
 /// the one pass. One in `cpu_nodes`, pinned in `cache`, or with curves of its
 /// own, stays a node. One not valid is refused as the CPU render refuses it.
 fn inline(
-    graph: &mut Graph,
+    shared: &mut Arc<Graph>,
     cpu_nodes: &[Uid],
     cache: Option<&RenderCache>,
 ) -> Result<(), PixlError> {
     // Each group's nodes go after the last, so one walk meets those nested.
     let mut i = 0;
-    while let Some(n) = graph.nodes.get(i) {
+    while let Some(n) = shared.nodes.get(i) {
         let uid = n.uid;
         let NodeKind::Subgraph(sub) = &*n.kind else {
             i += 1;
@@ -326,6 +327,7 @@ fn inline(
         let field = format!("nodes[{uid}]");
         sub.validate().map_err(|e| super::under(e, &field))?;
         let (inner, result) = instance_nodes(n).map_err(|e| super::under(e, &field))?;
+        let graph = Arc::make_mut(shared);
         graph.nodes.remove(i);
         graph.nodes.extend(inner);
         // What read the group reads what it made. A group wired to itself is
@@ -477,7 +479,7 @@ mod tests {
             }],
             outputs: Vec::new(),
         };
-        let mut twice = outer(vec![hole(1), hole(2)]);
+        let mut twice = Arc::new(outer(vec![hole(1), hole(2)]));
         let e = inline(&mut twice, &[], None).expect_err("two inputs named a");
         assert!(
             matches!(&e, PixlError::InvalidRequest { field, .. } if field == &format!("nodes[{}].graph", Uid(9))),
@@ -485,7 +487,7 @@ mod tests {
         );
         let cache = RenderCache::new(0);
         cache.pin(Uid(9), Value::Scalar(1.0));
-        let once = outer(vec![hole(1)]);
+        let once = Arc::new(outer(vec![hole(1)]));
         let mut kept = once.clone();
         assert!(inline(&mut kept, &[], Some(&cache)).is_ok());
         assert_eq!(kept, once);
@@ -558,9 +560,9 @@ mod tests {
             let edits = detach_instance(&want, uid).expect("detached");
             want = apply_edits(&want, &edits).expect("applied").0;
         }
-        let mut got = outer;
+        let mut got = Arc::new(outer);
         inline(&mut got, &[], None).expect("inlined");
-        assert_eq!(got, want);
+        assert_eq!(*got, want);
     }
 
     #[test]
@@ -608,7 +610,7 @@ mod tests {
 
         fn plane_bits(threads: Threads) -> Vec<u32> {
             let report = render(RenderRequest {
-                graph: graph(),
+                graph: graph().into(),
                 outputs: vec!["plane".into()],
                 at: Time::ZERO,
                 span: RenderSpan::Instant,

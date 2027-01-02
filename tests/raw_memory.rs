@@ -370,7 +370,7 @@ fn render_case(data: Arc<Vec<u8>>, mode: &RawMode) -> (u32, u32) {
     let mut files = HashMap::new();
     files.insert("src".to_string(), data);
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

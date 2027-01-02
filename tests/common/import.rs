@@ -14,7 +14,7 @@ pub fn picture(graph: Graph, resources: Resources, at: Time) -> Arc<ImageValue> 
 
 pub fn output(name: &str, graph: Graph, resources: Resources, at: Time) -> Arc<ImageValue> {
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec![name.into()],
         at,
         span: RenderSpan::Instant,

@@ -281,7 +281,7 @@ fn prompt_embedding(r: PromptEmbeddingRequest) -> Result<Arc<PromptEmbedding>, P
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

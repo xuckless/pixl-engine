@@ -316,7 +316,7 @@ fn segment(r: SegmentRequest) -> Result<SegmentReport, PixlError> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -413,7 +413,7 @@ fn faces(r: FaceRequest) -> Result<FaceReport, PixlError> {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

@@ -26,8 +26,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
     let k = t / 1024u;
     let tile = p[tiles_at + k];
     let across = (d.w + 31u) / 32u;
-    let px = (tile % across) * 32u + t % 32u;
-    let py = (tile / across) * 32u + (t / 32u) % 32u;
+    let here = block_pixel(t % 1024u, 32u, vec2<u32>(16u, 16u));
+    let px = (tile % across) * 32u + here.x;
+    let py = (tile / across) * 32u + here.y;
     if (px >= d.w || py >= d.h) {
         return;
     }

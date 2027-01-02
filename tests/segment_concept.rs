@@ -283,7 +283,7 @@ fn prompt_embedding(r: PromptEmbeddingRequest) -> Result<Arc<PromptEmbedding>, P
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["analysis".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -412,7 +412,7 @@ fn segment_prompt(r: PromptSegmentRequest) -> Result<PromptSegmentReport, PixlEr
         Arc::new(EmbeddingPlugin(embedding)) as Arc<dyn PluginOp>,
     );
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["result".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

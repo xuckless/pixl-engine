@@ -353,7 +353,7 @@ fn decode_graph(
 ) -> Result<Arc<pixl_engine::graph::ImageValue>, PixlError> {
     let uid = Uid(1);
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![Node {
                 uid,
                 name: "source".into(),
@@ -372,7 +372,7 @@ fn decode_graph(
                 name: "image".into(),
                 from: uid,
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -396,7 +396,7 @@ fn decode_png_embedded(png: &[u8], threads: u32) -> Result<Vec<f32>, PixlError> 
     resources.files.insert("src".into(), Arc::new(png.to_vec()));
     let src = Uid(1);
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![Node {
                 uid: src,
                 name: "source".into(),
@@ -415,7 +415,7 @@ fn decode_png_embedded(png: &[u8], threads: u32) -> Result<Vec<f32>, PixlError> 
                 name: "image".into(),
                 from: src,
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -621,7 +621,7 @@ fn probe_path(path: &Path) -> Result<SourceInfo, PixlError> {
 fn meta_of_path(path: &str, input: InputFormat) -> Result<Meta, PixlError> {
     let uid = Uid(1);
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes: vec![Node {
                 uid,
                 name: "meta".into(),
@@ -637,7 +637,7 @@ fn meta_of_path(path: &str, input: InputFormat) -> Result<Meta, PixlError> {
                 name: "meta".into(),
                 from: uid,
             }],
-        },
+        }),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

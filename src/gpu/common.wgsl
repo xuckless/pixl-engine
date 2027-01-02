@@ -490,6 +490,16 @@ fn i96_add(a: vec3<u32>, b: vec3<u32>) -> vec3<u32> {
 // sum is the low two limbs of a 96-bit one.
 var<workgroup> stretch: array<vec3<u32>, 256>;
 
+// The pixel of thread `t` over rows of `w` in blocks of `sides`, a workgroup
+// of 256 each (`blocked`, which counts them); past the picture for a thread
+// that has none.
+fn block_pixel(t: u32, w: u32, sides: vec2<u32>) -> vec2<u32> {
+    let across = (w + sides.x - 1u) / sides.x;
+    let block = t / 256u;
+    let k = t % 256u;
+    return vec2<u32>(block % across, block / across) * sides + vec2<u32>(k % sides.x, k / sides.x);
+}
+
 // `stretch[j]` becomes the sum of `stretch[0..=j]`, by sixteens: sixteen
 // threads sum a block each, one sums the blocks' totals, then each thread
 // adds the total of the blocks before its own. Every thread of the group

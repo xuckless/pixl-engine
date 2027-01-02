@@ -105,13 +105,13 @@ fn picture(nodes: Vec<Node>, at: Time, roi: Rect, threads: u32) -> (Vec<f32>, Ve
 fn value(nodes: Vec<Node>, at: Time, roi: Rect, threads: u32) -> Value {
     let from = nodes[nodes.len() - 1].uid;
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "image".into(),
                 from,
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at,
         span: RenderSpan::Instant,
@@ -788,7 +788,7 @@ fn shown(
         }
     }
     let report = render(RenderRequest {
-        graph: graph.clone(),
+        graph: graph.clone().into(),
         outputs: vec!["image".into()],
         at,
         span: RenderSpan::Instant,
@@ -1342,7 +1342,7 @@ fn a_track_under_an_opaque_one_is_not_decoded() {
             });
             let tl = timeline(tracks.collect());
             let report = render(RenderRequest {
-                graph: graph_from_timeline(&tl, Uid(0)).unwrap(),
+                graph: graph_from_timeline(&tl, Uid(0)).unwrap().into(),
                 outputs: vec!["image".into()],
                 at,
                 span: RenderSpan::Instant,

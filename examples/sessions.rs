@@ -89,7 +89,7 @@ use pixl_engine::graph::nodes::pixel_source::{
 use pixl_engine::graph::{
     Edit, FastPath, Frame, FrameProvider, GpuTarget, Graph, Input, Node, NodeDevice, NodeKind,
     NodeReport, Output, Placement, Rect, RenderCache, RenderReport, RenderRequest, RenderSpan,
-    Resources, Uid, Value, apply_edits, render,
+    Resources, Uid, Value, apply_edits, edit_graph, render,
 };
 use pixl_engine::pixl_audio::{
     Config, Edge, Event, EventKind, LoopRange, Patch, PatchNode, Pcm, Program, Runtime, Samples,
@@ -544,7 +544,7 @@ impl Host {
     /// Render `outputs`, those in `left` staying on the device.
     fn render(
         &mut self,
-        graph: &Graph,
+        graph: &Arc<Graph>,
         outputs: &[String],
         at: Time,
         roi: Option<Rect>,
@@ -594,20 +594,21 @@ impl Host {
         }
     }
 
+    /// `graph` as every frame of a session is handed it, its output as a
+    /// window's bytes where the mode asks for them.
+    fn held(&self, graph: Graph) -> Arc<Graph> {
+        Arc::new(match self.mode {
+            Mode::Bytes => eight_bits(graph),
+            Mode::Cpu | Mode::Gpu | Mode::Read => graph,
+        })
+    }
+
     /// The frame's output, `out`, left on the device or not as the mode says.
-    fn frame(&mut self, graph: &Graph, at: Time, roi: Option<Rect>) -> Res<Vec<NodeReport>> {
+    fn frame(&mut self, graph: &Arc<Graph>, at: Time, roi: Option<Rect>) -> Res<Vec<NodeReport>> {
         let out = ["out".to_string()];
         let left: &[String] = match self.mode {
             Mode::Gpu => &out,
             Mode::Cpu | Mode::Read | Mode::Bytes => &[],
-        };
-        let packed;
-        let graph = match self.mode {
-            Mode::Bytes => {
-                packed = eight_bits(graph);
-                &packed
-            }
-            Mode::Cpu | Mode::Gpu | Mode::Read => graph,
         };
         let nodes = self.render(graph, &out, at, roi, left)?.nodes;
         if !nodes.is_empty() && nodes.iter().all(|n| n.cache_hit) {
@@ -621,9 +622,8 @@ impl Host {
 }
 
 /// `graph` with its output as a window's 8-bit sRGB pixels.
-fn eight_bits(graph: &Graph) -> Graph {
+fn eight_bits(mut graph: Graph) -> Graph {
     const PACK: Uid = Uid(u128::MAX);
-    let mut graph = graph.clone();
     for out in &mut graph.outputs {
         let from = std::mem::replace(&mut out.from, PACK);
         graph.nodes.push(Node {
@@ -689,8 +689,9 @@ fn slider(uid: Uid, path: &'static str, from: f64, step: f64) -> Change {
     }))
 }
 
-fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
+fn frames(mut host: Host, graph: Graph, change: Change) -> Res<Ready> {
     let cache = host.cache.clone();
+    let mut graph = host.held(graph);
     let step: Step = match change {
         Change::Inputs => {
             let read = |uid: Uid| {
@@ -709,7 +710,8 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
             if !sources.is_empty() {
                 let names: Vec<String> = sources.iter().map(Uid::to_string).collect();
                 let mut with = graph.clone();
-                with.outputs
+                Arc::make_mut(&mut with)
+                    .outputs
                     .extend(sources.iter().zip(&names).map(|(uid, name)| Output {
                         name: name.clone(),
                         from: *uid,
@@ -730,7 +732,7 @@ fn frames(mut host: Host, mut graph: Graph, change: Change) -> Res<Ready> {
             })
         }
         Change::Edits(edits) => Box::new(move |i| {
-            graph = apply_edits(&graph, &edits(i))?.0;
+            edit_graph(Arc::make_mut(&mut graph), &edits(i))?;
             let roi = host.roi;
             host.frame(&graph, Time::ZERO, roi)
         }),
@@ -1013,7 +1015,7 @@ fn raw_frames(
     ];
     let graph = nodes(json!(rows))?;
     let names = ["out".to_string()];
-    let developed = host.render(&graph, &names, Time::ZERO, None, &names)?;
+    let developed = host.render(&Arc::new(graph), &names, Time::ZERO, None, &names)?;
     let Some((_, Value::Image(image))) = developed.outputs.first() else {
         return Err(PixlError::invalid("raw", "the develop made no picture"));
     };
@@ -1118,6 +1120,7 @@ fn brush_frames(mut host: Host) -> Res<Ready> {
         Some(session) => LiveDevice::Gpu(session.clone()),
     };
     let threads = Threads::Scoped(host.threads);
+    let graph = host.held(graph);
     let mut stroke = LiveStroke::begin(LiveBrush::Paint(paint), 0.4, 0.8, &device, None, &threads)?;
     let cache = host.cache.clone();
     let step: Step = Box::new(move |i| {
@@ -1435,6 +1438,7 @@ fn timeline_frames(mut host: Host) -> Res<Ready> {
         audio_tracks: Vec::new(),
     };
     let graph = out_of(graph_from_timeline(&timeline, Uid(0))?, "image");
+    let graph = host.held(graph);
     // From 0.5 s, where the first fade begins, and round again at 2 s, where
     // the last clip ends.
     let cache = host.cache.clone();
@@ -2533,7 +2537,7 @@ fn encoded(encode: Json) -> Res<Graph> {
 /// The file made once, then decoded each frame.
 fn decode_frames(mut host: Host, input: &str, encode: Json) -> Res<Ready> {
     let names = ["out".to_string()];
-    let report = host.render(&encoded(encode)?, &names, Time::ZERO, None, &[])?;
+    let report = host.render(&Arc::new(encoded(encode)?), &names, Time::ZERO, None, &[])?;
     let Some((_, Value::Encoded(file))) = report.outputs.into_iter().next() else {
         return Err(PixlError::invalid("encode", "no file was made"));
     };

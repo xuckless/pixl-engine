@@ -261,7 +261,7 @@ fn render_validation(
     resources: Resources,
 ) -> Result<RenderReport, PixlError> {
     render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec![out.into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

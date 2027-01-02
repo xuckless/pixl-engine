@@ -109,12 +109,21 @@ pub enum Edit {
 /// not checked as a graph (a render does that); an edit that cannot apply
 /// is refused by `edits[i]…`.
 pub fn apply_edits(graph: &Graph, edits: &[Edit]) -> Result<(Graph, Vec<Edit>), PixlError> {
-    let mut g = graph.clone();
+    let mut next = graph.clone();
+    let undo = edit_graph(&mut next, edits)?;
+    Ok((next, undo))
+}
+
+/// [`apply_edits`] on the caller's own graph, which a large one is copied
+/// less for: only what an edit changes. A graph behind an `Arc` a render was
+/// given is the caller's alone again once that render is done
+/// (`Arc::make_mut`). A refused list leaves `graph` as it was.
+pub fn edit_graph(graph: &mut Graph, edits: &[Edit]) -> Result<Vec<Edit>, PixlError> {
     let mut undo: Vec<Vec<Edit>> = Vec::with_capacity(edits.len());
     // Where each node stood before the first edit, for a list that would walk
     // the graph many times over.
     let places: HashMap<Uid, usize> = match edits.len() > MANY {
-        true => g
+        true => graph
             .nodes
             .iter()
             .enumerate()
@@ -123,9 +132,17 @@ pub fn apply_edits(graph: &Graph, edits: &[Edit]) -> Result<(Graph, Vec<Edit>), 
         false => HashMap::new(),
     };
     for (i, e) in edits.iter().enumerate() {
-        undo.push(apply(&mut g, &places, e, &format!("edits[{i}]"))?);
+        match apply(graph, &places, e, &format!("edits[{i}]")) {
+            Ok(back) => undo.push(back),
+            Err(refusal) => {
+                for e in undo.iter().rev().flatten() {
+                    apply(graph, &places, e, "edits")?;
+                }
+                return Err(refusal);
+            }
+        }
     }
-    Ok((g, undo.into_iter().rev().flatten().collect()))
+    Ok(undo.into_iter().rev().flatten().collect())
 }
 
 /// The edits from which looking every node up once costs less than a walk for
@@ -416,5 +433,11 @@ mod tests {
         let (all, undo) = apply_edits(&graph, &edits).expect("every edit");
         assert!(all == one_by_one);
         assert!(apply_edits(&all, &undo).expect("undone").0 == graph);
+
+        let mut own = graph.clone();
+        let refused = Edit::TakeNode { uid: Uid(999) };
+        let list: Vec<Edit> = edits.iter().cloned().chain([refused]).collect();
+        assert!(edit_graph(&mut own, &list).is_err());
+        assert!(own == graph, "a refused list changes nothing");
     }
 }

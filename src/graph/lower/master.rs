@@ -335,7 +335,7 @@ pub fn measure_light(pass: LightPass) -> Result<LightLevel, PixlError> {
     let (mut max_cll, mut max_fall) = (0f32, 0f32);
     for at in pass.times {
         let report = render(RenderRequest {
-            graph: graph.clone(),
+            graph: graph.clone().into(),
             outputs: vec![pass.output.clone()],
             at,
             span: RenderSpan::Instant,

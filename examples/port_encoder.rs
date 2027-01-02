@@ -167,7 +167,7 @@ pub fn run(dir: &Path) -> Result<String, Box<dyn Error>> {
     let mut audio = Vec::new();
     for i in 0..FRAMES {
         let report = render(RenderRequest {
-            graph: graph.clone(),
+            graph: graph.clone().into(),
             outputs: vec!["frame".into(), "sound".into()],
             at: Time {
                 ticks: i,

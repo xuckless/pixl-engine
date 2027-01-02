@@ -155,7 +155,7 @@ fn decode_engine(input: InputFormat, bytes: &[u8]) -> Image {
     let mut files = HashMap::new();
     files.insert("src".to_string(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -309,7 +309,7 @@ fn resources(l: &LoweredConvert) -> Resources {
 
 fn render_image(s: &Setup, roi: Option<Rect>, threads: u32) -> RenderReport {
     render(RenderRequest {
-        graph: s.lowered.graph.clone(),
+        graph: s.lowered.graph.clone().into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

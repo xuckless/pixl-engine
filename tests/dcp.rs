@@ -283,7 +283,7 @@ fn decode_file(input: InputFormat, bytes: Vec<u8>) -> (u32, u32, Vec<f32>) {
         }],
     };
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

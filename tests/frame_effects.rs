@@ -81,13 +81,13 @@ fn red(
     }
     nodes.push(node(3, effect, &inputs));
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "image".into(),
                 from: Uid(3),
             }],
-        },
+        }),
         outputs: vec!["image".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

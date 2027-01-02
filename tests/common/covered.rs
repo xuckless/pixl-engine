@@ -77,13 +77,13 @@ pub fn drawn(
     cache: Option<std::sync::Arc<RenderCache>>,
 ) -> (Value, Vec<u32>, Vec<NodeReport>) {
     let report = render(RenderRequest {
-        graph: Graph {
+        graph: std::sync::Arc::new(Graph {
             nodes,
             outputs: vec![Output {
                 name: "out".into(),
                 from: Uid(out),
             }],
-        },
+        }),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

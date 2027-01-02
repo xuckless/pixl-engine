@@ -712,7 +712,7 @@ fn the_fuzz_targets_graph_renders() {
         serde_json::from_str(include_str!("../../fuzz/fuzz_targets/web_font_graph.json")).unwrap();
     for output in ["outlines", "colour"] {
         render(RenderRequest {
-            graph: graph.clone(),
+            graph: graph.clone().into(),
             outputs: vec![output.into()],
             at: crate::time::Time::ZERO,
             span: RenderSpan::Instant,

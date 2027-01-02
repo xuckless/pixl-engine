@@ -46,7 +46,7 @@ fn resources() -> Resources {
 
 fn request(graph: Graph, roi: Option<Rect>, cache: Option<Arc<RenderCache>>) -> RenderRequest {
     RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["out".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

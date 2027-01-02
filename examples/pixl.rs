@@ -316,13 +316,13 @@ impl GraphBuilder {
         plugins: HashMap<String, Arc<dyn PluginOp>>,
     ) -> Result<RenderReport, PixlError> {
         render(RenderRequest {
-            graph: Graph {
+            graph: Arc::new(Graph {
                 nodes: self.nodes,
                 outputs: vec![Output {
                     name: out_name.into(),
                     from: out_uid,
                 }],
-            },
+            }),
             outputs: vec![out_name.into()],
             at: Time::ZERO,
             span: RenderSpan::Instant,

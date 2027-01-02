@@ -196,7 +196,7 @@ fn encoded(img: &Image, encode: &Encode) -> Vec<u8> {
         }),
     );
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["file".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
@@ -336,7 +336,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,

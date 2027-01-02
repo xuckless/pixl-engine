@@ -12,7 +12,9 @@ use super::dehaze::{self, box_mean, guided};
 use super::effects::Tones;
 use super::kernels::GpuCx;
 use super::plan::{COUNTED, Place, Planner, primary_fields};
-use super::{Kernel, Read, Scratchpad, Step, Then, read_held, tone_words, with_count};
+use super::{
+    Kernel, Read, Scratchpad, Step, Then, UPRIGHT, blocked, read_held, tone_words, with_count,
+};
 use crate::color::denoise::{self, Curves};
 use crate::color::detail::{self, CLARITY_EPSILON, DEHAZE_KNEE, SHARPEN_MASK_SIGMA};
 use crate::color::effects::defringe_line;
@@ -57,17 +59,19 @@ fn blur(
     [src, tmp, dst]: [u32; 3],
     kernel: &[f32],
     hole: u32,
-) {
+) -> Result<(), PixlError> {
     let (w, h) = (window.width, window.height);
+    let threads = blocked([w, h], UPRIGHT, "ops")?;
     for (src, dst, down) in [(src, tmp, 0), (tmp, dst, 1)] {
         steps.push(Step {
             kernel: Kernel::PlaneBlur,
             words: words(
-                &[w * h, src, dst, w, h, down, hole, kernel.len() as u32 / 2],
+                &[threads, src, dst, w, h, down, hole, kernel.len() as u32 / 2],
                 bits(kernel),
             ),
         });
     }
+    Ok(())
 }
 
 /// `detail::blurred`'s table of weights at `sigma`.
@@ -95,19 +99,25 @@ fn bands(
     [a, next, tmp]: [u32; 3],
     levels: usize,
     mut band: impl FnMut(usize, u32, u32) -> Step,
-) {
+) -> Result<(), PixlError> {
     let (mut from, mut to) = (a, next);
     for level in 0..levels {
-        blur(steps, window, [from, tmp, to], &denoise::B3, 1 << level);
+        blur(steps, window, [from, tmp, to], &denoise::B3, 1 << level)?;
         steps.push(band(level, from, to));
         std::mem::swap(&mut from, &mut to);
     }
+    Ok(())
 }
 
 /// The device's half of measuring `d`'s noise over `window`, on five planes
 /// of the rectangle: the steps that leave in `words` what
 /// [`denoise::curves_of`] reads, and how many words that is.
-fn measured(d: &Denoise, levels: usize, window: &Window, luma: [f32; 3]) -> (Vec<Step>, u32) {
+fn measured(
+    d: &Denoise,
+    levels: usize,
+    window: &Window,
+    luma: [f32; 3],
+) -> Result<(Vec<Step>, u32), PixlError> {
     let n = window.width * window.height;
     let [l, a, next, tmp, key] = std::array::from_fn(|k| k as u32 * n);
     let (w, h) = (window.width as usize, window.height as usize);
@@ -152,9 +162,9 @@ fn measured(d: &Denoise, levels: usize, window: &Window, luma: [f32; 3]) -> (Vec
             let step = stat(Kernel::NoiseMedian, count * 256, from, to, at);
             at += count;
             step
-        });
+        })?;
     }
-    (steps, at)
+    Ok((steps, at))
 }
 
 /// Whether `ops`, or a group among them, holds an op that `is` picks.
@@ -244,7 +254,7 @@ fn denoised(
     levels: usize,
     window: &Window,
     luma: [f32; 3],
-) -> Vec<Step> {
+) -> Result<Vec<Step>, PixlError> {
     let n = window.width * window.height;
     let [l, a, next, tmp, key, sum] = std::array::from_fn(|k| k as u32 * n);
     let mut steps = vec![Step {
@@ -256,37 +266,38 @@ fn denoised(
         words: words(&[n, plane, channel], bits(&[keep, gain, 0.0])),
     };
     // The plane in `a`, keyed by the one in `key`, shrunk into `sum`.
-    let shrink = |steps: &mut Vec<Step>, curve: &denoise::Curve, detail: f32| {
-        let taps = 2 * denoise::KEY_RADIUS + 1;
-        blur(
-            steps,
-            window,
-            [key, tmp, key],
-            &vec![1.0 / taps as f32; taps],
-            1,
-        );
-        let (at, amplitude, shape) = curve.thresholds();
-        let factor = Denoise::threshold_factor(detail);
-        bands(steps, window, [a, next, tmp], levels, |level, from, to| {
-            Step {
-                kernel: Kernel::NoiseBand,
-                words: words(
-                    &[
-                        n,
-                        from,
-                        to,
-                        key,
-                        sum,
-                        (factor * shape[level]).to_bits(),
-                        u32::from(level == 0),
-                        u32::from(level + 1 == levels),
-                        at.len() as u32,
-                    ],
-                    bits(at).chain(bits(amplitude)),
-                ),
-            }
-        });
-    };
+    let shrink =
+        |steps: &mut Vec<Step>, curve: &denoise::Curve, detail: f32| -> Result<(), PixlError> {
+            let taps = 2 * denoise::KEY_RADIUS + 1;
+            blur(
+                steps,
+                window,
+                [key, tmp, key],
+                &vec![1.0 / taps as f32; taps],
+                1,
+            )?;
+            let (at, amplitude, shape) = curve.thresholds();
+            let factor = Denoise::threshold_factor(detail);
+            bands(steps, window, [a, next, tmp], levels, |level, from, to| {
+                Step {
+                    kernel: Kernel::NoiseBand,
+                    words: words(
+                        &[
+                            n,
+                            from,
+                            to,
+                            key,
+                            sum,
+                            (factor * shape[level]).to_bits(),
+                            u32::from(level == 0),
+                            u32::from(level + 1 == levels),
+                            at.len() as u32,
+                        ],
+                        bits(at).chain(bits(amplitude)),
+                    ),
+                }
+            })
+        };
     let [of_luma, of_chroma @ ..] = curves;
     let (derived, planes) = denoise::chroma_planes(luma);
     if d.colour > 0.0 {
@@ -299,7 +310,7 @@ fn denoised(
                 words: vec![n, key, i],
             });
             steps.push(plane_sum(n, key, l, a, [1.0, -1.0]));
-            shrink(&mut steps, curve, d.colour_detail);
+            shrink(&mut steps, curve, d.colour_detail)?;
             steps.push(mix(sum, i, 1.0 - amount, amount));
             steps.push(mix(l, i, 1.0, amount));
         }
@@ -317,11 +328,11 @@ fn denoised(
         for dst in [a, key] {
             steps.push(plane_sum(n, l, l, dst, [1.0, 0.0]));
         }
-        shrink(&mut steps, curve, d.luminance_detail);
+        shrink(&mut steps, curve, d.luminance_detail)?;
         steps.push(mix(sum, EVERY, 1.0, amount));
         steps.push(mix(l, EVERY, 1.0, -amount));
     }
-    steps
+    Ok(steps)
 }
 
 impl Planner<'_> {
@@ -504,7 +515,7 @@ impl Planner<'_> {
             kernel: Kernel::DehazeLuma,
             words: words(&[self.pixels, l], bits(&luma)),
         });
-        blur(steps, window, [l, tmp, blurred], &gaussian(s.radius), 1);
+        blur(steps, window, [l, tmp, blurred], &gaussian(s.radius), 1)?;
         let masked = s.masking > 0.0;
         if masked {
             blur(
@@ -513,7 +524,7 @@ impl Planner<'_> {
                 [l, tmp, smooth],
                 &gaussian(SHARPEN_MASK_SIGMA),
                 1,
-            );
+            )?;
             self.edge_ramp(smooth, tmp, ramp);
         }
         self.push(
@@ -659,14 +670,12 @@ impl Planner<'_> {
     pub(super) fn blur_picture(&mut self, sigma: f32, by: [f32; 3]) -> Result<(), PixlError> {
         let [tmp, _, _] = self.planes(0)?;
         let kernel = gaussian(sigma);
-        let head = [
-            self.pixels,
-            tmp,
-            self.window.width,
-            self.window.height,
-            kernel.len() as u32 / 2,
-        ];
-        for pass in [Kernel::PictureAcross, Kernel::PictureDown] {
+        let (w, h) = (self.window.width, self.window.height);
+        for (pass, threads) in [
+            (Kernel::PictureAcross, self.pixels),
+            (Kernel::PictureDown, blocked([w, h], UPRIGHT, "ops")?),
+        ] {
+            let head = [threads, tmp, w, h, kernel.len() as u32 / 2];
             self.push(pass, words(&head, bits(&by).chain(bits(&kernel))));
         }
         Ok(())
@@ -717,7 +726,7 @@ impl Planner<'_> {
             [l, tmp, smooth],
             &gaussian(sigma),
             1,
-        );
+        )?;
         let norm = (2.0 * std::f32::consts::PI).sqrt() * sigma;
         self.edge_ramp(smooth, tmp, [d.edges.low / norm, d.edges.high / norm]);
         let op = *d;
@@ -759,7 +768,7 @@ impl Planner<'_> {
             let curves = held_denoise(h, field, frame, levels, d, 3)?;
             self.program
                 .steps
-                .extend(denoised(d, curves, levels, &window, luma));
+                .extend(denoised(d, curves, levels, &window, luma)?);
             return Ok(denoise_line(d, levels, curves));
         }
         let size = (window.width as usize, window.height as usize);
@@ -786,10 +795,10 @@ impl Planner<'_> {
         if let Some(curves) = kept.as_deref().and_then(OnceLock::get) {
             self.program
                 .steps
-                .extend(denoised(d, curves, levels, &window, luma));
+                .extend(denoised(d, curves, levels, &window, luma)?);
             return Ok(denoise_line(d, levels, curves));
         }
-        let (steps, len) = measured(d, levels, &window, luma);
+        let (steps, len) = measured(d, levels, &window, luma)?;
         self.program.steps.extend(steps);
         self.program.words = self.program.words.max(u64::from(len));
         let (d, path, made) = (*d, field.to_string(), self.held.made.clone());
@@ -806,7 +815,7 @@ impl Planner<'_> {
                     slot.get_or_init(|| curves.clone());
                 }
                 let then = Then::Steps {
-                    steps: denoised(&d, &curves, levels, &window, luma),
+                    steps: denoised(&d, &curves, levels, &window, luma)?,
                     line: Some(denoise_line(&d, levels, &curves)),
                 };
                 if (window.width, window.height) == frame {

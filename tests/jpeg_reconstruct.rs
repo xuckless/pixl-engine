@@ -325,7 +325,7 @@ fn meta_of(input: InputFormat, bytes: &[u8]) -> Meta {
         .files
         .insert("src".into(), Arc::new(bytes.to_vec()));
     let report = render(RenderRequest {
-        graph,
+        graph: graph.into(),
         outputs: vec!["meta".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
