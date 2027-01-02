@@ -29,6 +29,9 @@
 * **Four samples of a 3D scene are one pass on the card.** The card's triangles
   are drawn once and their planes cleared once, in place of a pass and a copy a
   sample. The same triangle a sample.
+* **Less work a frame of a moving camera.** On the GPU, held shadow maps are
+  copied by the encoder in place of two kernels over every texel, and a view the
+  card draws whole bins nothing and uploads no list to expand. The same bits.
 * **A window of its own.** `GpuView` owns a host's view in the window's pixels:
   each frame only what a scroll or an edit changed is rendered and written, a
   scroll shifting the rest inside the card, and no float picture of the window

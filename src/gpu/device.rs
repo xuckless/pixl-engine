@@ -837,6 +837,13 @@ pub(super) enum Pass {
         at: u64,
         stride: u32,
     },
+    /// The first `words` words of `from` copied to `to`'s start, by the
+    /// encoder: it binds nothing.
+    Copy {
+        from: wgpu::Buffer,
+        to: wgpu::Buffer,
+        words: u64,
+    },
 }
 
 /// One card pass: its words (`ops/scene_card.wgsl`'s `p`), the view's buffer,
@@ -1291,8 +1298,14 @@ impl Recorder {
         self.params
             .extend_from_slice(bytemuck::cast_slice::<u32, u8>(words));
         self.named.extend(binds.iter().cloned());
-        if let Pass::Card { into, .. } = &pass {
-            self.named.insert(into.clone());
+        match &pass {
+            Pass::Compute { .. } => {}
+            Pass::Card { into, .. } => {
+                self.named.insert(into.clone());
+            }
+            Pass::Copy { from, to, .. } => {
+                self.named.extend([from.clone(), to.clone()]);
+            }
         }
         self.queued.push(Queued {
             pass,
@@ -1786,6 +1799,25 @@ impl Recorder {
         self.push(pass, d.words, vec![d.view.buffer.clone()], work)
     }
 
+    /// The first `words` words of `from` copied to `to`'s start, after what
+    /// is recorded so far.
+    pub(crate) fn copy(
+        &mut self,
+        from: &Arc<GpuBuffer>,
+        to: &Arc<GpuBuffer>,
+        words: u64,
+    ) -> Result<(), PixlError> {
+        self.close()?;
+        self.hold(from);
+        self.hold(to);
+        let pass = Pass::Copy {
+            from: from.buffer.clone(),
+            to: to.buffer.clone(),
+            words,
+        };
+        self.push(pass, &[], Vec::new(), words)
+    }
+
     /// Bindings 1 to 7 of the grade family (`grade.wgsl`).
     fn grade_binds(&self, on: &GpuBuffer, from: Option<&GpuBuffer>) -> Vec<wgpu::Buffer> {
         let dev = &self.session.dev;
@@ -2045,9 +2077,10 @@ impl Recorder {
         let session = &self.session;
         let device = &session.dev.device;
         let kernels = &session.dev.pipelines;
-        let runs = queued.iter().map(|q| match &q.pass {
-            Pass::Compute { runs, .. } => *runs,
-            Pass::Card { .. } => Runs::Card,
+        let runs = queued.iter().filter_map(|q| match &q.pass {
+            Pass::Compute { runs, .. } => Some(*runs),
+            Pass::Card { .. } => Some(Runs::Card),
+            Pass::Copy { .. } => None,
         });
         kernels.ready(runs, &self.threads)?;
         let encoder =
@@ -2064,7 +2097,7 @@ impl Recorder {
                     contents: &params,
                     usage: wgpu::BufferUsages::STORAGE,
                 });
-                // The open compute pass; a card pass ends it.
+                // The open compute pass; a card pass and a copy end it.
                 let mut open: Option<wgpu::ComputePass<'static>> = None;
                 for q in &queued {
                     let words = wgpu::BindGroupEntry {
@@ -2122,7 +2155,6 @@ impl Recorder {
                             at,
                             stride,
                         } => {
-                            open = None;
                             // Made when the pass was queued.
                             let card = kernels.card()?;
                             let spread = (targets.samples > 1).then(|| {
@@ -2136,6 +2168,7 @@ impl Recorder {
                             let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
+                                &mut open,
                                 (card, *edges),
                                 &group,
                                 q.at as u32,
@@ -2144,6 +2177,10 @@ impl Recorder {
                                 (into, *at, *stride),
                                 spread.as_ref(),
                             );
+                        }
+                        Pass::Copy { from, to, words } => {
+                            open = None;
+                            encoder.copy_buffer_to_buffer(from, 0, to, 0, words * 4);
                         }
                     }
                 }

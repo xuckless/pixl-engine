@@ -1213,6 +1213,14 @@ fn binned<T: Sync>(
 ) -> Result<Bins, PixlError> {
     let tw = rect.width.div_ceil(TILE);
     let tiles = tile_count(rect);
+    // A view the card draws whole has no triangle here, at every frame of a
+    // moving camera.
+    if tris.len == 0 {
+        return Ok(Bins {
+            starts: vec![0; 2 * tiles + 1],
+            listed: Vec::new(),
+        });
+    }
     let refuse = |why: String| Err(PixlError::invalid(&format!("{field}.scene"), why));
     // Each triangle's box and the tiles it meets.
     let mut boxes = vec![([0.0f64; 4], None::<[u32; 4]>); tris.len];

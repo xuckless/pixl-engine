@@ -3571,6 +3571,129 @@ fn an_edited_scene_keeps_what_the_edit_does_not_read() {
     }
 }
 
+/// Held shadow maps are copied where the kernel reads them: one render of two
+/// scenes under their own lights, one with its maps kept and one not, is the
+/// render with no cache to the bit; so is the next, with both kept, and the one
+/// after a light then turns.
+#[test]
+fn two_scenes_in_one_render_one_with_kept_maps() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        )
+    };
+    let mesh = |id, geometry: Json, at: u64| {
+        node(
+            id,
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+                "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": 1.0,
+                "base_colour_texture": "Untextured",
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": {"MetallicRoughness": {"metallic": 0.5, "roughness": 0.3,
+                    "emissive": [0.0, 0.0, 0.0]}},
+                "alpha_mode": "Opaque", "faces": "Both"}}}),
+            ),
+            &[("transform", at)],
+        )
+    };
+    let sun = |id, at: u64| {
+        node(
+            id,
+            of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8],
+                "kind": {"Directional": {"illuminance_lux": 300.0}}}}})),
+            &[("transform", at)],
+        )
+    };
+    let drawn = |id, scene: u64| {
+        node(
+            id,
+            of(json!({"SceneRender": {"antialiasing": "RotatedGrid4",
+                "shadows": {"Maps": {"size": 128, "bias": 0.01, "softness": 1}},
+                "reflections": "None", "exposure_stops": 0.0,
+                "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                    "unbounded": true}}})),
+            &[("scene", scene), ("camera", 9)],
+        )
+    };
+    // The outputs named, each scene under its own sun.
+    let run = |x: f64, second: f64, names: &[&str], cache: Option<Arc<RenderCache>>| {
+        let nodes = vec![
+            pose(1, [0.0, 0.0, -5.0], [25.0, 35.0, 0.0]),
+            pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
+            pose(3, [x, 0.2, 0.0], [0.0, 0.0, 0.0]),
+            pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+            pose(14, [1.0, 2.0, -2.0], [second, -20.0, 0.0]),
+            mesh(5, json!({"Box": {"size": [1.0, 1.0, 1.0]}}), 1),
+            mesh(6, json!({"Plane": {"width": 6.0, "height": 5.0}}), 2),
+            sun(7, 4),
+            sun(17, 14),
+            node(
+                8,
+                of(json!({"SceneMerge": {}})),
+                &[("scenes", 5), ("scenes", 6), ("scenes", 7)],
+            ),
+            node(
+                18,
+                of(json!({"SceneMerge": {}})),
+                &[("scenes", 5), ("scenes", 6), ("scenes", 17)],
+            ),
+            node(
+                9,
+                of(json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+                    "far": "Infinite"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 64, "height": 48}}})),
+                &[("transform", 3)],
+            ),
+            drawn(10, 8),
+            drawn(20, 18),
+        ];
+        let mut graph = graph(nodes, 10);
+        graph.outputs.push(Output {
+            name: "second".into(),
+            from: Uid(20),
+        });
+        let mut req = request_at(graph, on(&s), Time::ZERO);
+        req.outputs = names.iter().map(|&n| n.into()).collect();
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        report
+            .outputs
+            .iter()
+            .map(|(_, value)| {
+                let Value::Image(img) = value else {
+                    panic!("an image");
+                };
+                let rgb = img.rgb.cpu().expect("read back");
+                rgb.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let cache = RenderCache::new(1 << 28);
+    run(0.0, -40.0, &["out"], Some(Arc::clone(&cache)));
+    for (name, x, second) in [
+        ("one kept", 0.4, -40.0),
+        ("both kept", -0.3, -40.0),
+        ("a light turned", -0.3, -50.0),
+    ] {
+        let both = ["out", "second"];
+        let got = run(x, second, &both, Some(Arc::clone(&cache)));
+        assert!(got == run(x, second, &both, None), "{name}");
+    }
+}
+
 /// A shadow map's opaque casters found by the card give the map the kernel's
 /// own tiles give it (`SceneShadow`'s `Where { cutoff: 0 }` casts the same
 /// surfaces as a mask, which the card draws none of), to the bit: for a flat

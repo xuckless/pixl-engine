@@ -329,6 +329,15 @@ them, is kept by the mesh and that part (host), so the ball the maps are fitted
 to walks no point of a mesh that only moved; adding the move to that box gives
 the box of the moved points to the bit.
 
+Held shadow maps run no kernel: the encoder copies them to the start of the
+node's scratch before its first dispatch, and copies new ones out to be kept.
+The kernel cannot bind the held buffer instead: its three read sources are the
+materials, the view and the faces' table, and it reads the maps in the scratch,
+where the card's planes also lie. A view that lists no triangle (the card draws
+it whole) bins nothing and has no `scene_expand`. After a
+four-sample card pass, what lays its numbers into the planes opens the compute
+pass the kernel joins.
+
 The tree's words are written relative to the view's origin every frame. A move
 that only translates a mesh sends no table: its transform reaches the card in
 the view's own table. A view's projection, clipping, culling and binning, and a

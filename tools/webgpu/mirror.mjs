@@ -161,6 +161,13 @@ const OPS = {
     const targets = [];
     for (let n = r.u32(); n > 0; n--) {
       const draws = r.u32();
+      if (draws === 3) {
+        open?.end();
+        open = null;
+        const [from, to] = [buffers.get(r.u32()), buffers.get(r.u32())];
+        encoder.copyBufferToBuffer(from, 0, to, 0, r.u64());
+        continue;
+      }
       // A card pass's pipelines share their layout; which, its samples say.
       const { pipeline, bindings } = draws ? cards.get(`${draws} 1`) : pipelines.get(r.u32());
       const binds = Array.from({ length: r.u32() }, () => buffers.get(r.u32()));

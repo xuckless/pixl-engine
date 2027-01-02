@@ -285,10 +285,12 @@ impl Targets {
 
 /// `vertices` drawn into `targets`, cleared first, and the numbers copied into
 /// `into` from word `at`, `stride` words a row; multisampled targets are laid
-/// there by `spread` instead, whose own words say where.
+/// there by `spread` instead, whose own words say where. The `open` compute
+/// pass is ended first; `spread` opens the next, left for the kernels after it.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn pass(
     encoder: &mut wgpu::CommandEncoder,
+    open: &mut Option<wgpu::ComputePass<'static>>,
     (card, edges): (&Card, Edges),
     group: &wgpu::BindGroup,
     offset: u32,
@@ -297,6 +299,7 @@ pub(super) fn pass(
     (into, at, stride): (&wgpu::Buffer, u64, u32),
     spread: Option<&wgpu::BindGroup>,
 ) {
+    *open = None;
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("card"),
@@ -333,10 +336,14 @@ pub(super) fn pass(
     }
     let [width, height] = targets.size;
     if let Some(group) = spread {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("card spread"),
-            timestamp_writes: None,
-        });
+        let pass = open.insert(
+            encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("render"),
+                    timestamp_writes: None,
+                })
+                .forget_lifetime(),
+        );
         pass.set_pipeline(&card.spread);
         pass.set_bind_group(0, group, &[offset]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);

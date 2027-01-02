@@ -59,10 +59,6 @@ enum Write {
     First,
     /// Its depth, kept in the scratch from this word.
     Map { first: u32 },
-    /// No sample: the held shadow maps copied into the scratch.
-    Load,
-    /// No sample: the scratch's shadow maps copied out, to be held.
-    Save,
 }
 
 /// What a colour's last dispatch does with what its samples summed to.
@@ -101,8 +97,6 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
     let starts = std::mem::take(&mut view.starts);
     let listed = std::mem::take(&mut view.listed);
     let [at_starts, at_listed] = [made.len(), made.len() + starts.len()];
-    let from = Buf::Work(work.buffers.len());
-    work.buffers.push(words(at_listed + listed.len(), 1));
     let to = Buf::Work(work.buffers.len());
     let records = view
         .card
@@ -114,11 +108,20 @@ fn lay_view(work: &mut GpuWork, view: &mut DeviceView, carded: u32) -> Result<Bu
     let tail = std::mem::take(&mut view.tail);
     let past = (view.len - tail.len()) as u64;
     work.steps.extend([
+        Step::Write(to.clone(), 0, std::mem::take(&mut view.head)),
+        Step::Write(to.clone(), past, tail),
+    ]);
+    // A view that lists nothing (the card draws it whole) has no box or entry
+    // to make.
+    if listed.is_empty() {
+        return Ok(to);
+    }
+    let from = Buf::Work(work.buffers.len());
+    work.buffers.push(words(at_listed + listed.len(), 1));
+    work.steps.extend([
         Step::Write(from.clone(), 0, made),
         Step::Write(from.clone(), at_starts as u64, starts),
         Step::Write(from.clone(), at_listed as u64, listed),
-        Step::Write(to.clone(), 0, std::mem::take(&mut view.head)),
-        Step::Write(to.clone(), past, tail),
     ]);
     // The device binds the buffer, so its words fit a u32.
     let fields = SCENE_EXPAND
@@ -162,8 +165,6 @@ fn fields(
         Write::First => (2, 0.0, 0),
         // Farther than anything: the device's comparisons see no infinity.
         Write::Map { first } => (3, f32::MAX, first),
-        Write::Load => (4, 0.0, 0),
-        Write::Save => (5, 0.0, 0),
     };
     let (size, bias, softness) = match shadows {
         Shadows::None => (0, 0.0, 0),
@@ -256,7 +257,9 @@ fn sources(view: &Buf, [materials, faces]: &[Buf; 2]) -> [Option<Buf>; 3] {
 }
 
 /// The shadow maps put into the scratch: drawn, and kept under `key` where
-/// there is a cache, or copied from the `held` ones. Where the card draws part
+/// there is a cache, or copied from the `held` ones, both copies the
+/// encoder's: the kernel reads its maps in the scratch, beside the card's
+/// planes, and its three sources are taken. Where the card draws part
 /// of a map (`meshes`, and the `points` its passes project into), its numbers
 /// lie past the maps, one plane for each map in turn; returns that plane's
 /// words, 0 where no map has one.
@@ -287,23 +290,9 @@ fn maps(
         return Ok(0);
     }
     work.scratch = whole;
-    // A copy reads no view, but takes a view's fields.
-    let copy = |how| {
-        let view = &scene.views[0];
-        let none = Finish::Kept;
-        let end = (none, None);
-        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None, end)
-    };
     if let Some(held) = held {
-        let from = [None, None, Some(Buf::Held(held))];
-        let load = over(
-            whole as usize,
-            &SCENE,
-            drawn.clone(),
-            from,
-            copy(Write::Load),
-        )?;
-        work.steps.push(load);
+        // First of all the node's steps, so the copy splits no compute pass.
+        work.steps.insert(0, Step::Load(held, whole));
         return Ok(0);
     }
     // `raster::device` has the card draw only where these words fit.
@@ -357,15 +346,7 @@ fn maps(
     if let Some(key) = key {
         let save = Buf::Work(work.buffers.len());
         work.buffers.push(words(whole as usize, 1));
-        let from = [None, None, None];
-        let out = over(
-            whole as usize,
-            &SCENE,
-            save.clone(),
-            from,
-            copy(Write::Save),
-        )?;
-        work.steps.push(out);
+        work.steps.push(Step::Save(save.clone(), whole));
         work.steps.push(Step::Keep(save, key));
     }
     Ok(plane)
@@ -1097,7 +1078,9 @@ mod tests {
                     | Step::Host(_)
                     | Step::Line(_)
                     | Step::Keep(..)
-                    | Step::Stow(..) => panic!("{}: a step no view takes", case.name),
+                    | Step::Stow(..)
+                    | Step::Load(..)
+                    | Step::Save(..) => panic!("{}: a step no view takes", case.name),
                 }
             }
             let len = u64::from(work.buffers[out].rect.width);
