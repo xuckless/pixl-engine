@@ -901,6 +901,18 @@ pub enum PathOp {
     Join,
 }
 
+impl PathOp {
+    /// A component's cover met with what the components before it hold.
+    pub(crate) fn fold(self, acc: f64, cov: f64) -> f64 {
+        match self {
+            PathOp::Combine | PathOp::Join => acc + cov - acc * cov,
+            PathOp::Subtract => acc * (1.0 - cov),
+            PathOp::Intersect => acc * cov,
+            PathOp::Exclude => acc * (1.0 - cov) + cov * (1.0 - acc),
+        }
+    }
+}
+
 /// One stop of a [`VectorPaint`] gradient: a position `0.0..=1.0` along
 /// the gradient and its linear PixlRGB colour there. Stops are strictly
 /// increasing in position (validated by field).
@@ -2616,9 +2628,124 @@ pub(crate) fn components(flats: &[Flat]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Fill coverage at `p`: each component filled under `rule`, folded in order
-/// by its head subpath's effective op, then inverted if asked.
-pub(crate) fn fill_coverage(p: [f64; 2], flats: &[Flat], rule: FillRule, inverted: bool) -> f32 {
+/// The units a winding averaged over a pixel is summed in: this many to one.
+/// Whole numbers, so that the sum is the same in whatever order the segments
+/// come, and a pixel's coverage is the same from any list of them.
+const WINDING_ONE: f64 = 4_294_967_296.0;
+
+/// `v` windings in [`winding_area`]'s units.
+pub(crate) fn winding_units(v: f64) -> i64 {
+    (v * WINDING_ONE).round() as i64
+}
+
+/// How far down the rows of the pixel of half sides `half` round `p` the height
+/// `y` lies, 0 at its top or above and 1 at its foot or below.
+pub(crate) fn row_share(p: [f64; 2], half: [f64; 2], y: f64) -> f64 {
+    ((y - (p[1] - half[1])) / (2.0 * half[1])).clamp(0.0, 1.0)
+}
+
+/// What the segment `a–b` adds to the winding averaged over the pixel of half
+/// sides `half` round `p`, in [`winding_units`]: the rows of the pixel it
+/// crosses (negative going up the picture, as [`winds`] counts), each for the
+/// share of the pixel to its left. A segment wholly left of the pixel adds
+/// nothing and one wholly right of it adds its rows whole, exactly.
+pub(crate) fn winding_area(p: [f64; 2], half: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i64 {
+    let [from, to] = [a[1], b[1]].map(|y| row_share(p, half, y));
+    if from == to {
+        return 0;
+    }
+    // Where the segment is at a row of the pixel, in pixel widths from its
+    // left side.
+    let across = |share: f64| {
+        let y = p[1] - half[1] + share * 2.0 * half[1];
+        let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+        (a[0] + t * (b[0] - a[0]) - (p[0] - half[0])) / (2.0 * half[0])
+    };
+    let (u, v) = (across(from), across(to));
+    let (lo, hi) = (u.min(v), u.max(v));
+    if hi <= 0.0 {
+        0
+    } else if lo >= 1.0 {
+        winding_units(to) - winding_units(from)
+    } else {
+        // The mean over lo..=hi of the share of the pixel left of it,
+        // `clamp(u, 0, 1)`: its part inside the pixel, then its part past it.
+        let (c, d) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
+        let left = if hi > lo {
+            ((d - c) * (c + d) / 2.0 + (hi - lo.max(1.0)).max(0.0)) / (hi - lo)
+        } else {
+            c
+        };
+        winding_units((to - from) * left)
+    }
+}
+
+/// A coverage within this of none or of all is none or all: below a 16-bit
+/// step, and above what the device's f32 can tell apart, so that both devices
+/// paint the same pixels.
+pub(crate) const LEAST_COVER: f64 = 1.0 / 65536.0;
+
+/// `cover` with [`LEAST_COVER`] held.
+pub(crate) fn snapped(cover: f64) -> f64 {
+    if cover < LEAST_COVER {
+        0.0
+    } else if cover > 1.0 - LEAST_COVER {
+        1.0
+    } else {
+        cover
+    }
+}
+
+/// The coverage of a pixel whose averaged winding is `winding`
+/// ([`winding_units`]): non-zero `min(|a|, 1)`, even-odd `a` folded into 0..=1.
+/// The area covered where the outline does not overlap itself inside the
+/// pixel; where it does, windings average before the rule reads them, so
+/// opposite turns cancel and a doubled one folds back.
+pub(crate) fn winding_cover(winding: i64, rule: FillRule) -> f64 {
+    let a = winding as f64 / WINDING_ONE;
+    snapped(match rule {
+        FillRule::NonZero => a.abs().min(1.0),
+        FillRule::EvenOdd => (a - 2.0 * (a / 2.0).round()).abs(),
+    })
+}
+
+/// The area of the pixel of half sides `half` round the canvas point `p` that
+/// `flats` fill: each component's closed subpaths wound together
+/// ([`winding_cover`]), folded in order by its head subpath's effective op,
+/// then inverted if asked.
+pub(crate) fn fill_coverage(
+    p: [f64; 2],
+    half: [f64; 2],
+    flats: &[Flat],
+    rule: FillRule,
+    inverted: bool,
+) -> f32 {
+    let mut acc = 0.0f64;
+    for comp in components(flats) {
+        let mut winding = 0i64;
+        let mut drawn = false;
+        for f in &flats[comp.clone()] {
+            let n = f.pts.len();
+            if n < 2 {
+                continue;
+            }
+            drawn = true;
+            winding += (0..n)
+                .map(|i| winding_area(p, half, f.pts[i], f.pts[(i + 1) % n]))
+                .sum::<i64>();
+        }
+        if drawn {
+            acc = flats[comp.start].op.fold(acc, winding_cover(winding, rule));
+        }
+    }
+    let cov = if inverted { 1.0 - acc } else { acc };
+    cov.clamp(0.0, 1.0) as f32
+}
+
+/// `clamp(½ − signed distance)` from `p` to the fill of `flats`, components
+/// folded as [`fill_coverage`] folds them: a field, not a coverage, for what
+/// traces an outline or asks whether a point is inside.
+pub(crate) fn fill_field(p: [f64; 2], flats: &[Flat], rule: FillRule, inverted: bool) -> f32 {
     let mut acc = 0.0f64;
     for comp in components(flats) {
         let mut inside = false;
@@ -2647,13 +2774,7 @@ pub(crate) fn fill_coverage(p: [f64; 2], flats: &[Flat], rule: FillRule, inverte
             continue;
         }
         let signed = if inside { -dmin } else { dmin };
-        let cov = (0.5 - signed).clamp(0.0, 1.0);
-        acc = match flats[comp.start].op {
-            PathOp::Combine | PathOp::Join => acc + cov - acc * cov,
-            PathOp::Subtract => acc * (1.0 - cov),
-            PathOp::Intersect => acc * cov,
-            PathOp::Exclude => acc * (1.0 - cov) + cov * (1.0 - acc),
-        };
+        acc = flats[comp.start].op.fold(acc, (0.5 - signed).clamp(0.0, 1.0));
     }
     let cov = if inverted { 1.0 - acc } else { acc };
     cov.clamp(0.0, 1.0) as f32

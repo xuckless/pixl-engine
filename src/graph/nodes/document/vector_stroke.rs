@@ -14,7 +14,7 @@ use crate::vector_tiles;
 /// The path's stroke band (`stroke.align` against the flattened outline,
 /// `stroke.width` pixels, dashes in widths, caps, an optional variable-width
 /// profile; joins render round) painted with `stroke.paint` at
-/// `stroke.opacity`. Refused by `stroke.…` as the document model does. A
+/// `stroke.opacity`, each pixel covered by the box of the band across it. Refused by `stroke.…` as the document model does. A
 /// stack of strokes is several of these under `Composite`s.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

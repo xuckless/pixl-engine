@@ -84,47 +84,50 @@ fn tile_entries(p: vec2<f32>) -> vec2<u32> {
 }
 
 // What the `count` steps at `at` add to the winding at height `y`.
-fn steps_winding(at: u32, count: u32, y: f32, stride: u32) -> i32 {
+fn steps_winding(at: u32, count: u32, y: f32) -> i32 {
     var wn = 0;
     for (var k = 0u; k < count; k++) {
         let r = list_word(at + k);
         let s = r & ~DOWN;
-        if (flat_data(ink.segments + stride * (s >> 1u) + 1u + 2u * (s & 1u)) > y) {
+        if (flat_data(ink.segments + STROKE_SEGMENT * (s >> 1u) + 1u + 2u * (s & 1u)) > y) {
             wn += select(1i, -1i, (r & DOWN) != 0u);
         }
     }
     return wn;
 }
 
+// What the `count` steps at `at` add to the winding averaged over the pixel of
+// half sides `pix` round `p`.
+fn steps_area(at: u32, count: u32, p: vec2<f32>, pix: vec2<f32>) -> i32 {
+    var wn = 0;
+    for (var k = 0u; k < count; k++) {
+        let r = list_word(at + k);
+        let s = r & ~DOWN;
+        let y = flat_data(ink.segments + FILL_SEGMENT * (s >> 1u) + 1u + 2u * (s & 1u));
+        wn += select(1i, -1i, (r & DOWN) != 0u) * winding_units(row_share(p, pix, y));
+    }
+    return wn;
+}
+
 // `fill_coverage` from the tile's list.
 fn fill_tiled(p: vec2<f32>, entries: vec2<u32>) -> f32 {
-    let rule = ink.rule;
+    let pix = vec2<f32>(0.5, 0.5) / ink.per_canvas;
     var acc = 0.0;
     var at = entries.x;
     while (at < entries.y) {
         let group = list_word(at);
         let listed = list_word(at + 2u);
         let steps = list_word(at + 3u);
-        var wn = bitcast<i32>(list_word(at + 1u));
-        var dmin = 3.4e38;
+        var wn = bitcast<i32>(list_word(at + 1u)) * WINDING_ONE;
         at += 4u;
         for (var k = 0u; k < listed; k++) {
             let s = ink.segments + FILL_SEGMENT * list_word(at + k);
-            let a = flat_point(s);
-            let b = flat_point(s + 2u);
-            dmin = min(dmin, seg_dist(p, a, b));
-            if (rule == 0u) {
-                wn += winds(p, a, b);
-            } else if (crosses(p, a, b)) {
-                wn += 1;
-            }
+            wn += winding_area(p, pix, flat_point(s), flat_point(s + 2u));
         }
         at += listed;
-        wn += steps_winding(at, steps, p.y, FILL_SEGMENT);
+        wn += steps_area(at, steps, p, pix);
         at += steps;
-        let inside = select((wn & 1) != 0, wn != 0, rule == 0u);
-        let cov = clamp(0.5 - select(dmin, -dmin, inside), 0.0, 1.0);
-        acc = fold(acc, cov, list_word(ink.groups + group));
+        acc = fold(acc, winding_cover(wn, ink.rule), list_word(ink.groups + group));
     }
     return clamp(select(acc, 1.0 - acc, ink.inverted == 1u), 0.0, 1.0);
 }
@@ -153,6 +156,18 @@ fn width_at(run: u32, arc: f32) -> f32 {
     return ink.width * times;
 }
 
+// The share of a pixel `px` canvas pixels long short of an edge `past` of its
+// centre (`vector_tiles`' `ramp`).
+fn edge_share(past: f32, px: f32) -> f32 {
+    return clamp(0.5 - past / px, 0.0, 1.0);
+}
+
+// The box of a band `width` across over a pixel `px` long whose centre lies
+// `past` the band's near edge.
+fn band_cover(past: f32, width: f32, px: f32) -> f32 {
+    return edge_share(past, px) - edge_share(past + width, px);
+}
+
 // How far along the segment at `s` `p` lies.
 fn along(p: vec2<f32>, s: u32) -> f32 {
     let a = flat_point(s);
@@ -160,11 +175,11 @@ fn along(p: vec2<f32>, s: u32) -> f32 {
     return ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / (d.x * d.x + d.y * d.y);
 }
 
-// The least `open_excess` of the run at `run` over the `listed` segments at
-// `at`.
-fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
+// `vector_tiles::Stroke::open_cover`: the run at `run` over the `listed`
+// segments at `at`, for a pixel `px` long.
+fn open_cover(p: vec2<f32>, run: u32, at: u32, listed: u32, px: f32) -> f32 {
     let caps = vec2<u32>(u32(flat_data(run + 1u)), u32(flat_data(run + 2u)));
-    var m = 3.4e38;
+    var m = 0.0;
     for (var j = 0u; j < listed; j++) {
         let s = ink.segments + STROKE_SEGMENT * list_word(at + j);
         let a = flat_point(s);
@@ -172,7 +187,8 @@ fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
         let arc = flat_data(s + 4u);
         let flags = list_word(s + 5u);
         if ((flags & 4u) != 0u) {
-            m = min(m, length(p - a) - width_at(run, 0.0) / 2.0);
+            let dot_width = width_at(run, 0.0);
+            m = max(m, band_cover(length(p - a) - dot_width / 2.0, dot_width, px));
             continue;
         }
         let d = flat_point(s + 7u);
@@ -183,14 +199,15 @@ fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
         let l = sqrt(dd);
         let t = along(p, s);
         let across = abs((p.x - a.x) * d.y - (p.y - a.y) * d.x) / l;
-        let hw = width_at(run, arc + clamp(t, 0.0, 1.0) * l) / 2.0;
+        let width = width_at(run, arc + clamp(t, 0.0, 1.0) * l);
+        let hw = width / 2.0;
         // How far past the path's own start and end `p` lies.
         let past = vec2<f32>(-t * l, (t - 1.0) * l);
         let here = vec2<bool>((flags & 1u) != 0u, (flags & 2u) != 0u);
-        var body = across - hw;
+        var body = band_cover(across - hw, width, px);
         for (var k = 0u; k < 2u; k++) {
             if (here[k] && caps[k] == 0u) {
-                body = max(body, past[k]);
+                body = min(body, edge_share(past[k], px));
             }
         }
         for (var k = 0u; k < 2u; k++) {
@@ -198,72 +215,80 @@ fn open_excess(p: vec2<f32>, run: u32, at: u32, listed: u32) -> f32 {
                 continue;
             }
             if (caps[k] == 0u) {
-                m = min(m, body);
+                m = max(m, body);
             } else if (caps[k] == 1u) {
-                m = min(m, length(p - select(a, b, k == 1u)) - hw);
+                m = max(m, band_cover(length(p - select(a, b, k == 1u)) - hw, width, px));
             } else {
-                m = min(m, length(vec2<f32>(across, max(past[k] - hw, 0.0))) - hw);
+                m = max(m, band_cover(length(vec2<f32>(across, max(past[k] - hw, 0.0))) - hw, width, px));
             }
         }
         if (t >= 0.0 && t <= 1.0) {
-            m = min(m, body);
+            m = max(m, body);
         } else if (t < 0.0 && (flags & 8u) != 0u) {
             // A join covers the wedge between its two segments only.
             let prev = ink.segments + STROKE_SEGMENT * list_word(s + 6u);
             if (along(p, prev) >= 1.0) {
-                m = min(m, length(p - a) - hw);
+                m = max(m, band_cover(length(p - a) - hw, width, px));
             }
         }
     }
     return m;
 }
 
-// How far `p` lies outside the band of the loop at `run` (negative inside),
-// each segment reaching as far as its own width there (`band_excess`); `wn`
-// the winding of what is not listed.
-fn loop_excess(p: vec2<f32>, run: u32, at: u32, listed: u32, wn: i32) -> f32 {
+// `vector_tiles::Stroke::loop_cover`: the band of the loop at `run`; `wn` the
+// winding of what is not listed.
+fn loop_cover(p: vec2<f32>, run: u32, at: u32, listed: u32, wn: i32, px: f32) -> f32 {
     let share = select(1.0, 0.5, ink.aligned == 1u);
-    var near = 3.4e38;
-    var past = 3.4e38;
+    var near = 1.0e30;
+    var past = 1.0e30;
+    var centred = 0.0;
     var odd = (wn & 1) != 0;
     for (var j = 0u; j < listed; j++) {
         let s = ink.segments + STROKE_SEGMENT * list_word(at + j);
         let a = flat_point(s);
         let b = flat_point(s + 2u);
         let d = seg_near(p, a, b);
+        let width = width_at(run, flat_data(s + 4u) + d.y * length(b - a));
         near = min(near, d.x);
-        past = min(past, d.x - share * width_at(run, flat_data(s + 4u) + d.y * length(b - a)));
+        past = min(past, d.x - share * width);
+        centred = max(centred, band_cover(d.x - width / 2.0, width, px));
         if (crosses(p, a, b)) {
             odd = !odd;
         }
     }
     if (ink.aligned == 1u) {
-        return past;
+        return centred;
     }
-    return select(near, max(past, -near), odd == (ink.aligned == 0u));
+    // Inside (0) or outside (2): `aligned_cover`.
+    if (odd == (ink.aligned == 0u)) {
+        return edge_share(-near, px) - edge_share(-past, px);
+    }
+    if (edge_share(near, px) > 0.0) {
+        return band_cover(near, near - past, px);
+    }
+    return 0.0;
 }
 
 // `vector_tiles::Stroke::coverage`: the most of the runs' bands, times the
 // stroke's opacity.
 fn stroke_tiled(p: vec2<f32>, entries: vec2<u32>) -> f32 {
+    let px = inverseSqrt(ink.per_canvas.x * ink.per_canvas.y);
     var cov = 0.0;
     var at = entries.x;
     while (at < entries.y) {
         let run = ink.groups + STROKE_RUN * list_word(at);
         let listed = list_word(at + 2u);
         let steps = list_word(at + 3u);
-        var outside = 0.0;
         if (flat_data(run) == 1.0) {
             let wn = bitcast<i32>(list_word(at + 1u))
-                + steps_winding(at + 4u + listed, steps, p.y, STROKE_SEGMENT);
-            outside = loop_excess(p, run, at + 4u, listed, wn);
+                + steps_winding(at + 4u + listed, steps, p.y);
+            cov = max(cov, loop_cover(p, run, at + 4u, listed, wn, px));
         } else {
-            outside = open_excess(p, run, at + 4u, listed);
+            cov = max(cov, open_cover(p, run, at + 4u, listed, px));
         }
-        cov = max(cov, clamp(0.5 - outside, 0.0, 1.0));
         at += 4u + listed + steps;
     }
-    return cov * ink.opacity;
+    return snapped(cov) * ink.opacity;
 }
 
 // The document's `gradient_at`.

@@ -117,6 +117,11 @@ impl Proxy {
         self.rect
     }
 
+    /// Half the sides of one device pixel, in canvas pixels.
+    pub(crate) fn half(&self) -> [f64; 2] {
+        self.per_canvas.map(|v| 0.5 / v)
+    }
+
     /// The canvas point a device point stands for.
     pub(crate) fn point(&self, p: [f64; 2]) -> [f64; 2] {
         [p[0] / self.per_canvas[0], p[1] / self.per_canvas[1]]

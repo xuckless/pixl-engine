@@ -29,7 +29,7 @@ use crate::cancel::Cancel;
 use crate::document::{
     FillRule as DocFillRule, Flat, Knot, LineCap, LineJoin, PathOp, StrokeAlign, Subpath,
     VectorPath, VectorStroke, arc_span, arc_table, check_dash_steps, components, dash_intervals,
-    fill_coverage, flatten, loop_winding, validate_path, validate_stroke,
+    fill_field, flatten, loop_winding, validate_path, validate_stroke,
 };
 use crate::error::PixlError;
 use crate::par;
@@ -1223,7 +1223,7 @@ fn is_hole(flats: &[Flat], comp: &std::ops::Range<usize>, probe: P, rule: DocFil
     let takes_away = match flats[comp.start].op {
         PathOp::Combine | PathOp::Join | PathOp::Intersect => false,
         PathOp::Subtract => true,
-        PathOp::Exclude => fill_coverage(probe, &flats[..comp.start], rule, false) > 0.5,
+        PathOp::Exclude => fill_field(probe, &flats[..comp.start], rule, false) > 0.5,
     };
     empty != takes_away
 }
@@ -1256,8 +1256,8 @@ const AROUND: [P; 4] = [[1.0, 0.37], [-0.37, 1.0], [-1.0, -0.37], [0.37, -1.0]];
 /// tracing the combined region's contours with marching squares
 /// (linear interpolation on cell edges). Each operand is filled exactly
 /// as the document rasteriser fills it — components, `PathOp`s, fill
-/// rule and `inverted` included — through its coverage field
-/// (`coverage − ½`), and the two fields combine as signed-distance
+/// rule and `inverted` included — through its distance field
+/// ([`fill_field`]` − ½`), and the two fields combine as signed-distance
 /// fields (`max`/`min`/`min(fa, −fb)`, xor as
 /// `min(max(fa, fb), −min(fa, fb))`), so contours land on the true
 /// edges to within a cell.
@@ -1329,8 +1329,8 @@ pub(crate) fn boolean_outlines(
         &crate::par::Threads::Scoped(threads as u32),
         |first_row, rows| {
             let field_at = |p: P| {
-                let fa = f64::from(fill_coverage(p, flats_a, a.fill_rule, a.inverted)) - 0.5;
-                let fb = f64::from(fill_coverage(p, flats_b, b.fill_rule, b.inverted)) - 0.5;
+                let fa = f64::from(fill_field(p, flats_a, a.fill_rule, a.inverted)) - 0.5;
+                let fb = f64::from(fill_field(p, flats_b, b.fill_rule, b.inverted)) - 0.5;
                 match op {
                     BoolOp::Union => fa.max(fb),
                     BoolOp::Intersect => fa.min(fb),
