@@ -2352,7 +2352,7 @@ pub(crate) fn device(
                 most,
                 field,
             )?;
-            Ok(DeviceView {
+            Ok::<_, PixlError>(DeviceView {
                 tiles: covered(&casters, p, square.width),
                 ..view
             })
