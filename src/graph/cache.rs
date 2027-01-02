@@ -146,7 +146,8 @@ impl NodeKey {
 
 /// Node outputs kept between renders, owned by the caller and shared by
 /// `Arc`. Nothing in it is a decision: the budget is the caller's, the
-/// eviction is least-recently-used, a pin is the caller's.
+/// eviction is least-recently-used (pictures before the small states that
+/// make them, up to a quarter of the budget), a pin is the caller's.
 pub struct RenderCache {
     budget: usize,
     inner: Mutex<Inner>,
@@ -154,10 +155,11 @@ pub struct RenderCache {
 
 struct Inner {
     map: Keyed<Entry>,
-    /// Every entry by its `used_at`, the least recently used first.
-    ages: BTreeMap<u64, NodeKey>,
+    /// Every output and every state by its `used_at`, the least recently used
+    /// first, and the bytes of each.
+    ages: [BTreeMap<u64, NodeKey>; 2],
+    of: [usize; 2],
     pins: HashMap<Uid, (Value, NodeKey)>,
-    used: usize,
     tick: u64,
     serial: u64,
     /// The caller's resources seen in keys, by address: a serial never given
@@ -183,16 +185,30 @@ impl<T: ?Sized + Send + Sync> Live for Weak<T> {
 }
 
 impl Inner {
-    /// Evict the least recently used entries until `most` bytes are held.
+    /// Evict until `most` bytes are held: outputs, the least recently used
+    /// first, while the states are within [`STATES_SHARE`] of `most`, else the
+    /// least recently used of both. A picture is made again from states in a
+    /// pass; a state is small and took the host's time.
     fn shrink(&mut self, most: usize) {
-        while self.used > most {
-            let Some((_, oldest)) = self.ages.pop_first() else {
-                break;
+        while self.used() > most {
+            let [output, state] = [0, 1].map(|c| self.ages[c].first_key_value().map(|(t, _)| *t));
+            let class = match (output, state) {
+                (None, None) => break,
+                (Some(_), None) => 0,
+                (None, Some(_)) => 1,
+                (Some(_), Some(_)) if self.of[1] <= most / STATES_SHARE => 0,
+                (Some(o), Some(s)) => usize::from(s < o),
             };
-            if let Some(e) = self.map.remove(&oldest) {
-                self.used -= e.bytes;
+            if let Some((_, oldest)) = self.ages[class].pop_first()
+                && let Some(e) = self.map.remove(&oldest)
+            {
+                self.of[class] -= e.bytes;
             }
         }
+    }
+
+    fn used(&self) -> usize {
+        self.of.iter().sum()
     }
 
     /// Append which resource `map[name]` is, if there is one, tagged by table.
@@ -250,6 +266,19 @@ enum Held {
     State(Arc<dyn Any + Send + Sync>),
 }
 
+/// States keep this part of the budget, one in so many, from outputs.
+const STATES_SHARE: usize = 4;
+
+impl Held {
+    /// Its place in [`Inner::ages`].
+    fn class(&self) -> usize {
+        match self {
+            Held::Output(..) => 0,
+            Held::State(_) => 1,
+        }
+    }
+}
+
 struct Entry {
     value: Held,
     bytes: usize,
@@ -263,9 +292,9 @@ impl RenderCache {
             budget: budget_bytes,
             inner: Mutex::new(Inner {
                 map: Keyed::default(),
-                ages: BTreeMap::new(),
+                ages: Default::default(),
+                of: [0; 2],
                 pins: HashMap::new(),
-                used: 0,
                 tick: 0,
                 serial: 0,
                 seen: HashMap::new(),
@@ -353,17 +382,17 @@ impl RenderCache {
 
     /// Bytes of values held (pins not counted).
     pub fn used(&self) -> usize {
-        self.lock().used
+        self.lock().used()
     }
 
     /// Drop every entry and pin.
     pub fn clear(&self) {
         let mut g = self.lock();
         g.map.clear();
-        g.ages.clear();
+        g.ages = Default::default();
         g.pins.clear();
         g.trail = None;
-        g.used = 0;
+        g.of = [0; 2];
     }
 
     pub(crate) fn pinned(&self, uid: Uid) -> Option<(Value, NodeKey)> {
@@ -414,8 +443,9 @@ impl RenderCache {
         let g = &mut *guard;
         let e = g.map.get_mut(key)?;
         g.tick += 1;
-        g.ages.remove(&e.used_at);
-        g.ages.insert(g.tick, *key);
+        let ages = &mut g.ages[e.value.class()];
+        ages.remove(&e.used_at);
+        ages.insert(g.tick, *key);
         e.used_at = g.tick;
         Some(e.value.clone())
     }
@@ -452,7 +482,7 @@ impl RenderCache {
         }
         let mut g = self.lock();
         g.tick += 1;
-        let tick = g.tick;
+        let (tick, class) = (g.tick, value.class());
         if let Some(old) = g.map.insert(
             key,
             Entry {
@@ -461,12 +491,12 @@ impl RenderCache {
                 used_at: tick,
             },
         ) {
-            g.used -= old.bytes;
-            g.ages.remove(&old.used_at);
+            let was = old.value.class();
+            g.of[was] -= old.bytes;
+            g.ages[was].remove(&old.used_at);
         }
-        g.ages.insert(tick, key);
-        g.used += bytes;
-        // The entry just kept is the last that could go, and it fits.
+        g.ages[class].insert(tick, key);
+        g.of[class] += bytes;
         g.shrink(self.budget);
     }
 
@@ -495,6 +525,27 @@ mod tests {
         assert_eq!((held(), cache.used()), ([true, false, true], 20));
         cache.room(10);
         assert_eq!((held(), cache.used()), ([false, false, true], 10));
+    }
+
+    /// Outputs make room for each other before they take a small state's, which
+    /// goes once the states hold more than their share.
+    #[test]
+    fn outputs_do_not_push_small_states_out() {
+        let cache = RenderCache::new(40);
+        let key = |k: u8| NodeKey([k; 32]);
+        let picture = |k: u8| {
+            let slot = Slot::Host(Value::Scalar(0.0));
+            let said = Said { detail: None, parity: ParityClass::Exact };
+            cache.keep(key(k), Held::Output(slot, Verdict::Passed, said), 15);
+        };
+        let held = |k: u8| cache.inner.lock().expect("held").map.contains_key(&key(k));
+        cache.put_state(key(1), Arc::new(()), 10);
+        for k in 2..6 {
+            picture(k);
+        }
+        assert_eq!([1, 2, 3, 4, 5].map(held), [true, false, false, true, true]);
+        cache.put_state(key(6), Arc::new(()), 10);
+assert_eq!([1, 4, 5, 6].map(held), [false, true, true, true]);
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl Grid {
     /// nearest [`TILE`] output pixels; over the path's box grown by its ink
     /// where that holds the pixels asked and is at most [`BOX_TILES`], else
     /// over the blocks of [`BLOCK`] tiles that do, cut to the box if it holds
-    /// them.
+    /// them. One pixel a path is nowhere near takes its own tile alone.
     pub(crate) fn of(
         flats: &[Flat],
         stroke: Option<&VectorStroke>,
@@ -131,8 +131,12 @@ impl Grid {
         let own = [lo.map(|v| tile(v - grow)), hi.map(|v| tile(v + grow))];
         let holds = (0..2).all(|a| own[0][a] <= asked[0][a] && asked[1][a] <= own[1][a]);
         let across = |a: usize| own[1][a] - own[0][a] + 1.0;
+        let apart = (0..2).any(|a| asked[1][a] < own[0][a] || own[1][a] < asked[0][a]);
         let [first, last] = if holds && across(0) * across(1) <= BOX_TILES {
             own
+        } else if apart && asked[0] == asked[1] {
+            // The clear pixel that stands for a path out of view.
+            asked
         } else {
             let mut first = asked[0].map(|t| (t / BLOCK).floor() * BLOCK);
             let mut last = asked[1].map(|t| (t / BLOCK).floor() * BLOCK + BLOCK - 1.0);
