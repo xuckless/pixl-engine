@@ -11306,3 +11306,175 @@ fn a_view_shows_what_a_whole_render_shows() {
     });
     refused(req, &to, "placement.device_outputs");
 }
+
+/// `SvgFilter` with the primitives the device has a pass for; one without
+/// keeps the node on the CPU.
+#[test]
+fn svg_filters_hold_parity() {
+    use pixl_engine::graph::nodes::effects::svg_filter::{
+        EdgeMode, FilterBlend, FilterIn, FilterOp, FilterOperator, FilterSpace, FilterStep,
+        SvgFilter, TransferFunction,
+    };
+    let Some(s) = open() else { return };
+    let region = [4.0, 3.0, 85.0, 52.0];
+    let step = |space, op| FilterStep {
+        rect: region,
+        space,
+        op,
+    };
+    let filtered = |steps: Vec<FilterStep>| {
+        let source = NodeKind::PixelSource(PixelSource {
+            key: "p".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::Straight,
+        });
+        let filter = NodeKind::SvgFilter(SvgFilter { region, steps });
+        let nodes = vec![node(1, source, &[]), node(2, filter, &[("source", 1)])];
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.resources.pixels.insert("p".into(), picture(4, 0.3));
+        req
+    };
+    let mut cases = Vec::new();
+    for space in [FilterSpace::LinearRgb, FilterSpace::Srgb] {
+        let blur = |input, sigma, edge| FilterOp::Blur { input, sigma, edge };
+        for edge in [EdgeMode::None, EdgeMode::Duplicate, EdgeMode::Wrap] {
+            let steps = vec![step(space, blur(FilterIn::Source, [2.5, 4.0], edge))];
+            cases.push((format!("svg_blur_{space:?}_{edge:?}"), filtered(steps)));
+        }
+        let shadow = vec![
+            step(space, blur(FilterIn::SourceAlpha, [3.0, 3.0], EdgeMode::None)),
+            step(
+                space,
+                FilterOp::Offset {
+                    input: FilterIn::Step(0),
+                    by: [4.25, 3.5],
+                },
+            ),
+            step(
+                space,
+                FilterOp::Flood {
+                    colour: [0.1, 0.2, 0.6, 0.7],
+                },
+            ),
+            step(
+                space,
+                FilterOp::Composite {
+                    input: FilterIn::Step(2),
+                    under: FilterIn::Step(1),
+                    operator: FilterOperator::In,
+                },
+            ),
+            step(
+                space,
+                FilterOp::Merge {
+                    inputs: vec![FilterIn::Step(3), FilterIn::Source],
+                },
+            ),
+        ];
+        cases.push((format!("svg_shadow_{space:?}"), filtered(shadow)));
+        let matrix = FilterOp::ColourMatrix {
+            input: FilterIn::Source,
+            matrix: [
+                0.5, 0.3, 0.1, 0.0, 0.05, 0.1, 0.7, 0.1, 0.0, 0.0, 0.2, 0.1, 0.6, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.9, 0.0,
+            ],
+        };
+        let transfer = FilterOp::Transfer {
+            input: FilterIn::Step(0),
+            functions: [
+                TransferFunction::Gamma {
+                    amplitude: 1.0,
+                    exponent: 2.0,
+                    offset: 0.0,
+                },
+                TransferFunction::Table(vec![0.0, 0.7, 1.0]),
+                TransferFunction::Linear {
+                    slope: 0.8,
+                    intercept: 0.1,
+                },
+                TransferFunction::Identity,
+            ],
+        };
+        cases.push((
+            format!("svg_matrix_transfer_{space:?}"),
+            filtered(vec![step(space, matrix), step(space, transfer)]),
+        ));
+        let flood = || {
+            step(
+                space,
+                FilterOp::Flood {
+                    colour: [0.8, 0.5, 0.2, 0.6],
+                },
+            )
+        };
+        for mode in [
+            FilterBlend::Normal,
+            FilterBlend::Multiply,
+            FilterBlend::Screen,
+            FilterBlend::Overlay,
+            FilterBlend::Darken,
+            FilterBlend::Lighten,
+            FilterBlend::ColorDodge,
+            FilterBlend::ColorBurn,
+            FilterBlend::HardLight,
+            FilterBlend::SoftLight,
+            FilterBlend::Difference,
+            FilterBlend::Exclusion,
+            FilterBlend::Hue,
+            FilterBlend::Saturation,
+            FilterBlend::Color,
+            FilterBlend::Luminosity,
+        ] {
+            let blend = FilterOp::Blend {
+                input: FilterIn::Step(0),
+                under: FilterIn::Source,
+                mode,
+            };
+            cases.push((
+                format!("svg_blend_{mode:?}_{space:?}"),
+                filtered(vec![flood(), step(space, blend)]),
+            ));
+        }
+        for operator in [
+            FilterOperator::Over,
+            FilterOperator::Out,
+            FilterOperator::Atop,
+            FilterOperator::Xor,
+            FilterOperator::Lighter,
+            FilterOperator::Arithmetic([0.4, 0.3, 0.2, 0.05]),
+        ] {
+            let composite = FilterOp::Composite {
+                input: FilterIn::Step(0),
+                under: FilterIn::Source,
+                operator,
+            };
+            cases.push((
+                format!("svg_composite_{operator:?}_{space:?}"),
+                filtered(vec![flood(), step(space, composite)]),
+            ));
+        }
+    }
+    let mut part = filtered(vec![step(
+        FilterSpace::Srgb,
+        FilterOp::Blur {
+            input: FilterIn::Source,
+            sigma: [2.0, 2.0],
+            edge: EdgeMode::None,
+        },
+    )]);
+    part.roi = Some(Rect::new(0, 20, 50, 41));
+    cases.push(("svg_region".into(), part));
+    check_requests(cases);
+    let tile = step(
+        FilterSpace::LinearRgb,
+        FilterOp::Tile {
+            input: FilterIn::Source,
+        },
+    );
+    match pixl_engine::graph::render(filtered(vec![tile])) {
+        Err(PixlError::InvalidRequest { field, .. }) => assert!(field.contains("nodes"), "{field}"),
+        Err(e) => panic!("refused, but not by field: {e}"),
+        Ok(_) => panic!("feTile rendered on the device"),
+    }
+}

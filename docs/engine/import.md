@@ -80,6 +80,10 @@ cannot be taken whole is listed and the element drawn without it.
   3σ), `feDropShadow`, `feMorphology`, `feTile`, `feImage` of an embedded PNG,
   `feDisplacementMap`, `feConvolveMatrix`, `feTurbulence`,
   `feDiffuseLighting`, `feSpecularLighting`.
+- **On the GPU:** a filter of `feFlood`, `feOffset`, `feGaussianBlur`,
+  `feColorMatrix`, `feComponentTransfer`, `feBlend`, `feComposite`, `feMerge`
+  and `feDropShadow` (and the CSS functions) has a GPU kernel; one with any
+  other primitive is the CPU's ([graph.md](graph.md)).
 - **Read:** `filterUnits`, `primitiveUnits`, the region and each primitive's
   subregion, `in`, `in2`, `result`, `href` chains, and
   `color-interpolation-filters` (`linearRGB` where unstated; sRGB primaries).

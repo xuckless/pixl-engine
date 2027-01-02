@@ -53,6 +53,7 @@ pub(crate) mod scene;
 pub(crate) mod shape;
 mod spatial;
 pub mod spec;
+pub(crate) mod svg_filter;
 pub mod texture;
 #[cfg(feature = "gpu")]
 pub mod view;

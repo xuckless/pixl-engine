@@ -2244,6 +2244,26 @@ pub(crate) static BLUR_IMAGE: OpSpec = OpSpec {
     parity: ParityClass::Spatial,
 };
 
+/// A pass of an `SvgFilter` (`gpu/svg_filter.rs`): one primitive, or one
+/// axis of its blur.
+pub(crate) static SVG_FILTER: OpSpec = OpSpec {
+    name: "svg_filter",
+    template: Template::Pointwise,
+    body: concat!(
+        include_str!("ops/blend.wgsl"),
+        include_str!("ops/svg_filter.wgsl")
+    ),
+    fields: &[
+        field("kind", FieldKind::U32),
+        field("mode", FieldKind::U32),
+        field("edge", FieldKind::U32),
+        field("area", FieldKind::Array(4)),
+        field("bounds", FieldKind::Array(4)),
+        field("data", FieldKind::Tail),
+    ],
+    parity: ParityClass::Spatial,
+};
+
 /// A tinted blur screened over the picture.
 pub(crate) static GLOW: OpSpec = OpSpec {
     name: "glow",
@@ -2712,7 +2732,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 84] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 85] = [
     &CUT,
     &MOVED,
     &PATCH,
@@ -2797,6 +2817,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 84] = [
     &SCENE_TEXELS,
     &SCENE_CLEAR,
     &BOXES,
+    &SVG_FILTER,
 ];
 
 /// The words before a chain's records: the pixel count, the records, 1 when
