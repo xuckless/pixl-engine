@@ -10263,7 +10263,7 @@ fn shapes_hold_parity_and_a_cached_pan_is_an_uncached_one() {
         let kind = NodeKind::Shapes(Shapes {
             width: PW,
             height: PH,
-            shapes: shapes.clone(),
+            shapes: shapes.iter().cloned().map(Into::into).collect(),
         });
         let mut nodes = Vec::new();
         let mut inputs: Vec<(&str, u64)> = Vec::new();
@@ -10511,7 +10511,8 @@ fn refuses_the_infinity<T>(got: Result<T, PixlError>) {
 #[test]
 fn a_late_check_changes_no_bit_and_two_are_out_at_most() {
     let Some(s) = open() else { return };
-    let opacity = |k: u8| f32::from(k) / 20.0;
+    // At 0 the layer is not laid, and the picture under it is handed on.
+    let opacity = |k: u8| f32::from(k + 1) / 20.0;
     // In a row: nothing between them waits for the card but the bound itself.
     let late: Vec<Value> = (0..20)
         .map(|k| {

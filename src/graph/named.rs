@@ -6,6 +6,7 @@
 //! it are two streams of bytes. Names live in memory only; none is stored.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use serde::ser::{self, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,6 +35,19 @@ enum Tag {
     End,
 }
 
+/// The bytes fed to the hash at once: a payload is thousands of small values.
+const FED: usize = 4096;
+
+thread_local! {
+    static NAMING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is feeding a name, and not writing text: a
+/// [`super::Kept`] value is then its own name alone.
+pub(crate) fn naming() -> bool {
+    NAMING.get()
+}
+
 /// Feed `value` to `hash`; its strings, as [`crate::graph::RenderCache`] reads
 /// them: a key stands until the next string value takes it.
 pub(crate) fn feed<T: Serialize + ?Sized>(
@@ -42,16 +56,23 @@ pub(crate) fn feed<T: Serialize + ?Sized>(
 ) -> serde_json::Result<Names> {
     let mut namer = Namer {
         hash,
+        fed: Vec::with_capacity(FED),
         names: Vec::new(),
         key: None,
         at_key: false,
     };
-    value.serialize(&mut namer)?;
+    let outer = NAMING.replace(true);
+    let fed = value.serialize(&mut namer);
+    NAMING.set(outer);
+    fed?;
+    namer.hash.update(&namer.fed);
     Ok(namer.names)
 }
 
 struct Namer<'h> {
     hash: &'h mut Sha256,
+    /// What is yet to go to `hash`.
+    fed: Vec<u8>,
     names: Names,
     /// Copied to a `String` only where a string value takes it.
     key: Option<Cow<'static, str>>,
@@ -60,14 +81,26 @@ struct Namer<'h> {
 }
 
 impl Namer<'_> {
+    fn add(&mut self, bytes: &[u8]) {
+        if self.fed.len() + bytes.len() > FED {
+            self.hash.update(&self.fed);
+            self.fed.clear();
+        }
+        if bytes.len() > FED {
+            self.hash.update(bytes);
+        } else {
+            self.fed.extend_from_slice(bytes);
+        }
+    }
+
     fn put(&mut self, tag: Tag, bytes: &[u8]) {
-        self.hash.update([tag as u8]);
-        self.hash.update(bytes);
+        self.add(&[tag as u8]);
+        self.add(bytes);
     }
 
     fn sized(&mut self, tag: Tag, bytes: &[u8]) {
         self.put(tag, &(bytes.len() as u64).to_le_bytes());
-        self.hash.update(bytes);
+        self.add(bytes);
     }
 
     /// A field's or a variant's name, before what stands under it.

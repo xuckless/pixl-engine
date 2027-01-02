@@ -197,7 +197,7 @@ fn one(shapes: Vec<Shape>, under: bool) -> Graph {
     let kind = NodeKind::Shapes(Shapes {
         width: W,
         height: H,
-        shapes,
+        shapes: shapes.into_iter().map(Into::into).collect(),
     });
     let mut nodes = Vec::new();
     let mut inputs = Vec::new();

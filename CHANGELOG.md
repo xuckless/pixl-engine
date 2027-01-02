@@ -39,7 +39,7 @@
   `PlanCx::inputs` is a slice.
 * **`Shapes`:** many filled and stroked paths as one node, the picture of a
   `VectorFill`, `VectorStroke` and `Composite` of each; one run on the GPU, and an
-  edit of one shape files only that shape again.
+  edit of one shape files only that shape again, and names and copies it alone (`Kept`).
 * **`Resources::empty()`**: resources with nothing under any key.
 * **Edges are the area covered.** A fill's or a stroke's coverage is the area of the pixel inside
   it, on the CPU and the GPU: hairlines and small text keep their weight wherever they lie, and an

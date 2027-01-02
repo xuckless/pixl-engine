@@ -22,7 +22,7 @@ use crate::error::PixlError;
 use crate::gpu::kernels::LEAF_KNOTS;
 use crate::graph::value::copy_on;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Kept, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
     ValueType,
 };
 use crate::par;
@@ -42,8 +42,8 @@ pub struct Shapes {
     pub width: u32,
     /// Canvas pixels, at least 1.
     pub height: u32,
-    /// Drawn in order.
-    pub shapes: Vec<Shape>,
+    /// Drawn in order; an edit of one names and copies that one alone.
+    pub shapes: Vec<Kept<Shape>>,
 }
 
 /// One path: its fill, then its stroke over it, each Normal on what lies below.
@@ -241,6 +241,7 @@ impl Op for Shapes {
             .shapes
             .iter()
             .filter(|s| s.in_view(canvas, scale, out))
+            .map(|s| &**s)
             .collect();
         let knots = seen.iter().map(|s| s.knots()).sum();
         let flats = par::map_shared(&seen, knots, LEAF_KNOTS, &cx.threads, |s, _: &mut (), _| {

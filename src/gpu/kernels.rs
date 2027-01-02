@@ -52,7 +52,7 @@ use crate::graph::nodes::still::Still;
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
     ColourState, Frame, Geometry, ImagePlanes, ImageValue, NodeKey, NodeKind, PlanCx, PlaneRole,
-    PlaneValue, Rect, RenderCache, Written,
+    PlaneValue, Rect, RenderCache,
 };
 use crate::image::Image;
 use crate::limits::Cap;
@@ -1486,7 +1486,7 @@ fn make_shapes(
     let knots = |k: usize| node.shapes[k].knots();
     let work = unmade.iter().map(|&k| knots(k)).sum();
     let names = par::map_shared(&unmade, work, LEAF_KNOTS, &threads, |&k, _: &mut (), _| {
-        Written::of(&node.shapes[k]).map(|w| w.digest)
+        node.shapes[k].name()
     });
     let names = names
         .into_iter()
