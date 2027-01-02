@@ -807,7 +807,10 @@ fn a_psd_says_what_is_not_applied() {
         ..Layer::grey(FULL, 100)
     };
     let notes = layered(&psd(&[filled]), None).unwrap().notes;
-    assert_eq!(notes, ["layer 0: not applied: layer effects that cannot be read"]);
+    assert_eq!(
+        notes,
+        ["layer 0: not applied: layer effects that cannot be read"]
+    );
 }
 
 /// Each adjustment over grey 100: what it makes of the code, or of the light.
@@ -1136,7 +1139,11 @@ fn word(v: &str) -> Vec<u8> {
 fn grey_colour(v: f64) -> Vec<u8> {
     object(
         "RGBC",
-        &[("Rd  ", number(v)), ("Grn ", number(v)), ("Bl  ", number(v))],
+        &[
+            ("Rd  ", number(v)),
+            ("Grn ", number(v)),
+            ("Bl  ", number(v)),
+        ],
     )
 }
 
@@ -1174,7 +1181,9 @@ fn vector_mask(x: [f64; 2], y: [f64; 2]) -> ([u8; 4], Vec<u8>) {
 
 /// What the graph of `layers` over grey 100 shows.
 fn over_grey(layers: Vec<Layer>) -> Arc<ImageValue> {
-    let all: Vec<Layer> = std::iter::once(Layer::grey(FULL, 100)).chain(layers).collect();
+    let all: Vec<Layer> = std::iter::once(Layer::grey(FULL, 100))
+        .chain(layers)
+        .collect();
     rendered(layered(&psd(&all), None).unwrap())
 }
 
@@ -1189,9 +1198,30 @@ fn near(i: &ImageValue, at: [usize; 2], want: f64, name: &str) {
 fn a_psd_reads_deep_layers() {
     for (name, depth, psb, compression, space, want) in [
         ("16 raw", 16, false, 0, ColourSpaceRef::Srgb, light(100.0)),
-        ("16 packed PSB", 16, true, 1, ColourSpaceRef::Srgb, light(100.0)),
-        ("32 raw", 32, false, 0, ColourSpaceRef::LinearSrgb, 100.0 / 255.0),
-        ("32 packed", 32, false, 1, ColourSpaceRef::LinearSrgb, 100.0 / 255.0),
+        (
+            "16 packed PSB",
+            16,
+            true,
+            1,
+            ColourSpaceRef::Srgb,
+            light(100.0),
+        ),
+        (
+            "32 raw",
+            32,
+            false,
+            0,
+            ColourSpaceRef::LinearSrgb,
+            100.0 / 255.0,
+        ),
+        (
+            "32 packed",
+            32,
+            false,
+            1,
+            ColourSpaceRef::LinearSrgb,
+            100.0 / 255.0,
+        ),
     ] {
         let form = Form {
             psb,
@@ -1223,7 +1253,10 @@ fn a_psd_reads_deep_layers() {
 #[test]
 fn a_cmyk_psd_goes_through_a_cmyk_profile() {
     let cmyk = cmyk::cmyk_profile();
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/pixlrgb/PixlRGB-linear.icc");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/pixlrgb/PixlRGB-linear.icc"
+    );
     let transform: lcms2::Transform<[f32; 4], [f32; 3]> = lcms2::Transform::new_flags(
         &lcms2::Profile::new_icc(&cmyk).unwrap(),
         lcms2::PixelFormat::CMYK_FLT,
@@ -1268,7 +1301,12 @@ fn a_lab_psd_is_read_against_its_white() {
         let planes = [vec![l; 400], vec![128; 400], vec![128; 400]];
         let mut file = psd_file(&[], None, Some(&planes), RAW);
         file[24..26].copy_from_slice(&9u16.to_be_bytes());
-        near(&rendered(layered(&file, None).unwrap()), [3, 3], want, "Lab");
+        near(
+            &rendered(layered(&file, None).unwrap()),
+            [3, 3],
+            want,
+            "Lab",
+        );
     }
 }
 
@@ -1299,7 +1337,12 @@ fn a_psd_fill_opacity_leaves_the_effects() {
         ],
         ..Layer::grey(FULL, 255)
     };
-    near(&over_grey(vec![overlaid]), [3, 3], light(100.0) / 2.0, "overlay");
+    near(
+        &over_grey(vec![overlaid]),
+        [3, 3],
+        light(100.0) / 2.0,
+        "overlay",
+    );
 }
 
 /// A drop shadow lit from 90 degrees (above) falls `distance` pixels down.
@@ -1321,11 +1364,7 @@ fn a_psd_drop_shadow_falls_away_from_the_light() {
         ..Layer::grey([4, 4, 10, 10], 255)
     };
     let i = over_grey(vec![shadowed]);
-    for (at, want) in [
-        ([7, 13], 0.0),
-        ([7, 2], light(100.0)),
-        ([7, 7], 1.0),
-    ] {
+    for (at, want) in [([7, 13], 0.0), ([7, 2], light(100.0)), ([7, 7], 1.0)] {
         near(&i, at, want, "shadow");
     }
 }
@@ -1400,12 +1439,7 @@ fn a_psd_fill_layer_is_its_settings() {
     };
     near(&over_grey(vec![solid]), [3, 3], light(200.0), "solid");
 
-    let stop = |v: f64, at: f64| {
-        object(
-            "Clrt",
-            &[("Clr ", grey_colour(v)), ("Lctn", number(at))],
-        )
-    };
+    let stop = |v: f64, at: f64| object("Clrt", &[("Clr ", grey_colour(v)), ("Lctn", number(at))]);
     let stops = [
         &b"VlLs"[..],
         &2u32.to_be_bytes(),

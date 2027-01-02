@@ -439,7 +439,8 @@ fn gradient(d: &Descriptor, notes: &mut Vec<String>) -> Result<PsdGradient, &'st
         }
         let position = stop.number("Lctn").ok_or("a gradient stop with no place")?;
         middles |= stop.number("Mdpn").is_some_and(|m| m != 50.0);
-        let colour = colour(stop.object("Clr ")).ok_or("a gradient stop of another colour model")?;
+        let colour =
+            colour(stop.object("Clr ")).ok_or("a gradient stop of another colour model")?;
         stops.push(((position / 4096.0).clamp(0.0, 1.0) as f32, colour));
     }
     if stops.is_empty() {
@@ -726,11 +727,7 @@ fn effect(
             // Depth, altitude and the technique shape Photoshop's own profile.
             left.push("depth, altitude and technique".into());
             let down = d.word("bvlD") == Some("Out ");
-            match (
-                colour(d.object("hglC")),
-                colour(d.object("sdwC")),
-                light,
-            ) {
+            match (colour(d.object("hglC")), colour(d.object("sdwC")), light) {
                 (Some(highlight), Some(shadow), Some(angle)) => Ok(PsdEffect::Bevel {
                     size: length("blur"),
                     highlight: (highlight, percent("hglO")),

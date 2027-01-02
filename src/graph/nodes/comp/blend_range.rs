@@ -100,13 +100,8 @@ impl Op for BlendRange {
         cx.cancel.check(&cx.field)?;
         let img = ImageValue::cut(img, rect)?;
         let mut encoded = img.rgb.cpu()?.to_vec();
-        SpaceMove::into_named(
-            &self.space,
-            3,
-            RenderingIntent::RelativeColorimetric,
-            false,
-        )?
-        .apply(&mut encoded, cx.threads.workers())?;
+        SpaceMove::into_named(&self.space, 3, RenderingIntent::RelativeColorimetric, false)?
+            .apply(&mut encoded, cx.threads.workers())?;
         let alpha = img.alpha.as_ref().map(|a| a.cpu()).transpose()?;
         let w = self.weights;
         let data = encoded

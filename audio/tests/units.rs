@@ -597,7 +597,8 @@ fn fades_and_swaps_run_by_their_stated_shape() {
     const FADE: usize = 160;
     const SWAP: usize = 256;
     let samples = HashMap::from([("x".to_string(), pcm(vec![1.0; FRAMES]))]);
-    let shapes: [(FadeShape, fn(f32) -> f32); 2] = [
+    type Shape = fn(f32) -> f32;
+    let shapes: [(FadeShape, Shape); 2] = [
         (FadeShape::Linear, |u| u),
         (FadeShape::EqualPower, |u| (u * FRAC_PI_2).sin()),
     ];

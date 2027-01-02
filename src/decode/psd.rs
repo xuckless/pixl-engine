@@ -70,8 +70,6 @@ const MAX_LAYERS: usize = 8_192;
 /// overflow the stack; Photoshop itself stops at 10. It also keeps the graph's
 /// JSON inside serde_json's recursion limit.
 const MAX_GROUP_DEPTH: usize = 16;
-/// The blend-range bytes of a channel that hides nothing ("Blend If" unset).
-const OPEN_BLEND_RANGE: [u8; 4] = [0, 0, 255, 255];
 /// Tagged-block keys whose length field is 8 bytes in PSB (craft-psd
 /// `tagged.rs` `PSB_LONG_KEYS` / `uses_long_length`): the thirteen the
 /// Adobe specification lists plus eight observed in real PSB files.
@@ -2200,11 +2198,7 @@ pub(crate) enum PsdPicture {
     /// Its pixels at its own size, placed at `(left, top)` of the document:
     /// straight alpha, grey+alpha for a greyscale file and RGBA otherwise,
     /// carrying their profile.
-    Pixels {
-        left: i32,
-        top: i32,
-        image: Image,
-    },
+    Pixels { left: i32, top: i32, image: Image },
     /// A fill layer's paint over the whole document.
     Fill(PsdPaint),
 }
@@ -2298,7 +2292,7 @@ pub(crate) struct PsdEntry {
 }
 
 pub(crate) enum PsdItem {
-    Layer(PsdLayer),
+    Layer(Box<PsdLayer>),
     Adjustment(PsdAdjustment),
     Group(PsdGroup),
 }
@@ -2368,8 +2362,7 @@ impl Loader<'_> {
                     Depth::Eight => Depth::Eight,
                     Depth::Sixteen | Depth::F32 => Depth::Sixteen,
                 };
-                let mut data =
-                    Vec::with_capacity(width as usize * height as usize * depth.bytes());
+                let mut data = Vec::with_capacity(width as usize * height as usize * depth.bytes());
                 for y in 0..height as i32 {
                     for x in 0..width as i32 {
                         let v = mask.at(x, y, max_dimension)?.clamp(0.0, 1.0);
@@ -2447,7 +2440,10 @@ impl Loader<'_> {
                     return Ok(None);
                 }
                 Err(why) => {
-                    self.note(index, format_args!("a fill of {why}: drawn from its pixels"));
+                    self.note(
+                        index,
+                        format_args!("a fill of {why}: drawn from its pixels"),
+                    );
                 }
             }
         }
@@ -2502,7 +2498,10 @@ impl Loader<'_> {
                     | BlendMode::Difference
             )
         {
-            self.note(index, "not applied: this mode's own fill opacity (taken as opacity)");
+            self.note(
+                index,
+                "not applied: this mode's own fill opacity (taken as opacity)",
+            );
         }
         let stroked = tag(&layer.tags, b"vstk").is_some_and(|d| {
             psd_look::block(d, 1).is_ok_and(|d| d.flag("strokeEnabled") == Some(true))
@@ -2519,7 +2518,7 @@ impl Loader<'_> {
         {
             self.note(index, "a smart object, kept as its pixels");
         }
-        Ok(Some(PsdItem::Layer(PsdLayer {
+        Ok(Some(PsdItem::Layer(Box::new(PsdLayer {
             picture,
             blend,
             opacity: f32::from(layer.opacity) / 255.0,
@@ -2528,7 +2527,7 @@ impl Loader<'_> {
             effects,
             blend_if: self.blend_if(index, layer),
             knockout,
-        })))
+        }))))
     }
 
     /// What a group or an adjustment states that only a layer is given.
@@ -2690,7 +2689,10 @@ mod tests {
     #[test]
     fn zip_and_zip_prediction_decode_planes() {
         let raw: Vec<u8> = (0..8u8).collect();
-        assert_eq!(decode_planes(2, &zlib(&raw), 1, 4, 2, 1, false).unwrap(), raw);
+        assert_eq!(
+            decode_planes(2, &zlib(&raw), 1, 4, 2, 1, false).unwrap(),
+            raw
+        );
         // Predicted rows: row delta(10, 15, 30) -> (10, 5, 15); unpredict
         // accumulates back. Width 3, one plane, one row of 3 plus a second.
         let predicted = [10u8, 5, 15, 7, 1, 2];

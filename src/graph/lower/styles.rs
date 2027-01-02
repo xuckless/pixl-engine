@@ -295,19 +295,17 @@ pub(crate) fn styles_to_nodes(
                 width,
                 paint,
                 align,
-            } if *align != StrokeAlign::Outside => {
-                band(
-                    b,
-                    &at,
-                    canvas,
-                    Some(out),
-                    sil,
-                    *width,
-                    *align,
-                    paint,
-                    strength[0],
-                )
-            }
+            } if *align != StrokeAlign::Outside => band(
+                b,
+                &at,
+                canvas,
+                Some(out),
+                sil,
+                *width,
+                *align,
+                paint,
+                strength[0],
+            ),
             LayerStyle::InnerGlow {
                 colour,
                 opacity,

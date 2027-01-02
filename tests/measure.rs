@@ -1173,7 +1173,7 @@ fn a_region_render_names_the_measuring_nodes_it_stands_on() {
         ("beside it", &[("p", 3)], roi, Some(Vec::new())),
         ("only it", &[("a", 2)], roi, Some(vec![Uid(2)])),
     ];
-    let cache = Arc::new(RenderCache::new(1 << 24));
+    let cache = RenderCache::new(1 << 24);
     for (name, outputs, roi, want) in cases {
         // Twice: a value from the cache is named as one made.
         for _ in 0..2 {

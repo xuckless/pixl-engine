@@ -806,6 +806,7 @@ fn options(camera: Option<Camera>) -> CompOptions {
     CompOptions {
         camera,
         audio: None,
+        master: None,
         cuts: None,
         shadows: None,
     }

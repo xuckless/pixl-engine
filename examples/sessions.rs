@@ -1611,7 +1611,11 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
             && let Some(program) = next.next()
         {
             runtime
-                .swap(program, FADE)
+                .swap(
+                    program,
+                    FADE,
+                    pixl_engine::pixl_audio::unit::FadeShape::Linear,
+                )
                 .map_err(|e| PixlError::invalid("swap", format!("{:?}", e.why)))?;
         }
         runtime.process(&[], 0, &events(i), &mut out);

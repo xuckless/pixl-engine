@@ -11,16 +11,18 @@ use super::styles::{Laid, reach_of};
 use crate::color::cms::{self, SpaceMove};
 use crate::color::mask::{MaskMode, RasterMask, RasterRef};
 use crate::color::{ColourSpaceRef, RenderingIntent};
-use crate::decode::psd::{PsdColour, PsdEffect, PsdGradient, PsdMasks, PsdPaint, PsdRamp, PsdRange};
+use crate::decode::psd::{
+    PsdColour, PsdEffect, PsdGradient, PsdMasks, PsdPaint, PsdRamp, PsdRange,
+};
 use crate::document::{GradientStopPaint, LayerStyle, VectorPaint};
 use crate::error::PixlError;
 use crate::graph::nodes::comp::alpha_to_plane::AlphaToPlane;
 use crate::graph::nodes::comp::blend_range::BlendRange;
-use crate::graph::nodes::document::{DOCUMENT_COLOUR, canvas_rect};
 use crate::graph::nodes::document::paint_fill::PaintFill;
 use crate::graph::nodes::document::path_literal::PathLiteral;
 use crate::graph::nodes::document::plane_blur::PlaneBlur;
 use crate::graph::nodes::document::vector_fill::VectorFill;
+use crate::graph::nodes::document::{DOCUMENT_COLOUR, canvas_rect};
 use crate::graph::nodes::pipeline::SourceColour;
 use crate::graph::nodes::planes::mask_raster::MaskRaster;
 use crate::graph::nodes::planes::plane_combine::PlaneCombine;
@@ -256,23 +258,19 @@ impl PsdCx<'_> {
         Ok(match paint {
             PsdPaint::Colour(c) => self.linear(c)?.map(VectorPaint::Solid),
             PsdPaint::Gradient(g) => self.gradient(&g, covers)?,
-            PsdPaint::Pattern { tile, scale } => self.pattern(tile)?.map(|source| {
-                VectorPaint::Pattern {
+            PsdPaint::Pattern { tile, scale } => {
+                self.pattern(tile)?.map(|source| VectorPaint::Pattern {
                     source,
                     scale: [scale; 2],
-                }
-            }),
+                })
+            }
         })
     }
 
     /// The gradient laid over its box: a line through the box's centre at the
     /// angle, as long as CSS Images 3's gradient line; a radial one reaches
     /// half that length. Colours mix in light.
-    fn gradient(
-        &self,
-        g: &PsdGradient,
-        covers: Rect,
-    ) -> Result<Option<VectorPaint>, PixlError> {
+    fn gradient(&self, g: &PsdGradient, covers: Rect) -> Result<Option<VectorPaint>, PixlError> {
         let mut stops = Vec::with_capacity(g.stops.len());
         for &(position, colour) in &g.stops {
             let Some(colour) = self.linear(colour)? else {
@@ -415,14 +413,15 @@ impl PsdCx<'_> {
                     angle_degrees,
                 } => {
                     let colours = self.linear(highlight.0)?.zip(self.linear(shadow.0)?);
-                    let style = colours
-                        .filter(|_| size > 0.0)
-                        .map(|(high, low)| LayerStyle::Bevel {
-                            size: size / 2.0,
-                            highlight: high,
-                            shadow: low,
-                            angle_degrees: (360.0 - angle_degrees).rem_euclid(360.0),
-                        });
+                    let style =
+                        colours
+                            .filter(|_| size > 0.0)
+                            .map(|(high, low)| LayerStyle::Bevel {
+                                size: size / 2.0,
+                                highlight: high,
+                                shadow: low,
+                                angle_degrees: (360.0 - angle_degrees).rem_euclid(360.0),
+                            });
                     (style, [highlight.1, shadow.1])
                 }
             };

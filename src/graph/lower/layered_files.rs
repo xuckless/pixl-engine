@@ -30,16 +30,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::LowerBuilder;
-use super::psd_look::{
-    Cover, PsdCx, alpha_of, fill_picture, intersect, mask_planes, range_planes,
-};
+use super::psd_look::{Cover, PsdCx, alpha_of, fill_picture, intersect, mask_planes, range_planes};
 use super::styles::styles_to_nodes;
 use crate::color::grade::{Blend, GradeLayer, GradeSpace, GradeStage};
 use crate::color::{ColourSpaceRef, RenderingIntent, cms};
 use crate::decode::gif::decode_gif_frames;
 use crate::decode::psd::{
-    PsdAdjust, PsdAdjustment, PsdBlendIf, PsdEffect, PsdEntry, PsdGroupKind, PsdItem,
-    PsdKnockout, PsdMasks, PsdPicture, decode_psd_layers,
+    PsdAdjust, PsdAdjustment, PsdBlendIf, PsdEffect, PsdEntry, PsdGroupKind, PsdItem, PsdKnockout,
+    PsdMasks, PsdPicture, decode_psd_layers,
 };
 use crate::decode::tiff::decode_tiff_pages;
 use crate::error::PixlError;
@@ -424,7 +422,9 @@ fn psd_lay(
 ) -> Result<Uid, PixlError> {
     let grey_space = cx.blend_space.is_grey();
     if grey_space && !(drawn.blend_if.this.is_empty() && drawn.blend_if.under.is_empty()) {
-        notes.push(format!("{path}: not applied: Blend If in a grey blend space"));
+        notes.push(format!(
+            "{path}: not applied: Blend If in a grey blend space"
+        ));
     }
     let mut this = Vec::new();
     if !grey_space {

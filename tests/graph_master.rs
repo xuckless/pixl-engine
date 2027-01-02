@@ -178,7 +178,7 @@ fn converted(columns: [f64; WIDTH as usize], ceiling: Ceiling, peak: f32, reach:
         resize: Resize::None,
         resampler: Resampler::Lanczos3,
         pixel: PixelSpec {
-            depth: Depth::F32,
+            depth: Some(Depth::F32),
             ..PixelSpec::keep()
         },
         encode: Encode::Pixels {
@@ -261,7 +261,13 @@ fn no_master_stated_is_the_graph_as_it_was() {
     let (t, resources) = timeline(&[RAMP]);
     let graph = graph_from_timeline_with(&t, Uid(1), None, None).unwrap();
     let got = frame(&graph, &resources, second(0));
-    for (i, v) in got.chunks_exact(3).take(WIDTH as usize).enumerate() {
+    for (i, v) in got
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .take(WIDTH as usize)
+        .enumerate()
+    {
         let want = pq_nits(pq_code(RAMP[i])) / WHITE;
         assert!(
             (f64::from(v[0]) - want).abs() <= 2e-3 * want,

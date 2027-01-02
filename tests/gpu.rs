@@ -18,8 +18,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pixl_engine::CameraLog;
 use pixl_engine::Curve as ToneCurve;
-use pixl_engine::color::camera_log::CameraLog;
 use pixl_engine::frame::{
     Deinterlace, Field, FrameChroma, FrameFields, FrameLayout, FrameSample, FrameSiting,
     MemoryFrame, PlanarOrder, PlaneAt, RgbOrder, RowSiting, YuvMatrix, YuvPlanes,

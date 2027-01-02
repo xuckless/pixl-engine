@@ -375,10 +375,8 @@ fn import(
         fonts_asked: Vec::new(),
         line: String::new(),
     };
-    let mut shared = ops::Shared {
-        layers,
-        ..Default::default()
-    };
+    let mut shared = ops::Shared::default();
+    shared.layers = layers;
     let mut nodes = 0usize;
     for number in wanted {
         let page = &pages[number as usize - 1];

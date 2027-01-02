@@ -1125,7 +1125,7 @@ fn a_timeline_is_refused_by_the_field_to_change() {
     )]);
     assert!(still.validate().is_ok());
     type Break<'a> = &'a dyn Fn(&mut Timeline);
-    let cases: [(&str, Break); 7] = [
+    let cases: [(&str, Break); 8] = [
         ("clips[1].start", &|t| {
             t.video_tracks[0].clips[1].start = seconds(1, 1)
         }),
@@ -1441,7 +1441,7 @@ fn equal_power_fades_lower_to_quarter_sines() {
         rate: 48_000,
         channels: 2,
     };
-    let graph = graph_from_timeline_with(&tl, Uid(7), Some(format)).unwrap();
+    let graph = graph_from_timeline_with(&tl, Uid(7), Some(format), None).unwrap();
     let curve = graph
         .nodes
         .iter()

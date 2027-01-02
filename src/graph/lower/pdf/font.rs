@@ -595,7 +595,7 @@ pub(super) fn load(
         }
     };
     let metrics = Metrics::Cid {
-        cmap,
+        cmap: Box::new(cmap),
         down,
         dw: file
             .get_key(&own, "DW")?
