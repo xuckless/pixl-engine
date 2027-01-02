@@ -9719,7 +9719,8 @@ fn a_session_begun_from_compiled_kernels_draws_the_same_bits() {
     }
 }
 
-/// A half-clear grey written to a host's textures at its place: premultiplied,
+/// A half-clear grey written to a host's textures where a scrolled view shows
+/// it: premultiplied,
 /// in the display's curve for bytes and linear for halves, and nothing else
 /// of the texture touched.
 #[test]
@@ -9793,7 +9794,16 @@ fn a_display_write_is_premultiplied_and_lies_at_its_place() {
             signal,
             dither: Dither::None,
         };
-        held.write_at(image, &shown).expect("written");
+        // The texture seen from canvas (1, 2), written more often than the two
+        // copies left unfinished: none is waited for, all have landed by the
+        // host's own submit.
+        for _ in 0..4 {
+            held.write_at(image, [1, 2], &shown).expect("written");
+        }
+        match held.write_at(image, [3, 0], &shown) {
+            Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "image"),
+            other => panic!("left of the texture: {other:?}"),
+        }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 256 * 8,
@@ -9835,7 +9845,8 @@ fn a_display_write_is_premultiplied_and_lies_at_its_place() {
                     f32::from(half::f16::from_le_bytes([bytes[o], bytes[o + 1]]))
                 }
             });
-            let inside = x >= at.x && y >= at.y && x < at.right() && y < at.bottom();
+            let (cx, cy) = (x + 1, y + 2);
+            let inside = cx >= at.x && cy >= at.y && cx < at.right() && cy < at.bottom();
             let want = if inside { want } else { [0.0; 4] };
             for (g, w) in got.iter().zip(want) {
                 assert!(

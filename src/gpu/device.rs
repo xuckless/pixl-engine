@@ -139,6 +139,9 @@ pub(crate) struct Device {
     /// that names one is submitted (a [`Recorder`] holds what its queue names),
     /// and one queue runs in order, so it is used again without waiting.
     spare: Mutex<Spare>,
+    /// The copies of caller's textures submitted and not waited for, across
+    /// calls and threads: at most [`PARTS`] ([`copy_texture`]).
+    copies: Mutex<Parts<wgpu::SubmissionIndex>>,
     /// One-word stand-ins for a binding a kernel does not read, made once in
     /// `open`: `read` for a read-only source, `write` for the grade family's
     /// unused writable one (one buffer cannot be bound twice in a dispatch
@@ -450,6 +453,7 @@ pub(super) fn session_on(
             offset_align,
             health,
             spare: Mutex::new(Spare::default()),
+            copies: Mutex::new(Parts::new()),
             unbound_read,
             unbound_write,
             mirror,
@@ -2185,9 +2189,14 @@ pub(crate) enum TextureCopy {
 }
 
 /// `buffer`, whose lines are `bytes_per_row` apart, and the `size` texels of
-/// `texture` from `origin`, copied one into the other on the device, and
-/// waited for. With `hand_back`, the texture is then put in that state (a
-/// native one: Vulkan's `GENERAL`); without, wgpu keeps its state.
+/// `texture` from `origin`, copied one into the other on the device.
+///
+/// With `hand_back` (a native texture, which another API reads after us) the
+/// texture is put in that state (Vulkan's `GENERAL`) and the copy is waited
+/// for. Without it the texture is the host's own device's: wgpu keeps its
+/// state and its one queue keeps the order, so the copy is only submitted. No
+/// more than [`PARTS`] such copies are left unfinished on the session: the next
+/// waits for the oldest, and with it for the work submitted before it.
 pub(crate) fn copy_texture(
     session: &GpuSession,
     (texture, hand_back): (&wgpu::Texture, Option<wgpu::wgt::TextureUses>),
@@ -2229,7 +2238,14 @@ pub(crate) fn copy_texture(
             .queue
             .write_buffer(buffer, 0, bytemuck::cast_slice(&words));
     }
-    scoped(session, || {
+    // Held across the submit, so the bound holds for writers side by side.
+    let mut unfinished = hand_back
+        .is_none()
+        .then(|| session.dev.copies.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(oldest) = unfinished.as_mut().and_then(|c| c.before_next()) {
+        wait(session, Some(oldest))?;
+    }
+    let index = scoped(session, || {
         let mut encoder = session
             .dev
             .device
@@ -2248,9 +2264,16 @@ pub(crate) fn copy_texture(
                 }),
             );
         }
-        session.dev.queue.submit([encoder.finish()]);
-        wait(session, None)
+        let index = session.dev.queue.submit([encoder.finish()]);
+        if hand_back.is_some() {
+            wait(session, None)?;
+        }
+        Ok(index)
     })?;
+    if let Some(c) = &mut unfinished {
+        c.sent(index);
+    }
+    drop(unfinished);
     if let (TextureCopy::OutOfTexture, Some(m)) = (way, &session.dev.mirror) {
         let encoder = session
             .dev

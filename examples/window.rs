@@ -106,7 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Value::Image(image) = &report.outputs[0].1 else {
             return Err("the frame is not a picture".into());
         };
-        frame.write_at(image, &shown)?;
+        frame.write_at(image, [0, 0], &shown)?;
         println!("drew {:?}", image.rect);
         Ok(())
     };

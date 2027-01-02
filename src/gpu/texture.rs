@@ -5,10 +5,14 @@
 //!
 //! The kernels work on buffers, so a frame is copied **once, on the device**,
 //! each way: `GpuTexture::frame` out of the texture, `GpuTexture::write` into
-//! it. Both return when the device has finished, so the caller may use its
-//! texture again at once; before a call, whatever else writes or reads the
-//! texture must have finished too. That order is the caller's to keep: the
-//! engine takes no fence, semaphore or event.
+//! it. For a native texture both return when the device has finished, so the
+//! caller may use it again at once. For a texture of the host's own `wgpu`
+//! device both only submit: the device's one queue runs the copy before
+//! whatever the host submits after the call, and no more than two such copies
+//! are left unfinished on a session, so a host that never waits is held back
+//! by the third. Before a call, whatever else writes or reads a native texture
+//! must have finished too. That order is the caller's to keep: the engine
+//! takes no fence, semaphore or event.
 
 use std::fmt;
 use std::sync::Arc;
@@ -223,36 +227,44 @@ impl GpuTexture {
     }
 
     /// `image` at its place, the texture's texel (0, 0) being canvas pixel
-    /// (0, 0) of the render's scale: a render of a `roi` written over a texture
-    /// that holds the last frame, whose other texels keep what they held
-    /// ([`crate::graph::changed_rect`] gives the `roi`). An empty image writes
-    /// nothing. Refused by `image` where it does not lie inside the texture, by
-    /// `texture.sample` for [`TextureSignal::Working`] into a texture of bytes,
-    /// and by `signal` where the device has no way out to it.
+    /// `origin` of the render's scale (`[0, 0]`: the canvas's own corner): a
+    /// render of a `roi` written over a texture that holds the last frame, whose
+    /// other texels keep what they held ([`crate::graph::changed_rect`] gives
+    /// the `roi`), and a view scrolled to `origin` without moving the picture's
+    /// rectangle. An empty image writes nothing. Refused by `image` where it
+    /// does not lie inside the texture, by `texture.sample` for
+    /// [`TextureSignal::Working`] into a texture of bytes, and by `signal`
+    /// where the device has no way out to it.
     #[cfg(feature = "gpu")]
     pub fn write_at(
         &self,
         image: &Arc<ImageValue>,
+        origin: [i64; 2],
         signal: &TextureSignal,
     ) -> Result<(), PixlError> {
         let r = image.rect;
         if r.is_empty() {
             return Ok(());
         }
-        let inside = r.x >= 0
-            && r.y >= 0
-            && r.right() <= i64::from(self.spec.width)
-            && r.bottom() <= i64::from(self.spec.height);
-        if !inside {
-            return Err(PixlError::invalid(
+        let texel = |at: i64, from: i64, side: u32, texture: u32| {
+            at.checked_sub(from)
+                .filter(|t| (0..=i64::from(texture) - i64::from(side)).contains(t))
+                .map(|t| t as u32)
+        };
+        let GpuTextureSpec { width, height, .. } = self.spec;
+        match (
+            texel(r.x, origin[0], r.width, width),
+            texel(r.y, origin[1], r.height, height),
+        ) {
+            (Some(x), Some(y)) => self.lay(image, [x, y], signal),
+            (None, _) | (_, None) => Err(PixlError::invalid(
                 "image",
                 format!(
-                    "a {}x{} image at ({}, {}) does not lie in a {}x{} texture",
-                    r.width, r.height, r.x, r.y, self.spec.width, self.spec.height
+                    "a {}x{} image at ({}, {}) does not lie in a {width}x{height} texture showing canvas ({}, {}) at its corner",
+                    r.width, r.height, r.x, r.y, origin[0], origin[1]
                 ),
-            ));
+            )),
         }
-        self.lay(image, [r.x as u32, r.y as u32], signal)
     }
 
     /// [`GpuTexture::write_at`] in a build without the device.
@@ -260,17 +272,18 @@ impl GpuTexture {
     pub fn write_at(
         &self,
         _image: &Arc<ImageValue>,
+        _origin: [i64; 2],
         _signal: &TextureSignal,
     ) -> Result<(), PixlError> {
         match self.never {}
     }
 
-    /// `image` into the texels from `origin`, which hold it.
+    /// `image` into the texels from `at`, which hold it.
     #[cfg(feature = "gpu")]
     fn lay(
         &self,
         image: &Arc<ImageValue>,
-        origin: [u32; 2],
+        at: [u32; 2],
         signal: &TextureSignal,
     ) -> Result<(), PixlError> {
         let texel = self.spec.sample;
@@ -294,7 +307,7 @@ impl GpuTexture {
             &self.session,
             (&self.texture, self.hand_back),
             (&lines.buffer, bytes_per_row),
-            (origin, size),
+            (at, size),
             super::device::TextureCopy::IntoTexture,
         )
     }
