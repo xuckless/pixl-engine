@@ -295,9 +295,8 @@ impl SynthState {
                         + lfo[i] * lfo_filter.at(i, slice.len);
                     let y = v.tone.filter.next(
                         unit.filter.kind,
-                        cutoff.at(i, slice.len) * octaves.exp2(),
+                        Svf::gain(cutoff.at(i, slice.len) * octaves.exp2(), rate),
                         resonance.at(i, slice.len),
-                        rate,
                         x,
                     );
                     let level = 1.0 + lfo[i] * lfo_level.at(i, slice.len);

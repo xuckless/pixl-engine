@@ -146,18 +146,17 @@ pub struct Svf {
 }
 
 impl Svf {
-    /// `cutoff_hz` is held in `10 .. 0.49 × rate`; `resonance` `0..1` runs
-    /// from no peak to the edge of ringing.
+    /// The corner's gain `g` for [`Self::next`] at `rate` samples a second,
+    /// `cutoff_hz` held in `10 .. 0.49 × rate`.
     #[inline]
-    pub fn next(
-        &mut self,
-        kind: FilterKind,
-        cutoff_hz: f32,
-        resonance: f32,
-        rate: f32,
-        x: f32,
-    ) -> f32 {
-        let g = (std::f32::consts::PI * cutoff_hz.clamp(10.0, 0.49 * rate) / rate).tan();
+    pub fn gain(cutoff_hz: f32, rate: f32) -> f32 {
+        (std::f32::consts::PI * cutoff_hz.clamp(10.0, 0.49 * rate) / rate).tan()
+    }
+
+    /// `g` from [`Self::gain`]; `resonance` `0..1` runs from no peak to the
+    /// edge of ringing.
+    #[inline]
+    pub fn next(&mut self, kind: FilterKind, g: f32, resonance: f32, x: f32) -> f32 {
         let k = 2.0 * (1.0 - resonance.clamp(0.0, 0.99));
         let a1 = 1.0 / (1.0 + g * (g + k));
         let v3 = x - self.ic[1];
@@ -194,7 +193,11 @@ impl DelayLine {
 
     #[inline]
     pub fn push(&mut self, x: f32) {
-        self.at = (self.at + 1) % self.ring.len();
+        // A compare and a step back, not a division a sample.
+        self.at += 1;
+        if self.at == self.ring.len() {
+            self.at = 0;
+        }
         self.ring[self.at] = x;
     }
 
@@ -211,7 +214,8 @@ impl DelayLine {
     #[inline]
     pub fn tap(&self, back: usize) -> f32 {
         let n = self.ring.len();
-        self.ring[(self.at + n - back.min(n - 1)) % n]
+        let i = self.at + n - back.min(n - 1);
+        self.ring[if i < n { i } else { i - n }]
     }
 
     /// As [`Self::tap`], between samples by a line.
