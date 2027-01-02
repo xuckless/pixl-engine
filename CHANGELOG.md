@@ -4,6 +4,10 @@
 
 ### New
 
+* **A large drawing opens quicker on the card.** A `Shapes` node's outlines and
+  words are one cache entry, not two a path, and its paths are not hashed again
+  after their digest. An edit of one shape starts from the last list and hashes
+  nothing a shape. The same bits.
 * **A placed picture is quicker on the CPU.** A `Place` that only scales,
   flips, shifts or turns by quarters makes its resampling weights once a column
   and a row, and sums each source row once. The same bits.

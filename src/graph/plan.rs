@@ -3235,6 +3235,7 @@ impl<'r> Run<'r> {
                                             })),
                                             cache: req.cache.as_ref(),
                                             own: path,
+                                            uid: i.at.0,
                                             measured: measured[n].as_ref(),
                                             read: &read,
                                         };

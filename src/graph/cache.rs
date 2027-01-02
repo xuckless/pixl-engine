@@ -159,6 +159,18 @@ impl NodeKey {
         )
     }
 
+    /// The key under which `Shapes` node `uid`'s last list is noted
+    /// (`gpu::kernels`).
+    pub(crate) fn listed(uid: Uid) -> NodeKey {
+        NodeKey(
+            Sha256::new()
+                .chain_update(b"last list")
+                .chain_update(uid.0.to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The key a pinned value stands under: its node and the pin's serial,
     /// so a re-pin invalidates everything computed from the old value.
     fn pinned(uid: Uid, serial: u64) -> NodeKey {

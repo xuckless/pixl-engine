@@ -10897,7 +10897,7 @@ fn shapes_hold_parity_and_a_cached_pan_is_an_uncached_one() {
             }
         })
         .collect();
-    let request = |under: bool, roi: Option<Rect>| {
+    let request = |shapes: &[Shape], under: bool, roi: Option<Rect>| {
         let kind = NodeKind::Shapes(Shapes {
             width: PW,
             height: PH,
@@ -10922,17 +10922,36 @@ fn shapes_hold_parity_and_a_cached_pan_is_an_uncached_one() {
     };
     check_requests(
         [false, true]
-            .map(|under| (format!("shapes_{under}"), request(under, None)))
+            .map(|under| (format!("shapes_{under}"), request(&shapes, under, None)))
             .into(),
     );
     let cache = RenderCache::new(1 << 24);
     for step in 0..4 {
         let pan = Some(Rect::new(step * 7, step * 3, 48, 40));
-        let mut cached = request(true, pan);
+        let mut cached = request(&shapes, true, pan);
         cached.cache = Some(cache.clone());
         let (rgb, alpha, _) = drawn(cached);
-        let (fresh_rgb, fresh_alpha, _) = drawn(request(true, pan));
+        let (fresh_rgb, fresh_alpha, _) = drawn(request(&shapes, true, pan));
         assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "pan {step}");
+    }
+    // Lists that start from the one before: a shape changed, one put in the
+    // middle, one taken out, and the first again.
+    let mut changed = shapes.clone();
+    changed[7].opacity = 0.5;
+    let mut inserted = changed.clone();
+    inserted.insert(3, shapes[20].clone());
+    inserted[3].fill = Some(VectorPaint::Solid([0.1, 0.9, 0.9]));
+    let mut removed = inserted.clone();
+    removed.remove(11);
+    for (k, list) in [&shapes, &changed, &inserted, &removed, &shapes]
+        .into_iter()
+        .enumerate()
+    {
+        let mut cached = request(list, true, None);
+        cached.cache = Some(cache.clone());
+        let (rgb, alpha, _) = drawn(cached);
+        let (fresh_rgb, fresh_alpha, _) = drawn(request(list, true, None));
+        assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "list {k}");
     }
 }
 
