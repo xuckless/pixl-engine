@@ -2583,7 +2583,7 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// and, in the scratch from `ids`, a plane of `stride` × `tall` words a sample
 /// of which it left where.
 /// `weight` of each is added to the output in turn, or the depth of the one
-/// written. `SceneRender`, `SceneDepth`.
+/// written. A colour's last dispatch resolves what it added (`finish`). `SceneRender`, `SceneDepth`.
 pub(crate) static SCENE: OpSpec = OpSpec {
     name: "scene",
     template: Template::Pointwise,
@@ -2629,6 +2629,15 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
         field("stride", FieldKind::U32),
+        // What the dispatch does with a pixel's sum (`scene_write`): 0 keeps
+        // it for the next, 1 resolves it times `gain`, 2 lays that too at
+        // `cover` on the opaque colour `under`.
+        field("finish", FieldKind::U32),
+        field("gain", FieldKind::F32),
+        field("under", FieldKind::Vec3),
+        field("cover", FieldKind::F32),
+        // `FastPath::ShadeOnce`: a pixel is shaded once a triangle.
+        field("once", FieldKind::U32),
         field("offsets", FieldKind::Tail),
     ],
     parity: ParityClass::Vote,
@@ -2704,6 +2713,22 @@ pub(crate) static SCENE_TEXELS: OpSpec = OpSpec {
     template: Template::Pointwise,
     body: include_str!("ops/scene_texels.wgsl"),
     fields: &[field("at", FieldKind::U32), field("data", FieldKind::U32)],
+    parity: ParityClass::Pointwise,
+};
+
+/// A level of a texture in a scene's materials halved into the next
+/// (`FastPath::MipTextures`), in place. `SceneRender`.
+pub(crate) static SCENE_MIPS: OpSpec = OpSpec {
+    name: "scene_mips",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_mips.wgsl"),
+    fields: &[
+        field("from", FieldKind::U32),
+        field("to", FieldKind::U32),
+        field("width", FieldKind::U32),
+        field("height", FieldKind::U32),
+        field("stride", FieldKind::U32),
+    ],
     parity: ParityClass::Pointwise,
 };
 
@@ -2816,6 +2841,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 85] = [
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
     &SCENE_CLEAR,
+    &SCENE_MIPS,
     &BOXES,
     &SVG_FILTER,
 ];

@@ -209,6 +209,44 @@ is more than the device's texture side, every triangle is listed.
 at the centre; a map needs the same for its own view,
 its meshes being these.
 
+**A pixel's sum is resolved where it is summed** (GPU). The samples are added in
+the output itself, and the last dispatch of the last lens point divides by
+alpha, applies the exposure and counts the peak (`scene_write`): no buffer of
+sums and no pass after. A render of more than one dispatch (more than four
+samples where the card draws, or several lens points) keeps the sum in the
+output between them; where a dispatch is submitted in parts, each pixel is still
+one thread's. A `Composite` in Normal, in linear light, with no mask, of a
+changed `SceneRender` read by nothing else over an opaque `Solid` is not run:
+that last dispatch lays the scene on the colour, by `source_over`'s own sum,
+and neither the `Solid`, nor the composite, is a pass ("laid by the scene's own
+pass", "laid on the colour under it"). The bits are those of the composite run
+apart. A placed plane is composed as ever.
+
+**Shaded once a triangle** (`FastPath::ShadeOnce`, GPU). Where several of a
+pixel's four samples see one opaque or masked triangle, it is shaded once, at
+the middle of those samples (the pixel's centre where all four see it), and
+each of them takes that value; coverage, depth and the mask's test stay a
+sample's, so edges are as fine as the exact path's. Blended surfaces in front
+and the background behind are shaded a sample as ever. It differs where
+something changes within a pixel inside one triangle: a highlight, a normal map
+or a texture finer than a pixel, a shadow's edge. With more than four samples
+each four share theirs. With `HardwareEdges` stated too and `RotatedGrid4`, the
+card draws its triangles once into a four-sample target (`Rg16Uint`, the
+number's halves; the standard positions of four samples are that pattern's,
+which Vulkan calls `standardSampleLocations` and does not require) and
+`scene_card_spread.wgsl` lays the four planes the kernel reads.
+
+**Textures from halved levels** (`FastPath::MipTextures`, GPU). Each texture a
+material filters is halved, in linear light and premultiplied, each level the
+mean of four texels of the one before down to one texel (an odd side drops its
+last), after the materials in their buffer (`scene_mips.wgsl`, a dispatch a
+level). They are made when the materials are and kept with them under the
+scene's key, not under the texture's own: a scene that changes makes them
+again. A fragment reads the two levels about `log2` of the larger of its two
+scales, bilinearly, and mixes them; magnified, that is a bilinear read whatever
+the filter. A `Nearest` texture and a reflection's rays read as ever. A third
+more texel words count toward what one buffer binds.
+
 **What a frame prepares.** The host's work for a view (project, clip, cull,
 bin, write the words) runs on the caller's threads, in runs numbered through
 in scene order and never joined into one list. Each vertex of a draw is

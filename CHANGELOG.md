@@ -8,6 +8,9 @@
   flood, blend, composite, merge or colour matrix works a row at a time, only on
   what is read, with the same bits. A filter of those and component transfers has
   a GPU kernel.
+* **A 3D scene's picture in one pass less, or two.** Its samples are resolved
+  where they are summed, and a scene laid on an opaque flat colour is laid by
+  its own last dispatch. The same bits.
 * **A window of its own.** `GpuView` owns a host's view in the window's pixels:
   each frame only what a scroll or an edit changed is rendered and written, a
   scroll shifting the rest inside the card, and no float picture of the window
@@ -105,6 +108,9 @@
   take to nearly the same picture, for a view while it moves; the graph does not change,
   and the report says what ran. The first is `FastPath::HardwareEdges`: a 3D scene takes the
   graphics card's own edges, and a frame of it takes up to a quarter less time.
+* **`FastPath::ShadeOnce` and `FastPath::MipTextures`** for a 3D scene on the GPU: a
+  triangle is shaded once a pixel, edges as fine as ever; and textures are read from
+  levels halved on the card. With `HardwareEdges` too, four samples are found in one pass.
 * **`FastPath::CheckLate`:** the same bits, and `render` returns once the work is submitted, not
   once the card has said every sample is a number. A bad one is refused by the next such render,
   by `GpuSession::settle` or by a read back. For a render whose outputs all stay on the device.

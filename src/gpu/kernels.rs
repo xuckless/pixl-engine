@@ -233,6 +233,9 @@ pub struct GpuCx<'a> {
     pub session: &'a Arc<super::GpuSession>,
     /// The fast paths the caller states.
     pub fast: &'a [crate::graph::FastPath],
+    /// The colour a scene's render lays its own picture on, in place of the
+    /// composite that reads it.
+    pub(crate) lay: Option<SceneGround>,
     /// The caller's CPU threads and cancel, for the part of a node that
     /// runs on the host (a learned demosaic).
     pub threads: usize,
@@ -606,6 +609,15 @@ pub struct StampStep {
 /// A picture or a plane a run reads: its buffer and its descriptor.
 pub(crate) type Source = (Arc<GpuBuffer>, [u32; 7]);
 
+/// The opaque colour under a scene that a plain composite lays on it: the
+/// scene's last dispatch writes the composite's picture, of `colour`'s state.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceneGround {
+    pub under: [f32; 3],
+    pub opacity: f32,
+    pub colour: ColourState,
+}
+
 /// What a run starts from.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // no recorder reads it
 pub(crate) enum Base {
@@ -703,6 +715,8 @@ pub struct DrawStep {
     /// The scratch word the numbers start at, and the words a row.
     pub at: u64,
     pub stride: u32,
+    /// A pixel's in the targets (`device::Draw::samples`).
+    pub samples: u32,
 }
 
 /// A part of a node's work that is serial by nature, run on the caller's

@@ -232,10 +232,11 @@ impl Device {
         }
     }
 
-    /// Kept targets of `size`.
-    fn reuse_targets(&self, size: [u32; 2]) -> Option<Targets> {
+    /// Kept targets of `size` and `samples`.
+    fn reuse_targets(&self, size: [u32; 2], samples: u32) -> Option<Targets> {
         let mut spare = self.spare();
-        let k = spare.targets.iter().position(|t| t.size == size)?;
+        let mut kept = spare.targets.iter();
+        let k = kept.position(|t| t.size == size && t.samples == samples)?;
         let targets = spare.targets.swap_remove(k);
         spare.bytes -= targets.bytes();
         Some(targets)
@@ -580,15 +581,18 @@ impl Pool {
 
     /// The render's card targets of `size`: its own, the session's spare, or
     /// new ones. Recorded work alone names them, in order.
-    fn targets(&self, size: [u32; 2]) -> Result<Targets, PixlError> {
+    fn targets(&self, size: [u32; 2], samples: u32) -> Result<Targets, PixlError> {
         let mut held = self.targets.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = held.iter().find(|t| t.size == size) {
+        let mut mine = held.iter();
+        if let Some(t) = mine.find(|t| t.size == size && t.samples == samples) {
             return Ok(t.clone());
         }
         let dev = &self.session.dev;
-        let made = match dev.reuse_targets(size) {
+        let made = match dev.reuse_targets(size, samples) {
             Some(t) => t,
-            None => scoped(&self.session, || Ok(Targets::new(&dev.device, size)))?,
+            None => scoped(&self.session, || {
+                Ok(Targets::new(&dev.device, size, samples))
+            })?,
         };
         held.push(made.clone());
         Ok(made)
@@ -842,6 +846,8 @@ pub(crate) struct Draw<'a> {
     pub into: &'a Arc<GpuBuffer>,
     pub at: u64,
     pub stride: u32,
+    /// A pixel's in the targets: 4 draws the standard positions at once.
+    pub samples: u32,
 }
 
 /// A pass over a picture still taking records (`grade.wgsl`'s `chain`).
@@ -1761,7 +1767,7 @@ impl Recorder {
     /// One card pass ([`card`]), after what is recorded so far.
     pub(crate) fn draw(&mut self, d: &Draw<'_>) -> Result<(), PixlError> {
         self.close()?;
-        let targets = Box::new(self.pool.targets(d.size)?);
+        let targets = Box::new(self.pool.targets(d.size, d.samples)?);
         self.hold(d.view);
         self.hold(d.into);
         let pass = Pass::Card {
@@ -1772,7 +1778,7 @@ impl Recorder {
             at: d.at,
             stride: d.stride,
         };
-        let work = u64::from(d.size[0]) * u64::from(d.size[1]);
+        let work = u64::from(d.size[0]) * u64::from(d.size[1]) * u64::from(d.samples);
         self.push(pass, d.words, vec![d.view.buffer.clone()], work)
     }
 
@@ -2115,6 +2121,14 @@ impl Recorder {
                             open = None;
                             // Made when the pass was queued.
                             let card = kernels.card()?;
+                            let spread = (targets.samples > 1).then(|| {
+                                let words = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &params,
+                                    offset: 0,
+                                    size: std::num::NonZeroU64::new(q.bytes),
+                                });
+                                card.spread_group(device, words, targets, into)
+                            });
                             let group = group(&card.layout);
                             card::pass(
                                 &mut encoder,
@@ -2124,6 +2138,7 @@ impl Recorder {
                                 targets,
                                 *vertices,
                                 (into, *at, *stride),
+                                spread.as_ref(),
                             );
                         }
                     }
@@ -2536,6 +2551,7 @@ pub(crate) mod tests {
                 super::spec::grade_module(super::Kernel::EVERY),
             ),
             ("card".to_string(), super::super::card::WGSL.to_string()),
+            ("spread".to_string(), super::super::card::SPREAD.to_string()),
         ]
         .into_iter()
         .chain(

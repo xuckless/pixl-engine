@@ -118,7 +118,7 @@ PDF and SVG pages drawn sharp each frame (met when stretched).
 - Not yet looked into: fluid and particles at 1080p (483 and 53 ms, 2026-12-31), WebP written at 24 MP (3.3 s).
 
 **Tried and left, so nobody does it twice:** 16-bit floats between nodes (P1: nothing on an RTX 5060, 6 % on an M2 Pro);
-the card's own samplers (P7); one shade for four 3D samples (P9); 16-byte pixels and textures for sources; a path filed
+the card's own samplers (P7); 16-byte pixels and textures for sources; a path filed
 only under the tiles it draws in; one square root a path; a third frame in
 flight.
 
@@ -128,7 +128,8 @@ As solid as the exact path, and built only where that one is at its limit and ot
 blends the two. The caller states each by name, the report says which ran, the exact path is unchanged and is what an export
 uses, a fast picture is never kept under an exact one's key, and each has a stated error with a test. One that gains under
 a fifth is not built. **There:** a render's `scale` (P2), a page stretched while it moves (P5),
-`FastPath::HardwareEdges` (P8), `FastPath::CheckLate` (the exact bits, their check heard of later).
+`FastPath::HardwareEdges` (P8), `FastPath::CheckLate` (the exact bits, their check heard of later),
+`FastPath::ShadeOnce` (P9), `FastPath::MipTextures`.
 
 | # | Next | What is given up |
 |---|---|---|

@@ -133,6 +133,14 @@ fn nearest_as_is(in: Corner) -> @location(0) u32 {
     return SCENE_ID + in.record;
 }
 
+// The same into a multisampled target of two halves a number, every sample it
+// covers at once, each with its own depth.
+@fragment
+fn nearest_several(in: Corner) -> @location(0) vec2<u32> {
+    let number = SCENE_ID + in.record;
+    return vec2<u32>(number & 0xffffu, number >> 16u);
+}
+
 struct Seen {
     @location(0) number: u32,
     @builtin(frag_depth) depth: f32,

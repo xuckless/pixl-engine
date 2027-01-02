@@ -41,14 +41,14 @@ use super::{
     ValueType, under,
 };
 use crate::cancel::Cancel;
-use crate::color::grade::{BlendMode, GradeSpace};
+use crate::color::grade::{Blend, BlendMode, GradeSpace};
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::expr;
 use crate::gpu::exec::{Exec, Late, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, LEAF_KNOTS, Layout, PathInk,
-    Stamp, Step, cut, cut_layout, draws_path, grades, held_words, laid, refusal, resized,
+    SceneGround, Stamp, Step, cut, cut_layout, draws_path, grades, held_words, laid, refusal, resized,
     solid_layout,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
@@ -2572,6 +2572,9 @@ impl<'r> Run<'r> {
         // `Solid` that one node alone reads, as what it lays on, whose run then
         // starts from the colour.
         let mut flat: Vec<Option<[f32; 3]>> = vec![None; len];
+        // Of each node, the colour a scene's render lays itself on, in place
+        // of the composite that alone reads it.
+        let mut lays: Vec<Option<SceneGround>> = vec![None; len];
         // Each leaf's words, once its turn has come.
         let mut inks: Vec<Option<Inked>> = vec![None; len];
         // Those words before that: filed, or found in the cache, side by side,
@@ -2742,6 +2745,30 @@ impl<'r> Run<'r> {
                     {
                         flat[s] = Some(solid.rgb);
                         unmade[s] = true;
+                        // A scene that changed, laid on that colour by a plain
+                        // composite and read by nothing else, is laid by its
+                        // own last dispatch.
+                        if let NodeKind::Composite(c) = self.kind(&seen[r].i)
+                            && c.blend == Blend::NORMAL
+                            && port_of(r, composite::MASK).is_none()
+                            && let Some(o) = port_of(r, composite::OVER)
+                            && let NodeKind::SceneRender(scene) = self.kind(&seen[o].i)
+                            && on_device(o)
+                            && uses[o] == 1
+                            && !asked_before(o)
+                            && whole[o].is_none()
+                            && part[o].is_none()
+                            && stood[o].pinned.is_none()
+                            && rect[o] == rect[r]
+                            && let Ok(colour) =
+                                composite::joined_colour(Some(solid.colour), scene.colour)
+                        {
+                            lays[o] = Some(SceneGround {
+                                under: solid.rgb,
+                                opacity: c.opacity,
+                                colour,
+                            });
+                        }
                     }
                 }
                 // Every leaf's words, now its rectangle and its outline are
@@ -2961,7 +2988,10 @@ impl<'r> Run<'r> {
                     reads(n, &|k| keys[k], &mut read);
                     // A step of a pass is no value to keep, nor a stamp, nor
                     // what is not made.
-                    let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
+                    let mut keep = !step_of_a_stack[n]
+                        && stamps[n].is_none()
+                        && !unmade[n]
+                        && lays[n].is_none();
                     // Nor is a strip of a moved picture, nor a host's view,
                     // which keeps it itself; a driver's value is.
                     let unkept = match self.viewing {
@@ -3065,6 +3095,21 @@ impl<'r> Run<'r> {
                                         };
                                         detail = Some("drawn with its reader".into());
                                         (source.clone(), ParityClass::Warp)
+                                    } else if port_of(n, composite::OVER)
+                                        .is_some_and(|o| lays[o].is_some())
+                                    {
+                                        // Not run: the scene on it has laid
+                                        // itself on the colour under both.
+                                        let over =
+                                            shapes.iter().position(|p| p.0 == composite::OVER);
+                                        let Some(over) = over else {
+                                            return Err(PixlError::invariant(
+                                                &field,
+                                                "a scene laid with no picture",
+                                            ));
+                                        };
+                                        detail = Some("laid by the scene's own pass".into());
+                                        (residents.as_slice()[over].clone(), ParityClass::Pointwise)
                                     } else {
                                         // The input that is a colour and no
                                         // picture, by its place in `shapes`.
@@ -3098,7 +3143,8 @@ impl<'r> Run<'r> {
                                             matches!(self.kind(i), NodeKind::Shapes(_))
                                                 .then_some(NodeKey(i.payload))
                                         });
-                                        let gcx = GpuCx {
+                                        let mut gcx = GpuCx {
+                                            lay: lays[n],
                                             plan: plan_cx(i.at.1, &inputs, own, req),
                                             field: &field,
                                             out: brought[n].unwrap_or(out),
@@ -3124,6 +3170,16 @@ impl<'r> Run<'r> {
                                             read: &read,
                                         };
                                         let kind = self.kind(i);
+                                        // A placed picture is not drawn: its
+                                        // composite lays it as ever.
+                                        if let NodeKind::SceneRender(r) = kind
+                                            && lays[n].is_some()
+                                            && !crate::gpu::scene::drawn_here(r, &gcx)
+                                                .map_err(|e| under(e, &field))?
+                                        {
+                                            lays[n] = None;
+                                            gcx.lay = None;
+                                        }
                                         if leaf[n] {
                                             let (key, ink, filed) = words[n]
                                                 .take()

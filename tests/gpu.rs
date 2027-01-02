@@ -11476,5 +11476,238 @@ fn svg_filters_hold_parity() {
         Err(PixlError::InvalidRequest { field, .. }) => assert!(field.contains("nodes"), "{field}"),
         Err(e) => panic!("refused, but not by field: {e}"),
         Ok(_) => panic!("feTile rendered on the device"),
+
+/// A lit box and floor, a see-through ball and a textured one, on a black
+/// ground the render may fold: the graph's node 12, over `Solid` 11.
+fn shade_scene(
+    antialiasing: serde_json::Value,
+    shadows: serde_json::Value,
+    reflections: serde_json::Value,
+    lit: bool,
+    textured: bool,
+) -> Vec<Node> {
+    use serde_json::{Value as Json, json};
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        )
+    };
+    let shading = match lit {
+        true => json!({"MetallicRoughness": {"metallic": 0.4, "roughness": 0.25,
+            "emissive": [0.0, 0.0, 0.0]}}),
+        false => json!("Unlit"),
+    };
+    let mesh = |id: u64, geometry: Json, at: u64, alpha: f64, mode: &str, picture: bool| {
+        let texture = match picture {
+            true => json!({"Port": {"sampler": {"resampler": "Bilinear",
+                "wrap": ["Repeat", "Repeat"], "coordinates": {"set": "First",
+                "offset": [0.0, 0.0], "rotate_degrees": 0.0, "scale": [4.0, 4.0]}}}}),
+            false => json!("Untextured"),
+        };
+        let mut inputs = vec![("transform", at)];
+        if picture {
+            inputs.push(("base_colour_texture", 30));
+        }
+        node(
+            id,
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+                "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": alpha,
+                "base_colour_texture": texture,
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": shading, "alpha_mode": mode, "faces": "Both"}}}),
+            ),
+            &inputs,
+        )
+    };
+    let see_through = if lit { "Blend" } else { "Opaque" };
+    vec![
+        pose(1, [-0.4, 0.0, -5.0], [25.0, 35.0, 0.0]),
+        pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
+        pose(3, [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]),
+        pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+        pose(13, [0.6, 0.1, -3.8], [0.0, 0.0, 0.0]),
+        mesh(5, json!({"Box": {"size": [1.0, 1.0, 1.0]}}), 1, 1.0, "Opaque", textured),
+        mesh(6, json!({"Plane": {"width": 5.0, "height": 4.0}}), 2, 1.0, "Opaque", textured),
+        mesh(14, json!({"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}), 13, 0.5,
+            see_through, false),
+        node(
+            7,
+            of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8],
+                "kind": {"Directional": {"illuminance_lux": 300.0}}}}})),
+            &[("transform", 4)],
+        ),
+        node(
+            8,
+            of(json!({"SceneMerge": {}})),
+            &[("scenes", 5), ("scenes", 6), ("scenes", 14), ("scenes", 7)],
+        ),
+        node(
+            9,
+            of(json!({"Camera": {"projection": {"Perspective": {
+                "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+                "far": "Infinite"}}, "depth_of_field": "Off",
+                "frame": {"x": 0, "y": 0, "width": 96, "height": 64}}})),
+            &[("transform", 3)],
+        ),
+        node(
+            10,
+            of(
+                json!({"SceneRender": {"antialiasing": antialiasing, "shadows": shadows,
+                "reflections": reflections, "exposure_stops": 0.0,
+                "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                    "unbounded": true}}}),
+            ),
+            &[("scene", 8), ("camera", 9)],
+        ),
+        node(
+            11,
+            of(json!({"Solid": {"rect": {"x": 0, "y": 0, "width": 96, "height": 64},
+                "rgb": [0.05, 0.1, 0.2], "alpha": 1.0,
+                "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                    "unbounded": true}}})),
+            &[],
+        ),
+        node(
+            12,
+            of(json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 0.75}})),
+            &[("under", 11), ("over", 10)],
+        ),
+        gradient_node(30),
+    ]
+}
+
+/// A scene laid on an opaque colour by its own last dispatch is the bits of
+/// the composite drawn apart (the ground kept as an output), at one sample and
+/// four, with shadows, see-through surfaces, reflections and in a region.
+#[test]
+fn a_scene_lays_itself_on_its_ground() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let maps = json!({"Maps": {"size": 256, "bias": 0.02, "softness": 1}});
+    let traced = json!({"Traced": {"samples": 4, "max_roughness": 0.5, "bias": 0.01}});
+    for (antialiasing, shadows, reflections, roi) in [
+        (json!("Centre"), json!("None"), json!("None"), None),
+        (json!("RotatedGrid4"), maps, json!("None"), None),
+        (json!("RotatedGrid4"), json!("None"), traced, Some(Rect::new(8, 4, 60, 40))),
+    ] {
+        let nodes = shade_scene(antialiasing.clone(), shadows, reflections, true, false);
+        let drawn = |apart: bool| {
+            let mut g = graph(nodes.clone(), 12);
+            if apart {
+                g.outputs.push(Output {
+                    name: "ground".into(),
+                    from: Uid(11),
+                });
+            }
+            let mut request = request_at(g, on(&s), Time::ZERO);
+            if apart {
+                request.outputs.push("ground".into());
+            }
+            request.roi = roi;
+            let report = pixl_engine::graph::render(request).expect("renders");
+            let Value::Image(i) = &report.outputs[0].1 else {
+                panic!("an image")
+            };
+            let said = report.nodes.iter().find(|n| n.kind == "Composite");
+            let said = said.and_then(|n| n.detail.clone()).unwrap_or_default();
+            let alpha = i.alpha.as_ref().expect("an alpha").cpu().expect("read");
+            (i.rgb.cpu().expect("read").to_vec(), alpha.to_vec(), said)
+        };
+        let (rgb, alpha, said) = drawn(false);
+        let (apart_rgb, apart_alpha, apart_said) = drawn(true);
+        assert!(validated() || said.starts_with("laid by"), "{said}");
+        assert!(!apart_said.starts_with("laid by"), "{apart_said}");
+        assert!(rgb == apart_rgb && alpha == apart_alpha, "{antialiasing}");
+    }
+}
+
+/// `FastPath::ShadeOnce` and `MipTextures`, alone, together and with
+/// `HardwareEdges`: each is near the exact picture of a lit, a textured and a
+/// shadowed scene, is the exact one of a flat unlit scene but for the
+/// hardware's edges, and says that it ran.
+#[test]
+fn the_scenes_fast_paths_are_nearly_ours() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let maps = json!({"Maps": {"size": 256, "bias": 0.02, "softness": 1}});
+    let cases = [
+        ("lit", json!("None"), true, false),
+        ("textured", json!("None"), true, true),
+        ("shadowed", maps, true, false),
+        ("flat", json!("None"), false, false),
+    ];
+    let paths = [
+        vec![FastPath::ShadeOnce],
+        vec![FastPath::MipTextures],
+        vec![FastPath::ShadeOnce, FastPath::MipTextures],
+        vec![
+            FastPath::ShadeOnce,
+            FastPath::MipTextures,
+            FastPath::HardwareEdges,
+        ],
+    ];
+    for (name, shadows, lit, textured) in cases {
+        let nodes = shade_scene(
+            json!("RotatedGrid4"),
+            shadows,
+            json!("None"),
+            lit,
+            textured,
+        );
+        let drawn = |fast: &[FastPath]| {
+            let placement = Placement::Gpu(GpuTarget {
+                session: s.clone(),
+                device_outputs: Vec::new(),
+                fast: fast.to_vec(),
+            });
+            let request = request_at(graph(nodes.clone(), 10), placement, Time::ZERO);
+            let report = pixl_engine::graph::render(request).expect("renders");
+            let Value::Image(i) = &report.outputs[0].1 else {
+                panic!("an image")
+            };
+            let line = report.nodes.iter().find(|n| n.kind == "SceneRender");
+            let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+            (i.rgb.cpu().expect("read back").to_vec(), line)
+        };
+        let (exact, said) = drawn(&[]);
+        assert!(
+            !said.contains("shaded once") && !said.contains("halved"),
+            "{said}"
+        );
+        for fast in &paths {
+            let (got, said) = drawn(fast);
+            let has = |path| fast.contains(&path);
+            assert_eq!(said.contains("shaded once"), has(FastPath::ShadeOnce), "{said}");
+            assert_eq!(
+                said.contains("halved levels"),
+                has(FastPath::MipTextures) && textured,
+                "{said}"
+            );
+            if !lit && !has(FastPath::HardwareEdges) {
+                assert!(got == exact, "{name} {fast:?}: a flat scene differs");
+                continue;
+            }
+            let pixels = got.len() / 3;
+            let mean = got.iter().zip(&exact).map(|(a, b)| (a - b).abs()).sum::<f32>()
+                / got.len() as f32;
+            let far = got
+                .chunks(3)
+                .zip(exact.chunks(3))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 1.0 / 32.0))
+                .count();
+            assert!(mean < 0.01, "{name} {fast:?}: a mean of {mean}");
+            assert!(far * 10 < pixels, "{name} {fast:?}: {far} of {pixels} far");
+        }
     }
 }

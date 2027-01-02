@@ -294,7 +294,7 @@ fn scene_wrap(v: f32, len: f32, mode: u32) -> f32 {
 // Corner `k` of the hit's triangle in the set the texture at `m` reads, scaled and
 // turned into its texels but not yet moved.
 fn scene_turned(h: Hit, m: u32, k: u32) -> vec2<f32> {
-    let at = 9u + 4u * k + 2u * src0[m + 14u];
+    let at = 9u + 4u * k + 2u * (src0[m + 14u] & 1u);
     let p = vec2<f32>(scene_f(h, at), scene_f(h, at + 1u));
     return vec2<f32>(
         scene_m(m + 8u) * p.x + scene_m(m + 9u) * p.y,
@@ -305,6 +305,65 @@ fn scene_turned(h: Hit, m: u32, k: u32) -> vec2<f32> {
 // That corner where it is read (`raster::coordinates`, in texels).
 fn scene_corner(h: Hit, m: u32, k: u32) -> vec2<f32> {
     return scene_turned(h, m, k) + vec2<f32>(scene_m(m + 10u), scene_m(m + 13u));
+}
+
+// The picture from word `first`, `size` texels, bilinearly at `at`, its
+// colour premultiplied as it is held.
+fn scene_level(first: u32, size: vec2<u32>, stride: u32, ch: u32, has_alpha: bool, at: vec2<f32>) -> vec4<f32> {
+    let hi = vec2<i32>(size) - 1;
+    let s = at - 0.5;
+    let low = vec2<i32>(floor(s));
+    let part = s - vec2<f32>(low);
+    let a = clamp(low, vec2<i32>(0, 0), hi);
+    let b = clamp(low + 1, vec2<i32>(0, 0), hi);
+    let top = mix(
+        scene_texel(first, size.x, stride, ch, has_alpha, a.x, a.y),
+        scene_texel(first, size.x, stride, ch, has_alpha, b.x, a.y),
+        part.x,
+    );
+    let bottom = mix(
+        scene_texel(first, size.x, stride, ch, has_alpha, a.x, b.y),
+        scene_texel(first, size.x, stride, ch, has_alpha, b.x, b.y),
+        part.x,
+    );
+    return mix(top, bottom, part.y);
+}
+
+// `FastPath::MipTextures`: the texture at `m` read trilinearly, at `at` in its
+// own texels, `scale` of them a pixel; its levels after the first lie from word
+// `levels`, each half the one before.
+fn scene_trilinear(m: u32, levels: u32, at: vec2<f32>, scale: vec2<f32>) -> vec4<f32> {
+    let whole = vec2<u32>(src0[m + 1u], src0[m + 2u]);
+    let stride = src0[m + 3u];
+    let has_alpha = src0[m + 4u] != 0u;
+    let ch = select(stride, stride - 1u, has_alpha);
+    let level = max(log2(max(max(scale.x, scale.y), 1.0)), 0.0);
+    let near = u32(level);
+    let part = level - f32(near);
+    var first = src0[m];
+    var after = levels;
+    var size = whole;
+    // The level `near` down, or the last.
+    for (var k = 0u; k < near && (size.x > 1u || size.y > 1u); k++) {
+        first = after;
+        size = max(size / 2u, vec2<u32>(1u, 1u));
+        after += size.x * size.y * stride;
+    }
+    var sum = scene_level(first, size, stride, ch, has_alpha, at * vec2<f32>(size) / vec2<f32>(whole));
+    if (part > 0.0 && (size.x > 1u || size.y > 1u)) {
+        let half_size = max(size / 2u, vec2<u32>(1u, 1u));
+        let coarser = scene_level(after, half_size, stride, ch, has_alpha, at * vec2<f32>(half_size) / vec2<f32>(whole));
+        sum = mix(sum, coarser, part);
+    }
+    var c = vec4<f32>(sum.xyz, 1.0);
+    if (has_alpha) {
+        let straight = select(vec3<f32>(0.0, 0.0, 0.0), sum.xyz / sum.w, sum.w >= GATHER_UNPREMULTIPLY_FLOOR);
+        c = vec4<f32>(straight, clamp(sum.w, 0.0, 1.0));
+    }
+    if (ch == 1u) {
+        return vec4<f32>(c.x, c.x, c.x, c.w);
+    }
+    return c;
 }
 
 // The texture whose words are `place` past its material's at a fragment
@@ -342,6 +401,12 @@ fn scene_texture(h: Hit, place: u32) -> vec4<f32> {
         scene_wrap(dot(h.w, u), size.x, src0[m + 6u]),
         scene_wrap(dot(h.w, v), size.y, src0[m + 7u]),
     );
+    // A texture with levels states where they begin; a ray reads its own
+    // texels.
+    let levels = src0[m + 14u] >> 1u;
+    if (levels != 0u && !h.traced) {
+        return scene_trilinear(m, levels, at, scale);
+    }
     return scene_sample(m, at, scale);
 }
 
@@ -847,6 +912,42 @@ fn scene_behind(q: vec2<f32>) -> vec4<f32> {
 // How far from 1 an opaque texel's sampled alpha may round: eight steps.
 const OPAQUE_ROUNDING: f32 = 4.8e-7;
 
+// What the last dispatch of a view's colour does with a pixel's sum, which
+// would else be another pass: straight colour times the exposure and the
+// brightest value it reaches (`scene_resolve.wgsl`), then, where
+// `scene_finish()` is 2, `source_over` of it in Normal at `scene_cover()` on
+// the opaque colour `scene_under()`.
+fn scene_write(i: u32, sum: vec4<f32>) {
+    if (scene_finish() == 0u) {
+        put_rgb(i, sum.xyz);
+        put_alpha(i, sum.w);
+        return;
+    }
+    // `resize::UNPREMULTIPLY_FLOOR`: 1 / 65535.
+    var c = select(vec3<f32>(0.0, 0.0, 0.0), sum.xyz / sum.w, sum.w >= 1.5259022e-5);
+    c *= scene_gain();
+    atomicMax(&flags[0], bitcast<u32>(max(max(c.x, max(c.y, c.z)), 0.0)));
+    var a = clamp(sum.w, 0.0, 1.0);
+    if (scene_finish() == 2u) {
+        let s = a * scene_cover();
+        let under = scene_under();
+        if (s <= 0.0) {
+            c = under;
+            a = 1.0;
+        } else if (s == 1.0) {
+            a = 1.0;
+        } else {
+            // `over.wgsl`'s sum with an opaque under, in its order.
+            let ab = opaque(1.0);
+            let b = vec3<f32>(opaque(c.x), opaque(c.y), opaque(c.z));
+            a = s + ab * (1.0 - s);
+            c = (s * (1.0 - ab) * c + s * ab * b + (1.0 - s) * ab * under) / a;
+        }
+    }
+    put_rgb(i, c);
+    put_alpha(i, a);
+}
+
 // Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
 // pixels in blocks of 8 by 4, so the threads a device runs as one see the same
 // few triangles.
@@ -887,6 +988,19 @@ fn body(t: u32, _x: i32, _y: i32) {
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     if (scene_mode() == 0u) {
         sum = vec4<f32>(dst[3u * i], dst[3u * i + 1u], dst[3u * i + 2u], dst[3u * n + i]);
+    }
+    // A pixel of a tile no triangle is listed in, that the card left clear and
+    // nothing lies behind, has no sample to walk.
+    if (scene_mode() == 2u && first == last && scene_environments() == 0u) {
+        var met = false;
+        for (var s = 0u; s < scene_taps() && scene_card() > 0u; s++) {
+            let plane = scene_ids() + s * scene_stride() * on.h;
+            met = met || bitcast<u32>(tmp[plane + px.y * scene_stride() + px.x]) != 0u;
+        }
+        if (!met) {
+            scene_write(i, sum);
+            return;
+        }
     }
     // Four samples at a time, so what is kept of each stays in registers.
     for (var four = 0u; four < scene_taps(); four += 4u) {
@@ -955,6 +1069,10 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
             return;
         }
+        // With `scene_once()`, the solid fragment each sample's triangle was
+        // shaded as, by the first of them to reach it.
+        var shades: array<vec4<f32>, 4>;
+        var shaded = vec4<bool>(false, false, false, false);
         for (var s = 0u; s < taps; s++) {
             let d = corner + scene_tap(four + s);
             let solid = found[s];
@@ -1022,8 +1140,36 @@ fn body(t: u32, _x: i32, _y: i32) {
                         g = scene_edges(entry);
                         r = scene_record(src1[scene_entries() + SCENE_ENTRY * entry]);
                     }
-                    // The hit again, by the code that found it.
-                    let f = scene_fragment(scene_hit(r, g, scene_values(g, d)));
+                    // The hit again, by the code that found it; with
+                    // `scene_once()` a solid one is the triangle's, shaded at
+                    // the middle of the samples that see it, which is inside
+                    // it.
+                    var f: vec4<f32>;
+                    var at = d;
+                    var as_one = 4u;
+                    if (behind && scene_once() == 1u) {
+                        var middle = vec2<f32>(0.0, 0.0);
+                        var seeing = 0.0;
+                        for (var t = 0u; t < taps; t++) {
+                            if (found[t] && carded[t] == carded[s] && nearest[t] == nearest[s]) {
+                                middle += scene_tap(four + t);
+                                seeing += 1.0;
+                                if (shaded[t]) {
+                                    as_one = t;
+                                }
+                            }
+                        }
+                        at = corner + middle / seeing;
+                    }
+                    if (as_one < 4u) {
+                        f = shades[as_one];
+                    } else {
+                        f = scene_fragment(scene_hit(r, g, scene_values(g, at)));
+                        if (behind && scene_once() == 1u) {
+                            shades[s] = f;
+                            shaded[s] = true;
+                        }
+                    }
                     let alpha = select(f.w, 1.0, behind);
                     c += through * vec4<f32>(f.xyz * alpha, alpha);
                     // An opaque picture's alpha is a sum of weights, a few
@@ -1052,8 +1198,7 @@ fn body(t: u32, _x: i32, _y: i32) {
             }
         }
     }
-    put_rgb(i, sum.xyz);
-    put_alpha(i, sum.w);
+    scene_write(i, sum);
 }
 
 // Sample `s`'s place in its pixel.

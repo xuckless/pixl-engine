@@ -80,13 +80,32 @@ pub enum FastPath {
     ///
     /// [`GpuSession::settle`]: crate::gpu::GpuSession::settle
     CheckLate,
+    /// `SceneRender`: a pixel is shaded once for each triangle its samples see
+    /// (of four), at the middle of the samples that see it, in place of once a
+    /// sample. Edges and coverage are the exact path's, and see-through
+    /// surfaces and the background are shaded a sample as ever. What differs
+    /// is what changes within a pixel inside one triangle: a highlight, a
+    /// normal map or a texture finer than a pixel, a shadow's edge. With one
+    /// sample it changes nothing. Where [`FastPath::HardwareEdges`] is stated
+    /// too and the pattern is `RotatedGrid4`, the card finds all four samples
+    /// in one multisampled pass (its standard positions are that pattern's).
+    ShadeOnce,
+    /// `SceneRender`: a texture is read trilinearly from levels halved in
+    /// linear light (premultiplied), made on the card with the scene's
+    /// materials and kept with them, in place of the exact footprint's
+    /// weights. A texture made smaller is softer in its long direction, and
+    /// one made larger is read bilinearly whatever its filter. A `Nearest`
+    /// one, and what a reflection's ray meets, are read as ever.
+    MipTextures,
 }
 
 impl FastPath {
     /// Whether a node of this kind has it.
     pub(crate) fn of(self, kind: &super::NodeKind) -> bool {
         match self {
-            FastPath::HardwareEdges => matches!(kind, super::NodeKind::SceneRender(_)),
+            FastPath::HardwareEdges | FastPath::ShadeOnce | FastPath::MipTextures => {
+                matches!(kind, super::NodeKind::SceneRender(_))
+            }
             // The render's, and no node's: its samples are the exact ones.
             FastPath::CheckLate => false,
         }

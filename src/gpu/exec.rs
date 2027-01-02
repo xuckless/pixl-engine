@@ -1268,6 +1268,7 @@ impl Exec {
                         into: &tmp,
                         at: d.at,
                         stride: d.stride,
+                        samples: d.samples,
                     })?;
                 }
                 Step::Stamp(s) => {
