@@ -2172,7 +2172,16 @@ pub(crate) fn device(
     };
     let keys = kept.map(|(cache, device)| {
         let drawn = (draws.as_slice(), mats.as_slice());
-        scene_keys(cache, scene, drawn, lights, fitted, reflections, mips, device)
+        scene_keys(
+            cache,
+            scene,
+            drawn,
+            lights,
+            fitted,
+            reflections,
+            mips,
+            device,
+        )
     });
     let held = held(keys.as_ref());
     let lens = match output {
@@ -4141,7 +4150,7 @@ pub(crate) mod tests {
             assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
         }
         let (mats, _) = gather(&scene, &two, |image, data| Ok((image, data))).unwrap();
-        let made = device_materials(&mats, &[], &two, usize::MAX, "n").unwrap();
+        let made = device_materials(&mats, &[], false, &two, usize::MAX, "n").unwrap();
         assert_eq!(
             (made.len, made.words.len()),
             (2 * MATERIAL_WORDS + 2 * 12, made.len)

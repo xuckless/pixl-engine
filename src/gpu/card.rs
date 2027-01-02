@@ -247,6 +247,7 @@ impl Targets {
 /// `vertices` drawn into `targets`, cleared first, and the numbers copied into
 /// `into` from word `at`, `stride` words a row; multisampled targets are laid
 /// there by `spread` instead, whose own words say where.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn pass(
     encoder: &mut wgpu::CommandEncoder,
     (card, edges): (&Card, Edges),

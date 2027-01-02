@@ -214,7 +214,11 @@ pub(crate) fn file(
     threads: &par::Threads,
     cancel: Cancel,
 ) -> Result<(), PixlError> {
-    let points = paths.iter().flat_map(|t| t.flats).map(|f| f.pts.len()).sum();
+    let points = paths
+        .iter()
+        .flat_map(|t| t.flats)
+        .map(|f| f.pts.len())
+        .sum();
     let filed = par::map_shared(
         paths,
         points,
@@ -335,7 +339,8 @@ pub(crate) fn lay(
                             s *= mask;
                         }
                         let i = line + (x - row.x) as usize;
-                        alpha[i] = lay_over(&mut rgb[i * 3..i * 3 + 3], &c[..3], &c[..3], s, alpha[i]);
+                        alpha[i] =
+                            lay_over(&mut rgb[i * 3..i * 3 + 3], &c[..3], &c[..3], s, alpha[i]);
                     }
                 }
             }

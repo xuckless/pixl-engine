@@ -2757,7 +2757,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 85] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 86] = [
     &CUT,
     &MOVED,
     &PATCH,

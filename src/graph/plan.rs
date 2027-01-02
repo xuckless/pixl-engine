@@ -37,19 +37,19 @@ use super::nodes::transform3::inv3;
 use super::render::{FastPath, NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
     Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
-    Pictures, PlanCx, PlanIn, PlaneRole, PlaneValue, Pixels, Reach, Rect, Stated, Uid, Value,
+    Pictures, Pixels, PlanCx, PlanIn, PlaneRole, PlaneValue, Reach, Rect, Stated, Uid, Value,
     ValueType, under,
 };
 use crate::cancel::Cancel;
-use crate::color::grade::{Blend, BlendMode, GradeSpace};
+use crate::color::grade::Blend;
 use crate::color::mask::MaskMode;
 use crate::error::PixlError;
 use crate::expr;
 use crate::gpu::exec::{Exec, Late, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, LEAF_KNOTS, Layout, PathInk,
-    SceneGround, Stamp, Step, cut, cut_layout, draws_path, grades, held_words, laid, refusal, resized,
-    solid_layout,
+    SceneGround, Stamp, Step, cut, cut_layout, draws_path, grades, held_words, laid, refusal,
+    resized, solid_layout,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::held::Measured;
@@ -2457,9 +2457,8 @@ impl<'r> Run<'r> {
                     && port_of(n, composite::UNDER).is_some()
                     && near(n, composite::OVER)
                         .is_some_and(|o| uses[o] == 1 && !paints[o].is_empty())
-                    && port_of(n, composite::MASK).is_none_or(|m| {
-                        on_gpu(m) && !outlines[m].is_empty()
-                    })
+                    && port_of(n, composite::MASK)
+                        .is_none_or(|m| on_gpu(m) && !outlines[m].is_empty())
             })
             .collect();
         // A composite the CPU lays from its path, with no picture of it.
@@ -2468,10 +2467,8 @@ impl<'r> Run<'r> {
                 let NodeKind::Composite(c) = self.kind(&seen[n].i) else {
                     return false;
                 };
-                let (mode, space) = (c.blend.mode, c.blend.space);
                 on_cpu(n)
-                    && mode == BlendMode::Normal
-                    && space == GradeSpace::LinearWorking
+                    && c.blend == Blend::NORMAL
                     && near(n, composite::OVER).is_some_and(|o| {
                         uses[o] == 1
                             && whole[o].is_none()
@@ -2489,7 +2486,10 @@ impl<'r> Run<'r> {
         // stack, which is no value to keep.
         let joined: Vec<bool> = (0..len)
             .map(|n| {
-                folds[n] && step_of_a_stack[n] && uses[n] == 1 && reader[n].is_some_and(|r| folds[r])
+                folds[n]
+                    && step_of_a_stack[n]
+                    && uses[n] == 1
+                    && reader[n].is_some_and(|r| folds[r])
             })
             .collect();
         // A raster no reader needs as a picture is not made, nor what only it
@@ -2574,7 +2574,7 @@ impl<'r> Run<'r> {
         let mut flat: Vec<Option<[f32; 3]>> = vec![None; len];
         // Of each node, the colour a scene's render lays itself on, in place
         // of the composite that alone reads it.
-        let mut lays: Vec<Option<SceneGround>> = vec![None; len];
+        let mut laid_on: Vec<Option<SceneGround>> = vec![None; len];
         // Each leaf's words, once its turn has come.
         let mut inks: Vec<Option<Inked>> = vec![None; len];
         // Those words before that: filed, or found in the cache, side by side,
@@ -2763,7 +2763,7 @@ impl<'r> Run<'r> {
                             && let Ok(colour) =
                                 composite::joined_colour(Some(solid.colour), scene.colour)
                         {
-                            lays[o] = Some(SceneGround {
+                            laid_on[o] = Some(SceneGround {
                                 under: solid.rgb,
                                 opacity: c.opacity,
                                 colour,
@@ -2891,7 +2891,8 @@ impl<'r> Run<'r> {
                 (None, _) => {
                     if traces[n]
                         && let Some(from) = wired(i, of).next().map(|r| r.1)
-                        && let Some(Value::Geometry(path)) = vals[from].as_ref().and_then(Done::host)
+                        && let Some(Value::Geometry(path)) =
+                            vals[from].as_ref().and_then(Done::host)
                     {
                         traced[n] = Some(path.clone());
                     }
@@ -2991,7 +2992,7 @@ impl<'r> Run<'r> {
                     let mut keep = !step_of_a_stack[n]
                         && stamps[n].is_none()
                         && !unmade[n]
-                        && lays[n].is_none();
+                        && laid_on[n].is_none();
                     // Nor is a strip of a moved picture, nor a host's view,
                     // which keeps it itself; a driver's value is.
                     let unkept = match self.viewing {
@@ -3096,7 +3097,7 @@ impl<'r> Run<'r> {
                                         detail = Some("drawn with its reader".into());
                                         (source.clone(), ParityClass::Warp)
                                     } else if port_of(n, composite::OVER)
-                                        .is_some_and(|o| lays[o].is_some())
+                                        .is_some_and(|o| laid_on[o].is_some())
                                     {
                                         // Not run: the scene on it has laid
                                         // itself on the colour under both.
@@ -3144,7 +3145,7 @@ impl<'r> Run<'r> {
                                                 .then_some(NodeKey(i.payload))
                                         });
                                         let mut gcx = GpuCx {
-                                            lay: lays[n],
+                                            lay: laid_on[n],
                                             plan: plan_cx(i.at.1, &inputs, own, req),
                                             field: &field,
                                             out: brought[n].unwrap_or(out),
@@ -3173,11 +3174,11 @@ impl<'r> Run<'r> {
                                         // A placed picture is not drawn: its
                                         // composite lays it as ever.
                                         if let NodeKind::SceneRender(r) = kind
-                                            && lays[n].is_some()
+                                            && laid_on[n].is_some()
                                             && !crate::gpu::scene::drawn_here(r, &gcx)
                                                 .map_err(|e| under(e, &field))?
                                         {
-                                            lays[n] = None;
+                                            laid_on[n] = None;
                                             gcx.lay = None;
                                         }
                                         if leaf[n] {

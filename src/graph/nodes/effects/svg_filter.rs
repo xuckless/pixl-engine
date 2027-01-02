@@ -906,10 +906,9 @@ fn blurred_across(
             })
             .collect();
         let ink = |px: &Px| *px != [0.0; 4];
-        let (Some(first), Some(last)) = (
-            reached.iter().position(ink),
-            reached.iter().rposition(ink),
-        ) else {
+        let (Some(first), Some(last)) =
+            (reached.iter().position(ink), reached.iter().rposition(ink))
+        else {
             return;
         };
         let mut acc = vec![[0.0f64; 4]; row.len()];
@@ -1064,9 +1063,9 @@ impl Results<'_> {
     ) -> Result<Cow<'_, [Px]>, PixlError> {
         Ok(match input {
             FilterIn::Source => in_space(grid, &self.source, FilterSpace::LinearRgb, to, area),
-            FilterIn::SourceAlpha => Cow::Owned(
-                grid.map(area, &self.source, |px| [0.0, 0.0, 0.0, px[3]]),
-            ),
+            FilterIn::SourceAlpha => {
+                Cow::Owned(grid.map(area, &self.source, |px| [0.0, 0.0, 0.0, px[3]]))
+            }
             FilterIn::Step(k) => {
                 let (buf, from) = self.step(k)?;
                 in_space(grid, buf, from, to, area)
@@ -1304,9 +1303,7 @@ impl SvgFilter {
                     let kernel = |s: f32| (s > 0.0).then(|| gaussian_kernel(s));
                     match (kernel(sigma[0]), kernel(sigma[1])) {
                         (None, None) => src.into_owned(),
-                        (Some(x), None) => {
-                            blurred_across(&grid, &src, area, bounds, *edge, &x)
-                        }
+                        (Some(x), None) => blurred_across(&grid, &src, area, bounds, *edge, &x),
                         (None, Some(y)) => blurred_down(&grid, &src, area, bounds, *edge, &y),
                         (Some(x), Some(y)) => {
                             // What the pass down reads of the pass across.

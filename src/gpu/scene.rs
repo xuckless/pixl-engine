@@ -145,6 +145,7 @@ struct Planes {
 
 /// `SCENE`'s words for view `view` of `scene`; `card` says where its numbers
 /// lie, where the card draws part of it.
+#[expect(clippy::too_many_arguments)]
 fn fields(
     scene: &DeviceScene,
     view: &DeviceView,
@@ -677,8 +678,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             let shadows = r.shadows;
             let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
             let mips = cx.fast.contains(&FastPath::MipTextures);
-            let (on, tables, bufs, meshes) =
-                readied(cx, &mut work, &camera, how, mips, &drawn)?;
+            let (on, tables, bufs, meshes) = readied(cx, &mut work, &camera, how, mips, &drawn)?;
             // One sample is shaded once already.
             let taken = Taken {
                 once: cx.fast.contains(&FastPath::ShadeOnce) && on.offsets.len() > 1,

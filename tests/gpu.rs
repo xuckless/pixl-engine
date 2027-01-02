@@ -11343,7 +11343,10 @@ fn svg_filters_hold_parity() {
             cases.push((format!("svg_blur_{space:?}_{edge:?}"), filtered(steps)));
         }
         let shadow = vec![
-            step(space, blur(FilterIn::SourceAlpha, [3.0, 3.0], EdgeMode::None)),
+            step(
+                space,
+                blur(FilterIn::SourceAlpha, [3.0, 3.0], EdgeMode::None),
+            ),
             step(
                 space,
                 FilterOp::Offset {
@@ -11538,10 +11541,30 @@ fn shade_scene(
         pose(3, [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]),
         pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
         pose(13, [0.6, 0.1, -3.8], [0.0, 0.0, 0.0]),
-        mesh(5, json!({"Box": {"size": [1.0, 1.0, 1.0]}}), 1, 1.0, "Opaque", textured),
-        mesh(6, json!({"Plane": {"width": 5.0, "height": 4.0}}), 2, 1.0, "Opaque", textured),
-        mesh(14, json!({"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}), 13, 0.5,
-            see_through, false),
+        mesh(
+            5,
+            json!({"Box": {"size": [1.0, 1.0, 1.0]}}),
+            1,
+            1.0,
+            "Opaque",
+            textured,
+        ),
+        mesh(
+            6,
+            json!({"Plane": {"width": 5.0, "height": 4.0}}),
+            2,
+            1.0,
+            "Opaque",
+            textured,
+        ),
+        mesh(
+            14,
+            json!({"Sphere": {"radius": 0.5, "segments": 24, "rings": 12}}),
+            13,
+            0.5,
+            see_through,
+            false,
+        ),
         node(
             7,
             of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8],
@@ -11573,16 +11596,20 @@ fn shade_scene(
         ),
         node(
             11,
-            of(json!({"Solid": {"rect": {"x": 0, "y": 0, "width": 96, "height": 64},
+            of(
+                json!({"Solid": {"rect": {"x": 0, "y": 0, "width": 96, "height": 64},
                 "rgb": [0.05, 0.1, 0.2], "alpha": 1.0,
                 "colour": {"headroom_nits": 10000.0, "referred": "Display",
-                    "unbounded": true}}})),
+                    "unbounded": true}}}),
+            ),
             &[],
         ),
         node(
             12,
-            of(json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
-                "opacity": 0.75}})),
+            of(
+                json!({"Composite": {"blend": {"mode": "Normal", "space": "LinearWorking"},
+                "opacity": 0.75}}),
+            ),
             &[("under", 11), ("over", 10)],
         ),
         gradient_node(30),
@@ -11601,7 +11628,12 @@ fn a_scene_lays_itself_on_its_ground() {
     for (antialiasing, shadows, reflections, roi) in [
         (json!("Centre"), json!("None"), json!("None"), None),
         (json!("RotatedGrid4"), maps, json!("None"), None),
-        (json!("RotatedGrid4"), json!("None"), traced, Some(Rect::new(8, 4, 60, 40))),
+        (
+            json!("RotatedGrid4"),
+            json!("None"),
+            traced,
+            Some(Rect::new(8, 4, 60, 40)),
+        ),
     ] {
         let nodes = shade_scene(antialiasing.clone(), shadows, reflections, true, false);
         let drawn = |apart: bool| {
@@ -11660,13 +11692,7 @@ fn the_scenes_fast_paths_are_nearly_ours() {
         ],
     ];
     for (name, shadows, lit, textured) in cases {
-        let nodes = shade_scene(
-            json!("RotatedGrid4"),
-            shadows,
-            json!("None"),
-            lit,
-            textured,
-        );
+        let nodes = shade_scene(json!("RotatedGrid4"), shadows, json!("None"), lit, textured);
         let drawn = |fast: &[FastPath]| {
             let placement = Placement::Gpu(GpuTarget {
                 session: s.clone(),
@@ -11690,7 +11716,11 @@ fn the_scenes_fast_paths_are_nearly_ours() {
         for fast in &paths {
             let (got, said) = drawn(fast);
             let has = |path| fast.contains(&path);
-            assert_eq!(said.contains("shaded once"), has(FastPath::ShadeOnce), "{said}");
+            assert_eq!(
+                said.contains("shaded once"),
+                has(FastPath::ShadeOnce),
+                "{said}"
+            );
             assert_eq!(
                 said.contains("halved levels"),
                 has(FastPath::MipTextures) && textured,
@@ -11701,7 +11731,11 @@ fn the_scenes_fast_paths_are_nearly_ours() {
                 continue;
             }
             let pixels = got.len() / 3;
-            let mean = got.iter().zip(&exact).map(|(a, b)| (a - b).abs()).sum::<f32>()
+            let mean = got
+                .iter()
+                .zip(&exact)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
                 / got.len() as f32;
             let far = got
                 .chunks(3)

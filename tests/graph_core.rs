@@ -1007,21 +1007,20 @@ fn a_source_is_read_once_over_zooms() {
 #[test]
 fn a_source_grown_is_read_once_and_made_where_asked() {
     let reads = Arc::new(AtomicUsize::new(0));
+    // The one source throughout: another would be another key.
+    let counted = Arc::new(Counted(reads.clone())) as Arc<dyn PluginOp>;
     let cache = RenderCache::new(1 << 20);
     let run = |(num, den): (i64, i64), roi: Option<Rect>, cache: Option<Arc<RenderCache>>| {
-        let count = match &cache {
-            Some(_) => reads.clone(),
-            None => Arc::new(AtomicUsize::new(0)),
+        let plugin = match &cache {
+            Some(_) => counted.clone(),
+            None => Arc::new(Counted(Arc::new(AtomicUsize::new(0)))) as Arc<dyn PluginOp>,
         };
         let source = NodeKind::Plugin(PluginNode {
             id: "counted".into(),
             params: serde_json::Value::Null,
         });
         let res = Resources {
-            plugins: HashMap::from([(
-                "counted".to_string(),
-                Arc::new(Counted(count)) as Arc<dyn PluginOp>,
-            )]),
+            plugins: HashMap::from([("counted".to_string(), plugin)]),
             ..Resources::empty()
         };
         let mut req = request(graph(vec![node(1, source, &[])], 1), res);

@@ -255,7 +255,8 @@ fn rendered(
     threads: u32,
 ) -> Result<RenderReport, PixlError> {
     let mut resources = Resources::empty();
-    let font = FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font");
+    let font =
+        FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font");
     resources.fonts.insert("made".into(), Arc::new(font));
     let outputs = graph.outputs.iter().map(|o| o.name.clone()).collect();
     render(RenderRequest {

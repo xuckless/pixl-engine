@@ -75,8 +75,8 @@ impl<'g> Fold<'_, '_, 'g> {
         if base.is_some_and(|b| b.channels != 3) {
             return Err(named(unlike_channels(), &first));
         }
-        let colour = joined_colour(base.map(|b| b.colour), DOCUMENT_COLOUR)
-            .map_err(|e| named(e, &first))?;
+        let colour =
+            joined_colour(base.map(|b| b.colour), DOCUMENT_COLOUR).map_err(|e| named(e, &first))?;
         let Some(out) = self.rect[top] else {
             return Err(missing("no rectangle to draw"));
         };
@@ -194,8 +194,7 @@ impl<'g> Fold<'_, '_, 'g> {
         };
         if seen && !saw.bad {
             if !pinned {
-                run.checks
-                    .record(&ecx.field, None, saw.samples, saw.took);
+                run.checks.record(&ecx.field, None, saw.samples, saw.took);
             }
             return Ok(picture);
         }

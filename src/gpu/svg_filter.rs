@@ -451,17 +451,16 @@ pub(crate) fn svg_filter(f: &SvgFilter, cx: &GpuCx) -> Result<GpuKernel, PixlErr
         }
         work.free.append(&mut moved);
         // A result read twice by this step is freed once.
-        let mut done: Vec<usize> = s
-            .op
-            .reads()
-            .into_iter()
-            .filter_map(|read| match read {
-                FilterIn::Step(k) if last[k as usize] == Some(i) => {
-                    made[k as usize].map(|(buf, _)| buf)
-                }
-                FilterIn::Step(_) | FilterIn::Source | FilterIn::SourceAlpha => None,
-            })
-            .collect();
+        let mut done: Vec<usize> =
+            s.op.reads()
+                .into_iter()
+                .filter_map(|read| match read {
+                    FilterIn::Step(k) if last[k as usize] == Some(i) => {
+                        made[k as usize].map(|(buf, _)| buf)
+                    }
+                    FilterIn::Step(_) | FilterIn::Source | FilterIn::SourceAlpha => None,
+                })
+                .collect();
         done.sort_unstable();
         done.dedup();
         work.free.extend(done);
