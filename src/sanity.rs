@@ -9,11 +9,12 @@
 //! [`PixlError::Invariant`], naming the stage, the grade's op by its field,
 //! and the first bad sample's pixel and channel. Nothing is written.
 //!
-//! One check is one read-only pass over the samples on `par`: each run ORs
-//! the samples' exponent test, which vectorises. Only on a hit is the run
-//! searched for its first bad sample, and the runs are taken in order, so
-//! the sample named is the same at any thread count. A check never changes
-//! a sample.
+//! One check is one read-only pass over the samples on `par`: each run is
+//! folded whole, with no early leaving (the largest of the bits without
+//! their sign, or the two compares of `0..=1`), which vectorises. Only on a
+//! hit is the run searched for its first bad sample, and the runs are taken
+//! in order, so the sample named is the same at any thread count. A check
+//! never changes a sample.
 //!
 //! Each check that ran is a [`CheckReport`] in `ConvertReport::checks`, with
 //! its cost in microseconds.
@@ -26,6 +27,49 @@ use std::time::{Duration, Instant};
 
 /// An `f32`'s exponent bits: all set means NaN or ±∞.
 const EXPONENT: u32 = 0x7f80_0000;
+
+/// An `f32`'s bits without its sign.
+const MAGNITUDE: u32 = 0x7fff_ffff;
+
+/// What a sample has to be.
+#[derive(Clone, Copy)]
+enum Rule {
+    /// A number.
+    Finite,
+    /// In `0..=1`.
+    Unit,
+}
+
+impl Rule {
+    #[inline]
+    fn bad(self, v: f32) -> bool {
+        match self {
+            Rule::Finite => v.to_bits() & EXPONENT == EXPONENT,
+            Rule::Unit => !(0.0..=1.0).contains(&v),
+        }
+    }
+
+    /// Whether any sample of `run` is bad, with no early leaving.
+    #[inline]
+    fn any<S: Copy>(self, run: &[S], value: impl Fn(S) -> f32) -> bool {
+        match self {
+            // Without its sign, a number's bits lie below the exponent's and
+            // those of NaN and ±∞ do not.
+            Rule::Finite => {
+                run.iter()
+                    .fold(0, |most: u32, &s| most.max(value(s).to_bits() & MAGNITUDE))
+                    >= EXPONENT
+            }
+            // Both compares are false for NaN.
+            Rule::Unit => {
+                run.iter().fold(1, |held: u32, &s| {
+                    let v = value(s);
+                    held & u32::from(v >= 0.0) & u32::from(v <= 1.0)
+                }) == 0
+            }
+        }
+    }
+}
 
 /// What the pieces of a fused walk saw after one op: how long looking took,
 /// and the first sample that is not a number (its index in the buffer and its
@@ -107,7 +151,7 @@ impl Checks {
             return false;
         }
         let started = Instant::now();
-        let bad = first_bad(piece.len(), &Threads::Scoped(1), |i| piece[i], not_finite);
+        let bad = first_bad(piece, &Threads::Scoped(1), |v| v, Rule::Finite);
         seen.join(Pieces {
             took: seen.took + started.elapsed(),
             bad: bad.map(|(i, n)| (first + i, piece[i], n)),
@@ -186,7 +230,7 @@ impl Checks {
         let at = |op: Option<&str>| op.map_or(String::new(), |o| format!("{o}: "));
         // A wrong length is refused before any sample is named.
         let bad = (colour.len() == pixels * ch)
-            .then(|| first_bad(colour.len(), threads, |i| colour[i], not_finite))
+            .then(|| first_bad(colour, threads, |v| v, Rule::Finite))
             .flatten()
             .map(|(i, n)| (i, colour[i], n));
         verdict(stage, op, colour.len(), ch, (width, height), bad)?;
@@ -202,10 +246,7 @@ impl Checks {
                     ),
                 ));
             }
-            // `!(0 ≤ v ≤ 1)` is true for NaN too.
-            if let Some((i, n)) =
-                first_bad(a.len(), threads, |i| a[i], |v| !(0.0..=1.0).contains(&v))
-            {
+            if let Some((i, n)) = first_bad(a, threads, |v| v, Rule::Unit) {
                 return Err(PixlError::invariant(
                     stage,
                     format!(
@@ -287,18 +328,14 @@ pub(crate) fn file_f32(
     width: u32,
     threads: usize,
 ) -> Result<(), PixlError> {
-    let at = |i: usize| {
-        f32::from_ne_bytes([
-            data[4 * i],
-            data[4 * i + 1],
-            data[4 * i + 2],
-            data[4 * i + 3],
-        ])
-    };
+    let samples = data.as_chunks::<4>().0;
     let threads = Threads::Scoped(threads as u32);
-    match first_bad(data.len() / 4, &threads, at, not_finite) {
+    match first_bad(samples, &threads, f32::from_ne_bytes, Rule::Finite) {
         None => Ok(()),
-        Some((i, n)) => Err(file_refusal(format, kind(at(i)), i, ch, width, n)),
+        Some((i, n)) => {
+            let what = kind(f32::from_ne_bytes(samples[i]));
+            Err(file_refusal(format, what, i, ch, width, n))
+        }
     }
 }
 
@@ -323,11 +360,6 @@ pub(crate) fn file_refusal(
     )
 }
 
-#[inline]
-fn not_finite(v: f32) -> bool {
-    v.to_bits() & EXPONENT == EXPONENT
-}
-
 /// `NaN`, `+∞` or `−∞`.
 fn kind(v: f32) -> &'static str {
     if v.is_nan() {
@@ -339,36 +371,23 @@ fn kind(v: f32) -> &'static str {
     }
 }
 
-/// The first of `len` samples (`get(i)`) that `bad` holds for, and how many
-/// it holds for; `None` when none does. Each run first ORs `bad` over itself
-/// in blocks (which vectorises), and only a run that found one is searched
-/// and counted.
-fn first_bad(
-    len: usize,
+/// The first of `samples` (each read by `value`) that `rule` refuses, and how
+/// many it refuses; `None` when none does. Each run is first folded whole
+/// (which vectorises), and only a run that holds one is searched and counted.
+fn first_bad<S: Copy + Sync>(
+    samples: &[S],
     threads: &Threads,
-    get: impl Fn(usize) -> f32 + Sync,
-    bad: impl Fn(f32) -> bool + Sync,
+    value: impl Fn(S) -> f32 + Sync,
+    rule: Rule,
 ) -> Option<(usize, u64)> {
-    let found = par::map_ranges_min(len, par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        let mut any = false;
-        let mut i = first;
-        while i < first + n {
-            let end = (i + 64).min(first + n);
-            let mut hit = false;
-            for k in i..end {
-                hit |= bad(get(k));
-            }
-            any |= hit;
-            i = end;
-        }
-        if !any {
+    let found = par::map_ranges_min(samples.len(), par::MIN_UNITS_PER_RUN, threads, |first, n| {
+        let run = &samples[first..][..n];
+        if !rule.any(run, &value) {
             return None;
         }
-        let at = (first..first + n).find(|&k| bad(get(k)))?;
-        Some((
-            at,
-            (first..first + n).filter(|&k| bad(get(k))).count() as u64,
-        ))
+        let bad = |s: &S| rule.bad(value(*s));
+        let at = first + run.iter().position(bad)?;
+        Some((at, run.iter().filter(|s| bad(s)).count() as u64))
     });
     let mut first = None;
     let mut total = 0u64;
@@ -478,6 +497,51 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_bad_sample_at_any_place_is_found() {
+        let one = Threads::Scoped(1);
+        let small = -f32::from_bits(1);
+        let cases = [
+            (
+                Rule::Finite,
+                [0.0, -0.0, f32::MAX, -f32::MAX, small],
+                [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+            ),
+            (
+                Rule::Unit,
+                [0.0, -0.0, 1.0, 0.5, f32::from_bits(1)],
+                [f32::NAN, small, 1.0 + f32::EPSILON, f32::INFINITY],
+            ),
+        ];
+        for (rule, good, bad) in cases {
+            for len in [1, 7, 63, 64, 65, 200] {
+                let mut run: Vec<f32> = (0..len).map(|i| good[i % good.len()]).collect();
+                assert_eq!(first_bad(&run, &one, |v| v, rule), None, "{len}");
+                for at in 0..len {
+                    for v in bad {
+                        let held = std::mem::replace(&mut run[at], v);
+                        assert_eq!(first_bad(&run, &one, |v| v, rule), Some((at, 1)), "{len} {v}");
+                        run[at] = held;
+                    }
+                }
+            }
+            // Several, over several runs, as floats and as a file's bytes.
+            let mut run = vec![good[3]; 5 * par::MIN_UNITS_PER_RUN + 7];
+            for (at, v) in [(4097, bad[0]), (4098, bad[1]), (12_345, bad[2])] {
+                run[at] = v;
+            }
+            let bytes: Vec<[u8; 4]> = run.iter().map(|v| v.to_ne_bytes()).collect();
+            for threads in [1, 3, 8] {
+                let threads = Threads::Scoped(threads);
+                assert_eq!(first_bad(&run, &threads, |v| v, rule), Some((4097, 3)));
+                assert_eq!(
+                    first_bad(&bytes, &threads, f32::from_ne_bytes, rule),
+                    Some((4097, 3))
+                );
+            }
+        }
     }
 
     #[test]

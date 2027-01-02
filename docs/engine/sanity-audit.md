@@ -29,8 +29,9 @@ of the rows marked ✓); its line numbers are 27df207's.
   the device ("On a GPU session", below) and its counters are read before any
   readback and at the end.
 - **A check never changes a sample.** One read-only pass on `par`: each
-  run ORs the samples' exponent test (it vectorises); only a run with a
-  hit is searched for its first bad sample.
+  run of samples is folded whole, with no early leaving (the largest of the
+  bits without their sign; for `0..=1`, both compares, false for NaN), which
+  vectorises; only a run with a hit is searched for its first bad sample.
 - **Cost (S1, 2026-10-07, 24 MP, `--cpus=8`, 8 threads, median of 3,
   a six-op grade):** 1.54% (Develop → JPEG), 1.89% (Scene → Master → F16),
   1.78% (JPEG → JPEG) of the convert's wall time, against a 3% budget set

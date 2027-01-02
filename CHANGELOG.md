@@ -9,6 +9,9 @@
   see-through surfaces. The same sums in the same order. With
   `FastPath::ShadeOnce` it keeps no colour a sample: the samples that see one
   triangle are added at once.
+* **The look at every sample is quicker on the CPU.** A run of samples is read
+  as a slice and folded whole, which the machine does many at a time. The same
+  sample named and the same count.
 * **A large drawing opens quicker on the card.** A `Shapes` node's outlines and
   words are one cache entry, not two a path, and its paths are not hashed again
   after their digest. An edit of one shape starts from the last list and hashes
