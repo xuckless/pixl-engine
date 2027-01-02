@@ -1,6 +1,5 @@
 //! `AlignTranslation`, `MergeHdr`, `FocusStack` and `FrameUse` over drawn
-//! pictures. The
-//! kernels' own values are in `src/multi.rs`.
+//! pictures. The kernels' own values are in `src/multi.rs`.
 
 #[path = "common/graph.rs"]
 mod graph;

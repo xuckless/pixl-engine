@@ -14,6 +14,7 @@
 use pixl_engine::graph::Placement;
 use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
 use pixl_engine::graph::nodes::multi::align_translation::AlignTranslation;
+use pixl_engine::graph::nodes::pipeline::image_analysis::{ImageAnalysis, ImageAnalysisKind};
 use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
@@ -1183,5 +1184,39 @@ fn a_region_render_names_the_measuring_nodes_it_stands_on() {
             let report = made(nodes(), outputs, roi, Some(cache.clone())).unwrap();
             assert_eq!(report.region.map(|r| r.inexact), want, "{name}");
         }
+    }
+}
+
+/// A flat picture has no edge, no motion and no frequency, through the node as
+/// through the measures; a band out of order is refused by its field.
+#[test]
+fn the_culling_measures_answer_through_the_analysis_node() {
+    let of = |analysis: ImageAnalysisKind| {
+        let nodes = vec![
+            grey_square(1, 64, 0.5),
+            reading(
+                2,
+                NodeKind::ImageAnalysis(ImageAnalysis { analysis }),
+                &[("image", 1)],
+            ),
+        ];
+        made(nodes, &[("a", 2)], None, None).map(|r| match &r.outputs[0].1 {
+            Value::Measurement(m) => m.clone(),
+            other => panic!("{other:?}"),
+        })
+    };
+    let focus = of(ImageAnalysisKind::Focus { band: [1.0, 4.0] }).unwrap();
+    let focus = focus.downcast_ref::<FocusReport>().expect("focus");
+    assert_eq!((focus.laplacian_variance, focus.band_energy), (0.0, 0.0));
+    let motion = of(ImageAnalysisKind::MotionBlur { max_length: 16 }).unwrap();
+    let motion = motion.downcast_ref::<MotionBlurReport>().expect("motion");
+    assert_eq!(motion.estimate, None);
+    let hash = of(ImageAnalysisKind::LookAlike).unwrap();
+    let hash = hash.downcast_ref::<LookAlikeReport>().expect("hash");
+    assert_eq!(hash.hash, [0, 0]);
+    let refused = of(ImageAnalysisKind::Focus { band: [4.0, 1.0] }).map_err(bare_error);
+    match refused {
+        Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "band"),
+        other => panic!("{:?}", other.map(|_| "made")),
     }
 }
