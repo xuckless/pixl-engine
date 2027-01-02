@@ -618,6 +618,11 @@ by tiles, for both devices: a pixel reads its tile's list.
   and segment tables after them, and a worker keeps its buffers from path to
   path (`vector_tiles::Scratch`): the tiles' and, once the words are made, the
   segments', ops' and groups'.
+- A row of tiles gets each column's segments from those lists, or, for a path
+  of few segments on few tiles (their product at most 1024: a letter), by
+  walking the row's segments once a column. One function walks the row either
+  way, and the words are the same. A row's words are counted against the budget
+  once it is listed.
 - A value's name for the caches takes a knot as the bits of its six
   coordinates in one run, every other field by name.
 - On the processor, `VectorFill`, `VectorStroke`, `Shapes` and the chains of
