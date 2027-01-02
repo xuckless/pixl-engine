@@ -118,6 +118,10 @@ pub(crate) enum Template {
     /// dispatched as [`Template::Stamps`] is (`device::Recorder::path`). The
     /// body is the blend formulas and the path's coverage and paint.
     Paths,
+    /// `Boxes`: its records laid on every tile of the output by
+    /// `tpl_tiles.wgsl`, from one table the node packs, dispatched as a
+    /// pointwise step. The body gives what that file asks.
+    Boxes,
     /// A two-pass resize of a canvas at the origin (`fast_image_resize`'s
     /// convolution, alpha premultiplied): `pass_x` (source → scratch, the
     /// output's columns over the source's rows) then `pass_y` (scratch →
@@ -242,6 +246,7 @@ impl Template {
                 include_str!("tpl_paths.wgsl"),
                 include_str!("tpl_tiles.wgsl")
             ),
+            Template::Boxes => include_str!("tpl_tiles.wgsl"),
             Template::Resize => include_str!("tpl_resize.wgsl"),
             Template::Mosaic => include_str!("tpl_mosaic.wgsl"),
         }
@@ -259,6 +264,7 @@ impl Template {
             | Template::Runs
             | Template::Reduce
             | Template::Paths
+            | Template::Boxes
             | Template::Stamps => &[],
             Template::Gather => GATHER_FIELDS,
             Template::Resize => RESIZE_FIELDS,
@@ -278,6 +284,7 @@ impl Template {
             Template::Gather => "gather",
             Template::Stamps => "stamps_tpl",
             Template::Paths => "paths",
+            Template::Boxes => "boxes_tpl",
             Template::Resize => "resize",
             Template::Mosaic => "mosaic",
         }
@@ -293,6 +300,7 @@ impl Template {
             | Template::Gather
             | Template::Stamps
             | Template::Paths
+            | Template::Boxes
             | Template::Mosaic => &["main"],
             Template::Separable | Template::Runs | Template::Resize => &["pass_x", "pass_y"],
         }
@@ -312,6 +320,7 @@ impl Template {
             | Template::Reduce
             | Template::Stamps
             | Template::Paths
+            | Template::Boxes
             | Template::Runs
             | Template::Mosaic => None,
         }
@@ -498,6 +507,7 @@ impl OpSpec {
             | Template::Separable
             | Template::Runs
             | Template::Reduce
+            | Template::Boxes
             | Template::Resize
             | Template::Mosaic => &[Build::Whole],
         }
@@ -546,6 +556,7 @@ impl OpSpec {
             | Template::Gather
             | Template::Stamps
             | Template::Paths
+            | Template::Boxes
             | Template::Resize
             | Template::Mosaic => GRAPH_HEADER,
         }
@@ -566,6 +577,7 @@ impl OpSpec {
             | Template::Gather
             | Template::Stamps
             | Template::Paths
+            | Template::Boxes
             | Template::Resize
             | Template::Mosaic => "",
         };
@@ -1306,6 +1318,19 @@ pub(crate) static SOLID: OpSpec = OpSpec {
         field("alpha", FieldKind::F32),
     ],
     parity: ParityClass::Exact,
+};
+
+/// `Boxes`. Parity is `Warp`'s bar: a box's edges reach the device in f32,
+/// counted from a whole pixel of its own, so a position moves by about one
+/// ulp of the box's size (1e-4 px for one 2000 px wide) and a coverage by as
+/// much; the corners' areas and the shadow's error functions are the CPU's
+/// formulas in f32, each within a few ulps.
+pub(crate) static BOXES: OpSpec = OpSpec {
+    name: "boxes",
+    template: Template::Boxes,
+    body: include_str!("ops/boxes.wgsl"),
+    fields: &[field("table", FieldKind::Tail)],
+    parity: ParityClass::Warp,
 };
 
 /// The 27 blend modes, source-over. `Composite`, `Sequence`'s layers.
@@ -2619,7 +2644,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 81] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 82] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2701,6 +2726,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 81] = [
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
     &SCENE_CLEAR,
+    &BOXES,
 ];
 
 /// The words before a chain's records: the pixel count, the records, 1 when

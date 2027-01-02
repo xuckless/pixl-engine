@@ -4,6 +4,7 @@
 
 pub mod anim;
 pub mod audio;
+pub mod boxes;
 pub mod comp;
 pub mod composite;
 pub mod constant;
