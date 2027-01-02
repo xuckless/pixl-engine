@@ -3384,6 +3384,193 @@ fn a_moved_camera_reuses_the_scenes_faces_and_maps() {
     }
 }
 
+/// A mesh moved, turned, recoloured, hidden and added again, a light turned
+/// and dimmed: each frame with one cache is the frame with none, to the bit,
+/// on both executors, with and without shadows and reflections; on the device
+/// what the edit does not read is not sent again.
+#[test]
+fn an_edited_scene_keeps_what_the_edit_does_not_read() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        )
+    };
+    let mesh = |id, geometry: Json, colour: [f64; 3], at: u64| {
+        node(
+            id,
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+                "skin": "AsBound", "material": {"base_colour": colour, "alpha": 1.0,
+                "base_colour_texture": "Untextured",
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": {"MetallicRoughness": {"metallic": 0.5, "roughness": 0.3,
+                    "emissive": [0.0, 0.0, 0.0]}},
+                "alpha_mode": "Opaque", "faces": "Both"}}}),
+            ),
+            &[("transform", at)],
+        )
+    };
+    #[derive(Clone, Copy)]
+    struct Frame {
+        at: f64,
+        turn: f64,
+        green: f64,
+        shown: bool,
+        sun: f64,
+        lux: f64,
+    }
+    let base = Frame {
+        at: 0.0,
+        turn: 35.0,
+        green: 0.6,
+        shown: true,
+        sun: -60.0,
+        lux: 300.0,
+    };
+    let run = |f: Frame,
+               shadows: &Json,
+               reflections: &Json,
+               placement: Placement,
+               cache: Option<Arc<RenderCache>>| {
+        let mut merged = vec![("scenes", 6), ("scenes", 7)];
+        if f.shown {
+            merged.insert(0, ("scenes", 5));
+        }
+        let nodes = vec![
+            pose(1, [f.at, 0.0, -5.0], [25.0, f.turn, 0.0]),
+            pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
+            pose(3, [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]),
+            pose(4, [1.0, 2.0, -2.0], [f.sun, 20.0, 0.0]),
+            mesh(
+                5,
+                json!({"Box": {"size": [1.0, 1.0, 1.0]}}),
+                [0.8, f.green, 0.4],
+                1,
+            ),
+            mesh(
+                6,
+                json!({"Plane": {"width": 6.0, "height": 5.0}}),
+                [0.8, 0.6, 0.4],
+                2,
+            ),
+            node(
+                7,
+                of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8],
+                    "kind": {"Directional": {"illuminance_lux": f.lux}}}}})),
+                &[("transform", 4)],
+            ),
+            node(8, of(json!({"SceneMerge": {}})), &merged),
+            node(
+                9,
+                of(json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+                    "far": "Infinite"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 64, "height": 48}}})),
+                &[("transform", 3)],
+            ),
+            node(
+                10,
+                of(
+                    json!({"SceneRender": {"antialiasing": "RotatedGrid4", "shadows": shadows,
+                    "reflections": reflections, "exposure_stops": 0.0,
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                        "unbounded": true}}}),
+                ),
+                &[("scene", 8), ("camera", 9)],
+            ),
+        ];
+        let mut req = request_at(graph(nodes, 10), placement, Time::ZERO);
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let bits: Vec<u32> = img
+            .rgb
+            .cpu()
+            .expect("read back")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let sent: u64 = report
+            .transfers
+            .iter()
+            .filter(|t| t.direction == TransferDirection::Upload)
+            .map(|t| t.bytes)
+            .sum();
+        (bits, sent)
+    };
+    let moved = Frame { at: 0.4, ..base };
+    let recoloured = Frame { green: 0.2, ..base };
+    let edits = [
+        base,
+        moved,
+        Frame {
+            turn: 50.0,
+            ..moved
+        },
+        recoloured,
+        Frame { lux: 120.0, ..base },
+        Frame { sun: -40.0, ..base },
+        Frame {
+            shown: false,
+            ..base
+        },
+        base,
+    ];
+    // The box's 12 triangles and the plane's 2, 21 words each; two materials
+    // of 89 words; the card's meshes.
+    let table = (12 + 2) * 21 * 4;
+    let materials = 2 * 89 * 4;
+    let meshes = ((24 + 4) * 4 + (12 + 2) * 5) * 4;
+    let none = json!("None");
+    let maps = json!({"Maps": {"size": 128, "bias": 0.01, "softness": 1}});
+    let traced = json!({"Traced": {"samples": 4, "max_roughness": 1.0, "bias": 0.01}});
+    for (name, shadows, reflections) in [
+        ("plain", &none, &none),
+        ("shadows", &maps, &none),
+        ("reflections", &none, &traced),
+    ] {
+        for placement in [Placement::Cpu, on(&s)] {
+            let cache = RenderCache::new(1 << 28);
+            for (k, f) in edits.into_iter().enumerate() {
+                let kept = Some(Arc::clone(&cache));
+                let (got, _) = run(f, shadows, reflections, placement.clone(), kept);
+                let (want, _) = run(f, shadows, reflections, placement.clone(), None);
+                assert!(got == want, "{name}, frame {k}");
+            }
+        }
+        if name == "reflections" {
+            continue;
+        }
+        for (edit, f, kept) in [
+            ("moved", moved, table + meshes + materials),
+            ("recoloured", recoloured, table + meshes),
+        ] {
+            let cache = RenderCache::new(1 << 28);
+            run(base, shadows, reflections, on(&s), Some(Arc::clone(&cache)));
+            let (_, sent) = run(f, shadows, reflections, on(&s), Some(cache));
+            let (_, whole) = run(f, shadows, reflections, on(&s), None);
+            if name == "plain" {
+                assert_eq!(whole - sent, kept, "{edit}");
+            } else {
+                assert!(whole - sent >= kept, "{edit}: {whole} then {sent}");
+            }
+        }
+    }
+}
+
 // ── Kinds over textured pictures ────────────────────────────────────────────
 
 const PW: u32 = 97;

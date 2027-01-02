@@ -10,6 +10,7 @@ use super::super::transform3::mul;
 use super::primitives::Primitive;
 use super::{MaterialSpec, deform, one_node, placement, texture_ports};
 use crate::error::PixlError;
+use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::value::SceneContent;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -63,6 +64,65 @@ pub enum Skin {
         /// frame as bound.
         inverse_bind: Vec<[f64; 16]>,
     },
+}
+
+/// Where a mesh's triangles are before their shape: a primitive still to be
+/// built, or the request's own.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Built(&'a Primitive),
+    Held(&'a Arc<MeshGeometry>),
+}
+
+impl SceneMesh {
+    /// `source` in the shape the morph weights and `poses` give it. With a
+    /// cache, what is made is kept by what it is made from, so a node that
+    /// moved or was recoloured hands on the same triangles, and what is kept
+    /// of them stands.
+    fn shaped(
+        &self,
+        source: Source,
+        poses: Option<Vec<[f64; 16]>>,
+        cache: Option<&RenderCache>,
+    ) -> Result<Arc<MeshGeometry>, PixlError> {
+        if let Source::Held(m) = source
+            && self.morph.is_empty()
+            && m.targets.is_empty()
+            && poses.is_none()
+        {
+            return Ok(m.clone());
+        }
+        let key = cache.map(|c| {
+            let from = match source {
+                Source::Built(p) => (Some(p), None),
+                Source::Held(m) => (None, Some(c.serial(m))),
+            };
+            let of = (from, &self.morph, &poses);
+            (c, NodeKey::part("Scene.shape", &of, 0))
+        });
+        if let Some(held) =
+            key.and_then(|(c, key)| c.state(&key)?.downcast::<MeshGeometry>().ok())
+        {
+            return Ok(held);
+        }
+        let mesh = match source {
+            Source::Built(p) => Arc::new(p.mesh()),
+            Source::Held(m) => m.clone(),
+        };
+        let mesh = if self.morph.is_empty() && mesh.targets.is_empty() {
+            mesh
+        } else {
+            Arc::new(deform::morph(&mesh, &self.morph)?)
+        };
+        let mesh = match poses {
+            Some(poses) => Arc::new(deform::pose(&mesh, &poses)?),
+            None => mesh,
+        };
+        if let Some((c, key)) = key {
+            c.put_state(key, mesh.clone(), mesh.bytes());
+        }
+        Ok(mesh)
+    }
 }
 
 const TRANSFORM: usize = 0;
@@ -120,8 +180,8 @@ impl Op for SceneMesh {
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
-        let geometry = match &self.geometry {
-            MeshSource::Primitive(p) => Arc::new(p.mesh()),
+        let source = match &self.geometry {
+            MeshSource::Primitive(p) => Source::Built(p),
             MeshSource::Resource { key } => {
                 let m = cx.plan.resources.meshes.get(key).ok_or_else(|| {
                     PixlError::invalid(
@@ -130,13 +190,8 @@ impl Op for SceneMesh {
                     )
                 })?;
                 m.check("geometry.Resource.key")?;
-                m.clone()
+                Source::Held(m)
             }
-        };
-        let geometry = if self.morph.is_empty() && geometry.targets.is_empty() {
-            geometry
-        } else {
-            Arc::new(deform::morph(&geometry, &self.morph)?)
         };
         let joints: Vec<[f64; 16]> = inputs
             .many(JOINTS)
@@ -145,8 +200,8 @@ impl Op for SceneMesh {
                 _ => None,
             })
             .collect();
-        let geometry = match &self.skin {
-            Skin::AsBound if joints.is_empty() => geometry,
+        let poses: Option<Vec<[f64; 16]>> = match &self.skin {
+            Skin::AsBound if joints.is_empty() => None,
             Skin::AsBound => {
                 return Err(PixlError::invalid(
                     "skin",
@@ -166,14 +221,11 @@ impl Op for SceneMesh {
                         "a posed mesh is placed by its joints; remove the transform edge",
                     ));
                 }
-                let poses: Vec<[f64; 16]> = joints
-                    .iter()
-                    .zip(inverse_bind)
-                    .map(|(joint, back)| mul(joint, back))
-                    .collect();
-                Arc::new(deform::pose(&geometry, &poses)?)
+                let poses = joints.iter().zip(inverse_bind);
+                Some(poses.map(|(joint, back)| mul(joint, back)).collect())
             }
         };
+        let geometry = self.shaped(source, poses, cx.cache)?;
         let material = self
             .material
             .material(inputs, TEXTURE, &geometry.second_uvs, "material")?;

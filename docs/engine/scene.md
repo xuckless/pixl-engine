@@ -201,7 +201,7 @@ stays is the nearest triangle that covers the sample, whatever its size; of
 equal f32 depths the earlier. The kernel shades it after walking the lists,
 which hold every other draw: `Mask`, `Blend`, and what meets a plane. It is one
 rule by what a draw is, with no option. The meshes
-(4 words a vertex, 5 a triangle) are kept under the scene's key; a lens point
+(4 words a vertex, 5 a triangle) are kept as the table below says; a lens point
 takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
 (the region's size, rows of a multiple of 64) in the scratch. Where the region
 is more than the device's texture side, every triangle is listed.
@@ -250,18 +250,27 @@ lies behind the last, so any number of layers is drawn. The edges are read
 once a sample, not once for the four: lists for four samples are 128 words a
 thread, which would spill, and the words read again are the cache's. A tile's
 entries are not split or reordered by box: their order settles equal depths,
-and a box is one word. With a `RenderCache`, three things are kept under the
-scene input's key (and the scale, span and session), so a camera that moves
-does not make them again: the table and the shadow maps on the device, and the
-reflections' tree on the host (its words are written relative to the view's
-origin every frame). Without traced reflections the materials' buffer
-(records, every texture's texels, the environments') is kept on the device the
-same way, so a moving camera writes no texel again; with them the tree follows
-it in the one buffer, which is then made each frame. The CPU (`SceneRender`
-and `SceneDeep`) keeps its shadow maps and the same tree under the same key;
-the maps' also takes their `size`, and `bias` and `softness` are read as they
-are asked. Any change upstream of the scene, a light's too, makes them all
-anew.
+and a box is one word.
+
+**What an edit keeps.** With a `RenderCache`, what no camera is in is kept,
+each table by what it is made from and nothing else, so a scene that changed
+makes again only what reads the change:
+
+| Kept | By | Made again when |
+|---|---|---|
+| A mesh's triangles, as its shape gives them (host) | the primitive or the request's mesh, `morph`, the joints' poses | those change; not for a move, a colour |
+| Each mesh's normals and texture points (host) | its triangles, the turning and scaling part of its transform | it turns, scales or changes shape |
+| The faces' table (device) | every mesh's of those, in order | one of them; it is then put together from the meshes' and sent whole |
+| The card's meshes (device) | each mesh, whether it is mirrored and whether it is opaque | a mesh added, removed, reshaped, mirrored or changed to or from `Opaque`; no transform is in them |
+| Shadow maps (host and device) | their `size`, the ball round the scene, how each light throws, each mesh, its transform, faces and what it casts (for a `Mask`, its alpha and picture) | a caster or a light moves; not for a colour, a light's strength, exposure |
+| The reflections' tree (host) | each mesh, its transform, its material's number | a mesh moves or changes shape |
+| The materials' buffer: records, textures, environments (device) | every material's numbers and samplers, its pictures, the environments and how they stand | a material, picture or environment changes; with traced reflections it is made every frame, the tree following it in the one buffer |
+
+The tree's words are written relative to the view's origin every frame. A move
+that only translates a mesh sends no table: its transform reaches the card in
+the view's own table. A view's projection, clipping, culling and binning, and a
+shadow map's, are for all its meshes together and are made again whenever they
+are needed at all.
 
 **Pictures made on the device stay there.** A picture that reaches a
 `SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,

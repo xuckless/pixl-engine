@@ -1896,6 +1896,11 @@ layer is the `z = 0` case: `SceneRender` of one unlit `SceneImagePlane` is
 picks the composite chain or one scene. glTF 2.0 imports through
 `lower::gltf::graph_from_gltf`.
 
+With a `RenderCache`, what a scene is drawn from is kept by what each part is
+made from (a mesh's shape, the faces' table, the card's meshes, shadow maps,
+materials, the reflections' tree), so a move, a recolour or a new light strength
+makes again only what reads it ([scene.md](scene.md) "What an edit keeps").
+
 | Kind | Ports → out | Payload (short) | Reach / exact | Replaces |
 |---|---|---|---|---|
 | `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera`, `place::Projection` |

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::scene::raster::{self, SamplePattern, Stands};
+use super::super::scene::raster::{self, SamplePattern};
 use super::super::scene::reflections::Reflections;
 use super::super::scene::shadow::Shadows;
 use super::super::scene::{camera_at, scene_on};
@@ -78,7 +78,7 @@ impl Op for SceneDeep {
             self.antialiasing,
             self.shadows,
             self.reflections,
-            Stands::of(cx.cache.zip(cx.under), &cx.plan),
+            cx.cache,
             &cx.threads,
             cx.cancel,
             cx.limits,

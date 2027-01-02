@@ -112,6 +112,7 @@ impl<'a> Lighting<'a> {
 }
 
 /// How a light throws its shadow: from where, and through which openings.
+#[derive(Debug)]
 pub(crate) enum Throw {
     /// Along `axis`, from infinity.
     Along(V3),

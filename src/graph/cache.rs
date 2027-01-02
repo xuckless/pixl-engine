@@ -117,6 +117,22 @@ impl NodeKey {
         NodeKey(Sha256::digest(&b).into())
     }
 
+    /// The key of a part a node keeps of its own work on device `device` (0
+    /// the host), named by all it is made from (`of`, written out) and nothing
+    /// else: a scene's tables, and a mesh's share of them.
+    pub(crate) fn part(kind: &str, of: &dyn std::fmt::Debug, device: u64) -> NodeKey {
+        NodeKey(
+            Sha256::new()
+                .chain_update(b"part")
+                .chain_update((kind.len() as u64).to_le_bytes())
+                .chain_update(kind)
+                .chain_update(device.to_le_bytes())
+                .chain_update(format!("{of:?}"))
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The key a session's shelf of paths' words is kept under
     /// (`gpu::device`), by the session's number.
     #[cfg(feature = "gpu")]
@@ -271,6 +287,19 @@ impl Inner {
         self.shrink(budget);
     }
 
+    /// [`RenderCache::serial`] under the lock.
+    fn serial<T: ?Sized + Send + Sync + 'static>(&mut self, value: &Arc<T>) -> u64 {
+        let address = Arc::as_ptr(value).cast::<()>() as usize;
+        if let Some((serial, _)) = self.seen.get(&address) {
+            return *serial;
+        }
+        self.seen.retain(|_, (_, w)| w.live());
+        self.serial += 1;
+        let weak = Box::new(Arc::downgrade(value));
+        self.seen.insert(address, (self.serial, weak));
+        self.serial
+    }
+
     /// Append which resource `map[name]` is, if there is one, tagged by table.
     fn identify<T: ?Sized + Send + Sync + 'static>(
         &mut self,
@@ -280,17 +309,7 @@ impl Inner {
         out: &mut Vec<u8>,
     ) {
         let Some(held) = map.get(name) else { return };
-        let address = Arc::as_ptr(held).cast::<()>() as usize;
-        let serial = match self.seen.get(&address) {
-            Some((serial, _)) => *serial,
-            None => {
-                self.seen.retain(|_, (_, w)| w.live());
-                self.serial += 1;
-                let weak = Box::new(Arc::downgrade(held));
-                self.seen.insert(address, (self.serial, weak));
-                self.serial
-            }
-        };
+        let serial = self.serial(held);
         out.push(table);
         out.extend_from_slice(&(name.len() as u64).to_le_bytes());
         out.extend_from_slice(name.as_bytes());
@@ -419,6 +438,13 @@ impl RenderCache {
             }
         }
         out
+    }
+
+    /// A number never given twice, the same for `value` for as long as it is
+    /// held: what tells one resource, or one part a node made, from another
+    /// in a [`NodeKey::part`].
+    pub(crate) fn serial<T: ?Sized + Send + Sync + 'static>(&self, value: &Arc<T>) -> u64 {
+        self.lock().serial(value)
     }
 
     /// Hold `value` as node `uid`'s output in every render until unpinned

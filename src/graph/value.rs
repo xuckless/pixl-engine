@@ -460,7 +460,7 @@ impl SceneValue {
 }
 
 impl MeshGeometry {
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         use std::mem::size_of_val as size;
         let targets: usize = self
             .targets

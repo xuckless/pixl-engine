@@ -12,6 +12,10 @@
   through every step by itself, in place of every step being shared out and
   joined band after band. The same bits, at most eight bands in
   flight. LibRaw's mosaic is copied out on the caller's threads too.
+* **An edited scene makes again only what changed.** With a cache, a moved mesh,
+  a changed colour or a changed light no longer remakes the whole scene's
+  tables: the meshes' geometry, the faces' table, the materials and the shadow
+  maps are each kept by what they are made from.
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.

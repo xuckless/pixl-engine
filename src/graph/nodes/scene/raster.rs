@@ -23,6 +23,7 @@
 //! A traced reflection (`reflections`) meets the same triangles where they
 //! stand in the world, and shades what it meets as a fragment.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::ops::{Index, Range};
 use std::sync::Arc;
@@ -49,10 +50,9 @@ use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, MeshGeometry, SceneContent, SceneMaterial,
     SceneTexture, SceneValue, Shading, TextureCoordinates, TextureSampler, TextureWrap,
 };
-use crate::graph::{ImageValue, Pixels, PlanCx, Rect, RenderSpan};
+use crate::graph::{ImageValue, Pixels, Rect};
 use crate::limits::{Cap, Limits};
 use crate::par;
-use crate::time::Rational;
 use crate::warp::{PointSampler, Sample};
 
 /// Where a pixel's coverage samples sit.
@@ -155,7 +155,7 @@ struct Mat<'a, T = Arc<Texels<'a>>> {
 }
 
 /// A material's maps, by their places among its textures.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct Maps {
     metallic_roughness: Option<usize>,
     normal: Option<(usize, f64)>,
@@ -1289,7 +1289,7 @@ pub(crate) fn render(
     shadows: Shadows,
     reflections: Reflections,
     output: Output,
-    stands: Option<Stands>,
+    cache: Option<&RenderCache>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1299,7 +1299,7 @@ pub(crate) fn render(
         scene,
         shadows,
         reflections,
-        stands,
+        cache,
         threads,
         cancel,
         limits,
@@ -1358,6 +1358,256 @@ pub(crate) fn render(
     Ok((rgb, alpha))
 }
 
+/// What one draw is drawn from, told apart between renders: a mesh's
+/// triangles by the serial the cache gave them, a placed picture's quad (made
+/// anew each render) by its rectangle.
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    Mesh(u64),
+    Quad(Rect),
+}
+
+fn forms(cache: &RenderCache, scene: &SceneValue, draws: &[Draw]) -> Vec<Form> {
+    draws
+        .iter()
+        .map(|(_, mesh, _, node, _)| match &scene.nodes[*node].content {
+            SceneContent::ImagePlane(p) => Form::Quad(p.image.rect),
+            SceneContent::Mesh { .. }
+            | SceneContent::Light(_)
+            | SceneContent::Environment { .. } => Form::Mesh(cache.serial(mesh)),
+        })
+        .collect()
+}
+
+/// The part of `world` that turns and scales: all of it a normal, or a
+/// winding, depends on.
+fn linear(m: &[f64; 16]) -> [f64; 9] {
+    [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]
+}
+
+/// The reflections' tree's key: the triangles where they stand, and the
+/// material each names.
+fn tree_key(cache: &RenderCache, scene: &SceneValue, draws: &[Draw]) -> NodeKey {
+    let stood: Vec<_> = forms(cache, scene, draws)
+        .into_iter()
+        .zip(draws)
+        .map(|(form, d)| (form, d.0, d.2))
+        .collect();
+    NodeKey::part("Scene.tree", &stood, 0)
+}
+
+/// The picture whose alpha a `Mask` caster of node `node` is cut by, and how
+/// it is read.
+fn cut_by(scene: &SceneValue, node: usize) -> Option<(&Arc<ImageValue>, String)> {
+    match &scene.nodes[node].content {
+        SceneContent::Mesh { material, .. } => {
+            match &scene.materials.get(*material)?.base_colour_texture {
+                SceneTexture::Untextured => None,
+                SceneTexture::Image { image, sampler } => Some((image, format!("{sampler:?}"))),
+            }
+        }
+        SceneContent::ImagePlane(p) => Some((&p.image, format!("{:?}", p.resampler))),
+        SceneContent::Light(_) | SceneContent::Environment { .. } => None,
+    }
+}
+
+/// The shadow maps' key on `device`: their size and the ball their cameras
+/// fit (`maps`), how each light throws, and every draw as it casts. No colour,
+/// no light's strength and no camera is in it.
+fn maps_key<T>(
+    cache: &RenderCache,
+    scene: &SceneValue,
+    (draws, mats): (&[Draw], &[Mat<T>]),
+    lights: &[WorldLight],
+    maps: Option<(u32, (V3, f64))>,
+    device: u64,
+) -> NodeKey {
+    let casters: Vec<_> = forms(cache, scene, draws)
+        .into_iter()
+        .zip(draws)
+        .map(|(form, (world, _, mat, node, _))| {
+            let m = &mats[*mat];
+            let mode = scene.nodes[*node].shadow.casts.mode(m.alpha_mode);
+            // Only a mask reads its material's alpha, and its picture's.
+            let cut = matches!(mode, AlphaMode::Mask { .. }).then(|| {
+                let picture = cut_by(scene, *node);
+                (m.alpha, picture.map(|(p, how)| (cache.serial(p), how)))
+            });
+            (form, *world, m.faces, mode, cut)
+        })
+        .collect();
+    let throws: Vec<_> = lights.iter().map(WorldLight::throw).collect();
+    NodeKey::part("Scene.maps", &(maps, throws, casters), device)
+}
+
+/// The materials' buffer's key on `device`: what each record is written from,
+/// each picture and environment by the serial the cache gave it.
+fn materials_key(
+    cache: &RenderCache,
+    scene: &SceneValue,
+    mats: &[Mat<Picture>],
+    device: u64,
+) -> NodeKey {
+    let records: Vec<_> = mats
+        .iter()
+        .map(|m| {
+            let textures: Vec<_> = m
+                .textures
+                .iter()
+                .map(|((picture, data), s)| (cache.serial(picture), *data, *s))
+                .collect();
+            (
+                m.base,
+                m.alpha,
+                m.alpha_mode,
+                m.shading,
+                m.receives,
+                m.base_texture,
+                &m.maps,
+                textures,
+            )
+        })
+        .collect();
+    let around: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.content {
+            SceneContent::Environment { light, background } => {
+                Some((cache.serial(light), n.world, *background))
+            }
+            SceneContent::Mesh { .. }
+            | SceneContent::ImagePlane(_)
+            | SceneContent::Light(_) => None,
+        })
+        .collect();
+    NodeKey::part("Scene.materials", &(records, around), device)
+}
+
+/// The keys the device's tables of a scene are kept under, each of what it is
+/// made from alone, so that an edit makes again only what reads what it
+/// changed.
+#[derive(Clone, Copy)]
+pub(crate) struct SceneKeys {
+    /// Every triangle's normals and texture points: the meshes and how each is
+    /// turned and scaled. A translation leaves it.
+    pub faces: NodeKey,
+    /// The card's meshes, as the meshes have them: no transform is in them.
+    pub meshes: NodeKey,
+    pub maps: NodeKey,
+    pub tree: NodeKey,
+    /// None where a traced tree follows the materials: made every time.
+    pub materials: Option<NodeKey>,
+}
+
+fn scene_keys(
+    cache: &RenderCache,
+    scene: &SceneValue,
+    (draws, mats): (&[Draw], &[Mat<Picture>]),
+    lights: &[WorldLight],
+    maps: Option<(u32, (V3, f64))>,
+    reflections: Reflections,
+    device: u64,
+) -> SceneKeys {
+    let forms = forms(cache, scene, draws);
+    let turned: Vec<_> = forms
+        .iter()
+        .zip(draws)
+        .map(|(&form, d)| (form, linear(&d.0)))
+        .collect();
+    let held: Vec<_> = forms
+        .iter()
+        .zip(draws)
+        .map(|(&form, d)| {
+            let opaque = mats[d.2].alpha_mode == AlphaMode::Opaque;
+            (form, deform::mirrored(&d.0), opaque)
+        })
+        .collect();
+    SceneKeys {
+        faces: NodeKey::part("Scene.faces", &turned, device),
+        meshes: NodeKey::part("Scene.meshes", &held, device),
+        maps: maps_key(cache, scene, (draws, mats), lights, maps, device),
+        tree: tree_key(cache, scene, draws),
+        materials: match reflections {
+            Reflections::None => Some(materials_key(cache, scene, mats, device)),
+            Reflections::Traced { .. } => None,
+        },
+    }
+}
+
+/// Draws' share of the faces' table, and whether every word of it is a number
+/// (a flattened mesh has a normal that is none).
+struct Surfaces {
+    words: Vec<u32>,
+    sound: bool,
+}
+
+fn surfaces(draws: &[Draw], threads: &par::Threads) -> Surfaces {
+    let count: usize = draws.iter().map(triangle_count).sum();
+    let mut words = vec![0; count * SURFACE_WORDS];
+    each_face(draws, &mut words, SURFACE_WORDS, threads, |f, to| {
+        for (to, word) in to.iter_mut().zip(surface_words(&f)) {
+            *to = word;
+        }
+    });
+    let sound = words.iter().all(|w| f32::from_bits(*w).is_finite());
+    Surfaces { words, sound }
+}
+
+/// The faces' table: every triangle's [`SURFACE_WORDS`] in scene order. With a
+/// cache each draw's share is kept by its mesh and the [`linear`] part of its
+/// transform, which is all it depends on, and only what is not held is made.
+fn surface_table(
+    scene: &SceneValue,
+    draws: &[Draw],
+    cache: Option<&RenderCache>,
+    threads: &par::Threads,
+) -> Surfaces {
+    let Some(cache) = cache else {
+        return surfaces(draws, threads);
+    };
+    let keys: Vec<NodeKey> = forms(cache, scene, draws)
+        .into_iter()
+        .zip(draws)
+        .map(|(form, d)| NodeKey::part("Scene.surfaces", &(form, linear(&d.0)), 0))
+        .collect();
+    let mut parts: Vec<Option<Arc<Surfaces>>> = cache
+        .states(&keys)
+        .into_iter()
+        .map(|s| s?.downcast::<Surfaces>().ok())
+        .collect();
+    let missing: Vec<usize> = (0..draws.len()).filter(|&k| parts[k].is_none()).collect();
+    let work = missing.iter().map(|&k| triangle_count(&draws[k])).sum();
+    let made = par::map_shared(
+        &missing,
+        work,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |&k, _: &mut (), within| {
+            let threads = par::Threads::Scoped(within as u32);
+            Arc::new(surfaces(&draws[k..=k], &threads))
+        },
+    );
+    cache.put_states(missing.iter().zip(&made).map(|(&k, part)| {
+        let bytes = std::mem::size_of_val(&part.words[..]);
+        let state: Arc<dyn Any + Send + Sync> = part.clone();
+        (keys[k], state, bytes)
+    }));
+    for (k, part) in missing.into_iter().zip(made) {
+        parts[k] = Some(part);
+    }
+    let count: usize = draws.iter().map(triangle_count).sum();
+    let mut table = Surfaces {
+        words: Vec::with_capacity(count * SURFACE_WORDS),
+        sound: true,
+    };
+    // Every place is filled: what was not held was made.
+    for part in parts.iter().flatten() {
+        table.words.extend_from_slice(&part.words);
+        table.sound &= part.sound;
+    }
+    table
+}
+
 /// The ball round everything drawn, each mesh's points walked on `threads`.
 fn shadow_ball(draws: &[Draw], threads: &par::Threads) -> (V3, f64) {
     let drawn = draws
@@ -1384,57 +1634,6 @@ fn hold_maps(
     Cap::new(limits, &name).check_together(u64::from(size), u64::from(size), maps)
 }
 
-/// The caller's cache and the key of the scene, the one input of a scene's
-/// render that is no parameter: what is kept under it holds no camera, so it
-/// stands while the meshes, their transforms, materials and lights do.
-#[derive(Clone, Copy)]
-pub(crate) struct Stands<'a> {
-    cache: &'a RenderCache,
-    scene: NodeKey,
-    scale: Rational,
-    span: RenderSpan,
-}
-
-impl<'a> Stands<'a> {
-    /// From a node's cache and first raster input's key, and its plan.
-    pub(crate) fn of(
-        kept: Option<(&'a RenderCache, NodeKey)>,
-        plan: &PlanCx,
-    ) -> Option<Stands<'a>> {
-        kept.map(|(cache, scene)| Stands {
-            cache,
-            scene,
-            scale: plan.scale,
-            span: plan.span,
-        })
-    }
-
-    /// Where `kind`, made from the scene and `payload` on `device` (0 the
-    /// host), is kept.
-    pub(crate) fn key(
-        &self,
-        kind: &str,
-        payload: &[u8],
-        device: u64,
-    ) -> (&'a RenderCache, NodeKey) {
-        let under = [(0, self.scene)];
-        let (scale, span) = (self.scale, self.span);
-        let key = NodeKey::of(
-            kind,
-            payload,
-            &[],
-            &under,
-            None,
-            scale,
-            span,
-            None,
-            device,
-            None,
-        );
-        (self.cache, key)
-    }
-}
-
 /// What the CPU draws a scene from through any camera.
 struct Ready<'a> {
     mats: Vec<Mat<'a>>,
@@ -1445,14 +1644,14 @@ struct Ready<'a> {
 }
 
 /// `scene` made ready to draw: its shadow maps and reflections' tree are the
-/// caller's cache's where it `stands` and holds them, and are kept there where
-/// it does not.
+/// caller's cache's where it holds them, and are kept there where it does
+/// not.
 #[expect(clippy::too_many_arguments)]
 fn ready<'a>(
     scene: &'a SceneValue,
     shadows: Shadows,
     reflections: Reflections,
-    stands: Option<Stands>,
+    cache: Option<&RenderCache>,
     threads: &par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1465,14 +1664,14 @@ fn ready<'a>(
         scene,
         (&mats, &draws, &table),
         shadows,
-        stands,
+        cache,
         threads,
         cancel,
         limits,
         field,
     )?;
     // The device keeps the same tree under the same key.
-    let key = stands.map(|s| s.key("Scene.tree", &[], 0));
+    let key = cache.map(|c| (c, tree_key(c, scene, &draws)));
     let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
     let mirror = mirror(reflections, held.clone(), || table.clone());
     if let (None, Some(m), Some((cache, key))) = (held, &mirror, key) {
@@ -1497,7 +1696,7 @@ fn lit<'a>(
     scene: &'a SceneValue,
     (mats, draws, faces): (&[Mat], &[Draw], &[Face]),
     shadows: Shadows,
-    stands: Option<Stands>,
+    cache: Option<&RenderCache>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1515,7 +1714,11 @@ fn lit<'a>(
     let ball = shadow_ball(draws, threads);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
     // A map holds no camera, bias or softness.
-    let key = stands.map(|s| s.key("Scene.maps", &size.to_le_bytes(), 0));
+    let key = cache.map(|c| {
+        let maps = Some((size, ball));
+        let key = maps_key(c, scene, (draws, mats), &lighting.lights, maps, 0);
+        (c, key)
+    });
     let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<HostMaps>().ok());
     let maps = match held {
         Some(maps) => maps,
@@ -1610,7 +1813,7 @@ pub(crate) fn deep(
     pattern: SamplePattern,
     shadows: Shadows,
     reflections: Reflections,
-    stands: Option<Stands>,
+    cache: Option<&RenderCache>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1620,7 +1823,7 @@ pub(crate) fn deep(
         scene,
         shadows,
         reflections,
-        stands,
+        cache,
         threads,
         cancel,
         limits,
@@ -1727,6 +1930,10 @@ pub(crate) struct DeviceScene {
     /// scene order: what the views' records of whole triangles refer to. Empty
     /// where it is held.
     pub faces: Vec<u32>,
+    /// Whether every word of `faces` is a number.
+    pub sound: bool,
+    /// What the tables are kept under; none without a cache.
+    pub keys: Option<SceneKeys>,
     /// The coverage samples inside a pixel.
     pub offsets: Vec<[f64; 2]>,
     /// What the card draws from; none where no view has it draw.
@@ -1898,8 +2105,9 @@ fn pair(v: f64) -> [u32; 2] {
 }
 
 /// `scene` through `camera` onto `rect`, clipped, culled and binned by the
-/// code [`render`] runs, less what is `held`; refused where a view takes more
-/// than `most` words.
+/// code [`render`] runs, less what `held` answers is held under the keys of
+/// `kept`'s cache and device; refused where a view takes more than `most`
+/// words.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn device(
     scene: &SceneValue,
@@ -1909,7 +2117,8 @@ pub(crate) fn device(
     shadows: Shadows,
     reflections: Reflections,
     output: Output,
-    held: &Held,
+    kept: Option<(&RenderCache, u64)>,
+    held: impl FnOnce(Option<&SceneKeys>) -> Held,
     threads: &par::Threads,
     cancel: crate::cancel::Cancel,
     (most, side): (usize, u32),
@@ -1922,21 +2131,30 @@ pub(crate) fn device(
     let casters = casting(scene, &mut mats, &draws);
     let lighting = Lighting::of(scene);
     let lights = &lighting.lights;
-    let thrown: Vec<Vec<Projector>> = match shadows {
-        Shadows::None => Vec::new(),
+    let fitted = match shadows {
+        Shadows::None => None,
         Shadows::Maps { size, .. } => {
             let ball = shadow_ball(&draws, threads);
             hold_maps(lights, ball, size, limits, field)?;
-            lights
-                .iter()
-                .map(|l| {
-                    let cameras = l.throw().map(|t| shadow::cameras(&t, ball, size));
-                    let cameras = cameras.into_iter().flatten();
-                    cameras.map(|c| c.projector([0.0, 0.0])).collect()
-                })
-                .collect::<Result<_, PixlError>>()?
+            Some((size, ball))
         }
     };
+    let thrown: Vec<Vec<Projector>> = match fitted {
+        None => Vec::new(),
+        Some((size, ball)) => lights
+            .iter()
+            .map(|l| {
+                let cameras = l.throw().map(|t| shadow::cameras(&t, ball, size));
+                let cameras = cameras.into_iter().flatten();
+                cameras.map(|c| c.projector([0.0, 0.0])).collect()
+            })
+            .collect::<Result<_, PixlError>>()?,
+    };
+    let keys = kept.map(|(cache, device)| {
+        let drawn = (draws.as_slice(), mats.as_slice());
+        scene_keys(cache, scene, drawn, lights, fitted, reflections, device)
+    });
+    let held = held(keys.as_ref());
     let lens = match output {
         Output::Colour => camera.lens_points(),
         Output::Depth { .. } => vec![[0.0, 0.0]],
@@ -2058,17 +2276,12 @@ pub(crate) fn device(
             )
         })
         .collect::<Result<_, PixlError>>()?;
-    let faces = if held.faces {
-        Vec::new()
-    } else {
-        let count: usize = draws.iter().map(triangle_count).sum();
-        let mut table = vec![0; count * SURFACE_WORDS];
-        each_face(&draws, &mut table, SURFACE_WORDS, threads, |f, to| {
-            for (to, word) in to.iter_mut().zip(surface_words(&f)) {
-                *to = word;
-            }
-        });
-        table
+    let table = match held.faces {
+        true => Surfaces {
+            words: Vec::new(),
+            sound: true,
+        },
+        false => surface_table(scene, &draws, kept.map(|k| k.0), threads),
     };
     Ok(DeviceScene {
         materials,
@@ -2077,7 +2290,9 @@ pub(crate) fn device(
         views,
         thrown,
         maps,
-        faces,
+        faces: table.words,
+        sound: table.sound,
+        keys,
         meshes,
         wide: mats.iter().flat_map(|m| &m.textures).any(|(_, s)| {
             !matches!(
@@ -3213,7 +3428,8 @@ pub(crate) mod tests {
             Shadows::None,
             Reflections::None,
             Output::Colour,
-            &Held {
+            None,
+            |_| Held {
                 materials: None,
                 faces: held,
                 maps: false,
@@ -3900,7 +4116,8 @@ pub(crate) mod tests {
                 shadows,
                 Reflections::None,
                 Output::Colour,
-                &Held {
+                None,
+                |_| Held {
                     materials: None,
                     faces: false,
                     maps: false,

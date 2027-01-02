@@ -2,8 +2,9 @@
 //! `DeepFlatten`, which ends as they do. A scene: the view's
 //! triangles clipped, culled and binned by the CPU's own code, then one
 //! dispatch a shadow map, into the scratch, and one a lens point. The
-//! faces' table, the shadow maps and the reflections' tree hold no camera, so
-//! the caller's cache keeps them while the scene stands.
+//! faces' table, the card's meshes, the materials, the shadow maps and the
+//! reflections' tree hold no camera, and each is kept in the caller's cache by
+//! what it is made from alone (`raster::SceneKeys`).
 
 use std::sync::Arc;
 
@@ -18,13 +19,13 @@ use super::spec::{
     SCENE_RESOLVE, SCENE_TEXELS,
 };
 use crate::error::PixlError;
-use crate::graph::cache::{NodeKey, RenderCache};
+use crate::graph::cache::NodeKey;
 use crate::graph::nodes::deep::deep_flatten::DeepFlatten;
 use crate::graph::nodes::scene::camera_at;
 use crate::graph::nodes::scene::environment::RECORD;
 use crate::graph::nodes::scene::raster::{
     CARD_WORDS, DeviceCard, DeviceMaterials, DeviceScene, DeviceView, Held, Output, POINT_WORDS,
-    SamplePattern, Stands, TILE, Tree, VERTEX_WORDS, device,
+    SamplePattern, TILE, Tree, VERTEX_WORDS, device,
 };
 use crate::graph::nodes::scene::reflections::Reflections;
 use crate::graph::nodes::scene::scene_depth::SceneDepth;
@@ -382,40 +383,14 @@ fn readied(
     (pattern, shadows, reflections, output): (SamplePattern, Shadows, Reflections, Output),
     drawn: &Buf,
 ) -> Result<(DeviceScene, [Buf; 2], Vec<Buf>, Option<Buf>), PixlError> {
-    let size = match shadows {
-        Shadows::None => 0,
-        Shadows::Maps { size, .. } => size,
-    };
-    // `kept` carries the key of the scene, the one input that is no parameter:
-    // it stands while the meshes, their transforms, materials and lights do,
-    // wherever the camera goes.
-    let stands = Stands::of(cx.kept, &cx.plan);
-    let key =
-        |kind: &str, payload: &[u8], device: u64| stands.map(|s| s.key(kind, payload, device));
-    let table_key = key("Scene.faces", &[], cx.session.id);
-    let maps_key = key("Scene.maps", &size.to_le_bytes(), cx.session.id);
-    let tree_key = key("Scene.tree", &[], 0);
-    let meshes_key = key("Scene.meshes", &[], cx.session.id);
-    // The materials hold no camera, but for a traced tree after them: such a
-    // buffer is made every time.
-    let materials_key = match reflections {
-        Reflections::None => key("Scene.materials", &[], cx.session.id),
-        Reflections::Traced { .. } => None,
-    };
-    let resident = |key: Option<(&RenderCache, NodeKey)>| {
-        key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Resident>().ok())
-    };
-    let stood = resident(materials_key);
-    let (table, drawn_maps) = (resident(table_key), resident(maps_key));
-    let meshes = resident(meshes_key);
-    let tree = tree_key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
-    let held = Held {
-        materials: stood.as_ref().map(|r| r.shape.rect.width as usize),
-        faces: table.is_some(),
-        maps: drawn_maps.is_some(),
-        meshes: meshes.is_some(),
-        tree,
-    };
+    // Each table is kept by what it is made from, so a scene that moved a mesh
+    // or changed a colour keeps the tables that read neither; no camera is in
+    // any.
+    let cache = cx.kept.map(|k| k.0);
+    let resident = |key: NodeKey| cache?.state(&key)?.downcast::<Resident>().ok();
+    // The materials', the faces', the maps' and the meshes'.
+    let mut found: [Option<Arc<Resident>>; 4] = Default::default();
+    let mut had_tree = false;
     // The caller's count of threads; `GpuCx` carries no pool.
     let threads = crate::par::Threads::Scoped(cx.threads as u32);
     let mut on = device(
@@ -426,18 +401,41 @@ fn readied(
         shadows,
         reflections,
         output,
-        &held,
+        cache.map(|c| (c, cx.session.id)),
+        |keys| {
+            let mut tree = None;
+            if let Some(keys) = keys {
+                found = [
+                    keys.materials.and_then(resident),
+                    resident(keys.faces),
+                    resident(keys.maps),
+                    resident(keys.meshes),
+                ];
+                tree = cache.and_then(|c| c.state(&keys.tree)?.downcast::<Tree>().ok());
+            }
+            had_tree = tree.is_some();
+            let [materials, faces, maps, meshes] = &found;
+            Held {
+                materials: materials.as_ref().map(|r| r.shape.rect.width as usize),
+                faces: faces.is_some(),
+                maps: maps.is_some(),
+                meshes: meshes.is_some(),
+                tree,
+            }
+        },
         &threads,
         cx.cancel,
         (cx.session.binds_words(), cx.session.target_side()),
         cx.plan.limits,
         cx.field,
     )?;
-    if held.tree.is_none()
+    let [stood, table, drawn_maps, meshes] = found;
+    let keys = on.keys;
+    if !had_tree
         && let Some(mirror) = &on.mirror
-        && let Some((cache, key)) = tree_key
+        && let Some((cache, keys)) = cache.zip(keys)
     {
-        cache.put_state(key, mirror.of.clone(), mirror.of.bytes());
+        cache.put_state(keys.tree, mirror.of.clone(), mirror.of.bytes());
     }
     let carded = on.meshes.as_ref().map_or(0, |m| m.triangles);
     let mut bufs = on
@@ -455,7 +453,7 @@ fn readied(
             let sound = sound.copied().all(|w| f32::from_bits(w).is_finite());
             let tree = on.mirror.as_mut().map(|m| std::mem::take(&mut m.words));
             let to = laid(cx, work, made, tree.unwrap_or_default())?;
-            if let Some((_, key)) = materials_key.filter(|_| sound) {
+            if let Some(key) = keys.and_then(|k| k.materials).filter(|_| sound) {
                 work.steps.push(Step::Keep(to.clone(), key));
             }
             to
@@ -468,9 +466,8 @@ fn readied(
             let table = Buf::Upload(work.uploads.len());
             // A flattened mesh has a normal that is no number: it is refused
             // only where it is seen, and a kept value is checked all over.
-            let sound = on.faces.iter().all(|w| f32::from_bits(*w).is_finite());
             work.uploads.push(upload(std::mem::take(&mut on.faces)));
-            if let Some((_, key)) = table_key.filter(|_| sound) {
+            if let Some(key) = keys.map(|k| k.faces).filter(|_| on.sound) {
                 work.steps.push(Step::Keep(table.clone(), key));
             }
             table
@@ -486,13 +483,13 @@ fn readied(
             let mut held = made.words.iter().take(positions);
             let sound = held.all(|w| f32::from_bits(*w).is_finite());
             work.uploads.push(upload(std::mem::take(&mut made.words)));
-            if let Some((_, key)) = meshes_key.filter(|_| sound) {
+            if let Some(key) = keys.map(|k| k.meshes).filter(|_| sound) {
                 work.steps.push(Step::Keep(buf.clone(), key));
             }
             Some(buf)
         }
     };
-    let key = maps_key.map(|(_, key)| key);
+    let key = keys.map(|k| k.maps);
     let tables = [materials, faces];
     let thrown = bufs.split_off(on.views.len());
     maps(
