@@ -11,3 +11,4 @@ import PixlRGB.Ictcp
 import PixlRGB.Export
 import PixlRGB.Hsv
 import PixlRGB.Yuv
+import PixlRGB.Camera

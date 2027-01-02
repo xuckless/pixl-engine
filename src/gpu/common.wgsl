@@ -132,13 +132,127 @@ fn hlg_signal(s0: f32) -> f32 {
     return HLG_A * log(12.0 * s - HLG_B) + HLG_C;
 }
 
+// `camera_log::Shape`: `c log2(a x + b) + d` above `cut`; below it (`toe` 0)
+// the line `e x + f`, (1) the square `e (x - f)^2`, or (2) the line down to
+// `low` and the logarithm mirrored from `low_d`.
+struct CameraShape {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    cut: f32,
+    toe: u32,
+    e: f32,
+    f: f32,
+    low: f32,
+    low_d: f32,
+}
+
+// LogC3 at one exposure index, its `c` as printed (for log10).
+fn camera_log_c3(cut: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> CameraShape {
+    return CameraShape(5.555556, b, c * 0.30102999566, d, cut, 0u, e, f, 0.0, 0.0);
+}
+
+// `CameraLog::shape`, by `CameraLog::row`; 0.30102999566 is log10(2).
+fn camera_shape(row: u32) -> CameraShape {
+    switch row {
+        case 0u: {
+            return CameraShape(1.0, 0.00964052, 0.08550479, 0.69336945, 0.01, 1u, 47.28711236, -0.05641088, 0.0, 0.0);
+        }
+        case 1u: {
+            return CameraShape(1.0 / 0.19, 0.01 / 0.19, 261.5 / 1023.0 * 0.30102999566, 420.0 / 1023.0, 0.01125, 0u, (171.2102946929 - 95.0) / 0.01125 / 1023.0, 95.0 / 1023.0, 0.0, 0.0);
+        }
+        case 2u: {
+            return CameraShape(1.0, 0.00873, 0.241514 * 0.30102999566, 0.598206, 0.01, 0u, 5.6, 0.125, 0.0, 0.0);
+        }
+        case 3u: {
+            let a = (262144.0 - 16.0) / 117.45;
+            let span = (1023.0 - 95.0) / 1023.0;
+            let black = 95.0 / 1023.0;
+            let low = -14.0 * black / span;
+            let s = 7.0 * 0.69314718056 * exp2(7.0 + low) / (a * span);
+            let t = (exp2(low + 6.0) - 64.0) / a;
+            return CameraShape(a, 64.0, span / 14.0, black - 6.0 * span / 14.0, t, 0u, 1.0 / s, -t / s, 0.0, 0.0);
+        }
+        case 4u: {
+            return CameraShape(14.98325 / 0.9, 1.0, 0.36726845 * 0.30102999566, 0.12240537, 0.014 * 0.9, 2u, 1.9754798 / 0.9, 0.12512219, -0.014 * 0.9, 0.12783901);
+        }
+        case 5u: {
+            return camera_log_c3(0.005561, 0.080216, 0.269036, 0.381991, 5.842037, 0.092778);
+        }
+        case 6u: {
+            return camera_log_c3(0.006208, 0.076621, 0.266007, 0.382478, 5.776265, 0.092782);
+        }
+        case 7u: {
+            return camera_log_c3(0.006871, 0.072941, 0.262978, 0.382966, 5.710494, 0.092786);
+        }
+        case 8u: {
+            return camera_log_c3(0.007622, 0.068768, 0.259627, 0.383508, 5.637732, 0.092791);
+        }
+        case 9u: {
+            return camera_log_c3(0.008318, 0.064901, 0.256598, 0.383999, 5.571960, 0.092795);
+        }
+        case 10u: {
+            return camera_log_c3(0.009031, 0.060939, 0.253569, 0.384493, 5.506188, 0.092800);
+        }
+        case 11u: {
+            return camera_log_c3(0.009840, 0.056443, 0.250219, 0.385040, 5.433426, 0.092805);
+        }
+        case 12u: {
+            return camera_log_c3(0.010591, 0.052272, 0.247190, 0.385537, 5.367655, 0.092809);
+        }
+        case 13u: {
+            return camera_log_c3(0.011361, 0.047996, 0.244161, 0.386036, 5.301883, 0.092814);
+        }
+        case 14u: {
+            return camera_log_c3(0.012235, 0.043137, 0.240810, 0.386590, 5.229121, 0.092819);
+        }
+        default: {
+            return camera_log_c3(0.013047, 0.038625, 0.237781, 0.387093, 5.163350, 0.092824);
+        }
+    }
+}
+
+// `Shape::encode`, or (`back`) `Shape::decode`.
+fn camera_curve(v: f32, row: u32, back: bool) -> f32 {
+    let s = camera_shape(row);
+    if (back) {
+        var join = s.e * s.cut + s.f;
+        if (s.toe == 1u) {
+            join = s.e * (s.cut - s.f) * (s.cut - s.f);
+        }
+        if (v > join) {
+            return (exp2((v - s.d) / s.c) - s.b) / s.a;
+        }
+        if (s.toe == 1u) {
+            return sqrt(max(v, 0.0) / s.e) + s.f;
+        }
+        if (s.toe == 2u && v < s.e * s.low + s.f) {
+            return (s.b - exp2((s.low_d - v) / s.c)) / s.a;
+        }
+        return (v - s.f) / s.e;
+    }
+    if (v > s.cut) {
+        return s.c * log2(s.a * v + s.b) + s.d;
+    }
+    if (s.toe == 1u) {
+        let t = max(v - s.f, 0.0);
+        return s.e * t * t;
+    }
+    if (s.toe == 2u && v < s.low) {
+        return s.low_d - s.c * log2(s.b - s.a * v);
+    }
+    return s.e * v + s.f;
+}
+
 // One channel through the curve whose four words are p[at..at + 4], the
 // kind first (`cms::CurveWords` lists them): 0 a power (exponent, –,
 // carries a negative), 1 sRGB, 2 sRGB reversed (–, its toe's end), 3 the
 // identity, 4 light to a PQ signal (white) and 5 back, 6 light to the
 // effects' tone scale (white, top) and 7 back, 8 ACEScct and 9 back, 10
 // DaVinci Intermediate and 11 back, 12 PixlLog (gain, ln(1 + gain · peak))
-// and 13 back. Kinds 14 and 15 take a whole colour (`curves_of`).
+// and 13 back, 16 a camera's log (its row of `camera_shape`) and 17 back.
+// Kinds 14 and 15 take a whole colour (`curves_of`).
 fn curve(v: f32, at: u32) -> f32 {
     switch p[at] {
         case 0u: {
@@ -208,6 +322,9 @@ fn curve(v: f32, at: u32) -> f32 {
         case 13u: {
             return sign(v) * (exp(abs(v) * word(at + 2u)) - 1.0) / word(at + 1u);
         }
+        case 16u, 17u: {
+            return camera_curve(v, p[at + 1u], p[at] == 17u);
+        }
         default: {
             return v;
         }
@@ -219,7 +336,7 @@ fn curve(v: f32, at: u32) -> f32 {
 // light to its signal, 15 back.
 fn curves_of(c: vec3<f32>, at: u32) -> vec3<f32> {
     let kind = p[at];
-    if (kind < 14u) {
+    if (kind < 14u || kind >= 16u) {
         return vec3<f32>(curve(c.x, at), curve(c.y, at), curve(c.z, at));
     }
     let rec2020 = vec3<f32>(0.2627, 0.6780, 0.0593);

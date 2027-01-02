@@ -16,15 +16,36 @@ fn frame_word(k: u32) -> u32 {
     return frame_half(k) | (frame_half(k + 2u) << 16u);
 }
 
-// Component c's code at x of row y (`FrameSample::code`, and `unpack_v210`'s
-// three codes to a word, twelve to a group of 16 bytes).
+// Big-endian, at any byte.
+fn frame_big(k: u32) -> u32 {
+    return (frame_byte(k) << 24u) | (frame_byte(k + 1u) << 16u) | (frame_byte(k + 2u) << 8u) | frame_byte(k + 3u);
+}
+
+// Component c's code at x of row y (`FrameSample::code`, and `Packed::unpack`:
+// v210's three codes to a word, twelve to a group of 16 bytes; Y410's and
+// r210's word a pixel).
 fn frame_code(c: u32, x: u32, y: u32) -> f32 {
     let o = frame_unpack_planes_at() + 4u * c;
     let row = p[o] + p[o + 1u] * y;
     let s = p[o + 2u] + p[o + 3u] * x;
-    if (frame_unpack_v210() == 1u) {
+    let packed = frame_unpack_packed();
+    if (packed == 1u) {
         let w = frame_word(row + (s / 12u) * 16u + ((s % 12u) / 3u) * 4u);
         return f32((w >> (10u * (s % 3u))) & 0x3ffu);
+    }
+    if (packed != 0u) {
+        // A component's step is the samples of a pixel.
+        let slot = s % p[o + 3u];
+        let at = row + (s / p[o + 3u]) * 4u;
+        if (packed == 3u) {
+            return f32((frame_big(at) >> (20u - 10u * slot)) & 0x3ffu);
+        }
+        let w = frame_word(at);
+        // Two bits of alpha are thirds.
+        if (slot == 3u) {
+            return f32((w >> 30u) * 341u);
+        }
+        return f32((w >> (10u * slot)) & 0x3ffu);
     }
     switch frame_unpack_kind() {
         case 0u: {
@@ -78,9 +99,9 @@ fn frame_tint(c: u32, cols: Taps, rows: Taps) -> f32 {
     return left + cols.t * (right - left);
 }
 
-fn body(i: u32, x: i32, y: i32) {
-    let ux = u32(x);
-    let uy = u32(y);
+// Pixel (x, y) as the frame holds it: its colour after YUV's matrix, and its
+// alpha (1 where there is none).
+fn frame_stored(ux: u32, uy: u32) -> vec4<f32> {
     var v = vec3<f32>(frame_value(frame_code(0u, ux, uy), frame_unpack_luma()));
     if (frame_unpack_yuv() == 1u) {
         let rows = frame_taps(uy, frame_unpack_chroma_h(), frame_unpack_down());
@@ -97,8 +118,41 @@ fn body(i: u32, x: i32, y: i32) {
         v.y = frame_value(frame_code(1u, ux, uy), frame_unpack_luma());
         v.z = frame_value(frame_code(2u, ux, uy), frame_unpack_luma());
     }
+    var a = 1.0;
     if (frame_unpack_alpha_mode() != 0u) {
-        let a = frame_value(frame_code(3u, ux, uy), frame_unpack_alpha());
+        a = frame_value(frame_code(3u, ux, uy), frame_unpack_alpha());
+    }
+    return vec4<f32>(v, a);
+}
+
+// `field_lines`: the lines line y is the mean of.
+fn frame_lines(y: u32) -> vec2<u32> {
+    let field = frame_unpack_field();
+    if (field == 0u || (y & 1u) == field - 1u) {
+        return vec2<u32>(y, y);
+    }
+    var above = y + 1u;
+    if (y > 0u) {
+        above = y - 1u;
+    }
+    var below = y - 1u;
+    if (y + 1u < frame_unpack_height()) {
+        below = y + 1u;
+    }
+    return vec2<u32>(above, below);
+}
+
+fn body(i: u32, x: i32, y: i32) {
+    let lines = frame_lines(u32(y));
+    let n = select(1u, 2u, lines.x != lines.y);
+    var px = vec4<f32>(0.0);
+    for (var t = 0u; t < n; t++) {
+        px += frame_stored(u32(x), lines[t]);
+    }
+    px /= f32(n);
+    var v = px.xyz;
+    if (frame_unpack_alpha_mode() != 0u) {
+        let a = px.w;
         if (frame_unpack_alpha_mode() == 2u) {
             v = select(vec3<f32>(0.0), v / a, a > 0.0);
         }

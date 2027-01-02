@@ -166,7 +166,10 @@ pub fn profile_for(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
             .map_err(|e| PixlError::color("build grey profile", format!("{e:?}"))),
         // The log spaces (E73) are grading spaces: entered and left
         // analytically ([`SpaceMove::into_named`]), never a file's.
-        ColourSpaceRef::AcesCct | ColourSpaceRef::DavinciIntermediate | ColourSpaceRef::PixlLog => {
+        ColourSpaceRef::AcesCct
+        | ColourSpaceRef::DavinciIntermediate
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => {
             Err(PixlError::color(
                 "build profile",
                 format!(
@@ -309,7 +312,8 @@ pub(crate) fn grey_profile_for(space: &ColourSpaceRef) -> Result<Profile, PixlEr
         | ColourSpaceRef::GenericGray22
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => return profile_for(space),
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => return profile_for(space),
         ColourSpaceRef::Icc(_) => {
             let profile = profile_for(space)?;
             if profile.color_space() == lcms2::ColorSpaceSignature::GrayData {
@@ -602,7 +606,8 @@ pub fn linear_profile_of(space: &ColourSpaceRef) -> Result<Profile, PixlError> {
         | ColourSpaceRef::Icc(_)
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => {
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => {
             return Err(PixlError::color(
                 "build linear profile",
                 format!(
@@ -1614,7 +1619,8 @@ impl Transfer {
             | ColourSpaceRef::Icc(_)
             | ColourSpaceRef::AcesCct
             | ColourSpaceRef::DavinciIntermediate
-            | ColourSpaceRef::PixlLog => None,
+            | ColourSpaceRef::PixlLog
+            | ColourSpaceRef::Camera(_) => None,
         }
     }
 
@@ -2220,6 +2226,8 @@ pub(crate) enum Entry {
     /// Anything else: the profile describing the pixels ([`source_profile`])
     /// and the space it was built from, when PIXL can name one.
     Profile(Profile, Option<ColourSpaceRef>),
+    /// A camera's log curve, which no profile says.
+    Log(crate::color::log::LogCurve),
 }
 
 impl Entry {
@@ -2230,6 +2238,9 @@ impl Entry {
         known: Option<&ColourSpaceRef>,
         channels: u8,
     ) -> Result<Entry, PixlError> {
+        if let Some(ColourSpaceRef::Camera(camera)) = &resolved.space {
+            return Ok(Entry::Log(crate::color::log::LogCurve::camera(*camera)));
+        }
         if resolved.icc.is_none()
             && let Some(space) = &resolved.space
             && let Some([_, out_of]) = held(space, channels)?
@@ -2284,6 +2295,12 @@ impl Entry {
             Entry::Profile(profile, None) => {
                 embedded_to_linear_f32(src, channels, depth, profile, threads)
             }
+            Entry::Log(_) => {
+                int_format(channels, depth)?;
+                let mut out = crate::resize::alpha_to_f32(src, depth, threads);
+                self.float_move(channels)?.apply(&mut out, threads)?;
+                Ok(out)
+            }
         }
     }
 
@@ -2292,6 +2309,14 @@ impl Entry {
     pub(crate) fn float_move(&self, channels: u8) -> Result<SpaceMove, PixlError> {
         match self {
             Entry::Held(a) => Ok(SpaceMove::analytic(channels, *a)),
+            Entry::Log(curve) => Ok(SpaceMove {
+                channels: channels as usize,
+                how: How::Log(crate::color::log::LogMove::new(
+                    *curve,
+                    channels as usize,
+                    false,
+                )),
+            }),
             Entry::Profile(profile, known) => SpaceMove::out_of_space(
                 known.as_ref(),
                 profile,

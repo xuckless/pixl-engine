@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use pixl_engine::PixlError;
 use pixl_engine::Time;
-use pixl_engine::frame::{FrameLayout, MemoryFrame};
+use pixl_engine::frame::{FrameFields, FrameLayout, MemoryFrame};
 use pixl_engine::graph::nodes::pixel_source::PixelColour;
 use pixl_engine::graph::{Frame, FrameProvider};
 use pixl_engine::pixl_audio::unit::FadeShape;
@@ -398,6 +398,7 @@ struct FramesSpec {
     width: u32,
     height: u32,
     layout: FrameLayout,
+    fields: FrameFields,
     colour: PixelColour,
     duration: Time,
 }
@@ -489,6 +490,7 @@ impl FrameProvider for Frames {
                 height: s.height,
                 layout: s.layout,
                 planes,
+                fields: s.fields,
                 colour: s.colour.clone(),
             },
             bytes: Arc::new(bytes),
@@ -511,8 +513,8 @@ impl FrameProvider for Frames {
 }
 
 /// A decoder as the reply's object `frame_source`, for a call's
-/// `frame_sources/<key>`. `spec` is JSON: `{width, height, layout, colour,
-/// duration}`. Whatever comes back, `release` is called once.
+/// `frame_sources/<key>`. `spec` is JSON: `{width, height, layout, fields,
+/// colour, duration}`. Whatever comes back, `release` is called once.
 ///
 /// # Safety
 /// `source` is a live struct of `source.size` bytes whose functions keep

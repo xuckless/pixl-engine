@@ -187,6 +187,7 @@ const SPEC = {
   width: W,
   height: H,
   layout: layout(QUARTER, "U8"),
+  fields: "Progressive",
   colour: { Space: { space: "Rec709" } },
   duration: { ticks: 9, timescale: 1 },
 };

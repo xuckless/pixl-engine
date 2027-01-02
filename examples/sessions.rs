@@ -73,7 +73,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pixl_engine::frame::{
-    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, RgbOrder, YuvMatrix, YuvPlanes,
+    FrameChroma, FrameFields, FrameLayout, FrameSample, FrameSiting, MemoryFrame, RgbOrder,
+    YuvMatrix, YuvPlanes,
 };
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::lower::comp::graph_from_comp;
@@ -1305,6 +1306,7 @@ fn decoded(sample: FrameSample) -> Decoded {
             height,
             layout,
             planes,
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Rec709,
             },

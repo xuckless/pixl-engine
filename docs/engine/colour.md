@@ -422,6 +422,31 @@ maths is in [grading.md](grading.md#log-spaces-and-log-wheels)).
   primaries' `Y` rows, neutrality, round trips), `grade_run::log_space_tests`,
   `tests/log_space.rs`.
 
+### The camera logs (`src/color/camera_log.rs`)
+
+`ColourSpaceRef::Camera(CameraLog)`: the makers' curves and primaries, all at
+D65, from their own documents (named in the file).
+
+| `CameraLog` | primaries | 18% grey | black |
+|---|---|---|---|
+| `AppleLog` | Rec.2020 | 0.488272 | 0.150476 |
+| `SLog3SGamut3`, `SLog3SGamut3Cine` | S-Gamut3, S-Gamut3.Cine | 420/1023 | 95/1023 |
+| `VLog` | V-Gamut | 0.423311 | 0.125 |
+| `LogC3 { exposure_index }` | ALEXA Wide Gamut 3 | 0.391007 (EI 800) | 0.092809 (EI 800) |
+| `LogC4` | ARRI Wide Gamut 4 | 0.278396 | 95/1023 |
+| `CanonLog3` | Cinema Gamut | 0.343389 | 0.125122 |
+
+Each is a log space as above (a grade stage, a blend, a mask's key and a
+stated colour take it, on the CPU and the device) and also:
+- **a source's colour** (`PixelColour::Space`, `SourceColour::Stated`), which
+  enters through the curve and matrix (`cms::Entry::Log`), scene-referred,
+  its headroom what the curve's value 1 reaches, held to 10 000 cd/m²;
+- **a frame's signal** (`OutputSignal::Camera`, `EncodeFrame` only: no ICC
+  profile or code point says it, so no file is written in it).
+
+LogC3 above EI 1600 is another curve and is not here. Each curve's inverse is
+proved in `proofs/pixlrgb/PixlRGB/Camera.lean`.
+
 ### An embedded profile's ingest, and the no-grade conversion into F32
 
 Two Little CMS float transforms are now run analytically when the profile

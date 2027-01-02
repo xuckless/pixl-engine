@@ -80,7 +80,8 @@ static PixlObject *first(PixlReply *reply, const char *what) {
 
 static const char SPEC[] =
     "{\"width\":6,\"height\":4,\"layout\":" LIMITED_709(QUARTER, "\"U8\"")
-    ",\"colour\":{\"Space\":{\"space\":\"Rec709\"}},\"duration\":{\"ticks\":9,\"timescale\":1}}";
+    ",\"fields\":\"Progressive\",\"colour\":{\"Space\":{\"space\":\"Rec709\"}},"
+    "\"duration\":{\"ticks\":9,\"timescale\":1}}";
 
 static const char GRAPH[] =
     "{\"graph\":{\"nodes\":["

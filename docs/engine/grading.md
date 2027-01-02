@@ -140,6 +140,7 @@ for it by the published formulas in `src/color/log.rs` (no profile;
 | `AcesCct` | AP1, the ACES white (Bradford from D65) | ACEScct, S-2016-001 (linear toe ≤ 0.0078125; out stops at 65504) | 0.4135884 | 0.5547945 |
 | `DavinciIntermediate` | DaVinci Wide Gamut, D65 | DaVinci Intermediate (linear toe ≤ 0.00262409) | 0.336043 | 0.513837 |
 | `PixlLog` | PixlRGB (no matrix) | `sign(x)·ln(1 + 64·abs(x))/ln(513)`, the models' log, unclamped | 0.405 | 0.669 |
+| `Camera(..)` | the camera's, D65 | Apple Log, S-Log3, V-Log, LogC3, LogC4, Canon Log 3 ([colour.md](colour.md#the-camera-logs-srccolorcamera_logrs)) | by curve | by curve |
 
 Per pixel: one matrix in `f64`, the curve in `f64`, one rounding to `f32`
 (and the reverse out). A neutral stays neutral. A log space holds either

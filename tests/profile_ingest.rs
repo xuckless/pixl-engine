@@ -125,7 +125,8 @@ fn dest_profile(space: &ColourSpaceRef) -> lcms2::Profile {
         | ColourSpaceRef::Icc(_)
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => panic!("no built-in destination profile for {space:?}"),
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => panic!("no built-in destination profile for {space:?}"),
     }
 }
 

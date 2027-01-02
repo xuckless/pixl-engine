@@ -114,8 +114,8 @@ fn frame_store(v: f32, s: vec2<f32>, noise: f32) -> u32 {
     }
 }
 
-// What a sample holds: where its row lies in the frame (v210's sample `s_at` of
-// it, else the sample that lies there), and its place for the noise. 0 where no
+// What a sample holds: where its row lies in the frame (a packing's sample
+// `s_at` of it, else the sample that lies there), and its place for the noise. 0 where no
 // component lies. One call of each part: a copy of them for each kind of sample
 // takes the driver seconds to compile.
 fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
@@ -132,7 +132,7 @@ fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
         }
         y = (row_of - p[o]) / p[o + 1u];
         var s = s_at;
-        if (frame_pack_v210() == 0u) {
+        if (frame_pack_packed() == 0u) {
             s = (row_of - p[o] - y * p[o + 1u]) / frame_pack_size();
         }
         let first = p[o + 2u];
@@ -185,28 +185,41 @@ fn frame_sample(row_of: u32, s_at: u32, i: u32) -> u32 {
 }
 
 fn body(i: u32, px: i32, py: i32) {
-    // v210: three ten-bit codes to a word, twelve to a group of four words.
-    let v210 = frame_pack_v210() == 1u;
+    // `Packed`: v210 holds three ten-bit codes to a word, twelve to a group of
+    // four words; Y410 three and two bits of alpha; r210 three, big-endian.
+    let packed = frame_pack_packed();
     let size = frame_pack_size();
     let words = max(p[frame_pack_planes_at() + 1u] / 4u, 1u);
     let y = i / words;
     let k = i - y * words;
-    let per_row = (out_desc().w + 5u) / 6u * 12u;
+    let in_word = select(3u, 4u, packed == 2u);
+    let per_row = select(out_desc().w * in_word, (out_desc().w + 5u) / 6u * 12u, packed == 1u);
     var bits = 0u;
-    for (var j = 0u; j < select(4u / size, 3u, v210); j++) {
+    for (var j = 0u; j < select(4u / size, in_word, packed != 0u); j++) {
         var row = 4u * i + j * size;
         var s = 0u;
         var at = 4u * i / size + j;
-        if (v210) {
+        if (packed != 0u) {
             row = 4u * y * words;
-            s = k / 4u * 12u + k % 4u * 3u + j;
+            s = k * in_word + j;
             at = y * per_row + s;
             // What fills the row up is clear.
             if (s >= per_row) {
                 break;
             }
         }
-        bits |= frame_sample(row, s, at) << (j * select(8u * size, 10u, v210));
+        var code = frame_sample(row, s, at);
+        var shift = j * select(8u * size, 10u, packed != 0u);
+        if (packed == 2u && j == 3u) {
+            code = (code + 170u) / 341u;
+        }
+        if (packed == 3u) {
+            shift = 20u - 10u * j;
+        }
+        bits |= code << shift;
+    }
+    if (packed == 3u) {
+        bits = (bits << 24u) | ((bits << 8u) & 0xff0000u) | ((bits >> 8u) & 0xff00u) | (bits >> 24u);
     }
     atomicStore(&flags[i], bits);
 }
