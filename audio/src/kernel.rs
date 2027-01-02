@@ -514,10 +514,12 @@ impl State {
                 let (Some(input), [cutoff, resonance]) = (input, knobs) else {
                     return;
                 };
+                // A corner that does not move is worked once.
+                let still = (cutoff.from == cutoff.to).then(|| Svf::gain(cutoff.to, rate));
                 for (c, svf) in channels.iter_mut().enumerate() {
                     for (i, x) in channel(input, c, len).iter().enumerate() {
-                        out[c * SLICE + i] =
-                            svf.next(*kind, cutoff.at(i, len), resonance.at(i, len), rate, *x);
+                        let g = still.unwrap_or_else(|| Svf::gain(cutoff.at(i, len), rate));
+                        out[c * SLICE + i] = svf.next(*kind, g, resonance.at(i, len), *x);
                     }
                 }
             }

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pixl_audio::dsp::{Band, Envelope, FilterKind, Wave};
+use pixl_audio::dsp::{Band, Envelope, FilterKind, Noise, Wave};
 use pixl_audio::unit::{
     Clip, ClipPitch, DelayTime, FadeShape, Lfo, Oscillator, Shape, Synth, VoiceFilter,
 };
@@ -537,4 +537,66 @@ fn time_and_pitch_move_apart() {
             "frame {i}"
         );
     }
+}
+
+/// The same overlap-add written out plainly, a sample at a time with silence
+/// outside the source: the windows at its ends are made as those inside it.
+#[test]
+fn a_stretch_reads_silence_past_both_ends_of_its_source() {
+    let (rate, frames, hop, search) = (1000u32, 400usize, 20i64, 10i64);
+    let mut noise = Noise::new(7);
+    let source: Vec<f32> = (0..400).map(|_| noise.draw()).collect();
+    let held = source.len() as i64 / 2;
+    let sample = |k: i64, c: i64| {
+        if (0..held).contains(&k) {
+            source[(2 * k + c) as usize]
+        } else {
+            0.0
+        }
+    };
+    let mono = |k: i64| f64::from((sample(k, 0) + sample(k, 1)) / 2.0);
+    // Starts before the source and ends past it.
+    let at = |o: f64| o * 0.8 - 50.0;
+    let mut out = vec![0.0f64; frames * 2];
+    let mut last: Option<i64> = None;
+    for m in 0..=frames.div_ceil(hop as usize) {
+        let middle = m as i64 * hop;
+        let ideal = at(middle as f64).round() as i64;
+        let from = last.map_or(ideal, |last| {
+            let likeness = |shift: i64| {
+                let (mut dot, mut energy) = (0.0f64, 1e-9f64);
+                for i in -hop..0 {
+                    let (a, b) = (mono(last + hop + i), mono(ideal + shift + i));
+                    dot += a * b;
+                    energy += b * b;
+                }
+                dot / energy.sqrt()
+            };
+            let mut best = (likeness(0), 0);
+            for shift in (1..=search).flat_map(|d| [-d, d]) {
+                let l = likeness(shift);
+                if l > best.0 {
+                    best = (l, shift);
+                }
+            }
+            ideal + best.1
+        });
+        for i in 0..2 * hop {
+            let o = middle + i - hop;
+            if (0..frames as i64).contains(&o) {
+                let w = 0.5 - 0.5 * (std::f64::consts::PI * i as f64 / hop as f64).cos();
+                for c in 0..2 {
+                    let s = from + i - hop;
+                    if (0..held).contains(&s) {
+                        out[(2 * o + c) as usize] += w * f64::from(sample(s, c));
+                    }
+                }
+            }
+        }
+        last = Some(from);
+    }
+    let made = stretch::stretch_to(&source, 2, rate, frames, at, &|| false).unwrap();
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let plain: Vec<f32> = out.iter().map(|v| *v as f32).collect();
+    assert_eq!(bits(&made), bits(&plain));
 }

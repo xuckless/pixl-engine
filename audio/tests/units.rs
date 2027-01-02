@@ -320,7 +320,8 @@ fn an_envelope_follows_its_times_and_ends_at_zero() {
     let mut e = EnvelopeState::default();
     e.start();
     let after = |e: &mut EnvelopeState, shape: &Envelope, n: usize| {
-        (0..n).fold(e.level(), |_, _| e.next(shape, rate))
+        let steps = shape.steps(rate);
+        (0..n).fold(e.level(), |_, _| e.next(&steps))
     };
     assert!((after(&mut e, &shape, 240) - 0.5).abs() < 1e-3);
     // The rest of the attack, then one time constant of the decay.

@@ -146,18 +146,17 @@ pub struct Svf {
 }
 
 impl Svf {
-    /// `cutoff_hz` is held in `10 .. 0.49 × rate`; `resonance` `0..1` runs
-    /// from no peak to the edge of ringing.
+    /// The corner's gain `g` for [`Self::next`] at `rate` samples a second,
+    /// `cutoff_hz` held in `10 .. 0.49 × rate`.
     #[inline]
-    pub fn next(
-        &mut self,
-        kind: FilterKind,
-        cutoff_hz: f32,
-        resonance: f32,
-        rate: f32,
-        x: f32,
-    ) -> f32 {
-        let g = (std::f32::consts::PI * cutoff_hz.clamp(10.0, 0.49 * rate) / rate).tan();
+    pub fn gain(cutoff_hz: f32, rate: f32) -> f32 {
+        (std::f32::consts::PI * cutoff_hz.clamp(10.0, 0.49 * rate) / rate).tan()
+    }
+
+    /// `g` from [`Self::gain`]; `resonance` `0..1` runs from no peak to the
+    /// edge of ringing.
+    #[inline]
+    pub fn next(&mut self, kind: FilterKind, g: f32, resonance: f32, x: f32) -> f32 {
         let k = 2.0 * (1.0 - resonance.clamp(0.0, 0.99));
         let a1 = 1.0 / (1.0 + g * (g + k));
         let v3 = x - self.ic[1];
@@ -194,7 +193,11 @@ impl DelayLine {
 
     #[inline]
     pub fn push(&mut self, x: f32) {
-        self.at = (self.at + 1) % self.ring.len();
+        // A compare and a step back, not a division a sample.
+        self.at += 1;
+        if self.at == self.ring.len() {
+            self.at = 0;
+        }
         self.ring[self.at] = x;
     }
 
@@ -211,7 +214,8 @@ impl DelayLine {
     #[inline]
     pub fn tap(&self, back: usize) -> f32 {
         let n = self.ring.len();
-        self.ring[(self.at + n - back.min(n - 1)) % n]
+        let i = self.at + n - back.min(n - 1);
+        self.ring[if i < n { i } else { i - n }]
     }
 
     /// As [`Self::tap`], between samples by a line.
@@ -237,6 +241,29 @@ pub struct Envelope {
     pub sustain: f32,
     /// Seconds, the time constant of the fall to 0 after the release.
     pub release: f32,
+}
+
+/// An [`Envelope`]'s moves a sample at one rate.
+#[derive(Debug, Clone, Copy)]
+pub struct EnvelopeSteps {
+    /// The level added while rising.
+    attack: f32,
+    /// [`one_pole`] of the decay and of the release.
+    decay: f32,
+    sustain: f32,
+    release: f32,
+}
+
+impl Envelope {
+    /// The envelope at `rate` samples a second.
+    pub fn steps(&self, rate: f32) -> EnvelopeSteps {
+        EnvelopeSteps {
+            attack: 1.0 / (self.attack * rate).max(1.0),
+            decay: one_pole(self.decay, rate),
+            sustain: self.sustain,
+            release: one_pole(self.release, rate),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,22 +316,21 @@ impl EnvelopeState {
     }
 
     #[inline]
-    pub fn next(&mut self, e: &Envelope, rate: f32) -> f32 {
+    pub fn next(&mut self, e: &EnvelopeSteps) -> f32 {
         match self.stage {
             Stage::Idle => self.level = 0.0,
             Stage::Attack => {
-                self.level += 1.0 / (e.attack * rate).max(1.0);
+                self.level += e.attack;
                 if self.level >= 1.0 {
                     self.level = 1.0;
                     self.stage = Stage::Decay;
                 }
             }
             Stage::Decay => {
-                self.level =
-                    flushed(self.level + one_pole(e.decay, rate) * (e.sustain - self.level))
+                self.level = flushed(self.level + e.decay * (e.sustain - self.level))
             }
             Stage::Release => {
-                self.level -= one_pole(e.release, rate) * self.level;
+                self.level -= e.release * self.level;
                 // −100 dB: silent.
                 if self.level < 1e-5 {
                     self.level = 0.0;

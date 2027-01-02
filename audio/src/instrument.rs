@@ -264,6 +264,8 @@ impl SynthState {
             *v = unit.lfo.wave.at(self.lfo_phase, step, &mut self.lfo_noise);
             self.lfo_phase = (self.lfo_phase + step).fract();
         }
+        let amplitude_steps = unit.amplitude.steps(rate);
+        let filter_steps = unit.filter_envelope.steps(rate);
         self.player.run(
             slice,
             |tone, _, _| {
@@ -278,8 +280,8 @@ impl SynthState {
                     if v.amplitude.is_released() {
                         v.tone.envelope.release();
                     }
-                    let amplitude = v.amplitude.next(&unit.amplitude, rate) * v.velocity;
-                    let open = v.tone.envelope.next(&unit.filter_envelope, rate);
+                    let amplitude = v.amplitude.next(&amplitude_steps) * v.velocity;
+                    let open = v.tone.envelope.next(&filter_steps);
                     let pitch = key + bend + lfo[i] * lfo_pitch.at(i, slice.len);
                     let mut x = 0.0;
                     for (o, phase) in unit.oscillators.iter().zip(&mut v.tone.phases) {
@@ -293,9 +295,8 @@ impl SynthState {
                         + lfo[i] * lfo_filter.at(i, slice.len);
                     let y = v.tone.filter.next(
                         unit.filter.kind,
-                        cutoff.at(i, slice.len) * octaves.exp2(),
+                        Svf::gain(cutoff.at(i, slice.len) * octaves.exp2(), rate),
                         resonance.at(i, slice.len),
-                        rate,
                         x,
                     );
                     let level = 1.0 + lfo[i] * lfo_level.at(i, slice.len);
@@ -358,6 +359,7 @@ impl SamplerState {
     pub(crate) fn run(&mut self, slice: &Slice, knobs: &[Ramp], out: &mut [f32]) {
         let [gain] = knobs else { return };
         let (unit, samples) = (&self.unit, &self.samples);
+        let steps = unit.amplitude.steps(slice.rate);
         self.player.run(
             slice,
             |tone, key, velocity| {
@@ -381,7 +383,7 @@ impl SamplerState {
                 let semitones = f64::from(f32::from(v.key) - f32::from(zone.root_key) + bend);
                 let step = f64::from(pcm.rate) / f64::from(slice.rate) * (semitones / 12.0).exp2();
                 for i in frames {
-                    let level = v.amplitude.next(&unit.amplitude, slice.rate);
+                    let level = v.amplitude.next(&steps);
                     let whole = v.tone.at.floor();
                     if whole as i64 >= held {
                         v.amplitude = EnvelopeState::default();
