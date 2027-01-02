@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{image_in, renamed};
 use crate::color::grade::{Blend, Grade, GradeLayer, GradeStage};
-use crate::color::grade_run::{self, HeldRun, Probe};
+use crate::color::grade_run::{self, Probe};
 use crate::error::PixlError;
 use crate::framing::Window;
 use crate::graph::nodes::grade_ops::hdr_scale;
@@ -22,6 +22,7 @@ use crate::graph::{
     Arity, EvalCx, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect, Value,
     ValueType,
 };
+use crate::held::Measured;
 use crate::limits::Cap;
 use crate::request::MaskProbe;
 
@@ -167,6 +168,7 @@ impl Op for GradeProbe {
         };
         let (probe, role) = self.probe();
         let mut buf = copy_on(img.rgb.cpu()?, &cx.threads);
+        let mut held = Measured::run(cx.measured);
         let (_, plane) = grade_run::run_checked(
             &mut buf,
             img.channels,
@@ -176,10 +178,11 @@ impl Op for GradeProbe {
             Some(probe),
             cx.cancel,
             cx.checks,
-            &mut HeldRun::off(),
+            &mut held,
             &cx.field,
         )
         .map_err(named)?;
+        Measured::add(cx.measured, held.made);
         let data =
             plane.ok_or_else(|| PixlError::invariant(&cx.field, "the probe found no plane"))?;
         let whole = Arc::new(PlaneValue {

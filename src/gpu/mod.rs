@@ -1158,9 +1158,6 @@ pub(crate) struct HeldCtx<'a> {
     pub given: Option<&'a crate::held::HeldMeasurements>,
     pub made: Arc<std::sync::Mutex<Vec<crate::held::HeldEntry>>>,
     pub threads: usize,
-    /// The caller's render cache and a digest of the picture and grade
-    /// ([`spatial::estimates`]), where a device's noise estimate is kept.
-    pub estimates: Option<(&'a crate::graph::RenderCache, [u8; 32])>,
 }
 
 impl HeldCtx<'_> {
@@ -1171,7 +1168,6 @@ impl HeldCtx<'_> {
             given: None,
             made: Arc::new(std::sync::Mutex::new(Vec::new())),
             threads: 1,
-            estimates: None,
         }
     }
 }
@@ -1253,7 +1249,6 @@ fn dehaze_read(
     luma: [f32; 3],
     field: String,
     held: &HeldCtx<'_>,
-    kept: Option<Arc<std::sync::OnceLock<([f32; 3], String)>>>,
 ) -> Result<Read, PixlError> {
     let window = *window;
     let whole = (window.width, window.height) == (window.frame_width, window.frame_height);
@@ -1267,9 +1262,6 @@ fn dehaze_read(
     let path = field.clone();
     let lit = move |a: [f32; 3], from: String| -> Result<Then, PixlError> {
         let planned = dehaze::plan(&d, a, &from, &window, luma, &path)?;
-        if let Some(slot) = kept {
-            slot.get_or_init(|| (a, from));
-        }
         if whole {
             made.lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1977,30 +1969,24 @@ mod tests {
         (steps, line.unwrap_or_default())
     }
 
-    /// A Denoise's estimate is read from tile statistics once and kept in
-    /// the caller's cache: a later render of the same picture plans from it,
-    /// whatever the strength, and one of another picture or reach reads again.
+    /// A Denoise's noise is read from tile statistics on the whole frame, and
+    /// with it held the steps are planned at once, whatever the strength.
     #[test]
-    fn a_kept_noise_estimate_reads_nothing_back() {
-        let cache = crate::graph::RenderCache::new(1 << 20);
+    fn a_held_noise_estimate_reads_nothing_back() {
         let window = crate::framing::Window::full(64, 48);
-        // The read's length, and the words planned once it is answered.
-        let planned = |strength: f32, reach: f32, seen: u8| {
+        // The read's length, and whether the program takes medians.
+        let planned = |strength: f32, held: &HeldCtx<'_>| {
             let op = GradeOp::Denoise(crate::color::grade::Denoise {
                 luminance: strength,
                 luminance_detail: 0.5,
                 colour: strength,
                 colour_detail: 0.5,
-                reach,
+                reach: 0.1,
             });
             let g = grade(true, 1.0, vec![linear(vec![op])]);
             let plan = grade_run::plan(&g, false, None, 64, 48, crate::limits::Cap::NONE).unwrap();
-            let ctx = HeldCtx {
-                estimates: Some((&cache, [seen; 32])),
-                ..HeldCtx::off()
-            };
             let (program, _) =
-                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).unwrap();
+                plan_grade_held(&plan, &window, GuardSums::DoubleSingle, held).unwrap();
             let median = program
                 .steps
                 .iter()
@@ -2013,13 +1999,15 @@ mod tests {
             assert_eq!(median, read.is_some());
             read
         };
+        let ctx = HeldCtx::off();
         // 2 × 2 tiles, a mean and two levels' medians, three planes.
-        assert_eq!(planned(0.5, 0.1, 1), Some(4 * 3 * 3));
-        assert_eq!(planned(0.5, 0.1, 1), None);
-        assert_eq!(planned(0.9, 0.1, 1), None);
-        assert!(planned(0.5, 0.1, 2).is_some(), "another picture");
-        // One level.
-        assert_eq!(planned(0.5, 0.04, 1), Some(4 * 2 * 3), "another reach");
+        assert_eq!(planned(0.5, &ctx), Some(4 * 3 * 3));
+        let held = crate::held::HeldMeasurements::new(ctx.made.lock().unwrap().clone());
+        let given = HeldCtx {
+            given: Some(&held),
+            ..HeldCtx::off()
+        };
+        assert_eq!(planned(0.9, &given), None);
     }
 
     /// Pass 116e: a Dehaze without held lists its light's candidates and
@@ -2111,7 +2099,7 @@ mod tests {
             plan_grade_held(&plan, &whole, GuardSums::DoubleSingle, &given).unwrap();
         assert!(program.reads.is_empty());
         assert_eq!(kernels(&program.steps)[2..program.steps.len() - 1], k[..]);
-        assert!(report.layers[0].stages[0].ops[1].contains(") held,"));
+        assert!(report.layers[0].stages[0].ops[1].contains(") kept from an earlier render,"));
 
         // A region measures its own part and keeps nothing; where more
         // pixels reach the cut than the list holds, from the part read back.

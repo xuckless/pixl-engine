@@ -2119,8 +2119,13 @@ const ASKED: [(&str, Asked); 3] = [
     ),
 ];
 
-fn asked_frames(mut host: Host, asked: &'static Asked) -> Res<Ready> {
+fn asked_frames(mut host: Host, asked: &'static Asked, after_dehaze: bool) -> Res<Ready> {
     let (graph, change) = photo_graph()?;
+    // The Sharpen that follows the Dehaze, whose light the parts then share.
+    let change = match after_dehaze {
+        true => slider(Uid((FIRST + 3).into()), "/ops/6/Sharpen/amount", 0.8, 0.02),
+        false => change,
+    };
     let Change::Edits(edits) = change else {
         return Err(PixlError::invalid("photo", "its slider is no edit"));
     };
@@ -2201,15 +2206,22 @@ fn ahead_frames(mut host: Host) -> Res<Ready> {
 fn first_answer(b: &mut Bench) -> Res<()> {
     let res = with_pictures(resources()?, PHOTO[0], PHOTO[1]);
     for (name, asked) in &ASKED {
-        for &mode in b.modes {
-            let host = b.host(mode, CACHE, res.clone());
-            b.row(
-                "first_answer",
-                format!("24 MP, slider, {name}"),
-                mode,
-                REALTIME,
-                move || asked_frames(host, asked),
-            );
+        // The slider stands before the Dehaze; for parts, after it too.
+        let sliders: &[(&str, bool)] = match asked {
+            Asked::Parts(_) => &[("", false), (", after Dehaze", true)],
+            Asked::Dropped(_) => &[("", false)],
+        };
+        for &(where_, after_dehaze) in sliders {
+            for &mode in b.modes {
+                let host = b.host(mode, CACHE, res.clone());
+                b.row(
+                    "first_answer",
+                    format!("24 MP, slider, {name}{where_}"),
+                    mode,
+                    REALTIME,
+                    move || asked_frames(host, asked, after_dehaze),
+                );
+            }
         }
     }
     for &mode in b.modes {

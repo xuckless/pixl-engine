@@ -238,6 +238,8 @@ pub struct GpuCx<'a> {
     /// A fill's or a stroke's own key at no scale or rectangle, which its
     /// path's words are filed under in the cache.
     pub(crate) own: Option<NodeKey>,
+    /// A grade node's measurements of its whole input, kept and made.
+    pub(crate) measured: Option<&'a crate::held::Measured>,
 }
 
 impl GpuCx<'_> {

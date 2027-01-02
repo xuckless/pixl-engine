@@ -92,6 +92,8 @@ mod font;
 #[cfg(feature = "enhance")]
 #[path = "common/models.rs"]
 mod models;
+#[path = "common/measured.rs"]
+mod measured;
 #[path = "common/under.rs"]
 mod under;
 #[path = "common/zoomed.rs"]
@@ -3029,6 +3031,14 @@ fn an_adjustments_kept_light_is_the_measured_one() {
             "sigma {sigma}"
         );
     }
+}
+
+/// With Dehaze's light and Denoise's noise kept and not, every part the device
+/// makes is its own whole render's bits, cut.
+#[test]
+fn a_part_is_the_devices_whole_cut_with_the_measure_kept_and_not() {
+    let Some(s) = open() else { return };
+    measured::every_part_is_the_whole_cut(on(&s));
 }
 
 /// A camera that moved draws what it draws with no cache, and does not send

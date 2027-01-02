@@ -9,7 +9,6 @@ use super::kernels::{
     Shape, StampStep, Step, blend_fields, coverage_buf, cut, cut_layout, step,
 };
 use super::plan::Planner;
-use super::spatial::{self, holds};
 use super::spec::LAYER_MIX;
 use super::{HeldCtx, ParityClass, Program, lines};
 use crate::color::cms::AnalyticParts;
@@ -31,6 +30,7 @@ use crate::graph::nodes::planes::window_of;
 use crate::graph::{
     ColourState, Few, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, json_strings,
 };
+use crate::held::Measured;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -143,10 +143,6 @@ fn keys_through(
         before.push(last);
     }
     Ok(before)
-}
-
-fn is_dehaze(op: &GradeOp) -> bool {
-    matches!(op, GradeOp::Dehaze(_))
 }
 
 /// One program's lines as the report of one stage.
@@ -312,17 +308,10 @@ impl<'a> Grading<'a, '_> {
 
     /// `s` run from the picture in `from` on `on` (the same buffer, in
     /// place).
-    fn stage(
-        &mut self,
-        from: Buf,
-        on: Buf,
-        s: &Stage,
-        before: Option<(&'a RenderCache, &[NodeKey])>,
-    ) -> Result<(), PixlError> {
+    fn stage(&mut self, from: Buf, on: Buf, s: &Stage) -> Result<(), PixlError> {
         let mut run = self.enter(from, on, s)?;
         for i in 0..s.plan.ops.len() {
             self.cut_at(&mut run, s, i)?;
-            run.planner.light = before.map(|(cache, keys)| (cache, keys[i]));
             self.op(&mut run, s, i)?;
         }
         self.leave(run, s)
@@ -430,23 +419,7 @@ impl<'a> Grading<'a, '_> {
         let PlannedOp::Masked { opacity, ops, .. } = op else {
             return run.planner.op(op, s.plan, &at, (0, 0), &mut run.lines);
         };
-        // Read before the mask's steps start the planner anew.
-        let under = run.planner.light;
         let plane = self.group_mask(run, s, i)?;
-        let GradeOp::Masked { ops: stated, .. } = &s.stated.ops[i] else {
-            return Err(PixlError::invariant(
-                self.cx.field,
-                "a group planned from no group",
-            ));
-        };
-        let space = &s.stated.space;
-        let before = under
-            .filter(|_| holds(stated, is_dehaze))
-            .map(|(cache, under)| {
-                let keys = keys_through(self.cx, cache, self.shape.rect, space, stated, under);
-                keys.map(|keys| (cache, keys))
-            })
-            .transpose()?;
         let over = self.buffer(self.shape);
         let mut inner = Run {
             from: run.on.clone(),
@@ -456,7 +429,6 @@ impl<'a> Grading<'a, '_> {
         };
         for (k, op) in ops.iter().enumerate() {
             let at = format!("{at}.ops[{k}]");
-            inner.planner.light = before.as_ref().map(|(cache, keys)| (*cache, keys[k]));
             inner
                 .planner
                 .op(op, s.plan, &at, (0, 0), &mut inner.lines)?;
@@ -727,34 +699,10 @@ impl<'a> Grading<'a, '_> {
             true => (given.clone(), self.buffer(self.shape)),
             false => (given.clone(), on.clone()),
         };
-        // What stands under the next stage, for the light a Dehaze keeps: only
-        // where the layer holds one, and the key is the graded picture's (port
-        // 0 read first).
-        let keyed = stated.stages.iter().any(|s| holds(&s.ops, is_dehaze))
-            && self.cx.inputs.first().is_some_and(|(port, _)| *port == 0);
-        let mut under = self.cx.kept.filter(|_| keyed);
         for (si, (stage, said)) in layer.stages.iter().zip(&stated.stages).enumerate() {
             let from = std::mem::replace(&mut from, result.clone());
             let s = Stage::of(stage, said, format!("{field}.stages[{si}]"))?;
-            // A `GradeOps`'s one stage is keyed already, for its cuts.
-            let before = match &self.cuts {
-                Some(cuts) => Some((cuts.cache, cuts.before.clone())),
-                None => under
-                    .map(|(cache, under)| {
-                        let rect = self.shape.rect;
-                        let keys =
-                            keys_through(self.cx, cache, rect, &said.space, &said.ops, under);
-                        keys.map(|keys| (cache, keys))
-                    })
-                    .transpose()?,
-            };
-            under = before
-                .as_ref()
-                .and_then(|(cache, keys)| keys.last().map(|key| (*cache, *key)));
-            let before = before
-                .as_ref()
-                .map(|(cache, keys)| (*cache, keys.as_slice()));
-            self.stage(from, result.clone(), &s, before)?;
+            self.stage(from, result.clone(), &s)?;
         }
         if !mixed {
             return Ok(());
@@ -802,10 +750,11 @@ fn graded(
         cx.cache.map(|c| (&**c, cx.plan.resources)),
     )
     .map_err(named)?;
+    let off = HeldCtx::off();
     let held = HeldCtx {
+        given: cx.measured.and_then(Measured::held),
+        made: cx.measured.map_or(off.made, |m| m.made.clone()),
         threads: cx.threads,
-        estimates: spatial::estimates(cx, grade)?,
-        ..HeldCtx::off()
     };
     let window = window_of(frame, shape.rect);
     let mut g = Grading {

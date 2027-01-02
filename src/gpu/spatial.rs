@@ -3,14 +3,8 @@
 //! function it names, its planes the rectangle's, laid out from 0 in the
 //! program's scratch.
 
-use std::any::Any;
-use std::sync::{Arc, OnceLock};
-
-use sha2::{Digest, Sha256};
-
 use super::dehaze::{self, box_mean, guided};
 use super::effects::Tones;
-use super::kernels::GpuCx;
 use super::plan::{COUNTED, Place, Planner, primary_fields};
 use super::{
     Kernel, Read, Scratchpad, Step, Then, UPRIGHT, blocked, read_held, tone_words, with_count,
@@ -20,8 +14,8 @@ use crate::color::detail::{self, CLARITY_EPSILON, DEHAZE_KNEE, SHARPEN_MASK_SIGM
 use crate::color::effects::defringe_line;
 use crate::color::glow;
 use crate::color::grade::{
-    Bloom, BloomSource, Defringe, Denoise, Grade, GradeOp, Halation, HslKey, KeyBand,
-    LocalContrast, MotionBlur, Primary, Sharpen, Tone,
+    Bloom, BloomSource, Defringe, Denoise, Halation, HslKey, KeyBand, LocalContrast, MotionBlur,
+    Primary, Sharpen, Tone,
 };
 use crate::color::grade_run::{
     PlannedOp, StagePlan, denoise_line, denoise_measures, held_denoise, qualifier_line, with_tones,
@@ -30,7 +24,6 @@ use crate::color::perceptual::DeviceBands;
 use crate::color::smoothing::{self, Parts, Ran};
 use crate::error::PixlError;
 use crate::framing::Window;
-use crate::graph::{NodeKey, RenderCache, json_strings};
 
 /// Every channel, as `plane_mix` names it.
 const EVERY: u32 = 3;
@@ -165,85 +158,6 @@ fn measured(
         })?;
     }
     Ok((steps, at))
-}
-
-/// Whether `ops`, or a group among them, holds an op that `is` picks.
-pub(super) fn holds(ops: &[GradeOp], is: fn(&GradeOp) -> bool) -> bool {
-    ops.iter()
-        .any(|op| is(op) || matches!(op, GradeOp::Masked { ops, .. } if holds(ops, is)))
-}
-
-/// Where a device's noise estimates are kept for a node of `grade`: the
-/// caller's cache, and a digest of the picture (the input's key) and of the
-/// grade with what it names outside itself. A grade with one Denoise leaves
-/// that op's strengths and details out of the digest (the noise is measured
-/// before them, so dragging them reads nothing back); with more, each is part
-/// of what the ones after it are measured on. `None` without a cache, without
-/// a Denoise, or when the node has another picture input than the graded one
-/// (the key is then not known to be the graded picture's).
-pub(super) fn estimates<'a>(
-    cx: &GpuCx<'a>,
-    grade: &Grade,
-) -> Result<Option<(&'a RenderCache, [u8; 32])>, PixlError> {
-    fn is_denoise(op: &GradeOp) -> bool {
-        matches!(op, GradeOp::Denoise(_))
-    }
-    fn denoises<'g>(ops: &'g mut [GradeOp], found: &mut Vec<&'g mut Denoise>) {
-        for op in ops {
-            if let GradeOp::Denoise(d) = op {
-                found.push(d);
-            } else if let GradeOp::Masked { ops, .. } = op {
-                denoises(ops, found);
-            }
-        }
-    }
-    let Some((cache, source)) = cx.kept.filter(|_| cx.inputs.len() == 1) else {
-        return Ok(None);
-    };
-    let mut stages = grade.layers.iter().flat_map(|l| &l.stages);
-    if !stages.any(|s| holds(&s.ops, is_denoise)) {
-        return Ok(None);
-    }
-    let mut grade = grade.clone();
-    let mut found = Vec::new();
-    for stage in grade.layers.iter_mut().flat_map(|l| &mut l.stages) {
-        denoises(&mut stage.ops, &mut found);
-    }
-    if let [d] = found.as_mut_slice() {
-        **d = Denoise {
-            luminance: 0.0,
-            luminance_detail: 0.0,
-            colour: 0.0,
-            colour_detail: 0.0,
-            reach: d.reach,
-        };
-    }
-    let json = serde_json::to_vec(&grade)
-        .map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))?;
-    let outside = cache.outside(&json_strings(&json), cx.plan.resources);
-    let mut h = Sha256::new();
-    for part in [&source.0[..], &json, &outside, &cx.session.id.to_le_bytes()] {
-        h.update((part.len() as u64).to_le_bytes());
-        h.update(part);
-    }
-    Ok(Some((cache, h.finalize().into())))
-}
-
-/// The value a render cache holds under `key`, filled by the first render that
-/// makes it and empty until then; `bytes` is what it will take.
-pub(super) fn slot<T: Any + Send + Sync>(
-    cache: &RenderCache,
-    key: NodeKey,
-    bytes: usize,
-) -> Arc<OnceLock<T>> {
-    let there = cache
-        .state(&key)
-        .and_then(|s| s.downcast::<OnceLock<T>>().ok());
-    there.unwrap_or_else(|| {
-        let slot = Arc::new(OnceLock::new());
-        cache.put_state(key, slot.clone(), bytes);
-        slot
-    })
 }
 
 /// Denoise over `window` with its noise known (`denoise::denoise_pixels`), on
@@ -747,9 +661,8 @@ impl Planner<'_> {
         Ok(COUNTED.to_string())
     }
 
-    /// Denoise, its noise held, kept from an earlier render of the same
-    /// picture, or measured: the device takes each tile's statistics, which
-    /// are read back and chosen from by the CPU's own code.
+    /// Denoise, its noise held or measured: the device takes each tile's
+    /// statistics, which are read back and chosen from by the CPU's own code.
     pub(super) fn denoise(
         &mut self,
         d: &Denoise,
@@ -772,32 +685,6 @@ impl Planner<'_> {
             return Ok(denoise_line(d, levels, curves));
         }
         let size = (window.width as usize, window.height as usize);
-        // Filled by the first render that measures it; empty until then.
-        let kept = self.held.estimates.map(|(cache, seen)| {
-            let planes = [d.luminance > 0.0, d.colour > 0.0];
-            let of = format!(
-                "{field} {window:?} {levels} {:?} {planes:?}",
-                luma.map(f32::to_bits)
-            );
-            let key = NodeKey(
-                Sha256::new()
-                    .chain_update(b"denoise estimate")
-                    .chain_update(seen)
-                    .chain_update(of)
-                    .finalize()
-                    .into(),
-            );
-            // At most: three planes' indices of the flat tiles and their few
-            // numbers.
-            let bytes = 3 * (8 * denoise::Tiling::of(size.0, size.1).count + 1024);
-            slot::<Curves>(cache, key, bytes)
-        });
-        if let Some(curves) = kept.as_deref().and_then(OnceLock::get) {
-            self.program
-                .steps
-                .extend(denoised(d, curves, levels, &window, luma)?);
-            return Ok(denoise_line(d, levels, curves));
-        }
         let (steps, len) = measured(d, levels, &window, luma)?;
         self.program.steps.extend(steps);
         self.program.words = self.program.words.max(u64::from(len));
@@ -811,9 +698,6 @@ impl Planner<'_> {
             then: Box::new(move |got| {
                 read_held(got, u64::from(len), &path)?;
                 let curves = denoise::curves_of(got, size, levels, &d);
-                if let Some(slot) = kept {
-                    slot.get_or_init(|| curves.clone());
-                }
                 let then = Then::Steps {
                     steps: denoised(&d, &curves, levels, &window, luma)?,
                     line: Some(denoise_line(&d, levels, &curves)),

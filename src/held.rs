@@ -11,10 +11,75 @@
 
 use std::fmt;
 use std::hash::Hasher;
+use std::sync::{Arc, Mutex};
 
-use crate::color::denoise::Curves;
+use crate::color::denoise::{Curves, Tiling};
+use crate::color::grade_run::HeldRun;
 use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
+use crate::graph::{NodeKey, RenderCache};
+
+/// What one render of a grade node has of the measurements its ops take of
+/// the whole input. The plan looks for them before it asks for the input, and
+/// what it finds is carried here to the run, whatever the cache drops in
+/// between.
+pub(crate) struct Measured {
+    /// Each measuring op's path, as its executor asks for it, and the key a
+    /// render cache keeps its measurement under.
+    pub keys: Vec<(String, NodeKey)>,
+    /// Every one of them as the cache kept it, and how far the grade then
+    /// reads past a pixel; `None` unless none is missing.
+    pub given: Option<(HeldMeasurements, usize)>,
+    /// What this run measures.
+    pub made: Arc<Mutex<Vec<HeldEntry>>>,
+}
+
+impl Measured {
+    /// What the run's ops apply in place of measuring.
+    pub(crate) fn held(&self) -> Option<&HeldMeasurements> {
+        self.given.as_ref().map(|(held, _)| held)
+    }
+
+    /// A CPU run's record for a node that may have `of`.
+    pub(crate) fn run(of: Option<&Measured>) -> HeldRun<'_> {
+        HeldRun {
+            given: of.and_then(Measured::held),
+            made: Vec::new(),
+            hold_refines: false,
+        }
+    }
+
+    /// `made`, by that run.
+    pub(crate) fn add(of: Option<&Measured>, made: Vec<HeldEntry>) {
+        if let Some(m) = of {
+            m.made
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(made);
+        }
+    }
+
+    /// What was measured, into `cache`.
+    pub(crate) fn keep(&self, cache: &RenderCache) {
+        let made = std::mem::take(&mut *self.made.lock().unwrap_or_else(|e| e.into_inner()));
+        for entry in made {
+            let Some((_, key)) = self.keys.iter().find(|(path, _)| *path == entry.path) else {
+                continue;
+            };
+            let bytes = match &entry.value {
+                // At most: three planes' indices of the flat tiles and their
+                // few numbers.
+                Held::Denoise { .. } => {
+                    let (w, h) = (entry.frame.0 as usize, entry.frame.1 as usize);
+                    3 * (8 * Tiling::of(w, h).count + 1024)
+                }
+                Held::Dehaze { .. } => std::mem::size_of::<HeldEntry>(),
+                Held::Refine { plane, .. } => std::mem::size_of_val(&plane[..]),
+            };
+            cache.put_state(*key, Arc::new(entry.value), bytes);
+        }
+    }
+}
 
 /// What a run measured, by the measuring op's field path. See the module's
 /// documentation.
