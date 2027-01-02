@@ -2670,15 +2670,15 @@ pub(crate) fn loop_winding(p: [f64; 2], pts: &[[f64; 2]]) -> i32 {
 
 /// The path's components: ranges of subpath indices split at every subpath
 /// that is not `Join` (the first always starts a component).
-pub(crate) fn components(flats: &[Flat]) -> Vec<std::ops::Range<usize>> {
-    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
-    for (i, f) in flats.iter().enumerate() {
-        match out.last_mut() {
-            Some(r) if i > 0 && f.op == PathOp::Join => r.end = i + 1,
-            _ => out.push(i..i + 1),
-        }
-    }
-    out
+pub(crate) fn components(flats: &[Flat]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut end = 0;
+    flats
+        .chunk_by(|_, f| f.op == PathOp::Join)
+        .map(move |part| {
+            let from = end;
+            end += part.len();
+            from..end
+        })
 }
 
 /// The units a winding averaged over a pixel is summed in: this many to one.
@@ -2805,7 +2805,6 @@ pub(crate) type Loops = (PathOp, Vec<[[f64; 2]; 2]>);
 /// it out changes no value.
 pub(crate) fn loops_near(flats: &[Flat], y: f64) -> Vec<Loops> {
     components(flats)
-        .into_iter()
         .filter_map(|comp| {
             let op = flats[comp.start].op;
             let drawn = || flats[comp.clone()].iter().filter(|f| f.pts.len() >= 2);
@@ -3031,23 +3030,24 @@ pub(crate) fn stroke_runs<'a>(
         let arc = flats.iter().map(|f| arc_len(&f.pts, f.closed)).sum();
         check_dash_steps(arc, &pattern)?;
     }
-    Ok(flats
-        .iter()
-        .filter(|f| !f.pts.is_empty() && seen(f))
-        .flat_map(|f| -> Vec<StrokeRun<'a>> {
-            if !pattern.is_empty() {
-                return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
-            }
-            let closed = f.closed && f.pts.len() >= 2;
-            vec![StrokeRun {
-                pts: Cow::Borrowed(&f.pts),
-                closed,
-                caps: [s.cap; 2],
-                from: 0.0,
-                total: arc_len(&f.pts, closed),
-            }]
-        })
-        .collect())
+    // A run a subpath with no dashes: one block for them all.
+    let mut runs = Vec::with_capacity(flats.len());
+    for f in flats.iter().filter(|f| !f.pts.is_empty() && seen(f)) {
+        if !pattern.is_empty() {
+            let offset = in_widths(s.dash_offset);
+            runs.extend(dash_runs(&f.pts, f.closed, &pattern, offset, s.cap));
+            continue;
+        }
+        let closed = f.closed && f.pts.len() >= 2;
+        runs.push(StrokeRun {
+            pts: Cow::Borrowed(&f.pts),
+            closed,
+            caps: [s.cap; 2],
+            from: 0.0,
+            total: arc_len(&f.pts, closed),
+        });
+    }
+    Ok(runs)
 }
 
 /// The dashes along a flattened subpath, `cap` on the path's own ends.

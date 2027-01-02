@@ -3734,7 +3734,7 @@ impl<'a> InkJob<'a> {
                 let flats = path.outline();
                 Some(match stroke {
                     Some(s) => Stroke::new(flats, s, view, &threads, cancel, field, scratch)?
-                        .packed(field)?,
+                        .packed(field, scratch)?,
                     None => Fill::new(
                         flats,
                         path.fill_rule,
@@ -3745,7 +3745,7 @@ impl<'a> InkJob<'a> {
                         field,
                         scratch,
                     )?
-                    .packed(field)?,
+                    .packed(field, scratch)?,
                 })
             }
             None => None,

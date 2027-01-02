@@ -574,7 +574,8 @@ by tiles, for both devices: a pixel reads its tile's list.
   path on one.
 - The lists are counted and then filled into one buffer, sized for the group
   and segment tables after them, and a worker keeps its buffers from path to
-  path (`vector_tiles::Scratch`).
+  path (`vector_tiles::Scratch`): the tiles' and, once the words are made, the
+  segments', ops' and groups'.
 - On the processor, a fill's tile with no edge and no step covers all its
   pixels alike and is worked out once. `GlyphColourLayers` and
   `TextAnimatorOpacity` file each outline the same way and paint glyph by glyph,
