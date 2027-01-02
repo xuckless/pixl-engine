@@ -3,6 +3,7 @@
 //! source, so nothing folds back.
 
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 use crate::{AudioError, Pcm};
 
@@ -23,8 +24,8 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-/// The kernel's right half.
-fn kernel() -> Vec<f64> {
+/// The kernel's right half, made once.
+static KERNEL: LazyLock<Vec<f64>> = LazyLock::new(|| {
     let n = CROSSINGS * STEPS;
     let peak = bessel_i0(BETA);
     (0..=n + 1)
@@ -40,7 +41,7 @@ fn kernel() -> Vec<f64> {
             }
         })
         .collect()
-}
+});
 
 /// The source frames read on each side of a place, reading `speed` source
 /// frames a frame.
@@ -60,7 +61,7 @@ pub fn read_at(
 ) -> Vec<f32> {
     let channels = channels.max(1);
     let held = (samples.len() / channels) as i64;
-    let kernel = kernel();
+    let kernel: &[f64] = &KERNEL;
     let mut out = vec![0.0f32; frames * channels];
     let mut sums = vec![0.0f64; channels];
     for (i, frame) in out.chunks_exact_mut(channels).enumerate() {
