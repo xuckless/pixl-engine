@@ -129,7 +129,8 @@ blends the two. The caller states each by name, the report says which ran, the e
 uses, a fast picture is never kept under an exact one's key, and each has a stated error with a test. One that gains under
 a fifth is not built. **There:** a render's `scale` (P2), a page stretched while it moves (P5),
 `FastPath::HardwareEdges` (P8), `FastPath::CheckLate` (the exact bits, their check heard of later),
-`FastPath::ShadeOnce` (P9), `FastPath::MipTextures`.
+`FastPath::ShadeOnce` (P9), `FastPath::MipTextures`, `FastPath::ReducedStills` (a `DecodeFile` JPEG
+alone: a `Still`, as a PDF's photographs are, holds no file to decode small).
 
 | # | Next | What is given up |
 |---|---|---|

@@ -47,7 +47,7 @@ use pixl_engine::graph::nodes::pipeline::encode_file::{
 };
 use pixl_engine::graph::nodes::pipeline::raw_decode::{RawDecode, RawFrame};
 use pixl_engine::graph::nodes::pipeline::raw_develop::{RawDevelop, RawDevelopMode};
-use pixl_engine::graph::nodes::pipeline::{FileSource, SourceColour};
+use pixl_engine::graph::nodes::pipeline::{DecodeScale, FileSource, SourceColour, decode_file};
 use pixl_engine::graph::nodes::pipeline::{
     channels, display_tone_map, expand, framing as framing_node, gamut_compression,
     headroom_ceiling, inspect_plane, master_guard, master_look, peak_limit, plane_image, resample,
@@ -9840,6 +9840,65 @@ fn picture_sources_hold_parity() {
         }
     }
     check_requests(cases);
+}
+
+/// A JPEG shown under half its size is decoded small where that is stated, and
+/// lies near the exact picture; shown larger it is the exact one.
+#[test]
+fn a_reduced_still_is_nearly_the_exact_one() {
+    let Some(s) = open() else { return };
+    let file = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/images/jpeg_test.jpeg"
+    ))
+    .expect("the test photograph");
+    let kind = NodeKind::DecodeFile(decode_file::DecodeFile {
+        source: FileSource::Key("photo".into()),
+        input: InputFormat::Jpeg,
+        colour: SourceColour::Stated {
+            space: ColourSpaceRef::Srgb,
+        },
+        gain_map: None,
+        scale: DecodeScale::Full,
+    });
+    let mut res = Resources::empty();
+    res.files.insert("photo".into(), Arc::new(file));
+    let cache = RenderCache::new(1 << 30);
+    let drawn = |(num, den): (i64, i64), fast: Vec<FastPath>| {
+        let placement = Placement::PerNode {
+            gpu: GpuTarget {
+                session: s.clone(),
+                device_outputs: Vec::new(),
+                fast,
+            },
+            cpu_nodes: vec![Uid(1)],
+        };
+        let mut req = request_at(graph(vec![node(1, kind.clone(), &[])], 1), placement, Time::ZERO);
+        req.scale = Rational { num, den };
+        req.resources = res.clone();
+        req.cache = Some(cache.clone());
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(i) = &report.outputs[0].1 else {
+            panic!("a picture");
+        };
+        let line = report.nodes[0].detail.clone().unwrap_or_default();
+        (i.rgb.cpu().expect("read back").to_vec(), line)
+    };
+    let (fast, said) = drawn((1, 5), vec![FastPath::ReducedStills]);
+    assert!(said.contains("ReducedStills"), "{said}");
+    // After the fast one, with its cache: never handed its picture.
+    let (exact, said) = drawn((1, 5), Vec::new());
+    assert!(!said.contains("ReducedStills"), "{said}");
+    assert_eq!(fast.len(), exact.len());
+    let mean = fast
+        .iter()
+        .zip(&exact)
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .sum::<f64>()
+        / exact.len() as f64;
+    assert!(mean > 0.0 && mean < 0.02, "a mean of {mean}");
+    let half = drawn((1, 2), vec![FastPath::ReducedStills]);
+    assert_eq!(half.0, drawn((1, 2), Vec::new()).0);
 }
 
 /// A still's 8-bit codes under a profile are converted on the device, through
