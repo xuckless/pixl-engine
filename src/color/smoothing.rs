@@ -171,41 +171,45 @@ pub(crate) fn smooth_chroma(
     plan: &Plan,
     threads: usize,
 ) -> Vec<f32> {
-    let y: Vec<f32> = input
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|p| {
-            if p.iter().any(|v| *v < 0.0) {
+    let (pixels, _) = input.as_chunks::<3>();
+    let mut y = vec![0f32; pixels.len()];
+    par::for_each_run(&mut y, 1, threads, |first, run| {
+        for (y, p) in run.iter_mut().zip(&pixels[first..]) {
+            *y = if p.iter().any(|v| *v < 0.0) {
                 magnitude(p, weights)
             } else {
                 luma(p, weights)
-            }
-        })
-        .collect();
+            };
+        }
+    });
     let mut out = input.to_vec();
+    let mut c = vec![0f32; pixels.len()];
     for k in 0..3 {
-        let mut c: Vec<f32> = input
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(&y)
-            .map(|(p, &y)| p[k] - y)
-            .collect();
-        let guide = c.clone();
-        filter(
+        // The plane guides itself: worked from the pixels where it is read,
+        // so no second copy of it is held.
+        let guide = |i: usize| pixels[i][k] - y[i];
+        par::for_each_run(&mut c, 1, threads, |first, run| {
+            for (i, c) in run.iter_mut().enumerate() {
+                *c = guide(first + i);
+            }
+        });
+        detail::fast_guided_by(
             &guide,
             &mut c,
-            (w, h),
+            w,
+            h,
             at,
-            plan.radius_px,
+            detail::fast_guided_geometry(plan.radius_px),
             plan.eps_decision,
             false,
             threads,
         );
-        for (i, v) in c.iter().enumerate() {
-            out[i * 3 + k] = y[i] + v;
-        }
+        par::for_each_run(&mut out, 3, threads, |first, run| {
+            let (run, _) = run.as_chunks_mut::<3>();
+            for (o, (v, y)) in run.iter_mut().zip(c[first..].iter().zip(&y[first..])) {
+                o[k] = y + v;
+            }
+        });
     }
     out
 }
@@ -895,36 +899,39 @@ mod tests {
             48,
         );
         let (w, h) = (48usize, 48usize);
-        // Without a negative: against the signed luma's copy, computed here.
-        let input = values(3 * w * h, 3, 0.0, 1.2);
-        let copy = smooth_chroma(&input, (w, h), (0, 0), weights, &plan, 3);
-        let y: Vec<f32> = input
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| luma(p, weights))
-            .collect();
-        for k in 0..3 {
-            let mut c: Vec<f32> = input
+        // Without a negative: against the signed luma's copy, computed here,
+        // at a size of one run and at one of several.
+        for (w, h) in [(w, h), (96, 160)] {
+            let input = values(3 * w * h, 3, 0.0, 1.2);
+            let copy = smooth_chroma(&input, (w, h), (0, 0), weights, &plan, 3);
+            let y: Vec<f32> = input
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .zip(&y)
-                .map(|(p, y)| p[k] - y)
+                .map(|p| luma(p, weights))
                 .collect();
-            let guide = c.clone();
-            filter(
-                &guide,
-                &mut c,
-                (w, h),
-                (0, 0),
-                plan.radius_px,
-                plan.eps_decision,
-                false,
-                1,
-            );
-            for (i, v) in c.iter().enumerate() {
-                assert_eq!(copy[i * 3 + k].to_bits(), (y[i] + v).to_bits(), "{i} {k}");
+            for k in 0..3 {
+                let mut c: Vec<f32> = input
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(&y)
+                    .map(|(p, y)| p[k] - y)
+                    .collect();
+                let guide = c.clone();
+                filter(
+                    &guide,
+                    &mut c,
+                    (w, h),
+                    (0, 0),
+                    plan.radius_px,
+                    plan.eps_decision,
+                    false,
+                    1,
+                );
+                for (i, v) in c.iter().enumerate() {
+                    assert_eq!(copy[i * 3 + k].to_bits(), (y[i] + v).to_bits(), "{i} {k}");
+                }
             }
         }
         // Rec.2020's green in P3 (encoded) above a near-black half, the blue

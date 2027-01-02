@@ -451,8 +451,14 @@ fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -
             let s = &src[(y0 + yi) * w..][..w];
             for (x, o) in out.iter_mut().enumerate() {
                 let mut acc = 0.0f64;
-                for (j, &kv) in kernel.iter().enumerate() {
-                    acc += kv * s[reflect(x as isize + j as isize - k, w)] as f64;
+                if x >= k && x + k < w {
+                    for (&kv, &v) in kernel.iter().zip(&s[x - k..]) {
+                        acc += kv * v as f64;
+                    }
+                } else {
+                    for (j, &kv) in kernel.iter().enumerate() {
+                        acc += kv * s[reflect(x as isize + j as isize - k as isize, w)] as f64;
+                    }
                 }
                 *o = acc as f32;
             }
@@ -1999,9 +2005,20 @@ pub(crate) fn centred_coefficients(
     box_mean(&mut mean_i, &mut scratch, w, h, r, threads);
     let mut mean_p = p.to_vec();
     box_mean(&mut mean_p, &mut scratch, w, h, r, threads);
-    let mut mean_ip: Vec<f32> = guide.iter().zip(p).map(|(i, p)| i * p).collect();
+    let mut mean_ip = vec![0f32; n];
+    for_lines(&mut mean_ip, w, threads, |y0, out| {
+        let base = y0 * w;
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = guide[base + k] * p[base + k];
+        }
+    });
     box_mean(&mut mean_ip, &mut scratch, w, h, r, threads);
-    let mut mean_ii: Vec<f32> = guide.iter().map(|i| i * i).collect();
+    let mut mean_ii = vec![0f32; n];
+    for_lines(&mut mean_ii, w, threads, |y0, out| {
+        for (o, &i) in out.iter_mut().zip(&guide[y0 * w..]) {
+            *o = i * i;
+        }
+    });
     box_mean(&mut mean_ii, &mut scratch, w, h, r, threads);
     // a into `mean_ip`, then b into `mean_p`.
     {
@@ -2936,27 +2953,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_maximum_filter_is_the_brute_force_maximum() {
-        let (w, h) = (37usize, 23usize);
-        let plane = random_plane(w, h, 29);
-        for r in [1usize, 3, 9] {
-            let mut got = plane.clone();
-            max_filter(&mut got, w, h, r, 3);
-            for y in 0..h {
-                for x in 0..w {
-                    let mut m = f32::NEG_INFINITY;
-                    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
-                        for xx in x.saturating_sub(r)..=(x + r).min(w - 1) {
-                            m = m.max(plane[yy * w + xx]);
-                        }
-                    }
-                    assert_eq!(got[y * w + x], m, "({x}, {y}) r {r}");
-                }
-            }
-        }
-    }
-
     /// The fast walks against the plain form, every tap mirrored and one
     /// pixel at a time. The sizes have an interior, none, and several runs.
     #[test]
@@ -3008,6 +3004,27 @@ mod tests {
             (bits(&one.0), bits(&one.1)),
             (bits(&many.0), bits(&many.1))
         );
+    }
+
+    #[test]
+    fn the_maximum_filter_is_the_brute_force_maximum() {
+        let (w, h) = (37usize, 23usize);
+        let plane = random_plane(w, h, 29);
+        for r in [1usize, 3, 9] {
+            let mut got = plane.clone();
+            max_filter(&mut got, w, h, r, 3);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut m = f32::NEG_INFINITY;
+                    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                        for xx in x.saturating_sub(r)..=(x + r).min(w - 1) {
+                            m = m.max(plane[yy * w + xx]);
+                        }
+                    }
+                    assert_eq!(got[y * w + x], m, "({x}, {y}) r {r}");
+                }
+            }
+        }
     }
 
     #[test]
