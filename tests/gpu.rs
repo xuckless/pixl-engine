@@ -89,11 +89,11 @@ mod dng;
 mod documents;
 #[path = "common/font.rs"]
 mod font;
+#[path = "common/measured.rs"]
+mod measured;
 #[cfg(feature = "enhance")]
 #[path = "common/models.rs"]
 mod models;
-#[path = "common/measured.rs"]
-mod measured;
 #[path = "common/under.rs"]
 mod under;
 #[path = "common/zoomed.rs"]
@@ -3069,6 +3069,8 @@ fn a_dropped_long_grade_leaves_the_next_one_its_bits() {
         let next = run(exposure, Some(Arc::clone(&cache)), None).expect("renders");
         assert!(next == *want, "the render after one dropped at {delay} ms");
     }
+}
+
 /// A masked group runs only over the rectangle its mask can mark, grown by
 /// its ops' reaches. It holds parity with the CPU, and its bytes are those of
 /// the ops run over the whole canvas and mixed through the same mask
@@ -3100,8 +3102,14 @@ fn a_masked_group_runs_where_its_mask_is_and_gives_the_whole_canvass_bytes() {
         ("radial_middle", component(radial(0.5, 0.5), false)),
         ("radial_corner", component(radial(0.02, 0.03), false)),
         ("gradient_edge", component(linear, false)),
-        ("brush_middle", component(brush([0.45, 0.5], [0.55, 0.55]), false)),
-        ("brush_edge", component(brush([1.0, 0.2], [0.9, -0.05]), false)),
+        (
+            "brush_middle",
+            component(brush([0.45, 0.5], [0.55, 0.55]), false),
+        ),
+        (
+            "brush_edge",
+            component(brush([1.0, 0.2], [0.9, -0.05]), false),
+        ),
         ("inverted", component(radial(0.5, 0.5), true)),
     ];
     let ops = [
@@ -10004,6 +10012,9 @@ fn a_scenes_smaller_builds_draw_as_the_full_one() {
         let own = bits(&fresh, name, nodes.clone());
         let whole = bits(&full, name, nodes);
         assert!(own == whole, "{name}");
+    }
+}
+
 /// The shifts a device's flow found stay on the device: a second frame of one
 /// pair searches nothing and makes the bits a render with no cache makes, as
 /// does a window of masks under another follower.
@@ -10021,69 +10032,67 @@ fn a_kept_flow_changes_no_sample() {
         timescale: 4,
     };
     // A picture that slides 3 pixels over the first second.
-    let request = |kind: NodeKind,
-                   inputs: &[(&str, u64)],
-                   at: Time,
-                   cache: Option<Arc<RenderCache>>| {
-        let key = |at: i64, value: f64| Key {
-            at: Time {
-                ticks: at,
-                timescale: 1,
-            },
-            value,
-            interp: Interp::Linear,
+    let request =
+        |kind: NodeKind, inputs: &[(&str, u64)], at: Time, cache: Option<Arc<RenderCache>>| {
+            let key = |at: i64, value: f64| Key {
+                at: Time {
+                    ticks: at,
+                    timescale: 1,
+                },
+                value,
+                interp: Interp::Linear,
+            };
+            let nodes = vec![
+                node(
+                    1,
+                    NodeKind::PixelSource(PixelSource {
+                        key: "a".into(),
+                        colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                        range: SignalRange::Full,
+                        alpha: PixelAlpha::Straight,
+                    }),
+                    &[],
+                ),
+                node_curves(
+                    2,
+                    NodeKind::Transform3(transform3::Transform3 {
+                        translate: [0.0; 3],
+                        rotate: [0.0; 3],
+                        scale: [1.0; 3],
+                        anchor: [0.0; 3],
+                    }),
+                    &[],
+                    vec![ParamCurve {
+                        path: "/translate/0".into(),
+                        curve: Curve::Keys(vec![key(0, 0.0), key(1, 3.0)]),
+                    }],
+                ),
+                node(
+                    3,
+                    NodeKind::Place(place::Place {
+                        resampler: Resampler::Nearest,
+                    }),
+                    &[("image", 1), ("transform", 2)],
+                ),
+                node(
+                    4,
+                    NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                    &[("image", 1)],
+                ),
+                node(5, kind, inputs),
+            ];
+            let Placement::Gpu(gpu) = on(&s) else {
+                panic!("on() is a whole-GPU placement");
+            };
+            let placement = Placement::PerNode {
+                gpu,
+                cpu_nodes: vec![Uid(1)],
+            };
+            let mut req = request_at(graph(nodes, 5), placement, at);
+            req.resources.pixels.insert("a".into(), pictured.clone());
+            req.cache = cache;
+            req
         };
-        let nodes = vec![
-            node(
-                1,
-                NodeKind::PixelSource(PixelSource {
-                    key: "a".into(),
-                    colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
-                    range: SignalRange::Full,
-                    alpha: PixelAlpha::Straight,
-                }),
-                &[],
-            ),
-            node_curves(
-                2,
-                NodeKind::Transform3(transform3::Transform3 {
-                    translate: [0.0; 3],
-                    rotate: [0.0; 3],
-                    scale: [1.0; 3],
-                    anchor: [0.0; 3],
-                }),
-                &[],
-                vec![ParamCurve {
-                    path: "/translate/0".into(),
-                    curve: Curve::Keys(vec![key(0, 0.0), key(1, 3.0)]),
-                }],
-            ),
-            node(
-                3,
-                NodeKind::Place(place::Place {
-                    resampler: Resampler::Nearest,
-                }),
-                &[("image", 1), ("transform", 2)],
-            ),
-            node(
-                4,
-                NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
-                &[("image", 1)],
-            ),
-            node(5, kind, inputs),
-        ];
-        let Placement::Gpu(gpu) = on(&s) else {
-            panic!("on() is a whole-GPU placement");
-        };
-        let placement = Placement::PerNode {
-            gpu,
-            cpu_nodes: vec![Uid(1)],
-        };
-        let mut req = request_at(graph(nodes, 5), placement, at);
-        req.resources.pixels.insert("a".into(), pictured.clone());
-        req.cache = cache;
-        req
-    };
     let made = |req: RenderRequest| {
         let report = pixl_engine::graph::render(req).expect("renders");
         let bits: Vec<u32> = match &report.outputs[0].1 {
@@ -10116,7 +10125,15 @@ fn a_kept_flow_changes_no_sample() {
         })
     };
     let rows = [
-        ("flow", flow(), vec![("source", 3)], half(1), flow(), half(3), 1),
+        (
+            "flow",
+            flow(),
+            vec![("source", 3)],
+            half(1),
+            flow(),
+            half(3),
+            1,
+        ),
         (
             "transport",
             transport(0.8),

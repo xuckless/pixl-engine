@@ -3226,7 +3226,14 @@ mod tests {
     fn the_blur_and_the_edge_mask_are_the_mirrored_tap_sums() {
         let kernel = gaussian_kernel_f64(2.0);
         let k = (kernel.len() / 2) as isize;
-        for (w, h) in [(40usize, 30usize), (13, 9), (5, 3), (1, 7), (7, 1), (200, 180)] {
+        for (w, h) in [
+            (40usize, 30usize),
+            (13, 9),
+            (5, 3),
+            (1, 7),
+            (7, 1),
+            (200, 180),
+        ] {
             let src = random_plane(w, h, 11);
             let at = |p: &[f32], x: isize, y: isize| p[reflect(y, h) * w + reflect(x, w)];
             let xy = |i: usize| ((i % w) as isize, (i / w) as isize);
@@ -3298,7 +3305,14 @@ mod tests {
     /// with radii inside and past it.
     #[test]
     fn the_walks_are_their_plane_at_a_time_forms() {
-        for (w, h) in [(1usize, 1usize), (1, 40), (40, 1), (7, 5), (1, 40_000), (211, 397)] {
+        for (w, h) in [
+            (1usize, 1usize),
+            (1, 40),
+            (40, 1),
+            (7, 5),
+            (1, 40_000),
+            (211, 397),
+        ] {
             let mut src = random_plane(w, h, 31);
             src[0] = f32::INFINITY;
             src[w * h / 2] = f32::NEG_INFINITY;

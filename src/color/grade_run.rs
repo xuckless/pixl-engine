@@ -1990,6 +1990,7 @@ pub(crate) struct HeldRun<'a> {
 
 impl HeldRun<'_> {
     /// Measure as always, keep nothing.
+    #[cfg(test)]
     pub(crate) fn off() -> HeldRun<'static> {
         HeldRun {
             given: None,

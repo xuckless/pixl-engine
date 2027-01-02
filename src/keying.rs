@@ -105,7 +105,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::cancel::Cancel;
-use crate::clipfx::{chroma_key, luma_flow, smooth_mask};
+#[cfg(test)]
+use crate::clipfx::luma_flow;
+use crate::clipfx::{chroma_key, smooth_mask};
 use crate::error::PixlError;
 use crate::par;
 
@@ -534,7 +536,8 @@ fn check_plane_set(
 /// the previous output shifted by the dominant block-flow
 /// translation of `frames_luma[i−1] → frames_luma[i]`. An empty
 /// sequence returns an empty sequence.
-pub fn stabilise_masks(
+#[cfg(test)]
+pub(crate) fn stabilise_masks(
     frames_luma: &[Vec<f32>],
     masks: &[Vec<f32>],
     width: u32,
@@ -618,7 +621,8 @@ pub(crate) fn stabilise_masks_by(
 /// sample, border replicated) and tempers it with
 /// [`crate::clipfx::smooth_mask`] against the previous output. An
 /// empty `lumas` returns an empty sequence.
-pub fn track_mask(
+#[cfg(test)]
+pub(crate) fn track_mask(
     mask0: &[f32],
     lumas: &[Vec<f32>],
     width: u32,

@@ -1412,9 +1412,9 @@ impl<'r> Run<'r> {
         let mut brought: Vec<Option<Rect>> = vec![None; len];
         let mut inputs: Few<PlanIn> = Few::new();
         for (n, i) in order.iter().enumerate() {
-            let old = kept.as_ref().filter(|k| {
-                same[n] && wired(i, &places[n]).all(|(_, m)| ext[m] == k.ext[m])
-            });
+            let old = kept
+                .as_ref()
+                .filter(|k| same[n] && wired(i, &places[n]).all(|(_, m)| ext[m] == k.ext[m]));
             if let Some(k) = old {
                 (ext[n], brought[n]) = (k.ext[n], k.brought[n]);
                 continue;

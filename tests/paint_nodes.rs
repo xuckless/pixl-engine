@@ -815,7 +815,6 @@ fn a_kept_tile_or_tip_changes_no_sample() {
                 source: picture(file.clone()),
                 ink: TipInk::Light,
                 angle_degrees: 0.0,
-                turn: TipTurn::Fixed,
                 grain: Some(TipGrain {
                     source: picture(file),
                     ink: TipInk::Dark,

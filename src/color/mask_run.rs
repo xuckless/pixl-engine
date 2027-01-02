@@ -2513,7 +2513,10 @@ impl ShapePlan {
                     .filter_map(|(y, row)| {
                         let first = row.iter().position(|v| *v > 0.0)?;
                         let last = row.iter().rposition(|v| *v > 0.0)?;
-                        Some([(first as f64, y as f64), ((last + 1) as f64, (y + 1) as f64)])
+                        Some([
+                            (first as f64, y as f64),
+                            ((last + 1) as f64, (y + 1) as f64),
+                        ])
                     })
                     .flatten(),
                 width,
@@ -2970,7 +2973,11 @@ mod tests {
             ("feathered", mask_of(vec![soft]), true),
             ("union", two(brush, MaskMode::Add), true),
             ("difference", two(band.clone(), MaskMode::Subtract), true),
-            ("overlap", two(polygon(0.45, 0.9), MaskMode::Intersect), true),
+            (
+                "overlap",
+                two(polygon(0.45, 0.9), MaskMode::Intersect),
+                true,
+            ),
             ("edge controls", grown, true),
             ("inverted component", turned, false),
             ("inverted mask", inverted, false),

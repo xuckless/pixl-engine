@@ -1275,7 +1275,14 @@ mod tests {
             top: Extend,
             bottom: Zero,
         };
-        for (w, h) in [(1usize, 1usize), (1, 40), (40, 1), (7, 5), (1, 40_000), (211, 397)] {
+        for (w, h) in [
+            (1usize, 1usize),
+            (1, 40),
+            (40, 1),
+            (7, 5),
+            (1, 40_000),
+            (211, 397),
+        ] {
             let mut src: Vec<f32> = (0..w * h).map(|i| (i * 31 % 101) as f32 / 100.0).collect();
             src[0] = f32::INFINITY;
             src[w * h / 2] = f32::NEG_INFINITY;
@@ -1286,7 +1293,10 @@ mod tests {
                     for threads in [1, 3, 8] {
                         let mut got = src.clone();
                         feather(&mut got, w, h, r, edges, threads);
-                        let same = got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits());
+                        let same = got
+                            .iter()
+                            .zip(&want)
+                            .all(|(a, b)| a.to_bits() == b.to_bits());
                         assert!(same, "{w}x{h} r {r} {edges:?} threads {threads}");
                     }
                 }

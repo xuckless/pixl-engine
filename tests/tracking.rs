@@ -255,9 +255,33 @@ fn a_kept_search_changes_no_sample() {
     // The node, the port its mask goes in, the first render, then the one
     // that should find its searches kept.
     let rows = [
-        ("flow", between(8), None, quarters(1), between(8), quarters(3), kept(1)),
-        ("block", between(8), None, quarters(1), between(4), quarters(3), None),
-        ("stabilise", steady(3), None, quarters(8), steady(1), quarters(8), kept(2)),
+        (
+            "flow",
+            between(8),
+            None,
+            quarters(1),
+            between(8),
+            quarters(3),
+            kept(1),
+        ),
+        (
+            "block",
+            between(8),
+            None,
+            quarters(1),
+            between(4),
+            quarters(3),
+            None,
+        ),
+        (
+            "stabilise",
+            steady(3),
+            None,
+            quarters(8),
+            steady(1),
+            quarters(8),
+            kept(2),
+        ),
         (
             "transport",
             transport(0.2),
@@ -267,7 +291,15 @@ fn a_kept_search_changes_no_sample() {
             quarters(8),
             kept(2),
         ),
-        ("hold", hold(0.5), Some("masks"), quarters(8), hold(0.25), quarters(8), kept(2)),
+        (
+            "hold",
+            hold(0.5),
+            Some("masks"),
+            quarters(8),
+            hold(0.25),
+            quarters(8),
+            kept(2),
+        ),
     ];
     let mut res = Resources::empty();
     let shaken = Shaken { shifts: [0, 3, 3] };
@@ -291,7 +323,11 @@ fn a_kept_search_changes_no_sample() {
         };
         let cache = RenderCache::new(1 << 24);
         let cold = rendered(&nodes(first.clone()), 3, at, &res, Some(&cache), 1);
-        assert_eq!(cold, rendered(&nodes(first), 3, at, &res, None, 3), "{name}");
+        assert_eq!(
+            cold,
+            rendered(&nodes(first), 3, at, &res, None, 3),
+            "{name}"
+        );
         assert_eq!(cold.1, None, "{name}: nothing kept yet");
         let warm = rendered(&nodes(then.clone()), 3, later, &res, Some(&cache), 3);
         let fresh = rendered(&nodes(then), 3, later, &res, None, 1);
