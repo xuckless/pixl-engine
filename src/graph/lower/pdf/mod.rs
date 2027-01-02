@@ -13,6 +13,7 @@ mod colour;
 mod encoding;
 mod font;
 mod image;
+mod layers;
 mod ops;
 mod shading;
 
@@ -29,7 +30,9 @@ use crate::pdf::{Object, PdfFile};
 use crate::request::{Resampler, Source};
 use crate::text::FontData;
 
+pub use crate::pdf::crypt::{PdfAccess, PdfEncryption, PdfPermission};
 pub use colour::DeviceCmyk;
+pub use layers::{PdfLayer, PdfLayers};
 
 use super::LowerBuilder;
 
@@ -65,6 +68,14 @@ pub enum PageSelection {
 pub struct PdfImportRequest {
     /// The file's bytes or path.
     pub source: Source,
+    /// An encrypted file's password, the user's or the owner's; an empty one
+    /// is stated as `""`. Refused by `password` when an encrypted file has
+    /// none or a wrong one, and when another file has one. Revisions 2 to 4
+    /// read it in PDFDocEncoding; 5 and 6 as UTF-8, its first 127 bytes, with
+    /// no SASLprep.
+    pub password: Option<String>,
+    /// Which optional content groups are on.
+    pub layers: PdfLayers,
     /// `1..=1024`: colour conversions and image decodes use it.
     pub threads: u32,
     /// The largest canvas or image the import may make (`TooLarge`, checked
@@ -137,6 +148,10 @@ pub struct PdfImportReport {
     /// What concerns the file, not one page (a repaired cross reference, an
     /// Illustrator file's private data).
     pub skipped: Vec<String>,
+    /// The file's optional content groups, as this import had them.
+    pub layers: Vec<PdfLayer>,
+    /// How an encrypted file was opened; `None` for one that is not.
+    pub encryption: Option<PdfEncryption>,
     /// Pages, nodes and skip counts, in words.
     pub line: String,
 }
@@ -202,19 +217,18 @@ fn import(
             "this Illustrator file carries no PDF stream (it was saved without PDF compatibility, or is an old PostScript-based .ai): re-save it with \"Create PDF Compatible File\", or export a PDF or SVG from Illustrator; PIXL does not interpret PostScript",
         ));
     }
-    let mut file = PdfFile::open(&bytes)?;
+    let mut file = PdfFile::open_with(&bytes, request.password.as_deref())?;
     let mut doc_skipped = Vec::new();
     if file.repaired {
         doc_skipped.push("the cross-reference table was damaged: objects were found by scanning the file, which can pick an outdated revision of an object".to_string());
     }
     if illustrator {
-        doc_skipped.push("Illustrator's private data (/PieceInfo, artboards beyond the page boxes, layers as optional content) is not read: the pages are the PDF's".to_string());
+        doc_skipped.push("Illustrator's private data (/PieceInfo, artboards beyond the page boxes) is not read: the pages are the PDF's".to_string());
     }
     let pages = file.pages()?;
     let root = file.root()?;
-    if file.get_key(&root, "OCProperties")?.is_some() {
-        doc_skipped.push("optional content (/OCProperties) is not read: every layer is drawn, the ones switched off too".to_string());
-    }
+    let (layers, listed) =
+        layers::Layers::read(&mut file, &root, &request.layers, &mut doc_skipped)?;
     let wanted: Vec<u32> = match &request.pages {
         PageSelection::All => (1..=pages.len() as u32).collect(),
         PageSelection::Only(list) => {
@@ -232,9 +246,14 @@ fn import(
         stills: Vec::new(),
         fonts: Vec::new(),
         skipped: doc_skipped,
+        layers: listed,
+        encryption: file.encryption().cloned(),
         line: String::new(),
     };
-    let mut shared = ops::Shared::default();
+    let mut shared = ops::Shared {
+        layers,
+        ..Default::default()
+    };
     let mut nodes = 0usize;
     for number in wanted {
         let page = &pages[number as usize - 1];

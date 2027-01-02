@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::colour::{self, Converter, Cs, Fail};
 use super::font::{self, Code, PdfFont, Type3};
 use super::image::{self, Picture};
+use super::layers::Layers;
 use super::shading::Shading;
 use super::{Mat, PdfImportRequest, PdfOverprint, object_number};
 use crate::cancel::Cancel;
@@ -80,6 +81,8 @@ pub(super) struct Shared {
     /// Fonts written in place, by what they say.
     direct: Vec<(Dict, Rc<PdfFont>)>,
     images: HashMap<u32, Rc<ImageRef>>,
+    /// Which optional content is drawn.
+    pub layers: Layers,
 }
 
 /// What lies under a painted shape.
@@ -257,6 +260,9 @@ struct Frame {
     clip: Option<FillRule>,
     /// Outlines the text object clips by when it ends.
     text: Vec<Uid>,
+    /// The open marked content sequences, and whether each is optional content
+    /// that is off.
+    marks: Vec<bool>,
 }
 
 pub(super) struct Interp<'a> {
@@ -277,6 +283,9 @@ pub(super) struct Interp<'a> {
     forms: Vec<Arc<Stream>>,
     /// How many of them have been run.
     runs: u32,
+    /// How many open sequences are switched off: nothing is painted while it
+    /// is above 0, and all else goes on (§8.11.3.2).
+    off: usize,
     /// Tokens read, across every stream.
     ticks: usize,
     /// The patterns built into the graph being built.
@@ -353,6 +362,7 @@ impl<'a> Interp<'a> {
             counter: 0,
             forms: Vec::new(),
             runs: 0,
+            off: 0,
             ticks: 0,
             patterns: HashMap::new(),
             colours: HashMap::new(),
@@ -457,6 +467,7 @@ impl<'a> Interp<'a> {
             path: PathBuilder::default(),
             clip: None,
             text: Vec::new(),
+            marks: Vec::new(),
         };
         let mut lx = Lexer::new(content, 0);
         let mut args: Vec<Object> = Vec::new();
@@ -488,6 +499,8 @@ impl<'a> Interp<'a> {
                 }
             }
         }
+        // A sequence the stream leaves open ends with it.
+        self.off -= fr.marks.iter().filter(|off| **off).count();
         Ok(())
     }
 
@@ -514,6 +527,18 @@ impl<'a> Interp<'a> {
             // An uncoloured tile or glyph states no colour.
             "g" | "G" | "rg" | "RG" | "k" | "K" | "cs" | "CS" | "sc" | "scn" | "SC" | "SCN"
                 if gs.inked => {}
+            // A layer that is off paints nothing.
+            "Do" | "sh" if self.off > 0 => {}
+            "BMC" => fr.marks.push(false),
+            "BDC" => {
+                let off = match args {
+                    [Object::Name(tag), of] if tag == "OC" => !self.in_layer(res, of)?,
+                    _ => false,
+                };
+                self.off += usize::from(off);
+                fr.marks.push(off);
+            }
+            "EMC" => self.off -= usize::from(fr.marks.pop() == Some(true)),
             "q" => {
                 if fr.stack.len() >= MAX_Q {
                     self.note("`q` nested deeper than 256: the rest of the stream is read in the innermost state");
@@ -548,7 +573,7 @@ impl<'a> Interp<'a> {
                     gs.dash_phase = args.get(1).and_then(Object::num).unwrap_or(0.0);
                 }
             }
-            "ri" | "i" | "BMC" | "BDC" | "EMC" | "MP" | "DP" | "BX" | "EX" => {} // no pixels: rendering intent, flatness, marked content, compatibility
+            "ri" | "i" | "MP" | "DP" | "BX" | "EX" => {} // no pixels: rendering intent, flatness, marked points, compatibility
             "gs" => {
                 if let Some(Object::Name(name)) = args.first() {
                     self.ext_gstate(name, gs, res, depth)?;
@@ -743,7 +768,10 @@ impl<'a> Interp<'a> {
                 }
             }
             "BI" => {
-                if let Some(s) = self.inline_image(lx)? {
+                // Read past even where its layer is off.
+                if let Some(s) = self.inline_image(lx)?
+                    && self.off == 0
+                {
                     self.draw_image(gs, &Arc::new(s), None, res)?;
                 }
             }
@@ -760,6 +788,24 @@ impl<'a> Interp<'a> {
             Some(Object::Dict(d)) => d,
             _ => Dict::default(),
         })
+    }
+
+    /// Whether the optional content a `BDC` names is on: `of` is a name in
+    /// the resources' `/Properties`.
+    fn in_layer(&mut self, res: &Dict, of: &Object) -> Result<bool, PixlError> {
+        let oc = match of {
+            Object::Name(name) => {
+                let Some(oc) = self.sub(res, "Properties")?.get(name).cloned() else {
+                    self.note(format!(
+                        "`BDC` names {name}, which the resources do not define: it is drawn"
+                    ));
+                    return Ok(true);
+                };
+                oc
+            }
+            other => other.clone(),
+        };
+        self.shared.layers.shows(self.file, &oc)
     }
 
     /// The inline image after a `BI`, its short keys kept.
@@ -1133,7 +1179,7 @@ impl<'a> Interp<'a> {
             fill_rule,
             ..path.clone()
         });
-        if fill.is_some() || stroke {
+        if (fill.is_some() || stroke) && self.off == 0 {
             self.count_paint()?;
             let g = self.geometry(path.clone());
             if fill.is_some() {
@@ -1483,7 +1529,10 @@ impl<'a> Interp<'a> {
         let outer = std::mem::replace(&mut self.b, LowerBuilder::new(ns));
         let (top, masks) = (self.top.take(), std::mem::take(&mut self.masks));
         let patterns = std::mem::take(&mut self.patterns);
+        // A mask or a pattern set inside a layer that is off is still whole.
+        let off = std::mem::take(&mut self.off);
         let drawn = draw(self);
+        self.off = off;
         let inner = std::mem::replace(&mut self.b, outer);
         let own = std::mem::replace(&mut self.top, top);
         self.masks = masks;
@@ -1656,6 +1705,11 @@ impl<'a> Interp<'a> {
             self.note(format!("the XObject {name} is not a stream"));
             return Ok(());
         };
+        if let Some(oc) = s.dict.get("OC")
+            && !self.shared.layers.shows(self.file, oc)?
+        {
+            return Ok(());
+        }
         match self
             .file
             .get_key(&s.dict, "Subtype")?
@@ -1960,20 +2014,26 @@ impl<'a> Interp<'a> {
             }
         }
         gs.text.tm = tm;
+        // In a layer that is off the pen still moves and text still clips.
+        let paints = self.off == 0;
         if let Some(own) = font.type3() {
-            return self.show_streams(gs, own, &codes, &places, res, depth);
+            return if paints {
+                self.show_streams(gs, own, &codes, &places, res, depth)
+            } else {
+                Ok(())
+            };
         }
-        if t.mode == 3 || codes.is_empty() || font.why_not().is_some() {
+        if t.mode == 3 || codes.is_empty() || font.why_not().is_some() || (!paints && t.mode < 4) {
             return Ok(());
         }
         self.count_paint()?;
         let Some(outline) = self.outline(&font, &codes, &places)? else {
             return Ok(());
         };
-        if matches!(t.mode, 0 | 2 | 4 | 6) {
+        if paints && matches!(t.mode, 0 | 2 | 4 | 6) {
             self.fill(gs, outline)?;
         }
-        if matches!(t.mode, 1 | 2 | 5 | 6) {
+        if paints && matches!(t.mode, 1 | 2 | 5 | 6) {
             self.stroke_geometry(gs, outline, None)?;
         }
         if t.mode >= 4 {

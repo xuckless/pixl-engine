@@ -881,7 +881,13 @@ fn pdf_reply(done: PdfImportReport) -> Answer {
     for (key, font) in done.fonts {
         reply.hold(format!("fonts/{key}"), Object::Font(font));
     }
-    reply.json = json!({ "pages": pages, "skipped": done.skipped, "line": done.line });
+    reply.json = json!({
+        "pages": pages,
+        "skipped": done.skipped,
+        "layers": to_json(&done.layers)?,
+        "encryption": to_json(&done.encryption)?,
+        "line": done.line,
+    });
     Ok(reply)
 }
 

@@ -8,7 +8,7 @@ use super::*;
 
 use pixl_engine::graph::lower::layered_files::graph_from_psd;
 use pixl_engine::graph::lower::pdf::{
-    DeviceCmyk, PageBox, PageSelection, PdfImportRequest, PdfOverprint, graph_from_pdf,
+    DeviceCmyk, PageBox, PageSelection, PdfImportRequest, PdfLayers, PdfOverprint, graph_from_pdf,
 };
 use pixl_engine::graph::nodes::pipeline::SourceColour;
 use pixl_engine::{
@@ -62,6 +62,8 @@ impl File {
             } => {
                 let request = PdfImportRequest {
                     source: Source::Bytes(bytes.clone()),
+                    password: None,
+                    layers: PdfLayers::FileDefault,
                     threads,
                     limits: None,
                     cancel: None,
