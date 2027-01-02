@@ -54,6 +54,8 @@ pub(crate) mod shape;
 mod spatial;
 pub mod spec;
 pub mod texture;
+#[cfg(feature = "gpu")]
+pub mod view;
 
 #[cfg(test)]
 pub(crate) use plan::plan_grade_held;

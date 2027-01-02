@@ -4,6 +4,10 @@
 
 ### New
 
+* **A window of its own.** `GpuView` owns a host's view in the window's pixels:
+  each frame only what a scroll or an edit changed is rendered and written, a
+  scroll shifting the rest inside the card, and no float picture of the window
+  is made or kept for a part. The same bits as a whole render.
 * **A RAW develop is quicker on many cores.** Each thread takes a band of rows
   through every step by itself, in place of every step being shared out and
   joined band after band. The same bits; more memory in flight, one band a

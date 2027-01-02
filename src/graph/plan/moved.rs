@@ -2,15 +2,17 @@
 //! of it. What both show is copied there and only the rest is rendered, which
 //! the region contract makes the same bits as the whole: of a scroll the strips
 //! the new view shows beside the last, of an edit the rectangle outside which
-//! the two are the same ([`super::changed`]).
+//! the two are the same ([`super::changed`]). A `GpuView` keeps the view
+//! itself, as a texture of the window's pixels, and is told here what to draw
+//! of it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::changed::{Side, carried};
-use super::{At, Run, part_or_pixel};
+use super::changed::{NOTHING, Side, carried};
+use super::{At, Done, Run, part_or_pixel};
 use crate::error::PixlError;
 use crate::gpu::GpuSession;
 use crate::gpu::exec::{Resident, Slot, moved};
@@ -45,6 +47,96 @@ pub(super) struct Last {
     pub(super) when: (Time, RenderSpan, Rational),
 }
 
+/// Whose view of its picture a render starts from and leaves.
+pub(crate) enum Viewing<'h> {
+    /// The cache's.
+    Cache,
+    /// Nobody's: the render is a strip of a picture, and the picture is not kept.
+    Strip,
+    /// A `GpuView`'s: the parts of its window that differ are rendered, and
+    /// the picture is not kept.
+    Host(&'h mut Host),
+}
+
+/// A `GpuView`'s side of a render, whose `roi` is its window.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) struct Host {
+    /// In: what the view shows. Out: what it shows once the parts are laid;
+    /// `None` where nothing can be compared with it.
+    pub(crate) held: Option<Held>,
+    /// Whether the signal's noise is of the corner of what is written.
+    pub(crate) dithers: bool,
+    /// Out: what of the window the render made.
+    pub(crate) drawn: Redrawn,
+}
+
+/// What a `GpuView` shows: its picture's plan, and its window.
+pub(crate) struct Held {
+    pub(super) view: Arc<View>,
+    pub(crate) window: Rect,
+}
+
+/// What a `GpuView` drew of its window, in canvas pixels.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub enum Redrawn {
+    /// Nothing differs: the picture held is shown again.
+    Same,
+    /// Another corner: what both windows show is copied, then these are drawn.
+    Moved {
+        /// What the new window shows beside the last.
+        strips: Vec<Rect>,
+        /// Where what both show differs, if it does.
+        changed: Option<Rect>,
+    },
+    /// The same window, drawn where the two pictures differ.
+    Changed(Rect),
+    /// All of the window.
+    Whole,
+}
+
+impl Redrawn {
+    /// The rectangles of `window` it draws; none overlaps another.
+    pub(crate) fn parts(&self, window: Rect) -> Vec<Rect> {
+        match self {
+            Redrawn::Same => Vec::new(),
+            Redrawn::Moved { strips, changed } => strips.iter().chain(changed).copied().collect(),
+            Redrawn::Changed(rect) => vec![*rect],
+            Redrawn::Whole => vec![window],
+        }
+    }
+}
+
+impl Held {
+    /// What a view that shows `was` draws to show this: all of it where the
+    /// two cannot be compared, or differ in more than half of the window.
+    pub(super) fn since(
+        &self,
+        was: &Held,
+        req: &RenderRequest,
+        carry: impl FnMut(usize, usize, Rect) -> Rect,
+    ) -> Redrawn {
+        let (window, shown) = (self.window, was.window);
+        let (Some(strips), Some(differs)) = (
+            beside(shown, window),
+            self.view.differs(&was.view, req, carry),
+        ) else {
+            return Redrawn::Whole;
+        };
+        let changed = differs.intersect(shown.intersect(window));
+        let strips: Vec<Rect> = strips.into_iter().filter(|s| !s.is_empty()).collect();
+        let drawn = strips.iter().map(|s| s.pixels()).sum::<usize>() + changed.pixels();
+        if drawn * 2 > window.pixels() {
+            return Redrawn::Whole;
+        }
+        let changed = Some(changed).filter(|c| !c.is_empty());
+        match (window == shown, changed) {
+            (true, None) => Redrawn::Same,
+            (true, Some(rect)) => Redrawn::Changed(rect),
+            (false, changed) => Redrawn::Moved { strips, changed },
+        }
+    }
+}
+
 /// What a picture starts from.
 pub(super) struct Start {
     held: Resident,
@@ -64,6 +156,20 @@ enum Made {
     But(Rect),
 }
 
+/// What of `outer` lies above, below, left and right of `inner`, which is a
+/// part of it or empty.
+pub(crate) fn around(outer: Rect, inner: Rect) -> [Rect; 4] {
+    if inner.is_empty() {
+        return [outer, NOTHING, NOTHING, NOTHING];
+    }
+    [
+        Rect::span(outer.x, outer.y, outer.right(), inner.y),
+        Rect::span(outer.x, inner.bottom(), outer.right(), outer.bottom()),
+        Rect::span(outer.x, inner.y, inner.x, inner.bottom()),
+        Rect::span(inner.right(), inner.y, outer.right(), inner.bottom()),
+    ]
+}
+
 /// What `asked` shows beside `held`, where that covers at least half of it and
 /// leaves at most two strips.
 fn beside(held: Rect, asked: Rect) -> Option<[Rect; 4]> {
@@ -71,18 +177,32 @@ fn beside(held: Rect, asked: Rect) -> Option<[Rect; 4]> {
     if both.is_empty() || both.pixels() * 2 < asked.pixels() {
         return None;
     }
-    let shown = [
-        Rect::span(asked.x, asked.y, asked.right(), both.y),
-        Rect::span(asked.x, both.bottom(), asked.right(), asked.bottom()),
-        Rect::span(asked.x, both.y, both.x, both.bottom()),
-        Rect::span(both.right(), both.y, asked.right(), both.bottom()),
-    ];
+    let shown = around(asked, both);
     (shown.iter().filter(|s| !s.is_empty()).count() <= 2).then_some(shown)
 }
 
 impl View {
     fn held(&self, cache: &RenderCache) -> Option<Arc<View>> {
         cache.state(&self.at)?.downcast::<View>().ok()
+    }
+
+    /// Where this picture can differ from `was`'s, in canvas pixels; `None`:
+    /// anywhere. `carry` is [`carried`]'s, over this render's plan.
+    fn differs(
+        &self,
+        was: &View,
+        req: &RenderRequest,
+        carry: impl FnMut(usize, usize, Rect) -> Rect,
+    ) -> Option<Rect> {
+        if self.of == was.of {
+            return Some(NOTHING);
+        }
+        let (now, then) = (self.last.as_ref()?, was.last.as_ref()?);
+        (now.when == then.when).then(|| {
+            let roots = (now.root, then.root);
+            let differs = &mut HashMap::new();
+            carried(&now.side, &then.side, roots, req, differs, carry)
+        })
     }
 
     /// The last view, where it lies on `session` and this one can start from
@@ -109,13 +229,10 @@ impl View {
         let made = if last.of == self.of {
             Made::Beside(beside(held.shape.rect, asked)?)
         } else {
-            let (now, then) = (self.last.as_ref()?, last.last.as_ref()?);
-            if now.when != then.when || held.shape.rect != asked {
+            if held.shape.rect != asked {
                 return None;
             }
-            let roots = (now.root, then.root);
-            let differs = &mut HashMap::new();
-            let rect = carried(&now.side, &then.side, roots, req, differs, carry).intersect(asked);
+            let rect = self.differs(&last, req, carry)?.intersect(asked);
             if rect.pixels() * 2 > asked.pixels() {
                 return None;
             }
@@ -144,6 +261,40 @@ impl View {
 }
 
 impl Run<'_> {
+    /// Each of `parts` of the targets' one picture rendered as a region of its
+    /// own, left on the device; an empty one is passed over.
+    pub(super) fn strips(
+        &mut self,
+        targets: &[At],
+        kept: &[bool],
+        parts: &[Rect],
+    ) -> Result<Vec<(Resident, ParityClass)>, PixlError> {
+        // The instances are built: a strip takes them as they are, and the
+        // plan of what was asked stays for the next render's.
+        self.before = None;
+        let shape = self.shape.clone();
+        let was = std::mem::replace(&mut self.viewing, Viewing::Strip);
+        let strips = parts
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|&strip| {
+                let made = self.render_done(targets, Some(strip), kept)?.pop();
+                match made.map(|d: Done| (d.slot, d.said.parity)) {
+                    Some((Slot::Device(r) | Slot::Both(_, r), parity)) if r.shape.rect == strip => {
+                        Ok((r, parity))
+                    }
+                    _ => Err(PixlError::invariant("moved", "a strip was not made")),
+                }
+            })
+            .collect::<Result<Vec<(Resident, ParityClass)>, PixlError>>();
+        self.viewing = was;
+        self.shape = shape;
+        self.region = self.req.roi.map(|_| RegionReport {
+            inexact: Vec::new(),
+        });
+        strips
+    }
+
     /// Node `uid`'s picture on `asked` from `start`: each part rendered as a
     /// region of its own, then all put together. The report has the node once,
     /// saying what was made.
@@ -166,31 +317,9 @@ impl Run<'_> {
             Made::Beside(shown) => shown,
             Made::But(rect) => std::slice::from_ref(rect),
         };
-        // The instances are built: a strip takes them as they are, and the
-        // plan of what was asked stays for the next render's.
-        self.before = None;
-        let shape = self.shape.clone();
         let mark = self.reports.len();
-        self.moving = true;
-        let strips = parts
-            .iter()
-            .filter(|s| !s.is_empty())
-            .map(|&strip| {
-                let made = self.render_done(targets, Some(strip), kept)?.pop();
-                match made.map(|d| (d.slot, d.said.parity)) {
-                    Some((Slot::Device(r) | Slot::Both(_, r), parity)) if r.shape.rect == strip => {
-                        Ok((r, parity))
-                    }
-                    _ => Err(PixlError::invariant("moved", "a strip was not made")),
-                }
-            })
-            .collect::<Result<Vec<(Resident, ParityClass)>, PixlError>>();
-        self.moving = false;
-        let (strips, parities): (Vec<Resident>, Vec<ParityClass>) = strips?.into_iter().unzip();
-        self.shape = shape;
-        self.region = self.req.roi.map(|_| RegionReport {
-            inexact: Vec::new(),
-        });
+        let strips = self.strips(targets, kept, parts)?;
+        let (strips, parities): (Vec<Resident>, Vec<ParityClass>) = strips.into_iter().unzip();
         let parity = parities.into_iter().fold(said.parity, ParityClass::max);
         // An edit takes the last view's buffer where the host has let it go: an
         // undo is then one more edit. A scroll cannot, and `View::leave` drops

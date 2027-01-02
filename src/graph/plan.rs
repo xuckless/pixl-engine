@@ -19,6 +19,10 @@ mod changed;
 mod measured;
 mod moved;
 
+pub use moved::Redrawn;
+#[cfg_attr(not(feature = "gpu"), allow(unused_imports))]
+pub(crate) use moved::{Held, Host, Viewing, around};
+
 pub use changed::changed_rect;
 
 use super::cache::{Filing, Keys, Said, Verdict};
@@ -508,8 +512,8 @@ pub(crate) struct Run<'r> {
     transfers: Vec<Transfer>,
     /// Set by the walk that has a `roi`, which is the render's own.
     region: Option<RegionReport>,
-    /// Set while the walks make the strips of a moved picture.
-    moving: bool,
+    /// Whose view of the picture the render starts from and leaves.
+    pub(crate) viewing: Viewing<'r>,
     /// Whether the host has waited on the card for something a render of this
     /// run read, a driver's own among them.
     waited: bool,
@@ -771,7 +775,7 @@ impl<'r> Run<'r> {
             reports: Vec::new(),
             transfers: Vec::new(),
             region: None,
-            moving: false,
+            viewing: Viewing::Cache,
             waited: false,
             late: None,
         })
@@ -2066,7 +2070,7 @@ impl<'r> Run<'r> {
         // last view (`moved`), and this one is left for the next.
         // An edit of it does too, by this render's plan kept beside it.
         let view = match (cache, target, wanted.as_slice(), kept) {
-            (Some(_), Some(t), &[n], &[true]) if !self.moving => {
+            (Some(_), Some(t), &[n], &[true]) if !matches!(self.viewing, Viewing::Strip) => {
                 let exact = order.iter().zip(&stood).all(|(i, s)| {
                     i.op.exact() && s.pinned.is_none() && [0, t.session.id].contains(&s.device_id)
                 });
@@ -2098,7 +2102,52 @@ impl<'r> Run<'r> {
             }
             _ => None,
         };
-        if let (Some((view, n, t)), Some(c)) = (&view, cache)
+        // A host's view: what of its window differs from what it shows is
+        // rendered, part by part; all of it goes on as any render does.
+        if let Viewing::Host(host) = &mut self.viewing
+            && !kept.is_empty()
+        {
+            let next = view.as_ref().zip(req.roi).map(|((view, ..), window)| Held {
+                view: view.clone(),
+                window,
+            });
+            let was = std::mem::replace(&mut host.held, next);
+            let drawn = match (&was, &host.held) {
+                (Some(was), Some(next)) => next.since(was, req, |k, port, dirt| {
+                    changed::spread(&order[k], &known[k], ext[k], req, port, dirt)
+                }),
+                (None, _) | (_, None) => Redrawn::Whole,
+            };
+            host.drawn = match drawn {
+                Redrawn::Same => Redrawn::Same,
+                // Noise is of the corner of what is written: no part alike.
+                _ if host.dithers => Redrawn::Whole,
+                drawn => drawn,
+            };
+            if let (Some((view, n, _)), Some(window)) = (&view, req.roi)
+                && let Some(asked) = rect[*n]
+                && (host.drawn != Redrawn::Whole || asked.is_empty())
+            {
+                let parts = host.drawn.parts(window).into_iter();
+                let parts: Vec<Rect> = parts.map(|p| p.intersect(asked)).collect();
+                let made = self.strips(targets, kept, &parts)?;
+                return Ok(made
+                    .into_iter()
+                    .map(|(r, parity)| Done {
+                        slot: Slot::Device(r),
+                        key: view.output,
+                        varies: stood[*n].varies,
+                        scales: stood[*n].scales,
+                        said: Said {
+                            detail: None,
+                            parity,
+                        },
+                    })
+                    .collect());
+            }
+        }
+        if matches!(self.viewing, Viewing::Cache)
+            && let (Some((view, n, t)), Some(c)) = (&view, cache)
             && hits[*n].is_none()
             && let Some(asked) = rect[*n]
             && let Some(start) = view.start(c, &t.session, asked, req, |k, port, dirt| {
@@ -2843,8 +2892,14 @@ impl<'r> Run<'r> {
                     // A step of a pass is no value to keep, nor a stamp, nor
                     // what is not made.
                     let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
-                    // Nor is a strip of a moved picture.
-                    keep &= !(self.moving && wanted.contains(&n));
+                    // Nor is a strip of a moved picture, nor a host's view,
+                    // which keeps it itself; a driver's value is.
+                    let unkept = match self.viewing {
+                        Viewing::Cache => false,
+                        Viewing::Strip => true,
+                        Viewing::Host(_) => !kept.is_empty(),
+                    };
+                    keep &= !(unkept && wanted.contains(&n));
                     // The source's picture at its own size, made here to keep.
                     let mut made_full = None;
                     let slot = match (device, exec.as_mut()) {
@@ -3364,10 +3419,12 @@ impl<'r> Run<'r> {
             // checked late; it is where nothing else holds it to the card. The
             // strips of a moved picture are small, and it is kept as checked.
             let asked_late = !kept.is_empty()
-                && !self.moving
+                && !matches!(self.viewing, Viewing::Strip)
                 && target.is_some_and(|t| t.fast.contains(&FastPath::CheckLate));
             let held_back = asked_late.then(|| {
-                if !out.iter().all(|d| matches!(d.slot, Slot::Device(_))) {
+                if matches!(self.viewing, Viewing::Host(_)) {
+                    Some("a view's frame is checked as it is drawn")
+                } else if !out.iter().all(|d| matches!(d.slot, Slot::Device(_))) {
                     Some("an output is read back")
                 } else if self.waited {
                     Some("the host read from the card to plan it")
@@ -3410,7 +3467,9 @@ impl<'r> Run<'r> {
             self.transfers.append(&mut x.transfers);
         }
         // Past the checks: the next view may start from this one.
-        if let (Some((view, ..)), Some(c)) = (view, cache) {
+        if matches!(self.viewing, Viewing::Cache)
+            && let (Some((view, ..)), Some(c)) = (view, cache)
+        {
             view.leave(c);
         }
         Ok(out)

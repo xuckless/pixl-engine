@@ -1810,6 +1810,33 @@ placement, a node that measures what it sees, a pinned node) is the whole.
 The host renders `after` with that `roi` and `write_at`s it over the last
 frame.
 
+**A host's view** (`gpu/view.rs`). A `GpuView` owns one window's picture in
+the window's own pixels: `GpuView::new(session, spec, signal)` and
+`show(request, to)`, `request.roi` being the window (the texture's size, its
+corner the canvas pixel at texel (0, 0)), one picture left on the device. `to`
+then holds the bits of `render` of all of `roi` written by `write_at` into an
+empty texture. It compares the request with the last one's plan, which it kept
+and does not plan again, and `Shown::drawn` says what it did: `Same` (nothing
+differs: the held picture is copied to `to`), `Moved` (another corner: what
+both windows show is copied inside the card, and at most two strips rendered,
+with the one rectangle where what both show differs), `Changed` (that
+rectangle alone) or `Whole`. It is `Whole` where what is to be drawn is more
+than half of the window; where the two cannot be compared (another scale, time
+or span, another cache, a node that is not exact, a pinned node, a fast path,
+for an edit a plan past `EDIT_NODES`); and for a dithered signal into bytes
+unless nothing differs, the noise being of the corner of the picture written
+and not of the canvas. Texels the picture does not reach are zero.
+
+No picture of the window is made or kept in floats where a part of it is drawn:
+the view holds one texture of the window's format (a second from the first
+scroll, a texture not being copied onto itself), where a rendered view is kept
+as 12 bytes a pixel, 16 with alpha. A whole frame still renders the window in
+floats, and lets it go. Pictures the cache keeps under a changed layer are
+kept as ever. A call that fails leaves `to` as it was and the next draws all.
+A view states its cache from one frame to the next; without one it names
+resources itself and keeps no value. `FastPath::CheckLate` does not run late
+in a view.
+
 **The session:**
 a `GpuSession` is the caller's, opened once from `GpuSpec { backend,
 adapter }`. Opening compiles no kernel: a render compiles those it is the first

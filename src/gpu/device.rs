@@ -2397,6 +2397,66 @@ pub(crate) fn copy_texture(
             .queue
             .write_buffer(buffer, 0, bytemuck::cast_slice(&words));
     }
+    copied(
+        session,
+        hand_back.map(|state| (texture, state)),
+        |encoder| match way {
+            TextureCopy::OutOfTexture => encoder.copy_texture_to_buffer(part, lines, size),
+            TextureCopy::IntoTexture => encoder.copy_buffer_to_texture(lines, part, size),
+        },
+    )?;
+    if let (TextureCopy::OutOfTexture, Some(m)) = (way, &session.dev.mirror) {
+        let encoder = session
+            .dev
+            .device
+            .create_command_encoder(&Default::default());
+        let words = submit::<u32>(session, encoder, &lines_words, None, &ONE)?
+            .1
+            .pop()
+            .unwrap_or_default();
+        let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
+        pipe.write(buffer, 0, bytemuck::cast_slice(&words))?;
+    }
+    Ok(())
+}
+
+/// The `size` texels of `from` at `from_at` copied into `to` at `to_at`, on the
+/// device, as [`copy_texture`] orders a copy into `to`. The two are distinct.
+pub(crate) fn copy_between(
+    session: &GpuSession,
+    (from, from_at): (&wgpu::Texture, [u32; 2]),
+    (to, hand_back, to_at): (&wgpu::Texture, Option<wgpu::wgt::TextureUses>, [u32; 2]),
+    size: [u32; 2],
+) -> Result<(), PixlError> {
+    fn part(texture: &wgpu::Texture, at: [u32; 2]) -> wgpu::TexelCopyTextureInfo<'_> {
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: at[0],
+                y: at[1],
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        }
+    }
+    let size = wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: 1,
+    };
+    copied(session, hand_back.map(|state| (to, state)), |encoder| {
+        encoder.copy_texture_to_texture(part(from, from_at), part(to, to_at), size);
+    })
+}
+
+/// One copy into or out of a caller's texture, recorded by `record` and
+/// submitted; `hand_back` and the bound are [`copy_texture`]'s.
+fn copied(
+    session: &GpuSession,
+    hand_back: Option<(&wgpu::Texture, wgpu::wgt::TextureUses)>,
+    record: impl FnOnce(&mut wgpu::CommandEncoder),
+) -> Result<(), PixlError> {
     // Held across the submit, so the bound holds for writers side by side.
     let mut unfinished = hand_back
         .is_none()
@@ -2409,11 +2469,8 @@ pub(crate) fn copy_texture(
             .dev
             .device
             .create_command_encoder(&Default::default());
-        match way {
-            TextureCopy::OutOfTexture => encoder.copy_texture_to_buffer(part, lines, size),
-            TextureCopy::IntoTexture => encoder.copy_buffer_to_texture(lines, part, size),
-        }
-        if let Some(state) = hand_back {
+        record(&mut encoder);
+        if let Some((texture, state)) = hand_back {
             encoder.transition_resources(
                 std::iter::empty(),
                 std::iter::once(wgpu::wgt::TextureTransition {
@@ -2431,19 +2488,6 @@ pub(crate) fn copy_texture(
     })?;
     if let (Some(c), Some(index)) = (&mut unfinished, index) {
         c.sent(index);
-    }
-    drop(unfinished);
-    if let (TextureCopy::OutOfTexture, Some(m)) = (way, &session.dev.mirror) {
-        let encoder = session
-            .dev
-            .device
-            .create_command_encoder(&Default::default());
-        let words = submit::<u32>(session, encoder, &lines_words, None, &ONE)?
-            .1
-            .pop()
-            .unwrap_or_default();
-        let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
-        pipe.write(buffer, 0, bytemuck::cast_slice(&words))?;
     }
     Ok(())
 }

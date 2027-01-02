@@ -10784,3 +10784,333 @@ fn a_render_the_host_reads_is_not_checked_late() {
     );
     assert_eq!(s.checks_out(), 0);
 }
+
+/// A `GpuView` shows the very bits of the whole window rendered and written
+/// into an empty texture, frame after frame, and says what of it was drawn: a
+/// part where it was scrolled or edited, all of it where nothing can be
+/// compared.
+#[test]
+fn a_view_shows_what_a_whole_render_shows() {
+    use pixl_engine::graph::Redrawn;
+    use pixl_engine::graph::nodes::boxes::{BoxShape, Boxes};
+    use pixl_engine::graph::nodes::shapes::{Shape, Shapes};
+    let Some((device, queue)) = host_device(wgpu::Limits::default()) else {
+        return;
+    };
+    let s = GpuSession::on_device(&device, &queue).expect("a session");
+    let placed = picture(4, 0.4);
+    let font = Arc::new(
+        FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font"),
+    );
+    let square = |x: f32, y: f32| {
+        let corners = [[x, y], [x + 9.0, y], [x + 9.0, y + 9.0], [x, y + 9.0]];
+        let knots = corners.map(|[x, y]| Knot {
+            anchor: [x, y],
+            in_ctrl: [x, y],
+            out_ctrl: [x, y],
+        });
+        Shape {
+            path: VectorPath {
+                subpaths: vec![Subpath {
+                    closed: true,
+                    knots: knots.to_vec(),
+                    op: PathOp::Combine,
+                }],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+            fill: Some(VectorPaint::Solid([0.9, 0.6, 0.1])),
+            stroke: None,
+            opacity: 0.9,
+        }
+    };
+    // A ground, cards, shapes, a line of text and a picture placed; `red` is
+    // the first card's, `knot` where the first shape's first knot is dragged.
+    let page = |red: f32, knot: f32| {
+        let solid = NodeKind::Solid(solid::Solid {
+            rect: Rect::new(0, 0, PW, PH),
+            rgb: [0.2, 0.3, 0.4],
+            alpha: 0.75,
+            colour: sdr(),
+        });
+        let boxes = NodeKind::Boxes(Boxes {
+            width: PW,
+            height: PH,
+            boxes: (0..4)
+                .map(|k| BoxShape {
+                    rect: [4.5 + 22.0 * f64::from(k), 3.25 + 11.0 * f64::from(k), 14.0, 9.0],
+                    radii: [3.0; 4],
+                    fill: Some([if k == 0 { red } else { 0.2 }, 0.1, 0.3, 0.8]),
+                    border: None,
+                    shadow: None,
+                })
+                .collect(),
+        });
+        let shapes = NodeKind::Shapes(Shapes {
+            width: PW,
+            height: PH,
+            shapes: [square(16.0, 18.0), square(60.0, 22.0)]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        });
+        let run = NodeKind::GlyphRun(glyph_run::GlyphRun {
+            glyphs: (0..10)
+                .map(|k| glyph_run::RunGlyph {
+                    font: "colour".into(),
+                    glyph_id: 1 + k % 2,
+                    origin: [3.3 + 8.5 * k as f32, 14.4 + 4.5 * k as f32],
+                    size_px: 11.0,
+                    rotation_radians: 0.0,
+                })
+                .collect(),
+        });
+        let fill = NodeKind::VectorFill(vector_fill::VectorFill {
+            canvas: [PW, PH],
+            paint: VectorPaint::Solid([0.9, 0.6, 0.1]),
+        });
+        let source = NodeKind::PixelSource(PixelSource {
+            key: "a".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::Straight,
+        });
+        let transform = NodeKind::Transform3(transform3::Transform3 {
+            translate: [30.25, 20.5, 0.0],
+            rotate: [0.0, 0.0, 9.0],
+            scale: [0.5, 0.5, 1.0],
+            anchor: [0.0; 3],
+        });
+        let place = NodeKind::Place(place::Place {
+            resampler: Resampler::Bilinear,
+        });
+        let lay = |id, under, over| {
+            let kind = NodeKind::Composite(composite::Composite {
+                blend: Blend::NORMAL,
+                opacity: 0.8,
+            });
+            node(id, kind, &[("under", under), ("over", over)])
+        };
+        let outlines = NodeKind::GlyphOutlines(glyph_outlines::GlyphOutlines {});
+        let drawn = graph(
+            vec![
+                node(1, solid, &[]),
+                node(2, boxes, &[("under", 1)]),
+                node(3, shapes, &[("under", 2)]),
+                node(4, run, &[]),
+                node(5, outlines, &[("glyphs", 4)]),
+                node(6, fill, &[("geometry", 5)]),
+                lay(7, 3, 6),
+                node(8, source, &[]),
+                node(10, transform, &[]),
+                node(11, place, &[("image", 8), ("transform", 10)]),
+                lay(9, 7, 11),
+            ],
+            9,
+        );
+        let edit = pixl_engine::graph::Edit::SetParam {
+            uid: Uid(3),
+            path: "/shapes/0/path/subpaths/0/knots/0/anchor".into(),
+            value: serde_json::json!([knot, 18.0]),
+        };
+        pixl_engine::graph::apply_edits(&drawn, &[edit])
+            .expect("applied")
+            .0
+    };
+    let on = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: vec!["out".into()],
+        fast: Vec::new(),
+    });
+    let request = |red: f32, knot: f32, roi: Rect, scale: i64, cache: &Arc<RenderCache>| {
+        let mut req = request_at(page(red, knot), on.clone(), Time::ZERO);
+        req.roi = Some(roi);
+        req.scale = Rational { num: scale, den: 1 };
+        req.cache = Some(cache.clone());
+        req.resources.pixels.insert("a".into(), placed.clone());
+        req.resources.fonts.insert("colour".into(), font.clone());
+        req
+    };
+    let (width, height) = (40u32, 24u32);
+    let spec = |sample| GpuTextureSpec {
+        width,
+        height,
+        sample,
+    };
+    let made = |format| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let held = GpuTexture::of_wgpu(s.clone(), texture.clone()).expect("the host's");
+        (held, texture)
+    };
+    let read = |texture: &wgpu::Texture| -> Vec<u8> {
+        let row = (width * texture.format().block_copy_size(None).expect("colour"))
+            .next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| {
+            r.expect("mapped");
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("waited");
+        buffer.slice(..).get_mapped_range().expect("read").to_vec()
+    };
+    // The window rendered whole with no cache, into a new texture.
+    let whole = |mut req: RenderRequest, format, sample: GpuTexel, signal: &TextureSignal| {
+        req.cache = None;
+        let roi = req.roi.expect("a window");
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(image) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let (held, texture) = made(format);
+        assert_eq!(held.spec(), spec(sample));
+        held.write_at(image, [roi.x, roi.y], signal)
+            .expect("written");
+        read(&texture)
+    };
+    let tag = |drawn: &Redrawn| match drawn {
+        Redrawn::Same => "same",
+        Redrawn::Moved { changed: None, .. } => "moved",
+        Redrawn::Moved { .. } => "moved and changed",
+        Redrawn::Changed(_) => "changed",
+        Redrawn::Whole => "whole",
+    };
+    let screen = |x, y| Rect::new(x, y, width, height);
+    // What is drawn with no noise, and what is with it.
+    let views = [
+        (0.8, 16.0, screen(8, 8), 1, "whole", "whole"),
+        (0.8, 16.0, screen(8, 8), 1, "same", "same"),
+        (0.8, 16.0, screen(8, 15), 1, "moved", "whole"),
+        (0.8, 16.0, screen(8, 8), 1, "moved", "whole"),
+        (0.8, 16.0, screen(13, 8), 1, "moved", "whole"),
+        (0.8, 16.0, screen(10, 6), 1, "moved", "whole"),
+        // Past a screen.
+        (0.8, 16.0, screen(57, 37), 1, "whole", "whole"),
+        // Past the canvas's corner: what the picture does not reach is clear.
+        (0.8, 16.0, screen(65, 44), 1, "moved", "whole"),
+        (0.8, 16.0, screen(0, 0), 1, "whole", "whole"),
+        // A card lit, a shape dragged, then a scroll and an edit at once.
+        (0.3, 16.0, screen(0, 0), 1, "changed", "whole"),
+        (0.3, 12.0, screen(0, 0), 1, "changed", "whole"),
+        (0.6, 12.0, screen(0, 3), 1, "moved and changed", "whole"),
+        // Zoomed.
+        (0.6, 12.0, screen(0, 3), 2, "whole", "whole"),
+    ];
+    let shown: OutputSignal = serde_json::from_value(serde_json::json!({"Sdr": {
+        "space": "Srgb",
+        "intent": "RelativeColorimetric",
+        "black_point_compensation": false,
+        "gamut": "Clip",
+    }}))
+    .expect("a signal");
+    let dithered = TextureSignal::Display {
+        signal: shown,
+        dither: Dither::TriangularNoise { seed: 7 },
+    };
+    for (format, sample, signal, noisy) in [
+        (
+            wgpu::TextureFormat::Rgba32Float,
+            GpuTexel::F32,
+            TextureSignal::Working,
+            false,
+        ),
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            GpuTexel::Bgra8,
+            dithered,
+            true,
+        ),
+    ] {
+        let cache = RenderCache::new(1 << 26);
+        let mut view = GpuView::new(s.clone(), spec(sample), signal.clone()).expect("a view");
+        let (to, texture) = made(format);
+        for (k, (red, knot, roi, scale, plain, with_noise)) in views.into_iter().enumerate() {
+            let req = request(red, knot, roi, scale, &cache);
+            let got = view.show(&req, &to).expect("shown");
+            let want = if noisy { with_noise } else { plain };
+            assert_eq!(tag(&got.drawn), want, "{format:?} view {k}");
+            assert!(
+                read(&texture) == whole(req, format, sample, &signal),
+                "{format:?} view {k}"
+            );
+        }
+        // A render that fails leaves the texture as it was, and the next
+        // frame is drawn whole.
+        let before = read(&texture);
+        let mut cancelled = request(0.9, 12.0, screen(0, 3), 2, &cache);
+        let token = CancelToken::new();
+        token.cancel();
+        cancelled.cancel = Some(token);
+        assert!(view.show(&cancelled, &to).is_err());
+        assert!(read(&texture) == before, "{format:?}: half drawn");
+        let req = request(0.9, 12.0, screen(0, 3), 2, &cache);
+        assert_eq!(view.show(&req, &to).expect("shown").drawn, Redrawn::Whole);
+        assert!(read(&texture) == whole(req, format, sample, &signal));
+    }
+    let cache = RenderCache::new(1 << 26);
+    let mut view =
+        GpuView::new(s.clone(), spec(GpuTexel::F32), TextureSignal::Working).expect("a view");
+    let (to, _) = made(wgpu::TextureFormat::Rgba32Float);
+    let (other, _) = made(wgpu::TextureFormat::Rgba16Float);
+    let good = || request(0.8, 16.0, screen(0, 0), 1, &cache);
+    let mut refused = |req: RenderRequest, to: &GpuTexture, want: &str| match view.show(&req, to) {
+        Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, want),
+        other => panic!("{want}: {other:?}"),
+    };
+    refused(good(), &other, "to");
+    let mut req = good();
+    req.roi = None;
+    refused(req, &to, "roi");
+    let mut req = good();
+    req.roi = Some(Rect::new(0, 0, width + 1, height));
+    refused(req, &to, "roi");
+    let mut req = good();
+    req.outputs.push("out".into());
+    refused(req, &to, "outputs");
+    let mut req = good();
+    req.placement = Placement::Cpu;
+    refused(req, &to, "placement");
+    let mut req = good();
+    req.placement = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: Vec::new(),
+        fast: Vec::new(),
+    });
+    refused(req, &to, "placement.device_outputs");
+}

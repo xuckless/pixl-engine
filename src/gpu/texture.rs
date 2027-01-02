@@ -312,9 +312,44 @@ impl GpuTexture {
         )
     }
 
+    /// The texels from `from_at` of `from`, another texture of this session
+    /// and format, into those from `at`.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn copy_from(
+        &self,
+        from: &GpuTexture,
+        from_at: [u32; 2],
+        at: [u32; 2],
+        size: [u32; 2],
+    ) -> Result<(), PixlError> {
+        super::device::copy_between(
+            &self.session,
+            (&from.texture, from_at),
+            (&self.texture, self.hand_back, at),
+            size,
+        )
+    }
+
+    /// The `size` texels from `at` made zero: clear in every signal.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn clear(&self, at: [u32; 2], size: [u32; 2]) -> Result<(), PixlError> {
+        let texel = self.spec.sample;
+        let row = texel.row(size[0]);
+        let bytes = u64::from(row) * u64::from(size[1]) * u64::from(texel.bytes());
+        // A new buffer holds zeros.
+        let zeros = super::device::lines_buffer(&self.session, bytes)?;
+        super::device::copy_texture(
+            &self.session,
+            (&self.texture, self.hand_back),
+            (&zeros, row * texel.bytes()),
+            (at, size),
+            super::device::TextureCopy::IntoTexture,
+        )
+    }
+
     /// The float sample of a texture of floats.
     #[cfg(feature = "gpu")]
-    fn float(&self) -> Result<GpuSample, PixlError> {
+    pub(crate) fn float(&self) -> Result<GpuSample, PixlError> {
         self.spec.sample.float().ok_or_else(|| {
             PixlError::invalid(
                 "texture.sample",
@@ -443,6 +478,31 @@ mod import {
                     height: texture.height(),
                     sample,
                 },
+                texture,
+                hand_back: None,
+            })
+        }
+
+        /// A texture of the engine's own that no other API reads: wgpu keeps
+        /// its state, and no copy into it is waited for.
+        pub(crate) fn kept(
+            session: Arc<GpuSession>,
+            spec: GpuTextureSpec,
+        ) -> Result<Self, PixlError> {
+            let desc = describe(spec)?;
+            let most = session.dev.wgpu().limits().max_texture_dimension_2d;
+            for (field, side) in [
+                ("texture.width", spec.width),
+                ("texture.height", spec.height),
+            ] {
+                if side > most {
+                    return Err(PixlError::invalid(field, format!("is past {most}")));
+                }
+            }
+            let texture = session.dev.wgpu().create_texture(&desc);
+            Ok(GpuTexture {
+                session,
+                spec,
                 texture,
                 hand_back: None,
             })

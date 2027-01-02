@@ -163,6 +163,8 @@ pub use gpu::parity::{OutputParity, ParityReport, parity};
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 pub use gpu::texture::DmaBuf;
 pub use gpu::texture::{GpuTexel, GpuTexture, GpuTextureSpec, TextureSignal};
+#[cfg(feature = "gpu")]
+pub use gpu::view::{GpuView, Shown};
 pub use gpu::{GpuAdapter, GpuBackend, GpuSession, GpuSpec};
 pub use gpu::{GpuFrame, GpuFrameSpec, GpuSample};
 pub use graph::lower::convert::{ConvertGraphReport, Written};

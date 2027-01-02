@@ -1,7 +1,7 @@
 //! Drawing on a device the host was given: a host makes its own `wgpu` device,
 //! hands it to PIXL, has a frame drawn into its own texture in its display's
 //! primaries and curve, and after an edit has only the part that changed drawn
-//! again.
+//! again: a `GpuView` owns the window's picture.
 //!
 //! ```sh
 //! cargo run --release --features gpu --example window
@@ -9,12 +9,11 @@
 
 #[cfg(feature = "gpu")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use pixl_engine::graph::changed_rect;
     use pixl_engine::graph::{
-        GpuTarget, Graph, Placement, RenderRequest, RenderSpan, Resources, Value, render,
+        GpuTarget, Graph, Placement, Rect, RenderCache, RenderRequest, RenderSpan, Resources,
     };
     use pixl_engine::wgpu;
-    use pixl_engine::{GpuSession, GpuTexture, Rational, TextureSignal, Threads, Time};
+    use pixl_engine::{GpuSession, GpuTexture, GpuView, Rational, TextureSignal, Threads, Time};
     use std::sync::Arc;
 
     const WIDTH: u32 = 640;
@@ -83,12 +82,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "outputs": [{"name": "frame", "from": format!("{:032x}", 3)}],
         }))
     };
+    let cache = RenderCache::new(64 << 20);
     let request = |graph: Graph| RenderRequest {
         graph: graph.into(),
         outputs: vec!["frame".into()],
         at: Time::ZERO,
         span: RenderSpan::Instant,
-        roi: None,
+        // The view: the window's size, its corner the canvas pixel it shows first.
+        roi: Some(Rect::new(0, 0, WIDTH, HEIGHT)),
         scale: Rational { num: 1, den: 1 },
         placement: Placement::Gpu(GpuTarget {
             session: Arc::clone(&session),
@@ -98,27 +99,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         threads: Threads::Scoped(1),
         limits: None,
         cancel: None,
-        cache: None,
+        cache: Some(Arc::clone(&cache)),
         resources: Resources::empty(),
     };
-    let draw = |request: RenderRequest| -> Result<(), Box<dyn std::error::Error>> {
-        let report = render(request)?;
-        let Value::Image(image) = &report.outputs[0].1 else {
-            return Err("the frame is not a picture".into());
-        };
-        frame.write_at(image, [0, 0], &shown)?;
-        println!("drew {:?}", image.rect);
-        Ok(())
-    };
-
-    // The first frame is whole.
-    draw(request(drawing(100)?))?;
-    // The card moves: only where it was and where it is are drawn.
-    let before = request(drawing(100)?);
-    let mut after = request(drawing(130)?);
-    let changed = changed_rect(&before, &after)?;
-    after.roi = Some(changed);
-    draw(after)?;
+    let mut view = GpuView::new(Arc::clone(&session), frame.spec(), shown)?;
+    // The first frame is whole; when the card moves, only where it was and
+    // where it is are drawn.
+    for left in [100, 130] {
+        let drawn = view.show(&request(drawing(left)?), &frame)?.drawn;
+        println!("drew {drawn:?}");
+    }
     Ok(())
 }
 

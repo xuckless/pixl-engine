@@ -20,7 +20,9 @@ pub mod lower;
 pub(crate) mod named;
 pub mod nodes;
 mod plan;
-pub use plan::changed_rect;
+pub use plan::{Redrawn, changed_rect};
+#[cfg_attr(not(feature = "gpu"), allow(unused_imports))]
+pub(crate) use plan::{Held, Host, around};
 pub mod query;
 pub mod render;
 pub mod value;

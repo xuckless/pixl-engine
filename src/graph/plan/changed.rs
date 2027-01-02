@@ -39,7 +39,7 @@ pub(super) struct Side {
     nodes: Vec<Node>,
 }
 
-const NOTHING: Rect = Rect {
+pub(super) const NOTHING: Rect = Rect {
     x: 0,
     y: 0,
     width: 0,

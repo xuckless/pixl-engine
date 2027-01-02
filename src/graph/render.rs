@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::plan::Run;
-use super::{AudioValue, Graph, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, Value, ValueType};
+use super::plan::{Run, Viewing};
+use super::{AudioValue, Graph, Host, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, Value, ValueType};
 use crate::cancel::CancelToken;
 use crate::design::on_graph::instance_nodes;
 use crate::error::PixlError;
@@ -369,6 +369,21 @@ fn inline(
 
 /// Plan and run `request` (see `docs/engine/graph.md` for the order).
 pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
+    run_as(request, Viewing::Cache)
+}
+
+/// [`render`] for a `GpuView`: `request.roi` is its window, and the report's
+/// outputs are the parts of it that `host.drawn` names (those that meet the
+/// picture), or the whole.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) fn render_view(
+    request: RenderRequest,
+    host: &mut Host,
+) -> Result<RenderReport, PixlError> {
+    run_as(request, Viewing::Host(host))
+}
+
+fn run_as(request: RenderRequest, viewing: Viewing<'_>) -> Result<RenderReport, PixlError> {
     let mut request = request;
     // A device render's groups become their nodes (`inline`), those named
     // here apart.
@@ -433,6 +448,7 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
         c.arrive();
     }
     let mut run = Run::new(&request, cache.and_then(|c| c.trail()))?;
+    run.viewing = viewing;
     let kept: Vec<bool> = request
         .outputs
         .iter()
@@ -449,7 +465,8 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
     }
     let (nodes, checks, transfers, region) = run.finish();
     Ok(RenderReport {
-        outputs: request.outputs.iter().cloned().zip(done).collect(),
+        // One each; a view's parts are each of its one output.
+        outputs: request.outputs.iter().cycle().cloned().zip(done).collect(),
         nodes,
         checks,
         transfers,

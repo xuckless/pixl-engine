@@ -176,7 +176,13 @@ for: the host's next submit on the same queue sees it. A session keeps at most
 two texture copies unfinished, so a host that writes faster than the card draws
 is held back rather than queueing frames. The render itself still waits for the
 checks of its outputs. A native texture (Metal, DMA-BUF, D3D11) is finished
-when the call returns. `examples/window.rs` runs it.
+when the call returns.
+
+A window that stays up is a `GpuView` (`examples/window.rs`): make one of the
+texture's spec and signal, and each frame call `show(request, texture)` with
+the window as `request.roi` and one `RenderCache` from frame to frame. It
+renders only what a scroll or an edit changed, keeps the picture in the
+window's own pixels, and gives the texture the same bits as a whole render.
 
 ## Errors, cancelling, limits, threads
 
