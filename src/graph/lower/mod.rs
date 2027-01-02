@@ -14,6 +14,7 @@ pub mod gltf;
 pub mod layered_files;
 pub mod lottie;
 pub mod masks;
+pub mod master;
 pub mod pdf;
 pub mod styles;
 pub mod timeline;

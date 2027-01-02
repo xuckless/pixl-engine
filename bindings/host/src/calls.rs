@@ -20,6 +20,7 @@ use pixl_engine::graph::lower::layered_files::{
     LayeredGraph, graph_from_gif, graph_from_psd, graph_from_tiff,
 };
 use pixl_engine::graph::lower::lottie::{LottieImportRequest, graph_from_lottie};
+use pixl_engine::graph::lower::master::GraphMaster;
 use pixl_engine::graph::lower::pdf::{
     PdfImportReport, PdfImportRequest, graph_from_ai, graph_from_pdf,
 };
@@ -744,7 +745,12 @@ fn detach_instance_call(request: Json, o: &Objects) -> Answer {
 asks! {
     DocumentAsk { document: Document, namespace: Uid, limits: Option<Limits> }
     CompAsk { comp: Comp, library: CompLibrary, namespace: Uid, options: CompOptions }
-    TimelineAsk { timeline: Timeline, namespace: Uid, audio: Option<TimelineAudio> }
+    TimelineAsk {
+        timeline: Timeline,
+        namespace: Uid,
+        audio: Option<TimelineAudio>,
+        master: Option<GraphMaster>,
+    }
     ManifestAsk { timeline: Timeline, from: Time, to: Time, bytes_per_frame: u64 }
     PsdAsk {
         colour: SourceColour,
@@ -790,7 +796,8 @@ fn from_comp_call(request: Json, _: &Objects) -> Answer {
 
 fn from_timeline_call(request: Json, _: &Objects) -> Answer {
     let r: TimelineAsk = read(request)?;
-    let graph = graph_from_timeline_with(&r.timeline, r.namespace, r.audio)?;
+    let graph =
+        graph_from_timeline_with(&r.timeline, r.namespace, r.audio, r.master.as_ref())?;
     made("graph", Object::Graph(Arc::new(graph)))
 }
 

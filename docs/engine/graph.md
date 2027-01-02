@@ -677,7 +677,7 @@ its opacity, geometry and transition curves share the track's clock.
 
 ### Lowerings (`lower/`)
 
-`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio })`:
+`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio, master })`:
 the comp and every comp under it are first checked as `export_lottie` checks
 them (cycles, self-mattes, animation and shutter ranges; refused by field, a
 cycle by `graph`), nesting is at most 16 and a lowering at most 65536 layers,
@@ -688,7 +688,8 @@ port, `Matrix4` for a stored 4×4, `Place` (Perspective with a camera), optional
 per-layer `ShutterIntegrate`, `Composite` with the matte on `mask`
 (`AlphaToPlane` or `LumaToPlane` with PixlRGB luma weights, `PlaneInvert`),
 nested comps as `Subgraph`. Output `"image"`; render it with `roi = (0,0,w,h)`.
-`graph_from_timeline(timeline, namespace)` (titles lower through the document `Text` content; the output is a `Crop` to the canvas, as a comp's is) / `graph_from_timeline_with(.., Some(TimelineAudio))`:
+`graph_from_timeline(timeline, namespace)` (titles lower through the document `Text` content; the output is a `Crop` to the canvas, as a comp's is) / `graph_from_timeline_with(.., Some(TimelineAudio), Some(&GraphMaster))`
+(a stated master takes `"image"` through [master.md](master.md#a-master-on-any-graph-srcgraphlowermasterrs)):
 a `Sequence` per track composited bottom-up, track grades as `GradeOps` chosen
 by a `Switch`, audio clips as `AudioSource → AudioGain → AudioMix`; outputs
 `"image"`, `"audio"`. Keys for the caller's resources: `frame_source_key`,
