@@ -9,10 +9,10 @@ use serde_json::{Value as Json, json};
 
 use pixl_engine::graph::{ImageValue, Pixels, RenderReport, Value};
 use pixl_engine::{
-    AlignReport, ConceptSegmentReport, FaceReport, FocusReport, HealSourceReport, ImageStats,
-    LateralCaReport, LookAlikeReport, MaskMeasureReport, Meta, MotionBlurReport, PixlError,
-    PreflightReport, PromptEmbedding, PromptSegmentReport, RawNoiseReport, SegmentReport,
-    TextMetricsReport, UprightReport,
+    AlignReport, ConceptSegmentReport, FaceReport, FocusReport, FrameUseReport, HealSourceReport,
+    ImageStats, LateralCaReport, LookAlikeReport, MaskMeasureReport, Meta, MotionBlurReport,
+    PixlError, PreflightReport, PromptEmbedding, PromptSegmentReport, RawNoiseReport,
+    SegmentReport, TextMetricsReport, UprightReport,
 };
 
 use crate::Reply;
@@ -219,7 +219,7 @@ fn plain<T: Serialize + 'static>(m: &(dyn Any + Send + Sync)) -> Option<Result<J
 }
 
 /// The reports that are JSON as they stand.
-const PLAIN: [Read; 15] = [
+const PLAIN: [Read; 16] = [
     plain::<ImageStats>,
     plain::<FaceReport>,
     plain::<UprightReport>,
@@ -229,6 +229,7 @@ const PLAIN: [Read; 15] = [
     plain::<RawNoiseReport>,
     plain::<PreflightReport>,
     plain::<AlignReport>,
+    plain::<FrameUseReport>,
     plain::<FocusReport>,
     plain::<MotionBlurReport>,
     plain::<LookAlikeReport>,

@@ -29,6 +29,7 @@
 //! integers merged in run order, and the HDR average sums frames in
 //! index order inside each pixel.
 
+use crate::analyze::weight_units;
 use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::request::Resampler;
@@ -383,22 +384,10 @@ pub(crate) fn merge_linear(
             let (x, y) = ((p % out_w as usize) as i64, (p / out_w as usize) as i64);
             let mut sum = [0.0f32; 3];
             let mut wsum = [0.0f32; 3];
-            for (k, &(linear, fw, fh)) in frames.iter().enumerate() {
-                // i64: a stated shift near i32::MIN must not wrap the subtraction.
-                let (sx, sy) = (x - i64::from(shifts[k][0]), y - i64::from(shifts[k][1]));
-                if sx < 0 || sy < 0 || sx >= i64::from(fw) || sy >= i64::from(fh) {
-                    continue;
-                }
-                let base = (sy as usize * fw as usize + sx as usize) * 3;
-                for c in 0..3 {
-                    let v = linear[base + c];
-                    let w = hdr_weight(v);
-                    if w > 0.0 {
-                        sum[c] += w * (v * inv_exposure[k]);
-                        wsum[c] += w;
-                    }
-                }
-            }
+            hdr_samples(frames, shifts, (x, y), |k, c, v, w| {
+                sum[c] += w * (v * inv_exposure[k]);
+                wsum[c] += w;
+            });
             for c in 0..3 {
                 // Zero total weight (clipped everywhere it is covered, or
                 // covered nowhere): 0.0, as stated.
@@ -407,6 +396,116 @@ pub(crate) fn merge_linear(
         }
     });
     out
+}
+
+/// What output pixel `(x, y)` takes of each frame: `take(frame, channel,
+/// value, weight)` for every sample in-frame and of weight above 0, frames in
+/// order.
+#[inline]
+fn hdr_samples(
+    frames: &[(&[f32], u32, u32)],
+    shifts: &[[i32; 2]],
+    (x, y): (i64, i64),
+    mut take: impl FnMut(usize, usize, f32, f32),
+) {
+    for (k, &(linear, fw, fh)) in frames.iter().enumerate() {
+        // i64: a stated shift near i32::MIN must not wrap the subtraction.
+        let (sx, sy) = (x - i64::from(shifts[k][0]), y - i64::from(shifts[k][1]));
+        if sx < 0 || sy < 0 || sx >= i64::from(fw) || sy >= i64::from(fh) {
+            continue;
+        }
+        let base = (sy as usize * fw as usize + sx as usize) * 3;
+        for c in 0..3 {
+            let v = linear[base + c];
+            let w = hdr_weight(v);
+            if w > 0.0 {
+                take(k, c, v, w);
+            }
+        }
+    }
+}
+
+/// How much of one frame a merge or a stack used.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FrameShare {
+    /// This frame's weight over every frame's, `0..=1`.
+    pub weight: f32,
+    /// The share of the picture's pixels where this frame's weight is the
+    /// largest, ties to the earliest frame; a pixel no frame weighs is no
+    /// one's.
+    pub largest: f32,
+}
+
+/// How much of each frame went into a merge or a stack.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FrameUseReport {
+    /// One per frame, in edge order.
+    pub frames: Vec<FrameShare>,
+}
+
+impl FrameUseReport {
+    /// From each frame's weight units and largest pixels, over `pixels`.
+    pub(crate) fn of(units: &[u64], largest: &[u64], pixels: usize) -> FrameUseReport {
+        // A picture no frame weighs anywhere has shares of 0.
+        let all = units.iter().sum::<u64>().max(1) as f64;
+        FrameUseReport {
+            frames: units
+                .iter()
+                .zip(largest)
+                .map(|(&w, &n)| FrameShare {
+                    weight: (w as f64 / all) as f32,
+                    largest: (n as f64 / pixels as f64) as f32,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What [`merge_linear`] takes of each frame: its weights summed over the
+/// channels, and each pixel given to the frame that weighs most there. The
+/// sums are whole weight units, the same at any thread count.
+pub(crate) fn merge_use(
+    frames: &[(&[f32], u32, u32)],
+    shifts: &[[i32; 2]],
+    out: (u32, u32),
+    threads: usize,
+) -> FrameUseReport {
+    let (out_w, n) = (out.0 as usize, out.0 as usize * out.1 as usize);
+    let parts = crate::par::map_ranges_min(
+        n,
+        crate::par::MIN_UNITS_PER_RUN,
+        &crate::par::Threads::Scoped(threads as u32),
+        |first, count| {
+            let mut units = vec![0u64; frames.len()];
+            let mut largest = vec![0u64; frames.len()];
+            let mut here = vec![0u64; frames.len()];
+            for p in first..first + count {
+                here.fill(0);
+                let at = ((p % out_w) as i64, (p / out_w) as i64);
+                hdr_samples(frames, shifts, at, |k, _, _, w| here[k] += weight_units(w));
+                let mut best = None;
+                for (k, &w) in here.iter().enumerate() {
+                    units[k] += w;
+                    if w > best.map_or(0, |(_, b)| b) {
+                        best = Some((k, w));
+                    }
+                }
+                if let Some((k, _)) = best {
+                    largest[k] += 1;
+                }
+            }
+            (units, largest)
+        },
+    );
+    let mut units = vec![0u64; frames.len()];
+    let mut largest = vec![0u64; frames.len()];
+    for (u, l) in parts {
+        units.iter_mut().zip(u).for_each(|(a, b)| *a += b);
+        largest.iter_mut().zip(l).for_each(|(a, b)| *a += b);
+    }
+    FrameUseReport::of(&units, &largest, n)
 }
 
 /// Debevec triangle weight of one linear sample: with the stated encoded

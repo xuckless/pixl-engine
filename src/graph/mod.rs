@@ -855,6 +855,7 @@ node_kinds! {
     AlignTranslation(nodes::multi::align_translation::AlignTranslation),
     MergeHdr(nodes::multi::merge_hdr::MergeHdr) => crate::gpu::frame::merge_hdr,
     FocusStack(nodes::multi::focus_stack::FocusStack) => crate::gpu::frame::focus_stack,
+    FrameUse(nodes::multi::frame_use::FrameUse),
     CmykSeparations(nodes::print::cmyk_separations::CmykSeparations),
     Preflight(nodes::print::preflight::Preflight),
     PlateTrap(nodes::print::plate_trap::PlateTrap),

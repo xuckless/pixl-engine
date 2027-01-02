@@ -963,12 +963,20 @@ copies `f32`, not the file's codes). The maths is the `multi`/`print` modules' k
 | `AlignTranslation` | reference, moving → Measurement(`AlignReport`) | max_shift | Whole | no | `align_translation` |
 | `MergeHdr` | frames (variadic) → Image | frames `[HdrExposure { exposure_ev, shift_px }]`, headroom_nits | Whole | yes | `merge_hdr` |
 | `FocusStack` | frames (variadic, at least two) → Image | — | Whole | yes | `focus_stack` |
+| `FrameUse` | frames (variadic) → Measurement(`FrameUseReport`) | of (`MergeHdr(…)` or `FocusStack({})`, the merge's own payload) | Whole | yes | — |
 | `CmykSeparations` | image, spots (variadic Plane) → Plates | profile (`FileSource`), spots `[SpotColour { name, alternate: Cmyk([f32;4]) \| Lab { l, a, b } }]` | Whole | yes | `separations` |
 | `PlateTrap` | plates → Plates | width (final px), scale (render px per final px), min_step (density) | Whole | no | — |
 | `PlateOverprint` | under, over (Plates), mask (optional Plane) → Plates | meeting (`Knockout`, `Overprint { inks, zero: Clears \| Leaves }`) | Whole | yes | — |
 | `PlateProof` | plates → Image | canvas, profile (`FileSource`) | Whole | yes | — |
 | `EncodePlates` | plates → Encoded | — | Whole | yes | — |
 | `Preflight` | image → Measurement(`PreflightReport`) | profile, total_ink_limit, min_dot, resolution (`NotChecked`, `Check { effective_ppi, ppi_minimum }`) | Whole | no | `preflight` |
+
+`FrameUse` says how much of each frame a merge or a stack of the same frames
+and payload uses: its share of all the weight, and the share of pixels where it
+weighs most (ties to the earliest; a pixel no frame weighs is no one's, so the
+shares can sum below 1). A merge's weights are the triangle weights of the
+samples it adds, over the three channels; a stack gives each pixel whole to one
+frame, so both shares are that frame's share of the pixels.
 
 `Value::Plates` holds named 8-bit plates at one rectangle (C, M, Y, K, then
 spots). A spot is the caller's `SpotColour`: a name and a CMYK or Lab
@@ -1383,7 +1391,7 @@ case of theirs has run.
 **CPU-only by nature** (no raster output, or the work is a codec, a
 library, a model or a serial algorithm): Constant, Math, Matrix4,
 Transform3, Camera, SubgraphInput, SourceMetadata,
-ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
+ImageAnalysis, Measure, MaskMeasure, FrameUse, RawNoise, Preflight; the nine Audio
 kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,
 PathLiveShape, PathSimplify, PathRoundedCorners, PathOutlineStroke,
 PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint,

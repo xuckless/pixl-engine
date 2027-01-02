@@ -281,7 +281,7 @@ pub use mask_measure::{
 };
 pub use master_cache::MasterCacheInfo;
 pub use metadata::{CameraPlanes, Meta};
-pub use multi::AlignReport;
+pub use multi::{AlignReport, FrameShare, FrameUseReport};
 /// The audio runtime and FLAC, whose types `graph::audio` speaks.
 pub use pixl_audio;
 pub use print::{Ink, PlateStats, PreflightReport, PreflightVerdict};
