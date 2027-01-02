@@ -5,18 +5,21 @@
 //!
 //! The processor outlines and files the shapes that can mark what is asked,
 //! bins them to rows of tiles once, and each row lays its own in order, so no
-//! pixel sees them out of order. The device lays them as one run of paths
-//! (`gpu::kernels::shapes`).
+//! pixel sees them out of order ([`file`], [`lay`]; the plan lays a chain of
+//! composites of paths by them too, `plan::folded`). The device lays them as one
+//! run of paths (`gpu::kernels::shapes`).
 
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::composite::{joined_colour, lay_over};
 use super::document::{DOCUMENT_COLOUR, Proxy, path_ink, run_ctx};
+use crate::cancel::Cancel;
 use crate::document::{
-    Bounds, Flat, NOWHERE, ResolvedPaint, VectorPaint, VectorPath, VectorStroke, flatten, union,
-    validate_paint, validate_path, validate_stroke,
+    Bounds, FillRule, Flat, NOWHERE, ResolvedPaint, VectorPaint, VectorPath, VectorStroke, flatten,
+    union, validate_paint, validate_path, validate_stroke,
 };
 use crate::error::PixlError;
 use crate::gpu::kernels::LEAF_KNOTS;
@@ -128,21 +131,240 @@ impl Shape {
     }
 }
 
-/// A layer of a shape in view, on the processor.
-struct Laid<'a> {
-    shape: &'a Shape,
-    layer: ShapeLayer<'a>,
-    flats: &'a [Flat],
-    /// The pixels of the rectangle made that it may touch; never empty.
-    area: Rect,
-    paint: ResolvedPaint,
-    cover: OnceLock<Cover<'a>>,
+/// A path a layer is covered by or clipped to, on the processor.
+pub(crate) struct Traced<'a> {
+    pub(crate) flats: &'a [Flat],
+    pub(crate) rule: FillRule,
+    pub(crate) inverted: bool,
+    pub(crate) stroke: Option<&'a VectorStroke>,
+    pub(crate) proxy: Proxy,
+    /// The pixels it is filed for; outside them it covers nothing.
+    pub(crate) view: Rect,
+    /// The node a refusal of it names.
+    pub(crate) field: &'a str,
+    pub(crate) cover: OnceLock<Cover<'a>>,
 }
 
-/// A layer's coverage, filed.
-enum Cover<'a> {
+/// A path's coverage, filed.
+pub(crate) enum Cover<'a> {
     Fill(Fill),
     Stroke(vector_tiles::Stroke<'a>, f32),
+}
+
+impl Cover<'_> {
+    fn at(&self, p: [f64; 2], tile: &mut Option<(usize, Option<f32>)>) -> f32 {
+        match self {
+            Cover::Fill(fill) => fill.coverage_held(p, tile),
+            Cover::Stroke(stroke, opacity) => stroke.coverage(p) * opacity,
+        }
+    }
+}
+
+/// One paint laid over the planes: a path's coverage times the paint's alpha
+/// and `opacity`, times the coverage of each path of `clips`, multiplied in
+/// their order.
+pub(crate) struct Layer {
+    /// Its path's place among the [`Traced`].
+    pub(crate) path: usize,
+    /// The places of the paths that clip it.
+    pub(crate) clips: Vec<usize>,
+    pub(crate) paint: ResolvedPaint,
+    pub(crate) opacity: f32,
+    /// The pixels it is laid on, within its path's view.
+    pub(crate) area: Rect,
+}
+
+/// What [`lay`] saw of what it laid.
+#[derive(Default)]
+pub(crate) struct Saw {
+    /// A path whose own sample is not a number or whose alpha lies outside
+    /// `0..=1`.
+    pub(crate) path: Option<usize>,
+    /// A laid sample is not a number, or an alpha lies outside `0..=1`.
+    pub(crate) bad: bool,
+    /// The samples looked at, and the longest look of one thread.
+    pub(crate) samples: usize,
+    pub(crate) took: Duration,
+}
+
+/// The planes layers are laid on: `under` on `out` (RGB, checked by the
+/// caller), or clear.
+pub(crate) fn planes(
+    under: Option<&Arc<ImageValue>>,
+    out: Rect,
+    threads: &par::Threads,
+) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
+    let n = out.pixels();
+    Ok(match under {
+        Some(u) => {
+            let u = ImageValue::cut_on(u, out, threads)?;
+            let alpha = match &u.alpha {
+                Some(a) => copy_on(a.cpu()?, threads),
+                None => vec![1.0; n],
+            };
+            (copy_on(u.rgb.cpu()?, threads), alpha)
+        }
+        None => (vec![0.0; n * 3], vec![0.0; n]),
+    })
+}
+
+/// File every path's coverage, side by side.
+pub(crate) fn file(
+    paths: &[Traced],
+    threads: &par::Threads,
+    cancel: Cancel,
+) -> Result<(), PixlError> {
+    let points = paths.iter().flat_map(|t| t.flats).map(|f| f.pts.len()).sum();
+    let filed = par::map_shared(
+        paths,
+        points,
+        LEAF_KNOTS,
+        threads,
+        |t, scratch: &mut Scratch, within| {
+            if t.view.is_empty() {
+                return Ok(());
+            }
+            let threads = par::Threads::Scoped(within as u32);
+            let view = (t.view, t.proxy.per_canvas);
+            let cover = match t.stroke {
+                None => Cover::Fill(Fill::new(
+                    t.flats, t.rule, t.inverted, view, &threads, cancel, t.field, scratch,
+                )?),
+                Some(s) => Cover::Stroke(
+                    vector_tiles::Stroke::new(
+                        t.flats, s, view, &threads, cancel, t.field, scratch,
+                    )?,
+                    s.opacity,
+                ),
+            };
+            // Each path is given to one run once.
+            t.cover.get_or_init(|| cover);
+            Ok::<(), PixlError>(())
+        },
+    );
+    filed.into_iter().collect()
+}
+
+/// Lay `layers` in order, source-over, on the planes of `out`, their paths
+/// [`file`]d. The layers are binned to rows of tiles once; each row is a
+/// thread's, which lays its own in order into its part of the planes, then
+/// looks at what it laid.
+pub(crate) fn lay(
+    paths: &[Traced],
+    layers: &[Layer],
+    out: Rect,
+    (rgb, alpha): (&mut [f32], &mut [f32]),
+    threads: &par::Threads,
+    cancel: Cancel,
+    field: &str,
+) -> Result<Saw, PixlError> {
+    let width = out.width as usize;
+    let mut bins: Vec<Vec<usize>> = vec![Vec::new(); (out.height as usize).div_ceil(TILE)];
+    for (k, l) in layers.iter().enumerate() {
+        if l.area.is_empty() {
+            continue;
+        }
+        let (y0, y1) = (l.area.y - out.y, l.area.bottom() - out.y);
+        for bin in &mut bins[y0 as usize / TILE..(y1 as usize).div_ceil(TILE)] {
+            bin.push(k);
+        }
+    }
+    let rows: Vec<_> = rgb
+        .chunks_mut((width * TILE * 3).max(1))
+        .zip(alpha.chunks_mut((width * TILE).max(1)))
+        .map(Mutex::new)
+        .enumerate()
+        .collect();
+    let work = layers.iter().map(|l| l.area.pixels()).sum();
+    let no_cover = || PixlError::invariant(field, "a path with no coverage");
+    let drawn = par::map_shared(
+        &rows,
+        work,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |(band, held), _: &mut (), _| {
+            cancel.check(field)?;
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            let (rgb, alpha) = &mut *held;
+            let row = Rect::new(
+                out.x,
+                out.y + (band * TILE) as i64,
+                out.width,
+                (alpha.len() / width) as u32,
+            );
+            let mut saw = Saw::default();
+            let mut touched = Rect::new(0, 0, 0, 0);
+            for &k in &bins[*band] {
+                let l = &layers[k];
+                let t = &paths[l.path];
+                let cover = t.cover.get().ok_or_else(no_cover)?;
+                let at = l.area.intersect(row);
+                touched = touched.union(at);
+                let mut tile = None;
+                for y in at.y..at.bottom() {
+                    let line = (y - row.y) as usize * width;
+                    for x in at.x..at.right() {
+                        let centre = [x as f64 + 0.5, y as f64 + 0.5];
+                        let p = t.proxy.point(centre);
+                        let cov = cover.at(p, &mut tile);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let c = l.paint.at(p);
+                        let a = cov * c[3];
+                        if !(c[..3].iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)) {
+                            saw.path = Some(l.path);
+                        }
+                        let mut s = l.opacity * a;
+                        let mut mask = None;
+                        for &m in &l.clips {
+                            let clip = &paths[m];
+                            let here = clip.view.intersect(Rect::new(x, y, 1, 1));
+                            let v = match here.is_empty() {
+                                true => 0.0,
+                                false => clip
+                                    .cover
+                                    .get()
+                                    .ok_or_else(no_cover)?
+                                    .at(clip.proxy.point(centre), &mut None),
+                            };
+                            let v = if v <= 0.0 { 0.0 } else { v };
+                            mask = Some(mask.map_or(v, |held: f32| held * v));
+                        }
+                        if let Some(mask) = mask {
+                            s *= mask;
+                        }
+                        let i = line + (x - row.x) as usize;
+                        alpha[i] = lay_over(&mut rgb[i * 3..i * 3 + 3], &c[..3], &c[..3], s, alpha[i]);
+                    }
+                }
+            }
+            let started = Instant::now();
+            for y in touched.y..touched.bottom() {
+                let from = (y - row.y) as usize * width + (touched.x - row.x) as usize;
+                let to = from + touched.width as usize;
+                let numbers = rgb[from * 3..to * 3]
+                    .iter()
+                    .fold(true, |all, v| all & v.is_finite());
+                let covers = alpha[from..to]
+                    .iter()
+                    .fold(true, |all, v| all & (0.0..=1.0).contains(v));
+                saw.bad |= !(numbers && covers);
+                saw.samples += (to - from) * 4;
+            }
+            saw.took = started.elapsed();
+            Ok::<Saw, PixlError>(saw)
+        },
+    );
+    let mut all = Saw::default();
+    for saw in drawn {
+        let saw = saw?;
+        all.path = all.path.or(saw.path);
+        all.bad |= saw.bad;
+        all.samples += saw.samples;
+        all.took = all.took.max(saw.took);
+    }
+    Ok(all)
 }
 
 impl Op for Shapes {
@@ -233,18 +455,7 @@ impl Op for Shapes {
             ));
         }
         let colour = joined_colour(under.map(|u| u.colour), DOCUMENT_COLOUR)?;
-        let n = out.pixels();
-        let (mut rgb, mut alpha) = match under {
-            Some(u) => {
-                let u = ImageValue::cut_on(u, out, &cx.threads)?;
-                let alpha = match &u.alpha {
-                    Some(a) => copy_on(a.cpu()?, &cx.threads),
-                    None => vec![1.0; n],
-                };
-                (copy_on(u.rgb.cpu()?, &cx.threads), alpha)
-            }
-            None => (vec![0.0; n * 3], vec![0.0; n]),
-        };
+        let (mut rgb, mut alpha) = planes(under, out, &cx.threads)?;
 
         let canvas = [self.width, self.height];
         let scale = cx.plan.scale;
@@ -262,7 +473,7 @@ impl Op for Shapes {
         });
 
         let run = run_ctx(cx, canvas);
-        let mut laid = Vec::new();
+        let (mut paths, mut layers) = (Vec::new(), Vec::new());
         for (&shape, flats) in seen.iter().zip(&flats) {
             for layer in shape.layers() {
                 let boxes = flats.iter().map(|f| f.bounds);
@@ -270,120 +481,41 @@ impl Op for Shapes {
                 if area.is_empty() {
                     continue;
                 }
-                let paint = match layer {
-                    ShapeLayer::Fill(paint) => paint,
-                    ShapeLayer::Stroke(stroke) => &stroke.paint,
+                let (paint, stroke) = match layer {
+                    ShapeLayer::Fill(paint) => (paint, None),
+                    ShapeLayer::Stroke(stroke) => (&stroke.paint, Some(stroke)),
                 };
-                laid.push(Laid {
-                    shape,
-                    layer,
-                    flats,
-                    area,
+                layers.push(Layer {
+                    path: paths.len(),
+                    clips: Vec::new(),
                     // No `Pattern`, so no field is ever named.
                     paint: ResolvedPaint::resolve(paint, "shapes", &run)?,
+                    opacity: shape.opacity,
+                    area,
+                });
+                paths.push(Traced {
+                    flats,
+                    rule: shape.path.fill_rule,
+                    inverted: shape.path.inverted,
+                    stroke,
+                    proxy,
+                    view: area,
+                    field,
                     cover: OnceLock::new(),
                 });
             }
         }
-        let points = laid.iter().flat_map(|l| l.flats).map(|f| f.pts.len()).sum();
-        let filed = par::map_shared(
-            &laid,
-            points,
-            LEAF_KNOTS,
+        file(&paths, &cx.threads, cancel)?;
+        // The plan checks the whole output after the node.
+        lay(
+            &paths,
+            &layers,
+            out,
+            (&mut rgb, &mut alpha),
             &cx.threads,
-            |l, scratch: &mut Scratch, within| {
-                let threads = par::Threads::Scoped(within as u32);
-                let view = (l.area, proxy.per_canvas);
-                let cover = match l.layer {
-                    ShapeLayer::Fill(_) => Cover::Fill(Fill::new(
-                        l.flats,
-                        l.shape.path.fill_rule,
-                        l.shape.path.inverted,
-                        view,
-                        &threads,
-                        cancel,
-                        field,
-                        scratch,
-                    )?),
-                    ShapeLayer::Stroke(s) => Cover::Stroke(
-                        vector_tiles::Stroke::new(
-                            l.flats, s, view, &threads, cancel, field, scratch,
-                        )?,
-                        s.opacity,
-                    ),
-                };
-                // Each layer is given to one run once.
-                l.cover.get_or_init(|| cover);
-                Ok::<(), PixlError>(())
-            },
-        );
-        filed.into_iter().collect::<Result<(), _>>()?;
-
-        let width = out.width as usize;
-        let mut bins: Vec<Vec<usize>> = vec![Vec::new(); (out.height as usize).div_ceil(TILE)];
-        for (k, l) in laid.iter().enumerate() {
-            let (y0, y1) = (l.area.y - out.y, l.area.bottom() - out.y);
-            for bin in &mut bins[y0 as usize / TILE..(y1 as usize).div_ceil(TILE)] {
-                bin.push(k);
-            }
-        }
-        let rows: Vec<_> = rgb
-            .chunks_mut((width * TILE * 3).max(1))
-            .zip(alpha.chunks_mut((width * TILE).max(1)))
-            .map(Mutex::new)
-            .enumerate()
-            .collect();
-        let work = laid.iter().map(|l| l.area.pixels()).sum();
-        let drawn = par::map_shared(
-            &rows,
-            work,
-            par::MIN_UNITS_PER_RUN,
-            &cx.threads,
-            |(band, held), _: &mut (), _| {
-                cancel.check(field)?;
-                let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
-                let (rgb, alpha) = &mut *held;
-                let row = Rect::new(
-                    out.x,
-                    out.y + (band * TILE) as i64,
-                    out.width,
-                    (alpha.len() / width) as u32,
-                );
-                for &k in &bins[*band] {
-                    let l = &laid[k];
-                    let Some(cover) = l.cover.get() else {
-                        return Err(PixlError::invariant(field, "a shape with no coverage"));
-                    };
-                    let at = l.area.intersect(row);
-                    let mut tile = None;
-                    for y in at.y..at.bottom() {
-                        let line = (y - row.y) as usize * width;
-                        for x in at.x..at.right() {
-                            let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                            let cov = match cover {
-                                Cover::Fill(fill) => fill.coverage_held(p, &mut tile),
-                                Cover::Stroke(stroke, opacity) => stroke.coverage(p) * opacity,
-                            };
-                            if cov <= 0.0 {
-                                continue;
-                            }
-                            let c = l.paint.at(p);
-                            let i = line + (x - row.x) as usize;
-                            alpha[i] = lay_over(
-                                &mut rgb[i * 3..i * 3 + 3],
-                                &c[..3],
-                                &c[..3],
-                                l.shape.opacity * (cov * c[3]),
-                                alpha[i],
-                            );
-                        }
-                    }
-                }
-                Ok::<(), PixlError>(())
-            },
-        );
-        drawn.into_iter().collect::<Result<(), _>>()?;
-        drop(rows);
+            cancel,
+            field,
+        )?;
         Ok(Value::Image(Arc::new(ImageValue::new(
             out,
             3,

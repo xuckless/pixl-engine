@@ -12,6 +12,9 @@
   through every step by itself, in place of every step being shared out and
   joined band after band. The same bits, at most eight bands in
   flight. LibRaw's mosaic is copied out on the caller's threads too.
+* **Drawings are quicker on the CPU.** A chain of composites of fills, strokes
+  and text is one evaluation: each path is laid where it lies, with no picture of
+  its own and no copy of the canvas a layer. The same bits.
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.
