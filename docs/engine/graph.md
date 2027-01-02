@@ -984,11 +984,15 @@ clear. A shape's fill is laid first, then its stroke.
 - A shape outside what is asked is left out before it is outlined or named. The
   CPU bins the layers to rows of 32 pixels and lays each row's in order.
 - On the GPU the node is one run of paths (more only where its records pass a
-  binding). With a cache, each shape's outline is kept under the shape's own
-  digest and its words under that and their tiles (`vector_tiles::Grid::key`):
-  an edit of one shape files one, and a pan or a zoom within an octave files
-  none. A frame with nothing to file looks up the node's list once and its
-  words under one lock.
+  binding). With a cache, the node's outlines and words are one entry under its
+  payload's digest, and the node's uid notes which was last. An edited payload
+  starts from that one: each shape still in it (by its place, else by its
+  digest) keeps its outline and words, so an edit of one shape outlines and
+  files one. Words filed by other tiles (a zoom past an octave, a pan that
+  cuts a shape anew) are an entry a path, under the shape's digest and the
+  tiles (`vector_tiles::Grid::key`). A pan or a zoom within an octave files
+  none, and a frame with nothing to file hashes and locks a few times in all.
+  Shapes are not shared between nodes.
 - An edit of `/shapes/{i}/opacity`, a knot's point, a solid colour or a stroke's
   width or opacity is a typed patch, with no JSON of the node.
 

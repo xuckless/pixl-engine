@@ -8,32 +8,39 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::color::grade::Blend;
-use crate::document::{VectorPaint, VectorPath, VectorStroke};
+use crate::document::{VectorPaint, VectorPath};
 use crate::graph::nodes::document::DOCUMENT_COLOUR;
 use crate::graph::nodes::shapes::{Shape, Shapes};
-use crate::graph::{Graph, Input, Node, NodeKind, Rect, Uid};
+use crate::graph::{Graph, Input, Kind, Node, NodeKind, Rect, Uid};
 
 /// The fewest paints one after another that become a `Shapes`. One or two are
 /// few nodes, and who edits them has each path under an id of its own; from
 /// three on, a drawing's cost is its node count.
 const MIN_RUN: usize = 3;
 
-/// The path a `VectorFill` or a `VectorStroke` draws.
-struct Leaf<'a> {
+/// The path a `VectorFill` or a `VectorStroke` draws, and which nodes do.
+struct Leaf {
     canvas: [u32; 2],
     geometry: Uid,
-    path: &'a VectorPath,
-    fill: Option<&'a VectorPaint>,
-    stroke: Option<&'a VectorStroke>,
+    fill: Option<Uid>,
+    stroke: Option<Uid>,
 }
 
 /// A `Composite` that lays a plain paint.
-struct Paint<'a> {
+struct Paint {
     under: Option<Uid>,
     opacity: f32,
-    drawn: Leaf<'a>,
+    drawn: Leaf,
     /// The nodes it lays, which go with it.
     made_of: [Option<Uid>; 3],
+}
+
+/// A `Shape` to be, by the nodes that hold its parts.
+struct Item {
+    geometry: Uid,
+    fill: Option<Uid>,
+    stroke: Option<Uid>,
+    opacity: f32,
 }
 
 struct Seen<'a> {
@@ -59,17 +66,17 @@ impl<'a> Seen<'a> {
         (self.uses.get(&uid) == Some(&1) && node.curves.is_empty()).then_some(node)
     }
 
-    fn leaf(&self, uid: Uid) -> Option<Leaf<'a>> {
+    fn leaf(&self, uid: Uid) -> Option<Leaf> {
         let node = self.once(uid)?;
         let geometry = port(node, "geometry")?;
         let literal = self.by.get(&geometry).copied()?;
-        let NodeKind::PathLiteral(p) = &*literal.kind else {
+        if !matches!(*literal.kind, NodeKind::PathLiteral(_)) {
             return None;
-        };
+        }
         let (canvas, fill, stroke, paint) = if let NodeKind::VectorFill(f) = &*node.kind {
-            (f.canvas, Some(&f.paint), None, &f.paint)
+            (f.canvas, Some(uid), None, &f.paint)
         } else if let NodeKind::VectorStroke(s) = &*node.kind {
-            (s.canvas, None, Some(&s.stroke), &s.stroke.paint)
+            (s.canvas, None, Some(uid), &s.stroke.paint)
         } else {
             return None;
         };
@@ -77,13 +84,12 @@ impl<'a> Seen<'a> {
         plain.then_some(Leaf {
             canvas,
             geometry,
-            path: &p.path,
             fill,
             stroke,
         })
     }
 
-    fn paint(&self, node: &'a Node) -> Option<Paint<'a>> {
+    fn paint(&self, node: &'a Node) -> Option<Paint> {
         let (opacity, under, over) = laid(node)?;
         if let Some(drawn) = self.leaf(over) {
             return Some(Paint {
@@ -194,8 +200,7 @@ pub(crate) fn gather(nodes: &mut Vec<Node>) {
                 gone.insert(uid);
                 under = None;
             }
-            let mut shapes: Vec<Shape> = Vec::with_capacity(run.len());
-            let mut last = None;
+            let mut items: Vec<Item> = Vec::with_capacity(run.len());
             for &(uid, p) in run.iter().rev() {
                 let d = &p.drawn;
                 if uid != top.uid {
@@ -204,31 +209,25 @@ pub(crate) fn gather(nodes: &mut Vec<Node>) {
                 gone.extend(p.made_of.iter().flatten());
                 *freed.entry(d.geometry).or_insert(0) +=
                     usize::from(d.fill.is_some()) + usize::from(d.stroke.is_some());
-                if let Some(s) = shapes.last_mut()
+                if let Some(s) = items.last_mut()
                     && s.stroke.is_none()
                     && d.fill.is_none()
-                    && last == Some(d.geometry)
+                    && s.geometry == d.geometry
                     && s.opacity == p.opacity
                 {
-                    s.stroke = d.stroke.cloned();
+                    s.stroke = d.stroke;
                     continue;
                 }
-                shapes.push(Shape {
-                    path: d.path.clone(),
-                    fill: d.fill.cloned(),
-                    stroke: d.stroke.cloned(),
+                items.push(Item {
+                    geometry: d.geometry,
+                    fill: d.fill,
+                    stroke: d.stroke,
                     opacity: p.opacity,
                 });
-                last = Some(d.geometry);
             }
             let first = run.last().and_then(|(uid, _)| seen.by.get(uid));
             let name = format!("{}..{}", first.map_or("", |n| n.name.as_str()), top.name);
-            let kind = NodeKind::Shapes(Shapes {
-                width: canvas[0],
-                height: canvas[1],
-                shapes: shapes.into_iter().map(Into::into).collect(),
-            });
-            made.insert(top.uid, (name, kind, under));
+            made.insert(top.uid, (name, canvas, items, under));
         }
         gone.extend(
             freed
@@ -237,19 +236,78 @@ pub(crate) fn gather(nodes: &mut Vec<Node>) {
                 .map(|(path, _)| *path),
         );
     }
-    nodes.retain(|n| !gone.contains(&n.uid));
-    for node in nodes {
-        if let Some((name, kind, under)) = made.remove(&node.uid) {
-            node.name = name;
-            node.kind = kind.into();
-            node.inputs = under
-                .map(|from| Input {
-                    port: "under".to_string(),
-                    from,
-                })
-                .into_iter()
-                .collect();
+    // The paints and paths move out of the nodes that go; a path more than one
+    // item takes, or whose node stays, is copied for all but a last owner.
+    let mut left: HashMap<Uid, usize> = HashMap::new();
+    for item in made.values().flat_map(|m| &m.2) {
+        *left.entry(item.geometry).or_insert(0) += 1;
+    }
+    let mut taken = HashMap::new();
+    let mut paths: HashMap<Uid, VectorPath> = HashMap::new();
+    for node in std::mem::take(nodes) {
+        if !gone.contains(&node.uid) {
+            if left.contains_key(&node.uid)
+                && let NodeKind::PathLiteral(p) = &*node.kind
+            {
+                paths.insert(node.uid, p.path.clone());
+            }
+            nodes.push(node);
+        } else if left.contains_key(&node.uid) {
+            if let NodeKind::PathLiteral(p) = node.kind.into_inner() {
+                paths.insert(node.uid, p.path);
+            }
+        } else {
+            taken.insert(node.uid, node.kind);
         }
+    }
+    for node in nodes {
+        let Some((name, [width, height], items, under)) = made.remove(&node.uid) else {
+            continue;
+        };
+        let shapes = items.into_iter().filter_map(|item| {
+            let uses = left.get_mut(&item.geometry)?;
+            *uses -= 1;
+            let path = match *uses {
+                0 => paths.remove(&item.geometry),
+                _ => paths.get(&item.geometry).cloned(),
+            }?;
+            let mut paint = |leaf: Option<Uid>| leaf.and_then(|uid| taken.remove(&uid));
+            let fill = paint(item.fill).and_then(|kind| {
+                if let NodeKind::VectorFill(f) = kind.into_inner() {
+                    Some(f.paint)
+                } else {
+                    None
+                }
+            });
+            let stroke = paint(item.stroke).and_then(|kind| {
+                if let NodeKind::VectorStroke(s) = kind.into_inner() {
+                    Some(s.stroke)
+                } else {
+                    None
+                }
+            });
+            let opacity = item.opacity;
+            Some(Shape {
+                path,
+                fill,
+                stroke,
+                opacity,
+            })
+        });
+        node.name = name;
+        node.kind = NodeKind::Shapes(Shapes {
+            width,
+            height,
+            shapes: shapes.map(Into::into).collect(),
+        })
+        .into();
+        node.inputs = under
+            .map(|from| Input {
+                port: "under".to_string(),
+                from,
+            })
+            .into_iter()
+            .collect();
     }
 }
 
@@ -281,7 +339,7 @@ mod tests {
     use crate::color::grade::BlendMode;
     use crate::document::{
         DocumentLayer, DocumentLayerKind, FillRule, Knot, LayerTransform, LineCap, LineJoin,
-        PathOp, StrokeAlign, Subpath,
+        PathOp, StrokeAlign, Subpath, VectorStroke,
     };
     use crate::graph::lower::LowerBuilder;
     use crate::graph::lower::document::layer_to_nodes;
@@ -446,6 +504,20 @@ mod tests {
         let (one, nodes) = gathered(painted(3));
         assert_eq!(nodes, 1);
         assert!(samples(one) == samples(painted(3)), "one path twice");
+        // A stroke of another opacity than its fill: two shapes of one path.
+        let apart = || {
+            let mut b = painted(3);
+            let top = b.nodes_mut().last_mut().expect("a node");
+            top.kind = NodeKind::Composite(Composite {
+                blend: Blend::NORMAL,
+                opacity: 0.25,
+            })
+            .into();
+            b
+        };
+        let (one, nodes) = gathered(apart());
+        assert_eq!(nodes, 1);
+        assert!(samples(one) == samples(apart()), "one path, two shapes");
     }
 
     #[test]
