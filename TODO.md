@@ -70,6 +70,10 @@ and in a real window from launch to the first picture (the owner, 2027-01-02):
 3. **The Photoshop effects left:** the inner shadow's offset and satin first, which are seen most; then glows from the
    centre, the other bevels, and effects on a group. *Done when* each matches the picture Photoshop saved in the
    file, within a stated tolerance.
+4. **SVG and PDF mixed as their viewers mix them.** A see-through fill, a shadow or a soft edge is laid in linear
+   light; browsers, resvg, MuPDF and PDFium mix the sRGB codes, so the same file looks a little different there. The
+   caller states which, at the import. *Done when* a file stated so matches resvg's picture within 1 code away
+   from the edges.
 - **Not now:** PDFs locked to a certificate (rare outside companies and governments). Refused by name today.
 - **The host's:** HTML inside an SVG (`foreignObject`). A host with a layout engine draws it and hands PIXL the
   picture; the import goes on listing what it skipped, and where.
