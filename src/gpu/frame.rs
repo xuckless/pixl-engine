@@ -59,7 +59,7 @@ pub(crate) fn channels(c: &Channels, cx: &GpuCx) -> Result<GpuKernel, PixlError>
             colour,
             basis,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     };
     let grey = step(
         &GREY,
@@ -182,7 +182,7 @@ pub(crate) fn temporal_denoise(t: &TemporalDenoise, cx: &GpuCx) -> Result<GpuKer
             colour,
             basis: Basis::WORKING,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     };
     let fields = TEMPORAL_DENOISE
         .pack()
@@ -281,7 +281,7 @@ pub(crate) fn focus_stack(_: &FocusStack, cx: &GpuCx) -> Result<GpuKernel, PixlE
             colour,
             basis: Basis::WORKING,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     };
     let mut steps = Vec::new();
     for (n, (k, _)) in all.iter().enumerate() {

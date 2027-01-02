@@ -195,7 +195,7 @@ cpu_nodes }}`. A `GpuTarget` holds the caller's `GpuSession` (opened once with
 isn't there is refused by `gpu.backend` or `gpu.adapter`, and without the `gpu`
 feature it is `NotImplemented`), the names of outputs left on the device, and the
 fast paths its nodes may take (none for the exact picture).
-`Placement` governs nodes that output an Image or a Plane; every other value is
+`Placement` governs nodes that output an Image or a Plane, and `EncodeFrame`; every other value is
 made on the CPU and its raster inputs read back, each move reported in
 `RenderReport::transfers`. A GPU node with no kernel is refused by
 `nodes[<uid>]`, never moved to the CPU; an unknown uid in `cpu_nodes` is refused

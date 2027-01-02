@@ -69,6 +69,13 @@ State the same primaries, transfer, matrix, range and siting to the encoder.
 PIXL's numbers are right only if the file says what they are. For HDR10 the
 node's report has the frame's MaxCLL and MaxFALL.
 
+Under a GPU placement the frame is made on the device and only its bytes come
+back: a 4K picture in 8 bits is 33 MB where its floats are 100. Two signals are made
+on the CPU alone, and are refused there by the node's name until you list it in
+`PerNode`'s `cpu_nodes`: HDR, whose light is measured as it is written, and a colour
+space given as an ICC profile. The same node gives a window its pixels:
+`FrameLayout::Rgb` in `Bgra`, 8 bits, sRGB.
+
 The whole frame is rounded once, with the dither you state. PIXL never calls an
 encoder: you ask for a frame, then submit it.
 [`examples/port_encoder.rs`](../../examples/port_encoder.rs) does so frame by

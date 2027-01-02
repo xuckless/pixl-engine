@@ -11,14 +11,13 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::card::Edges;
 use super::exec::Resident;
 use super::spec::{
     BACKDROP_MIX, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
-    FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec, PATH_SHAPE_WORDS,
-    PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP, RESAMPLE, SET_ALPHA,
-    SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID, WEIGHTED_SUM, WIPE,
-    kernel_word,
+    FRAME_PACK, FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec,
+    PATH_SHAPE_WORDS, PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP,
+    RESAMPLE, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID,
+    WEIGHTED_SUM, WIPE, kernel_word,
 };
 use super::{GpuBuffer, GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
 use crate::cancel::Cancel;
@@ -30,10 +29,12 @@ use crate::color::mask_run::{self, Gradient};
 use crate::color::master::WHITE_NITS;
 use crate::document::layer_picture;
 use crate::error::PixlError;
+use crate::frame::FrameLayout;
 use crate::frame::{FrameSample, Unpacking};
 use crate::graph::nodes::document::DOCUMENT_COLOUR;
 use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::document::raster_image::RasterImage;
+use crate::graph::nodes::pipeline::encode_file::way_out;
 use crate::graph::nodes::pipeline::{
     SourceColour, carried, entered, entered_planes, source_primaries,
 };
@@ -52,6 +53,7 @@ use crate::image::Image;
 use crate::limits::Cap;
 use crate::metadata::Meta;
 use crate::request::Depth;
+use crate::request::Dither;
 use crate::time::Rational;
 use crate::vector_tiles::{Grid, TILE_WORDS};
 
@@ -142,6 +144,9 @@ pub enum Layout {
     },
     /// One sample a pixel.
     Plane { role: PlaneRole },
+    /// `len` bytes made of the picture in the rectangle, four to a word: an
+    /// encoder's frame. No kernel reads one.
+    Bytes { len: u64 },
 }
 
 impl Layout {
@@ -150,14 +155,14 @@ impl Layout {
     pub(crate) fn channels(self) -> u32 {
         match self {
             Layout::Image { channels, .. } => u32::from(channels),
-            Layout::Plane { .. } => 0,
+            Layout::Plane { .. } | Layout::Bytes { .. } => 0,
         }
     }
 
     pub(crate) fn has_alpha(self) -> bool {
         match self {
             Layout::Image { alpha, .. } => alpha,
-            Layout::Plane { .. } => false,
+            Layout::Plane { .. } | Layout::Bytes { .. } => false,
         }
     }
 
@@ -168,6 +173,7 @@ impl Layout {
                 channels, alpha, ..
             } => pixels * (u64::from(channels) + u64::from(alpha)),
             Layout::Plane { .. } => pixels,
+            Layout::Bytes { len } => len.div_ceil(4),
         }
     }
 
@@ -182,6 +188,7 @@ impl Layout {
             Layout::Plane {
                 role: PlaneRole::Key | PlaneRole::Depth | PlaneRole::Flow | PlaneRole::Weight,
             } => pixels,
+            Layout::Bytes { len } => len.div_ceil(4),
         }
     }
 }
@@ -551,6 +558,15 @@ pub enum Step {
     Stow(Buf, NodeKey),
 }
 
+/// Who decides what a triangle covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edges {
+    /// The kernel's own test of each sample.
+    Tested,
+    /// The hardware (`FastPath::HardwareEdges`).
+    Hardware,
+}
+
 /// A render pass over a scene's triangles (`card.rs`), its numbers copied into
 /// the node's scratch.
 pub struct DrawStep {
@@ -773,7 +789,7 @@ pub(crate) fn cut_layout(s: Shape, out: Rect) -> Layout {
             colour,
             basis,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     }
 }
 
@@ -1334,7 +1350,9 @@ fn blend_images(cx: &GpuCx, weights: &[f64]) -> Result<GpuKernel, PixlError> {
             colour,
             basis: Basis::WORKING,
         },
-        Layout::Plane { .. } => return Err(PixlError::invariant(cx.field, "a plane to blend")),
+        Layout::Plane { .. } | Layout::Bytes { .. } => {
+            return Err(PixlError::invariant(cx.field, "no picture to blend"));
+        }
     };
     let stage = |stage: u32, weight: f64, src: Option<Buf>| {
         step(
@@ -2079,14 +2097,7 @@ impl Unpack {
             .u("mask", mask)
             .u("v210", u32::from(u.v210))
             .u("channels", u32::from(u.channels))
-            .u(
-                "alpha_mode",
-                match alpha {
-                    PixelAlpha::None => 0,
-                    PixelAlpha::Straight => 1,
-                    PixelAlpha::Premultiplied => 2,
-                },
-            )
+            .u("alpha_mode", alpha_mode(alpha))
             .bits("planes", &u.planes)
             .u("yuv", u32::from(u.weights.is_some()))
             .v2("weights", u.weights.unwrap_or_default())
@@ -2176,6 +2187,102 @@ fn sourced(
         cache.put_state(key, Arc::new(reading), bytes);
     }
     Ok(GpuKernel::Work(work))
+}
+
+/// The picture as an encoder's frame, its bytes made on the device.
+pub(crate) fn encode_frame(
+    e: &crate::graph::nodes::memory_frame::EncodeFrame,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let (k, _, channels, _, colour) = cx.image(0)?;
+    if matches!(e.layout, FrameLayout::Grey { .. }) && channels != 1 {
+        return Err(PixlError::invalid(
+            "layout",
+            "a grey frame cannot hold colour — make the image grey first",
+        ));
+    }
+    let way = match way_out(&colour, channels, &e.signal, ("signal", "layout"))? {
+        Ok(way) => way,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    let (width, height) = (cx.out.width, cx.out.height);
+    let packing = e.layout.packing(width, height);
+    if !cx.session.binds(packing.bytes) {
+        return Ok(GpuKernel::none(
+            "the frame is larger than the device's largest binding",
+        ));
+    }
+    let to = &packing.to;
+    let [kind, shift, _] = to.sample;
+    let [chroma_w, chroma_h] = to.chroma_size;
+    let [across, down] = to.sides;
+    // An integer sample holds no colour past its ends.
+    let [low, high] = match packing.top {
+        Some(_) => [way.hold[0].max(0.0), way.hold[1].min(1.0)],
+        None => way.hold,
+    };
+    let held = low.is_finite();
+    let (dither, seed) = match e.dither {
+        Dither::None => (0, 0),
+        // A float sample is its own code: nothing rounds.
+        Dither::TriangularNoise { .. } if packing.top.is_none() => (0, 0),
+        Dither::TriangularNoise { seed } => (1, seed),
+    };
+    let matrix = AnalyticParts {
+        matrix: way.parts.matrix,
+        decode: way.parts.decode,
+        ..AnalyticParts::SAME
+    };
+    let fields = FRAME_PACK
+        .pack()
+        .u("kind", kind)
+        .u("shift", shift)
+        .u("size", packing.sample_bytes)
+        .u("v210", u32::from(to.v210))
+        .u("alpha_mode", alpha_mode(e.layout.alpha()))
+        .bits("planes", &to.planes)
+        .u("yuv", u32::from(to.weights.is_some()))
+        .v2("weights", to.weights.unwrap_or_default())
+        .v2("luma", to.luma)
+        .v2("chroma", to.chroma)
+        .v2("alpha", to.alpha)
+        .f("top", packing.top.unwrap_or_default())
+        .u("chroma_w", chroma_w)
+        .u("chroma_h", chroma_h)
+        .u("across", across)
+        .u("down", down)
+        .moved("matrix", &matrix)
+        .bits("curve", &way.parts.encode)
+        .u("compress", u32::from(way.compress.is_some()))
+        .v3("about", way.compress.unwrap_or_default())
+        .u("hold", u32::from(held))
+        .v2("held", if held { [low, high] } else { [0.0; 2] })
+        .u("dither", dither)
+        .bits("seed", &[seed as u32, (seed >> 32) as u32])
+        .done()?;
+    Ok(GpuKernel::Work(GpuWork {
+        steps: vec![
+            Step::Kernel(KernelStep {
+                spec: &FRAME_PACK,
+                entry: "main",
+                threads: Threads::Count(packing.bytes.div_ceil(4) as u32),
+                dst: Buf::Output,
+                sources: [Some(Buf::Input(k)), None, None],
+                fields,
+            }),
+            Step::Line(format!("a {width}×{height} frame, {} bytes", packing.bytes)),
+        ],
+        ..GpuWork::of(Layout::Bytes { len: packing.bytes })
+    }))
+}
+
+/// A frame's alpha as its kernels are told of it.
+fn alpha_mode(alpha: PixelAlpha) -> u32 {
+    match alpha {
+        PixelAlpha::None => 0,
+        PixelAlpha::Straight => 1,
+        PixelAlpha::Premultiplied => 2,
+    }
 }
 
 /// The sample type of a picture's `depth`.
@@ -2370,7 +2477,7 @@ fn warped(s: Shape) -> Layout {
             colour,
             basis,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     }
 }
 

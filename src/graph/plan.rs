@@ -82,6 +82,7 @@ impl Done {
             Slot::Device(r) => match r.shape.layout {
                 Layout::Image { .. } => ValueType::Image,
                 Layout::Plane { .. } => ValueType::Plane,
+                Layout::Bytes { .. } => ValueType::Encoded,
             },
         }
     }
@@ -1178,8 +1179,11 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
         let target = req.placement.target();
-        let on_gpu =
-            |k: usize| req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu;
+        let on_gpu = |k: usize| {
+            req.placement
+                .of(order[k].at.0, order[k].kind, order[k].op.output())
+                == NodeDevice::Gpu
+        };
         let cache = req.cache.as_deref();
         // A picture whose every reader takes one short of what it asks
         // (`Op::takes_short`) is made only where it can be anything but clear
@@ -1290,7 +1294,7 @@ impl<'r> Run<'r> {
                             .filter_map(|s| s.param.as_ref())
                             .any(|d| d.scales)
                         || wired(i, &places[n]).any(|(_, m)| stood[m].scales));
-            let device_id = match (req.placement.of(uid, out), target) {
+            let device_id = match (req.placement.of(uid, i.kind, out), target) {
                 // A fast path's picture is never an exact one's: each that this
                 // kind takes is a bit of its own, past any session's number.
                 (NodeDevice::Gpu, Some(t)) => t
@@ -1614,7 +1618,10 @@ impl<'r> Run<'r> {
             .map(|n| {
                 let grades_here = |k: usize| {
                     grades(order[k].kind)
-                        && req.placement.of(order[k].at.0, order[k].op.output()) == NodeDevice::Gpu
+                        && req
+                            .placement
+                            .of(order[k].at.0, order[k].kind, order[k].op.output())
+                            == NodeDevice::Gpu
                 };
                 uses[n] == 1
                     && whole[n].is_none()
@@ -1628,7 +1635,10 @@ impl<'r> Run<'r> {
         // place. (A mask whose shape only stands on it reads none.)
         let link: Vec<Option<usize>> = (0..len)
             .map(|n| {
-                let on = |k: usize| req.placement.of(order[k].at.0, order[k].op.output());
+                let on = |k: usize| {
+                    req.placement
+                        .of(order[k].at.0, order[k].kind, order[k].op.output())
+                };
                 reader[n].filter(|&r| {
                     uses[n] == 1 + looks[n]
                         && hits[n].is_none()
@@ -1658,7 +1668,9 @@ impl<'r> Run<'r> {
                 check[n] = true;
             }
             for (k, consumer) in order.iter().enumerate() {
-                if req.placement.of(consumer.at.0, consumer.op.output()) == NodeDevice::Cpu {
+                // An encoder's frame is bytes: the picture it is made of is
+                // checked in its place.
+                if !on_gpu(k) || consumer.op.output() == ValueType::Encoded {
                     for (_, n) in wired(consumer, &places[k]) {
                         check[n] = true;
                     }
@@ -2037,7 +2049,7 @@ impl<'r> Run<'r> {
                 self.cancel.check(&field)?;
             }
             let started = Instant::now();
-            let device = req.placement.of(uid, i.op.output());
+            let device = req.placement.of(uid, i.kind, i.op.output());
             let (key, varies, scales) = (keys[n], stood[n].varies, stood[n].scales);
             let hit = hits[n].take();
             let cache_hit = hit.is_some();

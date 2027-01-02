@@ -221,7 +221,7 @@ pub(super) fn erased_layout(s: Shape, out: Rect) -> Layout {
             colour,
             basis: Basis::WORKING,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     }
 }
 

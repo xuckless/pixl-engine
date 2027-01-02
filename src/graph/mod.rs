@@ -774,7 +774,7 @@ node_kinds! {
     Still(nodes::still::Still) => crate::gpu::kernels::still,
     PixelSource(nodes::pixel_source::PixelSource) => crate::gpu::kernels::pixel_source,
     MemoryFrameRead(nodes::memory_frame::MemoryFrameRead),
-    EncodeFrame(nodes::memory_frame::EncodeFrame),
+    EncodeFrame(nodes::memory_frame::EncodeFrame) => crate::gpu::kernels::encode_frame,
     GradeOps(nodes::grade_ops::GradeOps) => crate::gpu::grading::grade_ops,
     Composite(nodes::composite::Composite) => crate::gpu::kernels::composite,
     LayerMix(nodes::composite::LayerMix) => crate::gpu::grading::layer_mix,

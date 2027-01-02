@@ -276,9 +276,9 @@ then, last of the speed work, rows 4 and 5:
 
 - **The readback tax** (built, 2027-01-01): a whole PDF page of 56 MB came back in about 32 ms and
   now in 13, a RAW's picture in 18 and now in 8: kept landing buffers, a copy on the caller's threads.
-  What is left is the cable, by size. Left to do: make the 8-bit or half-float picture on the card
-  (`EncodeFrame` has no kernel), a quarter to a half of the bytes. A host that draws in the same
-  window takes a `GpuTexture` and pays none of it.
+  Then the picture made into bytes on the card (`EncodeFrame`): 50 paths dragged come back in 7.1 ms
+  where their floats took 14, one 4K clip's frame in 22 where they took 34. What is left is
+  the cable, by size. A host that draws in the same window takes a `GpuTexture` and pays none of it.
 - **The cold start:** opening the GPU, the first frame after it, and a file's first
   picture, each on its own, with and without a warm driver cache; then less of it.
 
@@ -303,8 +303,9 @@ the same picture, each only for a row above that is still missed:
   again what had not changed: of a page here, two thirds is the processor's too, so what
   a view that only moved last planned is kept first. GPUI draws its whole window again each
   frame, and Iced cuts shapes into triangles: neither is taken.
-- **The output made on the device.** `EncodeFrame` in 8 bits or half float, a quarter to a half of
-  the bytes to bring back. Then **the grade's chain split**, for the cold start (below).
+- **The output made on the device.** Built: `EncodeFrame` has a kernel, in every layout. Left:
+  an HDR signal, whose light level is measured on the CPU. Then **the grade's chain split**, for
+  the cold start (below).
 - **3D** (three.js, Bevy, Unreal's Nanite): a mesh outside the view is dropped by its box
   before its points are touched (being built). Then the camera alone is sent: today the
   processor projects every triangle again for a move, in f64, and uploads it. On the

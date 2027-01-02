@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use super::card::Edges;
 use super::device::{Pass, Queued};
+use super::kernels::Edges;
 use crate::error::PixlError;
 
 #[derive(Clone, Copy)]

@@ -68,7 +68,7 @@ pub(crate) fn lens_correction(node: &LensCorrection, cx: &GpuCx) -> Result<GpuKe
     };
     let basis = match s.layout {
         Layout::Image { basis, .. } => basis,
-        Layout::Plane { .. } => Basis::WORKING,
+        Layout::Plane { .. } | Layout::Bytes { .. } => Basis::WORKING,
     };
     let camera = camera_in_frame(basis.planes, basis.primaries)?;
     let camera = SourceCamera::Known(camera.as_ref());

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
-use super::card::{self, Edges, Targets};
+use super::card::{self, Targets};
+use super::kernels::Edges;
 use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, stamps_build};
 use super::mirror::{self, Pipe};
 use super::pipelines::{Layouts, Pipelines};
@@ -560,14 +561,14 @@ pub(crate) fn read(buffer: &GpuBuffer, at: u64, len: u64) -> Result<Vec<u32>, Pi
 /// word `at`: every readback of one submit behind one wait, and no wait when
 /// nothing is wanted. With the mirror's `pipe`, the words returned are the
 /// child's; `None` reads this device's own. What is large is copied out on
-/// `threads`.
-fn submit(
+/// `threads`, into words or bytes as the caller takes them.
+fn submit<T: bytemuck::Pod + Send>(
     session: &GpuSession,
     mut encoder: wgpu::CommandEncoder,
     wants: &[(&wgpu::Buffer, u64, u64)],
     pipe: Option<MutexGuard<'_, Pipe>>,
     threads: &Threads,
-) -> Result<Vec<Vec<u32>>, PixlError> {
+) -> Result<Vec<Vec<T>>, PixlError> {
     scoped(session, || {
         let staging: Vec<wgpu::Buffer> = wants
             .iter()
@@ -601,7 +602,8 @@ fn submit(
             .into_iter()
             .zip(wants)
             .map(|(from, &(_, _, len))| {
-                let mut words = vec![0u32; len as usize];
+                let size = size_of::<T>();
+                let mut out = bytemuck::zeroed_vec::<T>(len as usize * 4 / size);
                 let view = from
                     .slice(..)
                     .get_mapped_range()
@@ -609,19 +611,26 @@ fn submit(
                 // New memory is given page by page as it is first written,
                 // which takes longer than the copy: shared out with it.
                 let bytes = &view[..len as usize * 4];
-                par::for_each_run_min(&mut words, 1, BACK_MIN_WORDS, threads, |first, run| {
-                    let from = &bytes[first * 4..][..run.len() * 4];
-                    bytemuck::cast_slice_mut::<u32, u8>(run).copy_from_slice(from);
+                let least = BACK_MIN_WORDS * 4 / size;
+                par::for_each_run_min(&mut out, 1, least, threads, |first, run| {
+                    let to = bytemuck::cast_slice_mut::<T, u8>(run);
+                    to.copy_from_slice(&bytes[first * size..][..to.len()]);
                 });
                 drop(view);
                 from.unmap();
                 session.dev.release_back(from);
-                Ok(words)
+                Ok(out)
             })
             .collect::<Result<Vec<_>, PixlError>>()?;
         match pipe {
             None => Ok(native),
-            Some(mut pipe) => pipe.read(wants),
+            Some(mut pipe) => {
+                let all = pipe.read(wants)?;
+                Ok(all
+                    .iter()
+                    .map(|w| bytemuck::pod_collect_to_vec(w))
+                    .collect())
+            }
         }
     })
 }
@@ -1132,7 +1141,7 @@ impl Recorder {
             bytes,
         });
         match self.params.len() > PARAMS_MAX_BYTES {
-            true => self.encode(&[], &ONE).map(drop),
+            true => self.encode::<u32>(&[], &ONE).map(drop),
             false => Ok(()),
         }
     }
@@ -1799,17 +1808,17 @@ impl Recorder {
         self.close()?;
         match self.queued.is_empty() && self.clears.is_empty() && self.written == 0 {
             true => Ok(()),
-            false => self.encode(&[], &ONE).map(drop),
+            false => self.encode::<u32>(&[], &ONE).map(drop),
         }
     }
 
     /// `len` words of each buffer from word `at`, after everything recorded
     /// so far: one submit, one wait.
-    pub(crate) fn read(
+    pub(crate) fn read<T: bytemuck::Pod + Send>(
         &mut self,
         wants: &[(&GpuBuffer, u64, u64)],
         threads: &Threads,
-    ) -> Result<Vec<Vec<u32>>, PixlError> {
+    ) -> Result<Vec<Vec<T>>, PixlError> {
         self.close()?;
         let wants: Vec<_> = wants
             .iter()
@@ -1820,11 +1829,11 @@ impl Recorder {
 
     /// The queued work in order, each run of dispatches one compute pass,
     /// submitted, with what is wanted back, copied out on `threads`.
-    fn encode(
+    fn encode<T: bytemuck::Pod + Send>(
         &mut self,
         wants: &[(&wgpu::Buffer, u64, u64)],
         threads: &Threads,
-    ) -> Result<Vec<Vec<u32>>, PixlError> {
+    ) -> Result<Vec<Vec<T>>, PixlError> {
         let queued = std::mem::take(&mut self.queued);
         let params = std::mem::take(&mut self.params);
         let clears = std::mem::take(&mut self.clears);
@@ -2084,7 +2093,7 @@ pub(crate) fn copy_texture(
             .dev
             .device
             .create_command_encoder(&Default::default());
-        let words = submit(session, encoder, &lines_words, None, &ONE)?
+        let words = submit::<u32>(session, encoder, &lines_words, None, &ONE)?
             .pop()
             .unwrap_or_default();
         let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -2206,7 +2215,9 @@ pub(crate) mod tests {
                     })
                 })
                 .collect();
-            let got = rec.read(&[(&buffer, 0, words)], &super::ONE).expect("read");
+            let got = rec
+                .read::<u32>(&[(&buffer, 0, words)], &super::ONE)
+                .expect("read");
             assert!(got == [want], "{len} bytes");
         }
     }
@@ -2497,7 +2508,8 @@ pub(crate) mod tests {
         rec.write(&cleared, 0, &7u32.to_le_bytes())
             .expect("written");
         assert_eq!(
-            rec.read(&[(&cleared, 0, 2)], &super::ONE).expect("read"),
+            rec.read::<u32>(&[(&cleared, 0, 2)], &super::ONE)
+                .expect("read"),
             vec![vec![7, 0]]
         );
     }

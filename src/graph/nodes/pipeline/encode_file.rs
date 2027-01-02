@@ -24,7 +24,8 @@ use crate::color::{
 };
 use crate::error::PixlError;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value,
+    ValueType,
 };
 use crate::image::Image;
 use crate::metadata::Meta;
@@ -209,6 +210,150 @@ pub enum OutputSignal {
     },
 }
 
+/// The space `sdr` names and whether it is a built-in one, for a picture in
+/// `colour` written at `depth`; refused by field where it cannot hold it.
+fn sdr_space(
+    sdr: &SdrSignal,
+    colour: &ColourState,
+    grey: bool,
+    source: Option<&Meta>,
+    depth: Depth,
+    (field, depth_field): (&str, &str),
+) -> Result<(ColourSpaceRef, bool), PixlError> {
+    let (space, built_in) = sdr.space.resolve(source, &format!("{field}.space"))?;
+    if colour.headroom_nits.is_some() {
+        return Err(PixlError::invalid(
+            field,
+            "the image holds light above SDR white, which an SDR space clips — tone map it first (ToneMap, DisplayToneMap), or write an Hdr signal",
+        ));
+    }
+    if space.is_grey() && !grey {
+        return Err(PixlError::invalid(
+            &format!("{field}.space"),
+            "a grey space cannot describe colour pixels — make the image grey first",
+        ));
+    }
+    if depth == Depth::Eight
+        && match &space {
+            ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => true,
+            ColourSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
+            _ => false,
+        }
+    {
+        return Err(PixlError::invalid(
+            depth_field,
+            "PixlRGB's 8-bit steps are 1.4 ΔE2000 on a smooth gradient, so PIXL writes it at 10 bits or more — set Depth::Sixteen",
+        ));
+    }
+    if sdr.gamut == GamutMap::Compress && (grey || hdr::luma_weights(&space).is_none()) {
+        return Err(PixlError::invalid(
+            &format!("{field}.gamut"),
+            format!(
+                "{} has no RGB primaries to compress into — use GamutMap::Clip",
+                space.name()
+            ),
+        ));
+    }
+    Ok((space, built_in))
+}
+
+/// How the device takes a picture out of working light: what [`egress`] does
+/// to each pixel before its rounding.
+pub(crate) struct WayOut {
+    /// The matrix, and the curve of what it leaves.
+    pub parts: cms::AnalyticParts,
+    /// The luminance weights colours are compressed about between the two.
+    pub compress: Option<[f32; 3]>,
+    /// What every sample is held to after them.
+    pub hold: [f32; 2],
+}
+
+/// The way out of `channels` colour samples a pixel in `colour` by `signal`,
+/// into floats; refused as [`egress`] refuses it. The inner `Err` says why the
+/// device has none.
+pub(crate) fn way_out(
+    colour: &ColourState,
+    channels: u8,
+    signal: &OutputSignal,
+    (field, depth_field): (&str, &str),
+) -> Result<Result<WayOut, &'static str>, PixlError> {
+    let grey = channels == 1;
+    let free = [f32::NEG_INFINITY, f32::INFINITY];
+    Ok(match signal {
+        OutputSignal::Sdr(sdr) => {
+            let (space, built_in) =
+                sdr_space(sdr, colour, grey, None, Depth::F32, (field, depth_field))?;
+            let dst = match (grey, space.is_grey()) {
+                (true, false) => cms::grey_profile_for(&space)?,
+                _ => cms::profile_for(&space)?,
+            };
+            let way = cms::SpaceMove::into_space(
+                built_in.then_some(&space),
+                &dst,
+                channels,
+                sdr.intent,
+                sdr.black_point_compensation,
+            )?;
+            let Some(parts) = way.ingest_parts() else {
+                return Ok(Err("a Little CMS move runs on the CPU"));
+            };
+            match sdr.gamut {
+                GamutMap::Clip => Ok(WayOut {
+                    parts,
+                    compress: None,
+                    hold: free,
+                }),
+                GamutMap::Compress => {
+                    let primaries = hdr::primaries_of_space(&space);
+                    let (Some(p), Some(luma)) = (primaries, hdr::luma_weights(&space)) else {
+                        return Err(PixlError::invariant(field, "a gamut with no primaries"));
+                    };
+                    Ok(WayOut {
+                        parts: cms::AnalyticParts {
+                            matrix: Some(pixlrgb::into_primaries(p)),
+                            ..parts
+                        },
+                        compress: Some(luma),
+                        hold: free,
+                    })
+                }
+            }
+        }
+        OutputSignal::Hdr { .. } => {
+            Err("an HDR signal's light level is measured on the CPU as it is written")
+        }
+        OutputSignal::Linear { space } => match (space, grey) {
+            (LinearSpace::PixlRgb, true | false) => Ok(WayOut {
+                parts: cms::AnalyticParts::SAME,
+                compress: None,
+                hold: free,
+            }),
+            (LinearSpace::DisplayP3, false) => Ok(WayOut {
+                parts: cms::AnalyticParts {
+                    matrix: crate::color::master::to_display_p3(),
+                    ..cms::AnalyticParts::SAME
+                },
+                compress: None,
+                hold: [0.0, p3_top(colour)],
+            }),
+            (LinearSpace::DisplayP3, true) => return Err(grey_p3(field)),
+        },
+    })
+}
+
+/// The top of Display P3's cube for a picture in `colour`: its headroom over
+/// white, 1.0 without.
+fn p3_top(colour: &ColourState) -> f32 {
+    colour.headroom_nits.map_or(1.0, |n| n / WHITE_NITS)
+}
+
+fn grey_p3(field: &str) -> PixlError {
+    PixlError::invalid(
+        &format!("{field}.space"),
+        "Display P3 describes colour pixels — use LinearSpace::PixlRgb for grey",
+    )
+}
+
 /// The egress: `img`'s colour samples at `depth` and the description of
 /// exactly those samples (ICC, CICP, light level). Rounds once. Refusals
 /// name `field` (the payload's `signal`) and `depth_field`.
@@ -236,41 +381,9 @@ pub(crate) fn egress(
     let mut meta = Meta::default();
     let bytes = match signal {
         OutputSignal::Sdr(sdr) => {
-            let (space, built_in) = sdr.space.resolve(source, &format!("{field}.space"))?;
+            let (space, built_in) =
+                sdr_space(sdr, &img.colour, grey, source, depth, (field, depth_field))?;
             let space = &space;
-            if img.colour.headroom_nits.is_some() {
-                return Err(PixlError::invalid(
-                    field,
-                    "the image holds light above SDR white, which an SDR space clips — tone map it first (ToneMap, DisplayToneMap), or write an Hdr signal",
-                ));
-            }
-            if space.is_grey() && !grey {
-                return Err(PixlError::invalid(
-                    &format!("{field}.space"),
-                    "a grey space cannot describe colour pixels — make the image grey first",
-                ));
-            }
-            if depth == Depth::Eight
-                && match space {
-                    ColourSpaceRef::PixlRgb | ColourSpaceRef::LinearPixlRgb => true,
-                    ColourSpaceRef::Icc(bytes) => cms::is_pixlrgb(bytes),
-                    _ => false,
-                }
-            {
-                return Err(PixlError::invalid(
-                    depth_field,
-                    "PixlRGB's 8-bit steps are 1.4 ΔE2000 on a smooth gradient, so PIXL writes it at 10 bits or more — set Depth::Sixteen",
-                ));
-            }
-            if sdr.gamut == GamutMap::Compress && (grey || hdr::luma_weights(space).is_none()) {
-                return Err(PixlError::invalid(
-                    &format!("{field}.gamut"),
-                    format!(
-                        "{} has no RGB primaries to compress into — use GamutMap::Clip",
-                        space.name()
-                    ),
-                ));
-            }
             let dst = match (grey, space.is_grey()) {
                 (true, false) => cms::grey_profile_for(space)?,
                 _ => cms::profile_for(space)?,
@@ -374,14 +487,11 @@ pub(crate) fn egress(
                     // white (1.0 without): the gamut step brought every
                     // colour into P3's cube at that top already, and this
                     // keeps the move's rounding from passing it by an ulp.
-                    let top = img.colour.headroom_nits.map_or(1.0, |n| n / WHITE_NITS);
+                    let top = p3_top(&img.colour);
                     crate::color::master::into_display_p3(lin.to_mut(), 3, top, threads.workers())
                 }
                 (LinearSpace::DisplayP3, true) => {
-                    return Err(PixlError::invalid(
-                        &format!("{field}.space"),
-                        "Display P3 describes colour pixels — use LinearSpace::PixlRgb for grey",
-                    ));
+                    return Err(grey_p3(field));
                 }
             }
             // No clamp here: an integer depth clips in `quantise` below,

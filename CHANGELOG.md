@@ -24,6 +24,11 @@
   web yet.
 * **Codecs and camera RAW are Cargo features**, with a named set for each platform. A
   format left out of a build is refused by the feature that reads it.
+* **An encoder's frame made on the GPU.** `EncodeFrame` runs where its placement says, in
+  every layout, with dither and gamut compression, and only its bytes are read back. A
+  drawing brought back for a window takes 7 ms where its floats took 14; a 4K video frame 22
+  where they took 34. **Under a GPU placement** one that states an HDR signal or an ICC
+  profile is now refused by its node: name it in `cpu_nodes`.
 * **`Resources::empty()`**: resources with nothing under any key.
 * **An example for every port** that runs: a decoder, an encoder, an effect, a model
   and a generative model. `examples/sessions.rs` times an app's work: frames a

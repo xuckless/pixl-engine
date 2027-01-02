@@ -750,7 +750,7 @@ fn graded(
                 colour,
                 basis: Basis::WORKING,
             },
-            plane @ Layout::Plane { .. } => plane,
+            other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
         }),
     };
     match then(&mut g, Buf::Input(k), &plan).map_err(named) {

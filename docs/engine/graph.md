@@ -290,8 +290,8 @@ matrix, range and siting), each plane's offset and stride, and its colour.
 `EncodeFrame { layout, signal, dither }` makes one for an encoder,
 → Encoded, its planes where `FrameLayout::packed` says; one rounding. The
 arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
-`Frame::Picture` or `Frame::Memory`. All three convert on the CPU at any
-placement. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
+`Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run
+where their placement says; `MemoryFrameRead` is made on the CPU. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
 
 ## Not yet
 
@@ -1016,7 +1016,7 @@ cargo test --profile ci --features webgpu-mirror --test gpu -- --test-threads=4
 **Placement** (`render.rs`), one enum, caller-stated, no fallback:
 `Cpu`; `Gpu(GpuTarget { session, device_outputs, fast })`; `PerNode { gpu,
 cpu_nodes: Vec<Uid> }`. It governs nodes whose output is an Image or a
-Plane; every other value is made on the CPU. Under a GPU placement a node
+Plane, and `EncodeFrame`; every other value is made on the CPU. Under a GPU placement a node
 with no kernel is refused by `nodes[<uid>]` ("Kind has no GPU kernel
 (why); name it in Placement::PerNode's cpu_nodes, or render on
 Placement::Cpu": `kernels::refusal`, the one text). An unknown uid in
@@ -1336,6 +1336,7 @@ case of theirs has run.
 | GpuFrameRead | `frame_ingest` | Exact |
 | PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
+| EncodeFrame | `frame_pack`, a thread a word of the frame: the move out of working light, gamut compression, then layout, range, chroma, matrix, alpha, dither and the one rounding, as `frame::Encoded::write`. Every `FrameLayout`. An HDR signal (its MaxCLL and MaxFALL are measured on the CPU) and one through an ICC profile have none | Pointwise; of 8 and 10 bits a code at most one off, 76 in 1.2 million |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
 | SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into the number of the nearest triangle at each sample, its fragments testing coverage and depth by the kernel's own code ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
@@ -1353,7 +1354,7 @@ SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
 SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
-OpticalFlow); sources and sinks (MemoryFrameRead, EncodeFrame, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
+OpticalFlow); sources and sinks (MemoryFrameRead, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
 EncodeFile, EncodeGainMapFile, EncodePlates);
 models (Enhance, PromptSegment, MosaicDenoise); CmykSeparations (Little
 CMS); GlyphRun (glyphs) and PlateTrap and PlateOverprint (ink plates), which make no raster;

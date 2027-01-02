@@ -3,6 +3,8 @@
 //! pass are here; `device::Recorder::draw` places a pass among the compute
 //! work, and a kernel (`ops/scene.wgsl`) shades.
 
+use super::kernels::Edges;
+
 /// The pass's module.
 pub(super) const WGSL: &str = concat!(
     include_str!("ds.wgsl"),
@@ -13,15 +15,6 @@ pub(super) const WGSL: &str = concat!(
 
 const NUMBERS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-/// Who decides what a triangle covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edges {
-    /// The kernel's own test of each sample.
-    Tested,
-    /// The hardware (`FastPath::HardwareEdges`).
-    Hardware,
-}
 
 impl Edges {
     /// The module's entry points, the vertices' and the fragments'.

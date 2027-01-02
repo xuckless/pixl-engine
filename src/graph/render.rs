@@ -18,8 +18,8 @@ use crate::time::{Rational, Time};
 
 /// Where the nodes run. Stated by the caller; a node with no kernel on the
 /// stated device is refused by its field, never moved. Placement governs
-/// the nodes that make an image or a plane; every other value (scalars,
-/// geometry, measurements, audio, encoded files) is made on the CPU, its
+/// the nodes that make an image or a plane, and `EncodeFrame`; every other value
+/// (scalars, geometry, measurements, audio, encoded files) is made on the CPU, its
 /// raster inputs read back (each transfer reported).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
@@ -45,7 +45,7 @@ pub struct GpuTarget {
     /// The caller's GPU session.
     pub session: Arc<crate::gpu::GpuSession>,
     /// Outputs (by name) left on the device as `Pixels::Gpu` images; every
-    /// other output is read back. A plane output is always read back.
+    /// other output is read back. A plane or a frame output is always read back.
     pub device_outputs: Vec<String>,
     /// The fast paths a node may take here, in place of its exact one; empty
     /// for none. An export states none.
@@ -85,9 +85,10 @@ pub enum NodeDevice {
 }
 
 impl Placement {
-    /// Where node `uid`, which outputs `output`, runs.
-    pub(crate) fn of(&self, uid: Uid, output: ValueType) -> NodeDevice {
-        let raster = matches!(output, ValueType::Image | ValueType::Plane);
+    /// Where node `uid` of `kind`, which outputs `output`, runs.
+    pub(crate) fn of(&self, uid: Uid, kind: &str, output: ValueType) -> NodeDevice {
+        // An encoder's frame is the picture's own samples laid out again.
+        let raster = matches!(output, ValueType::Image | ValueType::Plane) || kind == "EncodeFrame";
         match self {
             Placement::Cpu => NodeDevice::Cpu,
             Placement::Gpu(_) if raster => NodeDevice::Gpu,

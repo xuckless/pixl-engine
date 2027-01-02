@@ -1513,6 +1513,43 @@ pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
     parity: ParityClass::Pointwise,
 };
 
+/// A picture as an encoder's frame (`frame::Packing`), one thread a word of
+/// it: the move out of working light, then layout, range, chroma, matrix,
+/// alpha, dither and the one rounding as `frame::Encoded::write` does them.
+/// The words go into the counters' binding. `EncodeFrame`.
+pub(crate) static FRAME_PACK: OpSpec = OpSpec {
+    name: "frame_pack",
+    template: Template::Pointwise,
+    body: include_str!("ops/frame_pack.wgsl"),
+    fields: &[
+        field("kind", FieldKind::U32),
+        field("shift", FieldKind::U32),
+        field("size", FieldKind::U32),
+        field("v210", FieldKind::U32),
+        field("alpha_mode", FieldKind::U32),
+        field("planes", FieldKind::Array(16)),
+        field("yuv", FieldKind::U32),
+        field("weights", FieldKind::Vec2),
+        field("luma", FieldKind::Vec2),
+        field("chroma", FieldKind::Vec2),
+        field("alpha", FieldKind::Vec2),
+        field("top", FieldKind::F32),
+        field("chroma_w", FieldKind::U32),
+        field("chroma_h", FieldKind::U32),
+        field("across", FieldKind::U32),
+        field("down", FieldKind::U32),
+        field("matrix", FieldKind::Move),
+        field("curve", FieldKind::Array(4)),
+        field("compress", FieldKind::U32),
+        field("about", FieldKind::Vec3),
+        field("hold", FieldKind::U32),
+        field("held", FieldKind::Vec2),
+        field("dither", FieldKind::U32),
+        field("seed", FieldKind::Array(2)),
+    ],
+    parity: ParityClass::Pointwise,
+};
+
 /// A picture into a caller's texture's rows (`GpuTexture::write`): RGBA f16
 /// (rounded once) or f32, into the counters' binding.
 pub(crate) static FRAME_EGRESS: OpSpec = OpSpec {
@@ -2548,7 +2585,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 80] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 81] = [
     &CUT,
     &TURN,
     &SET_ALPHA,
@@ -2567,6 +2604,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 80] = [
     &FRAME_INGEST,
     &FRAME_UNPACK,
     &FRAME_EGRESS,
+    &FRAME_PACK,
     &CHECK,
     &PLACE,
     &STAMPS,

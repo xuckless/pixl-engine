@@ -895,6 +895,19 @@ pub(crate) struct Unpacking {
     pub integers: bool,
 }
 
+/// How the device's `frame_pack` kernel writes a frame: what
+/// [`Encoded::write`] does, as numbers.
+pub(crate) struct Packing {
+    /// Where each sample lies, and how a code stands for a value.
+    pub to: Unpacking,
+    /// The highest code; `None` for a float sample, which is its own code.
+    pub top: Option<f32>,
+    /// The bytes of one sample.
+    pub sample_bytes: u32,
+    /// The bytes of the frame.
+    pub bytes: u64,
+}
+
 impl Unpacking {
     /// Samples interleaved as they lie, row by row with no padding: grey or
     /// RGB, then alpha, by `channels` (1 to 4). The rows' bytes fit a `u32`
@@ -943,10 +956,25 @@ impl Unpacking {
 impl MemoryFrame {
     /// The frame is validated against its bytes.
     pub(crate) fn unpacking(&self) -> Unpacking {
-        let (colour, fourth) = self.layout.components();
+        let (_, fourth) = self.layout.components();
+        let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
+        self.layout
+            .unpacking((self.width, self.height), &self.planes, fourth)
+    }
+}
+
+impl FrameLayout {
+    /// A frame of `(width, height)` with its planes at `at` and its fourth
+    /// sample at `fourth`, as the device goes through it.
+    fn unpacking(
+        &self,
+        (width, height): (u32, u32),
+        at: &[PlaneAt],
+        fourth: Option<Component>,
+    ) -> Unpacking {
+        let (colour, _) = self.components();
         let mut planes = [0u32; 16];
         let parts = colour.iter().map(Some).chain(std::iter::repeat(None));
-        let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
         for (slot, part) in planes
             .as_chunks_mut::<4>()
             .0
@@ -954,7 +982,7 @@ impl MemoryFrame {
             .zip(parts.take(3).chain([fourth.as_ref()]))
         {
             if let Some(c) = part {
-                let at = self.planes[c.plane];
+                let at = at[c.plane];
                 // The bytes fit one binding, so what is cut off here is only
                 // the stride of a plane of one row, which nothing multiplies.
                 *slot = [
@@ -965,7 +993,7 @@ impl MemoryFrame {
                 ];
             }
         }
-        let (sample, range, yuv) = match self.layout {
+        let (sample, range, yuv) = match *self {
             FrameLayout::Rgb { sample, range, .. } | FrameLayout::Grey { sample, range } => {
                 (sample, range, None)
             }
@@ -982,7 +1010,7 @@ impl MemoryFrame {
             [s.zero, s.span]
         };
         let chroma = yuv.map_or(FrameChroma::Yuv444, |(planes, _)| planes.chroma());
-        let (cw, ch) = chroma_size(chroma, u64::from(self.width), u64::from(self.height));
+        let (cw, ch) = chroma_size(chroma, u64::from(width), u64::from(height));
         Unpacking {
             sample: sample.words(),
             v210: matches!(yuv, Some((YuvPlanes::V210 { .. }, _))),
@@ -1001,7 +1029,24 @@ impl MemoryFrame {
             integers: yuv.is_none()
                 && matches!(sample.bits(), Some(8 | 16))
                 && range == SignalRange::Full
-                && self.layout.alpha() != PixelAlpha::Premultiplied,
+                && self.alpha() != PixelAlpha::Premultiplied,
+        }
+    }
+    /// What the device writes of a `width × height` picture: where each sample
+    /// goes, the highest code of a colour, a chroma and an alpha one, and the
+    /// bytes it takes.
+    pub(crate) fn packing(&self, width: u32, height: u32) -> Packing {
+        let (planes, bytes) = self.packed(width, height);
+        let (_, fourth) = self.components();
+        let to = self.unpacking((width, height), &planes, fourth);
+        let (FrameLayout::Rgb { sample, .. }
+        | FrameLayout::Grey { sample, .. }
+        | FrameLayout::Yuv { sample, .. }) = *self;
+        Packing {
+            to,
+            top: sample.bits().map(|bits| ((1u32 << bits) - 1) as f32),
+            sample_bytes: sample.bytes() as u32,
+            bytes,
         }
     }
 }

@@ -997,16 +997,19 @@ pub(crate) fn primaries_matrix(from: [[f64; 2]; 3], to: [[f64; 2]; 3]) -> Option
     (from != to).then(|| hdr::mul(&hdr::invert(&hdr::rgb_to_xyz(to)), &hdr::rgb_to_xyz(from)))
 }
 
+/// Linear PixlRGB to linear Display P3.
+pub(crate) fn to_display_p3() -> Option<[[f64; 3]; 3]> {
+    let p3 = hdr::primaries_of_space(&sdr_space()).unwrap_or(REC2020_XY);
+    primaries_matrix(PRIMARIES_XY, p3)
+}
+
 /// A master buffer moved into linear Display P3 (Pass 96), in place, every
 /// sample then kept in `0..=top`: the gamut step brought every colour into
 /// P3's cube at `top` already, and this keeps the move's `f32` rounding
 /// from passing either side of it by an ulp. Grey has no primaries and is
 /// only kept in range.
 pub(crate) fn into_display_p3(buf: &mut [f32], ch: usize, top: f32, threads: usize) {
-    let p3 = hdr::primaries_of_space(&sdr_space()).unwrap_or(REC2020_XY);
-    let m = (ch == 3)
-        .then(|| primaries_matrix(PRIMARIES_XY, p3))
-        .flatten();
+    let m = (ch == 3).then(to_display_p3).flatten();
     crate::par::for_each_run(buf, ch, threads, |_, run| {
         if let Some(m) = &m {
             hdr::apply_matrix(run, m);

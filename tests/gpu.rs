@@ -36,10 +36,14 @@ use pixl_engine::graph::nodes::document::{
 use pixl_engine::graph::nodes::effects::{
     displacement, fractal_noise, glitch, glow, lens_flare, light_rays, mesh_warp,
 };
+use pixl_engine::graph::nodes::memory_frame::EncodeFrame;
 use pixl_engine::graph::nodes::motion::{
     chroma_key, corner_pin, flow_frames, keyer, mask_stabilise, mask_transport,
 };
 use pixl_engine::graph::nodes::multi::{focus_stack, merge_hdr};
+use pixl_engine::graph::nodes::pipeline::encode_file::{
+    LinearSpace, OutputSignal, SdrSignal, SdrSpace,
+};
 use pixl_engine::graph::nodes::pipeline::raw_decode::{RawDecode, RawFrame};
 use pixl_engine::graph::nodes::pipeline::raw_develop::{RawDevelop, RawDevelopMode};
 use pixl_engine::graph::nodes::pipeline::{FileSource, SourceColour};
@@ -7962,14 +7966,12 @@ fn frame_request(frame: Frame, placement: Placement) -> RenderRequest {
     req
 }
 
-/// Every layout a decoder states, both ranges, each siting and each kind of
-/// colour, at odd sizes, whole and as a region.
-#[test]
-fn frame_source_reads_hold_parity() {
+/// Every kind of layout a decoder and an encoder state, both ranges and each
+/// siting, each with a kind of colour.
+fn frame_layouts() -> Vec<(&'static str, FrameLayout, PixelColour)> {
     use FrameChroma::{Yuv420, Yuv422, Yuv444};
     use PixelAlpha::{None as Opaque, Premultiplied, Straight};
     use SignalRange::{Full, Limited};
-    let Some(s) = open() else { return };
     let space = |space| PixelColour::Space { space };
     let video = || space(ColourSpaceRef::Rec709);
     let yuv = |planes, sample, range, matrix, alpha| FrameLayout::Yuv {
@@ -7996,7 +7998,7 @@ fn frame_source_reads_hold_parity() {
     };
     let planar = |chroma| YuvPlanes::Planar { chroma };
     let (left, middle) = (RowSiting::Left, RowSiting::Middle);
-    let mut cases = vec![
+    vec![
         (
             "nv12_left_limited",
             yuv(
@@ -8223,23 +8225,164 @@ fn frame_source_reads_hold_parity() {
             space(ColourSpaceRef::LinearSrgb),
         ),
     ]
-    .into_iter()
-    .map(|(name, layout, colour)| {
-        let frame = memory_frame((17, 11), layout, colour);
-        (name.to_string(), frame_request(frame, on(&s)))
-    })
-    .collect::<Vec<_>>();
-    let layout = yuv(
-        nv12(FrameSiting::Left),
-        u8s,
-        Limited,
-        YuvMatrix::Bt709,
-        Opaque,
-    );
-    let mut region = frame_request(memory_frame((17, 11), layout, video()), on(&s));
+}
+
+/// Every layout a decoder states at odd sizes, whole and as a region.
+#[test]
+fn frame_source_reads_hold_parity() {
+    let Some(s) = open() else { return };
+    let request = |layout, colour| frame_request(memory_frame((17, 11), layout, colour), on(&s));
+    let layouts = frame_layouts();
+    let (_, nv12, video) = layouts[0].clone();
+    let mut region = request(nv12, video);
     region.roi = Some(Rect::new(3, 2, 7, 5));
+    let mut cases: Vec<(String, RenderRequest)> = layouts
+        .into_iter()
+        .map(|(name, layout, colour)| (name.to_string(), request(layout, colour)))
+        .collect();
     cases.push(("nv12_region".into(), region));
     check_requests(cases);
+}
+
+/// The samples of a frame's bytes as numbers, codes for an integer one, and how
+/// far one of the device's may be from the CPU's.
+fn codes_of(layout: FrameLayout, bytes: &[u8]) -> (Vec<f32>, f32) {
+    let (FrameLayout::Rgb { sample, .. }
+    | FrameLayout::Grey { sample, .. }
+    | FrameLayout::Yuv { sample, .. }) = layout;
+    let halves = || {
+        let all = bytes.as_chunks::<2>().0.iter();
+        all.map(|b| u16::from_le_bytes(*b))
+    };
+    let words = || {
+        let all = bytes.as_chunks::<4>().0.iter();
+        all.map(|b| u32::from_le_bytes(*b))
+    };
+    let v210 = matches!(
+        layout,
+        FrameLayout::Yuv {
+            planes: YuvPlanes::V210 { .. },
+            ..
+        }
+    );
+    // A float picture's bar, in codes.
+    let apart = |bits: u8| (((1u32 << bits) as f32) * 1e-4).ceil();
+    match sample {
+        _ if v210 => {
+            let codes = words().flat_map(|w| [0, 10, 20].map(|n| ((w >> n) & 0x3ff) as f32));
+            (codes.collect(), 1.0)
+        }
+        FrameSample::U8 => (bytes.iter().map(|b| f32::from(*b)).collect(), 1.0),
+        FrameSample::Low { bits } => (halves().map(f32::from).collect(), apart(bits)),
+        FrameSample::High { bits } => {
+            let codes = halves().map(|h| f32::from(h >> (16 - bits)));
+            (codes.collect(), apart(bits))
+        }
+        FrameSample::F16 => {
+            let all = halves().map(|h| half::f16::from_bits(h).to_f32());
+            (all.collect(), 1e-3)
+        }
+        FrameSample::F32 => (words().map(f32::from_bits).collect(), 1e-4),
+    }
+}
+
+/// An encoder's frame made on the device is the CPU's: every layout, each
+/// signal, with and without dither, at odd sizes, from colour and from grey.
+/// Of 8 and 10 bits a code is at most one from the CPU's, and few are that.
+#[test]
+fn encoded_frames_are_the_cpus() {
+    let Some(s) = open() else { return };
+    let sdr = |space, gamut| {
+        OutputSignal::Sdr(SdrSignal {
+            space,
+            intent: RenderingIntent::RelativeColorimetric,
+            black_point_compensation: false,
+            gamut,
+        })
+    };
+    let noise = Dither::TriangularNoise {
+        seed: 0x9f3a_5511_0c0d_e0f7,
+    };
+    let linear_p3 = OutputSignal::Linear {
+        space: LinearSpace::DisplayP3,
+    };
+    // Each, and whether only a colour picture takes it.
+    let signals = [
+        (sdr(SdrSpace::Srgb, GamutMap::Clip), Dither::None, false),
+        (sdr(SdrSpace::DisplayP3, GamutMap::Clip), noise, false),
+        (sdr(SdrSpace::Rec709, GamutMap::Compress), noise, true),
+        (linear_p3, Dither::None, true),
+    ];
+    let request = |channels, layout, signal: &OutputSignal, dither, placement| {
+        let source = PixelSource {
+            key: "a".into(),
+            colour: PixelColour::Space {
+                space: ColourSpaceRef::LinearPixlRgb,
+            },
+            range: SignalRange::Full,
+            alpha: match channels {
+                1 => PixelAlpha::None,
+                _ => PixelAlpha::Straight,
+            },
+        };
+        let crop = crop_node::Crop {
+            rect: Rect::new(0, 0, PW - 1, PH - 1),
+        };
+        let encode = EncodeFrame {
+            layout,
+            signal: signal.clone(),
+            dither,
+        };
+        let nodes = vec![
+            node(1, NodeKind::PixelSource(source), &[]),
+            node(2, NodeKind::Crop(crop), &[("image", 1)]),
+            node(3, NodeKind::EncodeFrame(encode), &[("image", 2)]),
+        ];
+        let mut req = request_at(graph(nodes, 3), placement, Time::ZERO);
+        req.resources
+            .pixels
+            .insert("a".into(), picture(channels, 0.0));
+        req
+    };
+    let bytes = |req: RenderRequest| {
+        let report = pixl_engine::graph::render(req).unwrap();
+        let node = report.nodes.into_iter().find(|n| n.uid == Uid(3)).unwrap();
+        match &report.outputs[0].1 {
+            Value::Encoded(bytes) => (bytes.as_ref().clone(), node.device, node.detail),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (mut codes, mut moved) = (0usize, 0usize);
+    for (name, layout, _) in frame_layouts() {
+        let grey = matches!(layout, FrameLayout::Grey { .. });
+        for (signal, dither, coloured) in &signals {
+            let takes_grey = !coloured && !matches!(layout, FrameLayout::Yuv { .. });
+            let pictures = [(1, takes_grey), (4, !grey)];
+            for channels in pictures.into_iter().filter(|p| p.1).map(|p| p.0) {
+                let made = |on| bytes(request(channels, layout, signal, *dither, on));
+                let (want, _, said) = made(Placement::Cpu);
+                let (got, device, told) = made(on(&s));
+                let at = format!("{name}, {channels} channels, {signal:?}, {dither:?}");
+                assert_eq!(device, pixl_engine::graph::NodeDevice::Gpu, "{at}");
+                assert_eq!(told, said, "{at}");
+                assert_eq!(got.len(), want.len(), "{at}");
+                let ((want, apart), (got, _)) = (codes_of(layout, &want), codes_of(layout, &got));
+                for (i, (w, g)) in want.iter().zip(&got).enumerate() {
+                    let unit = if apart < 1.0 { w.abs().max(1.0) } else { 1.0 };
+                    assert!(
+                        (w - g).abs() <= apart * unit,
+                        "{at}: sample {i}: {g} for {w}"
+                    );
+                    if apart == 1.0 {
+                        codes += 1;
+                        moved += usize::from(w != g);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{moved} of {codes} codes moved by one");
+    assert!(moved * 200 < codes, "{moved} of {codes}");
 }
 
 /// The x with `m x = v`, by Cramer's rule, `m` given by its columns.

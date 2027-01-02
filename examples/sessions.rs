@@ -23,7 +23,8 @@
 //! time: it is not timed twice. `render` returns with the picture made: the
 //! GPU checks every node and the checks are read back before it returns, and
 //! the engine holds no frame in flight. `gpu` is ready on the device;
-//! `gpu+read` is ready in host memory. Left out, and not added up: the host's
+//! `gpu+read` is ready in host memory, `gpu+8bit` too, as 8-bit sRGB made on the
+//! device. Left out, and not added up: the host's
 //! window system and compositor, display scan-out, and an audio driver's
 //! buffers. A frame answered wholly from the cache fails its row. Opening the
 //! GPU session compiles its kernels; that is printed once and is in no row.
@@ -72,13 +73,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pixl_engine::frame::{
-    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, YuvMatrix, YuvPlanes,
+    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, RgbOrder, YuvMatrix, YuvPlanes,
 };
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::lower::comp::graph_from_comp;
 use pixl_engine::graph::lower::document::graph_from_document;
 use pixl_engine::graph::lower::timeline::{frame_source_key, graph_from_timeline};
+use pixl_engine::graph::nodes::memory_frame::EncodeFrame;
 use pixl_engine::graph::nodes::pipeline::encode_file::write_encoded_file;
+use pixl_engine::graph::nodes::pipeline::encode_file::{OutputSignal, SdrSignal, SdrSpace};
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, SignalRange,
 };
@@ -92,9 +95,10 @@ use pixl_engine::pixl_audio::{
     TempoChange, TempoMap, Unit,
 };
 use pixl_engine::{
-    Between, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Document, FontData,
-    FontFormat, FrameRate, FrameSource, GpuAdapter, GpuBackend, GpuSession, GpuSpec, Image, Param,
-    PixlError, Rational, Speed, Threads, Time, Timeline, Transition, TransitionKind, VideoTrack,
+    Between, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Dither, Document, FontData,
+    FontFormat, FrameRate, FrameSource, GamutMap, GpuAdapter, GpuBackend, GpuSession, GpuSpec,
+    Image, Param, PixlError, Rational, RenderingIntent, Speed, Threads, Time, Timeline, Transition,
+    TransitionKind, VideoTrack,
 };
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -117,6 +121,8 @@ enum Mode {
     Gpu,
     /// The picture is read back.
     Read,
+    /// The picture is made into 8-bit sRGB on the device and that read back.
+    Bytes,
 }
 
 impl Mode {
@@ -125,6 +131,7 @@ impl Mode {
             Mode::Cpu => "cpu",
             Mode::Gpu => "gpu",
             Mode::Read => "gpu+read",
+            Mode::Bytes => "gpu+8bit",
         }
     }
 }
@@ -132,8 +139,8 @@ impl Mode {
 /// `--device`'s values and the modes each runs.
 const DEVICES: [(&str, &[Mode]); 3] = [
     ("cpu", &[Mode::Cpu]),
-    ("gpu", &[Mode::Gpu, Mode::Read]),
-    ("both", &[Mode::Cpu, Mode::Gpu, Mode::Read]),
+    ("gpu", &[Mode::Gpu, Mode::Read, Mode::Bytes]),
+    ("both", &[Mode::Cpu, Mode::Gpu, Mode::Read, Mode::Bytes]),
 ];
 
 // ── Measuring ────────────────────────────────────────────────────────────────
@@ -591,7 +598,15 @@ impl Host {
         let out = ["out".to_string()];
         let left: &[String] = match self.mode {
             Mode::Gpu => &out,
-            Mode::Cpu | Mode::Read => &[],
+            Mode::Cpu | Mode::Read | Mode::Bytes => &[],
+        };
+        let packed;
+        let graph = match self.mode {
+            Mode::Bytes => {
+                packed = eight_bits(graph);
+                &packed
+            }
+            Mode::Cpu | Mode::Gpu | Mode::Read => graph,
         };
         let nodes = self.render(graph, &out, at, roi, left)?.nodes;
         if !nodes.is_empty() && nodes.iter().all(|n| n.cache_hit) {
@@ -602,6 +617,41 @@ impl Host {
         }
         Ok(nodes)
     }
+}
+
+/// `graph` with its output as a window's 8-bit sRGB pixels.
+fn eight_bits(graph: &Graph) -> Graph {
+    const PACK: Uid = Uid(u128::MAX);
+    let mut graph = graph.clone();
+    for out in &mut graph.outputs {
+        let from = std::mem::replace(&mut out.from, PACK);
+        graph.nodes.push(Node {
+            uid: PACK,
+            name: "pack".into(),
+            kind: NodeKind::EncodeFrame(EncodeFrame {
+                layout: FrameLayout::Rgb {
+                    order: RgbOrder::Bgra,
+                    sample: FrameSample::U8,
+                    range: SignalRange::Full,
+                    alpha: PixelAlpha::Premultiplied,
+                },
+                signal: OutputSignal::Sdr(SdrSignal {
+                    space: SdrSpace::Srgb,
+                    intent: RenderingIntent::RelativeColorimetric,
+                    black_point_compensation: false,
+                    gamut: GamutMap::Clip,
+                }),
+                dither: Dither::None,
+            })
+            .into(),
+            curves: Vec::new(),
+            inputs: vec![Input {
+                port: "image".into(),
+                from,
+            }],
+        });
+    }
+    graph
 }
 
 /// What makes one frame differ from the last.

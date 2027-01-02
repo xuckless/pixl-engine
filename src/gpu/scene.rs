@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use super::card::Edges;
 use super::exec::Resident;
+use super::kernels::Edges;
 use super::kernels::{
     Basis, Buf, Count, DrawStep, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, Upload, Words,
     blend_words, over, painted, placed, step, table, words,

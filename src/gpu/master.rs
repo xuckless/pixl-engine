@@ -117,7 +117,7 @@ fn in_place(
             colour,
             basis: Basis::WORKING,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     };
     GpuWork::graded((k, s), cx.out, output, program, report, parity)
 }
@@ -604,7 +604,7 @@ pub(crate) fn master_guard(_node: &MasterGuard, cx: &GpuCx) -> Result<GpuKernel,
             colour,
             basis: Basis::WORKING,
         },
-        plane @ Layout::Plane { .. } => plane,
+        other @ (Layout::Plane { .. } | Layout::Bytes { .. }) => other,
     };
     let mut work = GpuWork::of(output);
     // Each input on the node's rectangle: itself, or cut to it.

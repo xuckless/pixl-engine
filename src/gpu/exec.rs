@@ -35,11 +35,12 @@ use super::device as dev;
 #[cfg(not(feature = "gpu"))]
 #[allow(dead_code)] // the stand-ins are never reached without a device
 mod dev {
-    use super::super::kernels::{Layer, PathStep};
+    use super::super::kernels::{Edges, Layer, PathStep, Source};
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
     use crate::graph::RenderCache;
+    use crate::par;
     use std::sync::Arc;
 
     pub(crate) const HEADER: usize = super::super::spec::GRAPH_HEADER as usize;
@@ -67,6 +68,7 @@ mod dev {
         pub words: &'a [u32],
         pub view: &'a Arc<GpuBuffer>,
         pub size: [u32; 2],
+        pub edges: Edges,
         pub vertices: u32,
         pub into: &'a Arc<GpuBuffer>,
         pub at: u64,
@@ -122,7 +124,7 @@ mod dev {
 
         pub(crate) fn path(
             &mut self,
-            _: &Arc<GpuBuffer>,
+            _: (&Arc<GpuBuffer>, Option<Source>),
             _: [u32; 7],
             _: PathStep,
             _: [u32; 4],
@@ -151,11 +153,11 @@ mod dev {
             match self.never {}
         }
 
-        pub(crate) fn read(
+        pub(crate) fn read<T: bytemuck::Pod + Send>(
             &mut self,
             _: &[(&GpuBuffer, u64, u64)],
             _: &par::Threads,
-        ) -> Result<Vec<Vec<u32>>, PixlError> {
+        ) -> Result<Vec<Vec<T>>, PixlError> {
             match self.never {}
         }
     }
@@ -686,18 +688,27 @@ impl Exec {
     fn read_back(&mut self, uid: Uid, r: &Resident) -> Result<Value, PixlError> {
         let n = r.pixels();
         let total = r.shape.layout.samples(n);
+        if let Layout::Bytes { len } = r.shape.layout {
+            let mut got = self.collect::<u8>(&[(&r.buffer, 0, total)])?;
+            let mut bytes = got.pop().unwrap_or_default();
+            bytes.truncate(len as usize);
+            self.transfers.push(Transfer {
+                uid,
+                direction: TransferDirection::Readback,
+                bytes: total * 4,
+            });
+            return Ok(Value::Encoded(Arc::new(bytes)));
+        }
         // An image's colour, then its alpha, each into memory of its own.
         let first = match r.shape.layout {
             Layout::Image { channels, .. } => n * u64::from(channels),
-            Layout::Plane { .. } => total,
+            Layout::Plane { .. } | Layout::Bytes { .. } => total,
         };
         let parts = [(&*r.buffer, 0, first), (&*r.buffer, first, total - first)];
         let parts = &parts[..1 + usize::from(total > first)];
-        let mut got = self
-            .collect(parts)?
-            .into_iter()
-            .map(bytemuck::cast_vec::<u32, f32>);
+        let mut got = self.collect(parts)?.into_iter();
         let (all, rest) = (got.next().unwrap_or_default(), got.next());
+        let floats = bytemuck::cast_vec::<u32, f32>;
         self.transfers.push(Transfer {
             uid,
             direction: TransferDirection::Readback,
@@ -713,8 +724,8 @@ impl Exec {
                 ImageValue::new(
                     r.shape.rect,
                     channels,
-                    Pixels::Cpu(all),
-                    rest.filter(|_| alpha).map(Pixels::Cpu),
+                    Pixels::Cpu(floats(all)),
+                    rest.filter(|_| alpha).map(|a| Pixels::Cpu(floats(a))),
                     colour,
                 )
                 .on_planes(basis.planes)
@@ -722,9 +733,12 @@ impl Exec {
             )),
             Layout::Plane { role } => Value::Plane(Arc::new(PlaneValue {
                 rect: r.shape.rect,
-                data: all,
+                data: floats(all),
                 role,
             })),
+            Layout::Bytes { .. } => {
+                return Err(PixlError::invariant("gpu", "bytes read back as samples"));
+            }
         })
     }
 
@@ -898,6 +912,11 @@ impl Exec {
                     words.push(0);
                     debug_assert_eq!(words.len(), dev::HEADER);
                     words.extend(&k.fields);
+                    // Bytes are words, so they go through the binding of words.
+                    let (dst_buf, flags) = match dst_shape.layout {
+                        Layout::Bytes { .. } => (&flags, dst_buf),
+                        Layout::Image { .. } | Layout::Plane { .. } => (dst_buf, &flags),
+                    };
                     self.rec.dispatch(&dev::Dispatch {
                         spec: k.spec,
                         entry: k.entry,
@@ -905,7 +924,7 @@ impl Exec {
                         dst: dev::Bound::Value(dst_buf),
                         sources,
                         tmp: &tmp,
-                        flags: &flags,
+                        flags,
                     })?;
                 }
                 Step::Draw(d) => {
@@ -986,7 +1005,7 @@ impl Exec {
                         .collect::<Result<Vec<(&GpuBuffer, u64, u64)>, PixlError>>()?;
                     let samples = self
                         .rec
-                        .read(&from, &self.threads)?
+                        .read::<u32>(&from, &self.threads)?
                         .into_iter()
                         .map(|words| words.into_iter().map(f32::from_bits).collect())
                         .collect();
@@ -1042,7 +1061,9 @@ impl Exec {
                 line: Box::new(move |w| (c.line)(w).map(Some).map_err(|e| under(e, &field))),
             });
         }
-        if self.checks.get(n) == Some(&true) {
+        // The picture was checked; bytes are no numbers to check.
+        let counted = !matches!(dst.shape.layout, Layout::Bytes { .. });
+        if counted && self.checks.get(n) == Some(&true) {
             self.check((n, uid), &dst, field)?;
         }
         Ok((dst, parity))
@@ -1088,8 +1109,11 @@ impl Exec {
 
     /// What waits on the device, read back behind one wait: the checks so
     /// far, every pending grade's counts, and `pixels` (returned) when a
-    /// value is wanted. Submits what is recorded either way.
-    fn collect(&mut self, pixels: &[(&GpuBuffer, u64, u64)]) -> Result<Vec<Vec<u32>>, PixlError> {
+    /// value is wanted, as words or bytes. Submits what is recorded either way.
+    fn collect<T: bytemuck::Pod + Send>(
+        &mut self,
+        pixels: &[(&GpuBuffer, u64, u64)],
+    ) -> Result<Vec<Vec<T>>, PixlError> {
         let pending = std::mem::take(&mut self.pending);
         let flags = (!self.checked.is_empty()).then_some((&*self.flags, 0, self.flags.floats));
         let wants: Vec<(&GpuBuffer, u64, u64)> = pending
@@ -1102,14 +1126,16 @@ impl Exec {
             self.rec.submit()?;
             return Ok(Vec::new());
         }
-        let mut got = self.rec.read(&wants, &self.threads)?.into_iter();
+        let mut got = self.rec.read::<T>(&wants, &self.threads)?.into_iter();
+        let words =
+            |v: Option<Vec<T>>| bytemuck::pod_collect_to_vec::<T, u32>(&v.unwrap_or_default());
         for p in pending {
-            if let Some(line) = (p.line)(&got.next().unwrap_or_default())? {
+            if let Some(line) = (p.line)(&words(got.next()))? {
                 self.details.push((p.n, line));
             }
         }
         if !self.checked.is_empty() {
-            let words = got.next().unwrap_or_default();
+            let words = words(got.next());
             self.verify(&words)?;
         }
         Ok(got.collect())
@@ -1117,7 +1143,7 @@ impl Exec {
 
     /// The render's end: everything submitted, the checks and counts read.
     pub(crate) fn finish(&mut self) -> Result<(), PixlError> {
-        self.collect(&[]).map(drop)
+        self.collect::<u32>(&[]).map(drop)
     }
 
     /// The checks so far, from their counters: the first node (in evaluation
