@@ -38,7 +38,8 @@
   tables: the meshes' geometry, the faces' table, the materials and the shadow
   maps are each kept by what they are made from.
 * **Path coverage is quicker on the CPU.** It is read a run of a row at a time:
-  a run wholly inside or outside a path is worked out once, and a solid paint is
+  a run wholly inside or outside a path is worked out once, a segment's
+  crossing once a row, a stroke's far segments not at all, and a solid paint is
   laid a run at a time. The same bits.
 * **Drawings are quicker on the CPU.** A chain of layers is laid on one canvas:
   fills, strokes, text and gradient ramps where they lie, with no picture of

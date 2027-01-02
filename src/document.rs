@@ -2735,33 +2735,64 @@ pub(crate) fn row_share(p: [f64; 2], half: [f64; 2], y: f64) -> f64 {
 /// share of the pixel to its left. A segment wholly left of the pixel adds
 /// nothing and one wholly right of it adds its rows whole, exactly.
 pub(crate) fn winding_area(p: [f64; 2], half: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i64 {
-    let [from, to] = [a[1], b[1]].map(|y| row_share(p, half, y));
-    if from == to {
-        return 0;
-    }
-    // Where the segment is at a row of the pixel, in pixel widths from its
-    // left side.
-    let across = |share: f64| {
-        let y = p[1] - half[1] + share * 2.0 * half[1];
-        let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
-        (a[0] + t * (b[0] - a[0]) - (p[0] - half[0])) / (2.0 * half[0])
-    };
-    let (u, v) = (across(from), across(to));
-    let (lo, hi) = (u.min(v), u.max(v));
-    if hi <= 0.0 {
-        0
-    } else if lo >= 1.0 {
-        winding_units(to) - winding_units(from)
-    } else {
-        // The mean over lo..=hi of the share of the pixel left of it,
-        // `clamp(u, 0, 1)`: its part inside the pixel, then its part past it.
-        let (c, d) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
-        let left = if hi > lo {
-            ((d - c) * (c + d) / 2.0 + (hi - lo.max(1.0)).max(0.0)) / (hi - lo)
-        } else {
-            c
+    Crossing::of(p, half, a, b).map_or(0, |c| c.at(p[0] - half[0], 2.0 * half[0]))
+}
+
+/// The part of [`winding_area`] that is one for a whole row of pixels: nothing
+/// of it reads the pixel's place across.
+pub(crate) struct Crossing {
+    /// The rows of the pixel it crosses, as shares down it, in its direction.
+    share: [f64; 2],
+    /// Where it is at those rows, in canvas pixels, the lesser first.
+    pub(crate) x: [f64; 2],
+    /// What it adds to a pixel wholly left of it.
+    pub(crate) whole: i64,
+}
+
+impl Crossing {
+    /// `None` where `a–b` crosses no row of the pixel; of `p` and `half` the
+    /// height alone is read.
+    pub(crate) fn of(p: [f64; 2], half: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Option<Crossing> {
+        let [from, to] = [a[1], b[1]].map(|y| row_share(p, half, y));
+        if from == to {
+            return None;
+        }
+        let across = |share: f64| {
+            let y = p[1] - half[1] + share * 2.0 * half[1];
+            let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+            a[0] + t * (b[0] - a[0])
         };
-        winding_units((to - from) * left)
+        let (u, v) = (across(from), across(to));
+        Some(Crossing {
+            share: [from, to],
+            x: [u.min(v), u.max(v)],
+            whole: winding_units(to) - winding_units(from),
+        })
+    }
+
+    /// What it adds to the pixel whose left side is at `left`, `width` canvas
+    /// pixels wide.
+    #[inline]
+    pub(crate) fn at(&self, left: f64, width: f64) -> i64 {
+        // In pixel widths from the pixel's left side.
+        let [lo, hi] = self.x.map(|x| (x - left) / width);
+        if hi <= 0.0 {
+            0
+        } else if lo >= 1.0 {
+            self.whole
+        } else {
+            // The mean over lo..=hi of the share of the pixel left of it,
+            // `clamp(u, 0, 1)`: its part inside the pixel, then its part past
+            // it.
+            let (c, d) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
+            let mean = if hi > lo {
+                ((d - c) * (c + d) / 2.0 + (hi - lo.max(1.0)).max(0.0)) / (hi - lo)
+            } else {
+                c
+            };
+            let [from, to] = self.share;
+            winding_units((to - from) * mean)
+        }
     }
 }
 

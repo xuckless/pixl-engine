@@ -47,8 +47,10 @@
 //! **By runs** ([`Fill::run`], [`Stroke::run`]). The processor reads a row a
 //! tile at a time: the tile's number once, and one value for all of it where
 //! its list states one (a fill's with no segment and no step: wholly inside or
-//! outside; a stroke's with nothing). Both give the pixels the numbers
-//! [`Fill::coverage`] and [`Stroke::coverage`] give one at a time.
+//! outside; a stroke's with nothing). Else a fill works out each segment's
+//! [`Crossing`] of the row once and adds it whole to the pixels left of it,
+//! and both give the pixels the numbers [`Fill::coverage`] and
+//! [`Stroke::coverage`] give one at a time.
 
 use std::iter::from_fn;
 use std::ops::Range;
@@ -58,7 +60,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cancel::Cancel;
 use crate::document::{
-    Bounds, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun,
+    Bounds, Crossing, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun,
     VectorStroke, components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union, winding_area,
     winding_cover, winding_units,
 };
@@ -993,6 +995,11 @@ impl Fill {
             }
             acc = self.ops[e.group].fold(acc, winding_cover(winding, self.rule));
         }
+        self.finish(acc)
+    }
+
+    /// The coverage a pixel's folded components make.
+    fn finish(&self, acc: f64) -> f32 {
         let cov = if self.inverted { 1.0 - acc } else { acc };
         cov.clamp(0.0, 1.0) as f32
     }
@@ -1019,8 +1026,44 @@ impl Fill {
             return (len, Some(self.coverage(p)));
         }
         let n = len.min(RUN);
-        for (i, v) in out[..n].iter_mut().enumerate() {
-            *v = self.coverage([centre(x.start + i as i64), p[1]]);
+        let width = 2.0 * self.half[0];
+        let mut lefts = [0.0f64; RUN];
+        let lefts = &mut lefts[..n];
+        for (i, left) in lefts.iter_mut().enumerate() {
+            *left = centre(x.start + i as i64) - self.half[0];
+        }
+        let mut acc = [0.0f64; RUN];
+        for e in self.tiles.list(t) {
+            let mut winding = [e.winding_over(&self.edges, p, self.half); RUN];
+            for &s in e.edges {
+                let [a, b] = self.edges[s as usize].pts;
+                let Some(c) = Crossing::of(p, self.half, a, b) else {
+                    continue;
+                };
+                let [lo, hi] = c.x;
+                // As x grows the pixels are wholly left of it, then cross it,
+                // then are wholly past it.
+                let from = lefts.partition_point(|&l| (lo - l) / width >= 1.0);
+                let to = from + lefts[from..].partition_point(|&l| (hi - l) / width > 0.0);
+                for v in &mut winding[..from] {
+                    *v += c.whole;
+                }
+                for (v, &left) in winding[from..to].iter_mut().zip(&lefts[from..to]) {
+                    *v += c.at(left, width);
+                }
+            }
+            let op = self.ops[e.group];
+            // A pixel wound as the one before it is covered as it is.
+            let mut last = (winding[0], winding_cover(winding[0], self.rule));
+            for (acc, &w) in acc[..n].iter_mut().zip(&winding) {
+                if w != last.0 {
+                    last = (w, winding_cover(w, self.rule));
+                }
+                *acc = op.fold(*acc, last.1);
+            }
+        }
+        for (out, &acc) in out[..n].iter_mut().zip(&acc) {
+            *out = self.finish(acc);
         }
         (n, None)
     }
@@ -1060,6 +1103,8 @@ struct Along {
     dot: bool,
     /// The segment a join at its start is made with.
     prev: Option<u32>,
+    /// Its length.
+    length: f64,
 }
 
 /// A stroke's runs, filed by tile.
@@ -1072,8 +1117,17 @@ pub(crate) struct Stroke<'a> {
     /// The side of an output pixel, in canvas pixels: across both axes where
     /// their scales differ, by their geometric mean.
     side: f64,
+    /// Further than this from a segment's box, no band of a centred loop and no
+    /// band, cap or join of an open run covers anything of a pixel: the widest
+    /// width and a pixel.
+    far: f64,
     /// Output pixels a canvas pixel on each axis.
     per: [f64; 2],
+}
+
+/// Whether `p` lies further than `far` from the box of the segment `a–b`.
+fn clear_of([a, b]: [[f64; 2]; 2], p: [f64; 2], far: f64) -> bool {
+    (0..2).any(|k| p[k] < a[k].min(b[k]) - far || p[k] > a[k].max(b[k]) + far)
 }
 
 /// How much of its width a loop's band reaches from the edge.
@@ -1143,14 +1197,16 @@ impl<'a> Stroke<'a> {
                         pts,
                         reach: band + past,
                     });
+                    let length = dist(pts[0], pts[1]);
                     along.push(Along {
                         arc,
                         first: false,
                         last: false,
                         dot: false,
                         prev: None,
+                        length,
                     });
-                    arc += dist(pts[0], pts[1]);
+                    arc += length;
                 }
                 Counts::Loop
             } else if n == 1 {
@@ -1165,12 +1221,14 @@ impl<'a> Stroke<'a> {
                         last: true,
                         dot: true,
                         prev: None,
+                        length: 0.0,
                     });
                 }
                 Counts::Open
             } else {
                 let mut prev = None;
                 for (i, w) in run.pts.windows(2).enumerate() {
+                    let length = dist(w[0], w[1]);
                     let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
                     // A segment of no length draws nothing.
                     if d[0] * d[0] + d[1] * d[1] > 0.0 {
@@ -1190,10 +1248,11 @@ impl<'a> Stroke<'a> {
                             last,
                             dot: false,
                             prev,
+                            length,
                         });
                         prev = Some(place);
                     }
-                    arc += dist(w[0], w[1]);
+                    arc += length;
                 }
                 Counts::Open
             };
@@ -1215,6 +1274,7 @@ impl<'a> Stroke<'a> {
             tiles,
             stroke,
             side,
+            far: widest + side,
             per: view.1,
         })
     }
@@ -1276,8 +1336,14 @@ impl<'a> Stroke<'a> {
         let mut winding = e.winding_at(&self.edges, p[1]);
         for &s in e.edges {
             let [a, b] = self.edges[s as usize].pts;
+            // A band beside its edge is read from the nearest segment however
+            // far it is; a centred one covers nothing there.
+            if self.stroke.align == StrokeAlign::Centre && clear_of([a, b], p, self.far) {
+                continue;
+            }
             let (d, t) = seg_dist(p, a, b);
-            let w = run.width_at(self.stroke, self.along[s as usize].arc + t * dist(a, b));
+            let along = &self.along[s as usize];
+            let w = run.width_at(self.stroke, along.arc + t * along.length);
             least = [least[0].min(d), least[1].min(d - w * share)];
             centred = centred.max(band_cover(d - w / 2.0, w, self.side));
             winding += i32::from(crosses(p, a, b));
@@ -1306,6 +1372,9 @@ impl<'a> Stroke<'a> {
         let mut m = 0.0f64;
         for &s in listed {
             let [a, b] = self.edges[s as usize].pts;
+            if clear_of([a, b], p, self.far) {
+                continue;
+            }
             let along = &self.along[s as usize];
             if along.dot {
                 let w = run.width_at(self.stroke, 0.0);

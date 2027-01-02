@@ -587,8 +587,12 @@ by tiles, for both devices: a pixel reads its tile's list.
 - On the processor, `VectorFill`, `VectorStroke`, `Shapes` and the chains of
   layers read coverage a run of a row at a time (`Fill::run`, `Stroke::run`):
   a fill's tile with no edge and no step, and a stroke's tile that lists
-  nothing, cover all their pixels alike and are worked out once a run. A solid
-  paint that only its coverage and opacity weigh is laid by runs
+  nothing, cover all their pixels alike and are worked out once a run. In any
+  other tile a fill works out each segment's crossing of the row once
+  (`document::Crossing`), adds it whole to the pixels left of it and walks only
+  the pixels it crosses; a stroke leaves out a segment whose box is further
+  from the pixel than the widest width and a pixel, except in a band beside its
+  loop. A solid paint that only its coverage and opacity weigh is laid by runs
   too. The same bits as a pixel at a time.
 - `GlyphColourLayers` and `TextAnimatorOpacity` file each outline the same way
   and paint glyph by glyph, each over the pixels its box reaches, a pixel at a
