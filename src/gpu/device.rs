@@ -11,7 +11,9 @@ use wgpu::util::DeviceExt;
 
 use super::card::{self, Targets};
 use super::kernels::Edges;
-use super::kernels::{Base, Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build};
+use super::kernels::{
+    Base, Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build,
+};
 use super::mirror::{self, Pipe};
 use super::pipelines::{self, Layouts, Pipelines, Runs};
 use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};

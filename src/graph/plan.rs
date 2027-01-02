@@ -2560,7 +2560,9 @@ impl<'r> Run<'r> {
                         && uses[r] > 0
                         && uses[s] == 1
                         && whole[s].is_none()
-                        && ext[s].zip(rect[r]).is_some_and(|(e, out)| e.intersect(out) == out)
+                        && ext[s]
+                            .zip(rect[r])
+                            .is_some_and(|(e, out)| e.intersect(out) == out)
                     {
                         flat[s] = Some(solid.rgb);
                         unmade[s] = true;

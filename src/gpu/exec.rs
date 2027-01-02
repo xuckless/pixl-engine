@@ -18,7 +18,8 @@
 use std::sync::Arc;
 
 use super::kernels::{
-    Base, Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words, frame_pack_fields,
+    Base, Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words,
+    frame_pack_fields,
 };
 use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass, Template};
 use super::{GpuBuffer, GpuSession, Graded};
@@ -945,10 +946,7 @@ impl Exec {
             (None, Some(k)) => match work.steps.first() {
                 Some(Step::Stamp(_) | Step::Path(_)) => {
                     let (buffer, shape) = pick(&Buf::Input(k))?;
-                    base = Base::Picture((
-                        buffer.clone(),
-                        desc(shape.rect, shape.layout, field)?,
-                    ));
+                    base = Base::Picture((buffer.clone(), desc(shape.rect, shape.layout, field)?));
                     None
                 }
                 Some(_) | None => Some(Step::Kernel(super::kernels::cut(

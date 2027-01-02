@@ -16,8 +16,8 @@ use super::spec::{
     BACKDROP_MIX, BOXES, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
     FRAME_PACK, FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec,
     PATH_SHAPE_WORDS, PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP,
-    RESAMPLE, RUN_GROUND, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID,
-    WEIGHTED_SUM, WIPE, kernel_word, lies_plain,
+    RESAMPLE, RUN_GROUND, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR,
+    WARP_GRID, WEIGHTED_SUM, WIPE, kernel_word, lies_plain,
 };
 use super::{GpuBuffer, GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
 use crate::cancel::Cancel;
@@ -871,10 +871,7 @@ pub(crate) fn solid(
     s: &crate::graph::nodes::solid::Solid,
     _cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    Ok(GpuWork::one(
-        solid_layout(s),
-        solid_step(s.rgb, s.alpha)?,
-    ))
+    Ok(GpuWork::one(solid_layout(s), solid_step(s.rgb, s.alpha)?))
 }
 
 /// A `Solid`'s picture on the device.
