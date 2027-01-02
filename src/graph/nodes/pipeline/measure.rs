@@ -2,6 +2,7 @@
 //! hue, noise, scopes) of the image as it stands — linear PixlRGB, its
 //! range the image's headroom — or of what a sink would write of it in
 //! `signal`, as `ImageStats` in a `Measurement`: `ConvertRequest::measure`.
+//! A plane on port `weights` says how much of each pixel counts.
 
 use std::sync::Arc;
 
@@ -30,12 +31,14 @@ pub struct Measure {
 
 const IMAGE: usize = 0;
 const METADATA: usize = 1;
+const WEIGHTS: usize = 2;
 
 impl Op for Measure {
     fn ports(&self) -> Vec<PortSpec> {
         vec![
             PortSpec::new("image", ValueType::Image, Arity::Required),
             PortSpec::new("metadata", ValueType::Measurement, Arity::Optional),
+            PortSpec::new("weights", ValueType::Plane, Arity::Optional),
         ]
     }
 
@@ -72,11 +75,33 @@ impl Op for Measure {
             None => None,
         };
         let (channels, size) = (img.channels as usize, (img.rect.width, img.rect.height));
+        let weights = match inputs.plane(WEIGHTS) {
+            None => None,
+            Some(p) if p.rect != img.rect => {
+                return Err(PixlError::invalid(
+                    "inputs",
+                    format!(
+                        "the plane on port weights lies on {:?}, the image on {:?} — measure both on one rectangle",
+                        p.rect, img.rect
+                    ),
+                ));
+            }
+            Some(p) => match p.data.iter().find(|w| !(0.0..=1.0).contains(*w)) {
+                Some(w) => {
+                    return Err(PixlError::invalid(
+                        "weights",
+                        format!("a weight is 0.0..=1.0, the plane holds {w}"),
+                    ));
+                }
+                None => Some(p.data.as_slice()),
+            },
+        };
         let stats = match &self.signal {
             None => crate::analyze::measure_working(
                 img.rgb.cpu()?,
                 channels,
                 alpha,
+                weights,
                 size,
                 Depth::F32,
                 &self.measure,
@@ -107,6 +132,7 @@ impl Op for Measure {
                     &values,
                     channels,
                     alpha,
+                    weights,
                     size,
                     &self.measure,
                     cx.threads.workers(),

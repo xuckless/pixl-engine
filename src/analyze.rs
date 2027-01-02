@@ -431,7 +431,7 @@ const WEIGHT_ONE: u64 = 1 << WEIGHT_BITS;
 
 /// A weight in `0..=1` as fixed-point units.
 #[inline]
-fn weight_units(w: f32) -> u64 {
+pub(crate) fn weight_units(w: f32) -> u64 {
     (w.clamp(0.0, 1.0) as f64 * WEIGHT_ONE as f64).round() as u64
 }
 
@@ -849,12 +849,14 @@ fn percentile_of(hist: &[u64], total: u64, percentile: f64) -> f64 {
 /// `colour` channels of linear light per pixel, `alpha` beside them, values
 /// measured as fractions of `range` (the pipeline's peak over its white, 1
 /// for SDR). `depth` is what `ImageStats::depth` reports: the depth the
-/// buffer is rounded to on its way out.
+/// buffer is rounded to on its way out. `weights`, one per pixel in `0..=1`,
+/// says how much of each pixel counts; `None` counts every pixel whole.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn measure_working(
     lin: &[f32],
     colour: usize,
     alpha: Option<&[f32]>,
+    weights: Option<&[f32]>,
     (width, height): (u32, u32),
     depth: Depth,
     m: &Measure,
@@ -872,6 +874,7 @@ pub(crate) fn measure_working(
         lin,
         colour,
         alpha,
+        weights,
         (width, height),
         depth,
         m,
@@ -883,10 +886,12 @@ pub(crate) fn measure_working(
 
 /// [`measure_working`] of encoded values in `0..=1`: luma by BT.709's weights
 /// on them, as editors do it.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn measure_encoded(
     values: &[f32],
     colour: usize,
     alpha: Option<&[f32]>,
+    weights: Option<&[f32]>,
     size: (u32, u32),
     m: &Measure,
     threads: usize,
@@ -901,6 +906,7 @@ pub(crate) fn measure_encoded(
         values,
         colour,
         alpha,
+        weights,
         size,
         Depth::F32,
         m,
@@ -917,6 +923,7 @@ fn measure_values(
     values: &[f32],
     colour: usize,
     alpha: Option<&[f32]>,
+    weights: Option<&[f32]>,
     (width, height): (u32, u32),
     depth: Depth,
     m: &Measure,
@@ -931,7 +938,7 @@ fn measure_values(
         height: height as usize,
         alpha: alpha.map_or(Alpha::None, Alpha::Float),
     };
-    let measured = Float { values, range }.run(colour, colour, luma, &grid, &k, None, cancel);
+    let measured = Float { values, range }.run(colour, colour, luma, &grid, &k, weights, cancel);
     cancel.check("measure")?;
     let mut stats = finish(
         measured,
@@ -1001,8 +1008,8 @@ fn finish(
     }
     if counts.total == 0 {
         return Err(PixlError::unsupported(
-            "weighted analyze",
-            "`weights` is zero at every measured pixel, so there is nothing to weigh — pass a plane that selects something, or set weights to None",
+            "weighted measure",
+            "the plane on port `weights` is zero at every measured pixel, so there is nothing to weigh — connect a plane that selects something, or leave the port open",
         ));
     }
     let colour = sums.channel.len();
@@ -1197,6 +1204,7 @@ mod tests {
             lin,
             colour,
             alpha,
+            None,
             (width, height),
             Depth::F32,
             m,
@@ -1398,6 +1406,36 @@ mod tests {
         }
     }
 
+    /// Two greys, 0.2 counted a quarter and 0.8 three quarters: the mean is
+    /// 0.65, the variance 0.25·0.04 + 0.75·0.64 − 0.65² = 0.0675, and the
+    /// median lies a third of the way through the upper value's bin (the
+    /// quarter below it leaves 0.25 of that bin's 0.75 to cross).
+    #[test]
+    fn a_weight_plane_counts_each_pixel_by_its_weight() {
+        let weighted = |weights: [f32; 2]| {
+            measure_working(
+                &[0.2, 0.8],
+                1,
+                None,
+                Some(&weights),
+                (2, 1),
+                Depth::F32,
+                &knobs(),
+                4,
+                None,
+                Cancel::NONE,
+            )
+        };
+        let s = weighted([0.25, 0.75]).unwrap();
+        assert_eq!(s.pixels_measured, 1);
+        assert!(close(s.luma_mean, 0.65), "{}", s.luma_mean);
+        assert!(close(s.luma_stddev, 0.0675f32.sqrt()), "{}", s.luma_stddev);
+        let median = s.luma_percentiles[1].value;
+        assert!(close(median, (204.0 + 1.0 / 3.0) / 256.0), "{median}");
+        let e = weighted([0.0, 0.0]).unwrap_err();
+        assert!(matches!(e, PixlError::Unsupported { .. }), "{e:?}");
+    }
+
     #[test]
     fn a_cancelled_measurement_stops_and_returns_nothing() {
         let token = crate::CancelToken::new();
@@ -1409,6 +1447,7 @@ mod tests {
         let got = measure_working(
             &vec![0.35; 300 * 200 * 3],
             3,
+            None,
             None,
             (300, 200),
             Depth::F32,

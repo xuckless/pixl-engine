@@ -34,8 +34,8 @@ pub use edit::{Edit, apply_edits};
 pub use kind::Kind;
 pub(crate) use kind::json_strings;
 pub use render::{
-    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
-    RenderRequest, RenderSpan, Resources, render,
+    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RegionReport,
+    RenderReport, RenderRequest, RenderSpan, Resources, render,
 };
 pub use value::{
     AudioValue, CfaPattern, ColourState, Geometry, ImagePlanes, ImageValue, MosaicValue, Pixels,

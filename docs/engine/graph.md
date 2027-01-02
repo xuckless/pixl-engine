@@ -133,6 +133,12 @@ the graph directly.
 Synchronous, pure in its inputs, keeps nothing. `roi` applies to every
 raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, rect, cache_hit, exact, detail, device, parity }`;
 `RenderReport::transfers` lists every move between the CPU and a device.
+`RenderReport::region` is given exactly when `roi` is: `RegionReport {
+inexact }` names, in evaluation order and each once, the nodes the outputs
+stand on that measure what they see (`Op::exact`), one served from the cache
+included and one under a pinned value or hidden under an opaque picture left
+out. Empty: the region is the full render, cut. Nodes a driver reads are not
+in it: a driver is made over its whole picture.
 `placement` is `Cpu`, `Gpu(GpuTarget)` or `PerNode { gpu, cpu_nodes }`
 (see "The GPU executor").
 
@@ -303,12 +309,6 @@ matrix, range and siting), each plane's offset and stride, and its colour.
 arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
 `Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run
 where their placement says; `MemoryFrameRead` is made on the CPU. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
-
-## Not yet
-
-Region exactness is per node (`exact`); the report does not yet name the
-measured nodes on a region's cone. There are no culling measures (focus per region, motion structure, perceptual hash) or `weights` plane; `Measure` carries the
-histograms, noise and scopes.
 
 ## Planes, masks, Subgraph and document content (nodes)
 
@@ -803,7 +803,7 @@ whole sensor (LibRaw's unpack has no window).
 | `MasterGuard` | before, image → Image | — | per pixel | yes | the master's guard after each grade stage and layer composite ([colour.md](colour.md)) |
 | `HeadroomCeiling`, `DisplayToneMap`, `GamutCompression` | image → Image | peak, ceiling / peak / target, reach | per pixel; Whole when measured | as reach | the master's egress steps; `GamutCompression` with a `Stated { primaries }` target is `ConvertTo`'s `Compress` (the final guard first, its count on the line) |
 | `Framing`, `Resample` | image → Image | framing / width, height, resampler (not `Ai`) | the warp's source rect; the kernel's support | yes | `framing`, `PixelSpec`'s resize |
-| `Measure` | image, metadata? → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
+| `Measure` | image, metadata?, weights? (plane, on the image's rectangle, `0..=1`) → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
 | `InspectPlane` | image → Plane (Weight) | inspect (`Headroom { stops }`, `GamutWarning {…}`) | per pixel | yes | `Inspect::Headroom`, `GamutWarning` |
 | `GradeProbe` | image → Plane (Coverage, Key) | stages, plane (`Group { group }`, `Qualifier { qualifier }`) | the grade's reach | yes | `Inspect::GroupMask`, `QualifierKey`, the grade probe |
 | `PlaneImage` | plane → Image | — | per pixel | yes | a plane shown beside the render |

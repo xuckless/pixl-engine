@@ -206,6 +206,7 @@ impl Reply {
             "nodes": to_json(&report.nodes)?,
             "checks": to_json(&report.checks)?,
             "transfers": to_json(&report.transfers)?,
+            "region": to_json(&report.region)?,
         }))
     }
 }

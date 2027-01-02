@@ -12,6 +12,9 @@
 //! fails the test — it never silently skips.
 
 use pixl_engine::graph::Placement;
+use pixl_engine::graph::nodes::comp::luma_to_plane::LumaToPlane;
+use pixl_engine::graph::nodes::multi::align_translation::AlignTranslation;
+use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::lower::convert::{ConvertGraphReport, Written};
 use pixl_engine::graph::nodes::pipeline::decode_file::DecodeFile;
 use pixl_engine::graph::nodes::pipeline::measure::Measure as MeasureNode;
@@ -1041,4 +1044,144 @@ fn measured_scopes_at_working_fit_the_buffer_measured() {
     };
     assert_eq!(err, "measure.scopes.waveform.columns");
     assert!(!std::path::Path::new(&sink).exists());
+}
+
+// ── Weights and the region report ───────────────────────────────────────────
+
+/// A `size` square of the opaque grey `value`.
+fn grey_square(uid: u128, size: u32, value: f32) -> Node {
+    Node {
+        uid: Uid(uid),
+        name: String::new(),
+        kind: NodeKind::Solid(Solid {
+            rect: Rect::new(0, 0, size, size),
+            rgb: [value; 3],
+            alpha: 1.0,
+            colour: ColourState {
+                headroom_nits: None,
+                referred: Referred::Display,
+                unbounded: false,
+            },
+        })
+        .into(),
+        curves: Vec::new(),
+        inputs: Vec::new(),
+    }
+}
+
+/// A node reading `from` on the named ports.
+fn reading(uid: u128, kind: NodeKind, from: &[(&str, u128)]) -> Node {
+    Node {
+        uid: Uid(uid),
+        name: String::new(),
+        kind: kind.into(),
+        curves: Vec::new(),
+        inputs: from
+            .iter()
+            .map(|&(port, from)| Input {
+                port: port.into(),
+                from: Uid(from),
+            })
+            .collect(),
+    }
+}
+
+/// `nodes` rendered for the outputs named by `(name, uid)`.
+fn made(
+    nodes: Vec<Node>,
+    outputs: &[(&str, u128)],
+    roi: Option<Rect>,
+    cache: Option<Arc<RenderCache>>,
+) -> Result<RenderReport, PixlError> {
+    render(RenderRequest {
+        graph: Graph {
+            nodes,
+            outputs: outputs
+                .iter()
+                .map(|&(name, from)| Output {
+                    name: name.into(),
+                    from: Uid(from),
+                })
+                .collect(),
+        },
+        outputs: outputs.iter().map(|&(name, _)| name.into()).collect(),
+        at: Time::ZERO,
+        span: RenderSpan::Instant,
+        roi,
+        scale: Rational { num: 1, den: 1 },
+        placement: Placement::Cpu,
+        threads: pixl_engine::Threads::Scoped(2),
+        limits: None,
+        cancel: None,
+        cache,
+        resources: Resources::empty(),
+    })
+}
+
+/// A plane of 0.25 over a 100 × 100 picture: the weights sum to 2500 pixels,
+/// and the mean of a flat picture is its value whatever the weights are.
+#[test]
+fn a_weights_plane_counts_pixels_by_weight_and_must_fit_the_image() {
+    let graph = |plane_size: u32| {
+        vec![
+            grey_square(1, 100, 0.5),
+            grey_square(2, plane_size, 0.25),
+            reading(3, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 2)]),
+            reading(
+                4,
+                NodeKind::Measure(MeasureNode {
+                    measure: Measure {
+                        noise: false,
+                        ..working(AnalysisDomain::Linear)
+                    },
+                    signal: None,
+                }),
+                &[("image", 1), ("weights", 3)],
+            ),
+        ]
+    };
+    let report = made(graph(100), &[("measure", 4)], None, None).unwrap();
+    let stats = stats_of(&report).unwrap();
+    assert_eq!(stats.pixels_measured, 2500);
+    assert!(
+        (stats.luma_mean - 0.5).abs() < 1e-5,
+        "{}",
+        stats.luma_mean
+    );
+    match made(graph(50), &[("measure", 4)], None, None).map_err(bare_error) {
+        Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "inputs"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The alignment search measures what it sees, so a region that stands on it
+/// names it; a plane beside it does not.
+#[test]
+fn a_region_render_names_the_measuring_nodes_it_stands_on() {
+    let nodes = || {
+        vec![
+            grey_square(1, 64, 0.5),
+            reading(
+                2,
+                NodeKind::AlignTranslation(AlignTranslation { max_shift: [2, 2] }),
+                &[("reference", 1), ("moving", 1)],
+            ),
+            reading(3, NodeKind::LumaToPlane(LumaToPlane {}), &[("image", 1)]),
+        ]
+    };
+    let roi = Some(Rect::new(8, 8, 16, 16));
+    let cases: [(&str, &[(&str, u128)], Option<Rect>, Option<Vec<Uid>>); 4] = [
+        ("no roi", &[("a", 2), ("p", 3)], None, None),
+        ("on it", &[("a", 2), ("p", 3)], roi, Some(vec![Uid(2)])),
+        ("beside it", &[("p", 3)], roi, Some(Vec::new())),
+        ("only it", &[("a", 2)], roi, Some(vec![Uid(2)])),
+    ];
+    let cache = Arc::new(RenderCache::new(1 << 24));
+    for (name, outputs, roi, want) in cases {
+        // Twice: a value from the cache is named as one made.
+        for _ in 0..2 {
+            let report = made(nodes(), outputs, roi, Some(cache.clone())).unwrap();
+            assert_eq!(report.region.map(|r| r.inexact), want, "{name}");
+        }
+    }
 }

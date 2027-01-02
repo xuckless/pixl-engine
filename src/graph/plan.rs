@@ -23,7 +23,7 @@ use super::nodes::composite;
 use super::nodes::document::path_ink;
 use super::nodes::pipeline::reframed;
 use super::nodes::transform3::inv3;
-use super::render::{NodeDevice, NodeReport, RenderRequest};
+use super::render::{NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
     Arity, Brings, EvalCx, Few, Geometry, Graph, ImageValue, Ink, Inputs, NodeKey, NodeKind, Op,
     Pictures, PlanCx, PlanIn, PlaneRole, Reach, Rect, Stated, Uid, Value, ValueType, under,
@@ -441,6 +441,8 @@ pub(crate) struct Run<'r> {
     params: Vec<Option<Done>>,
     reports: Vec<NodeReport>,
     transfers: Vec<Transfer>,
+    /// Set by the walk that has a `roi`, which is the render's own.
+    region: Option<RegionReport>,
 }
 
 fn node_field(uid: Uid) -> String {
@@ -691,10 +693,18 @@ impl<'r> Run<'r> {
             params: Vec::new(),
             reports: Vec::new(),
             transfers: Vec::new(),
+            region: None,
         })
     }
 
-    pub(crate) fn finish(mut self) -> (Vec<NodeReport>, Vec<CheckReport>, Vec<Transfer>) {
+    pub(crate) fn finish(
+        mut self,
+    ) -> (
+        Vec<NodeReport>,
+        Vec<CheckReport>,
+        Vec<Transfer>,
+        Option<RegionReport>,
+    ) {
         // A value this render made, then found again, is one it made.
         for made in self.dropped.into_iter().filter(|r| !r.cache_hit) {
             let again = |r: &&mut NodeReport| {
@@ -704,7 +714,12 @@ impl<'r> Run<'r> {
                 *r = made;
             }
         }
-        (self.reports, self.checks.take(), self.transfers)
+        (
+            self.reports,
+            self.checks.take(),
+            self.transfers,
+            self.region,
+        )
     }
 
     /// What the next render of this graph may take from this one (see [`Trail`]).
@@ -1910,6 +1925,30 @@ impl<'r> Run<'r> {
                     false => reader[m] = Some(n),
                 }
             }
+        }
+        // A region names the nodes it stands on that measure what they see:
+        // walked back from the outputs over the edges as they are made, and
+        // past no pinned node, whose value is the caller's.
+        if roi.is_some() {
+            let mut on = vec![false; len];
+            for &n in wanted {
+                on[n] = true;
+            }
+            let mut inexact = Vec::new();
+            for n in (0..len).rev() {
+                let Seen { i, of, .. } = &seen[n];
+                if !on[n] || stood[n].pinned.is_some() {
+                    continue;
+                }
+                if !i.op.exact() && !inexact.contains(&i.at.0) {
+                    inexact.push(i.at.0);
+                }
+                for (_, m) in wired(i, of) {
+                    on[m] = true;
+                }
+            }
+            inexact.reverse();
+            self.region = Some(RegionReport { inexact });
         }
         // A grade read by one other grade alone, both on the device over one
         // rectangle: the reader works on its picture (`GpuWork::graded`).
