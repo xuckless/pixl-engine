@@ -1671,12 +1671,22 @@ the host's own `wgpu` device takes its `wgpu::Texture` with `of_wgpu` (usage
   (floats only). **One copy each way, on the device**: the
   kernels read and write buffers. Nothing passes through the CPU when the image
   was left on the device (`GpuTarget::device_outputs`).
-- Both wait for the device, so on return the texture is the caller's again, in
-  the layout it came in (Vulkan's `GENERAL`). The caller's own work on it must
-  be finished before each call: no fence, semaphore or shared event is taken.
-- `write_at(&image, &TextureSignal)` writes the picture at its own rectangle's
-  place (texel (0, 0) is canvas (0, 0)) and leaves the rest of the texture as it
-  was. `Working` is `write`'s samples; `Display { signal, dither }` is the
+- A native texture's calls wait for the device, so on return it is the
+  caller's again, in the layout it came in (Vulkan's `GENERAL`). A texture of
+  the host's own `wgpu` device is not waited for: `frame`, `write` and
+  `write_at` submit on the device's one queue, which runs the copy before
+  whatever the host submits next. **What bounds the work in flight:** a session
+  leaves at most two such copies unfinished, across calls and threads; the next
+  waits for the oldest, and so for the render work submitted before it. A lost
+  device or a failure on the card is then reported by a later call. The
+  caller's own work on a native texture must be finished before each call: no
+  fence, semaphore or shared event is taken. A render still waits at its end
+  for the checks of its outputs, `device_outputs` too.
+- `write_at(&image, origin, &TextureSignal)` writes the picture at its own
+  rectangle's place in a texture whose texel (0, 0) shows canvas pixel `origin`
+  (`[0, 0]`: the canvas's corner; another, a scrolled view) and leaves the rest
+  of the texture as it was. `Working` is `write`'s samples;
+  `Display { signal, dither }` is the
   display's picture: `EncodeFrame`'s signals (`f16` extended linear among them),
   alpha premultiplied after the coding. PQ, HLG and profile moves through Little
   CMS are refused by `signal`. One rounding, to the texture's sample.

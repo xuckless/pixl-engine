@@ -166,6 +166,18 @@ nothing untrusted can write: the driver runs what is in the file. A refusal by
 `compiled` means the file was damaged; delete it and use `open`. After a driver
 or engine update `compiled_used()` is false: save again.
 
+## Drawing into the host's own texture (Rust)
+
+On a session made on the host's `wgpu` device, render with the output named in
+`device_outputs` and give the picture to `GpuTexture::write_at(image, origin,
+signal)`, `origin` being the canvas pixel the texture's texel (0, 0) shows
+(`[0, 0]` unless the view is scrolled). The write is submitted and not waited
+for: the host's next submit on the same queue sees it. A session keeps at most
+two texture copies unfinished, so a host that writes faster than the card draws
+is held back rather than queueing frames. The render itself still waits for the
+checks of its outputs. A native texture (Metal, DMA-BUF, D3D11) is finished
+when the call returns. `examples/window.rs` runs it.
+
 ## Errors, cancelling, limits, threads
 
 - **Errors name the field.** `PixlError::InvalidRequest { field, detail }` is

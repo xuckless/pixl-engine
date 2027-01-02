@@ -44,6 +44,9 @@
 * **One HDR master for everything:** `graph_with_master` takes a timeline, a comp or a scene through
   the look, ceiling, tone map and gamut step a photo takes, with one stated peak a clip;
   `measure_light` finds it (MaxCLL, MaxFALL).
+* **A frame written into the host's own texture is not waited for:** at most two copies stay
+  unfinished on a session. `GpuTexture::write_at` takes the canvas pixel at the texture's corner
+  (`origin`, `[0, 0]` as before), for a scrolled view.
 * **3D in a comp:** lights, models and extruded text as layers, shadows, depth and tilt over time,
   cameras that move, turn, blur by depth and take over from one another. `SceneShadow` says what a
   node casts and receives.
