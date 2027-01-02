@@ -415,8 +415,12 @@ impl<'a> Grading<'a, '_> {
     }
 
     /// What `run` has planned, as a step: its picture is in `run.on` after.
-    fn flush(&mut self, run: &mut Run<'a>, s: &Stage) -> Result<(), PixlError> {
-        let planned = std::mem::replace(&mut run.planner, self.planner()?);
+    fn flush<'r>(&mut self, run: &mut Run<'r>, s: &Stage) -> Result<(), PixlError>
+    where
+        'a: 'r,
+    {
+        let next = Planner::new(run.planner.window, self.held)?;
+        let planned = std::mem::replace(&mut run.planner, next);
         let from = std::mem::replace(&mut run.from, run.on.clone());
         let report = report_of(s.plan, std::mem::take(&mut run.lines));
         self.grade(from, run.on.clone(), planned.done(), report);
@@ -427,12 +431,34 @@ impl<'a> Grading<'a, '_> {
     fn op(&mut self, run: &mut Run<'a>, s: &Stage, i: usize) -> Result<(), PixlError> {
         let at = s.at(i);
         let op = &s.plan.ops[i];
-        let PlannedOp::Masked { opacity, ops, .. } = op else {
+        let PlannedOp::Masked { mask, opacity, ops } = op else {
             return run.planner.op(op, s.plan, &at, (0, 0), &mut run.lines);
         };
         // Read before the mask's steps start the planner anew.
         let under = run.planner.light;
         let plane = self.group_mask(run, s, i)?;
+        // The CPU's rectangle (`MaskPlan::work_rect`), over the shapes' own
+        // bounds: the plane's support is on the device, too late to size by.
+        // The group runs on that part alone; `None`, the whole picture.
+        let window = self.window;
+        let part = mask.work_rect(
+            mask.marks(window),
+            grade_run::group_reach(ops, &at, self.held.given),
+            window.width,
+            window.height,
+        );
+        let (window, shape) = match part {
+            Some(r) => {
+                let rect = Rect::new(
+                    self.shape.rect.x + i64::from(r.x),
+                    self.shape.rect.y + i64::from(r.y),
+                    r.width,
+                    r.height,
+                );
+                (window.sub(r), Shape { rect, ..self.shape })
+            }
+            None => (*window, self.shape),
+        };
         let GradeOp::Masked { ops: stated, .. } = &s.stated.ops[i] else {
             return Err(PixlError::invariant(
                 self.cx.field,
@@ -447,11 +473,19 @@ impl<'a> Grading<'a, '_> {
                 keys.map(|keys| (cache, keys))
             })
             .transpose()?;
-        let over = self.buffer(self.shape);
+        let over = self.buffer(shape);
+        let from = match part {
+            Some(_) => {
+                let lay = cut(run.on.clone(), over.clone())?;
+                self.work.steps.push(Step::Kernel(lay));
+                over.clone()
+            }
+            None => run.on.clone(),
+        };
         let mut inner = Run {
-            from: run.on.clone(),
+            from,
             on: over.clone(),
-            planner: self.planner()?,
+            planner: Planner::new(&window, self.held)?,
             lines: vec![format!("masked, opacity {opacity:.2}")],
         };
         for (k, op) in ops.iter().enumerate() {

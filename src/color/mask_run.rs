@@ -188,6 +188,62 @@ impl Gradient {
             }
         }
     }
+
+    /// Points whose box holds every pixel of a `width × height` frame the
+    /// gradient covers at all: the ellipse's box, or the corners of the
+    /// frame cut to where the ramp is above 0.
+    fn corners(&self, width: u32, height: u32) -> Vec<(f64, f64)> {
+        // `d · p` at the line `t = 0` through `from`.
+        let along = |from: (f64, f64), d: (f64, f64)| d.0 * from.0 + d.1 * from.1;
+        match *self {
+            // `t < 1`.
+            Gradient::Linear { from, d, dd, .. } => {
+                cut_frame(width, height, &[(d, along(from, d) + dd)])
+            }
+            // `0 < s < 1`.
+            Gradient::Bidirectional { from, d, dd, .. } => cut_frame(
+                width,
+                height,
+                &[((-d.0, -d.1), -along(from, d)), (d, along(from, d) + dd)],
+            ),
+            Gradient::Radial {
+                centre,
+                sin,
+                cos,
+                a,
+                b,
+                ..
+            } => {
+                let (x, y) = ((a * cos).hypot(b * sin), (a * sin).hypot(b * cos));
+                vec![(centre.0 - x, centre.1 - y), (centre.0 + x, centre.1 + y)]
+            }
+        }
+    }
+}
+
+/// The corners of what is left of a `width × height` frame inside every
+/// half-plane `n · p ≤ bound`, each let out by one pixel.
+fn cut_frame(width: u32, height: u32, planes: &[((f64, f64), f64)]) -> Vec<(f64, f64)> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let mut corners = vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+    for &(n, bound) in planes {
+        let bound = bound + n.0.hypot(n.1);
+        let past = |p: (f64, f64)| n.0 * p.0 + n.1 * p.1 - bound;
+        let mut kept = Vec::with_capacity(corners.len() + 1);
+        for (i, &p) in corners.iter().enumerate() {
+            let q = corners[(i + 1) % corners.len()];
+            let (a, b) = (past(p), past(q));
+            if a <= 0.0 {
+                kept.push(p);
+            }
+            if (a <= 0.0) != (b <= 0.0) {
+                let t = a / (a - b);
+                kept.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+            }
+        }
+        corners = kept;
+    }
+    corners
 }
 
 /// A point of the frame in its pixels.
@@ -2323,21 +2379,7 @@ impl MaskPlan {
         width: u32,
         height: u32,
     ) -> Option<MaskBounds> {
-        let b = support?;
-        let grow = u32::try_from(pad).unwrap_or(u32::MAX);
-        let x0 = b.x.saturating_sub(grow);
-        let y0 = b.y.saturating_sub(grow);
-        let x1 = b.x.saturating_add(b.width).saturating_add(grow).min(width);
-        let y1 =
-            b.y.saturating_add(b.height)
-                .saturating_add(grow)
-                .min(height);
-        let rect = MaskBounds {
-            x: x0,
-            y: y0,
-            width: x1 - x0,
-            height: y1 - y0,
-        };
+        let rect = support?.grown(pad, width, height);
         // Cropping costs a copy in and a copy out; below about a third of the
         // frame saved it is not worth making. Either answer produces the same
         // pixels, so this is a speed choice and not a decision about the
@@ -2346,6 +2388,165 @@ impl MaskPlan {
         let whole = width as u64 * height as u64;
         (area * 10 < whole * 7).then_some(rect)
     }
+
+    /// A rectangle of `window`, in its own pixels, outside which this mask's
+    /// plane over it is exactly 0, from what the shapes state: no pixel of
+    /// the picture is read, so a device can crop by it before it has made
+    /// the plane ([`MaskPlan::work_rect`] takes it as the CPU's measured
+    /// support). `None` where the mask can mark nothing in the window. The
+    /// whole window where only the pixels could tell (a key, a wand, edges,
+    /// a refine) and under any inversion.
+    pub(crate) fn marks(&self, window: &Window) -> Option<MaskBounds> {
+        let (width, height) = (self.width, self.height);
+        let all = MaskBounds {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut acc: Option<MaskBounds> = None;
+        for c in &self.components {
+            let own = match c.invert || c.edge.refine.is_some() {
+                true => Some(all),
+                false => c
+                    .shape
+                    .marks(width, height)
+                    .map(|b| b.grown(c.feather_support(), width, height)),
+            };
+            // `MaskMode::combine`: where the result can be above 0.
+            acc = match c.mode {
+                MaskMode::Add => match (acc, own) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    (a, b) => a.or(b),
+                },
+                MaskMode::Subtract => acc,
+                MaskMode::Intersect => acc.zip(own).and_then(|(a, b)| a.intersect(b)),
+            };
+        }
+        acc = match &self.edge {
+            Some((e, _)) if e.refine.is_some() => Some(all),
+            Some((e, _)) => acc.map(|b| b.grown(e.reach(), width, height)),
+            None => acc,
+        };
+        if self.invert {
+            acc = Some(all);
+        }
+        let seen = MaskBounds {
+            x: window.x,
+            y: window.y,
+            width: window.width,
+            height: window.height,
+        };
+        acc?.intersect(seen).map(|b| MaskBounds {
+            x: b.x - window.x,
+            y: b.y - window.y,
+            ..b
+        })
+    }
+}
+
+impl MaskBounds {
+    /// Grown by `pad` on every side, held to a `width × height` buffer.
+    fn grown(self, pad: usize, width: u32, height: u32) -> MaskBounds {
+        let grow = u32::try_from(pad).unwrap_or(u32::MAX);
+        let x = self.x.saturating_sub(grow);
+        let y = self.y.saturating_sub(grow);
+        let right = self.x.saturating_add(self.width).saturating_add(grow);
+        let bottom = self.y.saturating_add(self.height).saturating_add(grow);
+        MaskBounds {
+            x,
+            y,
+            width: right.min(width) - x,
+            height: bottom.min(height) - y,
+        }
+    }
+
+    fn union(self, o: MaskBounds) -> MaskBounds {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        MaskBounds {
+            x,
+            y,
+            width: (self.x + self.width).max(o.x + o.width) - x,
+            height: (self.y + self.height).max(o.y + o.height) - y,
+        }
+    }
+
+    /// `None` where the two share no pixel.
+    fn intersect(self, o: MaskBounds) -> Option<MaskBounds> {
+        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
+        let right = (self.x + self.width).min(o.x + o.width);
+        let bottom = (self.y + self.height).min(o.y + o.height);
+        (right > x && bottom > y).then(|| MaskBounds {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
+}
+
+impl ShapePlan {
+    /// A rectangle of the `width × height` frame outside which the shape's
+    /// coverage is exactly 0; the whole frame for a shape read off the
+    /// picture; `None` for a shape that covers none of it.
+    fn marks(&self, width: u32, height: u32) -> Option<MaskBounds> {
+        match self {
+            ShapePlan::Range(_) | ShapePlan::Edges(..) | ShapePlan::Wand(_) => Some(MaskBounds {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }),
+            ShapePlan::Polygon(p) => around(
+                p.contours
+                    .iter()
+                    .flat_map(|c| &c.points)
+                    .map(|q| in_pixels(*q, width, height)),
+                width,
+                height,
+            ),
+            // The device uploads this very plane, so its own zeros are exact.
+            ShapePlan::Raster(plane) => around(
+                plane
+                    .chunks_exact(width as usize)
+                    .enumerate()
+                    .filter_map(|(y, row)| {
+                        let first = row.iter().position(|v| *v > 0.0)?;
+                        let last = row.iter().rposition(|v| *v > 0.0)?;
+                        Some([(first as f64, y as f64), ((last + 1) as f64, (y + 1) as f64)])
+                    })
+                    .flatten(),
+                width,
+                height,
+            ),
+            ShapePlan::Gradient(g) => around(g.corners(width, height), width, height),
+            ShapePlan::Strokes(s) => around(s.corners(), width, height),
+        }
+    }
+}
+
+/// The pixels of a `width × height` frame in the box around `points` (frame
+/// pixels), and one more each way for the rounding of a kernel in `f32`;
+/// `None` when that holds none.
+fn around(
+    points: impl IntoIterator<Item = (f64, f64)>,
+    width: u32,
+    height: u32,
+) -> Option<MaskBounds> {
+    let (x0, y0, x1, y1) = points
+        .into_iter()
+        .map(|(x, y)| (x, y, x, y))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    let low = |v: f64, n: u32| (v.floor() - 1.0).clamp(0.0, f64::from(n)) as u32;
+    let high = |v: f64, n: u32| (v.ceil() + 1.0).clamp(0.0, f64::from(n)) as u32;
+    let (x, y) = (low(x0, width), low(y0, height));
+    let (right, bottom) = (high(x1, width), high(y1, height));
+    (right > x && bottom > y).then(|| MaskBounds {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
 }
 
 #[cfg(test)]
@@ -2676,6 +2877,151 @@ mod tests {
 
     fn plane_of(shape: MaskShape, w: u32, h: u32) -> Vec<f32> {
         evaluate_full(&shape_mask(shape), w, h).plane
+    }
+
+    /// [`MaskPlan::marks`] sizes a device's crop with no plane to read: it
+    /// must hold every pixel the evaluated plane is above 0 at, whole and
+    /// over a window, and be a part of the frame for a mask of shapes that
+    /// bound themselves.
+    #[test]
+    fn what_a_mask_marks_holds_every_pixel_it_selects() {
+        use crate::color::mask::{BrushStroke, BrushStrokes, Dab};
+        let (w, h) = (200u32, 100u32);
+        let radial = |feather| {
+            MaskShape::RadialGradient(RadialGradient {
+                centre: pt(0.3, 0.6),
+                radii: Radii { x: 0.3, y: 0.1 },
+                rotation: 30.0,
+                feather,
+                ramp: Ramp::Smoothstep,
+            })
+        };
+        let linear = MaskShape::LinearGradient(LinearGradient {
+            from: pt(0.1, 0.5),
+            to: pt(0.35, 0.6),
+            ramp: Ramp::Linear,
+        });
+        let band = MaskShape::BidirectionalGradient(BidirectionalGradient {
+            from: pt(0.6, 0.4),
+            centre: pt(0.7, 0.45),
+            to: pt(0.8, 0.5),
+            ramp: Ramp::Smoothstep,
+        });
+        let dab = |x, y| Dab {
+            x,
+            y,
+            radius: 0.08,
+            pressure: 1.0,
+        };
+        let brush = MaskShape::Strokes(BrushStrokes {
+            strokes: vec![BrushStroke {
+                dabs: vec![dab(-0.05, 0.1), dab(0.2, 0.3)],
+                softness: 0.5,
+                flow: 0.8,
+            }],
+        });
+        let polygon = |x0, x1| MaskShape::Polygon(rect_polygon(x0, 0.2, x1, 0.5));
+        let soft = MaskComponent {
+            feather: Feather {
+                radius: 0.03,
+                edge: FeatherEdge::Extend,
+            },
+            smooth: 0.01,
+            shift: 0.02,
+            ..shape_mask(polygon(0.4, 0.5)).components.remove(0)
+        };
+        let two = |second: MaskShape, mode| {
+            let mut mask = shape_mask(polygon(0.4, 0.5));
+            let first = mask.components[0].clone();
+            mask.components.push(MaskComponent {
+                shape: second,
+                mode,
+                ..first
+            });
+            mask
+        };
+        let grown = Mask {
+            edge: Some(MaskEdge {
+                grow: 0.04,
+                smooth: 0.0,
+                feather: Feather {
+                    radius: 0.02,
+                    edge: FeatherEdge::Zero,
+                },
+                refine: None,
+                contrast: 0.2,
+                shift: 0.01,
+            }),
+            ..shape_mask(radial(0.0))
+        };
+        let mut turned = shape_mask(radial(0.4));
+        turned.components[0].invert = true;
+        let inverted = Mask {
+            invert: true,
+            ..shape_mask(radial(0.4))
+        };
+        // (name, mask, whether the mask bounds itself)
+        let cases = [
+            ("radial", shape_mask(radial(0.5)), true),
+            ("hard radial", shape_mask(radial(0.0)), true),
+            ("linear", shape_mask(linear), true),
+            ("bidirectional", shape_mask(band.clone()), true),
+            ("brush", shape_mask(brush.clone()), true),
+            ("feathered", mask_of(vec![soft]), true),
+            ("union", two(brush, MaskMode::Add), true),
+            ("difference", two(band.clone(), MaskMode::Subtract), true),
+            ("overlap", two(polygon(0.45, 0.9), MaskMode::Intersect), true),
+            ("edge controls", grown, true),
+            ("inverted component", turned, false),
+            ("inverted mask", inverted, false),
+        ];
+        let within = |s: MaskBounds, m: MaskBounds| {
+            m.x <= s.x
+                && m.y <= s.y
+                && s.x + s.width <= m.x + m.width
+                && s.y + s.height <= m.y + m.height
+        };
+        let part = Window {
+            frame_width: w,
+            frame_height: h,
+            x: 40,
+            y: 20,
+            width: 100,
+            height: 60,
+        };
+        for (name, mask, bounded) in cases {
+            let planned = plan(&mask, "mask", w, h, false, None, Cap::NONE).unwrap();
+            for window in [Window::full(w, h), part] {
+                let mut ctx = Ctx {
+                    luma: [0.2126, 0.7152, 0.0722],
+                    clamped: 0,
+                };
+                let made = evaluate(&planned, &[], 3, &window, 1, &mut ctx).unwrap();
+                let marks = planned.marks(&window);
+                if let Some(s) = made.support {
+                    assert!(
+                        marks.is_some_and(|m| within(s, m)),
+                        "{name}: {marks:?} misses {s:?}"
+                    );
+                }
+            }
+            let marks = planned.marks(&Window::full(w, h)).unwrap();
+            let area = marks.width * marks.height;
+            assert_eq!(area < w * h, bounded, "{name}: {marks:?}");
+        }
+        // A raster is bounded by its own non-zero samples, one pixel let out.
+        let mut plane = vec![0.0f32; (w * h) as usize];
+        plane[(30 * w + 50) as usize] = 0.5;
+        plane[(40 * w + 70) as usize] = 1.0;
+        assert_eq!(
+            ShapePlan::Raster(Arc::new(plane)).marks(w, h),
+            Some(MaskBounds {
+                x: 49,
+                y: 29,
+                width: 23,
+                height: 13
+            })
+        );
     }
 
     #[test]

@@ -2976,6 +2976,126 @@ fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
     }
 }
 
+/// A masked group runs only over the rectangle its mask can mark, grown by
+/// its ops' reaches. It holds parity with the CPU, and its bytes are those of
+/// the ops run over the whole canvas and mixed through the same mask
+/// (`LayerMix`, the group's own kernel), at the picture's middle and edges,
+/// whole and over a region. The grain shows that the part knows its place.
+#[test]
+fn a_masked_group_runs_where_its_mask_is_and_gives_the_whole_canvass_bytes() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let component = |shape: serde_json::Value, invert: bool| {
+        json!({"edge": null, "invert": false, "components": [{"mode": "Add",
+            "opacity": 1.0, "invert": invert, "refine": null, "smooth": 0.0,
+            "contrast": 0.0, "shift": 0.0,
+            "feather": {"radius": 0.02, "edge": "Zero"}, "shape": shape}]})
+    };
+    let radial = |x: f32, y: f32| {
+        json!({"RadialGradient": {"centre": {"x": x, "y": y},
+            "radii": {"x": 0.15, "y": 0.12}, "rotation": 20.0, "feather": 0.4,
+            "ramp": "Smoothstep"}})
+    };
+    let linear = json!({"LinearGradient": {"from": {"x": 1.0, "y": 0.5},
+        "to": {"x": 0.8, "y": 0.45}, "ramp": "Linear"}});
+    let brush = |a: [f32; 2], b: [f32; 2]| {
+        let dab = |p: [f32; 2]| json!({"x": p[0], "y": p[1], "radius": 0.1, "pressure": 1.0});
+        json!({"Strokes": {"strokes": [{"dabs": [dab(a), dab(b)],
+            "softness": 0.5, "flow": 1.0}]}})
+    };
+    let masks = [
+        ("radial_middle", component(radial(0.5, 0.5), false)),
+        ("radial_corner", component(radial(0.02, 0.03), false)),
+        ("gradient_edge", component(linear, false)),
+        ("brush_middle", component(brush([0.45, 0.5], [0.55, 0.55]), false)),
+        ("brush_edge", component(brush([1.0, 0.2], [0.9, -0.05]), false)),
+        ("inverted", component(radial(0.5, 0.5), true)),
+    ];
+    let ops = [
+        GradeOp::GaussianBlur(GaussianBlur { sigma: 1.0 }),
+        GradeOp::LocalContrast(LocalContrast {
+            amount: 0.6,
+            radius: 0.02,
+            midtones: 0.3,
+        }),
+        GradeOp::Grain(Grain {
+            amount: 0.18,
+            size: 0.01,
+            roughness: 0.4,
+            seed: 12_345,
+            response: GrainResponse::Midtones,
+            chroma: ChromaGrain::NONE,
+        }),
+    ];
+    let given = picture(3, 0.0);
+    let source = node(
+        1,
+        NodeKind::PixelSource(PixelSource {
+            key: "in".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::None,
+        }),
+        &[],
+    );
+    let graded = |ops: Vec<GradeOp>| {
+        node(
+            2,
+            NodeKind::GradeOps(grade_ops::GradeOps {
+                space: GradeSpace::LinearWorking,
+                ops,
+            }),
+            &[("image", 1)],
+        )
+    };
+    let request = |nodes: Vec<Node>, out: u64, roi: Option<Rect>| {
+        let mut req = request_at(graph(nodes, out), on(&s), Time::ZERO);
+        req.roi = roi;
+        req.resources.pixels.insert("in".into(), Arc::clone(&given));
+        req
+    };
+    let bits = |req: RenderRequest| -> Vec<u32> {
+        samples_of(req).0.iter().map(|v| v.to_bits()).collect()
+    };
+    let opacity = 0.8;
+    let mut parities = Vec::new();
+    for (name, mask) in masks {
+        let group: GradeOp = serde_json::from_value(
+            json!({"Masked": {"mask": mask, "opacity": opacity, "ops": ops}}),
+        )
+        .expect("a masked group");
+        // The ops over the whole canvas, mixed over the picture.
+        let mut whole = vec![source.clone(), graded(ops.to_vec())];
+        let mask: Mask = serde_json::from_value(mask).expect("a mask");
+        let plane =
+            pixl_engine::graph::lower::masks::mask_to_nodes(&mask, Uid(9), Uid(1), &mut whole)
+                .expect("mask nodes");
+        let mut mix = node(
+            3,
+            NodeKind::LayerMix(composite::LayerMix {
+                blend: Blend::NORMAL,
+                opacity,
+            }),
+            &[("under", 1), ("over", 2)],
+        );
+        mix.inputs.push(Input {
+            port: "mask".into(),
+            from: plane,
+        });
+        whole.push(mix);
+        for roi in [None, Some(Rect::new(20, 8, 70, 48))] {
+            let grouped = vec![source.clone(), graded(vec![group.clone()])];
+            let got = bits(request(grouped.clone(), 2, roi));
+            assert!(
+                got == bits(request(whole.clone(), 3, roi)),
+                "{name} {roi:?}: the part differs from the whole canvas"
+            );
+            parities.push((format!("{name} {roi:?}"), request(grouped, 2, roi)));
+        }
+    }
+    check_requests(parities);
+}
+
 /// A Dehaze inside an `Adjustment`, alone and in a masked group, keeps the
 /// light it measured, until what stands under it changes.
 #[test]

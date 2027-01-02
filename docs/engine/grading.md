@@ -1337,6 +1337,23 @@ spatial op sums exactly, item 18):
 keep a group on the whole frame. `MaskReport::ran_over` says which rectangle
 the work covered.
 
+**A group crops on the device too** (`grading.rs`), by the same
+`MaskPlan::work_rect` and the same added reaches (`grade_run::group_reach`):
+the rectangle is cut out of the picture, the ops run on it as
+`window.sub(rect)`, and it is mixed back through the mask's plane; nothing
+outside it is written. The plane is made on the device, too late to size the
+dispatches, so its support is not measured: `MaskPlan::marks` bounds it from
+what the shapes state (a polygon's points, a gradient's ramp, the brush's
+segments, a raster's or a depth map's own non-zero samples, which the device
+uploads as they are), grown by the edge controls. A key, a wand, edges, a
+refine and any inversion mark the whole frame, so such a group is cut only
+where an `Intersect` with a bounded shape holds it in. The rectangle is never
+smaller than the CPU's and may be larger
+(`what_a_mask_marks_holds_every_pixel_it_selects`;
+`tests/gpu.rs::a_masked_group_runs_where_its_mask_is_and_gives_the_whole_canvass_bytes`).
+The mask's own plane is still made over the whole picture, and a masked layer
+is not cropped on the device.
+
 **A masked layer crops too** ( `LayerPlan::work_rect` in
 `grade_run.rs`). A layer with a mask runs its stages, its composite and the
 guard's steps only over its mask's exact support grown by its stages' reaches

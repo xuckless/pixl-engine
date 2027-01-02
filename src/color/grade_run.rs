@@ -524,12 +524,8 @@ impl PlannedOp {
             | PlannedOp::ColourGrade(_)
             | PlannedOp::LogWheels(_)
             | PlannedOp::ChannelMixer(_) => 0,
-            PlannedOp::Masked { mask, ops, .. } => in_sequence(
-                ops.iter()
-                    .enumerate()
-                    .map(|(oi, op)| op.reach(&format!("{field}.ops[{oi}]"), held)),
-            )
-            .saturating_add(mask.feather_support_held(&format!("{field}.mask"), held)),
+            PlannedOp::Masked { mask, ops, .. } => group_reach(ops, field, held)
+                .saturating_add(mask.feather_support_held(&format!("{field}.mask"), held)),
             // The op's own window around a pixel, then the field's filter
             // around that: the two add.
             PlannedOp::Smoothed { op, plan } => op
@@ -538,6 +534,21 @@ impl PlannedOp {
             _ => 0,
         }
     }
+}
+
+/// How far the operations of the masked group at `field` read past a pixel,
+/// run one after another: what its rectangle is grown by, on the processor
+/// and the device.
+pub(crate) fn group_reach(
+    ops: &[PlannedOp],
+    field: &str,
+    held: Option<&crate::held::HeldMeasurements>,
+) -> usize {
+    in_sequence(
+        ops.iter()
+            .enumerate()
+            .map(|(oi, op)| op.reach(&format!("{field}.ops[{oi}]"), held)),
+    )
 }
 
 /// How many `Qualifier`s a run of operations holds, a group's own counted
@@ -3610,11 +3621,7 @@ fn run_ops(
                     // pixels, by the exact sums above; held by
                     // `tests/inspect.rs`
                     // `beside_leaves_a_spatial_group_holding_the_key_as_it_was`).
-                    let rect = match in_sequence(
-                        ops.iter()
-                            .enumerate()
-                            .map(|(oi, op)| op.reach(&format!("{path}.ops[{oi}]"), held.given)),
-                    ) {
+                    let rect = match group_reach(ops, &path, held.given) {
                         _ if wanted_inside => None,
                         usize::MAX => None,
                         reach => mask.work_rect(evaluated.support, reach, width, height),
