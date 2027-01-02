@@ -235,6 +235,17 @@ Neither a sample, a key nor the report can tell the two apart
 the graph it has and edits it: one built afresh each frame is planned afresh. `clear`
 drops it too.
 
+The trail also keeps that plan in its order (`Shape`): the places, and each node's
+extent, mark, rectangle and what it asked of its inputs. It stands, and no order is
+walked again, where the last plan was taken up as above and the region, the limits and
+which edges are parameters are the same; anything else and the whole plan is made anew.
+While it stands, a node's extent, mark and needs are copied where the node is the same
+(its facts, what it names outside itself, its pin) and everything they are worked out
+from (its inputs' extents and marks, its own rectangle) equals the kept one; only the
+others are worked out again, so an edit costs what it flows to and stops where a fact
+comes out equal (`a_kept_plan_is_the_plan_made_anew`, random graphs and edits). Keys,
+the cache's look-ups and what is made whole are still decided each render.
+
 A source that reads its whole picture whatever part is asked (`Op::brings` =
 `Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
 `FrameSourceRead`, `DecodeFile`, `JpegReconstruct`, `RawEmbeddedPreview`,
