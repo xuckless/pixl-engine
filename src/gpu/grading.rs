@@ -9,7 +9,7 @@ use super::kernels::{
     Shape, StampStep, Step, blend_fields, coverage_buf, cut, cut_layout, step,
 };
 use super::plan::Planner;
-use super::spatial;
+use super::spatial::{self, holds};
 use super::spec::LAYER_MIX;
 use super::{HeldCtx, ParityClass, Program, lines};
 use crate::color::cms::AnalyticParts;
@@ -70,32 +70,8 @@ impl<'c> Cuts<'c> {
         let Some((cache, under)) = cx.kept else {
             return Ok(None);
         };
-        let key = |kind: &str, payload: &[u8], under: &[(usize, NodeKey)]| {
-            let outside = cache.outside(&json_strings(payload), cx.plan.resources);
-            NodeKey::of(
-                kind,
-                payload,
-                &outside,
-                under,
-                Some(rect),
-                cx.plan.scale,
-                cx.plan.span,
-                None,
-                cx.session.id,
-                None,
-            )
-        };
-        let json = |v: serde_json::Result<Vec<u8>>| {
-            v.map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))
-        };
-        let space = json(serde_json::to_vec(&node.space))?;
-        let mut last = key("GradeOps.space", &space, &[(0, under)]);
-        let mut before = vec![last];
-        for op in &node.ops {
-            last = key("GradeOps.op", &json(serde_json::to_vec(op))?, &[(0, last)]);
-            before.push(last);
-        }
-        let asked = key("GradeOps.asked", cx.field.as_bytes(), &[]);
+        let before = keys_through(cx, cache, rect, &node.space, &node.ops, under)?;
+        let asked = made_of(cx, cache, rect, "Grade.asked", cx.field.as_bytes(), &[]);
         let prior = cache
             .state(&asked)
             .and_then(|s| s.downcast::<Vec<NodeKey>>().ok());
@@ -118,6 +94,59 @@ impl<'c> Cuts<'c> {
             keep,
         }))
     }
+}
+
+/// The key of what `payload` states, made over `rect` from what `under` names.
+fn made_of(
+    cx: &GpuCx,
+    cache: &RenderCache,
+    rect: Rect,
+    kind: &str,
+    payload: &[u8],
+    under: &[(usize, NodeKey)],
+) -> NodeKey {
+    let outside = cache.outside(&json_strings(payload), cx.plan.resources);
+    NodeKey::of(
+        kind,
+        payload,
+        &outside,
+        under,
+        Some(rect),
+        cx.plan.scale,
+        cx.plan.span,
+        None,
+        cx.session.id,
+        None,
+    )
+}
+
+/// The key of the picture before each of `ops`, run in `space` on the picture
+/// under `under`, and after the last.
+fn keys_through(
+    cx: &GpuCx,
+    cache: &RenderCache,
+    rect: Rect,
+    space: &GradeSpace,
+    ops: &[GradeOp],
+    under: NodeKey,
+) -> Result<Vec<NodeKey>, PixlError> {
+    let json = |v: serde_json::Result<Vec<u8>>| {
+        v.map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))
+    };
+    let key = |kind, payload: Vec<u8>, under| {
+        made_of(cx, cache, rect, kind, &payload, &[(0, under)])
+    };
+    let mut last = key("Grade.space", json(serde_json::to_vec(space))?, under);
+    let mut before = vec![last];
+    for op in ops {
+        last = key("Grade.op", json(serde_json::to_vec(op))?, last);
+        before.push(last);
+    }
+    Ok(before)
+}
+
+fn is_dehaze(op: &GradeOp) -> bool {
+    matches!(op, GradeOp::Dehaze(_))
 }
 
 /// One program's lines as the report of one stage.
@@ -283,11 +312,17 @@ impl<'a> Grading<'a, '_> {
 
     /// `s` run from the picture in `from` on `on` (the same buffer, in
     /// place).
-    fn stage(&mut self, from: Buf, on: Buf, s: &Stage) -> Result<(), PixlError> {
+    fn stage(
+        &mut self,
+        from: Buf,
+        on: Buf,
+        s: &Stage,
+        before: Option<(&'a RenderCache, &[NodeKey])>,
+    ) -> Result<(), PixlError> {
         let mut run = self.enter(from, on, s)?;
         for i in 0..s.plan.ops.len() {
             self.cut_at(&mut run, s, i)?;
-            run.planner.light = self.cuts.as_ref().map(|c| (c.cache, c.before[i]));
+            run.planner.light = before.map(|(cache, keys)| (cache, keys[i]));
             self.op(&mut run, s, i)?;
         }
         self.leave(run, s)
@@ -395,7 +430,23 @@ impl<'a> Grading<'a, '_> {
         let PlannedOp::Masked { opacity, ops, .. } = op else {
             return run.planner.op(op, s.plan, &at, (0, 0), &mut run.lines);
         };
+        // Read before the mask's steps start the planner anew.
+        let under = run.planner.light;
         let plane = self.group_mask(run, s, i)?;
+        let GradeOp::Masked { ops: stated, .. } = &s.stated.ops[i] else {
+            return Err(PixlError::invariant(
+                self.cx.field,
+                "a group planned from no group",
+            ));
+        };
+        let space = &s.stated.space;
+        let before = under
+            .filter(|_| holds(stated, is_dehaze))
+            .map(|(cache, under)| {
+                let keys = keys_through(self.cx, cache, self.shape.rect, space, stated, under);
+                keys.map(|keys| (cache, keys))
+            })
+            .transpose()?;
         let over = self.buffer(self.shape);
         let mut inner = Run {
             from: run.on.clone(),
@@ -405,6 +456,7 @@ impl<'a> Grading<'a, '_> {
         };
         for (k, op) in ops.iter().enumerate() {
             let at = format!("{at}.ops[{k}]");
+            inner.planner.light = before.as_ref().map(|(cache, keys)| (*cache, keys[k]));
             inner
                 .planner
                 .op(op, s.plan, &at, (0, 0), &mut inner.lines)?;
@@ -675,10 +727,32 @@ impl<'a> Grading<'a, '_> {
             true => (given.clone(), self.buffer(self.shape)),
             false => (given.clone(), on.clone()),
         };
+        // What stands under the next stage, for the light a Dehaze keeps: only
+        // where the layer holds one, and the key is the graded picture's (port
+        // 0 read first).
+        let keyed = stated.stages.iter().any(|s| holds(&s.ops, is_dehaze))
+            && self.cx.inputs.first().is_some_and(|(port, _)| *port == 0);
+        let mut under = self.cx.kept.filter(|_| keyed);
         for (si, (stage, said)) in layer.stages.iter().zip(&stated.stages).enumerate() {
             let from = std::mem::replace(&mut from, result.clone());
             let s = Stage::of(stage, said, format!("{field}.stages[{si}]"))?;
-            self.stage(from, result.clone(), &s)?;
+            // A `GradeOps`'s one stage is keyed already, for its cuts.
+            let before = match &self.cuts {
+                Some(cuts) => Some((cuts.cache, cuts.before.clone())),
+                None => under
+                    .map(|(cache, under)| {
+                        let rect = self.shape.rect;
+                        let keys =
+                            keys_through(self.cx, cache, rect, &said.space, &said.ops, under);
+                        keys.map(|keys| (cache, keys))
+                    })
+                    .transpose()?,
+            };
+            under = before
+                .as_ref()
+                .and_then(|(cache, keys)| keys.last().map(|key| (*cache, *key)));
+            let before = before.as_ref().map(|(cache, keys)| (*cache, keys.as_slice()));
+            self.stage(from, result.clone(), &s, before)?;
         }
         if !mixed {
             return Ok(());

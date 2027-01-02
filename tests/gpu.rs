@@ -2954,6 +2954,61 @@ fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
     }
 }
 
+/// A Dehaze inside an `Adjustment`, alone and in a masked group, keeps the
+/// light it measured, until what stands under it changes.
+#[test]
+fn an_adjustments_kept_light_is_the_measured_one() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let given = picture(3, 0.0);
+    let dehaze = json!({"Dehaze": {"amount": 0.4, "radius": 0.05, "smoothing": null}});
+    let mask = json!({"edge": null, "invert": false, "components": [{"mode": "Add",
+        "opacity": 1.0, "invert": false, "refine": null, "smooth": 0.0, "contrast": 0.0,
+        "shift": 0.0, "feather": {"radius": 0.05, "edge": "Zero"},
+        "shape": {"RadialGradient": {"centre": {"x": 0.5, "y": 0.5},
+            "radii": {"x": 0.7, "y": 0.4}, "rotation": 15.0, "feather": 0.4,
+            "ramp": "Smoothstep"}}}]});
+    let run = |sigma: f32, cache: Option<Arc<RenderCache>>| {
+        let source = node(
+            1,
+            NodeKind::PixelSource(PixelSource {
+                key: "in".into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::None,
+            }),
+            &[],
+        );
+        let blur = json!({"GaussianBlur": {"sigma": sigma}});
+        let masked = json!({"Masked": {"mask": mask, "opacity": 0.8, "ops": [blur, dehaze]}});
+        let layer = json!({"name": "", "enabled": true, "opacity": 1.0, "mask": null,
+            "blend": {"mode": "Normal", "space": "LinearWorking"},
+            "stages": [{"space": "LinearWorking", "ops": [blur, dehaze, masked]}]});
+        let adjustment: NodeKind = serde_json::from_value(json!({"Adjustment": {"layer": layer,
+            "opacity": 1.0, "blend": {"mode": "Normal", "space": "LinearWorking"}}}))
+        .expect("an adjustment");
+        let nodes = vec![source, node(2, adjustment, &[("backdrop", 1)])];
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.resources.pixels.insert("in".into(), Arc::clone(&given));
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let samples = img.rgb.cpu().expect("read back");
+        samples.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
+    };
+    let cache = RenderCache::new(1 << 28);
+    // Measured, then kept; then another picture under the Dehaze.
+    for sigma in [1.5, 1.5, 3.0, 3.0] {
+        assert_eq!(
+            run(sigma, Some(Arc::clone(&cache))),
+            run(sigma, None),
+            "sigma {sigma}"
+        );
+    }
+}
+
 /// A camera that moved draws what it draws with no cache, and does not send
 /// the scene's table of faces (nor, with shadows, its maps' views) again.
 #[test]
