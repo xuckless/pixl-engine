@@ -239,6 +239,29 @@ pub struct Envelope {
     pub release: f32,
 }
 
+/// An [`Envelope`]'s moves a sample at one rate.
+#[derive(Debug, Clone, Copy)]
+pub struct EnvelopeSteps {
+    /// The level added while rising.
+    attack: f32,
+    /// [`one_pole`] of the decay and of the release.
+    decay: f32,
+    sustain: f32,
+    release: f32,
+}
+
+impl Envelope {
+    /// The envelope at `rate` samples a second.
+    pub fn steps(&self, rate: f32) -> EnvelopeSteps {
+        EnvelopeSteps {
+            attack: 1.0 / (self.attack * rate).max(1.0),
+            decay: one_pole(self.decay, rate),
+            sustain: self.sustain,
+            release: one_pole(self.release, rate),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Idle,
@@ -289,22 +312,21 @@ impl EnvelopeState {
     }
 
     #[inline]
-    pub fn next(&mut self, e: &Envelope, rate: f32) -> f32 {
+    pub fn next(&mut self, e: &EnvelopeSteps) -> f32 {
         match self.stage {
             Stage::Idle => self.level = 0.0,
             Stage::Attack => {
-                self.level += 1.0 / (e.attack * rate).max(1.0);
+                self.level += e.attack;
                 if self.level >= 1.0 {
                     self.level = 1.0;
                     self.stage = Stage::Decay;
                 }
             }
             Stage::Decay => {
-                self.level =
-                    flushed(self.level + one_pole(e.decay, rate) * (e.sustain - self.level))
+                self.level = flushed(self.level + e.decay * (e.sustain - self.level))
             }
             Stage::Release => {
-                self.level -= one_pole(e.release, rate) * self.level;
+                self.level -= e.release * self.level;
                 // −100 dB: silent.
                 if self.level < 1e-5 {
                     self.level = 0.0;
