@@ -1939,7 +1939,8 @@ impl<'r> Run<'r> {
             // picture is not kept: the one at its own size is, and what is
             // asked is made from that. Kept too, they push it out of the
             // cache at every zoom.
-            if brought[n].is_some_and(|own| own.pixels() < all.pixels() && holds_whole(own)) {
+            if source && brought[n].is_some_and(|own| own.pixels() < all.pixels() && holds_whole(own))
+            {
                 return None;
             }
             if !source && lies_under[n].is_empty()
