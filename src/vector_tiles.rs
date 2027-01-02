@@ -61,8 +61,8 @@ use sha2::{Digest, Sha256};
 use crate::cancel::Cancel;
 use crate::document::{
     Bounds, Crossing, FillRule, Flat, LineCap, NOWHERE, PathOp, StrokeAlign, StrokeRun,
-    VectorStroke, components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union, winding_area,
-    winding_cover, winding_units,
+    VectorStroke, components, crosses, dist, row_share, seg_dist, snapped, stroke_runs, union,
+    winding_area, winding_cover, winding_units,
 };
 use crate::error::PixlError;
 use crate::graph::{NodeKey, Rect};
@@ -1008,12 +1008,7 @@ impl Fill {
     /// many of `x` this answers, and their one value where their tile has no
     /// segment and no step, else none and each one's at the start of `out`, at
     /// most [`RUN`] of them.
-    pub(crate) fn run(
-        &self,
-        x: Range<i64>,
-        y: i64,
-        out: &mut [f32; RUN],
-    ) -> (usize, Option<f32>) {
+    pub(crate) fn run(&self, x: Range<i64>, y: i64, out: &mut [f32; RUN]) -> (usize, Option<f32>) {
         let centre = |x: i64| (x as f64 + 0.5) / self.per[0];
         let p = [centre(x.start), (y as f64 + 0.5) / self.per[1]];
         let (t, end) = self.tiles.along(x.clone(), p[1], self.per[0]);
@@ -1283,6 +1278,7 @@ impl<'a> Stroke<'a> {
     /// canvas point `p`, before the stroke's opacity: the most any of them
     /// covers. Joins render round; with a `width_profile` each segment reaches
     /// as far as its own width.
+    #[cfg(test)]
     pub(crate) fn coverage(&self, p: [f64; 2]) -> f32 {
         self.cover(self.tiles.tile(p), p)
     }
@@ -1774,7 +1770,12 @@ mod tests {
     fn random_paths_by_runs_are_the_plain_walk() {
         let mut next = dice(0x2545_f491_4f6c_dd1d);
         for i in 0..40 {
-            let ops = [PathOp::Combine, PathOp::Join, PathOp::Subtract, PathOp::Exclude];
+            let ops = [
+                PathOp::Combine,
+                PathOp::Join,
+                PathOp::Subtract,
+                PathOp::Exclude,
+            ];
             let subpaths: Vec<Subpath> = (0..1 + i % 4)
                 .map(|k| {
                     let pts: Vec<[f32; 2]> = (0..3 + (i + k) % 9)

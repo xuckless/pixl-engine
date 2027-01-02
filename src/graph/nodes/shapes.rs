@@ -412,11 +412,14 @@ pub(crate) fn lay(
                             })
                         })?;
                     }
-                    Paint::Ramp { ramp, rows, proxy } => tile.lay(|x, y| {
-                        let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
-                        let c = ramp.at(ramp.along(rows.map(|r| r[0] * p[0] + r[1] * p[1] + r[2])));
-                        Some(([c[0], c[1], c[2]], c[3]))
-                    })?,
+                    Paint::Ramp { ramp, rows, proxy } => {
+                        let mut painter = ramp.painter(*rows);
+                        tile.lay(|x, y| {
+                            let p = proxy.point([x as f64 + 0.5, y as f64 + 0.5]);
+                            let [r, g, b, a] = painter.at(p);
+                            Some(([r, g, b], a))
+                        })?
+                    }
                     Paint::Picture {
                         rgb,
                         alpha,
@@ -893,7 +896,11 @@ mod tests {
             width: 0.5 + next() * 9.0,
             paint: VectorPaint::Solid([1.0; 3]),
             opacity: [1.0, 0.6][k % 2],
-            align: [StrokeAlign::Centre, StrokeAlign::Inside, StrokeAlign::Outside][k / 3 % 3],
+            align: [
+                StrokeAlign::Centre,
+                StrokeAlign::Inside,
+                StrokeAlign::Outside,
+            ][k / 3 % 3],
             cap: [LineCap::Butt, LineCap::Round, LineCap::Square][k / 2 % 3],
             join: [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel][k % 3],
             miter_limit: 4.0,
@@ -942,10 +949,11 @@ mod tests {
         };
         let plan = grade_run::plan_blend(&multiply, "blend", false, None).expect("a plan");
         let threads = par::Threads::Scoped(3);
-        for (trial, scale) in (0..12).zip([Rational { num: 1, den: 1 }, Rational { num: 3, den: 2 }]
-            .into_iter()
-            .cycle())
-        {
+        for (trial, scale) in (0..12).zip(
+            [Rational { num: 1, den: 1 }, Rational { num: 3, den: 2 }]
+                .into_iter()
+                .cycle(),
+        ) {
             let proxy = Proxy::of(CANVAS, scale);
             let cases: Vec<Case> = (0..14).map(|k| case(&mut next, k + trial * 5)).collect();
             // The path each clipped layer is clipped to, after them all.

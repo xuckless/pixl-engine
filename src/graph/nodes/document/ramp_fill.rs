@@ -138,8 +138,9 @@ impl RampFill {
     }
 
     /// How far along the ramp the point `p` of its own space lies: 0 at its
-    /// start and 1 at its end.
-    pub(crate) fn along(&self, p: [f64; 2]) -> f64 {
+    /// start and 1 at its end. What the tests hold [`Painter`] to.
+    #[cfg(test)]
+    fn along(&self, p: [f64; 2]) -> f64 {
         Course::of(self.shape).along(p)
     }
 
@@ -171,8 +172,9 @@ impl RampFill {
         }
     }
 
-    /// The straight colour and alpha `t` along.
-    pub(crate) fn at(&self, t: f64) -> [f32; 4] {
+    /// The straight colour and alpha `t` along, likewise.
+    #[cfg(test)]
+    fn at(&self, t: f64) -> [f32; 4] {
         let t = self.spread_of(t);
         let next = self.stops.partition_point(|s| f64::from(s.position) <= t);
         self.between(next, t)

@@ -77,9 +77,7 @@ impl Op for VectorStroke {
             &cx.field,
             &mut vector_tiles::Scratch::default(),
         )?;
-        let cov = vector_tiles::plane(rect, &cx.threads, |x, y, out| {
-            tiled.run(x, y, opacity, out)
-        });
+        let cov = vector_tiles::plane(rect, &cx.threads, |x, y, out| tiled.run(x, y, opacity, out));
         Ok(paint_image(
             &paint,
             Some(cov.into()),
