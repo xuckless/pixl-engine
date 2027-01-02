@@ -3697,8 +3697,11 @@ fn two_scenes_in_one_render_one_with_kept_maps() {
 /// A shadow map's opaque casters found by the card give the map the kernel's
 /// own tiles give it (`SceneShadow`'s `Where { cutoff: 0 }` casts the same
 /// surfaces as a mask, which the card draws none of), to the bit: for a flat
-/// map and a point light's six, with a masked caster, a caster the camera does
-/// not see, and casters dragged with a cache.
+/// map and a point light's six (most of which no caster's box reaches), with a
+/// masked caster, which the kernel lists, a caster the camera does not see,
+/// casters gone far enough to leave most of a map empty, and casters dragged
+/// with a cache and then left, so that a map is drawn and not kept, then kept,
+/// then loaded.
 #[test]
 fn a_shadow_maps_card_casters_are_the_tiles_own() {
     use serde_json::{Value as Json, json};
@@ -3811,10 +3814,16 @@ fn a_shadow_maps_card_casters_are_the_tiles_own() {
     };
     let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     let cache = RenderCache::new(1 << 28);
-    for (k, frame) in [(0.0, 35.0), (0.4, 35.0), (0.4, 50.0), (0.0, 35.0)]
-        .into_iter()
-        .enumerate()
-    {
+    let frames = [
+        (0.0, 35.0),
+        (0.4, 35.0),
+        (0.4, 50.0),
+        (0.0, 35.0),
+        (6.0, 35.0),
+        (6.0, 35.0),
+        (6.0, 35.0),
+    ];
+    for (k, frame) in frames.into_iter().enumerate() {
         let (card, line) = run(frame, json!("AsMaterial"), on(&s), None);
         assert!(
             line.contains("shadow maps by the card"),
