@@ -459,6 +459,40 @@ fn along_x<const CH: usize>(plane: &[f32], (index, weight): (&[usize], &[f32]), 
     out[..CH].copy_from_slice(&line);
 }
 
+/// [`along_x`] under every column's taps into `out`, `unit` places a column:
+/// eight columns side by side where they have as many taps, each column's sum
+/// in its taps' order.
+fn along_columns<const CH: usize>(plane: &[f32], tx: &TapTable, unit: usize, out: &mut [f32]) {
+    const LANES: usize = 8;
+    let columns = tx.from.len() - 1;
+    let mut i = 0;
+    while i < columns {
+        let n = tx.from[i + 1] - tx.from[i];
+        let together =
+            i + LANES <= columns && tx.from[i..=i + LANES].windows(2).all(|w| w[1] - w[0] == n);
+        if !together {
+            along_x::<CH>(plane, tx.at(i), &mut out[i * unit..]);
+            i += 1;
+            continue;
+        }
+        let taps = tx.from[i]..tx.from[i + LANES];
+        let (index, weight) = (&tx.index[taps.clone()], &tx.weight[taps]);
+        let mut lines = [[0f32; CH]; LANES];
+        for t in 0..n {
+            for (l, line) in lines.iter_mut().enumerate() {
+                let (x, wx) = (index[l * n + t], weight[l * n + t]);
+                for (sum, v) in line.iter_mut().zip(&plane[x * CH..][..CH]) {
+                    *sum += wx * v;
+                }
+            }
+        }
+        for (l, line) in lines.iter().enumerate() {
+            out[(i + l) * unit..][..CH].copy_from_slice(line);
+        }
+        i += LANES;
+    }
+}
+
 /// A pixel's gathered sums into its straight colour and alpha, as
 /// [`PointSampler::sample`] ends.
 #[inline]
@@ -596,6 +630,10 @@ where
         1 => along_x::<1>,
         _ => along_x::<3>,
     };
+    let across = match ch {
+        1 => along_columns::<1>,
+        _ => along_columns::<3>,
+    };
     // A made row under x taps `i`: colour, then alpha.
     let sum = |made: &RowBuffer<F>, i: usize, px: &mut [f32]| {
         along(&made.colour, tx.at(i), px);
@@ -630,8 +668,15 @@ where
                                 match inner(iy) {
                                     Some(y) => {
                                         made.make(y, 0..span);
-                                        for (i, px) in line.chunks_exact_mut(unit).enumerate() {
-                                            sum(&made, i, px);
+                                        across(&made.colour, &tx, unit, line);
+                                        match src.alpha {
+                                            RowAlpha::Opaque => {
+                                                let px = line.chunks_exact_mut(unit);
+                                                px.zip(&opaque).for_each(|(px, &a)| px[ch] = a);
+                                            }
+                                            RowAlpha::Premultiplied => {
+                                                across(&made.alpha, &tx, unit, &mut line[ch..]);
+                                            }
                                         }
                                     }
                                     None => line.fill(0.0),
