@@ -40,7 +40,7 @@ use crate::graph::nodes::document::liquify::warp_box;
 use crate::graph::nodes::document::raster_image::RasterImage;
 use crate::graph::nodes::pipeline::encode_file::{OutputSignal, way_out};
 use crate::graph::nodes::pipeline::{
-    SourceColour, carried, entered, entered_planes, source_primaries,
+    SourceColour, carried, entered, entered_planes, known_space, source_primaries,
 };
 use crate::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelSamples, PixelSource, SignalRange, raise,
@@ -2579,7 +2579,7 @@ pub(crate) fn frame_source_read(
     Cap::new(cx.plan.limits, cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
     let u = frame.unpacking();
     let (source, headroom) = frame.colour.entry();
-    let mut way = match way_in(&source, &Meta::default(), u.channels, !u.integers, "colour")? {
+    let mut way = match way_in(&source, &Meta::default(), u.channels, !u.integers, "colour", None)? {
         Ok(way) => way,
         Err(why) => return Ok(GpuKernel::none(why)),
     };
@@ -2608,28 +2608,36 @@ struct WayIn {
     colour: ColourState,
     basis: Basis,
     parts: AnalyticParts,
+    /// A table a channel that 8-bit codes are read through first
+    /// (`cms::Codes`); `parts` is then the matrix alone.
+    tables: Option<Vec<f32>>,
 }
 
 /// The way in for `channels` (1 or 3) colour samples a pixel described by
 /// `source` and `meta`, `float` when they enter as `f32`; refused by `field`
 /// as the ingest refuses it. The inner `Err` says why the device has none.
+/// `tabled`, for 8-bit samples a caller may take through a profile's tables,
+/// is the threads and cache that make them.
 fn way_in(
     source: &SourceColour,
     meta: &Meta,
     channels: u8,
     float: bool,
     field: &str,
+    tabled: Option<(usize, Option<&RenderCache>)>,
 ) -> Result<Result<WayIn, &'static str>, PixlError> {
     let resolved = source.resolve(meta, field)?;
-    if resolved.icc.is_some() {
+    if resolved.icc.is_some() && (tabled.is_none() || resolved.is_hdr()) {
         return Ok(Err(ICC_MOVE));
     }
     if meta.linear_hdr {
         return Ok(Err("an applied gain map enters on the CPU"));
     }
-    let known = resolved.space.as_ref();
+    let known = known_space(&resolved);
+    let known = known.as_ref();
     let (colour, hdr) = entered(&resolved, source, meta.peak_nits, float, field)?;
     let primaries = source_primaries(known, &resolved);
+    let mut tables = None;
     let (parts, planes) = match hdr {
         Some((cicp, peak)) => {
             let [_, leave] = AnalyticParts::signal(cicp.transfer, WHITE_NITS, peak)
@@ -2644,8 +2652,23 @@ fn way_in(
                 field,
                 "state what the pixels are with SourceColour::Stated",
             )?;
-            let Some(parts) = cms::Entry::parts(&resolved, known, channels)? else {
-                return Ok(Err(LCMS_MOVE));
+            let parts = match resolved.icc.as_deref().zip(tabled) {
+                Some((icc, (threads, cache))) => {
+                    let entry = cms::Entry::of(&resolved, known, channels)?;
+                    let kept = cache.map(|c| (c, icc));
+                    let Some(codes) = entry.codes(channels, threads, kept)? else {
+                        return Ok(Err(ICC_MOVE));
+                    };
+                    tables = Some(codes.tables);
+                    AnalyticParts {
+                        matrix: codes.matrix,
+                        ..AnalyticParts::SAME
+                    }
+                }
+                None => match cms::Entry::parts(&resolved, known, channels)? {
+                    Some(parts) => parts,
+                    None => return Ok(Err(LCMS_MOVE)),
+                },
             };
             (parts, entered_planes(meta, primaries))
         }
@@ -2657,6 +2680,7 @@ fn way_in(
             primaries: primaries.map_or(Basis::WORKING.primaries, carried),
         },
         parts,
+        tables,
     }))
 }
 
@@ -2695,7 +2719,9 @@ impl Unpack {
             .u("chroma_h", chroma_h)
             .u("across", across)
             .u("down", down)
+            .u("tabled", u32::from(way.tables.is_some()))
             .moved("move", &way.parts)
+            .array("tables", way.tables.as_deref().unwrap_or_default())
             .done()?;
         Ok(Unpack {
             fields,
@@ -2915,7 +2941,7 @@ pub(crate) fn pixel_source(s: &PixelSource, cx: &GpuCx) -> Result<GpuKernel, Pix
         // What `PixelSource` undoes, it hands the ingest in `f32`.
         let float = !u.integers || s.alpha == PixelAlpha::Premultiplied;
         let (source, headroom) = s.colour.entry();
-        let mut way = match way_in(&source, &Meta::default(), u.channels, float, "colour")? {
+        let mut way = match way_in(&source, &Meta::default(), u.channels, float, "colour", None)? {
             Ok(way) => way,
             Err(why) => return Ok(Err(why)),
         };
@@ -2952,7 +2978,10 @@ pub(crate) fn still(s: &Still, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
             false => PixelAlpha::None,
         };
         let float = img.depth == Depth::F32;
-        let way = match way_in(&SourceColour::Embedded, &img.meta, u.channels, float, "key")? {
+        let tabled = (img.depth == Depth::Eight)
+            .then(|| (cx.threads, cx.cache.map(|c| &**c)));
+        let embedded = SourceColour::Embedded;
+        let way = match way_in(&embedded, &img.meta, u.channels, float, "key", tabled)? {
             Ok(way) => way,
             Err(why) => return Ok(Err(why)),
         };
@@ -2996,6 +3025,7 @@ pub(crate) fn raster_image(r: &RasterImage, cx: &GpuCx) -> Result<GpuKernel, Pix
             colour: DOCUMENT_COLOUR,
             basis: Basis::WORKING,
             parts,
+            tables: None,
         };
         let read = Unpack::of(&u, 3, alpha, way)?;
         Ok(Ok((Words::Bytes(Arc::new(img.data)), read)))

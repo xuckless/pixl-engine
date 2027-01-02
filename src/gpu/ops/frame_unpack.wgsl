@@ -99,10 +99,20 @@ fn frame_tint(c: u32, cols: Taps, rows: Taps) -> f32 {
     return left + cols.t * (right - left);
 }
 
+// Colour component c at (x, y): its value, or (`tabled`, 8-bit samples of a
+// profile) its code's entry in the component's table of 256.
+fn frame_colour(c: u32, x: u32, y: u32) -> f32 {
+    let code = frame_code(c, x, y);
+    if (frame_unpack_tabled() == 1u) {
+        return frame_unpack_tables(256u * c + u32(code));
+    }
+    return frame_value(code, frame_unpack_luma());
+}
+
 // Pixel (x, y) as the frame holds it: its colour after YUV's matrix, and its
 // alpha (1 where there is none).
 fn frame_stored(ux: u32, uy: u32) -> vec4<f32> {
-    var v = vec3<f32>(frame_value(frame_code(0u, ux, uy), frame_unpack_luma()));
+    var v = vec3<f32>(frame_colour(0u, ux, uy));
     if (frame_unpack_yuv() == 1u) {
         let rows = frame_taps(uy, frame_unpack_chroma_h(), frame_unpack_down());
         let cols = frame_taps(ux, frame_unpack_chroma_w(), frame_unpack_across());
@@ -115,8 +125,8 @@ fn frame_stored(ux: u32, uy: u32) -> vec4<f32> {
         let g = (l - k.x * r - k.y * b) / (1.0 - k.x - k.y);
         v = clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
     } else if (frame_unpack_channels() == 3u) {
-        v.y = frame_value(frame_code(1u, ux, uy), frame_unpack_luma());
-        v.z = frame_value(frame_code(2u, ux, uy), frame_unpack_luma());
+        v.y = frame_colour(1u, ux, uy);
+        v.z = frame_colour(2u, ux, uy);
     }
     var a = 1.0;
     if (frame_unpack_alpha_mode() != 0u) {
