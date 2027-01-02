@@ -100,9 +100,20 @@ platform (D44).
    *done when* that row returns within 5 ms of the token on an RTX 5060 and 10 ms on an M2 Pro, a frame not
    dropped costs under 3 % more, and a test drops frames at many moments and finds the next one's bits unchanged.
 
+7. **Measured once, used by every part** (asked for by the owner, 2027-01-02; before the release). Dehaze and Denoise
+   measure the whole picture, so a grade with one of them makes the whole of it for any `roi` (`reach_of`): on an
+   M2 Pro 512 x 512 of the twelve-op photo takes 130 ms, as all of it does, and its four quarters 499. What they
+   measured is kept already, but the plan does not ask for it. To build: the plan looks for the kept value first
+   and, where it is there, reads the part grown by the ops' own windows; where it is not, the whole goes only as far
+   as the measuring op, and the ops after it run on the part. A change before the measuring op (exposure, in that
+   row) still measures again, once a change and not once a part; a change after it does not. The value is the
+   whole picture's, never a part's, so no sample changes. *Done when* `first_answer`'s four parts cost under 1.3 times
+   the whole, a part whose measure is kept under a quarter of it (a row to add: a slider after Dehaze), and a test finds
+   every part, kept or not, equal to the full render's bits.
+
 **Not in it:** new features; bindings beyond Node's; the frozen API (that is 1.0).
 
-**0.24.0 is done when** a dropped frame stops as stated above, each declared set builds in CI, a break in the header
+**0.24.0 is done when** a dropped frame stops and a part is measured once as stated above, each declared set builds in CI, a break in the header
 fails it, and M2's parity holds on the released commit.
 
 ## 2D and 3D, complete
