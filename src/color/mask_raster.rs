@@ -35,7 +35,7 @@
 //! Where a window's side is not the frame's edge the feather averages the
 //! taps it has ([`Edges`]); what lies further in is untouched by that.
 
-use crate::color::detail::filter_separably;
+use crate::color::detail::{BoxPasses, RUN_SCRATCH_BYTES, box_walk, filter_separably};
 use crate::color::mask::{FeatherEdge, FillRule, Polygon};
 use crate::framing::Window;
 use crate::par;
@@ -383,7 +383,8 @@ pub(crate) fn box_blur_3(plane: &mut [f32], w: usize, h: usize, r: usize, edge: 
 /// `f32` sum is not (it drifts in the last ulp with the length of the line),
 /// which is what made a feathered mask depend on where its buffer began.
 /// Each pass rounds once, to the fixed-point grid, and the result comes back
-/// to `f32` at the end.
+/// to `f32` at the end. The six passes are one walk down the plane
+/// ([`box_walk`]).
 ///
 /// Anything below `1e-6` is then snapped to zero and anything above 1 to 1:
 /// a coverage weight of `1e-8` is not a selection anybody can see, and
@@ -401,33 +402,86 @@ pub(crate) fn feather(
         return;
     }
     debug_assert_eq!(plane.len(), w * h);
-    let mut a: Vec<i32> = vec![0; plane.len()];
-    par::for_each_run(&mut a, 1, threads, |first, run| {
-        for (v, &s) in run.iter_mut().zip(&plane[first..]) {
-            *v = to_fixed(s);
-        }
-    });
-    let mut b: Vec<i32> = vec![0; plane.len()];
     // `1 / count` for every count a window can have, built once.
     let inv: Vec<f64> = (0..=2 * r + 1)
         .map(|n| if n == 0 { 0.0 } else { 1.0 / n as f64 })
         .collect();
-    for _ in 0..3 {
-        pass_rows(&a, &mut b, w, r, (edges.left, edges.right), &inv, threads);
-        pass_columns(
-            &b,
-            &mut a,
-            w,
-            h,
-            r,
-            (edges.top, edges.bottom),
-            &inv,
-            threads,
-        );
-    }
+    let mut out = vec![0f32; plane.len()];
+    let boxes = FeatherWalk {
+        plane,
+        w,
+        h,
+        r,
+        edges,
+        inv,
+    };
+    box_walk(&boxes, &mut out, w, w, h, r, 3, threads);
     par::for_each_run(plane, 1, threads, |first, run| {
-        for (v, &s) in run.iter_mut().zip(&a[first..]) {
-            let f = from_fixed(s);
+        run.copy_from_slice(&out[first..first + run.len()]);
+    });
+}
+
+/// [`feather`]'s three passes for [`box_walk`], in fixed point.
+struct FeatherWalk<'a> {
+    plane: &'a [f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    edges: Edges,
+    inv: Vec<f64>,
+}
+
+impl FeatherWalk<'_> {
+    /// What row `y`'s column sums are divided by.
+    fn down(&self, y: usize) -> f64 {
+        let ends = (self.edges.top, self.edges.bottom);
+        self.inv[tap_count(y, self.h, self.r, ends)]
+    }
+}
+
+impl BoxPasses for FeatherWalk<'_> {
+    type Sample = i32;
+    type Sum = i64;
+
+    fn load(&self, y: usize, line: &mut [i32]) {
+        for (v, &s) in line.iter_mut().zip(&self.plane[y * self.w..]) {
+            *v = to_fixed(s);
+        }
+    }
+
+    fn along(&self, src: &[i32], dst: &mut [i32]) {
+        let (w, r) = (self.w, self.r);
+        let ends = (self.edges.left, self.edges.right);
+        let mut sum: i64 = src[..=r.min(w - 1)].iter().map(|&v| v as i64).sum();
+        for (i, o) in dst.iter_mut().enumerate() {
+            if i > 0 {
+                // [i - 1 - r, i - 1 + r] becomes [i - r, i + r].
+                if i + r < w {
+                    sum += src[i + r] as i64;
+                }
+                if i > r {
+                    sum -= src[i - r - 1] as i64;
+                }
+            }
+            *o = divide(sum, self.inv[tap_count(i, w, r, ends)]);
+        }
+    }
+
+    fn wide(v: i32) -> i64 {
+        v as i64
+    }
+
+    fn between(&self, y: usize, sums: &[i64], line: &mut [i32]) {
+        let inv = self.down(y);
+        for (o, &s) in line.iter_mut().zip(sums) {
+            *o = divide(s, inv);
+        }
+    }
+
+    fn last(&self, y: usize, sums: &[i64], out: &mut [f32]) {
+        let inv = self.down(y);
+        for (v, &s) in out.iter_mut().zip(sums) {
+            let f = from_fixed(divide(s, inv));
             *v = if f < 1e-6 {
                 0.0
             } else if f > 1.0 {
@@ -436,7 +490,7 @@ pub(crate) fn feather(
                 f
             };
         }
-    });
+    }
 }
 
 /// Smooth, as stated on [`crate::color::mask::MaskComponent::smooth`]: the
@@ -510,11 +564,6 @@ pub(crate) fn disc_half_widths(rho: usize) -> Vec<usize> {
 fn floor_log2(n: usize) -> usize {
     (usize::BITS - 1 - n.leading_zeros()) as usize
 }
-
-/// The bytes Shift Edge's runs may hold in row tables at once: one run's
-/// table can be larger (it is the least the op works in), and then it is the
-/// only run. 512 MiB holds six runs of a 24 MP frame at the widest shift.
-const SHIFT_TABLE_BYTES: usize = 512 << 20;
 
 /// The sparse tables of the source rows a run of output rows reads, in a ring
 /// of `min(2·reach + 1, h)` slots: level `l` of a row holds the maximum of the `2^l`
@@ -591,15 +640,16 @@ impl RowTables {
 }
 
 /// The least rows a run of Shift Edge takes: enough that the runs' tables
-/// stay within [`SHIFT_TABLE_BYTES`] together, and that a run builds few
-/// rows another run builds too.
+/// stay within [`RUN_SCRATCH_BYTES`] together (512 MiB holds six runs of a
+/// 24 MP frame at the widest shift), and that a run builds few rows another
+/// run builds too.
 fn shift_run_rows(w: usize, h: usize, reach: usize) -> usize {
     let (slots, levels) = RowTables::shape(w, h, reach);
     let table = slots
         .saturating_mul(levels)
         .saturating_mul(w)
         .saturating_mul(std::mem::size_of::<f32>());
-    let runs = (SHIFT_TABLE_BYTES / table).max(1);
+    let runs = (RUN_SCRATCH_BYTES / table).max(1);
     par::min_rows(w).max(h.div_ceil(runs))
 }
 
@@ -787,102 +837,6 @@ fn tap_count(i: usize, len: usize, r: usize, ends: (FeatherEdge, FeatherEdge)) -
     n
 }
 
-/// A horizontal pass, `src` into `dst`, cut into runs of whole pixels. A run
-/// may start or end mid-row; each row piece starts its own sum.
-fn pass_rows(
-    src: &[i32],
-    dst: &mut [i32],
-    w: usize,
-    r: usize,
-    ends: (FeatherEdge, FeatherEdge),
-    inv: &[f64],
-    threads: usize,
-) {
-    par::for_each_run(dst, 1, threads, |first, run| {
-        let end = first + run.len();
-        let mut p = first;
-        while p < end {
-            let (y, xa) = (p / w, p % w);
-            let xb = (xa + (end - p)).min(w);
-            let line = &src[y * w..(y + 1) * w];
-            let out = &mut run[p - first..p - first + (xb - xa)];
-            let mut sum: i64 = line[xa.saturating_sub(r)..=(xa + r).min(w - 1)]
-                .iter()
-                .map(|&v| v as i64)
-                .sum();
-            for (i, o) in (xa..xb).zip(out.iter_mut()) {
-                if i > xa {
-                    // [i - 1 - r, i - 1 + r] becomes [i - r, i + r].
-                    if i + r < w {
-                        sum += line[i + r] as i64;
-                    }
-                    if i > r {
-                        sum -= line[i - r - 1] as i64;
-                    }
-                }
-                *o = divide(sum, inv[tap_count(i, w, r, ends)]);
-            }
-            p += xb - xa;
-        }
-    });
-}
-
-/// A vertical pass, `src` into `dst`, cut into runs of whole pixels and swept
-/// row by row: each run keeps one sum per column, started where the run
-/// starts and slid down it.
-#[expect(clippy::too_many_arguments)]
-fn pass_columns(
-    src: &[i32],
-    dst: &mut [i32],
-    w: usize,
-    h: usize,
-    r: usize,
-    ends: (FeatherEdge, FeatherEdge),
-    inv: &[f64],
-    threads: usize,
-) {
-    par::for_each_run(dst, 1, threads, |first, run| {
-        let end = first + run.len();
-        let (y0, y1) = (first / w, (end - 1) / w);
-        // The columns this run writes in any row.
-        let (c0, c1) = if y0 == y1 {
-            (first % w, (end - 1) % w + 1)
-        } else {
-            (0, w)
-        };
-        let mut sums = vec![0i64; w];
-        for k in y0.saturating_sub(r)..=(y0 + r).min(h - 1) {
-            let row = &src[k * w..(k + 1) * w];
-            for x in c0..c1 {
-                sums[x] += row[x] as i64;
-            }
-        }
-        for y in y0..=y1 {
-            if y > y0 {
-                if y + r < h {
-                    let row = &src[(y + r) * w..(y + r + 1) * w];
-                    for x in c0..c1 {
-                        sums[x] += row[x] as i64;
-                    }
-                }
-                if y > r {
-                    let row = &src[(y - r - 1) * w..(y - r) * w];
-                    for x in c0..c1 {
-                        sums[x] -= row[x] as i64;
-                    }
-                }
-            }
-            let inv = inv[tap_count(y, h, r, ends)];
-            let xa = if y == y0 { first % w } else { 0 };
-            let xb = if y == y1 { (end - 1) % w + 1 } else { w };
-            let out = &mut run[y * w + xa - first..y * w + xb - first];
-            for (o, &s) in out.iter_mut().zip(&sums[xa..xb]) {
-                *o = divide(s, inv);
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,6 +981,125 @@ mod tests {
         }
     }
 
+    /// A horizontal pass, `src` into `dst`, cut into runs of whole pixels. A run
+    /// may start or end mid-row; each row piece starts its own sum.
+    fn pass_rows(
+        src: &[i32],
+        dst: &mut [i32],
+        w: usize,
+        r: usize,
+        ends: (FeatherEdge, FeatherEdge),
+        inv: &[f64],
+        threads: usize,
+    ) {
+        par::for_each_run(dst, 1, threads, |first, run| {
+            let end = first + run.len();
+            let mut p = first;
+            while p < end {
+                let (y, xa) = (p / w, p % w);
+                let xb = (xa + (end - p)).min(w);
+                let line = &src[y * w..(y + 1) * w];
+                let out = &mut run[p - first..p - first + (xb - xa)];
+                let mut sum: i64 = line[xa.saturating_sub(r)..=(xa + r).min(w - 1)]
+                    .iter()
+                    .map(|&v| v as i64)
+                    .sum();
+                for (i, o) in (xa..xb).zip(out.iter_mut()) {
+                    if i > xa {
+                        // [i - 1 - r, i - 1 + r] becomes [i - r, i + r].
+                        if i + r < w {
+                            sum += line[i + r] as i64;
+                        }
+                        if i > r {
+                            sum -= line[i - r - 1] as i64;
+                        }
+                    }
+                    *o = divide(sum, inv[tap_count(i, w, r, ends)]);
+                }
+                p += xb - xa;
+            }
+        });
+    }
+
+    /// A vertical pass, `src` into `dst`, cut into runs of whole pixels and swept
+    /// row by row: each run keeps one sum per column, started where the run
+    /// starts and slid down it.
+    #[expect(clippy::too_many_arguments)]
+    fn pass_columns(
+        src: &[i32],
+        dst: &mut [i32],
+        w: usize,
+        h: usize,
+        r: usize,
+        ends: (FeatherEdge, FeatherEdge),
+        inv: &[f64],
+        threads: usize,
+    ) {
+        par::for_each_run(dst, 1, threads, |first, run| {
+            let end = first + run.len();
+            let (y0, y1) = (first / w, (end - 1) / w);
+            // The columns this run writes in any row.
+            let (c0, c1) = if y0 == y1 {
+                (first % w, (end - 1) % w + 1)
+            } else {
+                (0, w)
+            };
+            let mut sums = vec![0i64; w];
+            for k in y0.saturating_sub(r)..=(y0 + r).min(h - 1) {
+                let row = &src[k * w..(k + 1) * w];
+                for x in c0..c1 {
+                    sums[x] += row[x] as i64;
+                }
+            }
+            for y in y0..=y1 {
+                if y > y0 {
+                    if y + r < h {
+                        let row = &src[(y + r) * w..(y + r + 1) * w];
+                        for x in c0..c1 {
+                            sums[x] += row[x] as i64;
+                        }
+                    }
+                    if y > r {
+                        let row = &src[(y - r - 1) * w..(y - r) * w];
+                        for x in c0..c1 {
+                            sums[x] -= row[x] as i64;
+                        }
+                    }
+                }
+                let inv = inv[tap_count(y, h, r, ends)];
+                let xa = if y == y0 { first % w } else { 0 };
+                let xb = if y == y1 { (end - 1) % w + 1 } else { w };
+                let out = &mut run[y * w + xa - first..y * w + xb - first];
+                for (o, &s) in out.iter_mut().zip(&sums[xa..xb]) {
+                    *o = divide(s, inv);
+                }
+            }
+        });
+    }
+
+    /// [`feather`] as it was, a whole plane a pass.
+    fn feather_planes(plane: &mut [f32], w: usize, h: usize, r: usize, edges: Edges) {
+        let mut a: Vec<i32> = plane.iter().map(|&s| to_fixed(s)).collect();
+        let mut b = vec![0i32; plane.len()];
+        let inv: Vec<f64> = (0..=2 * r + 1)
+            .map(|n| if n == 0 { 0.0 } else { 1.0 / n as f64 })
+            .collect();
+        for _ in 0..3 {
+            pass_rows(&a, &mut b, w, r, (edges.left, edges.right), &inv, 1);
+            pass_columns(&b, &mut a, w, h, r, (edges.top, edges.bottom), &inv, 1);
+        }
+        for (v, &s) in plane.iter_mut().zip(&a) {
+            let f = from_fixed(s);
+            *v = if f < 1e-6 {
+                0.0
+            } else if f > 1.0 {
+                1.0
+            } else {
+                f
+            };
+        }
+    }
+
     /// The running-`f32`-sum box filter the feather used before it summed in
     /// fixed point, kept as the reference it must stay within a millionth of.
     fn reference_box_blur_3(plane: &mut [f32], w: usize, h: usize, r: usize, edge: FeatherEdge) {
@@ -1123,7 +1196,7 @@ mod tests {
             let table = slots * levels * w * 4;
             let runs = (h / shift_run_rows(w, h, reach)).max(1);
             assert!(
-                runs == 1 || runs * table <= SHIFT_TABLE_BYTES,
+                runs == 1 || runs * table <= RUN_SCRATCH_BYTES,
                 "{w}x{h} at {reach}: {runs} runs of {table} bytes"
             );
         }
@@ -1185,6 +1258,36 @@ mod tests {
                                 "({xx}, {yy}) of the window at {x},{y}"
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Degenerate planes, two cut into runs, radii past them, infinities (the
+    /// fixed point saturates them) and both edge rules, mixed by side.
+    #[test]
+    fn the_feather_walk_is_its_plane_at_a_time_form() {
+        use FeatherEdge::{Extend, Zero};
+        let mixed = Edges {
+            left: Zero,
+            right: Extend,
+            top: Extend,
+            bottom: Zero,
+        };
+        for (w, h) in [(1usize, 1usize), (1, 40), (40, 1), (7, 5), (1, 40_000), (211, 397)] {
+            let mut src: Vec<f32> = (0..w * h).map(|i| (i * 31 % 101) as f32 / 100.0).collect();
+            src[0] = f32::INFINITY;
+            src[w * h / 2] = f32::NEG_INFINITY;
+            for r in [1usize, 4, 60, 500] {
+                for edges in [Edges::all(Zero), Edges::all(Extend), mixed] {
+                    let mut want = src.clone();
+                    feather_planes(&mut want, w, h, r, edges);
+                    for threads in [1, 3, 8] {
+                        let mut got = src.clone();
+                        feather(&mut got, w, h, r, edges, threads);
+                        let same = got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits());
+                        assert!(same, "{w}x{h} r {r} {edges:?} threads {threads}");
                     }
                 }
             }

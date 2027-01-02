@@ -23,6 +23,7 @@
 //!   buffer*: only the samples inside are averaged, so a constant stays that
 //!   constant up to the edge. A horizontal then a vertical running sum, each
 //!   accumulated in `f64` and divided by the number of samples it holds.
+//!   A chain of box means walks the plane once ([`box_walk`]).
 //! * **Minimum** — the minimum over the same clipped window, by van Herk /
 //!   Gil–Werman (three comparisons a sample whatever the radius),
 //!   horizontally then vertically. A minimum is exact, so this one has no
@@ -69,6 +70,8 @@
 //! Gaussian all stop at the buffer's edge, and dehaze measures its
 //! atmospheric light over the buffer it is given: a region render sees its
 //! region and margin, not the frame, exactly as the denoiser does.
+
+use std::ops::{AddAssign, SubAssign};
 
 use crate::color::effects::smoothstep;
 use crate::color::grade::{Dehaze, GaussianBlur, HighPass, LocalContrast, MotionBlur, Sharpen};
@@ -993,7 +996,7 @@ fn recover_banded(
                 }
                 for (k, out) in rows.iter_mut().enumerate() {
                     let y = y0 + k;
-                    let scale = scales[(y + rg).min(h - 1) - y.saturating_sub(rg) + 1];
+                    let scale = scales[box_count(y, h, rg)];
                     for (o, &a) in out.iter_mut().zip(acc.iter()) {
                         *o = (box_sum(a) * scale) as f32;
                     }
@@ -1354,6 +1357,11 @@ fn box_scales(taps: usize) -> Vec<f64> {
         .collect()
 }
 
+/// How many samples of a line of `len` the box of radius `r` at `i` holds.
+fn box_count(i: usize, len: usize, r: usize) -> usize {
+    (i + r).min(len - 1) - i.saturating_sub(r) + 1
+}
+
 /// The mean over `[i − r, i + r]` clipped to the line: an exact running sum
 /// of the samples on the fixed-point grid, scaled by the number of samples
 /// inside. Exact, so the mean at `i` is a function of its taps alone — not
@@ -1369,8 +1377,7 @@ fn box_line(src: &[f32], dst: &mut [f32], r: usize, scales: &[f64]) {
         sum += box_fixed(v);
     }
     for i in 0..n {
-        let count = (i + r).min(n - 1) - i.saturating_sub(r) + 1;
-        dst[i] = (box_sum(sum) * scales[count]) as f32;
+        dst[i] = (box_sum(sum) * scales[box_count(i, n, r)]) as f32;
         if i + r + 1 < n {
             sum += box_fixed(src[i + r + 1]);
         }
@@ -1412,7 +1419,7 @@ fn box_columns(
             }
         }
         for (y, out) in rows.iter_mut().enumerate() {
-            let scale = scales[(y + r).min(h - 1) - y.saturating_sub(r) + 1];
+            let scale = scales[box_count(y, h, r)];
             for (o, &a) in out.iter_mut().zip(&acc) {
                 *o = (box_sum(a) * scale) as f32;
             }
@@ -1497,6 +1504,209 @@ pub(crate) fn box_mean(
     let scales = box_scales((2 * r + 1).min(w.max(h)));
     box_rows(plane, scratch, w, r, &scales, threads);
     box_columns(scratch, plane, w, h, r, &scales, threads);
+}
+
+// ── Box passes in one walk ───────────────────────────────────────────────────
+
+/// The bytes the runs of a walk may hold in scratch rows at once, for
+/// [`box_walk`]'s rings and Shift Edge's row tables: one run's can be larger
+/// (it is the least the op works in), and then it is the only run.
+pub(crate) const RUN_SCRATCH_BYTES: usize = 512 << 20;
+
+/// A chain of box passes, each a sum along the rows and then down the
+/// columns, with a pointwise step after it: what [`box_walk`] runs. The sums
+/// are exact, so a sum is the same number from wherever its run began.
+pub(crate) trait BoxPasses: Sync {
+    /// A sample of a working row.
+    type Sample: Copy + Default;
+    /// A column's sum of [`BoxPasses::Sample`]s.
+    type Sum: Copy + Default + AddAssign + SubAssign;
+    /// Row `y` of what the first pass reads.
+    fn load(&self, y: usize, line: &mut [Self::Sample]);
+    /// The sum along a row, from `src` into `dst`.
+    fn along(&self, src: &[Self::Sample], dst: &mut [Self::Sample]);
+    /// A sample as it is added to a column's sum.
+    fn wide(v: Self::Sample) -> Self::Sum;
+    /// Row `y` of the next pass's input, from this pass's column sums.
+    fn between(&self, y: usize, sums: &[Self::Sum], line: &mut [Self::Sample]);
+    /// Row `y` of the output, from the last pass's column sums.
+    fn last(&self, y: usize, sums: &[Self::Sum], out: &mut [f32]);
+}
+
+/// One pass over a run of rows.
+struct BoxPass<T, S> {
+    /// The rows summed along x that the window still holds, row `y` in slot
+    /// `y % slots`.
+    ring: Vec<T>,
+    /// Each column's sum of the ring's rows inside the window.
+    sums: Vec<S>,
+    /// The row the next push brings.
+    next: usize,
+    /// The next row to come out, below `end`.
+    out: usize,
+    end: usize,
+    /// The row handed to the next pass.
+    line: Vec<T>,
+}
+
+/// `passes` box passes of radius `r` over `h` rows into `out` (rows of `w`),
+/// working rows `row` samples wide, in one walk down the plane a run: each
+/// row is loaded once and goes through every pass as soon as its window is
+/// whole, so no plane is written and read back between passes. A run also
+/// walks the `r` rows a pass that its first and last rows reach, and holds
+/// `2r + 1` rows a pass; the runs are as many as keep those within
+/// [`RUN_SCRATCH_BYTES`].
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn box_walk<B: BoxPasses>(
+    boxes: &B,
+    out: &mut [f32],
+    w: usize,
+    row: usize,
+    h: usize,
+    r: usize,
+    passes: usize,
+    threads: usize,
+) {
+    if out.is_empty() {
+        return;
+    }
+    let slots = r.saturating_mul(2).saturating_add(1).min(h);
+    let ring = slots.saturating_mul(row);
+    let bytes = ring
+        .saturating_mul(passes)
+        .saturating_mul(std::mem::size_of::<B::Sample>());
+    let runs = (RUN_SCRATCH_BYTES / bytes.max(1)).max(1);
+    let min_rows = MIN_SAMPLES_PER_RUN.div_ceil(w).max(h.div_ceil(runs));
+    let threads = crate::par::Threads::Scoped(threads as u32);
+    crate::par::for_each_run_min(out, w, min_rows, &threads, |y0, rows| {
+        let y1 = y0 + rows.len() / w;
+        let mut chain: Vec<BoxPass<B::Sample, B::Sum>> = (0..passes)
+            .map(|k| {
+                // The rows the passes after this one reach.
+                let margin = r.saturating_mul(passes - 1 - k);
+                let first = y0.saturating_sub(margin);
+                BoxPass {
+                    ring: vec![Default::default(); ring],
+                    sums: vec![Default::default(); row],
+                    next: first.saturating_sub(r),
+                    out: first,
+                    end: y1.saturating_add(margin).min(h),
+                    line: vec![Default::default(); row],
+                }
+            })
+            .collect();
+        let reach = r.saturating_mul(passes);
+        let mut input = vec![B::Sample::default(); row];
+        for y in y0.saturating_sub(reach)..y1.saturating_add(reach).min(h) {
+            boxes.load(y, &mut input);
+            box_push(boxes, &mut chain, &input, rows, (w, h, y0), r);
+        }
+    });
+}
+
+/// Bring the next row into the first of `chain`, and pass on every row whose
+/// window that completes; the last pass writes into `out`, whose first row is
+/// `y0`.
+fn box_push<B: BoxPasses>(
+    boxes: &B,
+    chain: &mut [BoxPass<B::Sample, B::Sum>],
+    src: &[B::Sample],
+    out: &mut [f32],
+    (w, h, y0): (usize, usize, usize),
+    r: usize,
+) {
+    let Some((pass, rest)) = chain.split_first_mut() else {
+        return;
+    };
+    let row = src.len();
+    let slots = pass.ring.len() / row;
+    let slot = &mut pass.ring[(pass.next % slots) * row..][..row];
+    boxes.along(src, slot);
+    for (a, &v) in pass.sums.iter_mut().zip(slot.iter()) {
+        *a += B::wide(v);
+    }
+    pass.next += 1;
+    while pass.out < pass.end && (pass.next == h || pass.out.saturating_add(r) < pass.next) {
+        let y = pass.out;
+        if rest.is_empty() {
+            boxes.last(y, &pass.sums, &mut out[(y - y0) * w..][..w]);
+        } else {
+            boxes.between(y, &pass.sums, &mut pass.line);
+            box_push(boxes, rest, &pass.line, out, (w, h, y0), r);
+        }
+        if y >= r {
+            let gone = &pass.ring[((y - r) % slots) * row..][..row];
+            for (a, &v) in pass.sums.iter_mut().zip(gone) {
+                *a -= B::wide(v);
+            }
+        }
+        pass.out += 1;
+    }
+}
+
+/// Box means of `src` (`w × h`), each the clipped mean [`box_mean`] takes.
+struct Means<'a> {
+    src: &'a [f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    scales: Vec<f64>,
+}
+
+impl Means<'_> {
+    /// Row `y`'s means, from its window's column sums.
+    fn means(&self, y: usize, sums: &[i128], line: &mut [f32]) {
+        let scale = self.scales[box_count(y, self.h, self.r)];
+        for (o, &a) in line.iter_mut().zip(sums) {
+            *o = (box_sum(a) * scale) as f32;
+        }
+    }
+}
+
+impl BoxPasses for Means<'_> {
+    type Sample = f32;
+    type Sum = i128;
+
+    fn load(&self, y: usize, line: &mut [f32]) {
+        line.copy_from_slice(&self.src[y * self.w..][..self.w]);
+    }
+
+    fn along(&self, src: &[f32], dst: &mut [f32]) {
+        box_line(src, dst, self.r, &self.scales);
+    }
+
+    fn wide(v: f32) -> i128 {
+        box_fixed(v)
+    }
+
+    fn between(&self, y: usize, sums: &[i128], line: &mut [f32]) {
+        self.means(y, sums, line);
+    }
+
+    fn last(&self, y: usize, sums: &[i128], out: &mut [f32]) {
+        self.means(y, sums, out);
+    }
+}
+
+/// `passes` box means of radius `r` in a row, `src` into `dst`: what as many
+/// [`box_mean`]s would leave, in one walk.
+pub(crate) fn box_means(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    passes: usize,
+    threads: usize,
+) {
+    let means = Means {
+        src,
+        w,
+        h,
+        r,
+        scales: box_scales(r.saturating_mul(2).saturating_add(1).min(w.max(h))),
+    };
+    box_walk(&means, dst, w, w, h, r, passes, threads);
 }
 
 #[cfg(test)]
@@ -1951,49 +2161,76 @@ pub(crate) fn filter_separably<R, C>(
 
 // ── Guided filter ────────────────────────────────────────────────────────────
 
-/// The guided filter of `i` by itself: four planes (the guide, two means and
-/// one scratch).
-fn guided_self(i: &[f32], w: usize, h: usize, r: usize, eps: f32, threads: usize) -> Vec<f32> {
-    let n = w * h;
-    let mut mean = i.to_vec();
-    let mut sq = vec![0f32; n];
-    for_lines(&mut sq, w, threads, |y0, out| {
-        for (o, &v) in out.iter_mut().zip(&i[y0 * w..]) {
+/// The guided filter of `i` by itself, in one walk: two passes of two box
+/// means each (of `I` and `I²`, then of `a` and `b`), a working row holding
+/// the two planes' rows end to end.
+struct Guided<'a> {
+    /// `i` and the scales; its width is one plane's.
+    means: Means<'a>,
+    eps: f32,
+}
+
+impl BoxPasses for Guided<'_> {
+    type Sample = f32;
+    type Sum = i128;
+
+    fn load(&self, y: usize, line: &mut [f32]) {
+        let (i, sq) = line.split_at_mut(self.means.w);
+        self.means.load(y, i);
+        for (o, &v) in sq.iter_mut().zip(i.iter()) {
             *o = v * v;
         }
-    });
-    let mut scratch = vec![0f32; n];
-    box_mean(&mut mean, &mut scratch, w, h, r, threads);
-    box_mean(&mut sq, &mut scratch, w, h, r, threads);
-    // a into `sq`, b into `mean`.
-    for_lines(&mut sq, w, threads, |y0, out| {
-        let m = &mean[y0 * w..];
-        for (o, &mi) in out.iter_mut().zip(m) {
-            let var = (*o - mi * mi).max(0.0);
-            *o = var / (var + eps);
+    }
+
+    fn along(&self, src: &[f32], dst: &mut [f32]) {
+        let w = self.means.w;
+        self.means.along(&src[..w], &mut dst[..w]);
+        self.means.along(&src[w..], &mut dst[w..]);
+    }
+
+    fn wide(v: f32) -> i128 {
+        box_fixed(v)
+    }
+
+    /// `a` and `b` of the window centred on each pixel.
+    fn between(&self, y: usize, sums: &[i128], line: &mut [f32]) {
+        self.means.means(y, sums, line);
+        let (mean, sq) = line.split_at_mut(self.means.w);
+        for (m, s) in mean.iter_mut().zip(sq) {
+            let var = (*s - *m * *m).max(0.0);
+            let a = var / (var + self.eps);
+            *s = *m - a * *m;
+            *m = a;
         }
-    });
-    {
-        let a: &[f32] = &sq;
-        for_lines(&mut mean, w, threads, |y0, out| {
-            for (o, &ai) in out.iter_mut().zip(&a[y0 * w..]) {
-                *o -= ai * *o;
-            }
-        });
     }
-    box_mean(&mut sq, &mut scratch, w, h, r, threads);
-    box_mean(&mut mean, &mut scratch, w, h, r, threads);
-    // q = mean(a) · I + mean(b), into `mean`.
-    {
-        let a: &[f32] = &sq;
-        for_lines(&mut mean, w, threads, |y0, out| {
-            let base = y0 * w;
-            for (k, o) in out.iter_mut().enumerate() {
-                *o += a[base + k] * i[base + k];
-            }
-        });
+
+    /// `q = mean(a) · I + mean(b)`.
+    fn last(&self, y: usize, sums: &[i128], out: &mut [f32]) {
+        let w = self.means.w;
+        let (a, b) = sums.split_at(w);
+        self.means.means(y, b, out);
+        let scale = self.means.scales[box_count(y, self.means.h, self.means.r)];
+        for ((o, &a), &i) in out.iter_mut().zip(a).zip(&self.means.src[y * w..][..w]) {
+            *o += (box_sum(a) * scale) as f32 * i;
+        }
     }
-    mean
+}
+
+/// The guided filter of `i` by itself ([`Guided`]).
+fn guided_self(i: &[f32], w: usize, h: usize, r: usize, eps: f32, threads: usize) -> Vec<f32> {
+    let mut q = vec![0f32; i.len()];
+    let guided = Guided {
+        means: Means {
+            src: i,
+            w,
+            h,
+            r,
+            scales: box_scales(r.saturating_mul(2).saturating_add(1).min(w.max(h))),
+        },
+        eps,
+    };
+    box_walk(&guided, &mut q, w, w * 2, h, r, 2, threads);
+    q
 }
 
 /// He & Sun's guided-filter coefficients of `p` by `guide`, a `w × h` pair,
@@ -2989,7 +3226,7 @@ mod tests {
     fn the_blur_and_the_edge_mask_are_the_mirrored_tap_sums() {
         let kernel = gaussian_kernel_f64(2.0);
         let k = (kernel.len() / 2) as isize;
-        for (w, h) in [(40usize, 30usize), (13, 9), (5, 3), (1, 7), (200, 180)] {
+        for (w, h) in [(40usize, 30usize), (13, 9), (5, 3), (1, 7), (7, 1), (200, 180)] {
             let src = random_plane(w, h, 11);
             let at = |p: &[f32], x: isize, y: isize| p[reflect(y, h) * w + reflect(x, w)];
             let xy = |i: usize| ((i % w) as isize, (i / w) as isize);
@@ -3007,8 +3244,15 @@ mod tests {
                     .collect()
             };
             let want = pass(&pass(&src, (1, 0)), (0, 1));
-            let got = convolve(&src, 1, w, h, &kernel, 3);
-            assert_eq!(bits(&got), bits(&want), "blur {w}x{h}");
+            // Three channels, each the plane's own blur.
+            let three: Vec<f32> = src.iter().flat_map(|&v| [v; 3]).collect();
+            for threads in [1, 3, 8] {
+                let got = convolve(&src, 1, w, h, &kernel, threads);
+                assert_eq!(bits(&got), bits(&want), "blur {w}x{h} threads {threads}");
+                let got = blurred(&three, 3, w, h, 2.0, threads);
+                let each: Vec<f32> = want.iter().flat_map(|&v| [v; 3]).collect();
+                assert_eq!(bits(&got), bits(&each), "blurred {w}x{h} threads {threads}");
+            }
 
             let want: Vec<f32> = (0..w * h)
                 .map(|i| {
@@ -3021,6 +3265,59 @@ mod tests {
             let mut got = vec![0f32; w * h];
             edge_mask(&src, &mut got, w, h, 0.05, 0.4, 3);
             assert_eq!(bits(&got), bits(&want), "edge mask {w}x{h}");
+        }
+    }
+
+    /// [`guided_self`] as it was, a plane at a time through [`box_mean`].
+    fn guided_self_planes(i: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+        let mut scratch = vec![0f32; w * h];
+        let mut boxed = |mut p: Vec<f32>| {
+            box_mean(&mut p, &mut scratch, w, h, r, 1);
+            p
+        };
+        let mean = boxed(i.to_vec());
+        let sq = boxed(i.iter().map(|&v| v * v).collect());
+        let a: Vec<f32> = mean
+            .iter()
+            .zip(&sq)
+            .map(|(&m, &s)| {
+                let var = (s - m * m).max(0.0);
+                var / (var + eps)
+            })
+            .collect();
+        let b = mean.iter().zip(&a).map(|(&m, &a)| m - a * m).collect();
+        let (a, mut q) = (boxed(a), boxed(b));
+        for ((o, &a), &i) in q.iter_mut().zip(&a).zip(i) {
+            *o += a * i;
+        }
+        q
+    }
+
+    /// Planes whose rows, columns or windows are degenerate, and two tall and
+    /// wide enough to be cut into runs, with both infinities in them; each
+    /// with radii inside and past it.
+    #[test]
+    fn the_walks_are_their_plane_at_a_time_forms() {
+        for (w, h) in [(1usize, 1usize), (1, 40), (40, 1), (7, 5), (1, 40_000), (211, 397)] {
+            let mut src = random_plane(w, h, 31);
+            src[0] = f32::INFINITY;
+            src[w * h / 2] = f32::NEG_INFINITY;
+            for r in [1usize, 4, 60, 500] {
+                let guided = guided_self_planes(&src, w, h, r, 0.01);
+                let mut means = src.clone();
+                let mut scratch = vec![0f32; w * h];
+                for _ in 0..3 {
+                    box_mean(&mut means, &mut scratch, w, h, r, 1);
+                }
+                for threads in [1, 3, 8] {
+                    let at = format!("{w}x{h} r {r} threads {threads}");
+                    let got = guided_self(&src, w, h, r, 0.01, threads);
+                    assert_eq!(bits(&got), bits(&guided), "guided {at}");
+                    let mut got = vec![0f32; w * h];
+                    box_means(&src, &mut got, w, h, r, 3, threads);
+                    assert_eq!(bits(&got), bits(&means), "three means {at}");
+                }
+            }
         }
     }
 
