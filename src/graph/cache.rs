@@ -230,8 +230,9 @@ pub struct RenderCache {
 
 struct Inner {
     map: Keyed<Entry>,
-    /// Every output and every state by its `used_at`, the least recently used
-    /// first, and the bytes of each.
+    /// Every output and every state, each filed once at a stamp no later than
+    /// its `used_at` (a read leaves it where it is; [`Inner::oldest`] files it
+    /// again), and the bytes of each class.
     ages: [BTreeMap<u64, NodeKey>; 2],
     of: [usize; 2],
     pins: HashMap<Uid, (Value, NodeKey), BuildHasherDefault<Mixed>>,
@@ -278,7 +279,7 @@ impl Inner {
     /// pass; a state is small and took the host's time.
     fn shrink(&mut self, most: usize) {
         while self.used() > most {
-            let [output, state] = [0, 1].map(|c| self.ages[c].first_key_value().map(|(t, _)| *t));
+            let [output, state] = [0, 1].map(|c| self.oldest(c));
             let class = match (output, state) {
                 (None, None) => break,
                 (Some(_), None) => 0,
@@ -298,13 +299,28 @@ impl Inner {
         self.of.iter().sum()
     }
 
-    /// What is kept under `key`, now the most recently used.
+    /// When `class`'s least recently used entry was used, which is then the
+    /// first filed. An entry read since it was filed is filed again where it
+    /// was read, only now that the order is asked for: no later entry can be
+    /// older than the first one found where it says.
+    fn oldest(&mut self, class: usize) -> Option<u64> {
+        loop {
+            let (&filed, &key) = self.ages[class].first_key_value()?;
+            let e = self.map.get_mut(&key)?;
+            if e.used_at == filed {
+                return Some(filed);
+            }
+            e.filed = e.used_at;
+            self.ages[class].remove(&filed);
+            self.ages[class].insert(e.filed, key);
+        }
+    }
+
+    /// What is kept under `key`, now the most recently used: its stamp alone
+    /// moves.
     fn held(&mut self, key: &NodeKey) -> Option<Held> {
         let e = self.map.get_mut(key)?;
         self.tick += 1;
-        let ages = &mut self.ages[e.value.class()];
-        ages.remove(&e.used_at);
-        ages.insert(self.tick, *key);
         e.used_at = self.tick;
         Some(e.value.clone())
     }
@@ -322,11 +338,12 @@ impl Inner {
                 value,
                 bytes,
                 used_at: tick,
+                filed: tick,
             },
         ) {
             let was = old.value.class();
             self.of[was] -= old.bytes;
-            self.ages[was].remove(&old.used_at);
+            self.ages[was].remove(&old.filed);
         }
         self.ages[class].insert(tick, key);
         self.of[class] += bytes;
@@ -463,6 +480,8 @@ struct Entry {
     value: Held,
     bytes: usize,
     used_at: u64,
+    /// Its stamp in [`Inner::ages`].
+    filed: u64,
 }
 
 impl RenderCache {
@@ -745,7 +764,7 @@ impl RenderCache {
         if let Some(e) = g.map.remove(key) {
             let class = e.value.class();
             g.of[class] -= e.bytes;
-            g.ages[class].remove(&e.used_at);
+            g.ages[class].remove(&e.filed);
         }
     }
 
@@ -798,6 +817,83 @@ mod tests {
         assert_eq!([1, 2, 3, 4, 5].map(held), [true, false, false, true, true]);
         cache.put_state(key(6), Arc::new(()), 10);
         assert_eq!([1, 4, 5, 6].map(held), [false, true, true, true]);
+    }
+
+    /// Eviction is what it was when every read moved its entry: over random
+    /// reads and writes, the same keys stay as by a plain list held to that
+    /// rule.
+    #[test]
+    fn eviction_follows_the_order_of_use() {
+        const BUDGET: usize = 100;
+        let cache = RenderCache::new(BUDGET);
+        let key = |k: u8| NodeKey([k; 32]);
+        // Each entry's key, class, bytes and last use.
+        let mut model: Vec<(u8, usize, usize, u64)> = Vec::new();
+        let shrink = |model: &mut Vec<(u8, usize, usize, u64)>, most: usize| {
+            while model.iter().map(|e| e.2).sum::<usize>() > most {
+                let states = model.iter().filter(|e| e.1 == 1).map(|e| e.2).sum::<usize>();
+                let has = |c| model.iter().any(|e| e.1 == c);
+                let only_outputs = has(0) && has(1) && states <= most / STATES_SHARE;
+                let oldest = model
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !only_outputs || e.1 == 0)
+                    .min_by_key(|(_, e)| e.3)
+                    .map(|(i, _)| i);
+                model.remove(oldest.expect("bytes held by an entry"));
+            }
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for tick in 0..4000 {
+            let k = random(24) as u8;
+            match random(8) {
+                0..=1 => {
+                    let (class, bytes) = (random(2) as usize, random(30) as usize + 1);
+                    let value = match class {
+                        0 => Held::Output(
+                            Slot::Host(Value::Scalar(0.0)),
+                            Verdict::Passed,
+                            Said {
+                                detail: None,
+                                parity: ParityClass::Exact,
+                            },
+                        ),
+                        _ => Held::State(Arc::new(())),
+                    };
+                    cache.keep(key(k), value, bytes);
+                    model.retain(|e| e.0 != k);
+                    model.push((k, class, bytes, tick));
+                    shrink(&mut model, BUDGET);
+                }
+                2..=5 => {
+                    cache.held(&key(k));
+                    if let Some(e) = model.iter_mut().find(|e| e.0 == k) {
+                        e.3 = tick;
+                    }
+                }
+                6 => {
+                    cache.remove(&key(k));
+                    model.retain(|e| e.0 != k);
+                }
+                _ => {
+                    let more = random(40) as usize;
+                    cache.room(more);
+                    shrink(&mut model, BUDGET - more);
+                }
+            }
+            let held = cache.inner.lock().expect("held");
+            assert_eq!(held.map.len(), model.len(), "at {tick}");
+            assert!(
+                model.iter().all(|e| held.map.contains_key(&key(e.0))),
+                "at {tick}"
+            );
+        }
     }
 
     #[test]
