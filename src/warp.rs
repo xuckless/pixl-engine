@@ -675,7 +675,8 @@ where
                                                 px.zip(&opaque).for_each(|(px, &a)| px[ch] = a);
                                             }
                                             RowAlpha::Premultiplied => {
-                                                across(&made.alpha, &tx, unit, &mut line[ch..]);
+                                                let line = &mut line[ch..];
+                                                along_columns::<1>(&made.alpha, &tx, unit, line);
                                             }
                                         }
                                     }
