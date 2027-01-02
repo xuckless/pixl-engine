@@ -12,7 +12,8 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 
-use super::plan::Trail;
+use super::kind::Written;
+use super::plan::{Rows, Trail};
 use super::{Rect, RenderSpan, Resources, Uid, Value};
 use crate::gpu::exec::{Late, Resident, Slot};
 use crate::gpu::spec::ParityClass;
@@ -327,6 +328,61 @@ impl Inner {
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&serial.to_le_bytes());
     }
+
+    /// [`Self::identify`] in every table of `res`.
+    fn named(&mut self, res: &Resources, s: &str, out: &mut Vec<u8>) {
+        self.identify(0, &res.stills, s, out);
+        self.identify(1, &res.plugins, s, out);
+        self.identify(2, &res.frame_sources, s, out);
+        self.identify(3, &res.audio_sources, s, out);
+        self.identify(4, &res.files, s, out);
+        self.identify(5, &res.fonts, s, out);
+        self.identify(6, &res.gpu_frames, s, out);
+        self.identify(7, &res.meshes, s, out);
+        self.identify(8, &res.pixels, s, out);
+    }
+
+    /// [`RenderCache::get`] under the lock.
+    fn output(&mut self, key: &NodeKey) -> Option<(Slot, Verdict, Said)> {
+        match self.held(key)? {
+            Held::Output(slot, verdict, said) => Some((slot, verdict, said)),
+            Held::State(_) => None,
+        }
+    }
+}
+
+/// Whether `res` holds no resource a payload could name.
+fn no_resources(res: &Resources) -> bool {
+    res.stills.is_empty()
+        && res.plugins.is_empty()
+        && res.frame_sources.is_empty()
+        && res.audio_sources.is_empty()
+        && res.files.is_empty()
+        && res.fonts.is_empty()
+        && res.gpu_frames.is_empty()
+        && res.meshes.is_empty()
+        && res.pixels.is_empty()
+}
+
+/// Whether a string under `key` is a path: `FileSource::Path` and the
+/// `RasterRef` paths.
+fn path(key: &Option<String>) -> bool {
+    matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl"))
+}
+
+/// Append the length and modification time of each file `names` states a path
+/// to.
+fn stamp(names: &[(Option<String>, String)], out: &mut Vec<u8>) {
+    for (_, s) in names.iter().filter(|(key, _)| path(key)) {
+        // A file that cannot be read adds nothing: its node refuses.
+        if let Ok(m) = std::fs::metadata(s) {
+            let changed = m.modified().ok();
+            let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            out.push(9);
+            out.extend_from_slice(&m.len().to_le_bytes());
+            out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
+        }
+    }
 }
 
 /// Whether a kept output has passed the check (Pass 98). A value on the host
@@ -413,43 +469,49 @@ impl RenderCache {
     /// resource, and no file is read under it.
     pub(crate) fn outside(&self, names: &[(Option<String>, String)], res: &Resources) -> Vec<u8> {
         let mut out = Vec::new();
-        let none = res.stills.is_empty()
-            && res.plugins.is_empty()
-            && res.frame_sources.is_empty()
-            && res.audio_sources.is_empty()
-            && res.files.is_empty()
-            && res.fonts.is_empty()
-            && res.gpu_frames.is_empty()
-            && res.meshes.is_empty()
-            && res.pixels.is_empty();
-        if !none && !names.is_empty() {
+        if !no_resources(res) && !names.is_empty() {
             let mut g = self.lock();
             for (_, s) in names {
-                g.identify(0, &res.stills, s, &mut out);
-                g.identify(1, &res.plugins, s, &mut out);
-                g.identify(2, &res.frame_sources, s, &mut out);
-                g.identify(3, &res.audio_sources, s, &mut out);
-                g.identify(4, &res.files, s, &mut out);
-                g.identify(5, &res.fonts, s, &mut out);
-                g.identify(6, &res.gpu_frames, s, &mut out);
-                g.identify(7, &res.meshes, s, &mut out);
-                g.identify(8, &res.pixels, s, &mut out);
+                g.named(res, s, &mut out);
             }
         }
-        for (key, s) in names {
-            // `FileSource::Path` and the `RasterRef` paths.
-            if matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl")) {
-                // A file that cannot be read adds nothing: its node refuses.
-                if let Ok(m) = std::fs::metadata(s) {
-                    let changed = m.modified().ok();
-                    let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-                    out.push(9);
-                    out.extend_from_slice(&m.len().to_le_bytes());
-                    out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
+        stamp(names, &mut out);
+        out
+    }
+
+    /// [`Self::outside`] of each of a pass's `nodes`, a row each, and each
+    /// one's pin: the lock taken once for all of them, and no file read under
+    /// it.
+    pub(super) fn around<'a>(
+        &self,
+        nodes: impl ExactSizeIterator<Item = (Uid, &'a Written)> + Clone,
+        res: &Resources,
+    ) -> (Rows<u8>, Vec<Option<(Value, NodeKey)>>) {
+        let mut out = Rows::with_rows(nodes.len());
+        let mut pins = Vec::with_capacity(nodes.len());
+        let (none, mut paths) = (no_resources(res), false);
+        let mut g = self.lock();
+        for (uid, written) in nodes.clone() {
+            pins.push(g.pins.get(&uid).cloned());
+            if !none {
+                for (_, s) in &written.names {
+                    g.named(res, s, &mut out.flat);
                 }
             }
+            paths = paths || written.names.iter().any(|(key, _)| path(key));
+            out.end();
         }
-        out
+        drop(g);
+        if paths {
+            let mut stamped = Rows::with_rows(nodes.len());
+            for (n, (_, written)) in nodes.enumerate() {
+                stamped.flat.extend_from_slice(&out[n]);
+                stamp(&written.names, &mut stamped.flat);
+                stamped.end();
+            }
+            out = stamped;
+        }
+        (out, pins)
     }
 
     /// A number never given twice, the same for `value` for as long as it is
@@ -500,10 +562,13 @@ impl RenderCache {
     }
 
     pub(crate) fn get(&self, key: &NodeKey) -> Option<(Slot, Verdict, Said)> {
-        match self.held(key)? {
-            Held::Output(slot, verdict, said) => Some((slot, verdict, said)),
-            Held::State(_) => None,
-        }
+        self.lock().output(key)
+    }
+
+    /// [`Self::get`] of each of `keys`, in their order, under one lock.
+    pub(crate) fn get_all(&self, keys: &[NodeKey]) -> Vec<Option<(Slot, Verdict, Said)>> {
+        let mut g = self.lock();
+        keys.iter().map(|key| g.output(key)).collect()
     }
 
     /// The simulation state kept under `key`.

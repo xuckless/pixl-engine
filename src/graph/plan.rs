@@ -222,7 +222,7 @@ struct Shape {
     places: Arc<Rows<Option<usize>>>,
     /// The targets' places.
     wanted: Vec<usize>,
-    outside: Vec<Vec<u8>>,
+    outside: Arc<Rows<u8>>,
     /// Of each node, the key of its pin.
     pins: Vec<Option<NodeKey>>,
     ext: Vec<Option<Rect>>,
@@ -295,13 +295,13 @@ enum Drafted<'g> {
 
 #[derive(Debug, PartialEq)]
 /// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
-struct Rows<T> {
-    flat: Vec<T>,
+pub(super) struct Rows<T> {
+    pub(super) flat: Vec<T>,
     ends: Vec<usize>,
 }
 
 impl<T> Rows<T> {
-    fn with_rows(n: usize) -> Rows<T> {
+    pub(super) fn with_rows(n: usize) -> Rows<T> {
         Rows {
             flat: Vec::with_capacity(n),
             ends: Vec::with_capacity(n),
@@ -309,7 +309,7 @@ impl<T> Rows<T> {
     }
 
     /// Close the row of what was pushed on `flat` since the last one.
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         self.ends.push(self.flat.len());
     }
 }
@@ -417,7 +417,7 @@ struct Extents<'g> {
     /// the same outside itself, pinned as it was. All `false` with none kept.
     same: Vec<bool>,
     /// What its payload names outside itself (`RenderCache::outside`).
-    outside: Vec<Vec<u8>>,
+    outside: Arc<Rows<u8>>,
     pins: Vec<Option<(Value, NodeKey)>>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
@@ -442,7 +442,7 @@ struct Planned {
 }
 
 /// What an instance's keys are made of, wherever it is asked for.
-struct Stands {
+struct Stands<'a> {
     varies: bool,
     /// Whether the render's scale is part of what it is. Not of an outline, a
     /// glyph run or a parameter made of such values alone: those are in canvas
@@ -451,8 +451,8 @@ struct Stands {
     /// The device that makes it: 0 the CPU, else the session's number.
     device_id: u64,
     /// What its payload names outside itself (`RenderCache::outside`).
-    outside: Vec<u8>,
-    pinned: Option<(Value, NodeKey)>,
+    outside: &'a [u8],
+    pinned: Option<&'a (Value, NodeKey)>,
 }
 
 /// What planning alone says about one target: its extent and the rectangle
@@ -983,7 +983,14 @@ impl<'r> Run<'r> {
         let started = Instant::now();
         let cache = req.cache.as_deref();
         let drivers = || i.srcs.iter().filter_map(|s| s.param.as_ref());
-        let pinned = cache.and_then(|c| c.pinned(uid));
+        let around = cache.map(|c| {
+            let written = &*self.g.written[i.node];
+            c.around(std::iter::once((uid, written)), &req.resources)
+        });
+        let (outside, pinned) = match around {
+            Some((outside, mut pins)) => (outside.flat, pins.pop().flatten()),
+            None => (Vec::new(), None),
+        };
         let varies = i.varies || drivers().any(|d| d.varies);
         let scales = pinned.is_none()
             && (i.kind == "Plugin"
@@ -993,9 +1000,6 @@ impl<'r> Run<'r> {
         let key = match &pinned {
             Some((_, key)) => *key,
             None => {
-                let outside = cache.map_or_else(Vec::new, |c| {
-                    c.outside(&self.g.written[i.node].names, &req.resources)
-                });
                 let read: Vec<(usize, NodeKey)> = i
                     .srcs
                     .iter()
@@ -1409,13 +1413,19 @@ impl<'r> Run<'r> {
         let req: &'r RenderRequest = self.req;
         let scale = req.scale;
         let cache = req.cache.as_deref();
-        let mut outside = Vec::with_capacity(len);
-        let mut pins = Vec::with_capacity(len);
-        for i in &order {
-            let names = &self.g.written[i.node].names;
-            outside.push(cache.map_or_else(Vec::new, |c| c.outside(names, &req.resources)));
-            pins.push(cache.and_then(|c| c.pinned(i.at.0)));
-        }
+        let (outside, pins) = match cache {
+            Some(c) => {
+                let written = &self.g.written;
+                let nodes = order.iter().map(|i| (i.at.0, &*written[i.node]));
+                c.around(nodes, &req.resources)
+            }
+            None => {
+                let mut none = Rows::with_rows(len);
+                (0..len).for_each(|_| none.end());
+                (none, vec![None; len])
+            }
+        };
+        let outside = Arc::new(outside);
         let same: Vec<bool> = (0..len)
             .map(|n| {
                 kept.as_ref().is_some_and(|k| {
@@ -1780,7 +1790,7 @@ impl<'r> Run<'r> {
                     .any(|d| d.varies)
                 || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
             let out = i.op.output();
-            let pinned = pins[n].clone();
+            let pinned = pins[n].as_ref();
             // A plugin and a subgraph are told the scale.
             let scales = !(out.is_parameter()
                 || matches!(out, ValueType::Geometry | ValueType::Glyphs))
@@ -1814,9 +1824,9 @@ impl<'r> Run<'r> {
                 (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id | reduced,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => reduced,
             };
-            let outside = match &pinned {
-                Some(_) => Vec::new(),
-                None => outside[n].clone(),
+            let outside = match pinned {
+                Some(_) => &[][..],
+                None => &outside[n],
             };
             stood.push(Stands {
                 varies,
@@ -2035,7 +2045,6 @@ impl<'r> Run<'r> {
         // At a proxy scale, the key of a source's picture at its own size:
         // the one a full-size render gives it made whole.
         let mut full_keys: Vec<Option<NodeKey>> = Vec::with_capacity(len);
-        let mut hits: Vec<Option<(Slot, Verdict, Said)>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let s = &stood[n];
             reads(n, &|m| keys[m], &mut read);
@@ -2074,17 +2083,6 @@ impl<'r> Run<'r> {
                     let full = Rational::raw(1, 1);
                     key_on(device, i, s, &read, Some(all), full, None)
                 });
-            hits.push(
-                cache
-                    .and_then(|c| c.get(&key))
-                    .or(s.pinned.as_ref().map(|(v, _)| {
-                        let said = Said {
-                            detail: None,
-                            parity: ParityClass::Exact,
-                        };
-                        (Slot::Host(v.clone()), Verdict::Passed, said)
-                    })),
-            );
             // Not where something past the graph is in them: a pin, or what
             // the payload names.
             if let Some(&still) = stills.get(n)
@@ -2104,6 +2102,22 @@ impl<'r> Run<'r> {
             }
             keys.push(key);
             full_keys.push(full);
+        }
+        // What the cache holds under each, read under one lock; else the pin.
+        let mut hits = match cache {
+            Some(c) => c.get_all(&keys),
+            None => vec![None; len],
+        };
+        for (hit, s) in hits.iter_mut().zip(&stood) {
+            if hit.is_none() {
+                *hit = s.pinned.map(|(v, _)| {
+                    let said = Said {
+                        detail: None,
+                        parity: ParityClass::Exact,
+                    };
+                    (Slot::Host(v.clone()), Verdict::Passed, said)
+                });
+            }
         }
         // One picture left on the device with every node under it true of a
         // region, on the session's exact path: a scroll of it starts from the
@@ -2125,7 +2139,7 @@ impl<'r> Run<'r> {
                             ext,
                             &shape.marked,
                             &unseen,
-                            |k| (stood[k].outside.clone(), stills.get(k).copied()),
+                            |k| (stood[k].outside.to_vec(), stills.get(k).copied()),
                             |s| s.param.as_ref().map(|d| d.key),
                         ),
                         root: n,
