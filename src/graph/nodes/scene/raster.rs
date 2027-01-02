@@ -409,10 +409,46 @@ fn pooled<'a, T: Clone>(
     Ok(texture)
 }
 
+/// [`extent`] of node `node`'s `mesh`, its points turned and scaled by
+/// `turned` (`None`: as it has them), kept in `cache` by the mesh and that. A
+/// placed picture's quad, made anew each render, is walked.
+fn kept_extent(
+    scene: &SceneValue,
+    node: usize,
+    mesh: &Arc<MeshGeometry>,
+    turned: Option<&[f64; 16]>,
+    cache: Option<&RenderCache>,
+    threads: &par::Threads,
+) -> [V3; 2] {
+    let walk = || {
+        let at = |p: V3| turned.map_or(p, |m| direction(m, p));
+        extent(&mesh.positions, at, threads)
+    };
+    let kept = match &scene.nodes[node].content {
+        SceneContent::Mesh { .. } => cache,
+        SceneContent::ImagePlane(_) | SceneContent::Light(_) | SceneContent::Environment { .. } => {
+            None
+        }
+    };
+    let Some(cache) = kept else {
+        return walk();
+    };
+    let of = (cache.serial(mesh), turned.map(linear));
+    let key = NodeKey::part("Scene.box", &of, 0);
+    let held = cache.state(&key).and_then(|s| s.downcast::<[V3; 2]>().ok());
+    if let Some(held) = held {
+        return *held;
+    }
+    let made = walk();
+    cache.put_state(key, Arc::new(made), std::mem::size_of_val(&made));
+    made
+}
+
 /// The scene's materials, each picture made into a texture by `read`, and
 /// its draws.
 fn gather<'a, T: Clone>(
     scene: &'a SceneValue,
+    cache: Option<&RenderCache>,
     threads: &par::Threads,
     read: impl Fn(&'a Arc<ImageValue>, bool) -> Result<T, PixlError>,
 ) -> Result<(Vec<Mat<'a, T>>, Vec<Draw>), PixlError> {
@@ -431,7 +467,7 @@ fn gather<'a, T: Clone>(
                         format!("node {i} names material {material} of {}", mats.len()),
                     ));
                 }
-                let held = extent(&geometry.positions, |p| p, threads);
+                let held = kept_extent(scene, i, geometry, None, cache, threads);
                 // A node shadows do not fall on draws a material of its own.
                 let mat = if n.shadow.receives {
                     *material
@@ -1613,11 +1649,21 @@ fn surface_table(
     table
 }
 
-/// The ball round everything drawn, each mesh's points walked on `threads`.
-fn shadow_ball(draws: &[Draw], threads: &par::Threads) -> (V3, f64) {
-    let drawn = draws
-        .iter()
-        .map(|(world, mesh, ..)| extent(&mesh.positions, |p| point(world, p), threads));
+/// The ball round everything drawn.
+fn shadow_ball(
+    scene: &SceneValue,
+    draws: &[Draw],
+    cache: Option<&RenderCache>,
+    threads: &par::Threads,
+) -> (V3, f64) {
+    // The box of a mesh's points turned and scaled, then moved. `point` adds
+    // the move last, and adding one number to each keeps which is least and
+    // greatest after rounding too: this is the box of the points as `world`
+    // puts them, to the bit.
+    let drawn = draws.iter().map(|(world, mesh, _, node, _)| {
+        kept_extent(scene, *node, mesh, Some(world), cache, threads)
+            .map(|side| [0, 1, 2].map(|c| side[c] + world[12 + c]))
+    });
     shadow::ball(drawn.fold(NOWHERE, grow))
 }
 
@@ -1662,7 +1708,9 @@ fn ready<'a>(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<Ready<'a>, PixlError> {
-    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
+    let (mats, draws) = gather(scene, cache, threads, |image, data| {
+        texels(image, data, threads)
+    })?;
     // No camera is in the faces: every view and the reflections read one table.
     let table = Arc::new(faces(&draws, threads));
     let lighting = lit(
@@ -1716,7 +1764,7 @@ fn lit<'a>(
     else {
         return Ok(lighting);
     };
-    let ball = shadow_ball(draws, threads);
+    let ball = shadow_ball(scene, draws, cache, threads);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
     // A map holds no camera, bias or softness.
     let key = cache.map(|c| {
@@ -2145,7 +2193,13 @@ pub(crate) fn device(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeviceScene, PixlError> {
-    let (mut mats, draws) = gather(scene, threads, |image, data| Ok((image, data)))?;
+    let cache = kept.map(|k| k.0);
+    let (mut mats, draws) = gather(scene, cache, threads, |image, data| Ok((image, data)))?;
+    // The card's meshes: the draws of an `Opaque` material, in every view.
+    let meshed: Vec<bool> = draws
+        .iter()
+        .map(|d| mats[d.2].alpha_mode == AlphaMode::Opaque)
+        .collect();
     // Always made, so that a view's materials are the same with shadows and
     // without.
     let casters = casting(scene, &mut mats, &draws);
@@ -2154,7 +2208,7 @@ pub(crate) fn device(
     let fitted = match shadows {
         Shadows::None => None,
         Shadows::Maps { size, .. } => {
-            let ball = shadow_ball(&draws, threads);
+            let ball = shadow_ball(scene, &draws, cache, threads);
             hold_maps(lights, ball, size, limits, field)?;
             Some((size, ball))
         }
@@ -2208,19 +2262,48 @@ pub(crate) fn device(
             let fits = rect.width.max(rect.height) <= side;
             let card = matches!(output, Output::Colour) && fits;
             device_view(
-                &draws, &mats, seen, &p, origin, rect, card, threads, most, field,
+                &draws, &mats, &meshed, seen, &p, origin, rect, card, threads, most, field,
+            )
+        })
+        .collect::<Result<Vec<DeviceView>, PixlError>>()?;
+    let maps: usize = thrown.iter().map(Vec::len).sum();
+    let square = match shadows {
+        Shadows::None => rect,
+        Shadows::Maps { size, .. } => Rect::new(0, 0, size, size),
+    };
+    // The card finds a map's opaque triangles where a map fits its target, and
+    // the numbers it finds, a plane of rows of a multiple of 64 past the maps,
+    // fit the scratch with them.
+    let plane = u64::from(square.width.next_multiple_of(64)) * u64::from(square.height);
+    let found = maps as u64 * square.pixels() as u64 + plane;
+    let card_maps = square.width <= side && found <= most as u64;
+    let thrown = thrown
+        .iter()
+        .flatten()
+        .filter(|_| !held.maps)
+        .map(|p| {
+            cancel.check(field)?;
+            device_view(
+                &casters,
+                &mats,
+                &meshed,
+                (&[], &[]),
+                p,
+                origin,
+                square,
+                card_maps,
+                threads,
+                most,
+                field,
             )
         })
         .collect::<Result<Vec<DeviceView>, PixlError>>()?;
     let meshes = views
         .iter()
+        .chain(&thrown)
         .any(|v| v.card.is_some())
         .then(|| device_meshes(&draws, &mats, held.meshes, most, field))
         .transpose()?;
-    let square = match shadows {
-        Shadows::None => rect,
-        Shadows::Maps { size, .. } => Rect::new(0, 0, size, size),
-    };
     let around = [
         (mats.len() * MATERIAL_WORDS) as u32,
         lighting.around.len() as u32,
@@ -2284,27 +2367,6 @@ pub(crate) fn device(
             })
         })
         .transpose()?;
-    let maps = thrown.iter().map(Vec::len).sum();
-    let thrown = thrown
-        .iter()
-        .flatten()
-        .filter(|_| !held.maps)
-        .map(|p| {
-            cancel.check(field)?;
-            device_view(
-                &casters,
-                &mats,
-                (&[], &[]),
-                p,
-                origin,
-                square,
-                false,
-                threads,
-                most,
-                field,
-            )
-        })
-        .collect::<Result<_, PixlError>>()?;
     let table = match held.faces {
         true => Surfaces {
             words: Vec::new(),
@@ -2395,12 +2457,12 @@ fn device_meshes<T>(
     })
 }
 
-/// The card's part of a view through `p` of `rect`, where `carded` says which
-/// of `draws` it draws.
+/// The card's part of a view through `p` of `rect`, where `meshed` says which
+/// of `draws` are in its meshes and `carded` which of those it draws here.
 fn device_card<T>(
     draws: &[Draw],
     mats: &[Mat<T>],
-    carded: &[bool],
+    (meshed, carded): (&[bool], &[bool]),
     p: &Projector,
     origin: V3,
     rect: Rect,
@@ -2408,8 +2470,10 @@ fn device_card<T>(
     let mut table = Vec::with_capacity(draws.len() * DRAW_WORDS);
     // The nearest and farthest view depth of the boxes drawn.
     let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
-    for ((world, _, mat, _, [low, top]), &by_card) in draws.iter().zip(carded) {
-        if mats[*mat].alpha_mode != AlphaMode::Opaque {
+    for ((world, _, mat, _, [low, top]), (&meshed, &by_card)) in
+        draws.iter().zip(meshed.iter().zip(carded))
+    {
+        if !meshed {
             continue;
         }
         let to_view = mul(&p.view, world);
@@ -2720,6 +2784,7 @@ fn surface_words(f: &Face) -> impl Iterator<Item = u32> {
 fn device_view<T: Sync>(
     draws: &[Draw],
     mats: &[Mat<T>],
+    meshed: &[bool],
     (lights, thrown): (&[WorldLight], &[Vec<Projector>]),
     p: &Projector,
     origin: V3,
@@ -2761,11 +2826,12 @@ fn device_view<T: Sync>(
     let card = carded
         .iter()
         .any(|&c| c)
-        .then(|| device_card(draws, mats, &carded, p, origin, rect));
-    // The card's records are one a triangle of every opaque draw.
+        .then(|| device_card(draws, mats, (meshed, &carded), p, origin, rect));
+    // The card's records are one a triangle of its meshes. A caster the card
+    // draws is among them: it casts as `Opaque` only by an `Opaque` material.
     let (mut records_held, mut by_card) = (0, 0);
-    for (d, &c) in draws.iter().zip(&carded) {
-        if card.is_some() && mats[d.2].alpha_mode == AlphaMode::Opaque {
+    for (d, (&m, &c)) in draws.iter().zip(meshed.iter().zip(&carded)) {
+        if card.is_some() && m {
             records_held += triangle_count(d) * CARD_WORDS;
         }
         if c {
@@ -3574,7 +3640,7 @@ pub(crate) mod tests {
             assert!(end > 0, "{name}");
             // Records, then the clipped ones' own surfaces, up to the lists.
             let three = Threads::Scoped(3);
-            let mats = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
+            let mats = gather(&scene, None, &three, |i, d| texels(i, d, &three)).unwrap();
             let view = camera(0.0, far);
             let p = view.projector([0.0, 0.0]).unwrap();
             let (tris, carded) = triangles(&mats.1, &mats.0, &p, view.frame, &three, true);
@@ -3734,7 +3800,7 @@ pub(crate) mod tests {
             },
         };
         let three = Threads::Scoped(3);
-        let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
+        let (mats, draws) = gather(&scene, None, &three, |i, d| texels(i, d, &three)).unwrap();
         for (name, view) in [("perspective", camera(0.0, 9.0)), ("flat", flat)] {
             let p = view.projector([0.0, 0.0]).unwrap();
             let kept = triangles(&draws, &mats, &p, view.frame, &three, false).0;
@@ -4015,7 +4081,7 @@ pub(crate) mod tests {
             let mut on = on_device(&scene, &camera, rect, 3, false);
             let view = on.views.remove(0);
             let three = Threads::Scoped(3);
-            let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
+            let (mats, draws) = gather(&scene, None, &three, |i, d| texels(i, d, &three)).unwrap();
             let p = camera.projector([0.0, 0.0]).unwrap();
             let tris = triangles(&draws, &mats, &p, rect, &three, true).0;
             let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
@@ -4145,11 +4211,11 @@ pub(crate) mod tests {
             nodes: Vec::new(),
         };
         let two = Threads::Scoped(2);
-        let (mats, _) = gather(&scene, &two, |i, d| texels(i, d, &two)).unwrap();
+        let (mats, _) = gather(&scene, None, &two, |i, d| texels(i, d, &two)).unwrap();
         for k in 0..2 {
             assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
         }
-        let (mats, _) = gather(&scene, &two, |image, data| Ok((image, data))).unwrap();
+        let (mats, _) = gather(&scene, None, &two, |image, data| Ok((image, data))).unwrap();
         let made = device_materials(&mats, &[], false, &two, usize::MAX, "n").unwrap();
         assert_eq!(
             (made.len, made.words.len()),

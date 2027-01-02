@@ -1023,8 +1023,10 @@ fn body(t: u32, _x: i32, _y: i32) {
                 }
                 // The pass has tested the sample: the nearest of the card's.
                 let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
-                // Asked only by what the lists hold here.
-                if (first < last) {
+                // Asked only by what the lists hold here, and by a map,
+                // whose value it is: worked out from the triangle found, as a
+                // list's is.
+                if (first < last || scene_mode() == 3u) {
                     let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
                     depth[s] = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s))).depth;
                 }

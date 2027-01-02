@@ -3571,6 +3571,153 @@ fn an_edited_scene_keeps_what_the_edit_does_not_read() {
     }
 }
 
+/// A shadow map's opaque casters found by the card give the map the kernel's
+/// own tiles give it (`SceneShadow`'s `Where { cutoff: 0 }` casts the same
+/// surfaces as a mask, which the card draws none of), to the bit: for a flat
+/// map and a point light's six, with a masked caster, a caster the camera does
+/// not see, and casters dragged with a cache.
+#[test]
+fn a_shadow_maps_card_casters_are_the_tiles_own() {
+    use serde_json::{Value as Json, json};
+    let Some(s) = open() else { return };
+    let of = |kind: Json| -> NodeKind {
+        serde_json::from_value(kind.clone()).unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
+    let pose = |id, translate: [f64; 3], rotate: [f64; 3]| {
+        node(
+            id,
+            of(
+                json!({"Transform3": {"translate": translate, "rotate": rotate,
+                "scale": [1.0, 1.0, 1.0], "anchor": [0.0, 0.0, 0.0]}}),
+            ),
+            &[],
+        )
+    };
+    let mesh = |id, geometry: Json, mode: Json, at: u64| {
+        node(
+            id,
+            of(
+                json!({"SceneMesh": {"geometry": {"Primitive": geometry}, "morph": [],
+                "skin": "AsBound", "material": {"base_colour": [0.8, 0.6, 0.4], "alpha": 1.0,
+                "base_colour_texture": "Untextured",
+                "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                    "occlusion": "Untextured", "emissive": "Untextured"},
+                "shading": {"MetallicRoughness": {"metallic": 0.1, "roughness": 0.8,
+                    "emissive": [0.0, 0.0, 0.0]}},
+                "alpha_mode": mode, "faces": "Both"}}}),
+            ),
+            &[("transform", at)],
+        )
+    };
+    let light = |id, kind: Json, at: u64| {
+        node(
+            id,
+            of(json!({"SceneLight": {"light": {"colour": [1.0, 0.9, 0.8], "kind": kind}}})),
+            &[("transform", at)],
+        )
+    };
+    // `(the box's x, its turn)`; `casts` is what every node is given.
+    let run = |(x, turn): (f64, f64),
+               casts: Json,
+               placement: Placement,
+               cache: Option<Arc<RenderCache>>| {
+        let solid = json!("Opaque");
+        let box_of = json!({"Box": {"size": [0.7, 0.7, 0.7]}});
+        let nodes = vec![
+            pose(1, [x, 0.0, -5.0], [20.0, turn, 0.0]),
+            pose(2, [0.0, -1.0, -5.0], [-80.0, 0.0, 0.0]),
+            // Above what the camera sees.
+            pose(3, [x, 3.5, -5.5], [0.0, turn, 0.0]),
+            pose(4, [1.0, 2.0, -2.0], [-60.0, 20.0, 0.0]),
+            pose(11, [-1.2, -0.2, -4.8], [0.0, 30.0, 0.0]),
+            pose(12, [0.3, 1.2, -4.0], [0.0, 0.0, 0.0]),
+            mesh(5, box_of.clone(), solid.clone(), 1),
+            mesh(
+                6,
+                json!({"Plane": {"width": 6.0, "height": 5.0}}),
+                solid.clone(),
+                2,
+            ),
+            mesh(13, box_of.clone(), solid, 3),
+            mesh(14, box_of, json!({"Mask": {"cutoff": 0.5}}), 11),
+            light(7, json!({"Directional": {"illuminance_lux": 200.0}}), 4),
+            light(
+                15,
+                json!({"Point": {"intensity_candela": 300.0, "range": "Unbounded"}}),
+                12,
+            ),
+            node(
+                8,
+                of(json!({"SceneMerge": {}})),
+                &[5, 6, 13, 14, 7, 15].map(|k| ("scenes", k)),
+            ),
+            node(
+                16,
+                of(json!({"SceneShadow": {"shadow": {"casts": casts, "receives": true}}})),
+                &[("scene", 8)],
+            ),
+            node(
+                9,
+                of(json!({"Camera": {"projection": {"Perspective": {
+                    "field_of_view": {"VerticalDegrees": {"degrees": 45.0}}, "near": 0.5,
+                    "far": "Infinite"}}, "depth_of_field": "Off",
+                    "frame": {"x": 0, "y": 0, "width": 96, "height": 64}}})),
+                &[],
+            ),
+            node(
+                10,
+                of(json!({"SceneRender": {"antialiasing": "RotatedGrid4",
+                    "shadows": {"Maps": {"size": 256, "bias": 0.01, "softness": 1}},
+                    "reflections": "None", "exposure_stops": 0.0,
+                    "colour": {"headroom_nits": 10000.0, "referred": "Display",
+                        "unbounded": true}}})),
+                &[("scene", 16), ("camera", 9)],
+            ),
+        ];
+        let mut req = request_at(graph(nodes, 10), placement, Time::ZERO);
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let line = report.nodes.iter().find(|n| n.uid == Uid(10));
+        let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        (img.rgb.cpu().expect("read back").to_vec(), line)
+    };
+    let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    let cache = RenderCache::new(1 << 28);
+    for (k, frame) in [(0.0, 35.0), (0.4, 35.0), (0.4, 50.0), (0.0, 35.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let (card, line) = run(frame, json!("AsMaterial"), on(&s), None);
+        assert!(
+            line.contains("shadow maps by the card"),
+            "frame {k}: {line}"
+        );
+        let tiles = json!({"Where": {"cutoff": 0.0}});
+        let (walked, line) = run(frame, tiles, on(&s), None);
+        assert!(
+            !line.contains("shadow maps by the card"),
+            "frame {k}: {line}"
+        );
+        assert!(bits(&card) == bits(&walked), "frame {k}: the card's maps");
+        let kept = Some(Arc::clone(&cache));
+        let (dragged, _) = run(frame, json!("AsMaterial"), on(&s), kept);
+        assert!(bits(&card) == bits(&dragged), "frame {k}: with a cache");
+        let (cpu, _) = run(frame, json!("AsMaterial"), Placement::Cpu, None);
+        let differ = cpu
+            .iter()
+            .zip(&card)
+            .filter(|(a, b)| (*a - *b).abs() > 1e-3)
+            .count();
+        assert!(
+            differ * 200 < cpu.len(),
+            "frame {k}: {differ} samples differ"
+        );
+    }
+}
+
 // ── Kinds over textured pictures ────────────────────────────────────────────
 
 const PW: u32 = 97;

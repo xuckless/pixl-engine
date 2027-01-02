@@ -19,6 +19,10 @@
   through every step by itself, in place of every step being shared out and
   joined band after band. The same bits, at most eight bands in
   flight. LibRaw's mosaic is copied out on the caller's threads too.
+* **A dragged mesh's shadows are the card's work.** On the GPU a shadow map's
+  opaque casters are projected and drawn by the card, as the camera's view is,
+  and a mesh's box is kept while it only moves: the host no longer projects,
+  bins and uploads every caster for every map.
 * **An edited scene makes again only what changed.** With a cache, a moved mesh,
   a changed colour or a changed light no longer remakes the whole scene's
   tables: the meshes' geometry, the faces' table, the materials and the shadow

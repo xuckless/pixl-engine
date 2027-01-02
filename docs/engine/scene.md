@@ -205,9 +205,23 @@ rule by what a draw is, with no option. The meshes
 takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
 (the region's size, rows of a multiple of 64) in the scratch. Where the region
 is more than the device's texture side, every triangle is listed.
-`SceneDepth` and the shadow maps keep the host's path: the depth needs one pass
-at the centre; a map needs the same for its own view,
-its meshes being these.
+`SceneDepth` keeps the host's path.
+
+**A shadow map's casters by the card** (GPU). Where a map is no larger than the
+device's texture side, and its numbers fit the scratch after the maps, each map
+is a view like the camera's: the same meshes, a table of draws of its own that
+says which the card draws (an `Opaque` caster whose box lies wholly between the
+map's near and far planes, seen or not by the camera), one pass at the texels'
+centres by the exact edges whatever `HardwareEdges` states. The map's kernel
+works each texel's depth out from the triangle found, by the formula a listed
+one has, and joins it with its own lists (`Mask` casters, and what meets a
+plane): the nearest of both. Nothing is done on the host for a triangle of such
+a caster. Two triangles of one depth give that depth, whichever is kept. The
+card compares `(depth - from) * scale` in `Depth32Float`: exact in a
+perspective map (`from` 0, `scale` a power of two); in a directional light's
+flat one `from` is the nearest box, and of two triangles within one f32 step of
+`depth - from` of each other the earlier is kept, so a texel may hold the
+farther by that step. A flat camera view is the same.
 
 **A pixel's sum is resolved where it is summed** (GPU). The samples are added in
 the output itself, and the last dispatch of the last lens point divides by
@@ -304,11 +318,16 @@ makes again only what reads the change:
 | The reflections' tree (host) | each mesh, its transform, its material's number | a mesh moves or changes shape |
 | The materials' buffer: records, textures, environments (device) | every material's numbers and samplers, its pictures, the environments and how they stand | a material, picture or environment changes; with traced reflections it is made every frame, the tree following it in the one buffer |
 
+Each mesh's box, as its points lie and as its turning and scaling part puts
+them, is kept by the mesh and that part (host), so the ball the maps are fitted
+to walks no point of a mesh that only moved; adding the move to that box gives
+the box of the moved points to the bit.
+
 The tree's words are written relative to the view's origin every frame. A move
 that only translates a mesh sends no table: its transform reaches the card in
 the view's own table. A view's projection, clipping, culling and binning, and a
 shadow map's, are for all its meshes together and are made again whenever they
-are needed at all.
+are needed at all; the meshes the card draws are the device's work alone.
 
 **Pictures made on the device stay there.** A picture that reaches a
 `SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,
