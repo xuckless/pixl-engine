@@ -303,6 +303,29 @@
       "platform": "apple"
     },
     {
+      "name": "pixl_gpu_from_compiled",
+      "returns": "PixlReply *",
+      "params": [
+        {
+          "name": "spec",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "spec_len",
+          "type": "size_t"
+        },
+        {
+          "name": "compiled",
+          "type": "const uint8_t *"
+        },
+        {
+          "name": "compiled_len",
+          "type": "size_t"
+        }
+      ],
+      "platform": null
+    },
+    {
       "name": "pixl_gpu_from_vulkan",
       "returns": "PixlReply *",
       "params": [
