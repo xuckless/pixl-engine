@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
+use pixl_engine::graph::nodes::comp::matrix4::Matrix4;
 use pixl_engine::graph::nodes::place::Place;
 use pixl_engine::graph::nodes::still::Still;
-use pixl_engine::graph::nodes::transform3::Transform3;
 use pixl_engine::graph::{
     Graph, Input, Node, NodeKind, Output, Placement, Rect, RenderCache, RenderRequest, RenderSpan,
     Resources, Uid, Value, render,
@@ -48,23 +48,24 @@ fn picture(channels: u8) -> Arc<Image> {
     })
 }
 
-/// The bits of the picture placed (node 3) by `scale` and `turn` degrees, and
-/// what the `Still` (node 1) reported. With `made` the `Still` is an output too.
+/// The bits of the picture placed (node 3) by `[a, b, c, d]`, which takes its
+/// `(u, v)` to `(a·u + c·v, b·u + d·v)` about its middle, and what the `Still`
+/// (node 1) reported. With `made` the `Still` is an output too.
 fn placed(
     image: &Arc<Image>,
-    (scale, turn): ([f64; 2], f64),
+    [a, b, c, d]: [f64; 4],
     resampler: Resampler,
     roi: Option<Rect>,
     threads: u32,
     made: bool,
     cache: Option<Arc<RenderCache>>,
 ) -> (Vec<u32>, Option<String>) {
-    let transform = Transform3 {
-        translate: [40.25, 31.5, 0.0],
-        rotate: [0.0, 0.0, turn],
-        scale: [scale[0], scale[1], 1.0],
-        anchor: [33.5, 22.5, 0.0],
-    };
+    // Exact zeros: a map that keeps its axes.
+    let mut matrix = [0.0; 16];
+    (matrix[0], matrix[1], matrix[4], matrix[5]) = (a, b, c, d);
+    (matrix[10], matrix[15]) = (1.0, 1.0);
+    matrix[12] = 40.25 - (a * 33.5 + c * 22.5);
+    matrix[13] = 31.5 - (b * 33.5 + d * 22.5);
     let mut outputs = vec![Output {
         name: "out".into(),
         from: Uid(3),
@@ -78,7 +79,7 @@ fn placed(
     let graph = Graph {
         nodes: vec![
             node(1, NodeKind::Still(Still { key: "p".into() }), &[]),
-            node(2, NodeKind::Transform3(transform), &[]),
+            node(2, NodeKind::Matrix4(Matrix4 { matrix }), &[]),
             node(
                 3,
                 NodeKind::Place(Place { resampler }),
@@ -120,12 +121,13 @@ fn placed(
 /// each has the bits of the picture made first.
 #[test]
 fn a_picture_read_by_rows_is_the_picture_made_then_placed() {
+    // A scale, two flips, a quarter turn and a transpose.
     let maps = [
-        ([0.26, 0.26], 0.0),
-        ([1.7, -0.4], 0.0),
-        ([-0.31, 0.9], 0.0),
-        ([0.26, 0.26], 90.0),
-        ([-1.3, 0.5], 270.0),
+        [0.26, 0.0, 0.0, 0.26],
+        [1.7, 0.0, 0.0, -0.4],
+        [-0.31, 0.0, 0.0, 0.9],
+        [0.0, 0.26, -0.26, 0.0],
+        [0.0, -1.3, -0.5, 0.0],
     ];
     let region = Rect::new(35, 28, 9, 7);
     for channels in [1, 3, 4] {
@@ -160,7 +162,7 @@ fn a_picture_read_by_rows_is_the_picture_made_then_placed() {
 fn a_zoom_with_a_cache_reads_the_codes_or_the_kept_picture() {
     let image = picture(3);
     let run = |scale: f64, made, cache| {
-        let map = ([scale, scale], 0.0);
+        let map = [scale, 0.0, 0.0, scale];
         placed(&image, map, Resampler::Lanczos3, None, 2, made, cache)
     };
     let cache = RenderCache::new(1 << 24);
