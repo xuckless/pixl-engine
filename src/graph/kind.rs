@@ -92,6 +92,11 @@ impl Written {
 }
 
 impl Kind {
+    /// The kind itself: moved out where no clone shares it, else copied.
+    pub(crate) fn into_inner(self) -> NodeKind {
+        Arc::unwrap_or_clone(self.0).kind
+    }
+
     /// What is written of it, made on first use. A failure is returned, not kept.
     pub(crate) fn written(&self) -> serde_json::Result<Arc<Written>> {
         if let Some(w) = self.0.known.written.get() {
