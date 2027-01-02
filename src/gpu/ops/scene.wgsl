@@ -994,6 +994,23 @@ fn body(t: u32, _x: i32, _y: i32) {
     let blended = src1[list + 1u];
     let last = src1[list + 2u];
 
+    // Of a depth's one sample where the tile lists no solid triangle, the
+    // card's mark says all: nothing, or the one triangle whose edges, weights
+    // and three depths give the depth as `scene_hit` does.
+    if (DEPTH_ONLY && first == blended) {
+        var seen = scene_empty();
+        if (scene_card() > 0u) {
+            let mark = bitcast<u32>(tmp[scene_ids() + px.y * scene_stride() + px.x]);
+            if (mark != 0u) {
+                let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
+                let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
+                let v = scene_values(g, corner + scene_tap(0u));
+                seen = dot(scene_weights(r, v).xyz, scene_v3(r + 5u));
+            }
+        }
+        scene_deep(i, seen);
+        return;
+    }
     let n = on.w * on.h;
     // The samples are added in order to what the views before left.
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
