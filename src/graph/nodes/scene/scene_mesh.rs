@@ -10,6 +10,7 @@ use super::super::transform3::mul;
 use super::primitives::Primitive;
 use super::{MaterialSpec, deform, one_node, placement, texture_ports};
 use crate::error::PixlError;
+use crate::graph::value::MeshGeometry;
 use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::value::SceneContent;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
@@ -100,8 +101,7 @@ impl SceneMesh {
             let of = (from, &self.morph, &poses);
             (c, NodeKey::part("Scene.shape", &of, 0))
         });
-        if let Some(held) =
-            key.and_then(|(c, key)| c.state(&key)?.downcast::<MeshGeometry>().ok())
+        if let Some(held) = key.and_then(|(c, key)| c.state(&key)?.downcast::<MeshGeometry>().ok())
         {
             return Ok(held);
         }

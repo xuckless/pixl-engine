@@ -1475,9 +1475,9 @@ fn materials_key(
             SceneContent::Environment { light, background } => {
                 Some((cache.serial(light), n.world, *background))
             }
-            SceneContent::Mesh { .. }
-            | SceneContent::ImagePlane(_)
-            | SceneContent::Light(_) => None,
+            SceneContent::Mesh { .. } | SceneContent::ImagePlane(_) | SceneContent::Light(_) => {
+                None
+            }
         })
         .collect();
     NodeKey::part("Scene.materials", &(records, around), device)
