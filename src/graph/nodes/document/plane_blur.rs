@@ -124,18 +124,22 @@ impl Op for PlaneBlur {
         if w > 0 {
             let tmp = &tmp;
             par::for_each_run_min(&mut dst, w, par::min_rows(w), &cx.threads, |y0, rows| {
+                // A row of sums at a time, each still taken in tap order.
+                let mut acc = vec![0.0f64; w];
                 for (r, row) in rows.chunks_exact_mut(w).enumerate() {
                     if cancel.requested() {
                         return;
                     }
                     let y = (y0 + r) as i64;
-                    for (x, v) in row.iter_mut().enumerate() {
-                        let mut acc = 0.0f64;
-                        for j in taps(y, h) {
-                            let dy = (y + j as i64 - k) as usize;
-                            acc += kernel[j] * f64::from(tmp[dy * w + x]);
+                    acc.fill(0.0);
+                    for j in taps(y, h) {
+                        let dy = (y + j as i64 - k) as usize;
+                        for (a, &t) in acc.iter_mut().zip(&tmp[dy * w..][..w]) {
+                            *a += kernel[j] * f64::from(t);
                         }
-                        *v = acc as f32;
+                    }
+                    for (v, &a) in row.iter_mut().zip(&acc) {
+                        *v = a as f32;
                     }
                 }
             });

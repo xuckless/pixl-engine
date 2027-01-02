@@ -274,8 +274,10 @@ fn edge_mask(src: &[f32], dst: &mut [f32], w: usize, h: usize, lo: f32, hi: f32,
             let down = &src[reflect(y as isize + 1, h) * w..][..w];
             let row = &src[y * w..][..w];
             for (x, o) in out.iter_mut().enumerate() {
-                let left = row[reflect(x as isize - 1, w)];
-                let right = row[reflect(x as isize + 1, w)];
+                // Only the two end columns have a tap to mirror.
+                let xl = if x > 0 { x - 1 } else { reflect(-1, w) };
+                let xr = if x + 1 < w { x + 1 } else { reflect(w as isize, w) };
+                let (left, right) = (row[xl], row[xr]);
                 let gx = 0.5 * (right - left);
                 let gy = 0.5 * (down[x] - up[x]);
                 *o = smoothstep(lo, hi, (gx * gx + gy * gy).sqrt());
@@ -442,7 +444,7 @@ pub(crate) fn gaussian_kernel_f64(sigma: f32) -> Vec<f64> {
 /// edges, each pass summed in `f64` in tap order and rounded once to `f32`
 /// — every output a function of its taps alone, in any thread split.
 fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -> Vec<f32> {
-    let k = (kernel.len() / 2) as isize;
+    let k = kernel.len() / 2;
     let mut tmp = vec![0f32; w * h];
     for_lines(&mut tmp, w, threads, |y0, rows| {
         for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
@@ -456,16 +458,21 @@ fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -
             }
         }
     });
+    // Columns a row of sums at a time, each sum still taken in tap order.
     let mut dst = vec![0f32; w * h];
     for_lines(&mut dst, w, threads, |y0, rows| {
+        let mut acc = vec![0.0f64; w];
         for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
             let y = (y0 + yi) as isize;
-            for (x, o) in out.iter_mut().enumerate() {
-                let mut acc = 0.0f64;
-                for (j, &kv) in kernel.iter().enumerate() {
-                    acc += kv * tmp[reflect(y + j as isize - k, h) * w + x] as f64;
+            acc.fill(0.0);
+            for (j, &kv) in kernel.iter().enumerate() {
+                let row = &tmp[reflect(y + j as isize - k as isize, h) * w..][..w];
+                for (a, &v) in acc.iter_mut().zip(row) {
+                    *a += kv * v as f64;
                 }
-                *o = acc as f32;
+            }
+            for (o, &a) in out.iter_mut().zip(&acc) {
+                *o = a as f32;
             }
         }
     });
@@ -2948,6 +2955,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The fast walks against the plain form, every tap mirrored and one
+    /// pixel at a time. The sizes have an interior, none, and several runs.
+    #[test]
+    fn the_blur_and_the_edge_mask_are_the_mirrored_tap_sums() {
+        let kernel = gaussian_kernel_f64(2.0);
+        let k = (kernel.len() / 2) as isize;
+        for (w, h) in [(40usize, 30usize), (13, 9), (5, 3), (1, 7), (200, 180)] {
+            let src = random_plane(w, h, 11);
+            let at = |p: &[f32], x: isize, y: isize| p[reflect(y, h) * w + reflect(x, w)];
+            let xy = |i: usize| ((i % w) as isize, (i / w) as isize);
+            let pass = |p: &[f32], (dx, dy): (isize, isize)| -> Vec<f32> {
+                (0..w * h)
+                    .map(|i| {
+                        let (x, y) = xy(i);
+                        let mut acc = 0.0f64;
+                        for (j, &kv) in kernel.iter().enumerate() {
+                            let t = j as isize - k;
+                            acc += kv * at(p, x + t * dx, y + t * dy) as f64;
+                        }
+                        acc as f32
+                    })
+                    .collect()
+            };
+            let want = pass(&pass(&src, (1, 0)), (0, 1));
+            let got = blur_plane(&src, w, h, &kernel, 3);
+            assert_eq!(bits(&got), bits(&want), "blur {w}x{h}");
+
+            let want: Vec<f32> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = xy(i);
+                    let gx = 0.5 * (at(&src, x + 1, y) - at(&src, x - 1, y));
+                    let gy = 0.5 * (at(&src, x, y + 1) - at(&src, x, y - 1));
+                    smoothstep(0.05, 0.4, (gx * gx + gy * gy).sqrt())
+                })
+                .collect();
+            let mut got = vec![0f32; w * h];
+            edge_mask(&src, &mut got, w, h, 0.05, 0.4, 3);
+            assert_eq!(bits(&got), bits(&want), "edge mask {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_guided_coefficients_are_the_same_on_any_thread_count() {
+        let (w, h) = (200usize, 180usize);
+        let (guide, p) = (random_plane(w, h, 5), random_plane(w, h, 6));
+        let one = centred_coefficients(&guide, &p, w, h, 3, 1e-3, 1);
+        let many = centred_coefficients(&guide, &p, w, h, 3, 1e-3, 3);
+        assert_eq!(
+            (bits(&one.0), bits(&one.1)),
+            (bits(&many.0), bits(&many.1))
+        );
     }
 
     #[test]
