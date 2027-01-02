@@ -7176,6 +7176,97 @@ fn hairlines_and_small_text_hold_parity() {
     check_requests(requests);
 }
 
+/// A page of small text laid as one run of paths, drawn with one cache from
+/// frame to frame: still, the region scrolled, the letters moved by whole
+/// pixels and by a fraction, and letters that overlap inside the one path. Each
+/// frame is bit for bit the one an empty cache draws.
+#[test]
+fn a_page_of_text_draws_the_same_with_a_cache_as_without() {
+    let Some(s) = open() else { return };
+    let font = Arc::new(
+        FontData::parse(font::colour_font(), FontFormat::OpenType, 0).expect("the made font"),
+    );
+    // Three lines of the font's two plain glyphs, `step` apart and `by` moved.
+    let request = |step: f32, by: [f32; 2], roi| {
+        let glyphs = (0..30u16)
+            .map(|k| glyph_run::RunGlyph {
+                font: "colour".into(),
+                glyph_id: 1 + k % 2,
+                origin: [
+                    4.3 + step * f32::from(k % 10) + by[0],
+                    14.4 + 15.3 * f32::from(k / 10) + by[1],
+                ],
+                size_px: 10.0,
+                rotation_radians: 0.0,
+            })
+            .collect();
+        let stops = [(0.0, 0.9), (1.0, 0.1)]
+            .map(|(position, v)| GradientStopPaint {
+                position,
+                colour: [v, 0.5, 1.0 - v],
+            })
+            .to_vec();
+        let nodes = vec![
+            node(
+                3,
+                NodeKind::LinearGradientFill(linear_gradient_fill::LinearGradientFill {
+                    canvas: [PW, PH],
+                    stops,
+                    start: [0.0, 0.0],
+                    end: [PW as f32, PH as f32],
+                }),
+                &[],
+            ),
+            node(7, NodeKind::GlyphRun(glyph_run::GlyphRun { glyphs }), &[]),
+            node(
+                8,
+                NodeKind::GlyphOutlines(glyph_outlines::GlyphOutlines {}),
+                &[("glyphs", 7)],
+            ),
+            node(
+                9,
+                NodeKind::VectorFill(vector_fill::VectorFill {
+                    canvas: [PW, PH],
+                    paint: VectorPaint::Solid([0.05, 0.03, 0.02]),
+                }),
+                &[("geometry", 8)],
+            ),
+            node(
+                10,
+                NodeKind::Composite(composite::Composite {
+                    blend: Blend {
+                        mode: BlendMode::Normal,
+                        space: GradeSpace::LinearWorking,
+                    },
+                    opacity: 1.0,
+                }),
+                &[("under", 3), ("over", 9)],
+            ),
+        ];
+        let mut req = request_at(graph(nodes, 10), on(&s), Time::ZERO);
+        req.roi = roi;
+        req.resources.fonts.insert("colour".into(), font.clone());
+        req
+    };
+    let view = |y| Some(Rect::new(0, y, PW, 40));
+    let cache = RenderCache::new(1 << 24);
+    for (name, step, by, roi) in [
+        ("first", 9.0, [0.0, 0.0], view(0)),
+        ("still", 9.0, [0.0, 0.0], view(0)),
+        ("region scrolled", 9.0, [0.0, 0.0], view(7)),
+        ("letters moved whole pixels", 9.0, [3.0, 5.0], view(7)),
+        ("letters moved a fraction", 9.0, [3.3, 5.7], view(7)),
+        ("overlapping", 2.0, [0.0, 0.0], None),
+        ("overlapping, scrolled", 2.0, [0.0, 0.0], view(7)),
+    ] {
+        let mut kept = request(step, by, roi);
+        kept.cache = Some(cache.clone());
+        let (rgb, alpha, _) = drawn(kept);
+        let (fresh_rgb, fresh_alpha, _) = drawn(request(step, by, roi));
+        assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "{name}");
+    }
+}
+
 /// The last stroke of every brush drawn dab by dab on a canvas of four pages:
 /// what the device shows after each dab against what the CPU does.
 #[test]
