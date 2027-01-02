@@ -1070,8 +1070,8 @@ fn blurred_down<const N: usize>(
                     let at = slot(next);
                     let held = &mut ring[at * wide..][..n];
                     held.fill([0.0; N]);
-                    if let Some(line) = along(next, bounds.y, bounds.height, edge)
-                        .and_then(|v| grid.row(src, v))
+                    if let Some(line) =
+                        along(next, bounds.y, bounds.height, edge).and_then(|v| grid.row(src, v))
                     {
                         if !direct.is_empty() {
                             let read = &line[left + direct.start..left + direct.end];
@@ -1802,11 +1802,9 @@ mod tests {
                             for sigma in sigmas {
                                 let kernel = gaussian_kernel(sigma);
                                 let at = format!("{alone} {edge:?} {bounds:?} {area:?} {sigma}");
-                                let want =
-                                    summed(&grid, src, area, bounds, edge, &kernel, (1, 0));
-                                let four = blurred_across::<4>(
-                                    &grid, src, area, bounds, edge, &kernel,
-                                );
+                                let want = summed(&grid, src, area, bounds, edge, &kernel, (1, 0));
+                                let four =
+                                    blurred_across::<4>(&grid, src, area, bounds, edge, &kernel);
                                 assert_eq!(bits(&four), bits(&want), "across {at}");
                                 if alone == 1 {
                                     let one = blurred_across::<1>(
@@ -1814,15 +1812,13 @@ mod tests {
                                     );
                                     assert_eq!(bits(&one), bits(&want), "across, alpha {at}");
                                 }
-                                let want =
-                                    summed(&grid, src, area, bounds, edge, &kernel, (0, 1));
+                                let want = summed(&grid, src, area, bounds, edge, &kernel, (0, 1));
                                 let four =
                                     blurred_down::<4>(&grid, src, area, bounds, edge, &kernel);
                                 assert_eq!(bits(&four), bits(&want), "down {at}");
                                 if alone == 1 {
-                                    let one = blurred_down::<1>(
-                                        &grid, src, area, bounds, edge, &kernel,
-                                    );
+                                    let one =
+                                        blurred_down::<1>(&grid, src, area, bounds, edge, &kernel);
                                     assert_eq!(bits(&one), bits(&want), "down, alpha {at}");
                                 }
                             }

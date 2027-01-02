@@ -380,15 +380,20 @@ fn first_bad<S: Copy + Sync>(
     value: impl Fn(S) -> f32 + Sync,
     rule: Rule,
 ) -> Option<(usize, u64)> {
-    let found = par::map_ranges_min(samples.len(), par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        let run = &samples[first..][..n];
-        if !rule.any(run, &value) {
-            return None;
-        }
-        let bad = |s: &S| rule.bad(value(*s));
-        let at = first + run.iter().position(bad)?;
-        Some((at, run.iter().filter(|s| bad(s)).count() as u64))
-    });
+    let found = par::map_ranges_min(
+        samples.len(),
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, n| {
+            let run = &samples[first..][..n];
+            if !rule.any(run, &value) {
+                return None;
+            }
+            let bad = |s: &S| rule.bad(value(*s));
+            let at = first + run.iter().position(bad)?;
+            Some((at, run.iter().filter(|s| bad(s)).count() as u64))
+        },
+    );
     let mut first = None;
     let mut total = 0u64;
     for (i, n) in found.into_iter().flatten() {
@@ -522,7 +527,11 @@ mod tests {
                 for at in 0..len {
                     for v in bad {
                         let held = std::mem::replace(&mut run[at], v);
-                        assert_eq!(first_bad(&run, &one, |v| v, rule), Some((at, 1)), "{len} {v}");
+                        assert_eq!(
+                            first_bad(&run, &one, |v| v, rule),
+                            Some((at, 1)),
+                            "{len} {v}"
+                        );
                         run[at] = held;
                     }
                 }
