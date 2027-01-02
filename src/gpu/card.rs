@@ -5,13 +5,37 @@
 
 use super::kernels::Edges;
 
-/// The pass's module.
-pub(super) const WGSL: &str = concat!(
+/// The pass's module, a sample a pass.
+const ONE: &str = concat!(
     include_str!("ds.wgsl"),
     include_str!("ops/scene_edge.wgsl"),
     include_str!("ops/scene_solid.wgsl"),
     include_str!("ops/scene_card.wgsl")
 );
+
+/// The same with the tested edges of four samples in one pass.
+pub(super) const WGSL: &str = concat!(
+    include_str!("ds.wgsl"),
+    include_str!("ops/scene_edge.wgsl"),
+    include_str!("ops/scene_solid.wgsl"),
+    include_str!("ops/scene_card.wgsl"),
+    include_str!("ops/scene_card_four.wgsl")
+);
+
+/// Whether `device` has a fragment that runs once a sample, which Vulkan may
+/// leave out and wgpu tells only by refusing its module. Without it the tested
+/// edges take a pass a sample, to the same bits.
+pub(super) fn takes_four(device: &wgpu::Device) -> bool {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pixl sample index"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@fragment fn f(@builtin(sample_index) s: u32) -> @location(0) u32 { return s; }"
+                .into(),
+        ),
+    });
+    pollster::block_on(scope.pop()).is_none()
+}
 
 /// The module that lays a multisampled pass's numbers into the planes.
 pub(super) const SPREAD: &str = include_str!("ops/scene_card_spread.wgsl");
@@ -47,7 +71,8 @@ pub(super) struct Card {
     hardware: wgpu::RenderPipeline,
     /// Four samples in one pass, by the tested edges and by the hardware's, and
     /// what lays them into the planes.
-    tested_several: wgpu::RenderPipeline,
+    /// None where the device takes one sample a pass ([`takes_four`]).
+    tested_several: Option<wgpu::RenderPipeline>,
     hardware_several: wgpu::RenderPipeline,
     spread: wgpu::ComputePipeline,
     spread_layout: wgpu::BindGroupLayout,
@@ -56,7 +81,7 @@ pub(super) struct Card {
 impl Card {
     /// Made inside the caller's validation scope, its pipelines kept in
     /// `cache`.
-    pub(super) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Card {
+    pub(super) fn new(device: &wgpu::Device, four: bool, cache: Option<&wgpu::PipelineCache>) -> Card {
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -78,7 +103,7 @@ impl Card {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pixl card"),
-            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(if four { WGSL } else { ONE }.into()),
         });
         let pipeline = |[corner, nearest]: [&str; 2], format: wgpu::TextureFormat, count: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -161,7 +186,7 @@ impl Card {
         Card {
             tested: pipeline(Edges::Tested.entries(), NUMBERS, 1),
             hardware: pipeline(Edges::Hardware.entries(), NUMBERS, 1),
-            tested_several: pipeline(Edges::Tested.several(), HALVES, 4),
+            tested_several: four.then(|| pipeline(Edges::Tested.several(), HALVES, 4)),
             hardware_several: pipeline(Edges::Hardware.several(), HALVES, 4),
             spread,
             spread_layout,
@@ -293,7 +318,8 @@ pub(super) fn pass(
             multiview_mask: None,
         });
         pass.set_pipeline(match (spread, edges) {
-            (Some(_), Edges::Tested) => &card.tested_several,
+            // Planned only where the device takes four.
+            (Some(_), Edges::Tested) => card.tested_several.as_ref().unwrap_or(&card.tested),
             (Some(_), Edges::Hardware) => &card.hardware_several,
             (None, Edges::Tested) => &card.tested,
             (None, Edges::Hardware) => &card.hardware,

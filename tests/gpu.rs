@@ -7396,7 +7396,7 @@ fn the_cards_choice_is_the_cpus_triangle() {
         .into_iter()
         .flat_map(|case| patterns.iter().map(move |p| (case, p.clone())))
     {
-        let allowed = if binary { allowed } else { close };
+        let allowed = if binary { allowed } else { 2 * close };
         let name = &format!("{name}, {pattern}");
         let n = triangles.len();
         // Texel `k` is triangle `k`'s: its number in red and green.

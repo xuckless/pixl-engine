@@ -342,7 +342,7 @@ impl Pipelines {
 
     pub(super) fn card(&self) -> Result<&Card, PixlError> {
         self.built(&self.card, || {
-            let card = Card::new(&self.device, self.cache.as_ref());
+            let card = Card::new(&self.device, card::takes_four(&self.device), self.cache.as_ref());
             if let Some(m) = &self.mirror {
                 m.lock()
                     .unwrap_or_else(|e| e.into_inner())

@@ -809,7 +809,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 while let Some(taps) = batches.next() {
                     let last = k + 1 == on.views.len() && batches.peek().is_none();
                     let together = match edges {
-                        Edges::Tested => taps.len() == CARD_TAPS,
+                        Edges::Tested => taps.len() == CARD_TAPS && cx.session.takes_four(),
                         Edges::Hardware => at_once,
                     };
                     // One pass, its shift none, for all four; or a pass each.

@@ -221,6 +221,15 @@ impl GpuSession {
         return 0;
     }
 
+    /// Whether a card pass takes four samples by the tested edges
+    /// (`card::takes_four`).
+    pub(crate) fn takes_four(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        return self.dev.takes_four;
+        #[cfg(not(feature = "gpu"))]
+        return false;
+    }
+
     /// The words a kernel can count in one buffer.
     pub(crate) fn binds_words(&self) -> usize {
         (self.bound() / 4).min(u64::from(u32::MAX)) as usize

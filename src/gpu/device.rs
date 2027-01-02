@@ -127,6 +127,8 @@ pub(crate) struct Device {
     pub(super) pipelines: Pipelines,
     /// The longest side of the render pipeline's targets.
     pub(super) max_target: u32,
+    /// `card::takes_four`.
+    pub(super) takes_four: bool,
     /// The largest buffer a kernel may bind.
     pub(super) max_binding: u64,
     /// The longest grid side, in workgroups.
@@ -391,6 +393,7 @@ pub(super) fn session_on(
         .min(limits.max_buffer_size);
     let mut max_groups = limits.max_compute_workgroups_per_dimension;
     let mut max_target = limits.max_texture_dimension_2d;
+    let takes_four = super::card::takes_four(&device);
     let mut offset_align = u64::from(limits.min_storage_buffer_offset_alignment);
     // Mirrored, what a browser cannot bind is refused by the same fields.
     if let Some(m) = &mirror {
@@ -452,6 +455,7 @@ pub(super) fn session_on(
             queue,
             pipelines,
             max_target,
+            takes_four,
             max_binding,
             max_groups,
             offset_align,
