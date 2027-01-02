@@ -274,7 +274,12 @@ impl Op for Sprites {
         let alike = (self.width, self.height, self.resampler) == (e.width, e.height, e.resampler);
         // With no `under` the first drawn sprite gives the output its
         // channels, everywhere.
-        let lead = |n: &Sprites| n.sprites.iter().find(|s| s.opacity > 0.0).map(|s| s.picture);
+        let lead = |n: &Sprites| {
+            n.sprites
+                .iter()
+                .find(|s| s.opacity > 0.0)
+                .map(|s| s.picture)
+        };
         if !alike || cx.input_extent(UNDER).is_none() && lead(self) != lead(e) {
             return None;
         }

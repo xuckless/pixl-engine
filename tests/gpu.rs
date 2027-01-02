@@ -10629,7 +10629,12 @@ fn an_edited_picture_starts_from_the_last_view() {
     let two = [0.2, 0.9];
     check("a sprite moved", &at(&two, 27.5, 0.8), &first, true);
     check("a layer's opacity", &at(&two, 27.5, 0.3), &first, true);
-    check("a card added", &at(&[0.2, 0.9, 0.4], 27.5, 0.3), &first, true);
+    check(
+        "a card added",
+        &at(&[0.2, 0.9, 0.4], 27.5, 0.3),
+        &first,
+        true,
+    );
     let one = at(&[0.2], 27.5, 0.3);
     check("cards removed", &one, &first, true);
     check("a resource replaced", &one, &other, true);

@@ -603,7 +603,8 @@ pub(crate) fn moved(
     // An alpha plane where any of them has one.
     let mut layout = strips.first().unwrap_or(held).shape.layout;
     if let Layout::Image { alpha, .. } = &mut layout {
-        *alpha |= held.shape.layout.has_alpha() || strips.iter().any(|s| s.shape.layout.has_alpha());
+        *alpha |=
+            held.shape.layout.has_alpha() || strips.iter().any(|s| s.shape.layout.has_alpha());
     }
     if strips
         .iter()

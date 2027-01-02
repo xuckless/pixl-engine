@@ -11,9 +11,7 @@ use super::{Extents, Facts, Inst, KindOf, Rows, Run, plan_cx, unseen_through};
 use crate::error::PixlError;
 use crate::graph::nodes::composite;
 use crate::graph::render::RenderRequest;
-use crate::graph::{
-    Few, Graph, Ink, Kind, NodeKey, NodeKind, PlanIn, Reach, Rect, RenderCache,
-};
+use crate::graph::{Few, Graph, Ink, Kind, NodeKey, NodeKind, PlanIn, Reach, Rect, RenderCache};
 use crate::time::Rational;
 
 /// What the comparison needs of one node of a planned request.

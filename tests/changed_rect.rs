@@ -119,7 +119,11 @@ fn holds(name: &str, before: Graph, after: Graph, picture: &Arc<CallerPixels>) {
         let (x, y) = (i as i64 % i64::from(W), i as i64 / i64::from(W));
         let at = Rect::new(x, y, 1, 1);
         if rect.intersect(at) != at {
-            assert_eq!(old.0[i * 3..i * 3 + 3], new.0[i * 3..i * 3 + 3], "{name} {at:?}");
+            assert_eq!(
+                old.0[i * 3..i * 3 + 3],
+                new.0[i * 3..i * 3 + 3],
+                "{name} {at:?}"
+            );
             assert_eq!(old.1[i], new.1[i], "{name} {at:?}");
         }
     }

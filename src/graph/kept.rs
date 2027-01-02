@@ -82,7 +82,11 @@ pub(crate) fn unlike<T: PartialEq>(
     earlier: &[T],
     mut mark: impl FnMut(&T) -> Rect,
 ) -> Rect {
-    let start = later.iter().zip(earlier).take_while(|(a, b)| a == b).count();
+    let start = later
+        .iter()
+        .zip(earlier)
+        .take_while(|(a, b)| a == b)
+        .count();
     let (later, earlier) = (&later[start..], &earlier[start..]);
     let mut all = Rect::new(0, 0, 0, 0);
     if later.len() == earlier.len() {
