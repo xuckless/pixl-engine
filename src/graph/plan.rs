@@ -39,8 +39,8 @@ use crate::error::PixlError;
 use crate::expr;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
-    Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
-    cut_layout, draws_path, grades, laid, refusal, resized,
+    Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, LEAF_KNOTS, Layout, PathInk,
+    Stamp, Step, cut, cut_layout, draws_path, grades, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::held::Measured;
@@ -62,9 +62,6 @@ type Spot = (usize, Time);
 /// mask drawn so multiplies: each pixel walks them all, so past either the
 /// picture or plane is made.
 const RUN_LAYERS: usize = 8;
-
-/// The fewest knots of leaves' paths worth a thread of their own.
-const LEAF_KNOTS: usize = 64;
 
 /// A finished value (where it is: the CPU, the device, or both), its key,
 /// whether it varies with time and with the render's scale, and what the cache
@@ -2845,6 +2842,12 @@ impl<'r> Run<'r> {
                                             let (s, full) = (&stood[n], Rational::raw(1, 1));
                                             key_on(s.device_id, i, s, &from, None, full, None)
                                         });
+                                        // `Shapes` keeps what follows from its
+                                        // payload alone, whatever it lies on.
+                                        let path = path.or_else(|| {
+                                            matches!(self.kind(i), NodeKind::Shapes(_))
+                                                .then_some(NodeKey(i.payload))
+                                        });
                                         let gcx = GpuCx {
                                             plan: plan_cx(i.at.1, &inputs, own, req),
                                             field: &field,
@@ -3413,6 +3416,7 @@ fn lies(
             Some(on(composite::UNDER).map_or(shown, |u| u.union(shown)))
         }
         Ink::Moved(port) => moved(on(port)?),
+        Ink::Drawn(port) => moved(on(port).unwrap_or(Rect::new(0, 0, 0, 0))),
         Ink::Nowhere => Some(Rect::new(0, 0, 0, 0)),
     }
 }

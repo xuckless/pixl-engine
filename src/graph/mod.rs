@@ -245,6 +245,9 @@ pub enum Ink {
     Laid,
     /// Where [`Op::moved`] takes what the picture on this port marks.
     Moved(usize),
+    /// Where [`Op::moved`] says, at the render's scale, given where the raster
+    /// input on this port lies: an empty rectangle with none.
+    Drawn(usize),
     /// Nowhere: a clear picture.
     Nowhere,
 }
@@ -970,4 +973,5 @@ node_kinds! {
     SvgFilter(nodes::effects::svg_filter::SvgFilter),
     Boxes(nodes::boxes::Boxes) => crate::gpu::kernels::boxes,
     Sprites(nodes::sprites::Sprites) => crate::gpu::kernels::sprites,
+    Shapes(nodes::shapes::Shapes) => crate::gpu::kernels::shapes,
 }

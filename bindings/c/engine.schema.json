@@ -24717,6 +24717,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "The node of this name; its payload type states what it does and takes.",
+          "properties": {
+            "Shapes": {
+              "$ref": "#/$defs/Shapes"
+            }
+          },
+          "required": [
+            "Shapes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A node whose op the caller supplies in `Resources::plugins`.",
           "properties": {
             "Plugin": {
@@ -26113,6 +26126,48 @@
       },
       "required": [
         "radius"
+      ],
+      "type": "object"
+    },
+    "PathShape": {
+      "additionalProperties": false,
+      "description": "One path: its fill, then its stroke over it, each Normal on what lies below.",
+      "properties": {
+        "fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VectorPaint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What fills the interior, as `VectorFill`'s paint; `None` fills nothing.\nA `Pattern` is refused."
+        },
+        "opacity": {
+          "description": "`0..=1`, of the fill and of the stroke each; at 0 the shape is not\ndrawn.",
+          "format": "float",
+          "type": "number"
+        },
+        "path": {
+          "$ref": "#/$defs/VectorPath",
+          "description": "In canvas pixels, as `PathLiteral`'s."
+        },
+        "stroke": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VectorStroke"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As `VectorStroke`'s; `None` strokes nothing. A `Pattern` paint is\nrefused."
+        }
+      },
+      "required": [
+        "path",
+        "opacity"
       ],
       "type": "object"
     },
@@ -32303,6 +32358,37 @@
           "type": "string"
         }
       ]
+    },
+    "Shapes": {
+      "additionalProperties": false,
+      "description": "Paths drawn in order on `under` or on clear.\n\nLengths are canvas pixels and follow the render's scale. The picture is a\ndocument's (SDR, display-referred), and a scene-referred or grey `under` is\nrefused by `inputs`. `under` is cut to the canvas.",
+      "properties": {
+        "height": {
+          "description": "Canvas pixels, at least 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shapes": {
+          "description": "Drawn in order.",
+          "items": {
+            "$ref": "#/$defs/PathShape"
+          },
+          "type": "array"
+        },
+        "width": {
+          "description": "Canvas pixels, at least 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "shapes"
+      ],
+      "type": "object"
     },
     "Sharpen": {
       "additionalProperties": false,

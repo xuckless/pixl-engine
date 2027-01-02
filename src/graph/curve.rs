@@ -6,9 +6,10 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::nodes::shapes::Shape;
 use super::{NodeKind, Uid};
 use crate::anim::{bez, solve_u};
-use crate::document::{VectorPaint, VectorStroke};
+use crate::document::{VectorPaint, VectorPath, VectorStroke};
 use crate::error::PixlError;
 use crate::expr::{self, ExprCtx};
 use crate::time::Time;
@@ -561,6 +562,55 @@ fn assign_stroke(
     }
 }
 
+/// A knot's point of `path`, whole or by axis; `segs` are those after the path.
+fn assign_knot(
+    path: &mut VectorPath,
+    segs: &[String],
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    let [subpaths, s, knots, k, point, rest @ ..] = segs else {
+        return Ok(TypedPatch::NotTyped);
+    };
+    if subpaths != "subpaths" || knots != "knots" {
+        return Ok(TypedPatch::NotTyped);
+    }
+    let knot = segment_index(s)
+        .and_then(|i| path.subpaths.get_mut(i))
+        .and_then(|sub| sub.knots.get_mut(segment_index(k)?));
+    let Some(knot) = knot else {
+        return Ok(TypedPatch::NotTyped);
+    };
+    let slot = match point.as_str() {
+        "anchor" => &mut knot.anchor,
+        "in_ctrl" => &mut knot.in_ctrl,
+        "out_ctrl" => &mut knot.out_ctrl,
+        _ => return Ok(TypedPatch::NotTyped),
+    };
+    assign_array(slot, rest, assign, assign_f32)
+}
+
+/// One shape's opacity, knot point, fill colour or stroke leaf; `segs` are
+/// those after the shape.
+fn assign_shape(
+    shape: &mut Shape,
+    segs: &[String],
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    match segs {
+        [only] if only == "opacity" => assign_f32(&mut shape.opacity, assign),
+        [head, rest @ ..] if head == "path" => assign_knot(&mut shape.path, rest, assign),
+        [head, rest @ ..] if head == "fill" => match &mut shape.fill {
+            Some(fill) => assign_paint(fill, rest, assign),
+            None => Ok(TypedPatch::NotTyped),
+        },
+        [head, rest @ ..] if head == "stroke" => match &mut shape.stroke {
+            Some(stroke) => assign_stroke(stroke, rest, assign),
+            None => Ok(TypedPatch::NotTyped),
+        },
+        _ => Ok(TypedPatch::NotTyped),
+    }
+}
+
 impl NodeKind {
     /// A kind no typed shape claims: the named fall-through of
     /// [`patch_typed_leaf`], so its match over kinds lists the claimed ones
@@ -586,6 +636,7 @@ const TYPED: &[(&str, &[&str])] = &[
     ("VectorStroke", &["stroke"]),
     ("PathOutlineStroke", &["stroke"]),
     ("PathLiteral", &["path"]),
+    ("Shapes", &["shapes"]),
     ("PlaneOpacity", &["opacity"]),
     ("PlaneBlur", &["sigma"]),
     ("PathOffset", &["distance"]),
@@ -617,6 +668,9 @@ pub(crate) fn typed(kind: &NodeKind, path: &str) -> bool {
 /// `/rgb` or `/rgb/{i}`; `VectorFill` `/paint/Solid[/{i}]`; `VectorStroke`
 /// and `PathOutlineStroke` `/stroke/width|opacity|paint/Solid[/{i}]`;
 /// `PathLiteral` `/path/subpaths/{s}/knots/{k}/anchor|in_ctrl|out_ctrl[/{i}]`;
+/// `Shapes` `/shapes/{i}/opacity`, `/shapes/{i}/path/…` as `PathLiteral`'s,
+/// `/shapes/{i}/fill/…` and `/shapes/{i}/stroke/…` as a fill's paint and a
+/// stroke;
 /// `PlaneBlur` `/sigma`; `PathOffset` and `PathAlong` `/distance`; `TrimPath`
 /// `/start|end`; `TimeRemap` `/seconds`; and a `Plugin`'s `/params/…`, whose leaf stays
 /// JSON. A whole vector takes a JSON value, never a sample. Everything else — other kinds,
@@ -703,22 +757,14 @@ pub(crate) fn patch_typed_leaf(
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::PathLiteral(p) => match segs.as_slice() {
-            [head, subpaths, s, knots, k, point, rest @ ..]
-                if head == "path" && subpaths == "subpaths" && knots == "knots" =>
-            {
-                let knot = segment_index(s)
-                    .and_then(|i| p.path.subpaths.get_mut(i))
-                    .and_then(|sub| sub.knots.get_mut(segment_index(k)?));
-                let Some(knot) = knot else {
-                    return Ok(TypedPatch::NotTyped);
-                };
-                let slot = match point.as_str() {
-                    "anchor" => &mut knot.anchor,
-                    "in_ctrl" => &mut knot.in_ctrl,
-                    "out_ctrl" => &mut knot.out_ctrl,
-                    _ => return Ok(TypedPatch::NotTyped),
-                };
-                assign_array(slot, rest, assign, assign_f32)
+            [head, rest @ ..] if head == "path" => assign_knot(&mut p.path, rest, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::Shapes(p) => match segs.as_slice() {
+            [head, i, rest @ ..] if head == "shapes" => {
+                assign_indexed(&mut p.shapes, i, assign, |shape, a| {
+                    assign_shape(shape, rest, a)
+                })
             }
             _ => Ok(TypedPatch::NotTyped),
         },

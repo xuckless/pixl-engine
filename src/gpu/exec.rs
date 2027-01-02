@@ -45,7 +45,7 @@ mod dev {
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
-    use crate::graph::RenderCache;
+    use crate::graph::{Rect, RenderCache};
     use crate::par;
     use std::sync::Arc;
 
@@ -137,7 +137,7 @@ mod dev {
             _: (&Arc<GpuBuffer>, Option<Source>),
             _: [u32; 7],
             _: PathStep,
-            _: [u32; 4],
+            _: impl Fn(Rect) -> [u32; 4],
             _: Option<&RenderCache>,
         ) -> Result<u64, PixlError> {
             match self.never {}
@@ -1028,7 +1028,6 @@ impl Exec {
                 Step::Path(s) => {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
-                    let area = within(s.area);
                     let base = match base.take() {
                         Some(k) => {
                             let (buffer, shape) = pick(&Buf::Input(k))?;
@@ -1038,7 +1037,7 @@ impl Exec {
                     };
                     let bytes =
                         self.rec
-                            .path((&dst.buffer, base), head, s, area, self.cache.as_deref())?;
+                            .path((&dst.buffer, base), head, s, &within, self.cache.as_deref())?;
                     // Words the device already holds do not move.
                     if bytes > 0 {
                         self.transfers.push(Transfer {

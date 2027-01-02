@@ -8,8 +8,12 @@
 //! The packers are plain data transforms (no device), compiled in every
 //! build; the executor (`exec.rs`) runs them.
 
+use std::any::Any;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use sha2::{Digest, Sha256};
 
 use super::exec::Resident;
 use super::spec::{
@@ -27,7 +31,7 @@ use crate::color::grade_run::{self};
 use crate::color::mask::{MaskMode, MaskShape};
 use crate::color::mask_run::{self, Gradient};
 use crate::color::master::WHITE_NITS;
-use crate::document::layer_picture;
+use crate::document::{layer_picture, outline_bytes};
 use crate::error::PixlError;
 use crate::frame::FrameLayout;
 use crate::frame::{FrameSample, Packing, Unpacking};
@@ -43,19 +47,24 @@ use crate::graph::nodes::pixel_source::{
 };
 use crate::graph::nodes::place::PlaneMap;
 use crate::graph::nodes::planes::{Generator, one_shape};
+use crate::graph::nodes::shapes::{self, ShapeLayer, Shapes};
 use crate::graph::nodes::still::Still;
 use crate::graph::nodes::time::sequence::Motion;
 use crate::graph::{
-    ColourState, Frame, ImagePlanes, ImageValue, NodeKey, NodeKind, PlanCx, PlaneRole, PlaneValue,
-    Rect, RenderCache,
+    ColourState, Frame, Geometry, ImagePlanes, ImageValue, NodeKey, NodeKind, PlanCx, PlaneRole,
+    PlaneValue, Rect, RenderCache, Written,
 };
 use crate::image::Image;
 use crate::limits::Cap;
 use crate::metadata::Meta;
+use crate::par;
 use crate::request::Depth;
 use crate::request::Dither;
 use crate::time::Rational;
 use crate::vector_tiles::{Grid, TILE_WORDS};
+
+/// The fewest knots of leaves' paths worth a thread of their own.
+pub(crate) const LEAF_KNOTS: usize = 64;
 
 /// Whether a node runs on the GPU, and how.
 #[allow(clippy::large_enum_variant)]
@@ -236,7 +245,8 @@ pub struct GpuCx<'a> {
     /// The caller's cache itself, for a host step that outlives this.
     pub(crate) cache: Option<&'a Arc<RenderCache>>,
     /// A fill's or a stroke's own key at no scale or rectangle, which its
-    /// path's words are filed under in the cache.
+    /// path's words are filed under in the cache; of a `Shapes` node, its
+    /// payload's digest, which its shapes are kept under.
     pub(crate) own: Option<NodeKey>,
     /// A grade node's measurements of its whole input, kept and made.
     pub(crate) measured: Option<&'a crate::held::Measured>,
@@ -433,6 +443,7 @@ pub(crate) struct Inked {
 
 /// What a document path's coverage and paint are read from
 /// (`ops/vector_parts.wgsl`).
+#[derive(Clone)]
 pub(crate) struct PathInk {
     /// The header (`load_ink`, or `load_ramp` for a ramp fill).
     pub(super) shape: [u32; PATH_SHAPE_WORDS as usize],
@@ -477,20 +488,57 @@ impl Filed {
     }
 }
 
-/// One layer of document paths laid on the output by the `paths` kernel; a run
-/// of these on one picture is one dispatch (`device::Recorder::path`).
+/// Layers of document paths laid on the output by the `paths` kernel, in
+/// order; a run of these on one picture is one dispatch
+/// (`device::Recorder::path`).
 pub struct PathStep {
-    /// This one's record (`tpl_paths.wgsl`), but for its last three words
-    /// (where its entries lie and how many paint and clip), which the recorder
-    /// states.
-    pub record: Vec<u32>,
-    /// Its paints, then its clips: each one's picture (x, y, width, height)
-    /// and words.
-    pub(crate) entries: Vec<([u32; 4], Arc<PathInk>)>,
-    /// How many of `entries` paint.
+    /// Each layer's record (`tpl_paths.wgsl`), end to end and of one length,
+    /// but for its last three words (where its entries lie and how many paint
+    /// and clip), which the recorder states.
+    pub records: Vec<u32>,
+    /// What each record is of.
+    pub layers: Vec<PathLayer>,
+    /// The layers' entries end to end, each layer's paints then its clips:
+    /// each one's picture (x, y, width, height) and words.
+    pub(crate) entries: Vec<([u32; 4], PathInk)>,
+}
+
+/// One layer of a [`PathStep`].
+pub struct PathLayer {
+    /// How many entries are its own.
+    pub entries: u32,
+    /// How many of those paint.
     pub paints: u32,
     /// What it may touch, on the canvas: inside the output.
     pub area: Rect,
+}
+
+/// `area` as an entry states its picture: x, y, width, height.
+fn entry_corner(area: Rect) -> Result<[u32; 4], PixlError> {
+    let [x, y] = [i32_of(area.x)? as u32, i32_of(area.y)? as u32];
+    Ok([x, y, area.width, area.height])
+}
+
+/// A layer's record (`tpl_paths.wgsl`) but for its last three words, added to
+/// `records`: it may touch `area` and is laid at `opacity` with `blend`;
+/// `frame` is what `Dissolve` counts in.
+fn path_record(
+    records: &mut Vec<u32>,
+    area: Rect,
+    opacity: f32,
+    frame: Rect,
+    blend: &[u32],
+) -> Result<(), PixlError> {
+    for v in [area.x, area.y, area.right(), area.bottom()] {
+        records.push(i32_of(v)? as u32);
+    }
+    records.push(opacity.to_bits());
+    for v in [frame.x, frame.y] {
+        records.push(i32_of(v)? as u32);
+    }
+    records.push(frame.width);
+    records.extend_from_slice(blend);
+    Ok(())
 }
 
 /// One layer laid on the output by the `stamps` kernel: a picture through a
@@ -1112,28 +1160,23 @@ pub(crate) fn laid(
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
-            let mut record = Vec::new();
-            for v in [area.x, area.y, area.right(), area.bottom()] {
-                record.push(i32_of(v)? as u32);
-            }
-            record.push(c.opacity.to_bits());
-            for v in [frame.x, frame.y] {
-                record.push(i32_of(v)? as u32);
-            }
-            record.push(frame.width);
-            record.extend(words);
-            let count = u32::try_from(paints.len())
-                .map_err(|_| PixlError::invariant(cx.field, "paints past a GPU word"))?;
+            let mut records = Vec::new();
+            path_record(&mut records, area, c.opacity, frame, &words)?;
+            let past = |_| PixlError::invariant(cx.field, "paints past a GPU word");
+            let count = u32::try_from(paints.len()).map_err(past)?;
             let mut entries = Vec::with_capacity(paints.len() + clips.len());
             for Inked { ink, rect: r } in paints.into_iter().chain(clips) {
-                let corner = [i32_of(r.x)? as u32, i32_of(r.y)? as u32, r.width, r.height];
-                entries.push((corner, ink));
+                entries.push((entry_corner(r)?, (*ink).clone()));
             }
-            Step::Path(PathStep {
-                record,
-                entries,
+            let layer = PathLayer {
+                entries: u32::try_from(entries.len()).map_err(past)?,
                 paints: count,
                 area,
+            };
+            Step::Path(PathStep {
+                records,
+                layers: vec![layer],
+                entries,
             })
         }
         read @ (None | Some(Drawn::Stamp(_))) => {
@@ -1331,6 +1374,268 @@ pub(crate) fn sprites(
         steps,
         ..GpuWork::of(Layout::Image {
             channels,
+            alpha: true,
+            colour,
+            basis: Basis::WORKING,
+        })
+    }))
+}
+
+/// What a `Shapes` node keeps of one shape, in the cache under the shape's own
+/// name (its digest).
+struct ShapeMade {
+    /// What its fill's and its stroke's words are filed under.
+    names: [NodeKey; 2],
+    /// Its path, outlined.
+    geometry: Geometry,
+}
+
+/// A `Shapes` node's shapes, each made when first seen and then found by its
+/// place in the list, with no name to make and no lock to take.
+type ShapesMade = Vec<OnceLock<Arc<ShapeMade>>>;
+
+/// A `NodeKey` for `digest` put to one use.
+fn key_for(of: &str, digest: &[u8; 32]) -> NodeKey {
+    NodeKey(Sha256::new().chain_update(of).chain_update(digest).finalize().into())
+}
+
+/// `shapes`'s list of `node`, whose payload is `own`: the cache's, or an empty
+/// one.
+fn shapes_list(node: &Shapes, cache: Option<(&RenderCache, NodeKey)>) -> Arc<ShapesMade> {
+    let empty = || -> Arc<ShapesMade> {
+        Arc::new(node.shapes.iter().map(|_| OnceLock::new()).collect())
+    };
+    let Some((cache, own)) = cache else {
+        return empty();
+    };
+    let key = key_for("shapes", &own.0);
+    if let Some(held) = cache.state(&key).and_then(|s| s.downcast().ok()) {
+        return held;
+    }
+    let list = empty();
+    // It holds the shapes made, whether or not their own entries last.
+    let bytes = node
+        .shapes
+        .iter()
+        .map(|s| {
+            std::mem::size_of::<ShapeMade>()
+                + s.knots() * std::mem::size_of::<crate::document::Knot>()
+                + outline_bytes(&s.path)
+        })
+        .sum();
+    cache.put_state(key, list.clone(), bytes);
+    list
+}
+
+/// Fill `list` at each of `seen` it lacks: named side by side, found in the
+/// cache under one lock, else outlined side by side and kept.
+fn make_shapes(
+    node: &Shapes,
+    seen: &[usize],
+    list: &ShapesMade,
+    cx: &GpuCx,
+) -> Result<(), PixlError> {
+    let unmade: Vec<usize> = seen
+        .iter()
+        .copied()
+        .filter(|&k| list[k].get().is_none())
+        .collect();
+    let threads = par::Threads::Scoped(cx.threads as u32);
+    let knots = |k: usize| node.shapes[k].knots();
+    let work = unmade.iter().map(|&k| knots(k)).sum();
+    let names = par::map_shared(&unmade, work, LEAF_KNOTS, &threads, |&k, _: &mut (), _| {
+        Written::of(&node.shapes[k]).map(|w| w.digest)
+    });
+    let names = names
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| PixlError::invalid(cx.field, e))?;
+    let keys: Vec<NodeKey> = names.iter().map(|d| key_for("shape", d)).collect();
+    let held = cx.cache.map(|c| c.states(&keys)).unwrap_or_default();
+    let mut held = held.into_iter();
+    let mut missing = Vec::new();
+    for ((&k, digest), key) in unmade.iter().zip(&names).zip(keys) {
+        match held.next().flatten().and_then(|s| s.downcast::<ShapeMade>().ok()) {
+            Some(made) => {
+                list[k].get_or_init(|| made);
+            }
+            None => missing.push((k, digest, key)),
+        }
+    }
+    cx.cancel.check(cx.field)?;
+    let work = missing.iter().map(|m| knots(m.0)).sum();
+    let made = par::map_shared(&missing, work, LEAF_KNOTS, &threads, |&(k, d, _), _: &mut (), _| {
+        let made = ShapeMade {
+            names: [key_for("fill", d), key_for("stroke", d)],
+            geometry: Geometry::from(node.shapes[k].path.clone()),
+        };
+        made.geometry.outline();
+        Arc::new(made)
+    });
+    for (&(k, ..), made) in missing.iter().zip(&made) {
+        list[k].get_or_init(|| made.clone());
+    }
+    if let Some(cache) = cx.cache {
+        cache.put_states(missing.iter().zip(made).map(|(&(.., key), made)| {
+            let bytes = std::mem::size_of::<ShapeMade>() + made.geometry.bytes();
+            (key, made as Arc<dyn Any + Send + Sync>, bytes)
+        }));
+    }
+    Ok(())
+}
+
+/// The words of each of `jobs`, each under its key: the cache's, found under
+/// one lock, else filed side by side, once a key, and kept.
+fn filed_words(
+    jobs: &[(InkJob, NodeKey)],
+    cx: &GpuCx,
+) -> Result<Vec<Arc<Filed>>, PixlError> {
+    let keys: Vec<NodeKey> = jobs.iter().map(|j| j.1).collect();
+    let held = cx.cache.map(|c| c.states(&keys)).unwrap_or_default();
+    let mut held = held.into_iter();
+    let mut words: Vec<Option<Arc<Filed>>> = keys
+        .iter()
+        .map(|_| held.next().flatten().and_then(|s| s.downcast().ok()))
+        .collect();
+    // The jobs to file, and where each key's lies among them.
+    let (mut missing, mut at) = (Vec::new(), HashMap::new());
+    for (k, (key, held)) in keys.iter().zip(&words).enumerate() {
+        if held.is_none() {
+            at.entry(*key).or_insert_with(|| {
+                missing.push(k);
+                missing.len() - 1
+            });
+        }
+    }
+    let threads = par::Threads::Scoped(cx.threads as u32);
+    let work = missing.iter().map(|&k| jobs[k].0.knots()).sum();
+    let cancel = cx.cancel;
+    let made = par::map_shared(
+        &missing,
+        work,
+        LEAF_KNOTS,
+        &threads,
+        |&k, scratch, within| jobs[k].0.file(within, cancel, scratch).map(Arc::new),
+    );
+    let made = made.into_iter().collect::<Result<Vec<_>, _>>()?;
+    if let Some(cache) = cx.cache {
+        cache.put_states(missing.iter().zip(&made).map(|(&k, filed)| {
+            let state: Arc<dyn Any + Send + Sync> = filed.clone();
+            (keys[k], state, filed.bytes())
+        }));
+    }
+    for (key, words) in keys.iter().zip(&mut words) {
+        if words.is_none() {
+            *words = at.get(key).map(|&m| made[m].clone());
+        }
+    }
+    words
+        .into_iter()
+        .map(|w| w.ok_or_else(|| PixlError::invariant(cx.field, "a path with no words")))
+        .collect()
+}
+
+/// `Shapes` as one run of paths on its picture: each shape's fill and stroke
+/// a layer, as a composite draws a fill's or a stroke's words.
+pub(crate) fn shapes(n: &Shapes, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
+    let under = cx.image(shapes::UNDER).ok();
+    if under.is_some_and(|u| u.2 != 3) {
+        return Err(PixlError::invalid(
+            "inputs",
+            "the picture under the shapes is grey; give an RGB one",
+        ));
+    }
+    let colour =
+        crate::graph::nodes::composite::joined_colour(under.map(|u| u.4), DOCUMENT_COLOUR)?;
+    let words = match blend_words(
+        &crate::color::grade::Blend::NORMAL,
+        "blend",
+        false,
+        &colour,
+    )? {
+        Ok(w) => w,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    let Some(frame) = cx.plan.extent else {
+        return Err(PixlError::invariant(cx.field, "no frame to draw in"));
+    };
+    let canvas = [n.width, n.height];
+    let scale = cx.plan.scale;
+    let per_canvas = crate::graph::nodes::document::Proxy::of(canvas, scale).per_canvas;
+    // Those in view, before anything is named or outlined.
+    let seen: Vec<usize> = (0..n.shapes.len())
+        .filter(|&k| n.shapes[k].in_view(canvas, scale, cx.out))
+        .collect();
+    let list = shapes_list(n, cx.cache.map(|c| &**c).zip(cx.own));
+    make_shapes(n, &seen, &list, cx)?;
+
+    let mut jobs = Vec::with_capacity(seen.len());
+    let mut layers = Vec::with_capacity(seen.len());
+    let mut records = Vec::new();
+    for &k in &seen {
+        let shape = &n.shapes[k];
+        let Some(made) = list[k].get() else {
+            return Err(PixlError::invariant(cx.field, "a shape not made"));
+        };
+        for layer in shape.layers() {
+            let boxes = made.geometry.outline().iter().map(|f| f.bounds);
+            let area = shape.mark(layer, boxes, canvas, scale).intersect(cx.out);
+            if area.is_empty() {
+                continue;
+            }
+            let (paint, cover, name) = match layer {
+                ShapeLayer::Fill(paint) => (paint, Cover::Fill, made.names[0]),
+                ShapeLayer::Stroke(s) => (&s.paint, Cover::Stroke(s), made.names[1]),
+            };
+            let job = InkJob {
+                made: InkOf::Painted {
+                    per_canvas,
+                    paint: Cow::Borrowed(paint),
+                    cover,
+                    geometry: Some(&made.geometry),
+                },
+                out: area,
+                field: Cow::Borrowed(cx.field),
+            };
+            let key = Grid::key(name, job.grid()?);
+            jobs.push((job, key));
+            path_record(&mut records, area, shape.opacity, frame, &words)?;
+            layers.push(PathLayer {
+                entries: 1,
+                paints: 1,
+                area,
+            });
+        }
+    }
+    let filed = filed_words(&jobs, cx)?;
+    let mut entries = Vec::with_capacity(jobs.len());
+    for ((job, _), filed) in jobs.iter().zip(&filed) {
+        entries.push((entry_corner(job.out)?, job.ink(filed)?));
+    }
+
+    let mut steps = Vec::with_capacity(2);
+    if under.is_none() {
+        // Nothing to lie on: clear, as the CPU starts.
+        let fields = SOLID.pack().v3("rgb", [0.0; 3]).f("alpha", 0.0);
+        steps.push(Step::Kernel(step(
+            &SOLID,
+            Buf::Output,
+            [None, None, None],
+            fields,
+        )?));
+    }
+    if !layers.is_empty() {
+        steps.push(Step::Path(PathStep {
+            records,
+            layers,
+            entries,
+        }));
+    }
+    Ok(GpuKernel::Work(GpuWork {
+        onto: under.map(|u| u.0),
+        steps,
+        ..GpuWork::of(Layout::Image {
+            channels: 3,
             alpha: true,
             colour,
             basis: Basis::WORKING,
@@ -3205,7 +3510,7 @@ pub(crate) struct InkJob<'a> {
     made: InkOf<'a>,
     /// The rectangle its picture is made on, which its tiles count in.
     out: Rect,
-    field: String,
+    field: Cow<'a, str>,
 }
 
 enum InkOf<'a> {
@@ -3243,7 +3548,11 @@ impl<'a> InkJob<'a> {
         } else {
             return Err(PixlError::invariant(&field, "no path to draw"));
         };
-        Ok(InkJob { made, out, field })
+        Ok(InkJob {
+            made,
+            out,
+            field: field.into(),
+        })
     }
 
     /// The knots it walks: what its words take to make, about.
@@ -3302,7 +3611,7 @@ impl<'a> InkJob<'a> {
         scratch: &mut crate::vector_tiles::Scratch,
     ) -> Result<Filed, PixlError> {
         use crate::vector_tiles::{Fill, Stroke};
-        let field = self.field.as_str();
+        let field: &str = &self.field;
         cancel.check(field)?;
         let data: Vec<f32> = match &self.made {
             InkOf::Painted { paint, cover, .. } => paint_words(paint)
@@ -3462,7 +3771,7 @@ fn vector(
     let job = InkJob {
         made: InkOf::painted(&cx.plan, canvas, Cow::Borrowed(paint), cover),
         out: cx.out,
-        field: cx.field.to_string(),
+        field: cx.field.into(),
     };
     // Those the cache holds, filed by an earlier render or for a reader that
     // drew the path, else filed here and kept.
