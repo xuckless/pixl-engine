@@ -26,6 +26,7 @@ pub mod planes;
 pub mod print;
 pub mod retime;
 pub mod scene;
+pub mod shapes;
 pub mod sim;
 pub mod solid;
 pub mod sprites;

@@ -266,7 +266,7 @@ impl Geometry {
 
     /// The knots, and the outline whether or not it has been made yet: the
     /// cache asks a value's size only once, when it is put in.
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         let knots: usize = self.path.subpaths.iter().map(|s| s.knots.len()).sum();
         knots * std::mem::size_of::<crate::document::Knot>() + outline_bytes(&self.path)
     }

@@ -10199,3 +10199,101 @@ fn a_ground_not_made_draws_the_same() {
         }
     }
 }
+
+/// A `Shapes` node holds the paths' parity, over a picture and on clear, and a
+/// pan over what a cache keeps of it draws what no cache draws.
+#[test]
+fn shapes_hold_parity_and_a_cached_pan_is_an_uncached_one() {
+    use pixl_engine::graph::nodes::shapes::{Shape, Shapes};
+    let Some(s) = open() else { return };
+    let shapes: Vec<Shape> = (0..40u32)
+        .map(|k| {
+            let (x, y) = ((k * 29 % PW) as f32 - 10.0, (k * 17 % PH) as f32 - 8.0);
+            let size = 9.0 + (k % 5) as f32 * 6.0;
+            let corners = [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
+            let knots = corners.iter().map(|&[x, y]| Knot {
+                anchor: [x, y],
+                in_ctrl: [x - 3.0, y + 3.0],
+                out_ctrl: [x + 3.0, y - 3.0],
+            });
+            let solid = VectorPaint::Solid([0.9, (k % 7) as f32 / 7.0, 0.2]);
+            let ramp = VectorPaint::LinearGradient {
+                stops: vec![
+                    GradientStopPaint {
+                        position: 0.0,
+                        colour: [0.9, 0.2, 0.05],
+                    },
+                    GradientStopPaint {
+                        position: 1.0,
+                        colour: [0.05, 0.1, 0.7],
+                    },
+                ],
+                start: [x, y],
+                end: [x + size, y + size],
+            };
+            let stroke = (k % 3 != 0).then(|| VectorStroke {
+                width: 2.5,
+                paint: ramp,
+                opacity: 0.8,
+                align: StrokeAlign::Centre,
+                cap: LineCap::Round,
+                join: LineJoin::Round,
+                miter_limit: 4.0,
+                dashes: Vec::new(),
+                dash_offset: 0.0,
+                width_profile: None,
+            });
+            Shape {
+                path: VectorPath {
+                    subpaths: vec![Subpath {
+                        closed: true,
+                        knots: knots.collect(),
+                        op: PathOp::Combine,
+                    }],
+                    fill_rule: FillRule::NonZero,
+                    inverted: false,
+                },
+                fill: (k % 4 != 1).then_some(solid),
+                stroke,
+                opacity: [1.0, 0.7, 0.35][k as usize % 3],
+            }
+        })
+        .collect();
+    let request = |under: bool, roi: Option<Rect>| {
+        let kind = NodeKind::Shapes(Shapes {
+            width: PW,
+            height: PH,
+            shapes: shapes.clone(),
+        });
+        let mut nodes = Vec::new();
+        let mut inputs: Vec<(&str, u64)> = Vec::new();
+        if under {
+            let ground = NodeKind::Solid(solid::Solid {
+                rect: Rect::new(0, 0, PW, PH),
+                rgb: [0.2, 0.3, 0.4],
+                alpha: 1.0,
+                colour: sdr(),
+            });
+            nodes.push(node(1, ground, &[]));
+            inputs.push(("under", 1));
+        }
+        nodes.push(node(2, kind, &inputs));
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.roi = roi;
+        req
+    };
+    check_requests(
+        [false, true]
+            .map(|under| (format!("shapes_{under}"), request(under, None)))
+            .into(),
+    );
+    let cache = RenderCache::new(1 << 24);
+    for step in 0..4 {
+        let pan = Some(Rect::new(step * 7, step * 3, 48, 40));
+        let mut cached = request(true, pan);
+        cached.cache = Some(cache.clone());
+        let (rgb, alpha, _) = drawn(cached);
+        let (fresh_rgb, fresh_alpha, _) = drawn(request(true, pan));
+        assert!((rgb, alpha) == (fresh_rgb, fresh_alpha), "pan {step}");
+    }
+}

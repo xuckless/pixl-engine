@@ -211,6 +211,41 @@ impl Inner {
         self.of.iter().sum()
     }
 
+    /// What is kept under `key`, now the most recently used.
+    fn held(&mut self, key: &NodeKey) -> Option<Held> {
+        let e = self.map.get_mut(key)?;
+        self.tick += 1;
+        let ages = &mut self.ages[e.value.class()];
+        ages.remove(&e.used_at);
+        ages.insert(self.tick, *key);
+        e.used_at = self.tick;
+        Some(e.value.clone())
+    }
+
+    /// [`RenderCache::keep`] within `budget`.
+    fn keep(&mut self, key: NodeKey, value: Held, bytes: usize, budget: usize) {
+        if bytes > budget {
+            return;
+        }
+        self.tick += 1;
+        let (tick, class) = (self.tick, value.class());
+        if let Some(old) = self.map.insert(
+            key,
+            Entry {
+                value,
+                bytes,
+                used_at: tick,
+            },
+        ) {
+            let was = old.value.class();
+            self.of[was] -= old.bytes;
+            self.ages[was].remove(&old.used_at);
+        }
+        self.ages[class].insert(tick, key);
+        self.of[class] += bytes;
+        self.shrink(budget);
+    }
+
     /// Append which resource `map[name]` is, if there is one, tagged by table.
     fn identify<T: ?Sized + Send + Sync + 'static>(
         &mut self,
@@ -439,15 +474,18 @@ impl RenderCache {
     }
 
     fn held(&self, key: &NodeKey) -> Option<Held> {
-        let mut guard = self.lock();
-        let g = &mut *guard;
-        let e = g.map.get_mut(key)?;
-        g.tick += 1;
-        let ages = &mut g.ages[e.value.class()];
-        ages.remove(&e.used_at);
-        ages.insert(g.tick, *key);
-        e.used_at = g.tick;
-        Some(e.value.clone())
+        self.lock().held(key)
+    }
+
+    /// [`Self::state`] of each of `keys`, under one lock.
+    pub(crate) fn states(&self, keys: &[NodeKey]) -> Vec<Option<Arc<dyn Any + Send + Sync>>> {
+        let mut g = self.lock();
+        keys.iter()
+            .map(|key| match g.held(key)? {
+                Held::State(state) => Some(state),
+                Held::Output(..) => None,
+            })
+            .collect()
     }
 
     /// Keep `value` under `key`, evicting the least recently used entries
@@ -476,28 +514,19 @@ impl RenderCache {
         self.keep(key, Held::State(state), bytes);
     }
 
-    fn keep(&self, key: NodeKey, value: Held, bytes: usize) {
-        if bytes > self.budget {
-            return;
-        }
+    /// [`Self::put_state`] of each state with its bytes, under one lock.
+    pub(crate) fn put_states(
+        &self,
+        states: impl IntoIterator<Item = (NodeKey, Arc<dyn Any + Send + Sync>, usize)>,
+    ) {
         let mut g = self.lock();
-        g.tick += 1;
-        let (tick, class) = (g.tick, value.class());
-        if let Some(old) = g.map.insert(
-            key,
-            Entry {
-                value,
-                bytes,
-                used_at: tick,
-            },
-        ) {
-            let was = old.value.class();
-            g.of[was] -= old.bytes;
-            g.ages[was].remove(&old.used_at);
+        for (key, state, bytes) in states {
+            g.keep(key, Held::State(state), bytes, self.budget);
         }
-        g.ages[class].insert(tick, key);
-        g.of[class] += bytes;
-        g.shrink(self.budget);
+    }
+
+    fn keep(&self, key: NodeKey, value: Held, bytes: usize) {
+        self.lock().keep(key, value, bytes, self.budget);
     }
 
     /// Evict until `bytes` more would fit the budget.

@@ -553,6 +553,7 @@ fn reembed_raster(r: &mut RasterMask, field: &str, ctx: &Ctx) -> Result<(), Pixl
 ///   `Adjustment` or a `GradeOps` move by the same rules.
 /// - **`Sprites`** take the new size, and each sprite's place moves by the
 ///   margins.
+/// - **`Shapes`** take the new size; their paths and gradient points move.
 /// - **Layer transforms**: a `Transform3` that feeds a `Place`'s `transform`
 ///   port (and takes no parent) has its `translate` moved by the margins,
 ///   its keys too when `translate` is animated by keys.
@@ -786,10 +787,24 @@ pub mod on_graph {
         }
     });
 
+    mover!(shapes, Shapes, |p, ctx| {
+        (p.width, p.height) = (ctx.new_w, ctx.new_h);
+        for (i, s) in p.shapes.iter_mut().enumerate() {
+            shift_path(&mut s.path, ctx, &format!("shapes[{i}].path"))?;
+            if let Some(fill) = &mut s.fill {
+                shift_paint(fill, ctx, &format!("shapes[{i}].fill"))?;
+            }
+            if let Some(stroke) = &mut s.stroke {
+                shift_paint(&mut stroke.paint, ctx, &format!("shapes[{i}].stroke.paint"))?;
+            }
+        }
+    });
+
     /// Every node kind that states a position, and what moves it.
     const MOVERS: &[(&str, Mover)] = &[
         ("Solid", solid),
         ("Sprites", sprites),
+        ("Shapes", shapes),
         ("PaintFill", paint_fill),
         ("TileImage", tile_image),
         ("PlateProof", plate_proof),

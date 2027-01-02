@@ -34,6 +34,9 @@
   takes a third less time, a PDF or SVG page zoomed a fifth less. `Op::times` answers `None` for
   an op that reads at its own time, `Op::reaches` fills a list it is given, and
   `PlanCx::inputs` is a slice.
+* **`Shapes`:** many filled and stroked paths as one node, the picture of a
+  `VectorFill`, `VectorStroke` and `Composite` of each; one run on the GPU, and an
+  edit of one shape files only that shape again.
 * **`Resources::empty()`**: resources with nothing under any key.
 * **Edges are the area covered.** A fill's or a stroke's coverage is the area of the pixel inside
   it, on the CPU and the GPU: hairlines and small text keep their weight wherever they lie, and an

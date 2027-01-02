@@ -25,7 +25,7 @@ use super::{
 use crate::cancel::{Cancel, CancelToken};
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
-use crate::graph::{NodeKey, RenderCache};
+use crate::graph::{NodeKey, Rect, RenderCache};
 use crate::par::{self, Threads};
 
 /// A `paths` entry's words (`tpl_paths.wgsl`): a header, where its lists and
@@ -956,7 +956,7 @@ impl Shelf {
     /// `entries`' places, those of words not on the shelf after the last;
     /// `None` where one does not fit. What is new is written by
     /// [`Shelf::write`].
-    fn place(&self, entries: &[([u32; 4], Arc<PathInk>)]) -> Option<Places> {
+    fn place(&self, entries: &[([u32; 4], PathInk)]) -> Option<Places> {
         let mut shelved = self.shelved();
         let Shelved { fresh, used, at } = &mut *shelved;
         let before = *used;
@@ -1417,7 +1417,7 @@ impl Recorder {
     fn shelve(
         &mut self,
         cache: &RenderCache,
-        entries: &[([u32; 4], Arc<PathInk>)],
+        entries: &[([u32; 4], PathInk)],
     ) -> Result<Option<(Arc<Shelf>, Places)>, PixlError> {
         let id = self.session.id;
         let held = match self.shelf.take() {
@@ -1464,93 +1464,109 @@ impl Recorder {
         Ok(Some((shelf, places)))
     }
 
-    /// One layer of document paths laid on `on` (its descriptor `head`)
-    /// through the `paths` kernel, after what is recorded so far, over `area`
-    /// as [`Recorder::stamp`] takes it, `base` too. It joins the open run on `on` while the
-    /// run's words still bind and they are read from the same place: `cache`'s
+    /// Layers of document paths laid on `on` (its descriptor `head`) through
+    /// the `paths` kernel, in order, after what is recorded so far; `within`
+    /// takes a layer's area into `on`'s own pixels, as [`Recorder::stamp`]
+    /// takes it, `base` too. Each joins the open run on `on` while the run's
+    /// words still bind and they are read from the same place: `cache`'s
     /// shelf ([`Recorder::shelve`]), or without a cache (or past a shelf) a
     /// table uploaded with the run. Returns the bytes of path words it
     /// uploads.
     pub(crate) fn path(
         &mut self,
-        (on, base): (&Arc<GpuBuffer>, Base),
+        (on, mut base): (&Arc<GpuBuffer>, Base),
         head: [u32; 7],
         step: PathStep,
-        area: [u32; 4],
+        within: impl Fn(Rect) -> [u32; 4],
         cache: Option<&RenderCache>,
     ) -> Result<u64, PixlError> {
         let shelved = match cache {
             Some(cache) => self.shelve(cache, &step.entries)?,
             None => None,
         };
-        // At most: a path the run holds already adds nothing.
-        let more: usize = step.entries.iter().map(|(_, ink)| ink.words.len()).sum();
+        let mut uploaded = shelved.as_ref().map_or(0, |(_, (_, bytes))| *bytes);
         let bound = WRITES_MAX_BYTES.min(self.session.dev.max_binding) / 4;
-        let words = step.record.len() + 3 + step.entries.len() * PATH_ENTRY_WORDS;
-        let mut run = self.run_on(
-            on,
-            words,
-            area,
-            |of| {
-                matches!(of, RunOf::Paths { head: h, from, .. }
-                if *h == head && match (from, &shelved) {
-                    (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
-                    (PathSource::Table { table, .. }, None) => {
-                        (table.len() + more) as u64 <= bound
-                    }
-                    (PathSource::Shelf(_), None) | (PathSource::Table { .. }, Some(_)) => false,
-                })
-            },
-            || RunOf::Paths {
-                head,
-                base,
-                from: match &shelved {
-                    Some((shelf, _)) => PathSource::Shelf(shelf.clone()),
-                    None => PathSource::Table {
-                        table: Vec::new(),
-                        placed: HashMap::new(),
+        let stride = step.records.len() / step.layers.len().max(1);
+        let mut record = Vec::with_capacity(stride + 3);
+        // Where this layer's entries begin among the step's.
+        let mut next = 0;
+        for (own, layer) in step.records.chunks_exact(stride.max(1)).zip(&step.layers) {
+            let taken = next..next + layer.entries as usize;
+            next = taken.end;
+            let entries = &step.entries[taken.clone()];
+            // At most: a path the run holds already adds nothing.
+            let more: usize = entries.iter().map(|(_, ink)| ink.words.len()).sum();
+            let words = own.len() + 3 + entries.len() * PATH_ENTRY_WORDS;
+            let area = within(layer.area);
+            let from_base = std::mem::replace(&mut base, Base::Nothing);
+            let mut run = self.run_on(
+                on,
+                words,
+                area,
+                |of| {
+                    matches!(of, RunOf::Paths { head: h, from, .. }
+                    if *h == head && match (from, &shelved) {
+                        (PathSource::Shelf(a), Some((b, _))) => Arc::ptr_eq(a, b),
+                        (PathSource::Table { table, .. }, None) => {
+                            (table.len() + more) as u64 <= bound
+                        }
+                        (PathSource::Shelf(_), None)
+                        | (PathSource::Table { .. }, Some(_)) => false,
+                    })
+                },
+                || RunOf::Paths {
+                    head,
+                    base: from_base,
+                    from: match &shelved {
+                        Some((shelf, _)) => PathSource::Shelf(shelf.clone()),
+                        None => PathSource::Table {
+                            table: Vec::new(),
+                            placed: HashMap::new(),
+                        },
                     },
                 },
-            },
-        )?;
-        let mut record = step.record;
-        // The entries fit a word: `run_on` holds a run's words to a binding.
-        let first = (run.tail.len() / PATH_ENTRY_WORDS) as u32;
-        let clips = step.entries.len() as u32 - step.paints;
-        record.extend([first, step.paints, clips]);
-        let (places, uploaded) = match shelved {
-            Some((_, placed)) => placed,
-            None => (Vec::new(), more as u64 * 4),
-        };
-        if let Run {
-            of: RunOf::Paths { from, .. },
-            tail,
-            ..
-        } = &mut run
-        {
-            for (k, (corner, ink)) in step.entries.into_iter().enumerate() {
-                let at = match from {
-                    PathSource::Shelf(_) => places[k],
-                    PathSource::Table { table, placed } => {
-                        let words = &ink.words;
-                        placed
-                            .entry(Arc::as_ptr(words) as usize)
-                            .or_insert_with(|| {
-                                let lists = table.len() as u32;
-                                table.extend_from_slice(&words.lists);
-                                let data = table.len() as u32;
-                                table.extend_from_slice(&words.data);
-                                (words.clone(), [lists, data])
-                            })
-                            .1
-                    }
-                };
-                tail.extend_from_slice(&ink.shape);
-                tail.extend(at);
-                tail.extend(corner);
+            )?;
+            // The entries fit a word: `run_on` holds a run's words to a binding.
+            let first = (run.tail.len() / PATH_ENTRY_WORDS) as u32;
+            record.clear();
+            record.extend_from_slice(own);
+            record.extend([first, layer.paints, layer.entries - layer.paints]);
+            if shelved.is_none() {
+                uploaded += more as u64 * 4;
             }
+            if let Run {
+                of: RunOf::Paths { from, .. },
+                tail,
+                ..
+            } = &mut run
+            {
+                for (k, (corner, ink)) in taken.zip(entries) {
+                    let at = match (&mut *from, &shelved) {
+                        (PathSource::Table { table, placed }, _) => {
+                            let words = &ink.words;
+                            placed
+                                .entry(Arc::as_ptr(words) as usize)
+                                .or_insert_with(|| {
+                                    let lists = table.len() as u32;
+                                    table.extend_from_slice(&words.lists);
+                                    let data = table.len() as u32;
+                                    table.extend_from_slice(&words.data);
+                                    (words.clone(), [lists, data])
+                                })
+                                .1
+                        }
+                        (PathSource::Shelf(_), Some((_, (places, _)))) => places[k],
+                        (PathSource::Shelf(_), None) => {
+                            return Err(PixlError::invariant("gpu", "a run on a shelf not held"));
+                        }
+                    };
+                    tail.extend_from_slice(&ink.shape);
+                    tail.extend(at);
+                    tail.extend(*corner);
+                }
+            }
+            self.join(run, &record, area);
         }
-        self.join(run, &record, area);
         Ok(uploaded)
     }
 

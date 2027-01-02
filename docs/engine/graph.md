@@ -837,6 +837,7 @@ are the one keyframe conversion.
 | `BlendRange` | Image → Plane | `space`, `weights`, `range`: Photoshop's Blend If for one channel of a picture; a clear pixel shows in full | rect |
 | `Boxes` | Image `under` (optional) → Image | `width`, `height`, `boxes`: rounded boxes, borders and drop shadows by formula (below) | rect |
 | `Sprites` | `under` Image?, `pictures` Image… → Image | `width`, `height`, `resampler`, `sprites` (`picture`, `part`, `transform`, `opacity` each) | `under`: rect; pictures: Whole |
+| `Shapes` | Image `under` (optional) → Image | `width`, `height`, `shapes` (`path`, `fill`, `stroke`, `opacity` each): filled and stroked paths as one node (below) | rect |
 | `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
 | `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
 | `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
@@ -903,6 +904,27 @@ order makes over `under`, or over nothing.
   parity. A grey picture on colour has no kernel. A run binds few pictures, so
   sprites that alternate between many take a dispatch at each change past them:
   an atlas (many parts of one picture) takes one.
+
+`Shapes` draws many paths as one node: bit for bit, on the CPU, what a
+`PathLiteral`, a `VectorFill` or `VectorStroke` and a `Composite` (Normal in
+linear light, the shape's `opacity`) of each in order makes over `under`, or on
+clear. A shape's fill is laid first, then its stroke.
+
+- `path`, `fill` and `stroke` are those nodes' fields, refused as they refuse
+  them, under `shapes[i].…`. A `Pattern` paint is refused: it reads a tile.
+- The picture is `width` × `height`, SDR display-referred, and always has an
+  alpha plane; a scene-referred or grey `under` is refused by `inputs`. Lengths
+  follow `RenderRequest::scale` as the vector nodes' do.
+- A shape outside what is asked is left out before it is outlined or named. The
+  CPU bins the layers to rows of 32 pixels and lays each row's in order.
+- On the GPU the node is one run of paths (more only where its records pass a
+  binding). With a cache, each shape's outline is kept under the shape's own
+  digest and its words under that and their tiles (`vector_tiles::Grid::key`):
+  an edit of one shape files one, and a pan or a zoom within an octave files
+  none. A frame with nothing to file looks up the node's list once and its
+  words under one lock.
+- An edit of `/shapes/{i}/opacity`, a knot's point, a solid colour or a stroke's
+  width or opacity is a typed patch, with no JSON of the node.
 
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
 while neither passes 1 and `max(x, y)` above it, so a highlight is never
