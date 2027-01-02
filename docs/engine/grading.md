@@ -128,6 +128,20 @@ a curve ending at `x = 1` clips a linear stage's highlights (documented on
 `Curves`). Stages move between spaces without touching an integer, so pixels
 are quantised **once**, at the output depth.
 
+### One walk for a run of pointwise ops (`grade_run::walk`)
+
+Consecutive ops that read only the pixel they write (LUTs, Primary, Tone
+without a base, white balance, vibrance, the primaries and curves, HSL bands,
+CDL, density, levels, threshold, posterize, gradient map, selective colour,
+add colour, fill, log wheels, channel mixer) run as one walk on the processor:
+each thread takes 256 KB of samples, which its second-level cache holds,
+through every op and that op's sanity check before it touches the next 256 KB.
+The samples, clamp counts and report lines are the ops' one at a time. A
+refusal names the earliest op in the chain that made a bad sample, with its
+first such sample and their count over the whole buffer, whichever chunk found
+it. Cancel is looked at between chunks. A qualifier, a masked group, a
+smoothed op and every op that reads past its pixel ends the run.
+
 ### Log spaces and log wheels
 
 **A log stage** is `Encoded { space: AcesCct |

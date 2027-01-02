@@ -22,10 +22,40 @@ use crate::error::PixlError;
 use crate::par::{self, Threads};
 use crate::request::CheckReport;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// An `f32`'s exponent bits: all set means NaN or ±∞.
 const EXPONENT: u32 = 0x7f80_0000;
+
+/// What the pieces of a fused walk saw after one op: how long looking took,
+/// and the first sample that is not a number (its index in the buffer and its
+/// value) with how many there are.
+#[derive(Clone)]
+pub(crate) struct Pieces {
+    took: Duration,
+    bad: Option<(usize, f32, u64)>,
+}
+
+impl Pieces {
+    /// Nothing looked at yet.
+    pub(crate) const NONE: Pieces = Pieces {
+        took: Duration::ZERO,
+        bad: None,
+    };
+
+    /// With what another thread's pieces saw of the same op. The threads
+    /// looked side by side, so the longest look is the time it took.
+    pub(crate) fn join(&mut self, other: Pieces) {
+        self.took = self.took.max(other.took);
+        self.bad = match (self.bad, other.bad) {
+            (Some(a), Some(b)) => {
+                let first = if a.0 <= b.0 { a } else { b };
+                Some((first.0, first.1, a.2 + b.2))
+            }
+            (a, b) => a.or(b),
+        };
+    }
+}
 
 /// The checks one conversion runs, and what they cost.
 pub(crate) struct Checks {
@@ -68,12 +98,47 @@ impl Checks {
         self.pixels("grade", Some(field), colour, ch, None, size, threads)
     }
 
+    /// Look at `piece`, which starts at sample `first` of its buffer, adding
+    /// what is there to `seen`; `true` when it holds a sample that is not a
+    /// number. For a walk that runs several ops over one chunk at a time and
+    /// says what it saw to [`Self::walked`] afterwards.
+    pub(crate) fn piece(&self, piece: &[f32], first: usize, seen: &mut Pieces) -> bool {
+        if !self.on {
+            return false;
+        }
+        let started = Instant::now();
+        let bad = first_bad(piece.len(), &Threads::Scoped(1), |i| piece[i], not_finite);
+        seen.join(Pieces {
+            took: seen.took + started.elapsed(),
+            bad: bad.map(|(i, n)| (first + i, piece[i], n)),
+        });
+        bad.is_some()
+    }
+
+    /// [`Self::after_op`] from what the pieces of the buffer (`samples` long)
+    /// saw: the same refusal, and the same report.
+    pub(crate) fn walked(
+        &self,
+        field: &str,
+        samples: usize,
+        ch: usize,
+        size: (u32, u32),
+        seen: Pieces,
+    ) -> Result<(), PixlError> {
+        if !self.on {
+            return Ok(());
+        }
+        verdict("grade", Some(field), samples, ch, size, seen.bad)?;
+        self.record("grade", Some(field), samples, seen.took);
+        Ok(())
+    }
+
     /// A GPU node's check (the graph's executor), run on the device after
     /// the node: `samples` it read, `op` none. A failure is raised when the
     /// counters are read (before a readback, and at the render's end).
     pub(crate) fn device(&self, stage: &str, samples: usize, started: Instant) {
         if self.on {
-            self.record(stage, None, samples, started);
+            self.record(stage, None, samples, started.elapsed());
         }
     }
 
@@ -85,12 +150,12 @@ impl Checks {
         }
     }
 
-    fn record(&self, stage: &str, op: Option<&str>, samples: usize, started: Instant) {
+    fn record(&self, stage: &str, op: Option<&str>, samples: usize, took: Duration) {
         let report = CheckReport {
             stage: stage.to_string(),
             op: op.map(str::to_string),
             samples: samples as u64,
-            check_us: started.elapsed().as_micros() as u64,
+            check_us: took.as_micros() as u64,
         };
         match self.list.lock() {
             Ok(mut l) => l.push(report),
@@ -117,30 +182,12 @@ impl Checks {
         let started = Instant::now();
         let pixels = width as usize * height as usize;
         let at = |op: Option<&str>| op.map_or(String::new(), |o| format!("{o}: "));
-        if colour.len() != pixels * ch {
-            return Err(PixlError::invariant(
-                stage,
-                format!(
-                    "{}the buffer holds {} samples, where {width} × {height} × {ch} is {}",
-                    at(op),
-                    colour.len(),
-                    pixels * ch
-                ),
-            ));
-        }
-        if let Some((i, n)) = first_bad(colour.len(), threads, |i| colour[i], not_finite) {
-            return Err(PixlError::invariant(
-                stage,
-                format!(
-                    "{}{} at pixel ({}, {}) channel {}; {n} sample(s) not finite",
-                    at(op),
-                    kind(colour[i]),
-                    (i / ch) % width.max(1) as usize,
-                    (i / ch) / width.max(1) as usize,
-                    i % ch
-                ),
-            ));
-        }
+        // A wrong length is refused before any sample is named.
+        let bad = (colour.len() == pixels * ch)
+            .then(|| first_bad(colour.len(), threads, |i| colour[i], not_finite))
+            .flatten()
+            .map(|(i, n)| (i, colour[i], n));
+        verdict(stage, op, colour.len(), ch, (width, height), bad)?;
         let mut samples = colour.len();
         if let Some(a) = alpha {
             if a.len() != pixels {
@@ -170,7 +217,7 @@ impl Checks {
             }
             samples += a.len();
         }
-        self.record(stage, op, samples, started);
+        self.record(stage, op, samples, started.elapsed());
         Ok(())
     }
 
@@ -184,8 +231,45 @@ impl Checks {
         made.metadata
             .check()
             .map_err(|e| PixlError::invariant("gain map", format!("the map made: {e}")))?;
-        self.record("gain map", None, made.samples.len(), started);
+        self.record("gain map", None, made.samples.len(), started.elapsed());
         Ok(())
+    }
+}
+
+/// The refusal of a colour buffer of `samples` samples: a length that is not
+/// `width × height × ch`, or `bad`, its first sample that is not a number
+/// (index, value) and how many there are.
+fn verdict(
+    stage: &str,
+    op: Option<&str>,
+    samples: usize,
+    ch: usize,
+    (width, height): (u32, u32),
+    bad: Option<(usize, f32, u64)>,
+) -> Result<(), PixlError> {
+    let pixels = width as usize * height as usize;
+    let at = op.map_or(String::new(), |o| format!("{o}: "));
+    if samples != pixels * ch {
+        return Err(PixlError::invariant(
+            stage,
+            format!(
+                "{at}the buffer holds {samples} samples, where {width} × {height} × {ch} is {}",
+                pixels * ch
+            ),
+        ));
+    }
+    match bad {
+        None => Ok(()),
+        Some((i, v, n)) => Err(PixlError::invariant(
+            stage,
+            format!(
+                "{at}{} at pixel ({}, {}) channel {}; {n} sample(s) not finite",
+                kind(v),
+                (i / ch) % width.max(1) as usize,
+                (i / ch) / width.max(1) as usize,
+                i % ch
+            ),
+        )),
     }
 }
 

@@ -2468,7 +2468,8 @@ pub struct CheckReport {
     pub samples: u64,
     /// What the check cost, in **microseconds**: the one µs field in a
     /// report. A check at 24 MP takes a few milliseconds, which `_ms` would
-    /// round away.
+    /// round away. A grade op walked in chunks is checked a chunk at a time:
+    /// this is then the looking of the thread that looked longest.
     pub check_us: u64,
 }
 
