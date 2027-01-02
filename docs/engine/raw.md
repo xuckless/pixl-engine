@@ -33,8 +33,9 @@ inpaint's chroma is summed first over the whole frame in 64-row blocks; Scene's
 `denoise` runs after, on the upright frame, in bands of ~4 MP (at least four
 times its reach) with the reach's rows either side (`denoise::apply_rows`,
 item 56), every band's σ measured first over the whole frame's tiles. Peak memory above the start (`tests/raw_memory.rs`, held under **2 GB
-at 100 MP**): CR3 17 MP Scene 284 MB; ARW 60 MP 920 MB; GFX100S RAF 102 MP
-1490 MB in 4.9 s (opposed + denoise 1670 MB, Develop 908 MB). The frame alone is
+at 100 MP**, on 8 threads, the 16-bit file the test writes included): CR3 17 MP
+Scene 442 MB; ARW 60 MP 1143 MB; GFX100S RAF 102 MP 1872 MB in 4.3 s (opposed +
+denoise 1859 MB, Develop 1828 MB). The frame alone is
 1221 MB of `f32` at 102 MP.
 
 **Side by side** (2027-01-02). One thread takes a band through every step by

@@ -10,8 +10,8 @@
   is made or kept for a part. The same bits as a whole render.
 * **A RAW develop is quicker on many cores.** Each thread takes a band of rows
   through every step by itself, in place of every step being shared out and
-  joined band after band. The same bits; more memory in flight, one band a
-  thread. LibRaw's mosaic is copied out on the caller's threads too.
+  joined band after band. The same bits, at most eight bands in
+  flight. LibRaw's mosaic is copied out on the caller's threads too.
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.
