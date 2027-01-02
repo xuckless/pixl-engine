@@ -475,8 +475,8 @@ impl PartialEq for OpSpec {
 /// A kernel's builds from one source. Code a dispatch never reaches still
 /// costs it: a table too large for the registers sends the rest to memory too.
 /// So what is large and rarely needed is left out of the others, by the
-/// constants `WHOLE` and `BLENDS`, and the words say which a dispatch takes. The picture is
-/// the same by either.
+/// constants `WHOLE`, `BLENDS`, `TEXTURES` and `EFFECTS`, and the words say which
+/// a dispatch takes. The picture is the same by any that takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Build {
     Whole,
@@ -486,6 +486,22 @@ pub(crate) enum Build {
     /// The lean one without the blend formulas: what lies Normal (or Dissolve).
     /// They take the driver most of a layer kernel's compiling.
     Plain,
+    /// A scene's lean one without textures: what its materials state alone.
+    Untextured,
+    /// That one without see-through surfaces, shadows and environments: solid
+    /// meshes and their lights.
+    Bare,
+}
+
+impl Build {
+    /// Made only to be compiled sooner for a first picture: `prepare` leaves
+    /// it, and one of [`OpSpec::stand_ins`] takes its place once there.
+    pub(crate) fn stopgap(self) -> bool {
+        match self {
+            Build::Untextured | Build::Bare => true,
+            Build::Whole | Build::Lean | Build::Plain => false,
+        }
+    }
 }
 
 /// Whether a layer of blend mode `mode` (its place in `BLEND_MODES`) is laid with
@@ -501,7 +517,9 @@ impl OpSpec {
             Template::Stamps => &[Build::Whole, Build::Lean, Build::Plain],
             Template::Composite | Template::Paths => &[Build::Whole, Build::Plain],
             Template::Gather => &[Build::Whole, Build::Lean],
-            Template::Pointwise if std::ptr::eq(self, &SCENE) => &[Build::Whole, Build::Lean],
+            Template::Pointwise if std::ptr::eq(self, &SCENE) => {
+                &[Build::Whole, Build::Lean, Build::Untextured, Build::Bare]
+            }
             Template::Grade
             | Template::Pointwise
             | Template::Separable
@@ -536,11 +554,35 @@ impl OpSpec {
                 }
                 // A run's records say it (`kernels::stamps_build`, `paths_build`).
                 Template::Stamps | Template::Paths => Build::Whole,
-                _ => when(
-                    word("samples") == Some(&0) && word("wide") == Some(&0),
-                    Build::Lean,
-                ),
+                // A scene's: the least that holds all it states it has.
+                _ => {
+                    let has = |name: &str| word(name) != Some(&0);
+                    if has("samples") || has("wide") {
+                        Build::Whole
+                    } else if has("textured") {
+                        Build::Lean
+                    } else if has("effects") {
+                        Build::Untextured
+                    } else {
+                        Build::Bare
+                    }
+                }
             },
+        }
+    }
+
+    /// The builds that run in `build`'s place once one is compiled, the first
+    /// first: each holds all `build` does. Of a scene's alone, whose smaller
+    /// builds are there to be compiled sooner; elsewhere the build asked for is
+    /// the one that runs.
+    pub(crate) fn stand_ins(&self, build: Build) -> &'static [Build] {
+        if !std::ptr::eq(self, &SCENE) {
+            return &[];
+        }
+        match build {
+            Build::Lean | Build::Untextured => &[Build::Lean, Build::Whole],
+            Build::Bare => &[Build::Lean, Build::Whole, Build::Bare, Build::Untextured],
+            Build::Whole | Build::Plain => &[],
         }
     }
 
@@ -2534,9 +2576,12 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("leaves", FieldKind::U32),
         field("rays", FieldKind::U32),
         field("taps", FieldKind::U32),
-        // Whether a picture is read by a filter wider than bilinear: for
-        // `OpSpec::build`.
+        // For `OpSpec::build`: whether a picture is read by a filter wider
+        // than bilinear, whether any material has a texture, and whether any
+        // surface is see-through, shadowed or lit by an environment.
         field("wide", FieldKind::U32),
+        field("textured", FieldKind::U32),
+        field("effects", FieldKind::U32),
         field("card", FieldKind::U32),
         field("records", FieldKind::U32),
         field("ids", FieldKind::U32),
@@ -2812,9 +2857,12 @@ pub(crate) fn grade_module(kernels: u128) -> String {
 /// accessors, its body, then its template's entry points.
 pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
     let mut s = format!(
-        "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n",
+        "const WHOLE: bool = {};\nconst BLENDS: bool = {};\n\
+         const TEXTURES: bool = {};\nconst EFFECTS: bool = {};\n",
         build == Build::Whole,
-        build != Build::Plain
+        build != Build::Plain,
+        !matches!(build, Build::Untextured | Build::Bare),
+        build != Build::Bare
     );
     s.push_str(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
@@ -2823,4 +2871,50 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
     s.push_str(spec.body);
     s.push_str(spec.template.source());
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scene's dispatch takes the least build that holds what its words state,
+    /// and only a build that holds that much stands in for it.
+    #[test]
+    fn a_scenes_words_choose_its_build() {
+        let cases: [(&[&str], Build); 7] = [
+            (&[], Build::Bare),
+            (&["effects"], Build::Untextured),
+            (&["textured"], Build::Lean),
+            (&["textured", "effects"], Build::Lean),
+            (&["wide"], Build::Whole),
+            (&["samples"], Build::Whole),
+            (&["samples", "textured", "effects"], Build::Whole),
+        ];
+        // Each build holds every one before it.
+        let holds = [Build::Bare, Build::Untextured, Build::Lean, Build::Whole];
+        let rank = |b: Build| holds.iter().position(|h| *h == b);
+        for (stated, want) in cases {
+            let words: Vec<u32> = SCENE
+                .template
+                .fields()
+                .iter()
+                .chain(SCENE.fields)
+                .flat_map(|f| {
+                    let word = u32::from(stated.contains(&f.name));
+                    std::iter::repeat_n(word, f.kind.words() as usize)
+                })
+                .collect();
+            assert_eq!(SCENE.build(&words), want, "{stated:?}");
+            let stand_ins = SCENE.stand_ins(want);
+            assert!(
+                stand_ins.iter().all(|&b| rank(b) >= rank(want)),
+                "{stated:?}"
+            );
+        }
+        // What `prepare` leaves is stood in for by what it makes, first.
+        for &build in SCENE.builds().iter().filter(|b| b.stopgap()) {
+            let first = SCENE.stand_ins(build).first();
+            assert!(first.is_some_and(|b| !b.stopgap()), "{build:?}");
+        }
+    }
 }
