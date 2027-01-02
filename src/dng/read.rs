@@ -726,9 +726,11 @@ impl<'a> Dng<'a> {
             };
             let table: Vec<u16> = table.iter().map(|&v| v.min(65535) as u16).collect();
             if let Some(&last) = table.last() {
-                for v in data.to_mut().iter_mut() {
-                    *v = table.get(usize::from(*v)).copied().unwrap_or(last);
-                }
+                crate::par::for_each_run(data.to_mut(), 1, threads, |_, run| {
+                    for v in run {
+                        *v = table.get(usize::from(*v)).copied().unwrap_or(last);
+                    }
+                });
             }
         }
 

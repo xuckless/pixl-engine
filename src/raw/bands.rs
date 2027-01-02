@@ -7,6 +7,11 @@
 //! the decoder's mosaic and the output: a 100 MP Scene develop peaks under
 //! 2 GB where the whole-frame one took 2.65.
 //!
+//! One thread takes a band through every step by itself, the bands taken from
+//! a queue ([`run`]): no step is joined across cores, and a band's samples
+//! stay in one core's caches. A caller that needs the bands one after the
+//! other has [`run_in_order`].
+//!
 //! Every sample is what the whole-frame steps compute, bit for bit:
 //! - scaling and white balance are per photosite;
 //! - a band's demosaic reads `margin` rows beyond it either way (PPG reads 4
@@ -19,6 +24,7 @@
 //! - counts are taken on each band's own rows only.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 use crate::cancel::Cancel;
 use crate::demosaic::{self, Cfa, Layout as CfaLayout};
@@ -28,8 +34,17 @@ use crate::par;
 use crate::raw::sensor::{Area, Layout, Sensor};
 use crate::raw_scene;
 
-/// Rows of the active area per band, before its margins.
-const BAND_ROWS: usize = 256;
+/// Photosites of a band before its margins: its rows are as many as hold them,
+/// within [`BAND_ROWS`], so that a band in flight takes about the same memory
+/// at any width (its mosaic 3 MB, its camera RGB 9 MB).
+const BAND_PHOTOSITES: usize = 3 << 18;
+/// The fewest and most rows of a band. At most 128, so that a 24 MP frame has
+/// more bands than a machine has cores; at least 64, because a band reads (PPG)
+/// 10 rows beyond itself either side, which is then under a quarter of its work
+/// again.
+const BAND_ROWS: (usize, usize) = (64, 128);
+/// Rows of the active area the passes before the bands read at a time.
+const GROUP_ROWS: usize = 256;
 /// darktable's clip level for "inpaint opposed": a photosite at 98.7% of
 /// sensor clip counts as clipped, because a sensor's response bends before
 /// its stated white level.
@@ -212,6 +227,11 @@ impl Plan<'_, '_> {
                 == Some(CfaLayout::XTrans)
     }
 
+    /// The rows of a band of this area ([`BAND_PHOTOSITES`]).
+    fn band_rows(&self) -> usize {
+        (BAND_PHOTOSITES / self.area.width.max(1)).clamp(BAND_ROWS.0, BAND_ROWS.1)
+    }
+
     /// The bands, as rows of the area: `band_rows` each, their edges on the
     /// cell grid for `Rebuild::Cells`, and for Markesteijn one band per row
     /// of its tiles (a tile's samples depend on where it lies, so a band
@@ -347,19 +367,30 @@ pub(crate) fn cell_grid_of(layout: &Layout) -> Option<CellGrid> {
         })
 }
 
-/// What [`run`] hands each band to: `(first output row, rows, pixels)`.
-pub(crate) type Emit<'e> = dyn FnMut(usize, usize, &[f32]) -> Result<(), PixlError> + 'e;
+/// What [`run`] hands each band to, from several threads at once and in no
+/// order: `(first output row, rows, pixels, threads)`, the threads it may use
+/// for itself.
+pub(crate) type Emit<'e> =
+    dyn Fn(usize, usize, &[f32], usize) -> Result<(), PixlError> + Sync + 'e;
+
+/// What [`run_in_order`] hands each band to: `(first output row, rows,
+/// pixels)`.
+pub(crate) type EmitInOrder<'e> = dyn FnMut(usize, usize, &[f32]) -> Result<(), PixlError> + 'e;
 
 /// Run `plan`, handing each band's kept pixels to `emit` as `(first output
-/// row, rows, pixels)` — `rows × keep.width × channels` samples, row after
-/// row. Returns what the mosaic step counted.
+/// row, rows, pixels, threads)` — `rows × keep.width × channels` samples, row
+/// after row. A thread takes a band through every step by itself, at most
+/// `threads` bands at once; where there are fewer bands than threads a band has
+/// its share of them. X-Trans's bands are whole rows of Markesteijn's tiles,
+/// too large to hold several of: they run one at a time on every thread.
+/// Returns what the mosaic step counted.
 pub(crate) fn run(
     plan: &Plan<'_, '_>,
     threads: usize,
     cancel: Cancel,
-    emit: &mut Emit<'_>,
+    emit: &Emit<'_>,
 ) -> Result<Counts, PixlError> {
-    run_with(plan, BAND_ROWS, threads, cancel, emit)
+    run_with(plan, plan.band_rows(), threads, cancel, emit)
 }
 
 /// [`run`] in bands of `band_rows`.
@@ -368,70 +399,138 @@ fn run_with(
     band_rows: usize,
     threads: usize,
     cancel: Cancel,
-    emit: &mut Emit<'_>,
+    emit: &Emit<'_>,
 ) -> Result<Counts, PixlError> {
-    let area = plan.area;
-    let w = area.width;
+    let (bands, opposed) = prepare(plan, band_rows, threads, cancel)?;
+    let at_once = if plan.xtrans() { 1 } else { threads };
+    let done = par::map_shared(
+        &bands,
+        at_once,
+        1,
+        &crate::par::Threads::Scoped(threads as u32),
+        |band, _: &mut (), within| {
+            let within = within.max(threads / bands.len().max(1));
+            run_band(
+                plan,
+                band.clone(),
+                opposed.as_ref(),
+                within,
+                cancel,
+                |y, rows, px| emit(y, rows, px, within),
+            )
+        },
+    );
+    total(opposed.as_ref(), done)
+}
+
+/// [`run`] one band after the other, each on all of `threads`: for a caller
+/// whose `emit` needs the rows in their order.
+pub(crate) fn run_in_order(
+    plan: &Plan<'_, '_>,
+    threads: usize,
+    cancel: Cancel,
+    emit: &mut EmitInOrder<'_>,
+) -> Result<Counts, PixlError> {
+    let (bands, opposed) = prepare(plan, plan.band_rows(), threads, cancel)?;
+    let done = bands.into_iter().map(|band| {
+        run_band(
+            plan,
+            band,
+            opposed.as_ref(),
+            threads,
+            cancel,
+            &mut *emit,
+        )
+    });
+    total(opposed.as_ref(), done)
+}
+
+/// What comes before the first band: the bands, each one step of the token's
+/// progress, and inpaint opposed's chrominance.
+fn prepare(
+    plan: &Plan<'_, '_>,
+    band_rows: usize,
+    threads: usize,
+    cancel: Cancel,
+) -> Result<(Vec<Range<usize>>, Option<Chroma>), PixlError> {
     let opposed = match (plan.step, plan.cfa()) {
         (MosaicStep::Opposed, Some(cfa)) => Some(chroma(plan, cfa, threads, cancel)?),
         _ => None,
     };
-    let mut counts = Counts {
-        at_clip: opposed.as_ref().map_or(0, |o| o.clipped),
-        changed: 0,
-        repaired: 0,
+    let bands = plan.bands(band_rows);
+    cancel.plan(bands.len() as u64);
+    Ok((bands, opposed))
+}
+
+/// The bands' counts added up, or the first error among them.
+fn total(
+    opposed: Option<&Chroma>,
+    bands: impl IntoIterator<Item = Result<Counts, PixlError>>,
+) -> Result<Counts, PixlError> {
+    let mut sum = Counts {
+        at_clip: opposed.map_or(0, |o| o.clipped),
+        ..Counts::default()
     };
+    for band in bands {
+        let band = band?;
+        sum.at_clip += band.at_clip;
+        sum.changed += band.changed;
+        sum.repaired += band.repaired;
+    }
+    Ok(sum)
+}
+
+/// Every step of one band (`band`, rows of the area) on `threads`, its kept
+/// pixels handed to `emit`. Counted done on the token only when it succeeds.
+fn run_band(
+    plan: &Plan<'_, '_>,
+    band: Range<usize>,
+    opposed: Option<&Chroma>,
+    threads: usize,
+    cancel: Cancel,
+    mut emit: impl FnMut(usize, usize, &[f32]) -> Result<(), PixlError>,
+) -> Result<Counts, PixlError> {
+    cancel.check("decode")?;
+    let area = plan.area;
+    let w = area.width;
     let margin = plan.margin();
     let ch = plan.channels();
     let keep = plan.keep;
-    // Each band is one step of the token's progress: all planned before the
-    // first, each counted done when the next band starts, and the last after
-    // the loop on success; a band whose body errors or is cancelled is never
-    // counted done.
-    let bands = plan.bands(band_rows);
-    let n = bands.len();
-    cancel.plan(n as u64);
-    for (i, band) in bands.into_iter().enumerate() {
-        if i > 0 {
-            cancel.step();
-        }
-        cancel.check("decode")?;
-        let (y0, y1) = (band.start, band.end);
-        let s0 = y0.saturating_sub(margin);
-        let s1 = (y1 + margin).min(area.height);
-        let sub = Area {
-            x: area.x,
-            y: area.y + s0,
-            width: w,
-            height: s1 - s0,
-        };
-        let mut mosaic = plan.scaled(sub, plan.scaling, threads);
-        let changed = mosaic_step(
-            plan,
-            &mut mosaic,
-            sub,
-            (y0 - s0)..(y1 - s0),
-            opposed.as_ref(),
-            &mut counts,
-            threads,
-        );
-        counts.changed += changed;
+    let mut counts = Counts::default();
+    let (y0, y1) = (band.start, band.end);
+    let s0 = y0.saturating_sub(margin);
+    let s1 = (y1 + margin).min(area.height);
+    let sub = Area {
+        x: area.x,
+        y: area.y + s0,
+        width: w,
+        height: s1 - s0,
+    };
+    let mut mosaic = plan.scaled(sub, plan.scaling, threads);
+    let changed = mosaic_step(
+        plan,
+        &mut mosaic,
+        sub,
+        (y0 - s0)..(y1 - s0),
+        opposed,
+        &mut counts,
+        threads,
+    );
+    counts.changed = changed;
 
-        match plan.rebuild {
-            Rebuild::Cells { grid } => {
-                let (cx0, cy0, _, _) = grid.cells(area);
-                // The cell rows wholly inside this band, kept.
-                let band_rows = grid.cells(Area {
-                    x: area.x,
-                    y: area.y + y0,
-                    width: area.width,
-                    height: y1 - y0,
-                });
-                let kept = (cy0 + keep.y)..(cy0 + keep.y + keep.height);
-                let rows = band_rows.1.max(kept.start)..(band_rows.1 + band_rows.3).min(kept.end);
-                if rows.is_empty() {
-                    continue;
-                }
+    match plan.rebuild {
+        Rebuild::Cells { grid } => {
+            let (cx0, cy0, _, _) = grid.cells(area);
+            // The cell rows wholly inside this band, kept.
+            let band_rows = grid.cells(Area {
+                x: area.x,
+                y: area.y + y0,
+                width: area.width,
+                height: y1 - y0,
+            });
+            let kept = (cy0 + keep.y)..(cy0 + keep.y + keep.height);
+            let rows = band_rows.1.max(kept.start)..(band_rows.1 + band_rows.3).min(kept.end);
+            if !rows.is_empty() {
                 let out = cell_means(
                     plan,
                     &mosaic,
@@ -443,24 +542,23 @@ fn run_with(
                 );
                 emit(rows.start - kept.start, rows.len(), &out)?;
             }
-            _ => {
-                let rows = y0.max(keep.y)..y1.min(keep.y + keep.height);
-                if rows.is_empty() {
-                    continue;
-                }
+        }
+        _ => {
+            let rows = y0.max(keep.y)..y1.min(keep.y + keep.height);
+            if !rows.is_empty() {
                 // The demosaic gives the band's own rows, as the whole area's
                 // would; the others give the sub-area's rows.
                 let (pixels, first) = match plan.rebuild {
                     Rebuild::Demosaic { to_xyz, bayer } => {
-                        let cfa =
-                            plan.cfa()
-                                .map(|c| c.shifted(area.x, area.y))
-                                .ok_or_else(|| {
-                                    PixlError::decode(
-                                        crate::request::InputFormat::Raw,
-                                        "a demosaic of a frame with no colour filter array",
-                                    )
-                                })?;
+                        let cfa = plan
+                            .cfa()
+                            .map(|c| c.shifted(area.x, area.y))
+                            .ok_or_else(|| {
+                                PixlError::decode(
+                                    crate::request::InputFormat::Raw,
+                                    "a demosaic of a frame with no colour filter array",
+                                )
+                            })?;
                         let (rgb, held) = demosaic::demosaic_rows(
                             &mosaic,
                             w,
@@ -510,9 +608,7 @@ fn run_with(
             }
         }
     }
-    if n > 0 {
-        cancel.step();
-    }
+    cancel.step();
     Ok(counts)
 }
 
@@ -892,7 +988,7 @@ fn chroma(
     let mut total = [0.0f64; 3];
     let mut count = [0u64; 3];
     // Groups of whole blocks.
-    let group = BAND_ROWS.div_ceil(BLOCK_ROWS) * BLOCK_ROWS;
+    let group = GROUP_ROWS.div_ceil(BLOCK_ROWS) * BLOCK_ROWS;
     for g0 in (0..h).step_by(group) {
         cancel.check("decode")?;
         let g1 = (g0 + group).min(h);
@@ -1065,7 +1161,7 @@ pub(crate) fn diffused(
     let mut trust = vec![0f32; bw * bh];
     let mut any = false;
     // Groups of whole block rows, read as the bands read the mosaic.
-    let group = BAND_ROWS.div_ceil(k).max(1);
+    let group = GROUP_ROWS.div_ceil(k).max(1);
     for g0 in (0..bh).step_by(group) {
         cancel.check("decode")?;
         let g1 = (g0 + group).min(bh);
@@ -1349,64 +1445,68 @@ impl Oriented {
         }
     }
 
+    /// The frame open to be filled, by several threads at once.
+    pub(crate) fn placing(&mut self) -> Placing<'_> {
+        let line = self.size().0 * self.unit;
+        Placing {
+            orientation: self.orientation,
+            w: self.w,
+            h: self.h,
+            unit: self.unit,
+            lines: self
+                .data
+                .chunks_mut(line.max(1))
+                .map(Mutex::new)
+                .collect(),
+        }
+    }
+}
+
+/// An [`Oriented`] frame being filled: each of its rows under a lock of its
+/// own, held only while a band's part of it is copied in. Bands do not overlap,
+/// but a turned band is a run of columns of every row.
+pub(crate) struct Placing<'a> {
+    orientation: Orientation,
+    w: usize,
+    h: usize,
+    unit: usize,
+    lines: Vec<Mutex<&'a mut [u8]>>,
+}
+
+impl Placing<'_> {
     /// Place rows `y0..y0 + rows` of the unturned frame (`band`, `rows × w`
     /// pixels of `unit` bytes).
-    pub(crate) fn place(&mut self, y0: usize, rows: usize, band: &[u8], threads: usize) {
+    pub(crate) fn place(&self, y0: usize, rows: usize, band: &[u8], threads: usize) {
         let (w, h, unit, o) = (self.w, self.h, self.unit, self.orientation);
-        let (ow, _) = self.size();
-        let line = ow * unit;
-        let copy = |dst: &mut [u8], dx: usize, dy: usize| {
-            let (sx, sy) = o.source_of(dx, dy, w, h);
-            let at = ((sy - y0) * w + sx) * unit;
-            dst[dx * unit..(dx + 1) * unit].copy_from_slice(&band[at..at + unit]);
+        let all = 0..self.lines.len();
+        let across = 0..if o.swaps_axes() { h } else { w };
+        // The destination's rows and columns the band fills.
+        let (ys, xs) = match o {
+            Orientation::Normal | Orientation::FlipHorizontal => (y0..y0 + rows, across),
+            Orientation::Rotate180 | Orientation::FlipVertical => (h - y0 - rows..h - y0, across),
+            Orientation::Transpose | Orientation::Rotate270 => (all, y0..y0 + rows),
+            _ => (all, h - y0 - rows..h - y0),
         };
-        match o {
-            Orientation::Normal => {
-                self.data[y0 * line..(y0 + rows) * line].copy_from_slice(band);
-            }
-            Orientation::FlipHorizontal | Orientation::Rotate180 | Orientation::FlipVertical => {
-                // Whole destination rows.
-                let d0 = if o == Orientation::FlipHorizontal {
-                    y0
-                } else {
-                    h - y0 - rows
-                };
-                let dst = &mut self.data[d0 * line..(d0 + rows) * line];
-                par::for_each_run_min(
-                    dst,
-                    line,
-                    par::min_rows(ow),
-                    &crate::par::Threads::Scoped(threads as u32),
-                    |first, run| {
-                        for (j, out) in run.chunks_exact_mut(line).enumerate() {
-                            for dx in 0..ow {
-                                copy(out, dx, d0 + first + j);
-                            }
-                        }
-                    },
-                );
-            }
-            _ => {
-                // A run of destination columns in every destination row.
-                let c0 = match o {
-                    Orientation::Transpose | Orientation::Rotate270 => y0,
-                    _ => h - y0 - rows,
-                };
-                par::for_each_run_min(
-                    &mut self.data,
-                    line,
-                    par::min_rows(rows),
-                    &crate::par::Threads::Scoped(threads as u32),
-                    |first, run| {
-                        for (j, out) in run.chunks_exact_mut(line).enumerate() {
-                            for dx in c0..c0 + rows {
-                                copy(out, dx, first + j);
-                            }
-                        }
-                    },
-                );
-            }
-        }
+        par::map_ranges_min(
+            ys.len(),
+            par::min_rows(xs.len()),
+            &crate::par::Threads::Scoped(threads as u32),
+            |first, n| {
+                for dy in ys.start + first..ys.start + first + n {
+                    let mut dst = self.lines[dy].lock().unwrap_or_else(|e| e.into_inner());
+                    if o == Orientation::Normal {
+                        let line = w * unit;
+                        dst.copy_from_slice(&band[(dy - y0) * line..(dy - y0 + 1) * line]);
+                        continue;
+                    }
+                    for dx in xs.clone() {
+                        let (sx, sy) = o.source_of(dx, dy, w, h);
+                        let at = ((sy - y0) * w + sx) * unit;
+                        dst[dx * unit..(dx + 1) * unit].copy_from_slice(&band[at..at + unit]);
+                    }
+                }
+            },
+        );
     }
 }
 
@@ -1453,21 +1553,16 @@ mod tests {
         }
     }
 
-    /// Everything `run_with` emits, in order, and its counts.
+    /// Everything `run_with` emits, in the rows' order, and its counts.
     fn collect(plan: &Plan<'_, '_>, band_rows: usize, threads: usize) -> (Vec<f32>, Counts) {
-        let mut all = Vec::new();
-        let counts = run_with(
-            plan,
-            band_rows,
-            threads,
-            Cancel::of(None),
-            &mut |_, _, px| {
-                all.extend_from_slice(px);
-                Ok(())
-            },
-        )
+        let all = Mutex::new(std::collections::BTreeMap::new());
+        let counts = run_with(plan, band_rows, threads, Cancel::of(None), &|y, _, px, _| {
+            all.lock().unwrap().insert(y, px.to_vec());
+            Ok(())
+        })
         .unwrap();
-        (all, counts)
+        let all: Vec<Vec<f32>> = all.into_inner().unwrap().into_values().collect();
+        (all.concat(), counts)
     }
 
     #[test]
@@ -1508,18 +1603,19 @@ mod tests {
         assert!(bands > 1);
         for threads in [1, 4] {
             let token = CancelToken::new();
-            let mut counted = Vec::new();
-            let mut seen = Vec::new();
+            let counted = Mutex::new(std::collections::BTreeMap::new());
+            let seen = Mutex::new(Vec::new());
             run_with(
                 &plan,
                 12,
                 threads,
                 Cancel::of(Some(&token)),
-                &mut |_, _, px| {
+                &|y, _, px, _| {
+                    let mut seen = seen.lock().unwrap();
                     let p = token.progress();
                     assert_eq!(p.total, bands, "every band planned before the first");
                     seen.push(p.done);
-                    counted.extend_from_slice(px);
+                    counted.lock().unwrap().insert(y, px.to_vec());
                     Ok(())
                 },
             )
@@ -1531,7 +1627,10 @@ mod tests {
                     total: bands
                 }
             );
+            let seen = seen.into_inner().unwrap();
             assert!(seen.windows(2).all(|d| d[0] <= d[1]));
+            let counted: Vec<Vec<f32>> = counted.into_inner().unwrap().into_values().collect();
+            let counted = counted.concat();
             let (bare, _) = collect(&plan, 12, threads);
             assert_eq!(counted.len(), bare.len());
             assert!(
@@ -1548,13 +1647,13 @@ mod tests {
             12,
             2,
             Cancel::of(Some(&token)).quiet(),
-            &mut |_, _, _| Ok(()),
+            &|_, _, _, _| Ok(()),
         )
         .unwrap();
         assert_eq!(token.progress(), Progress { done: 0, total: 0 });
         // A cancel during a band stops the run at the next band.
         let token = CancelToken::new();
-        let err = run_with(&plan, 12, 2, Cancel::of(Some(&token)), &mut |_, _, _| {
+        let err = run_with(&plan, 12, 2, Cancel::of(Some(&token)), &|_, _, _, _| {
             token.cancel();
             Ok(())
         })
@@ -1647,6 +1746,85 @@ mod tests {
                         a.at_clip > 0 && a.changed > 0 && a.repaired > 0,
                         "{step:?}: something clipped and something repaired"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bands_side_by_side_give_the_same_bits_at_any_threads_and_height() {
+        let (w, h) = (96usize, 1100usize);
+        // Texture, a clipped patch, and hot photosites down one column.
+        let values: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if (300..360).contains(&y) && (20..50).contains(&x) {
+                    1.2
+                } else if x == 70 && y.is_multiple_of(11) {
+                    2.0
+                } else {
+                    0.4 + 0.3 * ((x as f32 * 0.31).sin() * (y as f32 * 0.17).cos())
+                }
+            })
+            .collect();
+        let to_xyz = [[0.5, 0.3, 0.2], [0.25, 0.65, 0.1], [0.02, 0.1, 0.88]];
+        let bayer = Cfa::with_letters(2, 2, vec![1, 0, 2, 1], *b"RGBE").unwrap();
+        let xtrans = Cfa::with_letters(6, 6, XTRANS.to_vec(), *b"RGBE").unwrap();
+        let area = Area {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        let keep = Area {
+            x: 3,
+            y: 5,
+            width: 85,
+            height: 1081,
+        };
+        for cfa in [bayer, xtrans] {
+            let s = sensor(w, h, cfa, values.clone());
+            let plan = Plan {
+                sensor: &s,
+                area,
+                keep,
+                scaling: true,
+                multipliers: Some(vec![1.9, 1.0, 1.4]),
+                step: MosaicStep::Opposed,
+                rebuild: Rebuild::Demosaic {
+                    to_xyz,
+                    bayer: demosaic::Bayer::Ppg,
+                },
+                mosaic: None,
+            };
+            for o in [Orientation::Normal, Orientation::from_exif(6).unwrap()] {
+                let developed = |band_rows: usize, threads: usize| {
+                    let mut out = Oriented::new(keep.width, keep.height, 12, o);
+                    let placing = out.placing();
+                    let counts = run_with(
+                        &plan,
+                        band_rows,
+                        threads,
+                        Cancel::of(None),
+                        &|y, rows, px, within| {
+                            let bytes: Vec<u8> = px.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                            placing.place(y, rows, &bytes, within);
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                    drop(placing);
+                    (out.data, (counts.at_clip, counts.changed, counts.repaired))
+                };
+                let whole = developed(2000, 1);
+                assert!(whole.1.0 > 0 && whole.1.1 > 0 && whole.1.2 > 0);
+                for threads in [1, 3, 8] {
+                    for band_rows in [12, 64, 300] {
+                        assert!(
+                            developed(band_rows, threads) == whole,
+                            "{o:?} {threads} {band_rows}"
+                        );
+                    }
                 }
             }
         }
@@ -1905,7 +2083,8 @@ mod tests {
             let mut out = Oriented::new(w, h, unit, o);
             assert_eq!(out.size(), (ow, oh));
             for (y0, rows) in [(0, 3), (3, 1), (4, 6), (10, 1)] {
-                out.place(y0, rows, &frame[y0 * w * unit..(y0 + rows) * w * unit], 3);
+                let band = &frame[y0 * w * unit..(y0 + rows) * w * unit];
+                out.placing().place(y0, rows, band, 3);
             }
             assert_eq!(out.data, want, "orientation {e}");
         }

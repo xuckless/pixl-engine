@@ -758,7 +758,7 @@ fn decode(e: f32) -> f32 {
 const BAND_CORES: usize = 4;
 
 /// The area's mosaic after the band steps, rows `y..y + n` (`w` samples
-/// each), as `bands::run` makes them; each band asks for the rows its
+/// each), as `bands::run_in_order` makes them; each band asks for the rows its
 /// windows read.
 pub(crate) type MosaicRows<'a> = dyn FnMut(usize, usize) -> Result<Vec<f32>, PixlError> + 'a;
 

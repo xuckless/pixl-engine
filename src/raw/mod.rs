@@ -189,7 +189,7 @@ pub(crate) fn decode_sensor(
     let exif = Captured::from_handle(&handle).blob(&info);
     unpack(&mut handle, cancel)?;
     cancel.check("decode")?;
-    let sensor = Sensor::from_libraw(&handle, data, true)?.into_owned();
+    let sensor = Sensor::from_libraw(&handle, data, true)?.into_owned(threads);
     Ok(DecodedSensor {
         sensor,
         exif,

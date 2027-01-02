@@ -328,13 +328,21 @@ impl Sensor<'_> {
 
     /// This sensor holding its own samples (a copy of LibRaw's buffer), so
     /// it outlives the reader's handle: the graph's `Mosaic` value.
-    pub(crate) fn into_owned(self) -> Sensor<'static> {
+    pub(crate) fn into_owned(self, threads: usize) -> Sensor<'static> {
         Sensor {
             width: self.width,
             height: self.height,
             samples: Samples {
                 data: match self.samples.data {
-                    SampleData::U16(d) => SampleData::U16(Cow::Owned(d.into_owned())),
+                    SampleData::U16(Cow::Owned(d)) => SampleData::U16(Cow::Owned(d)),
+                    // The decoder's whole mosaic, copied on `threads`.
+                    SampleData::U16(Cow::Borrowed(d)) => {
+                        let mut copy = vec![0u16; d.len()];
+                        crate::par::for_each_run(&mut copy, 1, threads, |first, run| {
+                            run.copy_from_slice(&d[first..first + run.len()]);
+                        });
+                        SampleData::U16(Cow::Owned(copy))
+                    }
                     SampleData::F32(d) => SampleData::F32(d),
                 },
                 per_pixel: self.samples.per_pixel,

@@ -185,7 +185,7 @@ fn plane(sensor: &Sensor<'_>, threads: usize) -> Result<Plane, PixlError> {
         mosaic: None,
     };
     let mut mosaic = Vec::with_capacity(area.width * area.height);
-    bands::run(&steps, threads, Cancel::NONE, &mut |_, _, px| {
+    bands::run_in_order(&steps, threads, Cancel::NONE, &mut |_, _, px| {
         mosaic.extend_from_slice(px);
         Ok(())
     })?;
@@ -575,7 +575,7 @@ fn is_scene(out: &Path, id: &str, path: &str, family: &str) {
     }
     drop(rgb);
     let mut mine = bands::Oriented::new(cw, ch, 12, orientation);
-    mine.place(0, ch, &frame, THREADS);
+    mine.placing().place(0, ch, &frame, THREADS);
     drop(frame);
     let (ow, oh) = mine.size();
 

@@ -264,7 +264,8 @@ pub(crate) fn develop(
     // longer the camera's values through the matrix (an integer sum, so the
     // same at any thread count).
     let clipped = std::sync::atomic::AtomicU64::new(0);
-    bands::run(&plan, threads, cancel, &mut |y, rows, px| {
+    let placing = out.placing();
+    bands::run(&plan, threads, cancel, &|y, rows, px, threads| {
         let mut bytes = vec![0u8; rows * keep.width * out_channels * 2];
         par::for_each_run(&mut bytes, 2 * out_channels, threads, |first, run| {
             let mut changed = 0u64;
@@ -292,10 +293,11 @@ pub(crate) fn develop(
             }
             clipped.fetch_add(changed, std::sync::atomic::Ordering::Relaxed);
         });
-        out.place(y, rows, &bytes, threads);
+        placing.place(y, rows, &bytes, threads);
         Ok(())
     })?;
     cancel.check("decode")?;
+    drop(placing);
     let (width, height) = out.size();
 
     // A frame in sRGB primaries says so; camera RGB and a bare mosaic state

@@ -22,7 +22,7 @@ DNG's row and column deltas, white, active area and default crop, matrices,
 as-shot neutral). 
 
 **In bands** (`src/raw/bands.rs`, item 55). Develop and Scene never
-hold a second full frame: `bands::run` takes the area in bands of 256 rows, each
+hold a second full frame: `bands::run` takes the area in bands of rows, each
 read with the rows its rebuild reaches (PPG 8, neighbour mean 4,
 `InpaintOpposed` 2 more), scaled, balanced and stepped on the mosaic, rebuilt,
 finished per pixel and written straight to its upright place
@@ -36,6 +36,24 @@ item 56), every band's σ measured first over the whole frame's tiles. Peak memo
 at 100 MP**): CR3 17 MP Scene 284 MB; ARW 60 MP 920 MB; GFX100S RAF 102 MP
 1490 MB in 4.9 s (opposed + denoise 1670 MB, Develop 908 MB). The frame alone is
 1221 MB of `f32` at 102 MP.
+
+**Side by side** (2027-01-02). One thread takes a band through every step by
+itself and the threads take the bands from a queue: nothing is joined between
+the steps, and a band's samples stay in one core's caches. A band holds
+786,432 photosites, as 64 to 128 rows (128 up to 6144 wide, 67 at 11648): a
+24 MP frame then has more bands than a machine has cores, and PPG's 10 rows of
+context either side stay under a quarter of the work again. At most `threads`
+bands are in flight, each with its own mosaic, camera RGB and finished rows, so
+the peak above the frame grows with the threads (the peaks above were measured
+before the bands ran side by side). Where there are fewer bands
+than threads, a band has its share of them. X-Trans's bands are whole rows of
+Markesteijn's 512-row tiles and run one at a time on every thread, as do the
+passes of the learned demosaic and the pool export, which need the rows in
+order (`bands::run_in_order`). Each band writes its own part of the upright
+frame, turned or not, a row locked only while it is copied into
+(`bands::Placing`). The samples and counts are the same at any thread count
+and band height. LibRaw's mosaic is also copied out of the decoder, and a DNG's
+LinearizationTable applied, on the caller's threads.
 
 The defect repair covers a band's margin rows too, wherever their
 neighbours are held, and counts only the band's own (2026-12-22; before, a

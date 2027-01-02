@@ -13,6 +13,8 @@
 //!
 //! [`RawMode::Scene`]: crate::request::RawMode::Scene
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::cancel::Cancel;
 use crate::color::grade::Denoise;
 use crate::color::grade_run::{temperature_tint, white_xyz};
@@ -697,10 +699,11 @@ pub(crate) fn develop(
     let (width, height) = (keep.width, keep.height);
     let mut out = bands::Oriented::new(width, height, 12, orientation);
     let m = scene.to_working;
-    let mut changes_after = 0u64;
-    // Each band's camera RGB, finished: the clip after the demosaic, then
-    // camera → the working space, placed upright.
-    let mut finish = |y: usize, rows: usize, px: &[f32]| -> Result<(), PixlError> {
+    let changes_after = AtomicU64::new(0);
+    let placing = out.placing();
+    // Each band's camera RGB, finished on the band's threads: the clip after
+    // the demosaic, then camera → the working space, placed upright.
+    let finish = |y: usize, rows: usize, px: &[f32], threads: usize| -> Result<(), PixlError> {
         let mut bytes = vec![0u8; px.len() * 4];
         let counted = par::map_runs(&mut bytes, 12, threads, |first, run| {
             let mut n = 0u64;
@@ -743,12 +746,12 @@ pub(crate) fn develop(
             }
             n
         });
-        changes_after += counted.into_iter().sum::<u64>();
-        out.place(y, rows, &bytes, threads);
+        changes_after.fetch_add(counted.into_iter().sum(), Ordering::Relaxed);
+        placing.place(y, rows, &bytes, threads);
         Ok(())
     };
     let (counts, model_report) = match learned {
-        None => (bands::run(&plan, threads, cancel, &mut finish)?, None),
+        None => (bands::run(&plan, threads, cancel, &finish)?, None),
         Some(dm) => {
             let (counts, report) = learned_demosaic(
                 dm,
@@ -758,12 +761,13 @@ pub(crate) fn develop(
                 threads,
                 cancel,
                 sessions,
-                &mut finish,
+                &finish,
             )?;
             (counts, Some(report))
         }
     };
     cancel.check("decode")?;
+    drop(placing);
     let (ow, oh) = out.size();
 
     // ── noise reduction, variance-stabilised ────────────────────────────────
@@ -804,7 +808,7 @@ pub(crate) fn develop(
     let camera_planes = scene.camera_planes();
     let report = RawReport {
         clipped_photosites: counts.at_clip,
-        highlight_changes: counts.changed + changes_after,
+        highlight_changes: counts.changed + changes_after.into_inner(),
         defective_photosites: counts.repaired,
         denoise: denoise_report,
         mosaic_denoise: mosaic_report,
@@ -832,7 +836,7 @@ pub(crate) fn develop(
 /// A path's file name, for a report.
 /// The learned demosaic ([`crate::raw::demosaic_model`]) in place of
 /// `plan`'s classic one, each band's camera RGB handed to `finish` as
-/// [`bands::run`] hands it. A first pass of the band steps over the area
+/// [`bands::run_in_order`] hands it. A first pass of the band steps over the area
 /// (`Rebuild::AsIs`, the same arithmetic) finds `k` (the largest sample,
 /// held to `1..=4`; under `MosaicEncoding::Curve` there is none, and the cap
 /// is the curve's peak), keeps one bit a photosite (above the cap or not)
@@ -854,7 +858,7 @@ pub(crate) fn learned_demosaic(
     threads: usize,
     cancel: Cancel,
     sessions: crate::ai::session::Sessions<'_>,
-    finish: &mut bands::Emit<'_>,
+    finish: &bands::Emit<'_>,
 ) -> Result<
     (
         bands::Counts,
@@ -913,7 +917,7 @@ pub(crate) fn learned_demosaic(
     // The learned develop's progress is the model's windows alone
     // (`plan_rows` below): this first pass, and the band runs around the
     // model, count nothing.
-    let counts = bands::run(&steps, threads, cancel.quiet(), &mut |y, rows, px| {
+    let counts = bands::run_in_order(&steps, threads, cancel.quiet(), &mut |y, rows, px| {
         for k in 0..rows {
             above_cap.mark_row(y + k, &px[k * w..(k + 1) * w]);
         }
@@ -967,7 +971,7 @@ pub(crate) fn learned_demosaic(
         let mut rows = Vec::with_capacity(w * n);
         // Inside a band of the model's, which counts its windows: these
         // bands count nothing of their own.
-        bands::run(&part, threads, cancel.quiet(), &mut |_, _, px| {
+        bands::run_in_order(&part, threads, cancel.quiet(), &mut |_, _, px| {
             rows.extend_from_slice(px);
             Ok(())
         })?;
@@ -1027,7 +1031,7 @@ pub(crate) fn learned_demosaic(
                 }
             }
         }
-        finish(y, rows, &px)
+        finish(y, rows, &px, threads)
     };
     if above_scale_cap_pixels > 0 {
         // The classic develop of the rows made: the same plan, kept to
@@ -1047,7 +1051,7 @@ pub(crate) fn learned_demosaic(
             mosaic: plan.mosaic,
         };
         // Inside the model's bands, which count the steps: quiet.
-        bands::run(&kept, threads, cancel.quiet(), &mut |y, rows, px| {
+        bands::run_in_order(&kept, threads, cancel.quiet(), &mut |y, rows, px| {
             band(made.start + y, rows, Some(px))
         })?;
     } else {
