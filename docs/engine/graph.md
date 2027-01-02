@@ -850,9 +850,18 @@ are the one keyframe conversion.
 `SvgFilter` (`source` Image, `image…` Image → Image) is one SVG `<filter>`:
 `region` and `steps` (a primitive, its subregion and its space each), lengths in
 canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
-`0..=1`, so nothing past sRGB's range passes through it. It reads and makes its
-whole region (extent and reach), so a region render is the full render cut.
-Region pixels × steps at most 2²⁹. It is the CPU's: no GPU kernel.
+`0..=1`, so nothing past sRGB's range passes through it. Its extent and reach
+are its whole region. On the CPU a step computes only what its readers and the
+asked rectangle read of it, each sample as the whole region's has it, so a
+region render is the full render cut; flood, offset, blend, composite, merge,
+colour matrix and transfer work a row at a time, and the Gaussian (`⌈3σ⌉` taps,
+an axis after the other) leaves out the taps that only read clear. Region pixels
+× steps at most 2²⁹. On the GPU it has a pass a primitive (`svg_filter`) when
+every primitive is one of `feFlood`, `feOffset`, `feGaussianBlur`,
+`feColorMatrix`, `feComponentTransfer`, `feBlend`, `feComposite` and `feMerge`
+(so a drop shadow too); with `feMorphology`, `feTile`, `feImage`,
+`feDisplacementMap`, `feConvolveMatrix`, `feTurbulence` or lighting the node is
+the CPU's.
 
 `Boxes` draws `boxes` in order on a `width` × `height` canvas, over `under` cut
 to it (clear without one). A box is `rect` (`[x, y, width, height]`), `radii`
@@ -1603,6 +1612,7 @@ case of theirs has run.
 | MaskRect, MaskPolygon | `polygon` (`rasterise_pixels` per pixel: 16 sub-scanlines, the winding at the pixel's edge, its crossings in order, `add_span`'s formulas; refused when edges × (1 + the most one line crosses) passes 2²²) | Spatial |
 | VectorFill, VectorStroke, PaintFill, LinearGradientFill, RadialGradientFill | `vector` (the document rasteriser in f32; a path as the per-tile lists the CPU reads, see "Vector paths by tile"; a stroke's dashes cut and widths by arc length; a pattern's texel rows and columns from the CPU's own function; a coverage-driven fill always carries an alpha plane, where the CPU drops one that is all 1) | Spatial |
 | PlaneBlur | `gaussian` (separable) | Spatial |
+| SvgFilter | `svg_filter`, a dispatch a primitive on the region's premultiplied RGBA (a blur of both axes two; an input in another space moved first), buffers used again after their last reader. Blends are `blend.wgsl`'s formulas. `feMorphology`, `feTile`, `feImage`, `feDisplacementMap`, `feConvolveMatrix`, `feTurbulence` and lighting are `None` | Spatial |
 | PlaneFeather | `feather` (3× box each way in the CPU's fixed point, by running sums: down, a thread to a run of `max(2r + 1, 64)` samples of a column; across, a group to a run of a row, `2r + 1` rounded up to a multiple of 256, summed 256 samples at a time by prefix in workgroup memory, so its threads read neighbours and not 256 rows) | Exact |
 | Place (identity: `cut`), Liquify, WarpGrid, Framing (its orientation, and a crop alone: `turn`) | `place`, `liquify`, `warp_grid`, `framing` on Gather, sampler `Kernel` | Warp |
 | Retouch | clone, red eye and pet eye: `retouch` over the step's own pixels (their coverage from the CPU's rasteriser), laid back by `lay`. Heal, Patch, Move, Fill, Remove and any step with a refine are the CPU's own code over what the step reads, on the caller's threads (`Step::Host`: those pixels read back, the changed ones uploaded, one wait a step): a membrane solved in f64 and a patch search a rounding would send elsewhere | Pointwise; Exact for a host step |

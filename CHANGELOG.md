@@ -4,6 +4,10 @@
 
 ### New
 
+* **SVG filters are quicker, and run on the GPU.** On the CPU a blur, offset,
+  flood, blend, composite, merge or colour matrix works a row at a time, only on
+  what is read, with the same bits. A filter of those and component transfers has
+  a GPU kernel.
 * **A window of its own.** `GpuView` owns a host's view in the window's pixels:
   each frame only what a scroll or an edit changed is rendered and written, a
   scroll shifting the rest inside the card, and no float picture of the window

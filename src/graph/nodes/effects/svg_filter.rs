@@ -8,8 +8,9 @@
 //!
 //! Every rectangle, length and position is in canvas pixels. A pixel is inside
 //! a step's rectangle where its centre is; outside it a step is transparent
-//! black. The node computes its whole region whatever part is asked, so a
-//! region render is the full render cut.
+//! black. A step computes what its readers and the asked rectangle read of it
+//! (the last step, the asked part of the region), each sample as the whole
+//! region's has it, so a region render is the full render cut.
 
 use std::borrow::Cow;
 
@@ -456,7 +457,7 @@ pub(crate) fn pixels([x, y, w, h]: [f32; 4]) -> Rect {
 
 impl SvgFilter {
     /// The node's extent.
-    fn whole(&self) -> Rect {
+    pub(crate) fn whole(&self) -> Rect {
         let [x, y, w, h] = self.region.map(f64::from);
         Rect::around(x, y, x + w, y + h)
     }
@@ -497,24 +498,58 @@ impl Grid<'_> {
         out
     }
 
+    /// A buffer of the region, clear but for the rows of `area` (inside the
+    /// region), which `f` paints: each row's canvas `y` and its pixels in
+    /// `area`.
+    fn rows(&self, area: Rect, f: impl Fn(i64, &mut [Px]) + Sync) -> Vec<Px> {
+        let (rect, cancel) = (self.rect, self.cancel);
+        let w = rect.width as usize;
+        let mut out = vec![[0.0f32; 4]; rect.pixels()];
+        if !area.is_empty() {
+            let (left, across) = ((area.x - rect.x) as usize, area.width as usize);
+            let held = &mut out[(area.y - rect.y) as usize * w..][..area.height as usize * w];
+            par::for_each_run_min(held, w, par::min_rows(w * 4), self.threads, |y0, rows| {
+                for (r, row) in rows.chunks_exact_mut(w).enumerate() {
+                    if cancel.requested() {
+                        return;
+                    }
+                    f(area.y + (y0 + r) as i64, &mut row[left..][..across]);
+                }
+            });
+        }
+        out
+    }
+
+    /// The pixels of `buf` in row `y` of `area`.
+    fn line<'b>(&self, buf: &'b [Px], y: i64, area: Rect) -> &'b [Px] {
+        let r = self.rect;
+        let at = (y - r.y) as usize * r.width as usize + (area.x - r.x) as usize;
+        &buf[at..][..area.width as usize]
+    }
+
+    /// The whole row `y` of `buf`, if the region has it.
+    fn row<'b>(&self, buf: &'b [Px], y: i64) -> Option<&'b [Px]> {
+        let r = self.rect;
+        let w = r.width as usize;
+        (y >= r.y && y < r.bottom()).then(|| &buf[(y - r.y) as usize * w..][..w])
+    }
+
+    /// `f` of every pixel of `buf` in `area`.
+    fn map(&self, area: Rect, buf: &[Px], f: impl Fn(Px) -> Px + Sync) -> Vec<Px> {
+        self.rows(area, |y, row| {
+            for (out, px) in row.iter_mut().zip(self.line(buf, y, area)) {
+                *out = f(*px);
+            }
+        })
+    }
+
     /// The pixel of `buf` (which covers the region) at canvas `(x, y)`,
     /// read as `edge` says past `bounds`.
     pub fn tap(&self, buf: &[Px], x: i64, y: i64, bounds: Rect, edge: EdgeMode) -> Px {
-        let along = |v: i64, lo: i64, n: u32| -> Option<i64> {
-            let n = i64::from(n);
-            if n == 0 {
-                return None;
-            }
-            match edge {
-                EdgeMode::Duplicate => Some(v.clamp(lo, lo + n - 1)),
-                EdgeMode::Wrap => Some(lo + (v - lo).rem_euclid(n)),
-                EdgeMode::None => (v >= lo && v < lo + n).then_some(v),
-            }
-        };
         let r = self.rect;
         match (
-            along(x, bounds.x, bounds.width),
-            along(y, bounds.y, bounds.height),
+            along(x, bounds.x, bounds.width, edge),
+            along(y, bounds.y, bounds.height, edge),
         ) {
             (Some(x), Some(y)) if x >= r.x && x < r.right() && y >= r.y && y < r.bottom() => {
                 buf[(y - r.y) as usize * r.width as usize + (x - r.x) as usize]
@@ -540,13 +575,30 @@ impl Grid<'_> {
         if u == 0.0 && v == 0.0 {
             return at(0, 0);
         }
-        let (c00, c10, c01, c11) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
-        std::array::from_fn(|k| {
-            let top = c00[k] + (c10[k] - c00[k]) * u;
-            let bottom = c01[k] + (c11[k] - c01[k]) * u;
-            top + (bottom - top) * v
-        })
+        bilinear([at(0, 0), at(1, 0), at(0, 1), at(1, 1)], u, v)
     }
+}
+
+/// Where a tap at `v` reads along an axis of `n` pixels from `lo`.
+fn along(v: i64, lo: i64, n: u32, edge: EdgeMode) -> Option<i64> {
+    let n = i64::from(n);
+    if n == 0 {
+        return None;
+    }
+    match edge {
+        EdgeMode::Duplicate => Some(v.clamp(lo, lo + n - 1)),
+        EdgeMode::Wrap => Some(lo + (v - lo).rem_euclid(n)),
+        EdgeMode::None => (v >= lo && v < lo + n).then_some(v),
+    }
+}
+
+/// The four pixels about a point `(u, v)` past the first.
+fn bilinear([c00, c10, c01, c11]: [Px; 4], u: f32, v: f32) -> Px {
+    std::array::from_fn(|k| {
+        let top = c00[k] + (c10[k] - c00[k]) * u;
+        let bottom = c01[k] + (c11[k] - c01[k]) * u;
+        top + (bottom - top) * v
+    })
 }
 
 /// Straight colour and alpha of a premultiplied pixel.
@@ -603,30 +655,43 @@ fn taken(
     image: &ImageValue,
     into: &Mat3,
     space: FilterSpace,
+    area: Rect,
 ) -> Result<Vec<Px>, PixlError> {
     let rgb = image.rgb.cpu()?;
     let alpha = image.alpha.as_ref().map(Pixels::cpu).transpose()?;
     let (r, ch) = (image.rect, usize::from(image.channels));
-    Ok(grid.paint(|x, y| {
-        if x < r.x || x >= r.right() || y < r.y || y >= r.bottom() {
-            return [0.0; 4];
+    let held = area.intersect(r);
+    Ok(grid.rows(held, |y, row| {
+        for (x, out) in (held.x..).zip(row) {
+            let i = (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
+            let a = alpha.map_or(1.0, |a| a[i]);
+            // A clear pixel is four zeros, whatever its colour.
+            if a <= 0.0 {
+                continue;
+            }
+            let colour = std::array::from_fn(|c| rgb[i * ch + if ch == 1 { 0 } else { c }]);
+            let [cr, cg, cb] = product(into, colour).map(|v| encoded(unit(v), space));
+            *out = premultiplied([cr, cg, cb, a]);
         }
-        let i = (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
-        let colour = std::array::from_fn(|c| rgb[i * ch + if ch == 1 { 0 } else { c }]);
-        let [cr, cg, cb] = product(into, colour).map(|v| encoded(unit(v), space));
-        premultiplied([cr, cg, cb, alpha.map_or(1.0, |a| a[i])])
     }))
 }
 
 /// `buf`, whose samples are in `from`, in `to`.
-fn in_space<'a>(grid: &Grid, buf: &'a [Px], from: FilterSpace, to: FilterSpace) -> Cow<'a, [Px]> {
+fn in_space<'a>(
+    grid: &Grid,
+    buf: &'a [Px],
+    from: FilterSpace,
+    to: FilterSpace,
+    area: Rect,
+) -> Cow<'a, [Px]> {
     if from == to {
         return Cow::Borrowed(buf);
     }
-    let r = grid.rect;
-    Cow::Owned(grid.paint(|x, y| {
-        let [cr, cg, cb, a] =
-            straight(buf[(y - r.y) as usize * r.width as usize + (x - r.x) as usize]);
+    Cow::Owned(grid.map(area, buf, |px| {
+        if px[3] <= 0.0 {
+            return [0.0; 4];
+        }
+        let [cr, cg, cb, a] = straight(px);
         let moved = |v: f32| match to {
             FilterSpace::LinearRgb => from_code(v, to),
             FilterSpace::Srgb => encoded(v, to),
@@ -797,26 +862,118 @@ impl FilterOperator {
     }
 }
 
-/// The blur along one axis, `step` being `(1, 0)` or `(0, 1)`.
-fn blurred(
+/// `acc + w·src`, sample for sample.
+fn weigh(acc: &mut [[f64; 4]], src: &[Px], w: f64) {
+    for (a, px) in acc.iter_mut().zip(src) {
+        for (a, v) in a.iter_mut().zip(px) {
+            *a += w * f64::from(*v);
+        }
+    }
+}
+
+fn narrowed(row: &mut [Px], acc: &[[f64; 4]]) {
+    for (px, a) in row.iter_mut().zip(acc) {
+        *px = a.map(|v| v as f32);
+    }
+}
+
+/// The blur along each row of `area`. A tap of a clear sample adds nothing to
+/// a sum that starts at 0, so only those that reach the row's ink are taken.
+fn blurred_across(
     grid: &Grid,
     src: &[Px],
+    area: Rect,
     bounds: Rect,
     edge: EdgeMode,
-    sigma: f32,
-    step: (i64, i64),
+    kernel: &[f64],
 ) -> Vec<Px> {
-    let kernel = gaussian_kernel(sigma);
-    let k = (kernel.len() / 2) as i64;
-    grid.paint(|x, y| {
-        let mut acc = [0.0f64; 4];
-        for (j, w) in (-k..=k).zip(&kernel) {
-            let px = grid.tap(src, x + j * step.0, y + j * step.1, bounds, edge);
-            for (a, v) in acc.iter_mut().zip(px) {
-                *a += w * f64::from(v);
+    let k = kernel.len() / 2;
+    let r = grid.rect;
+    grid.rows(area, |y, row| {
+        let Some(line) = along(y, bounds.y, bounds.height, edge).and_then(|y| grid.row(src, y))
+        else {
+            return;
+        };
+        // What the taps read, from `k` left of the area to `k` right of it.
+        let from = area.x - k as i64;
+        let reached: Vec<Px> = (from..)
+            .take(row.len() + 2 * k)
+            .map(|x| {
+                along(x, bounds.x, bounds.width, edge)
+                    .and_then(|x| line.get(usize::try_from(x - r.x).ok()?))
+                    .copied()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let ink = |px: &Px| *px != [0.0; 4];
+        let (Some(first), Some(last)) = (
+            reached.iter().position(ink),
+            reached.iter().rposition(ink),
+        ) else {
+            return;
+        };
+        let mut acc = vec![[0.0f64; 4]; row.len()];
+        for (j, w) in kernel.iter().enumerate() {
+            // The sums whose tap `j` lands in `first..=last`.
+            let lo = first.saturating_sub(j);
+            let hi = (last + 1).saturating_sub(j).min(acc.len());
+            if lo < hi {
+                weigh(&mut acc[lo..hi], &reached[lo + j..hi + j], *w);
             }
         }
-        acc.map(|v| v as f32)
+        narrowed(row, &acc);
+    })
+}
+
+/// The blur along each column, a row of sums at a time, each still taken in
+/// tap order; a row of the source with nothing in it is left out.
+fn blurred_down(
+    grid: &Grid,
+    src: &[Px],
+    area: Rect,
+    bounds: Rect,
+    edge: EdgeMode,
+    kernel: &[f64],
+) -> Vec<Px> {
+    let k = (kernel.len() / 2) as i64;
+    let r = grid.rect;
+    let holds: Vec<bool> = src
+        .chunks_exact(r.width as usize)
+        .map(|row| row.iter().any(|px| *px != [0.0; 4]))
+        .collect();
+    // The area's columns `lo..hi` are read where they are; the others where
+    // the edge mode says, if anywhere.
+    let lo = bounds.x.clamp(area.x, area.right());
+    let hi = bounds.right().clamp(lo, area.right());
+    let (left, lo, hi) = (
+        (area.x - r.x) as usize,
+        (lo - area.x) as usize,
+        (hi - area.x) as usize,
+    );
+    let elsewhere: Vec<(usize, usize)> = (0..lo)
+        .chain(hi..area.width as usize)
+        .filter_map(|i| {
+            let x = along(area.x + i as i64, bounds.x, bounds.width, edge)?;
+            Some((i, usize::try_from(x - r.x).ok()?))
+        })
+        .collect();
+    grid.rows(area, |y, row| {
+        let mut acc = vec![[0.0f64; 4]; row.len()];
+        for (j, w) in (-k..=k).zip(kernel) {
+            let Some(y) = along(y + j, bounds.y, bounds.height, edge) else {
+                continue;
+            };
+            let Some(line) = grid.row(src, y).filter(|_| holds[(y - r.y) as usize]) else {
+                continue;
+            };
+            if lo < hi {
+                weigh(&mut acc[lo..hi], &line[left + lo..left + hi], *w);
+            }
+            for &(i, c) in &elsewhere {
+                weigh(&mut acc[i..=i], &line[c..=c], *w);
+            }
+        }
+        narrowed(row, &acc);
     })
 }
 
@@ -897,33 +1054,117 @@ impl Results<'_> {
         })
     }
 
-    /// `input` in the space `to`.
+    /// `input` in the space `to`, over `area` at least.
     fn read(
         &self,
         grid: &Grid,
         input: FilterIn,
         to: FilterSpace,
+        area: Rect,
     ) -> Result<Cow<'_, [Px]>, PixlError> {
         Ok(match input {
-            FilterIn::Source => in_space(grid, &self.source, FilterSpace::LinearRgb, to),
-            FilterIn::SourceAlpha => {
-                let r = grid.rect;
-                Cow::Owned(grid.paint(|x, y| {
-                    let i = (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
-                    [0.0, 0.0, 0.0, self.source[i][3]]
-                }))
-            }
+            FilterIn::Source => in_space(grid, &self.source, FilterSpace::LinearRgb, to, area),
+            FilterIn::SourceAlpha => Cow::Owned(
+                grid.map(area, &self.source, |px| [0.0, 0.0, 0.0, px[3]]),
+            ),
             FilterIn::Step(k) => {
                 let (buf, from) = self.step(k)?;
-                in_space(grid, buf, from, to)
+                in_space(grid, buf, from, to, area)
             }
         })
     }
 }
 
+impl FilterOp {
+    /// What of its inputs the step reads to make `area`: `bounds` is its
+    /// input's rectangle, `region` the filter's.
+    fn taps(&self, area: Rect, bounds: Rect, region: Rect) -> Rect {
+        let read = match self {
+            FilterOp::Offset { by, .. } => {
+                // The pixel at or before each point, and the one after it.
+                let [dx, dy] = by.map(|v| (-f64::from(v)).floor() as i64);
+                Rect::span(
+                    area.x.saturating_add(dx),
+                    area.y.saturating_add(dy),
+                    area.right().saturating_add(dx).saturating_add(1),
+                    area.bottom().saturating_add(dy).saturating_add(1),
+                )
+            }
+            FilterOp::Blur {
+                sigma,
+                edge: EdgeMode::None,
+                ..
+            } => {
+                let most = sigma[0].max(sigma[1]);
+                area.grow((3.0 * f64::from(most)).ceil().max(1.0) as usize)
+            }
+            FilterOp::Blur {
+                edge: EdgeMode::Duplicate | EdgeMode::Wrap,
+                ..
+            }
+            | FilterOp::Tile { .. } => bounds,
+            FilterOp::Flood { .. }
+            | FilterOp::Image { .. }
+            | FilterOp::Turbulence(_)
+            | FilterOp::Blend { .. }
+            | FilterOp::Composite { .. }
+            | FilterOp::Merge { .. }
+            | FilterOp::ColourMatrix { .. }
+            | FilterOp::Transfer { .. } => area,
+            FilterOp::Morphology { .. }
+            | FilterOp::Displacement { .. }
+            | FilterOp::Convolve { .. }
+            | FilterOp::Lighting { .. } => region,
+        };
+        read.intersect(region)
+    }
+}
+
 impl SvgFilter {
-    /// The steps run on the region: the last one's samples and their space.
-    fn run(&self, cx: &EvalCx, inputs: &Inputs) -> Result<(Vec<Px>, FilterSpace), PixlError> {
+    /// The rectangle a reader sees `input` in.
+    pub(crate) fn rect_of(&self, input: FilterIn) -> Rect {
+        match input {
+            FilterIn::Source | FilterIn::SourceAlpha => self.whole(),
+            FilterIn::Step(k) => pixels(self.steps[k as usize].rect).intersect(self.whole()),
+        }
+    }
+
+    /// What of each step's result is read to make `asked` of the last one's,
+    /// and what of the source.
+    fn needed(&self, asked: Rect) -> (Vec<Rect>, Rect) {
+        let region = self.whole();
+        let mut need = vec![Rect::new(region.x, region.y, 0, 0); self.steps.len()];
+        let mut source = Rect::new(region.x, region.y, 0, 0);
+        if let Some(last) = need.last_mut() {
+            *last = asked.intersect(self.rect_of(FilterIn::Step(self.steps.len() as u32 - 1)));
+        }
+        for (i, step) in self.steps.iter().enumerate().rev() {
+            if need[i].is_empty() {
+                continue;
+            }
+            for input in step.op.reads() {
+                let read = step.op.taps(need[i], self.rect_of(input), region);
+                match input {
+                    FilterIn::Source | FilterIn::SourceAlpha => source = source.union(read),
+                    FilterIn::Step(k) => {
+                        let own = self.rect_of(input);
+                        let k = k as usize;
+                        need[k] = need[k].union(read.intersect(own));
+                    }
+                }
+            }
+        }
+        (need, source)
+    }
+
+    /// The steps run on the region for `asked` of it: the last one's samples
+    /// and their space.
+    fn run(
+        &self,
+        cx: &EvalCx,
+        inputs: &Inputs,
+        asked: Rect,
+    ) -> Result<(Vec<Px>, FilterSpace), PixlError> {
         let grid = Grid {
             rect: self.whole(),
             threads: &cx.threads,
@@ -932,6 +1173,7 @@ impl SvgFilter {
         let primaries = primaries_of_space(&ColourSpaceRef::Srgb)
             .ok_or_else(|| PixlError::invariant(&cx.field, "sRGB has primaries"))?;
         let into = pixlrgb::into_primaries(primaries);
+        let (need, read_of_source) = self.needed(asked);
         let source = taken(
             &grid,
             inputs
@@ -939,6 +1181,7 @@ impl SvgFilter {
                 .ok_or_else(|| PixlError::invariant(&cx.field, "no source to filter"))?,
             &into,
             FilterSpace::LinearRgb,
+            read_of_source,
         )?;
         // What reads each result last, so that none is kept past it.
         let mut last = vec![0usize; self.steps.len()];
@@ -954,64 +1197,94 @@ impl SvgFilter {
             made: Vec::with_capacity(self.steps.len()),
             field: &cx.field,
         };
-        let rect_of = |input: FilterIn| match input {
-            FilterIn::Source | FilterIn::SourceAlpha => grid.rect,
-            FilterIn::Step(k) => pixels(self.steps[k as usize].rect).intersect(grid.rect),
-        };
         for (i, step) in self.steps.iter().enumerate() {
             cx.cancel.check(&cx.field)?;
             let mut space = step.space;
             let r = grid.rect;
             let at =
                 move |x: i64, y: i64| (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
+            let area = need[i];
+            // What a read of `input` covers.
+            let over = |input: FilterIn| step.op.taps(area, self.rect_of(input), r);
             let mut out = match &step.op {
                 FilterOp::Flood { colour } => {
                     let [cr, cg, cb] =
                         [colour[0], colour[1], colour[2]].map(|v| from_code(v, space));
                     let px = premultiplied([cr, cg, cb, colour[3]]);
-                    grid.paint(|_, _| px)
+                    grid.rows(area, |_, row| row.fill(px))
                 }
                 FilterOp::Offset { input, by } => {
-                    let src = results.read(&grid, *input, space)?;
+                    let src = results.read(&grid, *input, space, over(*input))?;
                     let [dx, dy] = by.map(f64::from);
-                    grid.paint(|x, y| {
-                        grid.sample(
-                            &src,
-                            x as f64 - dx,
-                            y as f64 - dy,
-                            grid.rect,
-                            EdgeMode::None,
-                        )
+                    grid.rows(area, |y, row| {
+                        let from = y as f64 - dy;
+                        let y0 = from.floor();
+                        let v = (from - y0) as f32;
+                        let top = grid.row(&src, y0 as i64);
+                        let bottom = grid.row(&src, (y0 as i64).saturating_add(1));
+                        let at = |line: Option<&[Px]>, c: i64| {
+                            line.zip(usize::try_from(c).ok())
+                                .and_then(|(line, c)| line.get(c))
+                                .copied()
+                                .unwrap_or_default()
+                        };
+                        for (x, px) in (area.x..).zip(row) {
+                            let from = x as f64 - dx;
+                            let x0 = from.floor();
+                            let u = (from - x0) as f32;
+                            let c = (x0 as i64).saturating_sub(r.x);
+                            let next = c.saturating_add(1);
+                            *px = if u == 0.0 && v == 0.0 {
+                                at(top, c)
+                            } else {
+                                let four =
+                                    [at(top, c), at(top, next), at(bottom, c), at(bottom, next)];
+                                bilinear(four, u, v)
+                            };
+                        }
                     })
                 }
                 FilterOp::Blend { input, under, mode } => {
-                    let a = results.read(&grid, *input, space)?;
-                    let b = results.read(&grid, *under, space)?;
-                    grid.paint(|x, y| mode.apply(a[at(x, y)], b[at(x, y)]))
+                    let a = results.read(&grid, *input, space, over(*input))?;
+                    let b = results.read(&grid, *under, space, over(*under))?;
+                    grid.rows(area, |y, row| {
+                        let read = grid.line(&a, y, area).iter().zip(grid.line(&b, y, area));
+                        for (px, (a, b)) in row.iter_mut().zip(read) {
+                            *px = mode.apply(*a, *b);
+                        }
+                    })
                 }
                 FilterOp::Composite {
                     input,
                     under,
                     operator,
                 } => {
-                    let a = results.read(&grid, *input, space)?;
-                    let b = results.read(&grid, *under, space)?;
-                    grid.paint(|x, y| operator.apply(a[at(x, y)], b[at(x, y)]))
+                    let a = results.read(&grid, *input, space, over(*input))?;
+                    let b = results.read(&grid, *under, space, over(*under))?;
+                    grid.rows(area, |y, row| {
+                        let read = grid.line(&a, y, area).iter().zip(grid.line(&b, y, area));
+                        for (px, (a, b)) in row.iter_mut().zip(read) {
+                            *px = operator.apply(*a, *b);
+                        }
+                    })
                 }
                 FilterOp::Merge { inputs } => {
-                    let mut top = vec![[0.0f32; 4]; r.pixels()];
-                    for input in inputs {
-                        let over = results.read(&grid, *input, space)?;
-                        top = grid.paint(|x, y| {
-                            FilterOperator::Over.apply(over[at(x, y)], top[at(x, y)])
-                        });
-                    }
-                    top
+                    let layers = inputs
+                        .iter()
+                        .map(|input| results.read(&grid, *input, space, over(*input)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    grid.rows(area, |y, row| {
+                        for layer in &layers {
+                            for (px, top) in row.iter_mut().zip(grid.line(layer, y, area)) {
+                                *px = FilterOperator::Over.apply(*top, *px);
+                            }
+                        }
+                    })
                 }
                 FilterOp::ColourMatrix { input, matrix } => {
-                    let src = results.read(&grid, *input, space)?;
-                    grid.paint(|x, y| {
-                        let c = straight(src[at(x, y)]);
+                    let src = results.read(&grid, *input, space, over(*input))?;
+                    grid.map(area, &src, |px| {
+                        let c = straight(px);
                         premultiplied(std::array::from_fn(|row| {
                             let m = &matrix[row * 5..row * 5 + 5];
                             m[0] * c[0] + m[1] * c[1] + m[2] * c[2] + m[3] * c[3] + m[4]
@@ -1019,21 +1292,32 @@ impl SvgFilter {
                     })
                 }
                 FilterOp::Transfer { input, functions } => {
-                    let src = results.read(&grid, *input, space)?;
-                    grid.paint(|x, y| {
-                        let c = straight(src[at(x, y)]);
+                    let src = results.read(&grid, *input, space, over(*input))?;
+                    grid.map(area, &src, |px| {
+                        let c = straight(px);
                         premultiplied(std::array::from_fn(|i| functions[i].apply(c[i])))
                     })
                 }
                 FilterOp::Blur { input, sigma, edge } => {
-                    let bounds = rect_of(*input);
-                    let mut buf = results.read(&grid, *input, space)?.into_owned();
-                    for (sigma, axis) in sigma.iter().zip([(1, 0), (0, 1)]) {
-                        if *sigma > 0.0 {
-                            buf = blurred(&grid, &buf, bounds, *edge, *sigma, axis);
+                    let bounds = self.rect_of(*input);
+                    let src = results.read(&grid, *input, space, over(*input))?;
+                    let kernel = |s: f32| (s > 0.0).then(|| gaussian_kernel(s));
+                    match (kernel(sigma[0]), kernel(sigma[1])) {
+                        (None, None) => src.into_owned(),
+                        (Some(x), None) => {
+                            blurred_across(&grid, &src, area, bounds, *edge, &x)
+                        }
+                        (None, Some(y)) => blurred_down(&grid, &src, area, bounds, *edge, &y),
+                        (Some(x), Some(y)) => {
+                            // What the pass down reads of the pass across.
+                            let first = match edge {
+                                EdgeMode::None => area.grow(y.len() / 2).intersect(r),
+                                EdgeMode::Duplicate | EdgeMode::Wrap => bounds,
+                            };
+                            let across = blurred_across(&grid, &src, first, bounds, *edge, &x);
+                            blurred_down(&grid, &across, area, bounds, *edge, &y)
                         }
                     }
-                    buf
                 }
                 FilterOp::Morphology {
                     input,
@@ -1041,7 +1325,7 @@ impl SvgFilter {
                     radius,
                 } => {
                     if radius.iter().all(|v| *v > 0.0) {
-                        let src = results.read(&grid, *input, space)?;
+                        let src = results.read(&grid, *input, space, over(*input))?;
                         let [rx, ry] = radius.map(|v| (v.round() as i64).max(1));
                         let across = extreme(&grid, &src, *operator, rx, (1, 0));
                         extreme(&grid, &across, *operator, ry, (0, 1))
@@ -1050,8 +1334,8 @@ impl SvgFilter {
                     }
                 }
                 FilterOp::Tile { input } => {
-                    let bounds = rect_of(*input);
-                    let src = results.read(&grid, *input, space)?;
+                    let bounds = self.rect_of(*input);
+                    let src = results.read(&grid, *input, space, over(*input))?;
                     grid.paint(|x, y| grid.tap(&src, x, y, bounds, EdgeMode::Wrap))
                 }
                 FilterOp::Image { image } => {
@@ -1061,7 +1345,7 @@ impl SvgFilter {
                             format!("no image input {image}"),
                         )
                     })?;
-                    taken(&grid, picture, &into, space)?
+                    taken(&grid, picture, &into, space, area)?
                 }
                 FilterOp::Displacement {
                     input,
@@ -1070,10 +1354,10 @@ impl SvgFilter {
                     x: xc,
                     y: yc,
                 } => {
-                    let shift = results.read(&grid, *map, space)?;
+                    let shift = results.read(&grid, *map, space, over(*map))?;
                     // The picture moved keeps its own space.
                     space = results.space(*input)?;
-                    let src = results.read(&grid, *input, space)?;
+                    let src = results.read(&grid, *input, space, over(*input))?;
                     let [sx, sy] = scale.map(f64::from);
                     grid.paint(|x, y| {
                         let m = straight(shift[at(x, y)]);
@@ -1089,25 +1373,27 @@ impl SvgFilter {
                     })
                 }
                 FilterOp::Convolve { input, convolve } => {
-                    let src = results.read(&grid, *input, space)?;
-                    convolved(&grid, &src, rect_of(*input), convolve)
+                    let src = results.read(&grid, *input, space, over(*input))?;
+                    convolved(&grid, &src, self.rect_of(*input), convolve)
                 }
                 FilterOp::Turbulence(t) => svg_light::turbulence(&grid, t, pixels(step.rect)),
                 FilterOp::Lighting { input, lighting } => {
-                    let src = results.read(&grid, *input, space)?;
+                    let src = results.read(&grid, *input, space, over(*input))?;
                     let of = pixels(step.rect).intersect(grid.rect);
                     svg_light::lit(&grid, &src, of, lighting, space)
                 }
             };
-            let own = pixels(step.rect);
-            if own.intersect(r) != r {
-                for (k, px) in out.iter_mut().enumerate() {
-                    let (x, y) = (
-                        r.x + (k % r.width as usize) as i64,
-                        r.y + (k / r.width as usize) as i64,
-                    );
-                    if x < own.x || x >= own.right() || y < own.y || y >= own.bottom() {
-                        *px = [0.0; 4];
+            let own = pixels(step.rect).intersect(r);
+            if own.is_empty() {
+                out.fill([0.0; 4]);
+            } else if own != r {
+                let (lo, hi) = ((own.x - r.x) as usize, (own.right() - r.x) as usize);
+                for (y, row) in (r.y..).zip(out.chunks_exact_mut(r.width as usize)) {
+                    if y < own.y || y >= own.bottom() {
+                        row.fill([0.0; 4]);
+                    } else {
+                        row[..lo].fill([0.0; 4]);
+                        row[hi..].fill([0.0; 4]);
                     }
                 }
             }
@@ -1214,7 +1500,7 @@ impl Op for SvgFilter {
         let (Some(source), Some(out)) = (inputs.image(SOURCE), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no source to filter"));
         };
-        let (buf, space) = self.run(cx, inputs)?;
+        let (buf, space) = self.run(cx, inputs, out)?;
         cx.cancel.check(&cx.field)?;
         let primaries = primaries_of_space(&ColourSpaceRef::Srgb)
             .ok_or_else(|| PixlError::invariant(&cx.field, "sRGB has primaries"))?;
