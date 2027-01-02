@@ -44,7 +44,7 @@ use crate::gpu::kernels::{
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::held::Measured;
-use crate::limits::Cap;
+use crate::limits::{Cap, Limits};
 use crate::par;
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
@@ -195,6 +195,49 @@ pub(crate) struct Trail {
     deps: Arc<Rows<usize>>,
     /// By instance, each after what it reads.
     stops: Vec<Stop>,
+    shape: Option<Arc<Shape>>,
+}
+
+/// The last render's plan in its order, node by node: what [`Extents`] and
+/// [`Planned`] came to, and what they came from beside the [`Facts`].
+///
+/// **It is void**, and the whole plan made anew, unless [`Run::retrace`] took
+/// the last render up (same targets and time, scale, span, nodes, edges and
+/// wires) and [`Shape::holds`]. While it stands, a node's fact is copied where
+/// the node is the same and every fact it is worked out from is equal to the
+/// kept one, and worked out again otherwise.
+#[derive(Debug, PartialEq)]
+struct Shape {
+    roi: Option<Rect>,
+    limits: Option<Limits>,
+    ids: Arc<Vec<usize>>,
+    places: Arc<Rows<Option<usize>>>,
+    /// The targets' places.
+    wanted: Vec<usize>,
+    outside: Vec<Vec<u8>>,
+    /// Of each node, the key of its pin.
+    pins: Vec<Option<NodeKey>>,
+    ext: Vec<Option<Rect>>,
+    brought: Vec<Option<Rect>>,
+    marked: Vec<Option<Rect>>,
+    cuts: Vec<bool>,
+    rect: Vec<Option<Rect>>,
+    /// What each node asked of what it reads, the last node's row first.
+    needs: Rows<Rect>,
+    /// How far a grade whose measurements were kept reads past a pixel.
+    held: Vec<Option<usize>>,
+}
+
+impl Shape {
+    /// Whether it is the plan of `req` over `insts`, a retraced run's: the
+    /// same region and limits, and each edge a parameter or a node as it was.
+    fn holds(&self, req: &RenderRequest, insts: &[Inst]) -> bool {
+        (self.roi, self.limits) == (req.roi, req.limits)
+            && self.ids.iter().enumerate().all(|(n, &id)| {
+                let read = insts[id].srcs.iter().map(|s| s.param.is_none());
+                read.eq(self.places[n].iter().map(Option::is_some))
+            })
+    }
 }
 
 /// An instance of the last render.
@@ -242,7 +285,7 @@ enum Drafted<'g> {
     Made(Draft<'g>),
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 /// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
 struct Rows<T> {
     flat: Vec<T>,
@@ -356,10 +399,18 @@ struct Extents<'g> {
     wanted: Vec<usize>,
     order: Vec<Inst<'g>>,
     /// Of each node in `order`, its place in `Run::insts`.
-    ids: Vec<usize>,
+    ids: Arc<Vec<usize>>,
     /// Of each node in `order`, the place of what each of its edges reads
     /// (`None`: a parameter, a value already).
-    places: Rows<Option<usize>>,
+    places: Arc<Rows<Option<usize>>>,
+    /// The last render's plan, where it stands.
+    kept: Option<Arc<Shape>>,
+    /// Of each node, whether it is as `kept` has it: the same facts, naming
+    /// the same outside itself, pinned as it was. All `false` with none kept.
+    same: Vec<bool>,
+    /// What its payload names outside itself (`RenderCache::outside`).
+    outside: Vec<Vec<u8>>,
+    pins: Vec<Option<(Value, NodeKey)>>,
     ext: Vec<Option<Rect>>,
     /// The source's own extent, for a node whose picture the plan resamples
     /// to `ext` (an `Op::brings` source at a proxy scale).
@@ -375,6 +426,11 @@ struct Planned {
     part: Vec<Option<Rect>>,
     /// A node made whole whatever part is asked, by the key it is kept under.
     whole: Vec<Option<NodeKey>>,
+    /// As [`Shape`] keeps them.
+    marked: Vec<Option<Rect>>,
+    cuts: Vec<bool>,
+    needs: Rows<Rect>,
+    held: Vec<Option<usize>>,
 }
 
 /// What an instance's keys are made of, wherever it is asked for.
@@ -443,6 +499,8 @@ pub(crate) struct Run<'r> {
     stood: Vec<bool>,
     /// Of each instance, its keys, once a render has them.
     keyed: Vec<Option<Keyed>>,
+    /// The plan of the last set of targets made, for the trail.
+    shape: Option<Arc<Shape>>,
     /// The walks' scratch, by instance; all `Unseen` between them.
     marks: Vec<Mark>,
     /// Of each instance, its parameter value once one is asked for.
@@ -697,6 +755,7 @@ impl<'r> Run<'r> {
             dropped: Vec::new(),
             stood: Vec::new(),
             keyed: Vec::new(),
+            shape: None,
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
             insts: Vec::new(),
@@ -735,9 +794,11 @@ impl<'r> Run<'r> {
     }
 
     /// What the next render of this graph may take from this one (see [`Trail`]).
-    pub(crate) fn trail(&self, targets: &[At]) -> Trail {
+    pub(crate) fn trail(&mut self, targets: &[At]) -> Trail {
+        let shape = self.shape.take();
         let nodes = &self.g.graph.nodes;
         Trail {
+            shape,
             targets: targets.to_vec(),
             scale: self.req.scale,
             span: self.req.span,
@@ -1264,67 +1325,98 @@ impl<'r> Run<'r> {
         // it. Of a node's inputs, the one that has most values waiting while
         // it is made goes first, so a stack of layers holds the picture so far
         // and one layer, never all of them. The check has refused a cycle.
-        self.marks.resize(self.insts.len(), Mark::Unseen);
-        let waits = |m: Mark| match m {
-            Mark::Waits(w) => Some(w),
-            Mark::Unseen | Mark::Open | Mark::Placed(_) => None,
-        };
-        let mut of = Vec::new();
-        walk(
-            &self.insts,
-            &mut self.marks,
-            &wanted,
-            |m| matches!(m, Mark::Unseen),
-            |_, before, marks| {
-                of.clear();
-                of.extend(before.iter().filter_map(|&r| waits(marks[r])));
-                of.sort_unstable_by(|a, b| b.cmp(a));
-                let most = of.iter().enumerate().map(|(held, w)| held + w).max();
-                Mark::Waits(most.unwrap_or(0).max(1))
-            },
-        );
-        let mut ids = Vec::new();
-        walk(
-            &self.insts,
-            &mut self.marks,
-            &wanted,
-            |m| matches!(m, Mark::Waits(_)),
-            |id, _, _| {
-                ids.push(id);
-                Mark::Placed(ids.len() - 1)
-            },
-        );
-        // The order is final: each edge is resolved to its place in it, once.
-        let place = |id: usize| match self.marks[id] {
-            Mark::Placed(p) => Ok(p),
-            Mark::Unseen | Mark::Open | Mark::Waits(_) => Err(PixlError::invariant(
-                &node_field(self.insts[id].at.0),
-                "a node with no place in the order",
-            )),
-        };
-        let mut places = Rows::with_rows(ids.len());
-        for &id in &ids {
-            for s in &self.insts[id].srcs {
-                let at = s.param.is_none().then(|| place(s.from)).transpose()?;
-                places.flat.push(at);
+        let shape = self.before.as_ref().and_then(|b| b.shape.as_ref());
+        let kept = shape.filter(|k| k.holds(self.req, &self.insts)).cloned();
+        let (ids, places, wanted) = if let Some(k) = &kept {
+            (k.ids.clone(), k.places.clone(), k.wanted.clone())
+        } else {
+            self.marks.resize(self.insts.len(), Mark::Unseen);
+            let waits = |m: Mark| match m {
+                Mark::Waits(w) => Some(w),
+                Mark::Unseen | Mark::Open | Mark::Placed(_) => None,
+            };
+            let mut of = Vec::new();
+            walk(
+                &self.insts,
+                &mut self.marks,
+                &wanted,
+                |m| matches!(m, Mark::Unseen),
+                |_, before, marks| {
+                    of.clear();
+                    of.extend(before.iter().filter_map(|&r| waits(marks[r])));
+                    of.sort_unstable_by(|a, b| b.cmp(a));
+                    let most = of.iter().enumerate().map(|(held, w)| held + w).max();
+                    Mark::Waits(most.unwrap_or(0).max(1))
+                },
+            );
+            let mut ids = Vec::new();
+            walk(
+                &self.insts,
+                &mut self.marks,
+                &wanted,
+                |m| matches!(m, Mark::Waits(_)),
+                |id, _, _| {
+                    ids.push(id);
+                    Mark::Placed(ids.len() - 1)
+                },
+            );
+            // The order is final: each edge is resolved to its place in it, once.
+            let place = |id: usize| match self.marks[id] {
+                Mark::Placed(p) => Ok(p),
+                Mark::Unseen | Mark::Open | Mark::Waits(_) => Err(PixlError::invariant(
+                    &node_field(self.insts[id].at.0),
+                    "a node with no place in the order",
+                )),
+            };
+            let mut places = Rows::with_rows(ids.len());
+            for &id in &ids {
+                for s in &self.insts[id].srcs {
+                    let at = s.param.is_none().then(|| place(s.from)).transpose()?;
+                    places.flat.push(at);
+                }
+                places.end();
             }
-            places.end();
-        }
-        for w in &mut wanted {
-            *w = place(*w)?;
-        }
-        for &id in &ids {
-            self.marks[id] = Mark::Unseen;
-        }
+            for w in &mut wanted {
+                *w = place(*w)?;
+            }
+            for &id in &ids {
+                self.marks[id] = Mark::Unseen;
+            }
+            (Arc::new(ids), Arc::new(places), wanted)
+        };
         let order: Vec<Inst<'r>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let scale = req.scale;
+        let cache = req.cache.as_deref();
+        let mut outside = Vec::with_capacity(len);
+        let mut pins = Vec::with_capacity(len);
+        for i in &order {
+            let names = &self.g.written[i.node].names;
+            outside.push(cache.map_or_else(Vec::new, |c| c.outside(names, &req.resources)));
+            pins.push(cache.and_then(|c| c.pinned(i.at.0)));
+        }
+        let same: Vec<bool> = (0..len)
+            .map(|n| {
+                kept.as_ref().is_some_and(|k| {
+                    self.stood[ids[n]]
+                        && outside[n] == k.outside[n]
+                        && pins[n].as_ref().map(|p| p.1) == k.pins[n]
+                })
+            })
+            .collect();
         // Extents, forward.
         let mut ext: Vec<Option<Rect>> = vec![None; len];
         let mut brought: Vec<Option<Rect>> = vec![None; len];
         let mut inputs: Few<PlanIn> = Few::new();
         for (n, i) in order.iter().enumerate() {
+            let old = kept.as_ref().filter(|k| {
+                same[n] && wired(i, &places[n]).all(|(_, m)| ext[m] == k.ext[m])
+            });
+            if let Some(k) = old {
+                (ext[n], brought[n]) = (k.ext[n], k.brought[n]);
+                continue;
+            }
             inputs.clear();
             inputs.extend(known(i, &places[n], &ext));
             ext[n] =
@@ -1344,6 +1436,10 @@ impl<'r> Run<'r> {
             order,
             ids,
             places,
+            kept,
+            same,
+            outside,
+            pins,
             ext,
             brought,
         })
@@ -1354,15 +1450,33 @@ impl<'r> Run<'r> {
     /// way down.
     fn marks(&self, of: &Extents<'r>, known: &Rows<PlanIn<'_>>) -> (Vec<Option<Rect>>, Vec<bool>) {
         let Extents {
-            order, places, ext, ..
+            order,
+            places,
+            ext,
+            same,
+            pins,
+            ..
         } = of;
         let (len, req, scale) = (order.len(), self.req, self.req.scale);
-        let cache = req.cache.as_deref();
-        let stated = |uid: Uid| cache.is_none_or(|c| c.pinned(uid).is_none());
         let mut marked: Vec<Option<Rect>> = Vec::with_capacity(len);
         let mut cuts: Vec<bool> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let read = || wired(i, &places[n]);
+            // A path's mark is read from its payload, so an input has to be
+            // the same node too.
+            let old = of.kept.as_ref().filter(|k| {
+                same[n]
+                    && ext[n] == k.ext[n]
+                    && read().all(|(_, m)| {
+                        same[m]
+                            && (ext[m], marked[m], cuts[m]) == (k.ext[m], k.marked[m], k.cuts[m])
+                    })
+            });
+            if let Some(k) = old {
+                marked.push(k.marked[n]);
+                cuts.push(k.cuts[n]);
+                continue;
+            }
             cuts.push(i.op.exact() && read().all(|(_, m)| cuts[m]));
             let path = |how| -> Option<Rect> {
                 let from = &order[read().next()?.1];
@@ -1372,7 +1486,8 @@ impl<'r> Run<'r> {
                 let knots = p.path.subpaths.iter().flat_map(|s| &s.knots);
                 let points = knots.flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl]);
                 let boxes = points.map(|q| [q.map(f64::from); 2]);
-                path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated(from.at.0))
+                let stated = pins[read().next()?.1].is_none();
+                path_ink(boxes, p.path.inverted, how, scale).filter(|_| stated)
             };
             let on = |port: usize| -> Option<Rect> {
                 let edges = read().filter(|(s, _)| s.port == port);
@@ -1381,7 +1496,7 @@ impl<'r> Run<'r> {
                     .reduce(|a, b| Some(a?.union(b?)))
                     .flatten()
             };
-            let ink = i.op.ink().filter(|_| stated(i.at.0));
+            let ink = i.op.ink().filter(|_| pins[n].is_none());
             let moved = |from| i.op.moved(from, &plan_cx(i.at.1, &known[n], ext[n], req));
             let mark = ink.and_then(|ink| lies(ink, path, on, moved));
             marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
@@ -1408,12 +1523,17 @@ impl<'r> Run<'r> {
             order,
             places,
             ext,
+            same,
             ..
         } = of;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
 
         let (marked, cuts) = self.marks(of, known);
+        // How far a node whose every measurement is kept reads past a pixel.
+        let held: Vec<Option<usize>> = (0..len)
+            .map(|n| Some(measured.get(n)?.as_ref()?.given.as_ref()?.1))
+            .collect();
 
         // Rectangles, backward.
         let mut rect: Vec<Option<Rect>> = vec![None; len];
@@ -1426,6 +1546,7 @@ impl<'r> Run<'r> {
             }
         }
         let mut reaches: Vec<Reach> = Vec::new();
+        let mut needs: Rows<Rect> = Rows::with_rows(len);
         for n in (0..len).rev() {
             let i = &order[n];
             let mut own = ext[n].map(|e| rect[n].unwrap_or(e));
@@ -1437,35 +1558,51 @@ impl<'r> Run<'r> {
                 own = Some(all);
             }
             rect[n] = own;
-            let c = plan_cx(i.at.1, &known[n], ext[n], req);
             let asked: Few<(usize, usize, Rect)> = wired(i, &places[n])
-                .filter_map(|(s, m)| ext[m].map(|fe| (s.port, m, fe)))
+                .filter_map(|(s, m)| Some((s.port, m, ext[m]?)))
                 .collect();
-            reaches.clear();
-            if let Some(o) = own {
-                let ports: Few<usize> = asked.iter().map(|a| a.0).collect();
-                i.op.reaches(o, &ports, &c, &mut reaches);
-                if let Some((_, px)) = measured.get(n).and_then(|m| m.as_ref()?.given.as_ref()) {
-                    // The picture graded; a mask's reach is the node's own.
-                    for (reach, _) in reaches.iter_mut().zip(ports.iter()).filter(|r| *r.1 == 0) {
-                        *reach = Reach::Rect(o.grow(*px));
+            // `own` takes in `roi` and every reader's need.
+            let old = of.kept.as_ref().filter(|k| {
+                same[n]
+                    && (own, ext[n], held[n]) == (k.rect[n], k.ext[n], k.held[n])
+                    && wired(i, &places[n]).all(|(_, m)| {
+                        (ext[m], marked[m], cuts[m]) == (k.ext[m], k.marked[m], k.cuts[m])
+                    })
+            });
+            if let Some(k) = old {
+                needs.flat.extend_from_slice(&k.needs[len - 1 - n]);
+            } else {
+                let c = plan_cx(i.at.1, &known[n], ext[n], req);
+                reaches.clear();
+                if let Some(o) = own {
+                    let ports: Few<usize> = asked.iter().map(|a| a.0).collect();
+                    i.op.reaches(o, &ports, &c, &mut reaches);
+                    if let Some(px) = held[n] {
+                        // The picture graded; a mask's reach is the node's own.
+                        for (reach, _) in reaches.iter_mut().zip(&ports).filter(|r| *r.1 == 0) {
+                            *reach = Reach::Rect(o.grow(px));
+                        }
                     }
                 }
-            }
-            // What a composite lays shows only where `over` and the mask can
-            // both mark.
-            let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
-            let shows = (i.op.ink() == Some(Ink::Laid) && lays().all(|a| cuts[a.1]))
-                .then(|| lays().filter_map(|a| marked[a.1]).reduce(Rect::intersect))
-                .flatten();
-            for (k, &(port, m, fe)) in asked.iter().enumerate() {
-                let mut need = match reaches.get(k) {
-                    Some(Reach::Rect(r)) => r.intersect(fe),
-                    Some(Reach::Whole) | None => fe,
-                };
-                if let Some(shows) = shows.filter(|_| port != composite::UNDER) {
-                    need = part_or_pixel(shows, need);
+                // What a composite lays shows only where `over` and the mask
+                // can both mark.
+                let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
+                let shows = (i.op.ink() == Some(Ink::Laid) && lays().all(|a| cuts[a.1]))
+                    .then(|| lays().filter_map(|a| marked[a.1]).reduce(Rect::intersect))
+                    .flatten();
+                for (k, &(port, _, fe)) in asked.iter().enumerate() {
+                    let mut need = match reaches.get(k) {
+                        Some(Reach::Rect(r)) => r.intersect(fe),
+                        Some(Reach::Whole) | None => fe,
+                    };
+                    if let Some(shows) = shows.filter(|_| port != composite::UNDER) {
+                        need = part_or_pixel(shows, need);
+                    }
+                    needs.flat.push(need);
                 }
+            }
+            needs.end();
+            for (&(_, m, _), &need) in asked.iter().zip(&needs[len - 1 - n]) {
                 rect[m] = Some(rect[m].map_or(need, |d| d.union(need)));
             }
         }
@@ -1479,7 +1616,15 @@ impl<'r> Run<'r> {
                 }
             }
         }
-        Ok(Planned { rect, part, whole })
+        Ok(Planned {
+            rect,
+            part,
+            whole,
+            marked,
+            cuts,
+            needs,
+            held,
+        })
     }
 
     fn render_done(
@@ -1497,6 +1642,9 @@ impl<'r> Run<'r> {
             places,
             ext,
             brought,
+            outside,
+            pins,
+            ..
         } = &e;
         let known = e.known();
         let len = order.len();
@@ -1597,7 +1745,7 @@ impl<'r> Run<'r> {
                     .any(|d| d.varies)
                 || wired(i, &places[n]).any(|(_, m)| stood[m].varies);
             let out = i.op.output();
-            let pinned = cache.and_then(|c| c.pinned(uid));
+            let pinned = pins[n].clone();
             // A plugin and a subgraph are told the scale.
             let scales = !(out.is_parameter()
                 || matches!(out, ValueType::Geometry | ValueType::Glyphs))
@@ -1621,9 +1769,10 @@ impl<'r> Run<'r> {
                 (NodeDevice::Cpu, Some(t)) if holds[n] || lifted[n] => t.session.id,
                 (NodeDevice::Gpu, None) | (NodeDevice::Cpu, _) => 0,
             };
-            let outside = cache
-                .filter(|_| pinned.is_none())
-                .map_or_else(Vec::new, |c| c.outside(&self.g.written[i.node].names, res));
+            let outside = match &pinned {
+                Some(_) => Vec::new(),
+                None => outside[n].clone(),
+            };
             stood.push(Stands {
                 varies,
                 scales,
@@ -1793,7 +1942,30 @@ impl<'r> Run<'r> {
             mut rect,
             part,
             whole,
+            marked,
+            cuts,
+            needs,
+            held,
         } = self.plan(&e, &known, roi, whole_of, &measured)?;
+        // Before the rectangles are trimmed to what is drawn.
+        if cache.is_some() {
+            self.shape = Some(Arc::new(Shape {
+                roi,
+                limits: req.limits,
+                ids: ids.clone(),
+                places: places.clone(),
+                wanted: wanted.clone(),
+                outside: outside.clone(),
+                pins: pins.iter().map(|p| p.as_ref().map(|p| p.1)).collect(),
+                ext: ext.clone(),
+                brought: brought.clone(),
+                marked,
+                cuts,
+                rect: rect.clone(),
+                needs,
+                held,
+            }));
+        }
         // A picture kept whole is not cut to its ink: its readers are given
         // parts of it.
         for (ink, key) in trim.iter_mut().zip(&whole) {
@@ -3361,6 +3533,9 @@ fn sane(
 mod tests {
     use super::super::nodes::composite::Composite;
     use super::super::nodes::constant::Constant;
+    use super::super::nodes::crop::Crop;
+    use super::super::nodes::document::path_literal::PathLiteral;
+    use super::super::nodes::document::vector_fill::VectorFill;
     use super::super::nodes::solid::Solid;
     use super::super::nodes::time::switch::Switch;
     use super::super::{
@@ -3369,6 +3544,8 @@ mod tests {
     };
     use super::*;
     use crate::color::grade::{Blend, BlendMode, GradeSpace};
+    use crate::color::mask::FillRule;
+    use crate::document::{Knot, PathOp, Subpath, VectorPaint, VectorPath};
     use crate::graph::RenderCache;
     use crate::par::Threads;
 
@@ -3459,8 +3636,8 @@ mod tests {
         roi: Option<Rect>,
     }
 
-    fn drawn(f: &Frame, cache: &Arc<RenderCache>) -> Result<RenderReport, PixlError> {
-        render(RenderRequest {
+    fn request(f: &Frame, cache: &Arc<RenderCache>) -> RenderRequest {
+        RenderRequest {
             graph: f.graph.clone().into(),
             outputs: vec!["out".into()],
             at: f.at,
@@ -3473,7 +3650,11 @@ mod tests {
             cancel: None,
             cache: Some(cache.clone()),
             resources: Resources::empty(),
-        })
+        }
+    }
+
+    fn drawn(f: &Frame, cache: &Arc<RenderCache>) -> Result<RenderReport, PixlError> {
+        render(request(f, cache))
     }
 
     /// What a render said and made, the time it took apart.
@@ -3621,5 +3802,189 @@ mod tests {
                 (a, b) => panic!("{name}: {} and {}", a.is_ok(), b.is_ok()),
             }
         }
+    }
+
+    /// A payload of the kind named, drawn from `next` (`next(n)` is below `n`).
+    /// Every one overlaps every other, so no picture is empty.
+    fn payload(name: &str, next: &mut impl FnMut(u64) -> u64) -> NodeKind {
+        let at = |v: u64| v as i64;
+        match name {
+            "Solid" => NodeKind::Solid(Solid {
+                rect: Rect::new(
+                    at(next(8)),
+                    at(next(4)),
+                    8 + next(9) as u32,
+                    6 + next(6) as u32,
+                ),
+                rgb: [next(8) as f32 / 8.0, 0.25, 0.5],
+                alpha: [0.5, 1.0][next(2) as usize],
+                colour: sdr(),
+            }),
+            "PathLiteral" => {
+                let (x, y) = (next(6) as f32, next(4) as f32);
+                let (r, b) = (x + 9.0 + next(9) as f32, y + 7.0 + next(6) as f32);
+                let knots = [[x, y], [r, y], [r, b], [x, b]].map(|p| Knot {
+                    anchor: p,
+                    in_ctrl: p,
+                    out_ctrl: p,
+                });
+                let subpaths = vec![Subpath {
+                    closed: true,
+                    knots: knots.into(),
+                    op: PathOp::Combine,
+                }];
+                let path = VectorPath {
+                    subpaths,
+                    fill_rule: FillRule::NonZero,
+                    inverted: next(6) == 0,
+                };
+                NodeKind::PathLiteral(PathLiteral { path })
+            }
+            "VectorFill" => NodeKind::VectorFill(VectorFill {
+                canvas: [24, 16],
+                paint: VectorPaint::Solid([next(8) as f32 / 8.0, 0.5, 0.25]),
+            }),
+            "Crop" => NodeKind::Crop(Crop {
+                rect: Rect::new(
+                    at(next(6)),
+                    at(next(4)),
+                    10 + next(10) as u32,
+                    8 + next(8) as u32,
+                ),
+            }),
+            // Opacity 0 makes a wire of it.
+            _ => lay([0.0, 0.4, 0.7, 1.0, 0.9][next(5) as usize]),
+        }
+    }
+
+    /// Lay a new leaf (a solid, a cropped solid, a filled path) over the
+    /// output.
+    fn grow(graph: &mut Graph, next: &mut impl FnMut(u64) -> u64) {
+        let mut add = |graph: &mut Graph, name: &str, inputs: &[(&str, u128)]| {
+            let uid = graph.nodes.iter().map(|n| n.uid.0).max().unwrap_or(0) + 1;
+            graph.nodes.push(node(uid, payload(name, next), inputs));
+            uid
+        };
+        let sort = graph.nodes.len() % 3;
+        let leaf = if sort == 0 {
+            let path = add(graph, "PathLiteral", &[]);
+            add(graph, "VectorFill", &[("geometry", path)])
+        } else {
+            let solid = add(graph, "Solid", &[]);
+            if sort == 1 {
+                add(graph, "Crop", &[("image", solid)])
+            } else {
+                solid
+            }
+        };
+        let under = graph.outputs[0].from.0;
+        let top = add(graph, "Composite", &[("under", under), ("over", leaf)]);
+        graph.outputs[0].from = Uid(top);
+    }
+
+    /// Random graphs, and random edits of each: the plan taken up from the last
+    /// one is the plan made anew, fact by fact, and so is what is drawn.
+    #[test]
+    fn a_kept_plan_is_the_plan_made_anew() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut held = 0;
+        for graph in 0..8 {
+            let first = node(1, payload("Solid", &mut next), &[]);
+            let mut f = Frame {
+                graph: Graph {
+                    nodes: vec![first],
+                    outputs: vec![Output {
+                        name: "out".into(),
+                        from: Uid(1),
+                    }],
+                },
+                at: Time::ZERO,
+                scale: Rational::raw(1, 1),
+                roi: None,
+            };
+            for _ in 0..3 + next(4) {
+                grow(&mut f.graph, &mut next);
+            }
+            let [kept, anew] = [(), ()].map(|()| RenderCache::new(1 << 22));
+            for c in [&kept, &anew] {
+                drawn(&f, c).expect("the first");
+            }
+            for step in 0..60 {
+                let len = f.graph.nodes.len() as u64;
+                let pick = next(len) as usize;
+                match next(12) {
+                    0 => grow(&mut f.graph, &mut next),
+                    // The layer on top, taken off.
+                    1 => {
+                        let top = f.graph.outputs[0].from;
+                        let mut read = f.graph.nodes.iter().flat_map(|n| &n.inputs);
+                        let unread = read.all(|i| i.from != top);
+                        let under = find(&mut f.graph, top.0).inputs.first().map(|i| i.from);
+                        if let Some(under) = under.filter(|_| unread) {
+                            f.graph.nodes.retain(|n| n.uid != top);
+                            f.graph.outputs[0].from = under;
+                        }
+                    }
+                    // An edge moved to another picture made before its reader.
+                    2 => {
+                        let pictures: Vec<Uid> = f.graph.nodes[..pick]
+                            .iter()
+                            .filter(|n| n.kind.name() != "PathLiteral")
+                            .map(|n| n.uid)
+                            .collect();
+                        let n = &mut f.graph.nodes[pick];
+                        if n.kind.name() != "VectorFill" && !pictures.is_empty() {
+                            let from = pictures[next(pictures.len() as u64) as usize];
+                            let ports = n.inputs.len() as u64;
+                            if ports > 0 {
+                                n.inputs[next(ports) as usize].from = from;
+                            }
+                        }
+                    }
+                    3 => {
+                        // Meets every picture, at either scale.
+                        let (x, y) = (next(4) as i64, next(2) as i64);
+                        let (w, h) = (9 + next(7) as u32, 5 + next(6) as u32);
+                        f.roi = [None, Some(Rect::new(x, y, w, h))][next(2) as usize];
+                    }
+                    4 => f.at = [Time::ZERO, Time::from_seconds_f64(1.5)][next(2) as usize],
+                    5 => f.scale = Rational::raw(1, 1 + next(2) as i64),
+                    // A node's parameters, the commonest edit.
+                    _ => {
+                        let n = &mut f.graph.nodes[pick];
+                        n.kind = payload(n.kind.name(), &mut next).into();
+                    }
+                }
+                let name = format!("graph {graph} step {step}");
+                let req = request(&f, &kept);
+                let targets = [(f.graph.outputs[0].from, f.at)];
+                let mut run = Run::new(&req, kept.trail()).expect("a sound graph");
+                let stands = run.extents(&targets).expect("planned").kept.is_some();
+                held += usize::from(stands);
+                anew.forget();
+                let [a, b] = [&kept, &anew].map(|c| drawn(&f, c).expect("renders"));
+                assert_eq!(told(a), told(b), "{name}");
+                assert_eq!(keys(&kept), keys(&anew), "{name}");
+                let [a, b] = [&kept, &anew].map(|c| {
+                    let trail = c.trail().expect("a render ended");
+                    trail.shape.clone().expect("a plan")
+                });
+                macro_rules! same {
+                    ($($fact:ident)*) => {
+                        $(assert_eq!(a.$fact, b.$fact, "{name}: {}", stringify!($fact));)*
+                    };
+                }
+                same!(roi limits ids places wanted outside pins);
+                same!(ext brought marked cuts rect needs);
+            }
+        }
+        // Not every edit keeps the plan, but the commonest do.
+        assert!(held > 100, "the kept plan stood {held} times");
     }
 }
