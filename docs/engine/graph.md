@@ -189,6 +189,17 @@ eviction: a simulation its states, `Retouch` the picture after its first steps
 ([geometry.md](geometry.md#retouch-srcretouch)), a `GradeOps` on a device its
 picture before the op that changed.
 
+The cache also holds what the last render's plan found (`plan.rs`, `Trail`), beside its
+budget: some hundred bytes a node, and no payload. The next render takes a node's
+facts and keys from it where the node is the same object (`Kind::is`; the one way to
+change a kind makes another), its edges read what they read, and the outputs, time, span
+and scale are the last ones'. Every node has to be where it was, or nothing is taken and
+the plan is made anew: a layer that became a wire, another branch chosen, an edge moved.
+Neither a sample, a key nor the report can tell the two apart
+(`a_plan_taken_up_is_the_plan_made_anew`, which makes each kind of change). So a host keeps
+the graph it has and edits it: one built afresh each frame is planned afresh. `clear`
+drops it too.
+
 A source that reads its whole picture whatever part is asked (`Op::brings` =
 `Brings::Whole`: `PixelSource`, `Still`, `MemoryFrameRead`,
 `FrameSourceRead`, `DecodeFile`, `JpegReconstruct`, `RawEmbeddedPreview`,
@@ -1336,7 +1347,7 @@ case of theirs has run.
 | GpuFrameRead | `frame_ingest` | Exact |
 | PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
 | FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
-| EncodeFrame | `frame_pack`, a thread a word of the frame: the move out of working light, gamut compression, then layout, range, chroma, matrix, alpha, dither and the one rounding, as `frame::Encoded::write`. Every `FrameLayout`. An HDR signal (its MaxCLL and MaxFALL are measured on the CPU) and one through an ICC profile have none | Pointwise; of 8 and 10 bits a code at most one off, 76 in 1.2 million |
+| EncodeFrame | `frame_pack`, a thread a word of the frame: the move out of working light, gamut compression, then layout, range, chroma, matrix, alpha, dither and the one rounding, as `frame::Encoded::write`. Every `FrameLayout`. An HDR signal (its MaxCLL and MaxFALL are measured on the CPU) and one through an ICC profile have none | Pointwise; of 8 and 10 bits a code at most one off, 76 in 1.2 million. For who wants bytes: where the device shares the CPU's memory (Apple's) a picture left as floats comes back sooner, 27 ms of a 4K video frame to 38 on an M2 Pro |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
 | SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into the number of the nearest triangle at each sample, its fragments testing coverage and depth by the kernel's own code ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |

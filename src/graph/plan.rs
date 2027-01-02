@@ -12,12 +12,12 @@ use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Index;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::cache::{Keys, Said, Verdict};
 use super::curve::{self, Curve};
+use super::kind::KindMark;
 use super::kind::Written;
 use super::nodes::composite;
 use super::nodes::document::path_ink;
@@ -131,9 +131,23 @@ struct Src {
 /// A node resolved at one time.
 #[derive(Clone)]
 struct Inst<'g> {
+    op: OpOf<'g>,
+    facts: Arc<Facts>,
+}
+
+impl std::ops::Deref for Inst<'_> {
+    type Target = Facts;
+
+    fn deref(&self) -> &Facts {
+        &self.facts
+    }
+}
+
+/// What an instance is beside its op.
+#[derive(Clone)]
+struct Facts {
     at: At,
     node: usize,
-    op: OpOf<'g>,
     /// The digest of its payload, its curves' samples included.
     payload: [u8; 32],
     kind: &'static str,
@@ -144,14 +158,62 @@ struct Inst<'g> {
     alias: Option<usize>,
     /// Its own parameters or op vary with time.
     varies: bool,
+    /// Whether it follows from its stated payload and from what its edges read
+    /// at its own time, and from nothing else: a later render may take it.
+    lasts: bool,
 }
 
 /// A node as it is made: its instance, the places it reads and what planning
 /// knows of them; a composite that hides its `under` is without that edge.
 struct Seen<'a, 'g> {
-    i: Rc<Inst<'g>>,
+    i: Inst<'g>,
     of: Cow<'a, [Option<usize>]>,
     known: Cow<'a, [PlanIn<'a>]>,
+}
+
+/// What a render's plan came to, for the next one's: a caller that changes a shape
+/// of a thousand renders the other nodes' facts and keys as they were. A cache
+/// holds the last render's, beside its budget: some hundred bytes a node, and no
+/// payload. Nothing in it is a guess: a node is taken from it only where it
+/// is the same object, reads what it read, and is asked at the same time.
+pub(crate) struct Trail {
+    targets: Vec<At>,
+    scale: Rational,
+    span: super::RenderSpan,
+    /// By node: who it is, what it does, what its edges read.
+    uids: Vec<Uid>,
+    kinds: Vec<KindMark>,
+    index: Arc<HashMap<Uid, usize>>,
+    inputs: Arc<Rows<(usize, usize)>>,
+    deps: Arc<Rows<usize>>,
+    /// By instance, each after what it reads.
+    stops: Vec<Stop>,
+}
+
+/// An instance of the last render.
+enum Stop {
+    /// One that lasts, and its keys where it had any.
+    Stood(Arc<Facts>, Option<Keyed>),
+    /// One to be built again, which then has to read these (each edge's port
+    /// and the instance it reads) and pass on the same.
+    Passed {
+        node: usize,
+        at: Time,
+        alias: Option<usize>,
+        reads: Few<(usize, usize)>,
+    },
+}
+
+/// A node's keys, and what they say of it beside its facts and its inputs' keys.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Keyed {
+    varies: bool,
+    scales: bool,
+    device_id: u64,
+    still: NodeKey,
+    rect: Option<Rect>,
+    inked: Option<usize>,
+    key: NodeKey,
 }
 
 /// An instance resolved as far as its edges, until what they read is built.
@@ -162,6 +224,8 @@ struct Draft<'g> {
     kind_of: KindOf,
     /// Each edge's port and what it reads.
     edges: Few<(usize, Spot)>,
+    /// Each edge reads at the instance's own time.
+    now: bool,
 }
 
 /// What `Run::draft` came to.
@@ -171,6 +235,7 @@ enum Drafted<'g> {
     Made(Draft<'g>),
 }
 
+#[derive(PartialEq)]
 /// One list a node, end to end in one buffer: `rows[n]` is node `n`'s.
 struct Rows<T> {
     flat: Vec<T>,
@@ -221,6 +286,14 @@ struct Ids {
 }
 
 impl Ids {
+    /// None of `nodes` nodes built.
+    fn none(nodes: usize) -> Ids {
+        Ids {
+            first: vec![None; nodes],
+            more: HashMap::new(),
+        }
+    }
+
     fn get(&self, at: Spot) -> Option<usize> {
         match self.first[at.0] {
             Some((t, id)) if t == at.1 => Some(id),
@@ -254,13 +327,17 @@ enum Mark {
 /// The graph, checked once per render.
 struct Checked<'g> {
     graph: &'g Graph,
-    index: HashMap<Uid, usize>,
+    index: Arc<HashMap<Uid, usize>>,
     /// Each node's op from its stated payload (its ports and output type).
     base: Vec<OpOf<'g>>,
     /// Each node's stated payload as written (kept on the node itself).
     written: Vec<Arc<Written>>,
     /// Each input's port index, and its producer's place in the graph.
-    inputs: Rows<(usize, usize)>,
+    inputs: Arc<Rows<(usize, usize)>>,
+    /// The places of what each node reads, its curves' drivers included.
+    deps: Arc<Rows<usize>>,
+    /// Whether every node and edge is where the last render had it.
+    stands: bool,
 }
 
 /// The instances a set of targets reaches and their extents (see
@@ -268,7 +345,9 @@ struct Checked<'g> {
 struct Extents<'g> {
     /// The targets' places in `order`.
     wanted: Vec<usize>,
-    order: Vec<Rc<Inst<'g>>>,
+    order: Vec<Inst<'g>>,
+    /// Of each node in `order`, its place in `Run::insts`.
+    ids: Vec<usize>,
     /// Of each node in `order`, the place of what each of its edges reads
     /// (`None`: a parameter, a value already).
     places: Rows<Option<usize>>,
@@ -317,7 +396,7 @@ pub(crate) fn plan_only(
     target: At,
     roi: Option<Rect>,
 ) -> Result<PlanReport, PixlError> {
-    let mut run = Run::new(req)?;
+    let mut run = Run::new(req, None)?;
     let e = run.extents(&[target])?;
     let rect = run.plan(&e, &e.known(), roi, |_, _| None)?.rect;
     let mut rects: HashMap<Uid, Rect> = HashMap::new();
@@ -336,7 +415,7 @@ pub(crate) fn plan_only(
 /// `target`'s extent alone: no node is asked its reach, so a `Subgraph`
 /// asking for its own extent costs one plan a level of nesting.
 pub(crate) fn plan_extent(req: &RenderRequest, target: At) -> Result<Option<Rect>, PixlError> {
-    let p = Run::new(req)?.extents(&[target])?;
+    let p = Run::new(req, None)?.extents(&[target])?;
     Ok(p.ext[p.wanted[0]])
 }
 
@@ -346,8 +425,16 @@ pub(crate) struct Run<'r> {
     cancel: Cancel<'r>,
     checks: Checks,
     /// Every instance built, each after what it reads.
-    insts: Vec<Rc<Inst<'r>>>,
+    insts: Vec<Inst<'r>>,
     ids: Ids,
+    /// What the last render found, where this one is of its time and scale.
+    before: Option<Arc<Trail>>,
+    /// What was made on the way to finding that none of it holds.
+    dropped: Vec<NodeReport>,
+    /// Of each instance, whether it was taken from there.
+    stood: Vec<bool>,
+    /// Of each instance, its keys, once a render has them.
+    keyed: Vec<Option<Keyed>>,
     /// The walks' scratch, by instance; all `Unseen` between them.
     marks: Vec<Mark>,
     /// Of each instance, its parameter value once one is asked for.
@@ -367,17 +454,30 @@ fn node_field(uid: Uid) -> String {
 /// Check the graph's structure: unique uids, edges to existing nodes on
 /// named ports with matching types, required ports connected, curves valid
 /// and driven by Scalar outputs, outputs named once, no cycle.
-fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
+///
+/// `before` is what the last render found: the places it knew are tried first.
+fn check<'g>(req: &'g RenderRequest, before: Option<&Trail>) -> Result<Checked<'g>, PixlError> {
     let graph = &req.graph;
-    let mut index = HashMap::with_capacity(graph.nodes.len());
-    for (i, n) in graph.nodes.iter().enumerate() {
-        if let Some(j) = index.insert(n.uid, i) {
-            return Err(PixlError::invalid(
-                &format!("nodes[{i}].uid"),
-                format!("{} is also nodes[{j}]'s uid", n.uid),
-            ));
+    let before = before.filter(|b| {
+        let uids = graph.nodes.iter().map(|n| n.uid);
+        uids.eq(b.uids.iter().copied())
+    });
+    // The same uids, each where it was: each is there once.
+    let index = match before {
+        Some(b) => b.index.clone(),
+        None => {
+            let mut index = HashMap::with_capacity(graph.nodes.len());
+            for (i, n) in graph.nodes.iter().enumerate() {
+                if let Some(j) = index.insert(n.uid, i) {
+                    return Err(PixlError::invalid(
+                        &format!("nodes[{i}].uid"),
+                        format!("{} is also nodes[{j}]'s uid", n.uid),
+                    ));
+                }
+            }
+            Arc::new(index)
         }
-    }
+    };
     let mut base = Vec::with_capacity(graph.nodes.len());
     let mut written = Vec::with_capacity(graph.nodes.len());
     for n in &graph.nodes {
@@ -405,26 +505,37 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         let specs = n.kind.ports(&*base[ni]);
         count.clear();
         count.resize(specs.len(), 0usize);
+        let known = before.map_or(&[][..], |b| &b.inputs[ni]);
         for (k, input) in n.inputs.iter().enumerate() {
-            let p = specs
-                .iter()
-                .position(|s| s.name == input.port)
-                .ok_or_else(|| {
-                    PixlError::invalid(
-                        &format!("{}.inputs[{k}].port", *field),
-                        format!(
-                            "{} has no port {:?}; its ports are {:?}",
-                            n.kind.name(),
-                            input.port,
-                            specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()
-                        ),
-                    )
-                })?;
+            let known = known.get(k).filter(|(p, from)| {
+                specs.get(*p).is_some_and(|s| s.name == input.port)
+                    && graph.nodes[*from].uid == input.from
+            });
+            let p = match known {
+                Some((p, _)) => *p,
+                None => specs
+                    .iter()
+                    .position(|s| s.name == input.port)
+                    .ok_or_else(|| {
+                        PixlError::invalid(
+                            &format!("{}.inputs[{k}].port", *field),
+                            format!(
+                                "{} has no port {:?}; its ports are {:?}",
+                                n.kind.name(),
+                                input.port,
+                                specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()
+                            ),
+                        )
+                    })?,
+            };
             let from_field = LazyCell::new(|| format!("{}.inputs[{k}].from", *field));
-            let from = index
-                .get(&input.from)
-                .copied()
-                .ok_or_else(|| missing(input.from, &from_field))?;
+            let from = match known {
+                Some((_, from)) => *from,
+                None => index
+                    .get(&input.from)
+                    .copied()
+                    .ok_or_else(|| missing(input.from, &from_field))?,
+            };
             let ty = base[from].output();
             if ty != specs[p].ty {
                 return Err(PixlError::invalid(
@@ -495,7 +606,10 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
             ));
         }
     }
-    acyclic(&deps).map_err(|cycle| {
+    // The last render's edges, found to make no cycle then.
+    let stands = before.is_some_and(|b| *b.inputs == inputs && *b.deps == deps);
+    let found = if stands { Ok(()) } else { acyclic(&deps) };
+    found.map_err(|cycle| {
         PixlError::invalid(
             "nodes",
             format!(
@@ -513,7 +627,9 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         index,
         base,
         written,
-        inputs,
+        inputs: Arc::new(inputs),
+        deps: Arc::new(deps),
+        stands,
     })
 }
 
@@ -556,17 +672,21 @@ fn acyclic(deps: &Rows<usize>) -> Result<(), Vec<usize>> {
 }
 
 impl<'r> Run<'r> {
-    pub(crate) fn new(req: &'r RenderRequest) -> Result<Run<'r>, PixlError> {
+    pub(crate) fn new(
+        req: &'r RenderRequest,
+        before: Option<Arc<Trail>>,
+    ) -> Result<Run<'r>, PixlError> {
         Ok(Run {
             req,
-            g: check(req)?,
+            g: check(req, before.as_deref())?,
+            before,
+            dropped: Vec::new(),
+            stood: Vec::new(),
+            keyed: Vec::new(),
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
             insts: Vec::new(),
-            ids: Ids {
-                first: vec![None; req.graph.nodes.len()],
-                more: HashMap::new(),
-            },
+            ids: Ids::none(req.graph.nodes.len()),
             marks: Vec::new(),
             params: Vec::new(),
             reports: Vec::new(),
@@ -574,8 +694,119 @@ impl<'r> Run<'r> {
         })
     }
 
-    pub(crate) fn finish(self) -> (Vec<NodeReport>, Vec<CheckReport>, Vec<Transfer>) {
+    pub(crate) fn finish(mut self) -> (Vec<NodeReport>, Vec<CheckReport>, Vec<Transfer>) {
+        // A value this render made, then found again, is one it made.
+        for made in self.dropped.into_iter().filter(|r| !r.cache_hit) {
+            let again = |r: &&mut NodeReport| {
+                r.cache_hit && (r.uid, r.at, r.rect) == (made.uid, made.at, made.rect)
+            };
+            if let Some(r) = self.reports.iter_mut().find(again) {
+                *r = made;
+            }
+        }
         (self.reports, self.checks.take(), self.transfers)
+    }
+
+    /// What the next render of this graph may take from this one (see [`Trail`]).
+    pub(crate) fn trail(&self, targets: &[At]) -> Trail {
+        let nodes = &self.g.graph.nodes;
+        Trail {
+            targets: targets.to_vec(),
+            scale: self.req.scale,
+            span: self.req.span,
+            uids: nodes.iter().map(|n| n.uid).collect(),
+            kinds: nodes.iter().map(|n| n.kind.mark()).collect(),
+            index: self.g.index.clone(),
+            inputs: self.g.inputs.clone(),
+            deps: self.g.deps.clone(),
+            stops: self
+                .insts
+                .iter()
+                .zip(&self.keyed)
+                .map(|(i, keyed)| match i.lasts {
+                    true => Stop::Stood(i.facts.clone(), *keyed),
+                    false => Stop::Passed {
+                        node: i.node,
+                        at: i.at.1,
+                        alias: i.alias,
+                        reads: i.srcs.iter().map(|s| (s.port, s.from)).collect(),
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    /// Every instance the last render built, in its order: each that lasts and
+    /// whose payload is the very one it was is taken, the others are built.
+    /// Where one is refused, or reads anything but what it read, none of it
+    /// holds, and the instances are found from `targets` as for a first render.
+    fn retrace(&mut self, targets: &[At]) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let holds = self.g.stands
+            && before.targets == targets
+            && before.scale == self.req.scale
+            && before.span == self.req.span
+            && self.insts.is_empty()
+            && before.stops.iter().all(|stop| self.step_as(stop, &before));
+        match holds {
+            true => self.before = Some(before),
+            false => {
+                self.ids = Ids::none(self.g.graph.nodes.len());
+                self.insts.clear();
+                self.stood.clear();
+                self.keyed.clear();
+                self.params.clear();
+                self.dropped = std::mem::take(&mut self.reports);
+            }
+        }
+    }
+
+    /// `stop` taken again, or built: whether it reads what it read.
+    fn step_as(&mut self, stop: &Stop, before: &Trail) -> bool {
+        let nodes = &self.g.graph.nodes;
+        let (node, at) = match stop {
+            Stop::Stood(f, _)
+                if nodes[f.node].curves.is_empty()
+                    && nodes[f.node].kind.is(&before.kinds[f.node]) =>
+            {
+                self.ids.insert((f.node, f.at.1), self.insts.len());
+                let op = self.g.base[f.node].clone();
+                let facts = f.clone();
+                self.add(Inst { op, facts }, true);
+                return true;
+            }
+            Stop::Stood(f, _) => (f.node, f.at.1),
+            Stop::Passed { node, at, .. } => (*node, *at),
+        };
+        let Ok(Drafted::Made(draft)) = self.draft((node, at)) else {
+            return false;
+        };
+        let made = self.insts.len();
+        if !self.unbuilt(draft.edges.iter().map(|e| e.1)).is_empty()
+            || self.build((node, at), draft).is_err()
+        {
+            return false;
+        }
+        let made = &self.insts[made];
+        let now = made.srcs.iter().map(|s| (s.port, s.from));
+        match stop {
+            Stop::Stood(f, _) => {
+                made.alias == f.alias && now.eq(f.srcs.iter().map(|s| (s.port, s.from)))
+            }
+            Stop::Passed { alias, reads, .. } => {
+                made.alias == *alias && now.eq(reads.iter().copied())
+            }
+        }
+    }
+
+    /// `inst`, the next of them; `stood`: taken from the last render.
+    fn add(&mut self, inst: Inst<'r>, stood: bool) {
+        self.insts.push(inst);
+        self.params.push(None);
+        self.stood.push(stood);
+        self.keyed.push(None);
     }
 
     /// `i`'s payload as it was built: the stated one, or its curves'
@@ -863,10 +1094,14 @@ impl<'r> Run<'r> {
             kind_of = KindOf::Resolved(Box::new(kind));
         }
         let mut edges = Few::with_capacity(node.inputs.len());
+        let mut now = true;
         for &(port, from) in &self.g.inputs[ni] {
             match op.times(t, port, self.req.span) {
                 None => edges.push((port, (from, t))),
-                Some(times) => edges.extend(times.into_iter().map(|t2| (port, (from, t2)))),
+                Some(times) => {
+                    now = false;
+                    edges.extend(times.into_iter().map(|t2| (port, (from, t2))));
+                }
             }
         }
         Ok(Drafted::Made(Draft {
@@ -875,6 +1110,7 @@ impl<'r> Run<'r> {
             payload,
             kind_of,
             edges,
+            now,
         }))
     }
 
@@ -887,6 +1123,7 @@ impl<'r> Run<'r> {
             payload,
             kind_of,
             edges,
+            now,
         } = draft;
         let graph = self.g.graph;
         let node = &graph.nodes[ni];
@@ -930,7 +1167,11 @@ impl<'r> Run<'r> {
             None => None,
         };
         drop(inputs);
-        let inst = Rc::new(Inst {
+        let lasts = now
+            && matches!((&op, &kind_of), (OpOf::Stated(_), KindOf::Stated))
+            && node.curves.is_empty()
+            && srcs.iter().all(|s| s.param.is_none());
+        let facts = Arc::new(Facts {
             at: (uid, t),
             node: ni,
             kind: node.kind.name(),
@@ -939,15 +1180,15 @@ impl<'r> Run<'r> {
                     .curves
                     .iter()
                     .any(|c| !matches!(c.curve, Curve::Constant(_))),
-            op,
             payload,
             srcs,
             kind_of,
             alias,
+            lasts,
         });
+        let inst = Inst { op, facts };
         self.ids.insert(at, self.insts.len());
-        self.insts.push(inst);
-        self.params.push(None);
+        self.add(inst, false);
         Ok(())
     }
 
@@ -973,6 +1214,7 @@ impl<'r> Run<'r> {
     /// The instances `targets` reach, in evaluation order, and their extents
     /// forward.
     fn extents(&mut self, targets: &[At]) -> Result<Extents<'r>, PixlError> {
+        self.retrace(targets);
         let mut wanted = Vec::with_capacity(targets.len());
         for (uid, t) in targets {
             wanted.push(self.target((self.g.index[uid], *t))?);
@@ -1035,7 +1277,7 @@ impl<'r> Run<'r> {
         for &id in &ids {
             self.marks[id] = Mark::Unseen;
         }
-        let order: Vec<Rc<Inst<'r>>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
+        let order: Vec<Inst<'r>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let scale = req.scale;
@@ -1061,6 +1303,7 @@ impl<'r> Run<'r> {
         Ok(Extents {
             wanted,
             order,
+            ids,
             places,
             ext,
             brought,
@@ -1190,9 +1433,11 @@ impl<'r> Run<'r> {
         kept: &[bool],
     ) -> Result<Vec<Done>, PixlError> {
         let e = self.extents(targets)?;
+        let before_run = self.before.clone();
         let Extents {
             wanted,
             order,
+            ids,
             places,
             ext,
             brought,
@@ -1385,12 +1630,29 @@ impl<'r> Run<'r> {
         // With a cache, what each node is wherever it is asked for, its still
         // key: its key but for its rectangle and its inputs' (their still
         // keys), a pinned one's being its pin's. A pan or a dab leaves it.
+        // What the last render had of node `n`, where its facts are from there
+        // and its place, device and time say the same of it.
+        let had: Vec<Option<&Keyed>> = (0..len)
+            .map(|n| {
+                let Stop::Stood(_, Some(k)) = before_run.as_ref()?.stops.get(ids[n])? else {
+                    return None;
+                };
+                let s = &stood[n];
+                let same = self.stood[ids[n]]
+                    && s.pinned.is_none()
+                    && s.outside.is_empty()
+                    && (s.varies, s.scales, s.device_id) == (k.varies, k.scales, k.device_id);
+                same.then_some(k)
+            })
+            .collect();
         let mut stills: Vec<NodeKey> = Vec::new();
         if cache.is_some() {
             for (n, (i, s)) in order.iter().zip(&stood).enumerate() {
-                let still = match &s.pinned {
-                    Some((_, k)) => *k,
-                    None => {
+                let on = |m: usize| had[m].is_some_and(|k| k.still == stills[m]);
+                let still = match (&s.pinned, had[n]) {
+                    (Some((_, k)), _) => *k,
+                    (None, Some(k)) if wired(i, &places[n]).all(|(_, m)| on(m)) => k.still,
+                    (None, Some(_) | None) => {
                         reads(n, &|m| stills[m], &mut read);
                         key_of(i, s, &read, None, None)
                     }
@@ -1480,9 +1742,17 @@ impl<'r> Run<'r> {
         for (n, i) in order.iter().enumerate() {
             let s = &stood[n];
             reads(n, &|m| keys[m], &mut read);
+            let inked = trim[n].map(|_| round[n]);
+            let on = |m: usize| had[m].is_some_and(|k| k.key == keys[m]);
             let key = match (&s.pinned, whole[n]) {
                 (Some((_, k)), _) => *k,
                 (None, Some(k)) => k,
+                (None, None)
+                    if had[n].is_some_and(|k| (k.rect, k.inked) == (rect[n], inked))
+                        && wired(i, &places[n]).all(|(_, m)| on(m)) =>
+                {
+                    had[n].map_or(stills[n], |k| k.key)
+                }
                 // With no rectangle, and inputs that are their still keys, the
                 // key is the still one: hashed once.
                 (None, None) => match stills.get(n) {
@@ -1493,7 +1763,7 @@ impl<'r> Run<'r> {
                     {
                         still
                     }
-                    Some(_) | None => key_of(i, s, &read, rect[n], trim[n].map(|_| round[n])),
+                    Some(_) | None => key_of(i, s, &read, rect[n], inked),
                 },
             };
             let full = brought[n]
@@ -1517,6 +1787,23 @@ impl<'r> Run<'r> {
                         (Slot::Host(v.clone()), Verdict::Passed, said)
                     })),
             );
+            // Not where something past the graph is in them: a pin, or what
+            // the payload names.
+            if let Some(&still) = stills.get(n)
+                && whole[n].is_none()
+                && s.pinned.is_none()
+                && s.outside.is_empty()
+            {
+                self.keyed[ids[n]] = Some(Keyed {
+                    varies: s.varies,
+                    scales: s.scales,
+                    device_id: s.device_id,
+                    still,
+                    rect: rect[n],
+                    inked,
+                    key,
+                });
+            }
             keys.push(key);
             full_keys.push(full);
         }
@@ -1601,13 +1888,15 @@ impl<'r> Run<'r> {
             }
             if hides[n] {
                 let mut over = Inst::clone(i);
-                over.srcs.retain(|s| s.port != composite::UNDER);
+                Arc::make_mut(&mut over.facts)
+                    .srcs
+                    .retain(|s| s.port != composite::UNDER);
                 let left = i.srcs.iter().zip(&places[n]);
                 let left = left.filter(|(s, _)| s.port != composite::UNDER);
                 seen[n].of = Cow::Owned(left.map(|r| *r.1).collect());
                 let left = known[n].iter().filter(|k| k.port != composite::UNDER);
                 seen[n].known = Cow::Owned(left.copied().collect());
-                seen[n].i = Rc::new(over);
+                seen[n].i = over;
             }
             let Seen { i, of, known } = &seen[n];
             let cx = plan_cx(i.at.1, known, ext[n], req);
@@ -2678,7 +2967,7 @@ impl<'r> Run<'r> {
 /// inputs it reads (given beside it); of those, the one with most values
 /// waiting goes first, equals in port order. `close` marks what is left.
 fn walk(
-    insts: &[Rc<Inst>],
+    insts: &[Inst],
     marks: &mut [Mark],
     wanted: &[usize],
     fresh: fn(Mark) -> bool,
@@ -2930,5 +3219,272 @@ fn sane(
         | Value::Plates(_)
         | Value::Deep(_)
         | Value::Glyphs(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::nodes::composite::Composite;
+    use super::super::nodes::constant::Constant;
+    use super::super::nodes::solid::Solid;
+    use super::super::nodes::time::switch::Switch;
+    use super::super::{
+        ColourState, Input, Node, Output, ParamCurve, Placement, Referred, RenderReport,
+        RenderSpan, Resources, render,
+    };
+    use super::*;
+    use crate::color::grade::{Blend, BlendMode, GradeSpace};
+    use crate::graph::RenderCache;
+    use crate::par::Threads;
+
+    fn node(uid: u128, kind: NodeKind, inputs: &[(&str, u128)]) -> Node {
+        let inputs = inputs.iter().map(|(port, from)| Input {
+            port: (*port).into(),
+            from: Uid(*from),
+        });
+        Node {
+            uid: Uid(uid),
+            name: String::new(),
+            kind: kind.into(),
+            curves: Vec::new(),
+            inputs: inputs.collect(),
+        }
+    }
+
+    fn sdr() -> ColourState {
+        ColourState {
+            headroom_nits: None,
+            referred: Referred::Display,
+            unbounded: false,
+        }
+    }
+
+    fn solid(k: u32, red: f32) -> NodeKind {
+        NodeKind::Solid(Solid {
+            rect: Rect::new(i64::from(k), i64::from(k % 5), 9, 7),
+            rgb: [red, 0.25, 0.5],
+            alpha: if k == 0 { 1.0 } else { 0.5 },
+            colour: sdr(),
+        })
+    }
+
+    fn lay(opacity: f32) -> NodeKind {
+        let (mode, space) = (BlendMode::Normal, GradeSpace::LinearWorking);
+        NodeKind::Composite(Composite {
+            blend: Blend { mode, space },
+            opacity,
+        })
+    }
+
+    fn chosen(selector: f64) -> NodeKind {
+        let inputs = 2;
+        NodeKind::Switch(Switch { inputs, selector })
+    }
+
+    /// Twelve layers (10 + k laid by 100 + k), the opacity of one driven by 50,
+    /// under a switch (200) between the stack and its first layer.
+    fn stack() -> Graph {
+        let mut nodes = vec![
+            node(10, solid(0, 0.1), &[]),
+            node(50, NodeKind::Constant(Constant { value: 0.75 }), &[]),
+        ];
+        let mut under = 10;
+        for k in 1..12 {
+            let at = u128::from(k);
+            nodes.push(node(10 + at, solid(k, 0.05 * k as f32), &[]));
+            let inputs = [("under", under), ("over", 10 + at)];
+            nodes.push(node(100 + at, lay(0.9), &inputs));
+            under = 100 + at;
+        }
+        nodes.push(node(200, chosen(0.0), &[("input0", under), ("input1", 10)]));
+        let mut graph = Graph {
+            nodes,
+            outputs: vec![Output {
+                name: "out".into(),
+                from: Uid(200),
+            }],
+        };
+        find(&mut graph, 103).curves = vec![ParamCurve {
+            path: "/opacity".into(),
+            curve: Curve::Driven(Uid(50)),
+        }];
+        graph
+    }
+
+    fn find(graph: &mut Graph, uid: u128) -> &mut Node {
+        let at = graph.nodes.iter().position(|n| n.uid == Uid(uid));
+        &mut graph.nodes[at.expect("the node")]
+    }
+
+    /// What a host changes between two frames.
+    struct Frame {
+        graph: Graph,
+        at: Time,
+        scale: Rational,
+        roi: Option<Rect>,
+    }
+
+    fn drawn(f: &Frame, cache: &Arc<RenderCache>) -> Result<RenderReport, PixlError> {
+        render(RenderRequest {
+            graph: f.graph.clone(),
+            outputs: vec!["out".into()],
+            at: f.at,
+            span: RenderSpan::Instant,
+            roi: f.roi,
+            scale: f.scale,
+            placement: Placement::Cpu,
+            threads: Threads::Scoped(1),
+            limits: None,
+            cancel: None,
+            cache: Some(cache.clone()),
+            resources: Resources::empty(),
+        })
+    }
+
+    /// What a render said and made, the time it took apart.
+    fn told(r: RenderReport) -> String {
+        let nodes: Vec<_> = r
+            .nodes
+            .into_iter()
+            .map(|n| super::super::NodeReport { micros: 0, ..n })
+            .collect();
+        format!("{nodes:?} {:?}", r.outputs)
+    }
+
+    /// Each instance's place in the graph, and its keys.
+    fn keys(c: &RenderCache) -> Vec<(usize, Option<Keyed>)> {
+        let trail = c.trail().expect("a render ended");
+        let of = |stop: &Stop| match stop {
+            Stop::Stood(f, keyed) => (f.node, *keyed),
+            Stop::Passed { node, .. } => (*node, None),
+        };
+        trail.stops.iter().map(of).collect()
+    }
+
+    /// How many of `now`'s facts are `before`'s own.
+    fn taken(before: &Trail, now: &Trail) -> usize {
+        let facts = |t: &Trail| -> Vec<Arc<Facts>> {
+            let of = |s: &Stop| match s {
+                Stop::Stood(f, _) => Some(f.clone()),
+                Stop::Passed { .. } => None,
+            };
+            t.stops.iter().filter_map(of).collect()
+        };
+        let had = facts(before);
+        let same = |f: &&Arc<Facts>| had.iter().any(|h| Arc::ptr_eq(h, f));
+        facts(now).iter().filter(same).count()
+    }
+
+    /// A render planned from the last one's is the render planned from nothing:
+    /// the same samples, the same report and the same keys, whatever a caller
+    /// changes between them, and a refusal says the same.
+    #[test]
+    fn a_plan_taken_up_is_the_plan_made_anew() {
+        type Change = fn(&mut Frame, &RenderCache);
+        // Each change, and whether the plan before it is then taken up.
+        let changes: &[(&str, bool, Change)] = &[
+            ("nothing", true, |_, _| {}),
+            ("a layer's colour", true, |f, _| {
+                find(&mut f.graph, 15).kind = solid(5, 0.9).into();
+            }),
+            ("a layer moved", true, |f, _| {
+                find(&mut f.graph, 15).kind = solid(8, 0.9).into();
+            }),
+            ("an equal payload, another object", true, |f, _| {
+                find(&mut f.graph, 17).kind = solid(7, 0.05 * 7.0).into();
+            }),
+            ("a region", true, |f, _| f.roi = Some(Rect::new(3, 2, 6, 4))),
+            ("the whole again", true, |f, _| f.roi = None),
+            ("a driver's value", true, |f, _| {
+                let value = 0.25;
+                find(&mut f.graph, 50).kind = NodeKind::Constant(Constant { value }).into();
+            }),
+            ("a driver that makes a wire", false, |f, _| {
+                let value = 0.0;
+                find(&mut f.graph, 50).kind = NodeKind::Constant(Constant { value }).into();
+            }),
+            ("a driver that makes a layer", false, |f, _| {
+                let value = 0.5;
+                find(&mut f.graph, 50).kind = NodeKind::Constant(Constant { value }).into();
+            }),
+            ("a pin", true, |f, c| {
+                let image = drawn(f, &RenderCache::new(1 << 20)).expect("renders");
+                c.pin(Uid(106), image.outputs[0].1.clone());
+            }),
+            ("a pin gone", true, |_, c| c.unpin(Uid(106))),
+            ("a layer hidden: a wire", false, |f, _| {
+                find(&mut f.graph, 108).kind = lay(0.0).into();
+            }),
+            ("a layer shown", false, |f, _| {
+                find(&mut f.graph, 108).kind = lay(0.4).into();
+            }),
+            ("a refused value", false, |f, _| {
+                find(&mut f.graph, 104).kind = lay(7.0).into();
+            }),
+            ("a value that stands", true, |f, _| {
+                find(&mut f.graph, 104).kind = lay(0.7).into();
+            }),
+            ("another branch", false, |f, _| {
+                find(&mut f.graph, 200).kind = chosen(1.0).into();
+            }),
+            // What is not chosen is not asked, wrong as it is.
+            ("a wrong layer, unread", true, |f, _| {
+                find(&mut f.graph, 104).kind = lay(7.0).into();
+            }),
+            ("the first branch, put right", false, |f, _| {
+                find(&mut f.graph, 104).kind = lay(0.7).into();
+                find(&mut f.graph, 200).kind = chosen(0.0).into();
+            }),
+            ("an edge moved", false, |f, _| {
+                find(&mut f.graph, 109).inputs[1].from = Uid(12);
+            }),
+            ("a node added", false, |f, _| {
+                f.graph.nodes.push(node(300, solid(3, 0.3), &[]));
+            }),
+            ("two nodes changing places", false, |f, _| {
+                f.graph.nodes.swap(2, 8)
+            }),
+            ("a curve added", true, |f, _| {
+                find(&mut f.graph, 107).curves = vec![ParamCurve {
+                    path: "/opacity".into(),
+                    curve: Curve::Constant(0.3),
+                }];
+            }),
+            ("another time", false, |f, _| {
+                f.at = Time::from_seconds_f64(1.5)
+            }),
+            ("half the size", false, |f, _| f.scale = Rational::raw(1, 2)),
+            ("a colour at half the size", true, |f, _| {
+                find(&mut f.graph, 12).kind = solid(2, 0.6).into();
+            }),
+        ];
+        let mut f = Frame {
+            graph: stack(),
+            at: Time::ZERO,
+            scale: Rational::raw(1, 1),
+            roi: None,
+        };
+        let [kept, anew] = [(), ()].map(|()| RenderCache::new(1 << 22));
+        for c in [&kept, &anew] {
+            drawn(&f, c).expect("the first");
+        }
+        for (name, takes, change) in changes {
+            change(&mut f, &kept);
+            if name.contains("pin") {
+                change(&mut f, &anew);
+            }
+            anew.forget();
+            let before = kept.trail().expect("a render ended");
+            match (drawn(&f, &kept), drawn(&f, &anew)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(told(a), told(b), "{name}");
+                    assert_eq!(keys(&kept), keys(&anew), "{name}");
+                    let now = kept.trail().expect("a render ended");
+                    assert_eq!(taken(&before, &now) > 0, *takes, "{name}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{name}"),
+                (a, b) => panic!("{name}: {} and {}", a.is_ok(), b.is_ok()),
+            }
+        }
     }
 }

@@ -365,7 +365,8 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
             })?;
         targets.push((out.from, request.at));
     }
-    let mut run = Run::new(&request)?;
+    let cache = request.cache.as_deref();
+    let mut run = Run::new(&request, cache.and_then(|c| c.trail()))?;
     let kept: Vec<bool> = request
         .outputs
         .iter()
@@ -377,6 +378,9 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
         })
         .collect();
     let done = run.render_kept(&targets, request.roi, &kept)?;
+    if let Some(c) = cache {
+        c.leave(run.trail(&targets));
+    }
     let (nodes, checks, transfers) = run.finish();
     Ok(RenderReport {
         outputs: request.outputs.iter().cloned().zip(done).collect(),

@@ -29,6 +29,11 @@
   drawing brought back for a window takes 7 ms where its floats took 14; a 4K video frame 22
   where they took 34. **Under a GPU placement** one that states an HDR signal or an ICC
   profile is now refused by its node: name it in `cpu_nodes`.
+* **A plan is taken up from the last one.** With a cache, a render plans again only what the
+  caller changed since the last. Together with a leaner plan, a shape dragged among 1,000
+  takes a third less time, a PDF or SVG page zoomed a fifth less. `Op::times` answers `None` for
+  an op that reads at its own time, `Op::reaches` fills a list it is given, and
+  `PlanCx::inputs` is a slice.
 * **`Resources::empty()`**: resources with nothing under any key.
 * **An example for every port** that runs: a decoder, an encoder, an effect, a model
   and a generative model. `examples/sessions.rs` times an app's work: frames a

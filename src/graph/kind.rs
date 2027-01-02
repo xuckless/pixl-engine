@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -140,6 +140,21 @@ impl Kind {
             self.0.known.valid.get_or_init(|| ());
         }
         Ok(())
+    }
+}
+
+/// A [`Kind`] seen before, known again only as the very same object: its
+/// payload is not kept, and while this lives no other lies at its address.
+pub(crate) struct KindMark(Weak<Held>);
+
+impl Kind {
+    pub(crate) fn mark(&self) -> KindMark {
+        KindMark(Arc::downgrade(&self.0))
+    }
+
+    /// Whether this is the object `mark` was made of, unchanged since.
+    pub(crate) fn is(&self, mark: &KindMark) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.0), mark.0.as_ptr())
     }
 }
 

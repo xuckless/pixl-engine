@@ -210,7 +210,7 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 | The same at 1080p | 16.7 ms (60 a second) | **Met**: 8.0 ms (9.1) |
 | A three-track 4K timeline with a transition | 33.3 ms (30 a second) | **Met**: 19.1 ms (23.4) |
 | A ten-layer 4K comp, played | 33.3 ms (30 a second) | **Met**: 10.0 ms (12.8) |
-| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.5 ms (3.1), 5.2 (6.7), 10.6 (13.8) |
+| 100, 500 and 1,000 sprites, 1080p | 16.7 ms (60 a second) | **Met**: 1.4 ms (3.4), 4.6 (6.2), 9.1 (12.3) |
 | 200 and 1,000 vector paths, a point dragged | 16.7 ms (60 a second) | **Met**: 2.8 ms (4.0), 9.5 (11.1) |
 | The same, panned and zoomed | 16.7 ms (60 a second) | **Met**: 3.9 ms (6.0), 12.7 (16.2) |
 | A 3D scene turned in a viewport, 1080p | 16.7 ms (60 a second) | **Met**: 3.7 to 5.6 ms (5.0 to 7.1), with shadows 5.2 to 6.4 (7.0 to 8.1); with the hardware's edges (P8) 4.0 to 4.7 (5.6 to 6.4), with shadows 4.5 to 5.3 (6.6 to 6.9) |
@@ -218,7 +218,7 @@ Numbers in place of hopes: first taken 2026-12-31, on an RTX 5060.
 | 3D layers in a played 1080p comp | 33.3 ms (30 a second) | **Met**: 3.2 ms (4.7), sorted by depth 6.0 (7.7); with lit meshes 6.3 (8.5) |
 | The same at 4K | 33.3 ms (30 a second) | **Met**: 10.6 ms (14.1); with lit meshes 23.4 (26.7); sorted by depth the rate holds at 24 but 99 in 100 come in 44, **missed** where the layers cross (an earlier "met" timed 60 frames and never reached them) |
 | A PDF and an SVG page, first shown | 200 ms | **Met**: 135 ms (142), 25 (29); they were over 10 s |
-| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 9.9 ms (12.1), 11.8 (14.3) |
+| The same pages, panned and zoomed | 16.7 ms (60 a second) | **Met**: 7.9 ms (9.7), 9.3 (11.2) |
 | A page of text, scrolled | 16.7 ms (60 a second) | **Met**: 3.0 ms (5.9) |
 | 32 voices with effects, live | under half of a 128-frame block | **Met**: 0.17 ms, 0.63 at worst, of 1.33 |
 
@@ -335,15 +335,16 @@ the same picture, each only for a row above that is still missed:
   first blended layer of a session that has not called `prepare` waits up to 0.6 s for the other
   build. Left: the scene's kernel (0.7); a pipeline cache whose bytes the host keeps, for a
   driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
-- **A page's plan is made again each frame, and next to be kept** (the owner, 2027-01-01). Of a zoomed
-  page's 12 ms (2,177 nodes), 4 are the plan and 3 laying out its shapes. Kept from frame to frame
-  today: each node's digest (`Written`, made again when the node is changed), a path's flattened
-  outline, and the cache's pictures. Made again: the check (uids to places, ports, types, no cycle:
-  0.3 ms), the order and extents (1.2), what stands still and its keys (0.9), the rectangles (0.7)
-  and the keys (0.7). To build: the cache holds the last plan, each node compared with the
-  last frame's by what it already carries, so a caller states nothing new; what hangs on no
-  changed node is taken from it, the same value as made afresh. Sending the card its work while
-  the rest is planned was tried: under 3% less, since a page is one pass.
+- **The last plan is kept** (asked for by the owner, 2027-01-01; built that day). The cache holds what the last render
+  found of each node: its edges' places, its facts and its keys. A node that is the same object,
+  reading what it read at the same time and scale, is taken from there; one thing out of its place and
+  the whole plan is made anew (`plan.rs`, `Trail`). A caller states nothing. Dragging one shape of
+  1,000 (3,003 nodes) takes a seventh less; where everything moves (a zoom, sprites) it gains nothing
+  and costs under 2%. With it the plan lost its lists a node, its keys their padding, and threads
+  their start for outlines already made: a page zoomed 11.2 ms to 9.2, 1,000 shapes dragged 9.6 to 7.1
+  before the kept plan. Left, each under 5%: the order, where each picture can mark and the
+  rectangles are still worked out each frame (1 ms at 3,000 nodes); nothing is taken up when time moves,
+  so a played comp plans each frame.
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only

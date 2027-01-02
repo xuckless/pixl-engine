@@ -12,6 +12,7 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 
+use super::plan::Trail;
 use super::{Rect, RenderSpan, Resources, Uid, Value};
 use crate::gpu::exec::{Resident, Slot};
 use crate::gpu::spec::ParityClass;
@@ -166,6 +167,8 @@ struct Inner {
     /// The still keys of what the last layered render asked for
     /// ([`RenderCache::asked`]).
     layered: Keys,
+    /// What the last render of a whole request found.
+    trail: Option<Arc<Trail>>,
 }
 
 /// A `Weak` of any resource type.
@@ -267,6 +270,7 @@ impl RenderCache {
                 serial: 0,
                 seen: HashMap::new(),
                 layered: Keys::default(),
+                trail: None,
             }),
         })
     }
@@ -346,6 +350,7 @@ impl RenderCache {
         g.map.clear();
         g.ages.clear();
         g.pins.clear();
+        g.trail = None;
         g.used = 0;
     }
 
@@ -375,6 +380,21 @@ impl RenderCache {
     /// one in both stands still.
     pub(crate) fn asked(&self, now: Keys) -> Keys {
         std::mem::replace(&mut self.lock().layered, now)
+    }
+
+    /// What the last render that ended found ([`Trail`]).
+    pub(crate) fn trail(&self) -> Option<Arc<Trail>> {
+        self.lock().trail.clone()
+    }
+
+    pub(crate) fn leave(&self, trail: Trail) {
+        self.lock().trail = Some(Arc::new(trail));
+    }
+
+    /// Plan the next render as if none came before.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.lock().trail = None;
     }
 
     fn held(&self, key: &NodeKey) -> Option<Held> {
