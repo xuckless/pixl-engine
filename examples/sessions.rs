@@ -736,7 +736,7 @@ fn frames(mut host: Host, graph: Graph, change: Change) -> Res<Ready> {
             })
         }
         Change::Edits(edits) => Box::new(move |i| {
-            edit_graph(Arc::make_mut(&mut graph), edits(i))?;
+            edit_graph(Arc::make_mut(&mut graph), &edits(i))?;
             let roi = host.roi;
             host.frame(&graph, Time::ZERO, roi)
         }),
@@ -2134,7 +2134,7 @@ fn asked_frames(mut host: Host, asked: &'static Asked, after_dehaze: bool) -> Re
     host.frame(&graph, Time::ZERO, None)?;
     let cache = host.cache.clone();
     let step: Step = Box::new(move |i| {
-        edit_graph(Arc::make_mut(&mut graph), edits(i))?;
+        edit_graph(Arc::make_mut(&mut graph), &edits(i))?;
         match asked {
             Asked::Parts(parts) => {
                 let mut reports = Vec::new();

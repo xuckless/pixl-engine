@@ -9860,7 +9860,7 @@ fn frames_in_flight_are_the_frames_made_alone() {
             path: "/start".into(),
             value: serde_json::json!([2.0 * k as f64, 3.0]),
         };
-        pixl_engine::graph::edit_graph(Arc::make_mut(&mut req.graph), vec![edit]).expect("applies");
+        pixl_engine::graph::edit_graph(Arc::make_mut(&mut req.graph), &[edit]).expect("applies");
         req.cache = cache;
         let report = pixl_engine::graph::render(req).expect("renders");
         let Value::Image(image) = &report.outputs[0].1 else {

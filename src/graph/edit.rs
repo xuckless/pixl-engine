@@ -110,16 +110,15 @@ pub enum Edit {
 /// is refused by `edits[i]…`.
 pub fn apply_edits(graph: &Graph, edits: &[Edit]) -> Result<(Graph, Vec<Edit>), PixlError> {
     let mut next = graph.clone();
-    let undo = edit_graph(&mut next, edits.to_vec())?;
+    let undo = edit_graph(&mut next, edits)?;
     Ok((next, undo))
 }
 
 /// [`apply_edits`] on the caller's own graph, which a large one is copied
 /// less for: only what an edit changes. A graph behind an `Arc` a render was
 /// given is the caller's alone again once that render is done
-/// (`Arc::make_mut`). The edits are taken: a node given is moved in, not
-/// copied. A refused list leaves `graph` as it was.
-pub fn edit_graph(graph: &mut Graph, edits: Vec<Edit>) -> Result<Vec<Edit>, PixlError> {
+/// (`Arc::make_mut`). A refused list leaves `graph` as it was.
+pub fn edit_graph(graph: &mut Graph, edits: &[Edit]) -> Result<Vec<Edit>, PixlError> {
     let mut undo: Vec<Vec<Edit>> = Vec::with_capacity(edits.len());
     // Where each node stood before the first edit, for a list that would walk
     // the graph many times over.
@@ -132,11 +131,11 @@ pub fn edit_graph(graph: &mut Graph, edits: Vec<Edit>) -> Result<Vec<Edit>, Pixl
             .collect(),
         false => HashMap::new(),
     };
-    for (i, e) in edits.into_iter().enumerate() {
+    for (i, e) in edits.iter().enumerate() {
         match apply(graph, &places, e, &format!("edits[{i}]")) {
             Ok(back) => undo.push(back),
             Err(refusal) => {
-                for e in undo.into_iter().rev().flatten() {
+                for e in undo.iter().rev().flatten() {
                     apply(graph, &places, e, "edits")?;
                 }
                 return Err(refusal);
@@ -167,7 +166,7 @@ fn at(g: &Graph, places: &HashMap<Uid, usize>, uid: Uid, field: &str) -> Result<
 fn set_param_json(
     kind: &mut Kind,
     path: &str,
-    value: serde_json::Value,
+    value: &serde_json::Value,
     field: &str,
 ) -> Result<serde_json::Value, PixlError> {
     let bad = |d: &str| PixlError::invalid(&format!("{field}.path"), d);
@@ -176,7 +175,7 @@ fn set_param_json(
         .ok_or_else(|| bad("the payload is not an object"))?
         .pointer_mut(path)
         .ok_or_else(|| bad("names no field of the payload"))?;
-    let old = std::mem::replace(leaf, value);
+    let old = std::mem::replace(leaf, value.clone());
     *kind = serde_json::from_value::<Kind>(doc)
         .map_err(|e| PixlError::invalid(&format!("{field}.value"), e))?;
     Ok(old)
@@ -186,7 +185,7 @@ fn set_param_json(
 fn apply(
     g: &mut Graph,
     places: &HashMap<Uid, usize>,
-    e: Edit,
+    e: &Edit,
     field: &str,
 ) -> Result<Vec<Edit>, PixlError> {
     let replace = |g: &Graph, i: usize| Edit::ReplaceNode {
@@ -195,7 +194,7 @@ fn apply(
     };
     Ok(match e {
         Edit::SetParam { uid, path, value } => {
-            let i = at(g, places, uid, field)?;
+            let i = at(g, places, *uid, field)?;
             // The typed core `curve::resolve` shares: a claimed shape
             // patches in place and hands back the leaf's old value for the
             // inverse. `patch_typed_leaf` mutates nothing on `NotTyped` or
@@ -206,7 +205,7 @@ fn apply(
             // kind, and the round-trip replaces it whole.
             let kind = &mut g.nodes[i].kind;
             let patched =
-                typed(kind, &path).then(|| patch_typed_leaf(kind, &path, LeafAssign::Json(&value)));
+                typed(kind, path).then(|| patch_typed_leaf(kind, path, LeafAssign::Json(value)));
             let old = match patched {
                 Some(Ok(TypedPatch::Applied(Some(old)))) => old,
                 Some(Ok(TypedPatch::Applied(None))) => {
@@ -216,23 +215,26 @@ fn apply(
                     ));
                 }
                 None | Some(Ok(TypedPatch::NotTyped) | Err(_)) => {
-                    set_param_json(kind, &path, value, field)?
+                    set_param_json(kind, path, value, field)?
                 }
             };
             vec![Edit::SetParam {
-                uid,
-                path,
+                uid: *uid,
+                path: path.clone(),
                 value: old,
             }]
         }
         Edit::SetCurve { uid, path, curve } => {
-            let i = at(g, places, uid, field)?;
+            let i = at(g, places, *uid, field)?;
             let inverse = replace(g, i);
             let curves = &mut g.nodes[i].curves;
-            let found = curves.iter().position(|c| c.path == path);
+            let found = curves.iter().position(|c| &c.path == path);
             match (found, curve) {
-                (Some(k), Some(c)) => curves[k].curve = c,
-                (None, Some(c)) => curves.push(ParamCurve { path, curve: c }),
+                (Some(k), Some(c)) => curves[k].curve = c.clone(),
+                (None, Some(c)) => curves.push(ParamCurve {
+                    path: path.clone(),
+                    curve: c.clone(),
+                }),
                 (Some(k), None) => {
                     curves.remove(k);
                 }
@@ -247,22 +249,21 @@ fn apply(
                     format!("{} is taken", node.uid),
                 ));
             }
-            if index > g.nodes.len() {
+            if *index > g.nodes.len() {
                 return Err(PixlError::invalid(
                     &format!("{field}.index"),
                     format!("past the {} nodes", g.nodes.len()),
                 ));
             }
-            let uid = node.uid;
-            g.nodes.insert(index, node);
-            vec![Edit::TakeNode { uid }]
+            g.nodes.insert(*index, node.clone());
+            vec![Edit::TakeNode { uid: node.uid }]
         }
         Edit::RemoveNode { uid } => {
-            let i = at(g, places, uid, field)?;
+            let i = at(g, places, *uid, field)?;
             if let Some(n) = g
                 .nodes
                 .iter()
-                .find(|n| n.curves.iter().any(|c| c.curve.refs().contains(&uid)))
+                .find(|n| n.curves.iter().any(|c| c.curve.refs().contains(uid)))
             {
                 return Err(PixlError::invalid(
                     &format!("{field}.uid"),
@@ -275,34 +276,37 @@ fn apply(
             let node = g.nodes.remove(i);
             let mut inverse = vec![Edit::AddNode { node, index: i }];
             for k in 0..g.nodes.len() {
-                if g.nodes[k].inputs.iter().any(|x| x.from == uid) {
+                if g.nodes[k].inputs.iter().any(|x| x.from == *uid) {
                     inverse.push(replace(g, k));
-                    g.nodes[k].inputs.retain(|x| x.from != uid);
+                    g.nodes[k].inputs.retain(|x| x.from != *uid);
                 }
             }
-            if g.outputs.iter().any(|o| o.from == uid) {
+            if g.outputs.iter().any(|o| o.from == *uid) {
                 inverse.push(Edit::SetOutputs {
                     outputs: g.outputs.clone(),
                 });
-                g.outputs.retain(|o| o.from != uid);
+                g.outputs.retain(|o| o.from != *uid);
             }
             inverse
         }
         Edit::TakeNode { uid } => {
-            let i = at(g, places, uid, field)?;
+            let i = at(g, places, *uid, field)?;
             vec![Edit::AddNode {
                 node: g.nodes.remove(i),
                 index: i,
             }]
         }
         Edit::Connect { uid, port, from } => {
-            let i = at(g, places, uid, field)?;
+            let i = at(g, places, *uid, field)?;
             let inverse = replace(g, i);
             let inputs = &mut g.nodes[i].inputs;
-            let first = inputs.iter().position(|x| x.port == port);
-            inputs.retain(|x| x.port != port);
+            let first = inputs.iter().position(|x| &x.port == port);
+            inputs.retain(|x| &x.port != port);
             if let Some(from) = from {
-                let edge = Input { port, from };
+                let edge = Input {
+                    port: port.clone(),
+                    from: *from,
+                };
                 match first {
                     Some(k) => inputs.insert(k, edge),
                     None => inputs.push(edge),
@@ -311,30 +315,39 @@ fn apply(
             vec![inverse]
         }
         Edit::Rename { uid, name } => {
-            let i = at(g, places, uid, field)?;
-            let old = std::mem::replace(&mut g.nodes[i].name, name);
-            vec![Edit::Rename { uid, name: old }]
+            let i = at(g, places, *uid, field)?;
+            let old = std::mem::replace(&mut g.nodes[i].name, name.clone());
+            vec![Edit::Rename {
+                uid: *uid,
+                name: old,
+            }]
         }
         Edit::MoveNode { uid, index } => {
-            let i = at(g, places, uid, field)?;
-            if index >= g.nodes.len() {
+            let i = at(g, places, *uid, field)?;
+            if *index >= g.nodes.len() {
                 return Err(PixlError::invalid(
                     &format!("{field}.index"),
                     format!("past the {} nodes", g.nodes.len()),
                 ));
             }
             let node = g.nodes.remove(i);
-            g.nodes.insert(index, node);
-            vec![Edit::MoveNode { uid, index: i }]
+            g.nodes.insert(*index, node);
+            vec![Edit::MoveNode {
+                uid: *uid,
+                index: i,
+            }]
         }
         Edit::SetOutput { name, from } => {
             let inverse = Edit::SetOutputs {
                 outputs: g.outputs.clone(),
             };
-            let found = g.outputs.iter().position(|o| o.name == name);
+            let found = g.outputs.iter().position(|o| &o.name == name);
             match (found, from) {
-                (Some(k), Some(f)) => g.outputs[k].from = f,
-                (None, Some(f)) => g.outputs.push(Output { name, from: f }),
+                (Some(k), Some(f)) => g.outputs[k].from = *f,
+                (None, Some(f)) => g.outputs.push(Output {
+                    name: name.clone(),
+                    from: *f,
+                }),
                 (Some(k), None) => {
                     g.outputs.remove(k);
                 }
@@ -343,20 +356,20 @@ fn apply(
             vec![inverse]
         }
         Edit::ReplaceNode { uid, node } => {
-            let i = at(g, places, uid, field)?;
-            if node.uid != uid {
+            let i = at(g, places, *uid, field)?;
+            if node.uid != *uid {
                 return Err(PixlError::invalid(
                     &format!("{field}.node.uid"),
                     "a replacement keeps its node's uid",
                 ));
             }
             vec![Edit::ReplaceNode {
-                uid,
-                node: std::mem::replace(&mut g.nodes[i], node),
+                uid: *uid,
+                node: std::mem::replace(&mut g.nodes[i], node.clone()),
             }]
         }
         Edit::SetOutputs { outputs } => vec![Edit::SetOutputs {
-            outputs: std::mem::replace(&mut g.outputs, outputs),
+            outputs: std::mem::replace(&mut g.outputs, outputs.clone()),
         }],
     })
 }
@@ -424,7 +437,7 @@ mod tests {
         let mut own = graph.clone();
         let refused = Edit::TakeNode { uid: Uid(999) };
         let list: Vec<Edit> = edits.iter().cloned().chain([refused]).collect();
-        assert!(edit_graph(&mut own, list).is_err());
+        assert!(edit_graph(&mut own, &list).is_err());
         assert!(own == graph, "a refused list changes nothing");
     }
 }

@@ -332,8 +332,8 @@ changes its key, so everything downstream recomputes.
 ## Edits (`edit.rs`)
 
 `apply_edits(&Graph, &[Edit]) -> (Graph, inverse)`, pure; the inverse
-restores the graph exactly. `edit_graph(&mut Graph, Vec<Edit>) -> inverse` is the
-same, moving each edit's node or value in, on the caller's own graph, which a refused list leaves as it was: a host
+restores the graph exactly. `edit_graph(&mut Graph, &[Edit]) -> inverse` is the
+same on the caller's own graph, which a refused list leaves as it was: a host
 that keeps one `Arc<Graph>`, edits it through `Arc::make_mut` and hands each
 render a clone of the `Arc` copies no node but the edited. `SetParam`, `SetCurve`, `AddNode`,
 `RemoveNode` (drops its edges and outputs; refused while a curve is driven
