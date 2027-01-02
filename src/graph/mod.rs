@@ -37,6 +37,7 @@ pub use curve::{Curve, Interp, Key, ParamCurve};
 pub use curve_edit::CurveEdit;
 pub use edit::{Edit, apply_edits, edit_graph};
 pub use kept::Kept;
+pub(crate) use kept::unlike;
 pub use kind::Kind;
 pub(crate) use kind::Written;
 pub use render::{
@@ -372,6 +373,14 @@ pub trait Op: Send + Sync {
     /// values in `cx`; extents are not known yet) the node is a wire from
     /// the single edge on `port`, bit for bit, and the plan removes it.
     fn identity(&self, _cx: &PlanCx) -> Option<usize> {
+        None
+    }
+
+    /// Where this payload and `earlier`, of the same kind, draw differently
+    /// over the same inputs, at `cx`'s scale: outside it the samples are the
+    /// same to the bit, those under clear pixels too. Both are the payloads as
+    /// made (curves sampled, [`Op::at_scale`] taken). `None`: anywhere.
+    fn differs(&self, _earlier: &NodeKind, _cx: &PlanCx) -> Option<Rect> {
         None
     }
 

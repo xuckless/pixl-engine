@@ -10461,6 +10461,187 @@ fn a_scrolled_page_starts_from_the_last_view() {
     }
 }
 
+/// With a cache, a picture left on the device that is edited starts from the
+/// last view of it: every view is the very bits of one rendered with no cache,
+/// and says what of it was drawn where that was a part.
+#[test]
+fn an_edited_picture_starts_from_the_last_view() {
+    use pixl_engine::graph::nodes::boxes::{BoxShape, Boxes};
+    use pixl_engine::graph::nodes::shapes::{Shape, Shapes};
+    use pixl_engine::graph::nodes::sprites::{Sprite, Sprites};
+    let Some(s) = open() else { return };
+    let placed = picture(4, 0.4);
+    let small = |phase: usize| {
+        Arc::new(CallerPixels {
+            width: 20,
+            height: 12,
+            channels: 4,
+            samples: PixelSamples::F32(
+                (0..20 * 12 * 4)
+                    .map(|i| ((i + phase) % 9) as f32 / 9.0)
+                    .collect(),
+            ),
+        })
+    };
+    let (first, other) = (small(0), small(4));
+    let card = |k: u32, red: f32| BoxShape {
+        rect: [4.5 + 32.0 * f64::from(k), 3.25, 24.0, 12.0],
+        radii: [3.0; 4],
+        fill: Some([red, 0.1, 0.3, 0.8]),
+        border: None,
+        shadow: None,
+    };
+    let square = |x: f32, y: f32| {
+        let corners = [[x, y], [x + 9.0, y], [x + 9.0, y + 9.0], [x, y + 9.0]];
+        let knots = corners.map(|[x, y]| Knot {
+            anchor: [x, y],
+            in_ctrl: [x, y],
+            out_ctrl: [x, y],
+        });
+        Shape {
+            path: VectorPath {
+                subpaths: vec![Subpath {
+                    closed: true,
+                    knots: knots.to_vec(),
+                    op: PathOp::Combine,
+                }],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            },
+            fill: Some(VectorPaint::Solid([0.9, 0.6, 0.1])),
+            stroke: None,
+            opacity: 0.9,
+        }
+    };
+    // A ground, cards, shapes, sprites and one small layer over them.
+    let page = |cards: &[f32], sprite_x: f64, opacity: f32| {
+        let solid = NodeKind::Solid(solid::Solid {
+            rect: Rect::new(0, 0, PW, PH),
+            rgb: [0.2, 0.3, 0.4],
+            alpha: 1.0,
+            colour: sdr(),
+        });
+        let boxes = NodeKind::Boxes(Boxes {
+            width: PW,
+            height: PH,
+            boxes: (0..).zip(cards).map(|(k, &red)| card(k, red)).collect(),
+        });
+        let shapes = NodeKind::Shapes(Shapes {
+            width: PW,
+            height: PH,
+            shapes: [square(6.0, 22.0), square(60.0, 22.0)]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        });
+        let source = |key: &str| {
+            NodeKind::PixelSource(PixelSource {
+                key: key.into(),
+                colour: PixelColour::WorkingLinear { peak_nits: 203.0 },
+                range: SignalRange::Full,
+                alpha: PixelAlpha::Straight,
+            })
+        };
+        let sprites = NodeKind::Sprites(Sprites {
+            width: PW,
+            height: PH,
+            resampler: Resampler::Bilinear,
+            sprites: vec![Sprite {
+                picture: 0,
+                part: None,
+                transform: [0.25, 0.0, 0.0, 0.25, sprite_x, 38.5],
+                opacity: 1.0,
+            }],
+        });
+        let lay = NodeKind::Composite(composite::Composite {
+            blend: Blend::NORMAL,
+            opacity,
+        });
+        graph(
+            vec![
+                node(1, solid, &[]),
+                node(2, boxes, &[("under", 1)]),
+                node(3, shapes, &[("under", 2)]),
+                node(4, source("a"), &[]),
+                node(5, sprites, &[("under", 3), ("pictures", 4)]),
+                node(6, source("b"), &[]),
+                node(9, lay, &[("under", 5), ("over", 6)]),
+            ],
+            9,
+        )
+    };
+    let on = Placement::Gpu(GpuTarget {
+        session: s.clone(),
+        device_outputs: vec!["out".into()],
+        fast: Vec::new(),
+    });
+    let view = |graph: &Graph, over: &Arc<CallerPixels>, cache: Option<&Arc<RenderCache>>| {
+        let mut req = request_at(graph.clone(), on.clone(), Time::ZERO);
+        req.cache = cache.cloned();
+        req.resources.pixels.insert("a".into(), placed.clone());
+        req.resources.pixels.insert("b".into(), over.clone());
+        pixl_engine::graph::render(req).expect("renders")
+    };
+    // The picture's bits, and what its node says it drew of it.
+    let seen = |r: &pixl_engine::graph::RenderReport| {
+        let Value::Image(image) = &r.outputs[0].1 else {
+            panic!("an image");
+        };
+        let planes = [Some(&image.rgb), image.alpha.as_ref()];
+        let bits: Vec<u32> = planes
+            .into_iter()
+            .flatten()
+            .flat_map(|p| {
+                let Pixels::Gpu(g) = p else {
+                    panic!("left on the device");
+                };
+                g.read_back().expect("read back")
+            })
+            .map(f32::to_bits)
+            .collect();
+        let of = r.nodes.iter().find(|n| n.uid == Uid(9));
+        let line = of.and_then(|n| n.detail.clone()).unwrap_or_default();
+        (bits, line.starts_with("the last view but for "))
+    };
+    let cache = RenderCache::new(1 << 26);
+    let check = |name: &str, graph: &Graph, over: &Arc<CallerPixels>, part: bool| {
+        let (got, said) = seen(&view(graph, over, Some(&cache)));
+        assert_eq!(said, part, "{name}");
+        assert!(got == seen(&view(graph, over, None)).0, "{name}");
+    };
+    let start = page(&[0.2, 0.2], 20.0, 0.8);
+    check("the first view", &start, &first, false);
+    let lit = page(&[0.2, 0.9], 20.0, 0.8);
+    check("a card lit", &lit, &first, true);
+    let drag = |graph: &Graph, x: f32| {
+        let edit = pixl_engine::graph::Edit::SetParam {
+            uid: Uid(3),
+            path: "/shapes/0/path/subpaths/0/knots/0/anchor".into(),
+            value: serde_json::json!([x, 20.0]),
+        };
+        pixl_engine::graph::apply_edits(graph, &[edit])
+            .expect("applied")
+            .0
+    };
+    check("a shape dragged", &drag(&lit, 2.0), &first, true);
+    // One edit each from here, the shape left where it was dragged.
+    let at = |cards: &[f32], x: f64, opacity: f32| drag(&page(cards, x, opacity), 2.0);
+    let two = [0.2, 0.9];
+    check("a sprite moved", &at(&two, 27.5, 0.8), &first, true);
+    check("a layer's opacity", &at(&two, 27.5, 0.3), &first, true);
+    check("a card added", &at(&[0.2, 0.9, 0.4], 27.5, 0.3), &first, true);
+    let one = at(&[0.2], 27.5, 0.3);
+    check("cards removed", &one, &first, true);
+    check("a resource replaced", &one, &other, true);
+    // An undo the cache still holds the picture of.
+    check("an undo", &start, &first, false);
+    let mut graph = start;
+    for step in 0..20u8 {
+        graph = drag(&graph, 1.0 + f32::from(step) * 0.75);
+        check(&format!("drag {step}"), &graph, &first, true);
+    }
+}
+
 /// `graded_layer`'s composite on `s`, left on the device and stated to be
 /// checked late.
 fn checked_late(

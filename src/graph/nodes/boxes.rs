@@ -32,7 +32,7 @@ use super::document::plane_blur::MAX_SIGMA;
 use crate::error::PixlError;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Value, ValueType, unlike,
 };
 use crate::par;
 use crate::time::Rational;
@@ -597,6 +597,14 @@ impl Op for Boxes {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    fn differs(&self, earlier: &NodeKind, _cx: &PlanCx) -> Option<Rect> {
+        let NodeKind::Boxes(e) = earlier else {
+            return None;
+        };
+        ((self.width, self.height) == (e.width, e.height))
+            .then(|| unlike(&self.boxes, &e.boxes, |b| Placed::of(b).bounds))
     }
 
     fn ink(&self) -> Option<Ink> {

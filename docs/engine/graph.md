@@ -1781,12 +1781,28 @@ cache holds one view a node, and a new view of the same picture drops the last
 one's. Each strip waits for the card as a render does, and plans the graph once
 more. The CPU renders a scrolled view whole, as ever.
 
+**An edited view** starts from the last view too, where the still key differs:
+the same asked rectangle, scale, time, span and session, and the two renders
+different in at most half of it. The picture is copied on the device and the one
+rectangle outside which both are the same is rendered as a region and laid over
+it: the same bits as the whole. The report says "the last view but for WxH at
+x,y" (1x1 where nothing shows differently). The rectangle is `changed_rect`'s
+comparison, made from what the cache kept of the last render's plan, which is
+not planned again. A plan of more than 256 nodes (`EDIT_NODES`) is not kept and
+its edits are drawn whole: each changed node is bisected once for every reader
+above it, and a long chain would cost the host as much as it saves. A scroll and
+an edit in one frame are drawn whole. An edited frame keeps no picture under the
+changed layer.
+
 **Only what changed** (`plan/changed.rs`). `changed_rect(&before, &after)` is
 the rectangle outside which every output shows what it showed: both requests
 are planned, a node is the same where its payload, what it names and what it
 reads are, a difference is carried forward through each node's `reaches`, and a
 changed node marks no more than `Op::ink` says. A layer put on or taken off a
-composite is where it marks. What cannot be known (another scale, span or
+composite is where it marks, and so is a change of its opacity. `Boxes`,
+`Shapes` and `Sprites` say where two payloads differ (`Op::differs`): of lists
+of one length, what the unequal items mark in both; of lists of two, what every
+item past their common start marks. What cannot be known (another scale, span or
 placement, a node that measures what it sees, a pinned node) is the whole.
 The host renders `after` with that `roi` and `write_at`s it over the last
 frame.

@@ -22,8 +22,8 @@ use crate::error::PixlError;
 use crate::gpu::kernels::LEAF_KNOTS;
 use crate::graph::value::copy_on;
 use crate::graph::{
-    Arity, EvalCx, ImageValue, Ink, Inputs, Kept, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
-    ValueType,
+    Arity, EvalCx, ImageValue, Ink, Inputs, Kept, NodeKind, Op, Pixels, PlanCx, PortSpec, Reach,
+    Rect, Value, ValueType, unlike,
 };
 use crate::par;
 use crate::time::Rational;
@@ -195,6 +195,19 @@ impl Op for Shapes {
 
     fn reach(&self, out: Rect, _port: usize, _cx: &PlanCx) -> Reach {
         Reach::Rect(out)
+    }
+
+    fn differs(&self, earlier: &NodeKind, cx: &PlanCx) -> Option<Rect> {
+        let NodeKind::Shapes(e) = earlier else {
+            return None;
+        };
+        let canvas = [self.width, self.height];
+        ([e.width, e.height] == canvas).then(|| {
+            unlike(&self.shapes, &e.shapes, |s| {
+                let marks = s.reaches(canvas, cx.scale);
+                marks.fold(Rect::new(0, 0, 0, 0), Rect::union)
+            })
+        })
     }
 
     fn ink(&self) -> Option<Ink> {

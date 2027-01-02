@@ -1,37 +1,81 @@
-//! A scroll: a picture left on the device starts from the last view of it. What
-//! both views show is copied there, and only the strips the new one shows beside
-//! it are rendered, which the region contract makes the same bits as the whole.
+//! A scroll or an edit: a picture left on the device starts from the last view
+//! of it. What both show is copied there and only the rest is rendered, which
+//! the region contract makes the same bits as the whole: of a scroll the strips
+//! the new view shows beside the last, of an edit the rectangle outside which
+//! the two are the same ([`super::changed`]).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{At, Run};
+use super::changed::{Side, carried};
+use super::{At, Run, part_or_pixel};
 use crate::error::PixlError;
 use crate::gpu::GpuSession;
 use crate::gpu::exec::{Resident, Slot, moved};
 use crate::gpu::spec::ParityClass;
 use crate::graph::cache::{Said, Verdict};
-use crate::graph::render::{NodeDevice, NodeReport, RegionReport};
+use crate::graph::render::{NodeDevice, NodeReport, RegionReport, RenderRequest, RenderSpan};
 use crate::graph::{NodeKey, Rect, RenderCache};
+use crate::time::{Rational, Time};
+
+/// The most nodes in a picture's plan for an edit of it to be compared. Each
+/// node is two shared handles kept a frame, and each changed one a bisection of
+/// some fifty reaches for every reader above it: past this a long chain would
+/// cost the host milliseconds, as much as it saves.
+pub(super) const EDIT_NODES: usize = 256;
 
 /// The one view a cache holds of a node's picture: under `at`, that the
 /// picture `of` (its still key: everything but rectangles) was last left under
 /// `output`.
-#[derive(Clone, Copy)]
 pub(super) struct View {
     pub(super) at: NodeKey,
     pub(super) of: NodeKey,
     pub(super) output: NodeKey,
+    /// `None` past [`EDIT_NODES`].
+    pub(super) last: Option<Last>,
 }
 
-/// What a moved picture starts from.
+/// What an edit is compared by: a render's plan, its picture's place in it, and
+/// the request's time, span and scale.
+pub(super) struct Last {
+    pub(super) side: Side,
+    pub(super) root: usize,
+    pub(super) when: (Time, RenderSpan, Rational),
+}
+
+/// What a picture starts from.
 pub(super) struct Start {
     held: Resident,
     said: Said,
-    /// What the new view shows beside the held one: above, below, left and
-    /// right of what both do, at most two of them not empty.
-    shown: [Rect; 4],
+    made: Made,
+}
+
+/// What is rendered beside the copy.
+enum Made {
+    /// A scroll: what the new view shows above, below, left and right of what
+    /// both do, at most two of them not empty.
+    Beside([Rect; 4]),
+    /// An edit of the same view: where it can differ, one pixel where nowhere
+    /// (the new render still says what the picture is).
+    But(Rect),
+}
+
+/// What `asked` shows beside `held`, where that covers at least half of it and
+/// leaves at most two strips.
+fn beside(held: Rect, asked: Rect) -> Option<[Rect; 4]> {
+    let both = held.intersect(asked);
+    if both.is_empty() || both.pixels() * 2 < asked.pixels() {
+        return None;
+    }
+    let shown = [
+        Rect::span(asked.x, asked.y, asked.right(), both.y),
+        Rect::span(asked.x, both.bottom(), asked.right(), asked.bottom()),
+        Rect::span(asked.x, both.y, both.x, both.bottom()),
+        Rect::span(both.right(), both.y, asked.right(), both.bottom()),
+    ];
+    (shown.iter().filter(|s| !s.is_empty()).count() <= 2).then_some(shown)
 }
 
 impl View {
@@ -39,51 +83,61 @@ impl View {
         cache.state(&self.at)?.downcast::<View>().ok()
     }
 
-    /// The last view, where it is of this picture, lies on `session`, covers at
-    /// least half of `asked` and leaves at most two strips of it to draw.
+    /// The last view, where it lies on `session` and this one can start from
+    /// it: a scroll of the same picture, or an edit of the same view that
+    /// differs in at most half of it. `carry` is [`carried`]'s, over this
+    /// render's plan.
     pub(super) fn start(
         &self,
         cache: &RenderCache,
         session: &Arc<GpuSession>,
         asked: Rect,
+        req: &RenderRequest,
+        carry: impl FnMut(usize, usize, Rect) -> Rect,
     ) -> Option<Start> {
-        let last = self.held(cache).filter(|v| v.of == self.of)?;
+        let last = self.held(cache)?;
         let (Slot::Device(held) | Slot::Both(_, held), Verdict::Passed, said) =
             cache.get(&last.output)?
         else {
             return None;
         };
-        let both = held.shape.rect.intersect(asked);
-        if !Arc::ptr_eq(&held.buffer.session, session)
-            || both.is_empty()
-            || both.pixels() * 2 < asked.pixels()
-        {
+        if !Arc::ptr_eq(&held.buffer.session, session) {
             return None;
         }
-        let shown = [
-            Rect::span(asked.x, asked.y, asked.right(), both.y),
-            Rect::span(asked.x, both.bottom(), asked.right(), asked.bottom()),
-            Rect::span(asked.x, both.y, both.x, both.bottom()),
-            Rect::span(both.right(), both.y, asked.right(), both.bottom()),
-        ];
-        (shown.iter().filter(|s| !s.is_empty()).count() <= 2).then_some(Start { held, said, shown })
+        let made = if last.of == self.of {
+            Made::Beside(beside(held.shape.rect, asked)?)
+        } else {
+            let (now, then) = (self.last.as_ref()?, last.last.as_ref()?);
+            if now.when != then.when || held.shape.rect != asked {
+                return None;
+            }
+            let roots = (now.root, then.root);
+            let differs = &mut HashMap::new();
+            let rect = carried(&now.side, &then.side, roots, req, differs, carry).intersect(asked);
+            if rect.pixels() * 2 > asked.pixels() {
+                return None;
+            }
+            Made::But(part_or_pixel(rect, asked))
+        };
+        Some(Start { held, said, made })
     }
 
     /// This view in place of the last, whose picture is let go where it is
     /// another view of the same one.
-    pub(super) fn leave(self, cache: &RenderCache) {
+    pub(super) fn leave(self: Arc<Self>, cache: &RenderCache) {
         if let Some(last) = self.held(cache)
             && last.of == self.of
             && last.output != self.output
         {
             cache.remove(&last.output);
         }
-        cache.put_state(self.at, Arc::new(self), size_of::<View>());
+        let bytes = size_of::<View>() + self.last.as_ref().map_or(0, |l| l.side.bytes());
+        cache.put_state(self.at, self, bytes);
     }
 }
 
 impl Run<'_> {
-    /// Node `uid`'s picture on `asked` from `start`: each strip rendered as a
+    /// Node `uid`'s picture on `asked` from `start`: each part rendered as a
     /// region of its own, then all put together. The report has the node once,
     /// saying what was made.
     pub(super) fn moved(
@@ -95,14 +149,18 @@ impl Run<'_> {
         start: Start,
     ) -> Result<(Slot, Said), PixlError> {
         let started = Instant::now();
-        let Start { held, said, shown } = start;
+        let Start { held, said, made } = start;
+        let parts: &[Rect] = match &made {
+            Made::Beside(shown) => shown,
+            Made::But(rect) => std::slice::from_ref(rect),
+        };
         // The instances are built: a strip takes them as they are, and the
         // plan of what was asked stays for the next render's.
         self.before = None;
         let shape = self.shape.clone();
         let mark = self.reports.len();
         self.moving = true;
-        let strips = shown
+        let strips = parts
             .iter()
             .filter(|s| !s.is_empty())
             .map(|&strip| {
@@ -123,13 +181,21 @@ impl Run<'_> {
         });
         let parity = parities.into_iter().fold(said.parity, ParityClass::max);
         let picture = moved(&held.buffer.session, &held, &strips, asked)?;
-        // Full-width strips are rows, those beside what is held columns.
-        let rows = shown[0].height + shown[1].height;
-        let columns = shown[2].width + shown[3].width;
-        let line = match (rows, columns) {
-            (rows, 0) => format!("moved: {rows} rows made"),
-            (0, columns) => format!("moved: {columns} columns made"),
-            (rows, columns) => format!("moved: {rows} rows and {columns} columns made"),
+        let line = match made {
+            // Full-width strips are rows, those beside what is held columns.
+            Made::Beside(shown) => {
+                let rows = shown[0].height + shown[1].height;
+                let columns = shown[2].width + shown[3].width;
+                match (rows, columns) {
+                    (rows, 0) => format!("moved: {rows} rows made"),
+                    (0, columns) => format!("moved: {columns} columns made"),
+                    (rows, columns) => format!("moved: {rows} rows and {columns} columns made"),
+                }
+            }
+            Made::But(r) => format!(
+                "the last view but for {}x{} at {},{}",
+                r.width, r.height, r.x, r.y
+            ),
         };
         let strips_said = self.reports.split_off(mark);
         self.reports.extend(

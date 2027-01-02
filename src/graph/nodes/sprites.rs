@@ -19,8 +19,8 @@ use super::transform3::inv3;
 use crate::error::PixlError;
 use crate::graph::value::copy_on;
 use crate::graph::{
-    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect,
-    Value, ValueType,
+    Arity, ColourState, EvalCx, ImageValue, Ink, Inputs, NodeKind, Op, Pixels, PlanCx, PortSpec,
+    Reach, Rect, Value, ValueType, unlike,
 };
 use crate::par;
 use crate::request::Resampler;
@@ -162,38 +162,50 @@ impl Sprites {
         pictures: &[Rect],
     ) -> Result<Vec<Shown>, PixlError> {
         let mut shown = Vec::new();
-        for s in self.sprites.iter().filter(|s| s.opacity > 0.0) {
-            let picture = s.picture as usize;
-            let rect = pictures[picture];
-            let part = s.part.map(|p| p.scaled(scale));
-            // The part as a cut of the picture.
-            let window = part.map_or(rect, |p| rect.intersect(p));
-            if window.is_empty() {
-                continue;
-            }
-            let shift = part.map_or((0, 0), |p| (p.x, p.y));
-            let plane = Rect::new(
-                window.x - shift.0,
-                window.y - shift.1,
-                window.width,
-                window.height,
-            );
-            let map = s.map(scale);
-            // `Place`'s extent: nothing is drawn past it.
-            let area = map.extent(plane)?.intersect(out);
-            if area.is_empty() {
-                continue;
-            }
-            shown.push(Shown {
-                picture,
-                opacity: s.opacity,
-                window,
-                shift,
-                map,
-                area,
-            });
+        for s in &self.sprites {
+            shown.extend(s.shown(scale, out, pictures)?);
         }
         Ok(shown)
+    }
+}
+
+impl Sprite {
+    /// What of it shows inside `out`, as [`Sprites::shown`] asks.
+    fn shown(
+        &self,
+        scale: Rational,
+        out: Rect,
+        pictures: &[Rect],
+    ) -> Result<Option<Shown>, PixlError> {
+        if self.opacity <= 0.0 {
+            return Ok(None);
+        }
+        let picture = self.picture as usize;
+        let rect = pictures[picture];
+        let part = self.part.map(|p| p.scaled(scale));
+        // The part as a cut of the picture.
+        let window = part.map_or(rect, |p| rect.intersect(p));
+        if window.is_empty() {
+            return Ok(None);
+        }
+        let shift = part.map_or((0, 0), |p| (p.x, p.y));
+        let plane = Rect::new(
+            window.x - shift.0,
+            window.y - shift.1,
+            window.width,
+            window.height,
+        );
+        let map = self.map(scale);
+        // `Place`'s extent: nothing is drawn past it.
+        let area = map.extent(plane)?.intersect(out);
+        Ok((!area.is_empty()).then_some(Shown {
+            picture,
+            opacity: self.opacity,
+            window,
+            shift,
+            map,
+            area,
+        }))
     }
 }
 
@@ -253,6 +265,34 @@ impl Op for Sprites {
         } else {
             Reach::Whole
         }
+    }
+
+    fn differs(&self, earlier: &NodeKind, cx: &PlanCx) -> Option<Rect> {
+        let NodeKind::Sprites(e) = earlier else {
+            return None;
+        };
+        let alike = (self.width, self.height, self.resampler) == (e.width, e.height, e.resampler);
+        // With no `under` the first drawn sprite gives the output its
+        // channels, everywhere.
+        let lead = |n: &Sprites| n.sprites.iter().find(|s| s.opacity > 0.0).map(|s| s.picture);
+        if !alike || cx.input_extent(UNDER).is_none() && lead(self) != lead(e) {
+            return None;
+        }
+        let pictures = cx
+            .inputs
+            .iter()
+            .filter(|i| i.port == PICTURES)
+            .map(|i| i.extent)
+            .collect::<Option<Vec<_>>>()?;
+        let canvas = self.canvas(cx.scale);
+        let mut known = true;
+        let rect = unlike(&self.sprites, &e.sprites, |s| {
+            let shown = s.shown(cx.scale, canvas, &pictures);
+            known &= shown.is_ok();
+            let area = shown.ok().flatten().map(|s| s.area);
+            area.unwrap_or(Rect::new(0, 0, 0, 0))
+        });
+        known.then_some(rect)
     }
 
     fn ink(&self) -> Option<Ink> {

@@ -2063,6 +2063,7 @@ impl<'r> Run<'r> {
         // One picture left on the device with every node under it true of a
         // region, on the session's exact path: a scroll of it starts from the
         // last view (`moved`), and this one is left for the next.
+        // An edit of it does too, by this render's plan kept beside it.
         let view = match (cache, target, wanted.as_slice(), kept) {
             (Some(_), Some(t), &[n], &[true]) if !self.moving => {
                 let exact = order.iter().zip(&stood).all(|(i, s)| {
@@ -2070,12 +2071,28 @@ impl<'r> Run<'r> {
                 });
                 let picture = order[n].op.output() == ValueType::Image && on_gpu(n);
                 (exact && picture).then(|| {
+                    let shape = (len <= moved::EDIT_NODES).then_some(self.shape.as_ref());
+                    let last = shape.flatten().map(|shape| moved::Last {
+                        side: changed::Side::of(
+                            self.g.graph,
+                            order,
+                            places,
+                            ext,
+                            &shape.marked,
+                            &unseen,
+                            |k| (stood[k].outside.clone(), stills.get(k).copied()),
+                            |s| s.param.as_ref().map(|d| d.key),
+                        ),
+                        root: n,
+                        when: (req.at, req.span, req.scale),
+                    });
                     let view = moved::View {
                         at: NodeKey::view(order[n].at.0, t.session.id),
                         of: stills[n],
                         output: keys[n],
+                        last,
                     };
-                    (view, n, t)
+                    (Arc::new(view), n, t)
                 })
             }
             _ => None,
@@ -2083,12 +2100,14 @@ impl<'r> Run<'r> {
         if let (Some((view, n, t)), Some(c)) = (&view, cache)
             && hits[*n].is_none()
             && let Some(asked) = rect[*n]
-            && let Some(start) = view.start(c, &t.session, asked)
+            && let Some(start) = view.start(c, &t.session, asked, req, |k, port, dirt| {
+                changed::spread(&order[k], &known[k], ext[k], req, port, dirt)
+            })
         {
             let of = &order[*n];
             let (slot, said) = self.moved(targets, kept, (of.at, of.kind), asked, start)?;
             c.put(view.output, &slot, Verdict::Passed, said.clone());
-            view.leave(c);
+            view.clone().leave(c);
             return Ok(vec![Done {
                 slot,
                 key: view.output,

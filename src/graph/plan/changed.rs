@@ -1,31 +1,44 @@
 //! The rectangle outside which two renders show the same pictures, so that a
-//! host draws that part alone over the last frame. Nothing is rendered: both
-//! requests are planned, a node is known by its payload, what it names and
-//! what it reads, and what differs is carried forward by each node's own
-//! reach.
+//! host draws that part alone over the last frame, and a render starts from its
+//! last view ([`super::moved`]). Nothing is rendered: a node is known by its
+//! payload, what it names and what it reads, and what differs is carried
+//! forward by each node's own reach.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use super::{Extents, Run, plan_cx, unseen_through, wired};
+use super::{Extents, Facts, Inst, KindOf, Rows, Run, plan_cx, unseen_through};
 use crate::error::PixlError;
 use crate::graph::nodes::composite;
 use crate::graph::render::RenderRequest;
-use crate::graph::{Ink, NodeKey, PlanIn, Reach, Rect, RenderCache};
+use crate::graph::{
+    Few, Graph, Ink, Kind, NodeKey, NodeKind, PlanIn, Reach, Rect, RenderCache,
+};
 use crate::time::Rational;
 
-/// One request planned.
-struct Side<'r> {
-    run: Run<'r>,
-    of: Extents<'r>,
-    /// By instance, what it names outside its payload (`RenderCache::outside`).
-    outside: Vec<Vec<u8>>,
-    /// By instance, what its picture is; `None` where that cannot be known (a
-    /// pinned node, or one that reads it).
-    keys: Vec<Option<NodeKey>>,
-    /// By place in the order, where its picture can be anything a reader sees.
-    bound: Vec<Rect>,
-    /// Of each output asked about, its place; `None` where the graph lacks it.
-    outputs: Vec<Option<usize>>,
+/// What the comparison needs of one node of a planned request.
+struct Node {
+    facts: Arc<Facts>,
+    /// The graph's payload; [`Facts::kind_of`] may hold the one made.
+    stated: Kind,
+    /// What it names outside its payload (`RenderCache::outside`).
+    outside: Vec<u8>,
+    /// What its picture is; `None` where that cannot be known (a pinned node,
+    /// or one that reads it).
+    key: Option<NodeKey>,
+    laid: bool,
+    varies: bool,
+    ext: Option<Rect>,
+    /// Where its picture can be anything a reader sees.
+    bound: Rect,
+    /// Of each of `facts.srcs`: the place it reads, or the parameter's key.
+    reads: Few<(Option<usize>, Option<NodeKey>)>,
+}
+
+/// One request planned, as far as the comparison asks: its nodes in its order.
+/// It holds no picture and copies no payload.
+pub(super) struct Side {
+    nodes: Vec<Node>,
 }
 
 const NOTHING: Rect = Rect {
@@ -35,97 +48,89 @@ const NOTHING: Rect = Rect {
     height: 0,
 };
 
-impl<'r> Side<'r> {
-    fn plan(
-        req: &'r RenderRequest,
-        names: &[String],
-        seen: &RenderCache,
-    ) -> Result<Side<'r>, PixlError> {
-        req.at.validate("at")?;
-        req.scale.validate("scale")?;
-        let mut run = Run::new(req, None)?;
-        let found: Vec<Option<_>> = names
-            .iter()
-            .map(|name| {
-                let out = req.graph.outputs.iter().find(|o| &o.name == name)?;
-                Some((out.from, req.at))
-            })
-            .collect();
-        let targets: Vec<_> = found.iter().flatten().copied().collect();
-        let of = run.extents(&targets)?;
-        let mut wanted = of.wanted.iter().copied();
-        let outputs = found
-            .iter()
-            .map(|f| f.and_then(|_| wanted.next()))
-            .collect();
-
-        let mut outside: Vec<Vec<u8>> = Vec::with_capacity(run.insts.len());
-        let mut keys: Vec<Option<NodeKey>> = Vec::with_capacity(run.insts.len());
-        for i in &run.insts {
-            let named = seen.outside(&run.g.written[i.node].names, &req.resources);
-            let pinned = req
-                .cache
-                .as_ref()
-                .is_some_and(|c| c.pinned(i.at.0).is_some());
-            let read: Option<Vec<(usize, NodeKey)>> = i
-                .srcs
-                .iter()
-                .map(|s| Some((s.port, keys[s.from]?)))
-                .collect();
-            keys.push(read.filter(|_| !pinned).map(|read| {
-                NodeKey::of(
-                    i.kind,
-                    &i.payload,
-                    &named,
-                    &read,
-                    None,
-                    Rational::raw(1, 1),
-                    req.span,
-                    i.op.time_varying().then_some(i.at.1),
-                    0,
-                    None,
-                )
-            }));
-            outside.push(named);
+impl Side {
+    /// Of `order`, `named` giving a node's names and key, `param` the key of a
+    /// parameter it reads; `marked` is taken where `narrow`, else the extent.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn of(
+        graph: &Graph,
+        order: &[Inst],
+        places: &Rows<Option<usize>>,
+        ext: &[Option<Rect>],
+        marked: &[Option<Rect>],
+        narrow: &[bool],
+        named: impl Fn(usize) -> (Vec<u8>, Option<NodeKey>),
+        param: impl Fn(&super::Src) -> Option<NodeKey>,
+    ) -> Side {
+        let nodes = order.iter().enumerate().map(|(n, i)| {
+            let (outside, key) = named(n);
+            let lies = if narrow[n] { marked[n] } else { ext[n] };
+            let reads = i.srcs.iter().zip(&places[n]);
+            Node {
+                facts: i.facts.clone(),
+                stated: graph.nodes[i.node].kind.clone(),
+                outside,
+                key,
+                laid: i.op.ink() == Some(Ink::Laid),
+                varies: i.op.time_varying(),
+                ext: ext[n],
+                bound: lies.unwrap_or(NOTHING),
+                reads: reads
+                    .map(|(s, m)| (*m, m.is_none().then(|| param(s)).flatten()))
+                    .collect(),
+            }
+        });
+        Side {
+            nodes: nodes.collect(),
         }
+    }
 
-        let known = of.known();
-        let (marked, _) = run.marks(&of, &known);
-        let mut narrow = vec![true; of.order.len()];
-        let mut round = vec![0; of.order.len()];
-        unseen_through(&of.order, &of.places, &mut narrow, &mut round);
-        let bound = (0..of.order.len())
-            .map(|n| {
-                let lies = if narrow[n] { marked[n] } else { of.ext[n] };
-                lies.unwrap_or(NOTHING)
-            })
-            .collect();
-        drop(known);
-        Ok(Side {
-            run,
-            of,
-            outside,
-            keys,
-            bound,
-            outputs,
-        })
+    /// The bytes it holds of its own.
+    pub(super) fn bytes(&self) -> usize {
+        size_of_val(self.nodes.as_slice())
     }
 
     fn key(&self, n: usize) -> Option<NodeKey> {
-        self.keys[self.of.ids[n]]
+        self.nodes[n].key
+    }
+
+    fn payload(&self, n: usize) -> &NodeKind {
+        let node = &self.nodes[n];
+        match &node.facts.kind_of {
+            KindOf::Stated => &node.stated,
+            KindOf::Resolved(kind) => kind,
+        }
+    }
+
+    /// Of each edge of node `n`: its port, the place it reads and the key of
+    /// what it reads.
+    fn edges(
+        &self,
+        n: usize,
+    ) -> impl Iterator<Item = (usize, Option<usize>, Option<NodeKey>)> + '_ {
+        let node = &self.nodes[n];
+        node.facts
+            .srcs
+            .iter()
+            .zip(&node.reads)
+            .map(|(s, &(m, param))| (s.port, m, m.map_or(param, |m| self.key(m))))
     }
 
     /// The places on `port` of node `n`.
     fn on(&self, n: usize, port: usize) -> impl Iterator<Item = usize> + '_ {
-        wired(&self.of.order[n], &self.of.places[n])
-            .filter(move |(s, _)| s.port == port)
-            .map(|(_, m)| m)
+        self.edges(n)
+            .filter(move |e| e.0 == port)
+            .filter_map(|e| e.1)
     }
 
     /// Where the composite at `n` can differ from what lies under it: where
     /// its layer, and its mask if it has one, both mark.
     fn laid(&self, n: usize) -> Rect {
-        let on = |port| self.on(n, port).map(|m| self.bound[m]).reduce(Rect::union);
+        let on = |port| {
+            self.on(n, port)
+                .map(|m| self.nodes[m].bound)
+                .reduce(Rect::union)
+        };
         let over = on(composite::OVER).unwrap_or(NOTHING);
         on(composite::MASK).map_or(over, |mask| over.intersect(mask))
     }
@@ -133,8 +138,7 @@ impl<'r> Side<'r> {
     /// The place under the composite at `n`; `None` for any other node, and
     /// for a pinned one.
     fn under(&self, n: usize) -> Option<usize> {
-        let i = &self.of.order[n];
-        let lays = i.op.ink() == Some(Ink::Laid) && self.key(n).is_some();
+        let lays = self.nodes[n].laid && self.key(n).is_some();
         lays.then(|| self.on(n, composite::UNDER).next()).flatten()
     }
 }
@@ -145,16 +149,18 @@ enum How {
     /// They differ nowhere outside this.
     Within(Rect),
     /// The same node of the same pictures but for these, each a port and the
-    /// places it reads in the two.
-    Through(Vec<(usize, usize, usize)>),
+    /// places it reads in the two; by its payload it differs within the
+    /// rectangle.
+    Through(Rect, Vec<(usize, usize, usize)>),
 }
 
-fn compare(a: &Side, b: &Side, n: usize, m: usize) -> How {
+fn compare(a: &Side, b: &Side, n: usize, m: usize, req: &RenderRequest) -> How {
     if a.key(n).is_some() && a.key(n) == b.key(m) {
         return How::Within(NOTHING);
     }
+    let (i, j) = (&a.nodes[n], &b.nodes[m]);
     // A layer put on, or taken off, what is otherwise the same picture.
-    if a.of.ext[n] == b.of.ext[m] {
+    if i.ext == j.ext {
         let same = |x: Option<NodeKey>, y: Option<NodeKey>| x.is_some() && x == y;
         if a.under(n).is_some_and(|u| same(a.key(u), b.key(m))) {
             return How::Within(a.laid(n));
@@ -163,48 +169,127 @@ fn compare(a: &Side, b: &Side, n: usize, m: usize) -> How {
             return How::Within(b.laid(m));
         }
     }
-    let whole = How::Within(a.bound[n].union(b.bound[m]));
-    let (i, j) = (&a.of.order[n], &b.of.order[m]);
-    let alike = i.kind == j.kind
-        && i.payload == j.payload
-        && a.outside[a.of.ids[n]] == b.outside[b.of.ids[m]]
-        && a.key(n).is_some()
-        && b.key(m).is_some()
-        && (!i.op.time_varying() || i.at.1 == j.at.1)
-        && i.srcs.len() == j.srcs.len()
-        && a.of.ext[n] == b.of.ext[m];
+    let whole = How::Within(i.bound.union(j.bound));
+    let alike = i.facts.kind == j.facts.kind
+        && i.outside == j.outside
+        && i.key.is_some()
+        && j.key.is_some()
+        && (!i.varies || i.facts.at.1 == j.facts.at.1)
+        && i.facts.srcs.len() == j.facts.srcs.len()
+        && i.ext == j.ext;
     if !alike {
         return whole;
     }
     let mut through = Vec::new();
-    let reads = i.srcs.iter().zip(&a.of.places[n]);
-    for ((s, x), (t, y)) in reads.zip(j.srcs.iter().zip(&b.of.places[m])) {
-        if s.port != t.port {
+    for ((port, x, k), (other, y, l)) in a.edges(n).zip(b.edges(m)) {
+        if port != other {
             return whole;
         }
-        match (*x, *y) {
+        match (x, y) {
             // A picture on both sides: how it differs is carried forward.
-            (Some(x), Some(y)) if a.of.ext[x].is_some() && b.of.ext[y].is_some() => {
-                through.push((s.port, x, y));
+            (Some(x), Some(y)) if a.nodes[x].ext.is_some() && b.nodes[y].ext.is_some() => {
+                through.push((port, x, y));
             }
             // A value, a path or a scene: the same, or the node is another.
             _ => {
-                let (k, l) = (a.keys[s.from], b.keys[t.from]);
                 if k.is_none() || k != l {
                     return whole;
                 }
             }
         }
     }
-    How::Through(through)
+    let payload = match i.facts.payload == j.facts.payload {
+        true => Some(NOTHING),
+        false => payloads(a, b, n, m, req),
+    };
+    match payload {
+        Some(rect) => How::Through(rect, through),
+        None => whole,
+    }
 }
 
-/// The part of `out`, node `n`'s extent, whose reach into `port` meets
+/// Where two nodes that read alike differ by their payloads; `None`: anywhere.
+fn payloads(a: &Side, b: &Side, n: usize, m: usize, req: &RenderRequest) -> Option<Rect> {
+    let (later, earlier) = (a.payload(n), b.payload(m));
+    // Past where its layer lies a composite keeps `under` as it is, at any
+    // opacity.
+    if let (NodeKind::Composite(x), NodeKind::Composite(y)) = (later, earlier) {
+        return (x.blend == y.blend).then(|| a.laid(n).union(b.laid(m)));
+    }
+    let node = &a.nodes[n];
+    let inputs: Few<PlanIn> = a
+        .edges(n)
+        .map(|(port, place, _)| PlanIn {
+            port,
+            extent: place.and_then(|p| a.nodes[p].ext),
+            value: None,
+        })
+        .collect();
+    let cx = plan_cx(node.facts.at.1, &inputs, node.ext, req);
+    let rect = later.stated()?.differs(earlier, &cx)?;
+    Some(node.ext.map_or(rect, |e| rect.intersect(e)))
+}
+
+/// Where node `root.0` of `a`, `req`'s plan, can differ from node `root.1` of
+/// `b`: each node's own difference, and what `carry(n, port, dirt)` says node
+/// `n` shows of `dirt` in what it reads on `port`. `differs` keeps each pair
+/// compared.
+pub(super) fn carried(
+    a: &Side,
+    b: &Side,
+    root: (usize, usize),
+    req: &RenderRequest,
+    differs: &mut HashMap<(usize, usize), Rect>,
+    mut carry: impl FnMut(usize, usize, Rect) -> Rect,
+) -> Rect {
+    // A stack, not recursion: a graph is as deep as the caller likes.
+    let mut stack = vec![root];
+    while let Some(&(n, m)) = stack.last() {
+        if differs.contains_key(&(n, m)) {
+            stack.pop();
+            continue;
+        }
+        let rect = match compare(a, b, n, m, req) {
+            How::Within(rect) => rect,
+            How::Through(mut rect, reads) => {
+                let unknown = reads.iter().map(|&(_, x, y)| (x, y));
+                let unknown: Vec<_> = unknown.filter(|at| !differs.contains_key(at)).collect();
+                if !unknown.is_empty() {
+                    stack.extend(unknown);
+                    continue;
+                }
+                for (port, x, y) in reads {
+                    let dirt = differs[&(x, y)];
+                    if !dirt.is_empty() {
+                        rect = rect.union(carry(n, port, dirt));
+                    }
+                }
+                rect
+            }
+        };
+        differs.insert((n, m), rect);
+        stack.pop();
+    }
+    differs[&root]
+}
+
+/// The part of `ext`, node `i`'s extent, whose reach into `port` meets
 /// `dirt`: each side of it is cut by bisection as far as the node's reach
-/// says the strip cut off reads nothing of `dirt`.
-fn spread(a: &Side, known: &[PlanIn], n: usize, port: usize, out: Rect, dirt: Rect) -> Rect {
-    let i = &a.of.order[n];
-    let cx = plan_cx(i.at.1, known, a.of.ext[n], a.run.req);
+/// says the strip cut off reads nothing of `dirt`. All of it where the node
+/// measures what it sees.
+pub(super) fn spread(
+    i: &Inst,
+    known: &[PlanIn],
+    ext: Option<Rect>,
+    req: &RenderRequest,
+    port: usize,
+    dirt: Rect,
+) -> Rect {
+    let out = ext.unwrap_or(NOTHING);
+    if !i.op.exact() {
+        return out;
+    }
+    let cx = plan_cx(i.at.1, known, ext, req);
     let mut reaches = Vec::new();
     let mut reads = |strip: Rect| {
         reaches.clear();
@@ -261,8 +346,10 @@ fn spread(a: &Side, known: &[PlanIn], n: usize, port: usize, out: Rect, dirt: Re
 ///
 /// Where it cannot be known it is the whole of both pictures: another scale,
 /// span or placement, an output `before` lacks, a node that reads what it
-/// measures, a pinned node. A changed node marks no more than its ink says,
-/// and what a node reads is carried forward through its reach.
+/// measures, a pinned node. A changed node marks no more than its ink says, an
+/// edit to items of a list (`Boxes`, `Shapes`, `Sprites`) or to a layer's
+/// opacity what those mark, and what a node reads is carried forward through
+/// its reach.
 ///
 /// A resource is the same where it is the same object: both requests hold
 /// theirs. A file named by path is taken to be as it was: a host that rewrites
@@ -274,8 +361,8 @@ fn spread(a: &Side, known: &[PlanIn], n: usize, port: usize, out: Rect, dirt: Re
 pub fn changed_rect(before: &RenderRequest, after: &RenderRequest) -> Result<Rect, PixlError> {
     // Both sides' resources get their names from one table.
     let seen = RenderCache::new(0);
-    let a = Side::plan(after, &after.outputs, &seen)?;
-    let b = Side::plan(before, &after.outputs, &seen)?;
+    let a = Asked::plan(after, &after.outputs, &seen)?;
+    let b = Asked::plan(before, &after.outputs, &seen)?;
     let another = before.scale != after.scale
         || before.span != after.span
         || before.placement != after.placement;
@@ -296,44 +383,97 @@ pub fn changed_rect(before: &RenderRequest, after: &RenderRequest) -> Result<Rec
             all = all.union(extent).union(was);
             continue;
         };
-        // A stack, not recursion: a graph is as deep as the caller likes.
-        let mut stack = vec![(n, m)];
-        while let Some(&(n, m)) = stack.last() {
-            if differs.contains_key(&(n, m)) {
-                stack.pop();
-                continue;
-            }
-            let rect = match compare(&a, &b, n, m) {
-                How::Within(rect) => rect,
-                How::Through(reads) => {
-                    let unknown = reads.iter().map(|&(_, x, y)| (x, y));
-                    let unknown: Vec<_> = unknown.filter(|at| !differs.contains_key(at)).collect();
-                    if !unknown.is_empty() {
-                        stack.extend(unknown);
-                        continue;
-                    }
-                    let i = &a.of.order[n];
-                    let own = a.of.ext[n].unwrap_or(NOTHING);
-                    let mut rect = NOTHING;
-                    for (port, x, y) in reads {
-                        let dirt = differs[&(x, y)];
-                        if dirt.is_empty() {
-                            continue;
-                        }
-                        rect = rect.union(match i.op.exact() {
-                            true => spread(&a, &known[n], n, port, own, dirt),
-                            false => own,
-                        });
-                    }
-                    rect
-                }
-            };
-            differs.insert((n, m), rect);
-            stack.pop();
-        }
-        all = all.union(differs[&(n, m)]);
+        let carry = |n: usize, port, dirt| {
+            spread(&a.of.order[n], &known[n], a.of.ext[n], after, port, dirt)
+        };
+        let rect = carried(&a.side, &b.side, (n, m), after, &mut differs, carry);
+        all = all.union(rect);
     }
     Ok(all)
+}
+
+/// One of [`changed_rect`]'s requests planned.
+struct Asked<'r> {
+    of: Extents<'r>,
+    side: Side,
+    /// Of each output asked about, its place; `None` where the graph lacks it.
+    outputs: Vec<Option<usize>>,
+}
+
+impl<'r> Asked<'r> {
+    fn plan(
+        req: &'r RenderRequest,
+        names: &[String],
+        seen: &RenderCache,
+    ) -> Result<Asked<'r>, PixlError> {
+        req.at.validate("at")?;
+        req.scale.validate("scale")?;
+        let mut run = Run::new(req, None)?;
+        let found: Vec<Option<_>> = names
+            .iter()
+            .map(|name| {
+                let out = req.graph.outputs.iter().find(|o| &o.name == name)?;
+                Some((out.from, req.at))
+            })
+            .collect();
+        let targets: Vec<_> = found.iter().flatten().copied().collect();
+        let of = run.extents(&targets)?;
+        let mut wanted = of.wanted.iter().copied();
+        let outputs = found
+            .iter()
+            .map(|f| f.and_then(|_| wanted.next()))
+            .collect();
+
+        // By instance, what it names outside its payload and what its picture
+        // is.
+        let mut outside: Vec<Vec<u8>> = Vec::with_capacity(run.insts.len());
+        let mut keys: Vec<Option<NodeKey>> = Vec::with_capacity(run.insts.len());
+        for i in &run.insts {
+            let named = seen.outside(&run.g.written[i.node].names, &req.resources);
+            let pinned = req
+                .cache
+                .as_ref()
+                .is_some_and(|c| c.pinned(i.at.0).is_some());
+            let read: Option<Vec<(usize, NodeKey)>> = i
+                .srcs
+                .iter()
+                .map(|s| Some((s.port, keys[s.from]?)))
+                .collect();
+            keys.push(read.filter(|_| !pinned).map(|read| {
+                NodeKey::of(
+                    i.kind,
+                    &i.payload,
+                    &named,
+                    &read,
+                    None,
+                    Rational::raw(1, 1),
+                    req.span,
+                    i.op.time_varying().then_some(i.at.1),
+                    0,
+                    None,
+                )
+            }));
+            outside.push(named);
+        }
+
+        let known = of.known();
+        let (marked, _) = run.marks(&of, &known);
+        let mut narrow = vec![true; of.order.len()];
+        let mut round = vec![0; of.order.len()];
+        unseen_through(&of.order, &of.places, &mut narrow, &mut round);
+        drop(known);
+        let side = Side::of(
+            run.g.graph,
+            &of.order,
+            &of.places,
+            &of.ext,
+            &marked,
+            &narrow,
+            |n| (outside[of.ids[n]].clone(), keys[of.ids[n]]),
+            |s| keys[s.from],
+        );
+        Ok(Asked { of, side, outputs })
+    }
 }
 
 #[cfg(test)]

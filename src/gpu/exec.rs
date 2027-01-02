@@ -587,9 +587,9 @@ impl Direct {
     }
 }
 
-/// The picture on `rect` of `held` where that lies and of `strips` where they
-/// do, which together cover it, in a buffer of its own. Submitted; nothing
-/// waits, and nothing is checked again.
+/// The picture on `rect` of `strips` where they lie and of `held` elsewhere,
+/// which together cover it, in a buffer of its own, tagged as the strips are
+/// (the newer render). Submitted; nothing waits, and nothing is checked again.
 pub(crate) fn moved(
     session: &Arc<GpuSession>,
     held: &Resident,
@@ -601,12 +601,13 @@ pub(crate) fn moved(
         *to = Some(strip);
     }
     // An alpha plane where any of them has one.
-    let mut layout = held.shape.layout;
+    let mut layout = strips.first().unwrap_or(held).shape.layout;
     if let Layout::Image { alpha, .. } = &mut layout {
-        *alpha |= strips.iter().any(|s| s.shape.layout.has_alpha());
+        *alpha |= held.shape.layout.has_alpha() || strips.iter().any(|s| s.shape.layout.has_alpha());
     }
     if strips
         .iter()
+        .chain([held])
         .any(|s| s.shape.layout.channels() != layout.channels())
     {
         return Err(PixlError::invariant(

@@ -7,6 +7,10 @@
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.
+* **An edited view draws only where it changed.** The same, where a box, a shape,
+  a sprite or a layer's opacity changed: the rectangle it can differ in is drawn
+  over a copy of the last view, the same bits as the whole. `changed_rect` is as
+  small for those edits: it was the whole of what the node draws.
 * **Reflections and the sky.** A scene's environment can be drawn as its background,
   seen through the camera's lens, and a surface can mirror the scene itself: one
   traced bounce, on the CPU and the GPU.

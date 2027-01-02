@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
 use sha2::{Digest, Sha256};
 
-use super::named;
+use super::{Rect, named};
 
 /// A value shared by the clones of the list it stands in; it derefs to the
 /// value, and `.into()` makes one. The one way to change it (a mutable deref)
@@ -67,10 +67,34 @@ impl<T: Clone> DerefMut for Kept<T> {
     }
 }
 
+/// By the shared value where both are one, else by value.
 impl<T: PartialEq> PartialEq for Kept<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0.value == other.0.value
+        Arc::ptr_eq(&self.0, &other.0) || self.0.value == other.0.value
     }
+}
+
+/// Where two lists of a node's items differ, `mark` being what one item marks:
+/// of lists of one length, what the unequal items mark in both; of lists of two,
+/// what every item past their common start marks.
+pub(crate) fn unlike<T: PartialEq>(
+    later: &[T],
+    earlier: &[T],
+    mut mark: impl FnMut(&T) -> Rect,
+) -> Rect {
+    let start = later.iter().zip(earlier).take_while(|(a, b)| a == b).count();
+    let (later, earlier) = (&later[start..], &earlier[start..]);
+    let mut all = Rect::new(0, 0, 0, 0);
+    if later.len() == earlier.len() {
+        for (a, b) in later.iter().zip(earlier).filter(|(a, b)| a != b) {
+            all = all.union(mark(a)).union(mark(b));
+        }
+    } else {
+        for item in later.iter().chain(earlier) {
+            all = all.union(mark(item));
+        }
+    }
+    all
 }
 
 impl<T: fmt::Debug> fmt::Debug for Kept<T> {
