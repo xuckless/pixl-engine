@@ -37,5 +37,8 @@ fn source_over(cu: vec3<f32>, ab: f32, cs: vec3<f32>, s: f32, mode: u32, clamp_i
     if (BLENDS && mode != 0u && mode != 1u) {
         b = move_through(blend_rgb(mode, clamped(move_through(cu, enter), clamp_inputs), clamped(move_through(cs, enter), clamp_inputs)), leave);
     }
+    // Metal's compiler would take a `b` it knows to be `cs` and sum in another order
+    // (item 83): the build without the formulas has to give the others' bits.
+    b = vec3<f32>(opaque(b.x), opaque(b.y), opaque(b.z));
     return vec4<f32>((s * (1.0 - ab) * cs + s * ab * b + (1.0 - s) * ab * cu) / a_out, a_out);
 }

@@ -335,10 +335,15 @@ the same picture, each only for a row above that is still missed:
   first blended layer of a session that has not called `prepare` waits up to 0.6 s for the other
   build. Left: the scene's kernel (0.7); a pipeline cache whose bytes the host keeps, for a
   driver that keeps none (`wgpu` has one on Vulkan only; Metal needs its own way).
-- **A page's plan is made again each frame** (2,177 nodes, 4 of its 12 ms, and laying out its shapes
-  3 more). To keep it, a graph has to say what changed since the last render: a revision the
-  host holds, or a render that takes the edits. A contract to decide, not a fix. Sending the
-  card its work while the rest is planned was tried: under 3% less, since a page is one pass.
+- **A page's plan is made again each frame, and next to be kept** (the owner, 2027-01-01). Of a zoomed
+  page's 12 ms (2,177 nodes), 4 are the plan and 3 laying out its shapes. Kept from frame to frame
+  today: each node's digest (`Written`, made again when the node is changed), a path's flattened
+  outline, and the cache's pictures. Made again: the check (uids to places, ports, types, no cycle:
+  0.3 ms), the order and extents (1.2), what stands still and its keys (0.9), the rectangles (0.7)
+  and the keys (0.7). To build: the cache holds the last plan, each node compared with the
+  last frame's by what it already carries, so a caller states nothing new; what hangs on no
+  changed node is taken from it, the same value as made afresh. Sending the card its work while
+  the rest is planned was tried: under 3% less, since a page is one pass.
 
 Measured 2026-12-31 on an i7-14700F and an RTX 5060, median on the GPU. The list
 grows until every session has run; the order is set then. A cause is a fact only

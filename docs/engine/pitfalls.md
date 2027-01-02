@@ -627,3 +627,7 @@ Moved word for word out of CLAUDE.md on 2026-10-05 (the index is [CLAUDE.md](../
     transcriptions held to the CPU by the parity bar (116c's Mac runs:
     8-bit ≤ 1, F32 ≤ 4e-5), and the check reads exponent bits, which fast
     math can't fold.
+    The same holds between two builds of one kernel: where one leaves code out,
+    the compiler knows more of what is left and sums in another order. What they
+    share goes through `opaque` too (`over.wgsl`'s blend), and the Mac runs the
+    tests that compare their bits before a new build is kept.
