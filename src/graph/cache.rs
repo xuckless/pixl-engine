@@ -6,13 +6,15 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 
-use super::plan::Trail;
+use super::kind::Written;
+use super::plan::{Rows, Trail};
 use super::{Rect, RenderSpan, Resources, Uid, Value};
 use crate::gpu::exec::{Late, Resident, Slot};
 use crate::gpu::spec::ParityClass;
@@ -44,6 +46,38 @@ impl Hasher for Even {
 
     fn finish(&self) -> u64 {
         self.0
+    }
+}
+
+/// Multiply-and-shift over what a table's key writes: for a uid or an address,
+/// which a table by [`Even`] would put side by side.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mixed(u64);
+
+impl Hasher for Mixed {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(32) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_u128(&mut self, v: u128) {
+        self.write_u64(v as u64);
+        self.write_u64((v >> 64) as u64);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -196,17 +230,18 @@ pub struct RenderCache {
 
 struct Inner {
     map: Keyed<Entry>,
-    /// Every output and every state by its `used_at`, the least recently used
-    /// first, and the bytes of each.
+    /// Every output and every state, each filed once at a stamp no later than
+    /// its `used_at` (a read leaves it where it is; [`Inner::oldest`] files it
+    /// again), and the bytes of each class.
     ages: [BTreeMap<u64, NodeKey>; 2],
     of: [usize; 2],
-    pins: HashMap<Uid, (Value, NodeKey)>,
+    pins: HashMap<Uid, (Value, NodeKey), BuildHasherDefault<Mixed>>,
     tick: u64,
     serial: u64,
     /// The caller's resources seen in keys, by address: a serial never given
     /// twice. The `Weak` keeps the allocation, so an address held here is
     /// still the same value, and `Arc::get_mut` cannot change it in place.
-    seen: HashMap<usize, (u64, Box<dyn Live>)>,
+    seen: HashMap<usize, (u64, Box<dyn Live>), BuildHasherDefault<Mixed>>,
     /// The still keys of what the last layered render asked for
     /// ([`RenderCache::asked`]).
     layered: Keys,
@@ -244,7 +279,7 @@ impl Inner {
     /// pass; a state is small and took the host's time.
     fn shrink(&mut self, most: usize) {
         while self.used() > most {
-            let [output, state] = [0, 1].map(|c| self.ages[c].first_key_value().map(|(t, _)| *t));
+            let [output, state] = [0, 1].map(|c| self.oldest(c));
             let class = match (output, state) {
                 (None, None) => break,
                 (Some(_), None) => 0,
@@ -264,13 +299,28 @@ impl Inner {
         self.of.iter().sum()
     }
 
-    /// What is kept under `key`, now the most recently used.
+    /// When `class`'s least recently used entry was used, which is then the
+    /// first filed. An entry read since it was filed is filed again where it
+    /// was read, only now that the order is asked for: no later entry can be
+    /// older than the first one found where it says.
+    fn oldest(&mut self, class: usize) -> Option<u64> {
+        loop {
+            let (&filed, &key) = self.ages[class].first_key_value()?;
+            let e = self.map.get_mut(&key)?;
+            if e.used_at == filed {
+                return Some(filed);
+            }
+            e.filed = e.used_at;
+            self.ages[class].remove(&filed);
+            self.ages[class].insert(e.filed, key);
+        }
+    }
+
+    /// What is kept under `key`, now the most recently used: its stamp alone
+    /// moves.
     fn held(&mut self, key: &NodeKey) -> Option<Held> {
         let e = self.map.get_mut(key)?;
         self.tick += 1;
-        let ages = &mut self.ages[e.value.class()];
-        ages.remove(&e.used_at);
-        ages.insert(self.tick, *key);
         e.used_at = self.tick;
         Some(e.value.clone())
     }
@@ -288,11 +338,12 @@ impl Inner {
                 value,
                 bytes,
                 used_at: tick,
+                filed: tick,
             },
         ) {
             let was = old.value.class();
             self.of[was] -= old.bytes;
-            self.ages[was].remove(&old.used_at);
+            self.ages[was].remove(&old.filed);
         }
         self.ages[class].insert(tick, key);
         self.of[class] += bytes;
@@ -326,6 +377,61 @@ impl Inner {
         out.extend_from_slice(&(name.len() as u64).to_le_bytes());
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&serial.to_le_bytes());
+    }
+
+    /// [`Self::identify`] in every table of `res`.
+    fn named(&mut self, res: &Resources, s: &str, out: &mut Vec<u8>) {
+        self.identify(0, &res.stills, s, out);
+        self.identify(1, &res.plugins, s, out);
+        self.identify(2, &res.frame_sources, s, out);
+        self.identify(3, &res.audio_sources, s, out);
+        self.identify(4, &res.files, s, out);
+        self.identify(5, &res.fonts, s, out);
+        self.identify(6, &res.gpu_frames, s, out);
+        self.identify(7, &res.meshes, s, out);
+        self.identify(8, &res.pixels, s, out);
+    }
+
+    /// [`RenderCache::get`] under the lock.
+    fn output(&mut self, key: &NodeKey) -> Option<(Slot, Verdict, Said)> {
+        match self.held(key)? {
+            Held::Output(slot, verdict, said) => Some((slot, verdict, said)),
+            Held::State(_) => None,
+        }
+    }
+}
+
+/// Whether `res` holds no resource a payload could name.
+fn no_resources(res: &Resources) -> bool {
+    res.stills.is_empty()
+        && res.plugins.is_empty()
+        && res.frame_sources.is_empty()
+        && res.audio_sources.is_empty()
+        && res.files.is_empty()
+        && res.fonts.is_empty()
+        && res.gpu_frames.is_empty()
+        && res.meshes.is_empty()
+        && res.pixels.is_empty()
+}
+
+/// Whether a string under `key` is a path: `FileSource::Path` and the
+/// `RasterRef` paths.
+fn path(key: &Option<String>) -> bool {
+    matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl"))
+}
+
+/// Append the length and modification time of each file `names` states a path
+/// to.
+fn stamp(names: &[(Option<String>, String)], out: &mut Vec<u8>) {
+    for (_, s) in names.iter().filter(|(key, _)| path(key)) {
+        // A file that cannot be read adds nothing: its node refuses.
+        if let Ok(m) = std::fs::metadata(s) {
+            let changed = m.modified().ok();
+            let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            out.push(9);
+            out.extend_from_slice(&m.len().to_le_bytes());
+            out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
+        }
     }
 }
 
@@ -374,6 +480,8 @@ struct Entry {
     value: Held,
     bytes: usize,
     used_at: u64,
+    /// Its stamp in [`Inner::ages`].
+    filed: u64,
 }
 
 impl RenderCache {
@@ -385,10 +493,10 @@ impl RenderCache {
                 map: Keyed::default(),
                 ages: Default::default(),
                 of: [0; 2],
-                pins: HashMap::new(),
+                pins: HashMap::default(),
                 tick: 0,
                 serial: 0,
-                seen: HashMap::new(),
+                seen: HashMap::default(),
                 layered: Keys::default(),
                 trail: None,
                 late: Vec::new(),
@@ -413,43 +521,63 @@ impl RenderCache {
     /// resource, and no file is read under it.
     pub(crate) fn outside(&self, names: &[(Option<String>, String)], res: &Resources) -> Vec<u8> {
         let mut out = Vec::new();
-        let none = res.stills.is_empty()
-            && res.plugins.is_empty()
-            && res.frame_sources.is_empty()
-            && res.audio_sources.is_empty()
-            && res.files.is_empty()
-            && res.fonts.is_empty()
-            && res.gpu_frames.is_empty()
-            && res.meshes.is_empty()
-            && res.pixels.is_empty();
-        if !none && !names.is_empty() {
+        if !no_resources(res) && !names.is_empty() {
             let mut g = self.lock();
             for (_, s) in names {
-                g.identify(0, &res.stills, s, &mut out);
-                g.identify(1, &res.plugins, s, &mut out);
-                g.identify(2, &res.frame_sources, s, &mut out);
-                g.identify(3, &res.audio_sources, s, &mut out);
-                g.identify(4, &res.files, s, &mut out);
-                g.identify(5, &res.fonts, s, &mut out);
-                g.identify(6, &res.gpu_frames, s, &mut out);
-                g.identify(7, &res.meshes, s, &mut out);
-                g.identify(8, &res.pixels, s, &mut out);
+                g.named(res, s, &mut out);
             }
         }
-        for (key, s) in names {
-            // `FileSource::Path` and the `RasterRef` paths.
-            if matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl")) {
-                // A file that cannot be read adds nothing: its node refuses.
-                if let Ok(m) = std::fs::metadata(s) {
-                    let changed = m.modified().ok();
-                    let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-                    out.push(9);
-                    out.extend_from_slice(&m.len().to_le_bytes());
-                    out.extend_from_slice(&changed.map_or(0, |d| d.as_nanos()).to_le_bytes());
+        stamp(names, &mut out);
+        out
+    }
+
+    /// [`Self::outside`] of each of a pass's `nodes`, a row each, and each
+    /// one's pin: the lock taken once for all of them, and no file read under
+    /// it.
+    pub(super) fn around<'a>(
+        &self,
+        nodes: impl ExactSizeIterator<Item = (Uid, &'a Written)> + Clone,
+        res: &Resources,
+    ) -> (Rows<u8>, Vec<Option<(Value, NodeKey)>>) {
+        let mut out = Rows::with_rows(nodes.len());
+        let mut pins = Vec::with_capacity(nodes.len());
+        let (none, mut paths) = (no_resources(res), false);
+        // Where in `out` what each string names lies, by its print: the
+        // caller's tables are asked once a string a pass, however many nodes
+        // state it.
+        let mut found: HashMap<u64, (&str, Range<usize>), BuildHasherDefault<Even>> =
+            HashMap::default();
+        let mut g = self.lock();
+        for (uid, written) in nodes.clone() {
+            pins.push(g.pins.get(&uid).cloned());
+            if !none {
+                for ((_, s), &print) in written.names.iter().zip(&written.prints) {
+                    match found.get(&print) {
+                        Some((of, at)) if *of == s.as_str() => {
+                            out.flat.extend_from_within(at.clone());
+                        }
+                        Some(_) | None => {
+                            let from = out.flat.len();
+                            g.named(res, s, &mut out.flat);
+                            found.insert(print, (s, from..out.flat.len()));
+                        }
+                    }
                 }
             }
+            paths = paths || written.names.iter().any(|(key, _)| path(key));
+            out.end();
         }
-        out
+        drop(g);
+        if paths {
+            let mut stamped = Rows::with_rows(nodes.len());
+            for (n, (_, written)) in nodes.enumerate() {
+                stamped.flat.extend_from_slice(&out[n]);
+                stamp(&written.names, &mut stamped.flat);
+                stamped.end();
+            }
+            out = stamped;
+        }
+        (out, pins)
     }
 
     /// A number never given twice, the same for `value` for as long as it is
@@ -500,10 +628,13 @@ impl RenderCache {
     }
 
     pub(crate) fn get(&self, key: &NodeKey) -> Option<(Slot, Verdict, Said)> {
-        match self.held(key)? {
-            Held::Output(slot, verdict, said) => Some((slot, verdict, said)),
-            Held::State(_) => None,
-        }
+        self.lock().output(key)
+    }
+
+    /// [`Self::get`] of each of `keys`, in their order, under one lock.
+    pub(crate) fn get_all(&self, keys: &[NodeKey]) -> Vec<Option<(Slot, Verdict, Said)>> {
+        let mut g = self.lock();
+        keys.iter().map(|key| g.output(key)).collect()
     }
 
     /// The simulation state kept under `key`.
@@ -633,7 +764,7 @@ impl RenderCache {
         if let Some(e) = g.map.remove(key) {
             let class = e.value.class();
             g.of[class] -= e.bytes;
-            g.ages[class].remove(&e.used_at);
+            g.ages[class].remove(&e.filed);
         }
     }
 
@@ -686,6 +817,83 @@ mod tests {
         assert_eq!([1, 2, 3, 4, 5].map(held), [true, false, false, true, true]);
         cache.put_state(key(6), Arc::new(()), 10);
         assert_eq!([1, 4, 5, 6].map(held), [false, true, true, true]);
+    }
+
+    /// Eviction is what it was when every read moved its entry: over random
+    /// reads and writes, the same keys stay as by a plain list held to that
+    /// rule.
+    #[test]
+    fn eviction_follows_the_order_of_use() {
+        const BUDGET: usize = 100;
+        let cache = RenderCache::new(BUDGET);
+        let key = |k: u8| NodeKey([k; 32]);
+        // Each entry's key, class, bytes and last use.
+        let mut model: Vec<(u8, usize, usize, u64)> = Vec::new();
+        let shrink = |model: &mut Vec<(u8, usize, usize, u64)>, most: usize| {
+            while model.iter().map(|e| e.2).sum::<usize>() > most {
+                let states = model.iter().filter(|e| e.1 == 1).map(|e| e.2).sum::<usize>();
+                let has = |c| model.iter().any(|e| e.1 == c);
+                let only_outputs = has(0) && has(1) && states <= most / STATES_SHARE;
+                let oldest = model
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| !only_outputs || e.1 == 0)
+                    .min_by_key(|(_, e)| e.3)
+                    .map(|(i, _)| i);
+                model.remove(oldest.expect("bytes held by an entry"));
+            }
+        };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for tick in 0..4000 {
+            let k = random(24) as u8;
+            match random(8) {
+                0..=1 => {
+                    let (class, bytes) = (random(2) as usize, random(30) as usize + 1);
+                    let value = match class {
+                        0 => Held::Output(
+                            Slot::Host(Value::Scalar(0.0)),
+                            Verdict::Passed,
+                            Said {
+                                detail: None,
+                                parity: ParityClass::Exact,
+                            },
+                        ),
+                        _ => Held::State(Arc::new(())),
+                    };
+                    cache.keep(key(k), value, bytes);
+                    model.retain(|e| e.0 != k);
+                    model.push((k, class, bytes, tick));
+                    shrink(&mut model, BUDGET);
+                }
+                2..=5 => {
+                    cache.held(&key(k));
+                    if let Some(e) = model.iter_mut().find(|e| e.0 == k) {
+                        e.3 = tick;
+                    }
+                }
+                6 => {
+                    cache.remove(&key(k));
+                    model.retain(|e| e.0 != k);
+                }
+                _ => {
+                    let more = random(40) as usize;
+                    cache.room(more);
+                    shrink(&mut model, BUDGET - more);
+                }
+            }
+            let held = cache.inner.lock().expect("held");
+            assert_eq!(held.map.len(), model.len(), "at {tick}");
+            assert!(
+                model.iter().all(|e| held.map.contains_key(&key(e.0))),
+                "at {tick}"
+            );
+        }
     }
 
     #[test]

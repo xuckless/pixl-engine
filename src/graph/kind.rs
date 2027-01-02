@@ -1,14 +1,15 @@
 //! A node's [`NodeKind`] with what renders have written of it: a node is
 //! written down once, until it changes, not on every render.
 
+use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::BuildHasher;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-
-use std::borrow::Cow;
 
 use super::named::{self, Names};
 use super::{NodeKind, Op, ParamCurve, PortSpec};
@@ -54,7 +55,12 @@ pub(crate) struct Written {
     /// Each string value of it, with its key, sorted and each pair once: what
     /// [`super::RenderCache`] looks up outside the payload.
     pub(crate) names: Names,
+    /// Of each of `names`' strings, a hash to tell it by in a pass's table:
+    /// seeded once a process.
+    pub(crate) prints: Vec<u64>,
 }
+
+static PRINTS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 #[cfg(test)]
 thread_local! {
@@ -70,9 +76,14 @@ impl Written {
         let mut names = named::feed(&mut h, payload)?;
         names.sort_unstable();
         names.dedup();
+        let prints = names
+            .iter()
+            .map(|(_, s)| PRINTS.hash_one(s.as_str()))
+            .collect();
         Ok(Written {
             digest: h.finalize().into(),
             names,
+            prints,
         })
     }
 
@@ -108,6 +119,10 @@ impl Kind {
 
     /// The ports of `op`, this kind's.
     pub(crate) fn ports(&self, op: &dyn Op) -> Cow<'_, [PortSpec]> {
+        // Kept only for a stated op: no need to ask which this is again.
+        if let Some(ports) = self.0.known.ports.get() {
+            return Cow::Borrowed(ports);
+        }
         match self.0.kind.stated() {
             Some(_) => Cow::Borrowed(self.0.known.ports.get_or_init(|| op.ports())),
             None => Cow::Owned(op.ports()),
@@ -117,13 +132,15 @@ impl Kind {
     /// Whether `op`, this kind's, is valid: a payload asked once. A refusal is
     /// returned, not kept.
     pub(crate) fn validate(&self, op: &dyn Op) -> Result<(), PixlError> {
+        // Set only for a stated op.
+        if self.0.known.valid.get().is_some() {
+            return Ok(());
+        }
         if self.0.kind.stated().is_none() {
             return op.validate();
         }
-        if self.0.known.valid.get().is_none() {
-            op.validate()?;
-            self.0.known.valid.get_or_init(|| ());
-        }
+        op.validate()?;
+        self.0.known.valid.get_or_init(|| ());
         Ok(())
     }
 }

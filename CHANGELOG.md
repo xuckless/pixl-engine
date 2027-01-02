@@ -13,6 +13,10 @@
 * **Scenes of many small triangles are quicker on the card.** A triangle under a
   pixel high is drawn inside one that fits it closely, as a larger one is, not
   inside half of a box four times its size. The same bits.
+* **A large graph costs the host less a frame.** The cache is locked once a
+  pass, a string many payloads state is looked up once, a read only stamps its
+  entry, and a node that names a resource is not hashed again while nothing it
+  is made from changed. The same plans, reports and evictions.
 * **Paths and letters are quicker to draw the first time.** A curve's chords
   are counted once and its points weighed from a table; a small path's tile
   lists are made with no buckets; and the filing divides and adds to its shared
