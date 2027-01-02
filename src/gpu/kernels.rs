@@ -715,6 +715,8 @@ pub struct DrawStep {
     /// The scratch word the numbers start at, and the words a row.
     pub at: u64,
     pub stride: u32,
+    /// A pixel's in the targets (`device::Draw::samples`).
+    pub samples: u32,
 }
 
 /// A part of a node's work that is serial by nature, run on the caller's

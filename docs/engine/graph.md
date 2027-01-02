@@ -1283,6 +1283,8 @@ heard of, not a bit of any sample, and shares the exact picture's keys.
 | Path | Node | What is given up | Held to |
 |---|---|---|---|
 | `CheckLate` | the render | No sample. The refusal of a bad one comes after the render has returned ("Checked late", below) | `a_late_check_changes_no_bit_and_two_are_out_at_most`, `a_late_checks_bad_sample_is_refused` (tests/gpu.rs) |
+| `ShadeOnce` | `SceneRender` | A triangle is shaded once a pixel, at the middle of the samples that see it; coverage is the exact path's ([scene.md](scene.md)) | `the_scenes_fast_paths_are_nearly_ours` (tests/gpu.rs): a mean under 0.01, fewer than 1 pixel in 10 away by more than 1/32; a flat unlit scene is the exact one |
+| `MipTextures` | `SceneRender` | Textures read trilinearly from halved levels, not by the exact footprint's weights ([scene.md](scene.md)) | the same test |
 | `HardwareEdges` | `SceneRender` | The card decides what an opaque triangle covers and hides: corners on a grid of 1/256 pixel, its own depth. The light is the exact path's | `the_hardwares_edges_are_nearly_ours` (tests/gpu.rs): fewer than 1 pixel in 1,000 away from the exact picture by more than 1/64 |
 
 **A page that stays smooth however much is on it** needs no path of its own. Leave

@@ -90,6 +90,9 @@
   take to nearly the same picture, for a view while it moves; the graph does not change,
   and the report says what ran. The first is `FastPath::HardwareEdges`: a 3D scene takes the
   graphics card's own edges, and a frame of it takes up to a quarter less time.
+* **`FastPath::ShadeOnce` and `FastPath::MipTextures`** for a 3D scene on the GPU: a
+  triangle is shaded once a pixel, edges as fine as ever; and textures are read from
+  levels halved on the card. With `HardwareEdges` too, four samples are found in one pass.
 * **`FastPath::CheckLate`:** the same bits, and `render` returns once the work is submitted, not
   once the card has said every sample is a number. A bad one is refused by the next such render,
   by `GpuSession::settle` or by a read back. For a render whose outputs all stay on the device.

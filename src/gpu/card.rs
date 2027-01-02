@@ -13,7 +13,12 @@ pub(super) const WGSL: &str = concat!(
     include_str!("ops/scene_card.wgsl")
 );
 
+/// The module that lays a multisampled pass's numbers into the planes.
+pub(super) const SPREAD: &str = include_str!("ops/scene_card_spread.wgsl");
+
 const NUMBERS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// A number's two halves: WebGPU multisamples no 32-bit integer.
+const HALVES: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 impl Edges {
@@ -32,6 +37,11 @@ pub(super) struct Card {
     pub layout: wgpu::BindGroupLayout,
     tested: wgpu::RenderPipeline,
     hardware: wgpu::RenderPipeline,
+    /// The hardware's edges at its four standard samples in one pass, and what
+    /// lays them into the planes.
+    several: wgpu::RenderPipeline,
+    spread: wgpu::ComputePipeline,
+    spread_layout: wgpu::BindGroupLayout,
 }
 
 impl Card {
@@ -61,8 +71,7 @@ impl Card {
             label: Some("pixl card"),
             source: wgpu::ShaderSource::Wgsl(WGSL.into()),
         });
-        let pipeline = |edges: Edges| {
-            let [corner, nearest] = edges.entries();
+        let pipeline = |[corner, nearest]: [&str; 2], format: wgpu::TextureFormat, count: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("pixl card"),
                 layout: Some(&pipeline_layout),
@@ -83,22 +92,100 @@ impl Card {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count,
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(nearest),
                     compilation_options: Default::default(),
-                    targets: &[Some(NUMBERS.into())],
+                    targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
                 cache,
             })
         };
+        let binding = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let storage = |read_only, has_dynamic_offset| wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset,
+            min_binding_size: None,
+        };
+        let spread_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                binding(0, storage(true, true)),
+                binding(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: true,
+                    },
+                ),
+                binding(2, storage(false, false)),
+            ],
+        });
+        let spread_pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&spread_layout)],
+            immediate_size: 0,
+        });
+        let spread_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pixl card spread"),
+            source: wgpu::ShaderSource::Wgsl(SPREAD.into()),
+        });
+        let spread = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pixl card spread"),
+            layout: Some(&spread_pipelines),
+            module: &spread_module,
+            entry_point: Some("spread"),
+            compilation_options: Default::default(),
+            cache,
+        });
         Card {
-            tested: pipeline(Edges::Tested),
-            hardware: pipeline(Edges::Hardware),
+            tested: pipeline(Edges::Tested.entries(), NUMBERS, 1),
+            hardware: pipeline(Edges::Hardware.entries(), NUMBERS, 1),
+            several: pipeline(["corner_as_is", "nearest_several"], HALVES, 4),
+            spread,
+            spread_layout,
             layout,
         }
+    }
+
+    /// What lays a multisampled pass's `targets` into `into`, `words` the
+    /// pass's.
+    pub(super) fn spread_group(
+        &self,
+        device: &wgpu::Device,
+        words: wgpu::BindingResource<'_>,
+        targets: &Targets,
+        into: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.spread_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: words,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&targets.number_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: into.as_entire_binding(),
+                },
+            ],
+        })
     }
 }
 
@@ -110,13 +197,15 @@ impl Card {
 #[derive(Clone)]
 pub(super) struct Targets {
     pub size: [u32; 2],
+    /// A pixel's: 1, or 4 for the multisampled pass.
+    pub samples: u32,
     numbers: wgpu::Texture,
     number_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
 }
 
 impl Targets {
-    pub(super) fn new(device: &wgpu::Device, size: [u32; 2]) -> Targets {
+    pub(super) fn new(device: &wgpu::Device, size: [u32; 2], samples: u32) -> Targets {
         let make = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("card"),
@@ -126,7 +215,7 @@ impl Targets {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
@@ -135,24 +224,29 @@ impl Targets {
             })
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let numbers = make(NUMBERS, attachment | wgpu::TextureUsages::COPY_SRC);
+        let numbers = match samples {
+            1 => make(NUMBERS, attachment | wgpu::TextureUsages::COPY_SRC),
+            _ => make(HALVES, attachment | wgpu::TextureUsages::TEXTURE_BINDING),
+        };
         let depth = make(DEPTH, attachment);
         Targets {
             size,
+            samples,
             number_view: numbers.create_view(&Default::default()),
             depth_view: depth.create_view(&Default::default()),
             numbers,
         }
     }
 
-    /// Four bytes a texel each.
+    /// Four bytes a sample each.
     pub(super) fn bytes(&self) -> u64 {
-        8 * u64::from(self.size[0]) * u64::from(self.size[1])
+        8 * u64::from(self.size[0]) * u64::from(self.size[1]) * u64::from(self.samples)
     }
 }
 
 /// `vertices` drawn into `targets`, cleared first, and the numbers copied into
-/// `into` from word `at`, `stride` words a row.
+/// `into` from word `at`, `stride` words a row; multisampled targets are laid
+/// there by `spread` instead, whose own words say where.
 pub(super) fn pass(
     encoder: &mut wgpu::CommandEncoder,
     (card, edges): (&Card, Edges),
@@ -161,6 +255,7 @@ pub(super) fn pass(
     targets: &Targets,
     vertices: u32,
     (into, at, stride): (&wgpu::Buffer, u64, u32),
+    spread: Option<&wgpu::BindGroup>,
 ) {
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -186,14 +281,25 @@ pub(super) fn pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(match edges {
-            Edges::Tested => &card.tested,
-            Edges::Hardware => &card.hardware,
+        pass.set_pipeline(match (spread, edges) {
+            (Some(_), _) => &card.several,
+            (None, Edges::Tested) => &card.tested,
+            (None, Edges::Hardware) => &card.hardware,
         });
         pass.set_bind_group(0, group, &[offset]);
         pass.draw(0..vertices, 0..1);
     }
     let [width, height] = targets.size;
+    if let Some(group) = spread {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("card spread"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&card.spread);
+        pass.set_bind_group(0, group, &[offset]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        return;
+    }
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &targets.numbers,

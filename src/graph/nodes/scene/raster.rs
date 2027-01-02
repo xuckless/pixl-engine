@@ -23,7 +23,7 @@
 //! A traced reflection (`reflections`) meets the same triangles where they
 //! stand in the world, and shades what it meets as a fragment.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Index, Range};
 use std::sync::Arc;
 
@@ -1778,8 +1778,21 @@ pub(crate) struct DeviceMaterials {
     /// The pictures that lie on the device: their texels come after `words`,
     /// copied there.
     pub copies: Vec<Copied>,
-    /// The words of both, at least one.
+    /// The textures' halved levels, which come last, made there in order.
+    pub levels: Vec<Level>,
+    /// The words of all of them, at least one.
     pub len: usize,
+}
+
+/// A level of a texture to halve into the next: both in the materials' buffer,
+/// `stride` words a texel.
+pub(crate) struct Level {
+    pub from: u32,
+    pub to: u32,
+    /// The larger one's size.
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
 }
 
 /// A device picture's texels in the materials' buffer.
@@ -1909,6 +1922,8 @@ pub(crate) fn device(
     shadows: Shadows,
     reflections: Reflections,
     output: Output,
+    // Whether the materials hold their textures' halved levels.
+    mips: bool,
     held: &Held,
     threads: &par::Threads,
     cancel: crate::cancel::Cancel,
@@ -1981,7 +1996,7 @@ pub(crate) fn device(
     let (materials, len) = match held.materials {
         Some(len) => (None, len),
         None => {
-            let made = device_materials(&mats, &lighting.around, threads, most, field)?;
+            let made = device_materials(&mats, &lighting.around, mips, threads, most, field)?;
             let len = made.len;
             (Some(made), len)
         }
@@ -2220,6 +2235,7 @@ fn clear_blocks(rect: Rect) -> usize {
 fn device_materials(
     mats: &[Mat<Picture>],
     around: &[Around],
+    mips: bool,
     threads: &par::Threads,
     most: usize,
     field: &str,
@@ -2250,7 +2266,34 @@ fn device_materials(
         *if on_host(p) { &mut host } else { &mut copied } += size(p);
     }
     let lit: usize = around.iter().map(|a| a.light.texel_words()).sum();
-    let len = (records + host + lit + copied).max(1);
+    // The textures some material filters: a `Nearest` one takes no levels.
+    let filtered: HashSet<(usize, bool)> = mats
+        .iter()
+        .flat_map(|m| &m.textures)
+        .filter(|(_, s)| mips && crate::warp::support_of(s.resampler).is_some_and(|k| k != 0))
+        .map(|&(p, _)| picture_key(p))
+        .collect();
+    let halved = |rect: Rect| {
+        let mut size = (rect.width, rect.height);
+        std::iter::from_fn(move || {
+            (size.0 > 1 || size.1 > 1).then(|| {
+                let from = size;
+                size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+                (from, size)
+            })
+        })
+    };
+    let leveled: usize = pictures
+        .iter()
+        .filter(|&&p| filtered.contains(&picture_key(p)))
+        .map(|&p| {
+            let texels: usize = halved(p.0.rect)
+                .map(|(_, (w, h))| w as usize * h as usize)
+                .sum();
+            texels * stride(p)
+        })
+        .sum();
+    let len = (records + host + lit + copied + leveled).max(1);
     if len > most {
         return Err(PixlError::invalid(
             &format!("{field}.scene"),
@@ -2269,6 +2312,33 @@ fn device_materials(
             let at = *next;
             *next += size(p);
             at
+        })
+        .collect();
+    // Each filtered picture's levels, after everything else.
+    let mut levels = Vec::new();
+    let mut next_level = records + host + lit + copied;
+    let level_at: Vec<usize> = pictures
+        .iter()
+        .zip(&at)
+        .map(|(&p, &at)| {
+            if !filtered.contains(&picture_key(p)) {
+                return 0;
+            }
+            let first = next_level;
+            let mut from = at;
+            for ((width, height), (w, h)) in halved(p.0.rect) {
+                // Every place is below `len`, which `most` bounds.
+                levels.push(Level {
+                    from: from as u32,
+                    to: next_level as u32,
+                    width,
+                    height,
+                    stride: stride(p) as u32,
+                });
+                from = next_level;
+                next_level += w as usize * h as usize * stride(p);
+            }
+            if from == at { 0 } else { first }
         })
         .collect();
     let mut words = vec![0; (records + host).max(1)];
@@ -2382,7 +2452,14 @@ fn device_materials(
                         for (to, v) in words[8..14].iter_mut().zip(floats(texels)) {
                             *to = v;
                         }
-                        words[14] = s.coordinates.set as u32;
+                        // The set, and from bit 1 where its levels begin:
+                        // none where this material reads it `Nearest`.
+                        let nearest = crate::warp::support_of(s.resampler).unwrap_or(0) == 0;
+                        let levels = match nearest {
+                            true => 0,
+                            false => level_at[numbers[&picture_key(picture)]],
+                        };
+                        words[14] = s.coordinates.set as u32 | (levels as u32) << 1;
                         words
                     }
                 }),
@@ -2391,7 +2468,12 @@ fn device_materials(
         record.extend([by(m.maps.normal), by(m.maps.occlusion)]);
         words[number * MATERIAL_WORDS..][..MATERIAL_WORDS].copy_from_slice(&record);
     }
-    Ok(DeviceMaterials { words, copies, len })
+    Ok(DeviceMaterials {
+        words,
+        copies,
+        levels,
+        len,
+    })
 }
 
 /// A triangle's corners as `ops/scene.wgsl` reads them: places from `origin`.
@@ -3213,6 +3295,7 @@ pub(crate) mod tests {
             Shadows::None,
             Reflections::None,
             Output::Colour,
+            false,
             &Held {
                 materials: None,
                 faces: held,
@@ -3900,6 +3983,7 @@ pub(crate) mod tests {
                 shadows,
                 Reflections::None,
                 Output::Colour,
+                false,
                 &Held {
                     materials: None,
                     faces: false,

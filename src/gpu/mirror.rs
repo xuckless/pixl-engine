@@ -295,6 +295,9 @@ impl Pipe {
                     at,
                     stride,
                 } => {
+                    if targets.samples > 1 {
+                        return Err(failed("it draws no multisampled card pass"));
+                    }
                     p.u32(targets.size[0]);
                     p.u32(targets.size[1]);
                     p.u32(*vertices);

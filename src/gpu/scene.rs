@@ -14,7 +14,7 @@ use super::kernels::{
     Upload, Words, blend_words, over, painted, placed, step, table, words,
 };
 use super::spec::{
-    DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_POINTS, SCENE_RECORDS,
+    DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_MIPS, SCENE_POINTS, SCENE_RECORDS,
     SCENE_RESOLVE, SCENE_TEXELS,
 };
 use crate::error::PixlError;
@@ -73,6 +73,13 @@ enum Finish {
     Straight(f32),
     /// That, laid on the colour under it.
     Laid(f32, SceneGround),
+}
+
+/// `FastPath::ShadeOnce` and `MipTextures` as this render takes them.
+#[derive(Clone, Copy)]
+struct Taken {
+    once: bool,
+    mips: bool,
 }
 
 /// A list of words uploaded; an empty one (a scene of no material) still binds
@@ -145,7 +152,7 @@ fn fields(
     weight: f32,
     shadows: Shadows,
     card: Option<Planes>,
-    finish: Finish,
+    (finish, once): (Finish, bool),
 ) -> Pack {
     let (mode, empty, first) = match how {
         Write::Add => (0, 0.0, 0),
@@ -221,6 +228,7 @@ fn fields(
         .f("gain", gain)
         .v3("under", under)
         .f("cover", cover)
+        .u("once", u32::from(once))
         .array(
             "offsets",
             &taps.iter().flatten().map(|v| *v as f32).collect::<Vec<_>>(),
@@ -274,7 +282,8 @@ fn maps(
     let copy = |how| {
         let view = &scene.views[0];
         let none = Finish::Kept;
-        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None, none)
+        let end = (none, false);
+        fields(scene, view, &[[0.5; 2]], how, 1.0, shadows, None, end)
     };
     if let Some(held) = held {
         let from = [None, None, Some(Buf::Held(held))];
@@ -303,7 +312,7 @@ fn maps(
                 1.0,
                 shadows,
                 None,
-                Finish::Kept,
+                (Finish::Kept, false),
             ),
         )?);
     }
@@ -388,6 +397,19 @@ fn laid(
             )?);
         }
     }
+    for level in made.levels {
+        let fields = SCENE_MIPS
+            .pack()
+            .u("from", level.from)
+            .u("to", level.to)
+            .u("width", level.width)
+            .u("height", level.height)
+            .u("stride", level.stride);
+        let texels = (level.width / 2).max(1) as usize * (level.height / 2).max(1) as usize;
+        let sources = [None, None, None];
+        work.steps
+            .push(over(texels, &SCENE_MIPS, to.clone(), sources, fields)?);
+    }
     Ok(to)
 }
 
@@ -403,6 +425,7 @@ fn readied(
     work: &mut GpuWork,
     camera: &CameraValue,
     (pattern, shadows, reflections, output): (SamplePattern, Shadows, Reflections, Output),
+    mips: bool,
     drawn: &Buf,
 ) -> Result<(DeviceScene, [Buf; 2], Vec<Buf>, Option<Buf>), PixlError> {
     let size = match shadows {
@@ -422,7 +445,8 @@ fn readied(
     // The materials hold no camera, but for a traced tree after them: such a
     // buffer is made every time.
     let materials_key = match reflections {
-        Reflections::None => key("Scene.materials", &[], cx.session.id),
+        // With their levels they are another buffer.
+        Reflections::None => key("Scene.materials", &[u8::from(mips)], cx.session.id),
         Reflections::Traced { .. } => None,
     };
     let resident = |key: Option<(&RenderCache, NodeKey)>| {
@@ -449,6 +473,7 @@ fn readied(
         shadows,
         reflections,
         output,
+        mips,
         &held,
         &threads,
         cx.cancel,
@@ -655,7 +680,14 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
             };
             let shadows = r.shadows;
             let how = (r.antialiasing, shadows, r.reflections, Output::Colour);
-            let (on, tables, bufs, meshes) = readied(cx, &mut work, &camera, how, &drawn)?;
+            let mips = cx.fast.contains(&FastPath::MipTextures);
+            let (on, tables, bufs, meshes) =
+                readied(cx, &mut work, &camera, how, mips, &drawn)?;
+            // One sample is shaded once already.
+            let taken = Taken {
+                once: cx.fast.contains(&FastPath::ShadeOnce) && on.offsets.len() > 1,
+                mips: mips && on.textured,
+            };
             let weight = 1.0 / (on.offsets.len() * on.views.len()) as f32;
             let size = [cx.out.width, cx.out.height];
             let stride = size[0].next_multiple_of(64);
@@ -683,6 +715,11 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 true => Edges::Hardware,
                 false => Edges::Tested,
             };
+            // `RotatedGrid4`'s places are the standard positions of four
+            // samples, so one pass finds what four passes would.
+            let at_once = taken.once
+                && edges == Edges::Hardware
+                && r.antialiasing == SamplePattern::RotatedGrid4;
             let mut how = Write::First;
             for (k, (view, buf)) in on.views.iter().zip(&bufs).enumerate() {
                 let card = match (&view.card, &meshes, &points) {
@@ -696,11 +733,16 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 let mut batches = on.offsets.chunks(batch).peekable();
                 while let Some(taps) = batches.next() {
                     let last = k + 1 == on.views.len() && batches.peek().is_none();
-                    for (s, o) in taps.iter().enumerate() {
+                    // One pass, its shift none, for all four; or a pass each.
+                    let passes: &[[f64; 2]] = match at_once {
+                        true => &[[0.5; 2]],
+                        false => taps,
+                    };
+                    for (s, o) in passes.iter().enumerate() {
                         let (Some(card), Some(mesh)) = (card, &on.meshes) else {
                             break;
                         };
-                        let pass = [
+                        let mut pass = vec![
                             view.len as u32,
                             (o[0] as f32).to_bits(),
                             (o[1] as f32).to_bits(),
@@ -711,9 +753,16 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                             0,
                             card.near.to_bits(),
                         ];
+                        if at_once {
+                            // Every plane's words lie in the scratch, which a
+                            // u32 counts.
+                            let whole = plane as u32;
+                            pass.extend([planes.first, stride, whole]);
+                        }
                         work.steps.push(Step::Draw(DrawStep {
                             view: buf.clone(),
-                            words: pass.to_vec(),
+                            words: pass,
+                            samples: if at_once { 4 } else { 1 },
                             size,
                             edges,
                             vertices: mesh.triangles.saturating_mul(3),
@@ -723,6 +772,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     }
                     let held = card.map(|_| planes);
                     let end = if last { finish } else { Finish::Kept };
+                    let end = (end, taken.once);
                     let fields = fields(&on, view, taps, how, weight, shadows, held, end);
                     let n = threads(view, cx.out.height);
                     work.steps.push(over(
@@ -742,6 +792,15 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 if edges == Edges::Hardware && card > 0 {
                     line += "; the hardware's edges";
                 }
+            }
+            if taken.once {
+                line += "; shaded once a triangle";
+            }
+            if at_once && on.views.first().is_some_and(|v| v.card.is_some()) {
+                line += "; four samples in one pass";
+            }
+            if taken.mips {
+                line += "; textures from halved levels";
             }
             if cx.lay.is_some() {
                 line += "; laid on the colour under it";
@@ -866,10 +925,10 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
         Reflections::None,
         output,
     );
-    let (on, tables, bufs, _) = readied(cx, &mut work, &camera, seen, &Buf::Output)?;
+    let (on, tables, bufs, _) = readied(cx, &mut work, &camera, seen, false, &Buf::Output)?;
     // A depth is seen from one lens point, at one sample.
     for (view, buf) in on.views.iter().zip(&bufs) {
-        let (at, end) = (&on.offsets, Finish::Kept);
+        let (at, end) = (&on.offsets, (Finish::Kept, false));
         let fields = fields(&on, view, at, how, 1.0, Shadows::None, None, end);
         let n = threads(view, cx.out.height);
         work.steps

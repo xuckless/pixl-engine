@@ -11274,3 +11274,83 @@ fn a_scene_lays_itself_on_its_ground() {
         assert!(rgb == apart_rgb && alpha == apart_alpha, "{antialiasing}");
     }
 }
+
+/// `FastPath::ShadeOnce` and `MipTextures`, alone, together and with
+/// `HardwareEdges`: each is near the exact picture of a lit, a textured and a
+/// shadowed scene, is the exact one of a flat unlit scene but for the
+/// hardware's edges, and says that it ran.
+#[test]
+fn the_scenes_fast_paths_are_nearly_ours() {
+    use serde_json::json;
+    let Some(s) = open() else { return };
+    let maps = json!({"Maps": {"size": 256, "bias": 0.02, "softness": 1}});
+    let cases = [
+        ("lit", json!("None"), true, false),
+        ("textured", json!("None"), true, true),
+        ("shadowed", maps, true, false),
+        ("flat", json!("None"), false, false),
+    ];
+    let paths = [
+        vec![FastPath::ShadeOnce],
+        vec![FastPath::MipTextures],
+        vec![FastPath::ShadeOnce, FastPath::MipTextures],
+        vec![
+            FastPath::ShadeOnce,
+            FastPath::MipTextures,
+            FastPath::HardwareEdges,
+        ],
+    ];
+    for (name, shadows, lit, textured) in cases {
+        let nodes = shade_scene(
+            json!("RotatedGrid4"),
+            shadows,
+            json!("None"),
+            lit,
+            textured,
+        );
+        let drawn = |fast: &[FastPath]| {
+            let placement = Placement::Gpu(GpuTarget {
+                session: s.clone(),
+                device_outputs: Vec::new(),
+                fast: fast.to_vec(),
+            });
+            let request = request_at(graph(nodes.clone(), 10), placement, Time::ZERO);
+            let report = pixl_engine::graph::render(request).expect("renders");
+            let Value::Image(i) = &report.outputs[0].1 else {
+                panic!("an image")
+            };
+            let line = report.nodes.iter().find(|n| n.kind == "SceneRender");
+            let line = line.and_then(|n| n.detail.clone()).unwrap_or_default();
+            (i.rgb.cpu().expect("read back").to_vec(), line)
+        };
+        let (exact, said) = drawn(&[]);
+        assert!(
+            !said.contains("shaded once") && !said.contains("halved"),
+            "{said}"
+        );
+        for fast in &paths {
+            let (got, said) = drawn(fast);
+            let has = |path| fast.contains(&path);
+            assert_eq!(said.contains("shaded once"), has(FastPath::ShadeOnce), "{said}");
+            assert_eq!(
+                said.contains("halved levels"),
+                has(FastPath::MipTextures) && textured,
+                "{said}"
+            );
+            if !lit && !has(FastPath::HardwareEdges) {
+                assert!(got == exact, "{name} {fast:?}: a flat scene differs");
+                continue;
+            }
+            let pixels = got.len() / 3;
+            let mean = got.iter().zip(&exact).map(|(a, b)| (a - b).abs()).sum::<f32>()
+                / got.len() as f32;
+            let far = got
+                .chunks(3)
+                .zip(exact.chunks(3))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 1.0 / 32.0))
+                .count();
+            assert!(mean < 0.01, "{name} {fast:?}: a mean of {mean}");
+            assert!(far * 10 < pixels, "{name} {fast:?}: {far} of {pixels} far");
+        }
+    }
+}
