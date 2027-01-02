@@ -340,24 +340,33 @@ fn plane_quad(rect: Rect) -> MeshGeometry {
 /// mesh as `(world, geometry, material, node, box)`, the box its positions'.
 type Draw = ([f64; 16], Arc<MeshGeometry>, usize, usize, [V3; 2]);
 
-/// The box round `g`'s positions, `[low, high]`, on `threads`.
-fn extent(g: &MeshGeometry, threads: &par::Threads) -> [V3; 2] {
-    let empty = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    let grow = |[low, high]: [V3; 2], [a, b]: [V3; 2]| {
-        [
-            [0, 1, 2].map(|c| low[c].min(a[c])),
-            [0, 1, 2].map(|c| high[c].max(b[c])),
-        ]
-    };
-    let count = g.positions.len();
+/// A box round no point.
+const NOWHERE: [V3; 2] = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+
+/// The box round two boxes.
+fn grow([low, high]: [V3; 2], [a, b]: [V3; 2]) -> [V3; 2] {
+    [
+        [0, 1, 2].map(|c| low[c].min(a[c])),
+        [0, 1, 2].map(|c| high[c].max(b[c])),
+    ]
+}
+
+/// The box round `positions`, each where `at` puts it, `[low, high]`, on
+/// `threads`.
+fn extent(
+    positions: &[[f32; 3]],
+    at: impl Fn(V3) -> V3 + Sync,
+    threads: &par::Threads,
+) -> [V3; 2] {
+    let count = positions.len();
     par::map_ranges_min(count, par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        g.positions[first..first + n].iter().fold(empty, |held, p| {
-            let p = p.map(f64::from);
+        positions[first..first + n].iter().fold(NOWHERE, |held, p| {
+            let p = at(p.map(f64::from));
             grow(held, [p, p])
         })
     })
     .into_iter()
-    .fold(empty, grow)
+    .fold(NOWHERE, grow)
 }
 
 /// A picture a material reads, and whether as numbers: what the device's
@@ -416,7 +425,7 @@ fn gather<'a, T: Clone>(
                         format!("node {i} names material {material} of {}", mats.len()),
                     ));
                 }
-                let held = extent(geometry, threads);
+                let held = extent(&geometry.positions, |p| p, threads);
                 // A node shadows do not fall on draws a material of its own.
                 let mat = if n.shadow.receives {
                     *material
@@ -455,7 +464,7 @@ fn gather<'a, T: Clone>(
                     receives: n.shadow.receives,
                 });
                 let quad = Arc::new(plane_quad(p.image.rect));
-                let held = extent(&quad, threads);
+                let held = extent(&quad.positions, |p| p, threads);
                 draws.push((n.world, quad, mats.len() - 1, i, held));
             }
             SceneContent::Light(_) | SceneContent::Environment { .. } => {}
@@ -1345,13 +1354,12 @@ pub(crate) fn render(
     Ok((rgb, alpha))
 }
 
-/// The ball round everything drawn.
-fn shadow_ball(draws: &[Draw]) -> (V3, f64) {
-    shadow::ball(draws.iter().flat_map(|(world, mesh, ..)| {
-        mesh.positions
-            .iter()
-            .map(|p| point(world, p.map(f64::from)))
-    }))
+/// The ball round everything drawn, each mesh's points walked on `threads`.
+fn shadow_ball(draws: &[Draw], threads: &par::Threads) -> (V3, f64) {
+    let drawn = draws
+        .iter()
+        .map(|(world, mesh, ..)| extent(&mesh.positions, |p| point(world, p), threads));
+    shadow::ball(drawn.fold(NOWHERE, grow))
 }
 
 /// The shadow maps of `lights`, held at once, are held to `limits` together,
@@ -1392,7 +1400,7 @@ fn lit<'a>(
     else {
         return Ok(lighting);
     };
-    let ball = shadow_ball(draws);
+    let ball = shadow_ball(draws, threads);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
     let mut casters = mats.to_vec();
     let thrown = casting(scene, &mut casters, draws);
@@ -1777,7 +1785,7 @@ pub(crate) fn device(
     let thrown: Vec<Vec<Projector>> = match shadows {
         Shadows::None => Vec::new(),
         Shadows::Maps { size, .. } => {
-            let ball = shadow_ball(&draws);
+            let ball = shadow_ball(&draws, threads);
             hold_maps(lights, ball, size, limits, field)?;
             lights
                 .iter()

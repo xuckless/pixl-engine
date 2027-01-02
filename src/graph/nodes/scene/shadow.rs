@@ -208,15 +208,8 @@ impl Shadow {
     }
 }
 
-/// The ball round `points`, from their box.
-pub(crate) fn ball(points: impl Iterator<Item = V3>) -> (V3, f64) {
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for p in points {
-        for c in 0..3 {
-            low[c] = low[c].min(p[c]);
-            high[c] = high[c].max(p[c]);
-        }
-    }
+/// The ball round the box `[low, high]`; nothing where it holds no point.
+pub(crate) fn ball([low, high]: [V3; 2]) -> (V3, f64) {
     if low[0] > high[0] {
         return ([0.0; 3], 0.0);
     }
