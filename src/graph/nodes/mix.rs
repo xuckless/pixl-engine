@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::composite::joined_colour;
 use crate::error::PixlError;
+use crate::graph::value::copy_on;
 use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PlaneRole, PlaneValue, PortSpec,
     Reach, Rect, Value, ValueType,
@@ -104,17 +105,12 @@ impl Op for Mix {
             None => None,
         };
         let (ch, over_ch) = (under.channels as usize, over.channels as usize);
-        let n = out.pixels();
-        let (under, over) = (ImageValue::cut(under, out)?, ImageValue::cut(over, out)?);
-        let alpha_of = |i: &ImageValue| -> Result<Vec<f32>, PixlError> {
-            Ok(match &i.alpha {
-                Some(a) => a.cpu()?.to_vec(),
-                None => vec![1.0; n],
-            })
-        };
-        let (au, ao) = (alpha_of(&under)?, alpha_of(&over)?);
+        let under = ImageValue::cut_on(under, out, &cx.threads)?;
+        let over = ImageValue::cut_on(over, out, &cx.threads)?;
+        let au = under.alpha.as_ref().map(Pixels::cpu).transpose()?;
+        let ao = over.alpha.as_ref().map(Pixels::cpu).transpose()?;
         let src = over.rgb.cpu()?;
-        let mut rgb = under.rgb.cpu()?.to_vec();
+        let mut rgb = copy_on(under.rgb.cpu()?, &cx.threads);
         let alpha: Vec<f32> = par::map_runs_min(
             &mut rgb,
             ch,
@@ -125,8 +121,9 @@ impl Op for Mix {
                 for (i, px) in run.chunks_exact_mut(ch).enumerate() {
                     let k = first + i;
                     let w = self.opacity * mask.as_ref().map_or(1.0, |m| m.data[k]);
+                    let (au, ao) = (au.map_or(1.0, |a| a[k]), ao.map_or(1.0, |a| a[k]));
                     if w <= 0.0 {
-                        a_run.push(au[k]);
+                        a_run.push(au);
                         continue;
                     }
                     let over = |c: usize| src[k * over_ch + c.min(over_ch - 1)];
@@ -134,24 +131,22 @@ impl Op for Mix {
                         for (c, v) in px.iter_mut().enumerate() {
                             *v = over(c);
                         }
-                        a_run.push(ao[k]);
+                        a_run.push(ao);
                         continue;
                     }
-                    let a = au[k] + w * (ao[k] - au[k]);
+                    let a = au + w * (ao - au);
                     a_run.push(a);
                     if a <= 0.0 {
                         continue;
                     }
                     for (c, v) in px.iter_mut().enumerate() {
-                        *v = ((1.0 - w) * au[k] * *v + w * ao[k] * over(c)) / a;
+                        *v = ((1.0 - w) * au * *v + w * ao * over(c)) / a;
                     }
                 }
                 a_run
             },
         )
-        .into_iter()
-        .flatten()
-        .collect();
+        .concat();
         Ok(Value::Image(Arc::new(ImageValue::new(
             out,
             under.channels,

@@ -191,7 +191,7 @@ impl Op for GradeOps {
             r,
             img.channels,
             Pixels::Cpu(buf),
-            img.alpha.clone(),
+            img.alpha.as_ref().map(|a| a.copied(&cx.threads)),
             img.colour,
         ));
         Ok(Value::Image(ImageValue::cut(&graded, out)?))

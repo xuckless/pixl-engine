@@ -130,7 +130,7 @@ impl Op for Adjustment {
             r,
             img.channels,
             Pixels::Cpu(graded),
-            img.alpha.clone(),
+            img.alpha.as_ref().map(|a| a.copied(&cx.threads)),
             img.colour,
         ));
         Ok(Value::Image(ImageValue::cut(&result, out)?))
