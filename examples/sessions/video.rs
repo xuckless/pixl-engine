@@ -188,6 +188,56 @@ pub fn play_one(b: &mut Bench) -> Res<()> {
     Ok(())
 }
 
+/// [`playing`] as a player that reads ahead does: two threads, each on every
+/// other frame, so the next one is under way while this one comes back. A step
+/// is a frame handed over.
+fn ahead(hosts: [Host; 2], graph: Graph) -> Ready {
+    let workers = hosts.map(|mut host| {
+        let graph = host.held(graph.clone());
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (give, given) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for i in asked {
+                if give.send(host.frame(&graph, played(i), None)).is_err() {
+                    return;
+                }
+            }
+        });
+        (ask, given)
+    });
+    let gone = || PixlError::invalid("frame", "the thread that makes it is gone");
+    let mut begun = 0;
+    Ready {
+        step: Box::new(move |i| {
+            while begun < i + 2 {
+                workers[begun % 2].0.send(begun).map_err(|_| gone())?;
+                begun += 1;
+            }
+            workers[i % 2].1.recv().map_err(|_| gone())?
+        }),
+        cache: None,
+        heard: None,
+    }
+}
+
+pub fn play_ahead(b: &mut Bench) -> Res<()> {
+    for (name, size, sample) in ONE {
+        for &mode in b.modes {
+            let mut hosts = [0; 2].map(|_| b.host(mode, 0, Resources::empty()));
+            for host in &mut hosts {
+                host.resources = resources()?;
+            }
+            b.row("play_ahead", name.into(), mode, playback(size), move || {
+                let source = Arc::new(cornered(sample, size));
+                let graph = lowered(&mut hosts[0], size, vec![(source, 1.0)])?;
+                hosts[1].resources = hosts[0].resources.clone();
+                Ok(ahead(hosts, graph))
+            });
+        }
+    }
+    Ok(())
+}
+
 // ── One track that decodes ───────────────────────────────────────────────────
 
 /// Stored JPEGs, one decoded to 4:2:0 for every frame asked: the host's

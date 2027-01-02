@@ -8,7 +8,7 @@
 //!
 //! Sessions: `raw_drag`, `brush`, `comp_4k`, `timeline_4k`, `voices`,
 //! `game_2d`, `game_3d`, `vector_live`, `photo_live`, `dj`, `mix`,
-//! `catalogue`, `scrub`, `play_graded`, `play_one`, `decode_play`,
+//! `catalogue`, `scrub`, `play_graded`, `play_one`, `play_ahead`, `decode_play`,
 //! `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`, `liquify`,
 //! `heal_brush`, `clone_brush`, `smudge`, `type_text`, `scene_build`,
 //! `comp_3d`, `pdf_open`, `pdf_view`, `svg_open`, `svg_view`, `psd_open`,
@@ -2817,7 +2817,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 35] = [
+const SESSIONS: [(&str, Session); 36] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2834,6 +2834,7 @@ const SESSIONS: [(&str, Session); 35] = [
     ("scrub", video::scrub),
     ("play_graded", video::play_graded),
     ("play_one", video::play_one),
+    ("play_ahead", video::play_ahead),
     ("decode_play", video::decode_play),
     ("mask_paint", photoshop::mask_paint),
     ("layer_move", photoshop::layer_move),
