@@ -643,6 +643,23 @@ pub(crate) fn from_code(v: f32, space: FilterSpace) -> f32 {
     }
 }
 
+/// `f`, of a pixel alone, worked once a run of pixels equal to the bit: the
+/// curves are `pow`, whose bits no table has.
+fn once_a_run(f: impl Fn(Px) -> Px) -> impl FnMut(Px) -> Px {
+    let mut held: Option<([u32; 4], Px)> = None;
+    move |px| {
+        let bits = px.map(f32::to_bits);
+        match held {
+            Some((last, made)) if last == bits => made,
+            _ => {
+                let made = f(px);
+                held = Some((bits, made));
+                made
+            }
+        }
+    }
+}
+
 fn product(m: &Mat3, v: [f32; 3]) -> [f32; 3] {
     let v = v.map(f64::from);
     std::array::from_fn(|r| (m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2]) as f32)
@@ -661,17 +678,28 @@ fn taken(
     let alpha = image.alpha.as_ref().map(Pixels::cpu).transpose()?;
     let (r, ch) = (image.rect, usize::from(image.channels));
     let held = area.intersect(r);
+    let across = held.width as usize;
     Ok(grid.rows(held, |y, row| {
-        for (x, out) in (held.x..).zip(row) {
-            let i = (y - r.y) as usize * r.width as usize + (x - r.x) as usize;
-            let a = alpha.map_or(1.0, |a| a[i]);
+        let i = (y - r.y) as usize * r.width as usize + (held.x - r.x) as usize;
+        let colours = rgb[i * ch..][..across * ch].chunks_exact(ch);
+        // A picture with no alpha plane is opaque.
+        let alphas = alpha.map_or(&[][..], |a| &a[i..][..across]);
+        let alphas = alphas.iter().copied().chain(std::iter::repeat(1.0));
+        let mut taken = once_a_run(|[cr, cg, cb, a]: Px| {
             // A clear pixel is four zeros, whatever its colour.
             if a <= 0.0 {
-                continue;
+                return [0.0; 4];
             }
-            let colour = std::array::from_fn(|c| rgb[i * ch + if ch == 1 { 0 } else { c }]);
-            let [cr, cg, cb] = product(into, colour).map(|v| encoded(unit(v), space));
-            *out = premultiplied([cr, cg, cb, a]);
+            let [cr, cg, cb] = product(into, [cr, cg, cb]).map(|v| encoded(unit(v), space));
+            premultiplied([cr, cg, cb, a])
+        });
+        for ((out, c), a) in row.iter_mut().zip(colours).zip(alphas) {
+            let [cr, cg, cb] = if let [grey] = c {
+                [*grey; 3]
+            } else {
+                [c[0], c[1], c[2]]
+            };
+            *out = taken([cr, cg, cb, a]);
         }
     }))
 }
@@ -687,16 +715,21 @@ fn in_space<'a>(
     if from == to {
         return Cow::Borrowed(buf);
     }
-    Cow::Owned(grid.map(area, buf, |px| {
-        if px[3] <= 0.0 {
-            return [0.0; 4];
+    Cow::Owned(grid.rows(area, |y, row| {
+        let mut moved = once_a_run(|px: Px| {
+            if px[3] <= 0.0 {
+                return [0.0; 4];
+            }
+            let [cr, cg, cb, a] = straight(px);
+            let curve = |v: f32| match to {
+                FilterSpace::LinearRgb => from_code(v, to),
+                FilterSpace::Srgb => encoded(v, to),
+            };
+            premultiplied([curve(cr), curve(cg), curve(cb), a])
+        });
+        for (out, px) in row.iter_mut().zip(grid.line(buf, y, area)) {
+            *out = moved(*px);
         }
-        let [cr, cg, cb, a] = straight(px);
-        let moved = |v: f32| match to {
-            FilterSpace::LinearRgb => from_code(v, to),
-            FilterSpace::Srgb => encoded(v, to),
-        };
-        premultiplied([moved(cr), moved(cg), moved(cb), a])
     }))
 }
 
@@ -1215,7 +1248,26 @@ impl SvgFilter {
                 FilterOp::Offset { input, by } => {
                     let src = results.read(&grid, *input, space, over(*input))?;
                     let [dx, dy] = by.map(f64::from);
+                    // By whole pixels, each row is a row of the source, moved.
+                    let whole = dx.fract() == 0.0 && dy.fract() == 0.0;
                     grid.rows(area, |y, row| {
+                        if whole {
+                            let Some(line) = grid.row(&src, y.saturating_sub(dy as i64)) else {
+                                return;
+                            };
+                            // The source's column of the row's first pixel.
+                            let c = area.x.saturating_sub(dx as i64).saturating_sub(r.x);
+                            let skip = usize::try_from(c.saturating_neg()).unwrap_or(0);
+                            let from = usize::try_from(c).unwrap_or(0);
+                            let n = row
+                                .len()
+                                .saturating_sub(skip)
+                                .min(line.len().saturating_sub(from));
+                            if n > 0 {
+                                row[skip..skip + n].copy_from_slice(&line[from..from + n]);
+                            }
+                            return;
+                        }
                         let from = y as f64 - dy;
                         let y0 = from.floor();
                         let v = (from - y0) as f32;
@@ -1503,30 +1555,65 @@ impl Op for SvgFilter {
             .ok_or_else(|| PixlError::invariant(&cx.field, "sRGB has primaries"))?;
         let back = pixlrgb::from_primaries(primaries);
         let whole = self.whole();
-        let grid = Grid {
-            rect: out,
-            threads: &cx.threads,
-            cancel: cx.cancel,
-        };
-        let made = grid.paint(|x, y| {
-            // The region's samples, clear outside it.
-            let inside = x >= whole.x && x < whole.right() && y >= whole.y && y < whole.bottom();
-            let px = if inside {
-                buf[(y - whole.y) as usize * whole.width as usize + (x - whole.x) as usize]
+        let inner = out.intersect(whole);
+        let (cancel, held): (_, &[Px]) = (cx.cancel, &buf);
+        // The region's samples along row `y` of `out`, clear outside it.
+        let line = move |y: i64| {
+            let there = !inner.is_empty() && y >= inner.y && y < inner.bottom();
+            let (lead, part) = if there {
+                let at = (y - whole.y) as usize * whole.width as usize
+                    + (inner.x - whole.x) as usize;
+                (
+                    (inner.x - out.x) as usize,
+                    &held[at..][..inner.width as usize],
+                )
             } else {
-                [0.0; 4]
+                (0, &held[..0])
             };
-            let [r, g, b, a] = straight(px);
-            let linear = [r, g, b].map(|v| match space {
-                FilterSpace::LinearRgb => v,
-                FilterSpace::Srgb => from_code(v, FilterSpace::LinearRgb),
+            let clear = std::iter::repeat([0.0f32; 4]);
+            clear
+                .clone()
+                .take(lead)
+                .chain(part.iter().copied())
+                .chain(clear)
+        };
+        // Both planes are written once, where they are to lie.
+        let w = out.width as usize;
+        let mut rgb = vec![0.0f32; out.pixels() * 3];
+        let mut alpha = vec![0.0f32; out.pixels()];
+        if w > 0 {
+            let rows = par::min_rows(w * 4);
+            par::for_each_run_min(&mut rgb, w * 3, rows, &cx.threads, |y0, run| {
+                for (r, row) in run.chunks_exact_mut(w * 3).enumerate() {
+                    if cancel.requested() {
+                        return;
+                    }
+                    let mut made = once_a_run(|px: Px| {
+                        let [r, g, b, _] = straight(px);
+                        let linear = [r, g, b].map(|v| match space {
+                            FilterSpace::LinearRgb => v,
+                            FilterSpace::Srgb => from_code(v, FilterSpace::LinearRgb),
+                        });
+                        let [r, g, b] = product(&back, linear);
+                        [r, g, b, 0.0]
+                    });
+                    let y = out.y + (y0 + r) as i64;
+                    for (to, px) in row.as_chunks_mut::<3>().0.iter_mut().zip(line(y)) {
+                        let [r, g, b, _] = made(px);
+                        *to = [r, g, b];
+                    }
+                }
             });
-            let [r, g, b] = product(&back, linear);
-            [r, g, b, a]
-        });
+            par::for_each_run_min(&mut alpha, w, rows, &cx.threads, |y0, run| {
+                for (r, row) in run.chunks_exact_mut(w).enumerate() {
+                    let y = out.y + (y0 + r) as i64;
+                    for (to, px) in row.iter_mut().zip(line(y)) {
+                        *to = straight(px)[3];
+                    }
+                }
+            });
+        }
         cx.cancel.check(&cx.field)?;
-        let rgb = made.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let alpha = made.iter().map(|p| p[3]).collect();
         Ok(Value::Image(std::sync::Arc::new(ImageValue::new(
             out,
             3,
@@ -1534,5 +1621,86 @@ impl Op for SvgFilter {
             Some(Pixels::Cpu(alpha)),
             source.colour,
         ))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{ColourState, Referred};
+
+    const RECT: Rect = Rect {
+        x: -3,
+        y: 2,
+        width: 41,
+        height: 9,
+    };
+
+    fn bits(v: &[Px]) -> Vec<[u32; 4]> {
+        v.iter().map(|px| px.map(f32::to_bits)).collect()
+    }
+
+    /// The source read and a move between the spaces, a run of equal pixels
+    /// at a time, are each pixel's own.
+    #[test]
+    fn runs_of_pixels_are_each_pixels_own() {
+        let n = RECT.pixels();
+        // Runs of one pixel, of clear ones and of single ones.
+        let of = |i: usize| match i % 23 {
+            0..=8 => (i / 23) as f32 * 0.07,
+            9..=12 => -0.0,
+            _ => (i % 17) as f32 / 13.0,
+        };
+        let rgb: Vec<f32> = (0..n * 3).map(|i| of(i / 3) + (i % 3) as f32 * 0.1).collect();
+        let alpha: Vec<f32> = (0..n).map(|i| of(i).min(1.0)).collect();
+        let threads = par::Threads::Scoped(3);
+        let grid = Grid {
+            rect: RECT,
+            threads: &threads,
+            cancel: Cancel::NONE,
+        };
+        let into = [[0.8, 0.15, 0.05], [0.1, 0.85, 0.05], [0.0, 0.1, 0.9]];
+        let colour = ColourState {
+            headroom_nits: None,
+            referred: Referred::Display,
+            unbounded: false,
+        };
+        for alpha in [Some(alpha), None] {
+            let image = ImageValue::new(
+                RECT,
+                3,
+                Pixels::Cpu(rgb.clone()),
+                alpha.clone().map(Pixels::Cpu),
+                colour,
+            );
+            let space = FilterSpace::Srgb;
+            let got = taken(&grid, &image, &into, space, RECT).expect("taken");
+            let want: Vec<Px> = (0..n)
+                .map(|i| {
+                    let a = alpha.as_ref().map_or(1.0, |a| a[i]);
+                    if a <= 0.0 {
+                        return [0.0; 4];
+                    }
+                    let c = std::array::from_fn(|c| rgb[i * 3 + c]);
+                    let [r, g, b] = product(&into, c).map(|v| encoded(unit(v), space));
+                    premultiplied([r, g, b, a])
+                })
+                .collect();
+            assert_eq!(bits(&got), bits(&want));
+
+            let back = in_space(&grid, &got, space, FilterSpace::LinearRgb, RECT);
+            let want: Vec<Px> = got
+                .iter()
+                .map(|&px| {
+                    if px[3] <= 0.0 {
+                        return [0.0; 4];
+                    }
+                    let [r, g, b, a] = straight(px);
+                    let [r, g, b] = [r, g, b].map(|v| from_code(v, FilterSpace::LinearRgb));
+                    premultiplied([r, g, b, a])
+                })
+                .collect();
+            assert_eq!(bits(&back), bits(&want));
+        }
     }
 }

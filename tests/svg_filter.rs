@@ -264,3 +264,26 @@ fn a_region_is_the_full_render_cut_at_any_thread_count() {
         }
     }
 }
+
+/// An offset by whole pixels is the source moved, clear where nothing came
+/// from, on a region of it too.
+#[test]
+fn a_whole_offset_moves_the_rows() {
+    for by in [[3.0f32, -2.0], [-7.0, 5.0], [100.0, 0.0]] {
+        let offset = step(FilterOp::Offset {
+            input: FilterIn::Source,
+            by,
+        });
+        for roi in [FULL, Rect::new(9, 4, 13, 17)] {
+            let (_, alpha) = drawn(vec![offset.clone()], roi, 3);
+            for (i, a) in alpha.iter().enumerate() {
+                let x = roi.x + (i % roi.width as usize) as i64 - by[0] as i64;
+                let y = roi.y + (i / roi.width as usize) as i64 - by[1] as i64;
+                let inside =
+                    (INK.x..INK.right()).contains(&x) && (INK.y..INK.bottom()).contains(&y);
+                let want = if inside { ALPHA } else { 0.0 };
+                assert_eq!(a.to_bits(), want.to_bits(), "{by:?} {roi:?} at {i}");
+            }
+        }
+    }
+}

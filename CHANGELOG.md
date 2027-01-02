@@ -7,6 +7,10 @@
 * **Ramps, pictures, masks and clips are laid quicker on the CPU.** A folded or
   `Shapes` layer weighs a span of a row first, reads its paint only where
   something shows, and lays it eight pixels at a time. The same bits.
+* **SVG filters read and write by rows.** The source read, the moves between
+  sRGB and linear light and the result are worked once a run of equal pixels,
+  the result is written straight into the picture, and an offset by whole
+  pixels copies rows. The same bits.
 * **A placed picture is quicker on the CPU.** A `Place` that only scales,
   flips, shifts or turns by quarters makes its resampling weights once a column
   and a row, and sums each source row once. The same bits.

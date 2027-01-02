@@ -914,7 +914,9 @@ canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
 are its whole region. On the CPU a step computes only what its readers and the
 asked rectangle read of it, each sample as the whole region's has it, so a
 region render is the full render cut; flood, offset, blend, composite, merge,
-colour matrix and transfer work a row at a time, and the Gaussian (`⌈3σ⌉` taps,
+colour matrix and transfer work a row at a time (the source read, the moves
+between the spaces and the result once a run of equal pixels; an offset by
+whole pixels copies rows), and the Gaussian (`⌈3σ⌉` taps,
 an axis after the other) leaves out the taps that only read clear. Region pixels
 × steps at most 2²⁹. On the GPU it has a pass a primitive (`svg_filter`) when
 every primitive is one of `feFlood`, `feOffset`, `feGaussianBlur`,
