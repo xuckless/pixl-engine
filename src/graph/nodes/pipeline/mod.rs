@@ -323,25 +323,34 @@ pub(crate) fn stated_colour(
 /// `field` when it does not describe the pixels' colour model).
 ///
 /// The decoded frame is held to the extent the plan stated, then cut to
-/// the plan's rectangle within it (all of it when that is empty) before
-/// any sample moves: every step here is per pixel, so a region's pixels
-/// are the whole frame's, and only they are converted.
+/// the plan's rectangle within it ([`asked`]) before any sample moves: every
+/// step here is per pixel, so a region's pixels are the whole frame's, and
+/// only they are converted.
 pub(crate) fn ingest(
     decoded: Decoded,
     colour: &SourceColour,
     field: &str,
     cx: &EvalCx,
 ) -> Result<ImageValue, PixlError> {
-    let threads = cx.threads.workers();
-    let (meta, width, height, colour_ch) = match &decoded {
-        Decoded::Image(img) => (
-            img.meta.clone(),
-            img.width,
-            img.height,
-            resize::colour_channels(img.channels),
-        ),
-        Decoded::Float(f) => (f.meta.clone(), f.width, f.height, f.colour_ch),
+    let (width, height) = match &decoded {
+        Decoded::Image(img) => (img.width, img.height),
+        Decoded::Float(f) => (f.width, f.height),
     };
+    let window = asked((width, height), cx)?;
+    let decoded = match decoded {
+        Decoded::Image(img) => Decoded::Image(crate::framing::crop_image(img, window)),
+        Decoded::Float(f) => Decoded::Float(f.crop(window)),
+    };
+    ingest_window(decoded, window, colour, field, cx)
+}
+
+/// The pixels of a `width × height` source this node is to make: the plan's
+/// rectangle within it, all of it when that is empty. A source that is not
+/// the size the plan stated is refused as an invariant.
+pub(crate) fn asked(
+    (width, height): (u32, u32),
+    cx: &EvalCx,
+) -> Result<crate::color::mask::MaskBounds, PixlError> {
     let made = Rect::new(0, 0, width, height);
     if Some(made) != cx.plan.extent {
         return Err(PixlError::invariant(
@@ -356,16 +365,34 @@ pub(crate) fn ingest(
         Some(r) if !r.is_empty() => r,
         Some(_) | None => made,
     };
-    let window = crate::color::mask::MaskBounds {
+    Ok(crate::color::mask::MaskBounds {
         x: rect.x as u32,
         y: rect.y as u32,
         width: rect.width,
         height: rect.height,
+    })
+}
+
+/// [`ingest`] of samples already cut: `decoded` holds `window` ([`asked`]) of
+/// the source, and no other.
+pub(crate) fn ingest_window(
+    decoded: Decoded,
+    window: crate::color::mask::MaskBounds,
+    colour: &SourceColour,
+    field: &str,
+    cx: &EvalCx,
+) -> Result<ImageValue, PixlError> {
+    let threads = cx.threads.workers();
+    let (meta, colour_ch) = match &decoded {
+        Decoded::Image(img) => (img.meta.clone(), resize::colour_channels(img.channels)),
+        Decoded::Float(f) => (f.meta.clone(), f.colour_ch),
     };
-    let decoded = match decoded {
-        Decoded::Image(img) => Decoded::Image(crate::framing::crop_image(img, window)),
-        Decoded::Float(f) => Decoded::Float(f.crop(window)),
-    };
+    let rect = Rect::new(
+        i64::from(window.x),
+        i64::from(window.y),
+        window.width,
+        window.height,
+    );
     let display = |headroom_nits, unbounded| ColourState {
         headroom_nits,
         referred: Referred::Display,

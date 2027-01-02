@@ -2519,8 +2519,8 @@ pub(crate) fn run(
                     ..out
                 };
                 (
-                    crate::framing::crop_f32(&colour, ch, src.width, local),
-                    alpha.map(|a| crate::framing::crop_f32(&a, 1, src.width, local)),
+                    crate::framing::crop_rows(&colour, ch, src.width, local),
+                    alpha.map(|a| crate::framing::crop_rows(&a, 1, src.width, local)),
                     out,
                 )
             }

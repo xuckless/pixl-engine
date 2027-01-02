@@ -571,7 +571,7 @@ mod tests {
             width: x1 - x0 + 1,
             height: y1 - y0 + 1,
         };
-        let cut = crate::framing::crop_f32(&buf, 1, w, rect);
+        let cut = crate::framing::crop_rows(&buf, 1, w, rect);
         let part = WarpSource {
             colour: &cut,
             alpha: None,

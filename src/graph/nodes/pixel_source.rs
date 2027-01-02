@@ -21,18 +21,23 @@
 //! run there (`frame_unpack`); samples stated in an ICC profile have no
 //! kernel.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::pipeline::{Decoded, SourceColour, ingest, source_value, stated_colour};
+use super::pipeline::{Decoded, SourceColour, asked, ingest_window, source_value, stated_colour};
 use crate::color::ColourSpaceRef;
+use crate::color::apply::FloatFrame;
+use crate::color::mask::MaskBounds;
 use crate::error::PixlError;
+use crate::framing::crop_rows;
 use crate::graph::{
     Brings, ColourState, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Resources, Stated,
     Value, ValueType,
 };
 use crate::image::Image;
+use crate::metadata::Meta;
 use crate::request::Depth;
 
 /// A caller's decoded samples, `width × height × channels` of them.
@@ -197,40 +202,6 @@ impl PixelSource {
         Ok((ch, limited))
     }
 
-    /// The samples as an `Image` the ingest reads: at their own depth when
-    /// nothing is undone, else in `f32`.
-    fn image(&self, p: &CallerPixels) -> Result<Image, PixlError> {
-        let (ch, limited) = self.shape(p)?;
-        let undo = limited || self.alpha == PixelAlpha::Premultiplied;
-        let (depth, data) = match (&p.samples, undo) {
-            (PixelSamples::U8(v), false) => (Depth::Eight, v.clone()),
-            (PixelSamples::U16(v), false) => (
-                Depth::Sixteen,
-                v.iter().flat_map(|s| s.to_ne_bytes()).collect(),
-            ),
-            (PixelSamples::F32(v), false) => (Depth::F32, crate::resize::f32_bytes(v)),
-            (PixelSamples::F16(v), false) => {
-                let f: Vec<f32> = v
-                    .iter()
-                    .map(|&b| half::f16::from_bits(b).to_f32())
-                    .collect();
-                (Depth::F32, crate::resize::f32_bytes(&f))
-            }
-            (samples, true) => (
-                Depth::F32,
-                crate::resize::f32_bytes(&self.undone(samples, ch, limited)),
-            ),
-        };
-        Ok(Image {
-            width: p.width,
-            height: p.height,
-            channels: p.channels,
-            depth,
-            data,
-            meta: crate::metadata::Meta::default(),
-        })
-    }
-
     /// The samples in `f32`, `0..=1` for integers, the video range and the
     /// premultiplication undone.
     fn undone(&self, samples: &PixelSamples, ch: usize, limited: bool) -> Vec<f32> {
@@ -272,11 +243,86 @@ impl PixelSource {
         v
     }
 
-    /// `p`, as this node describes it, in the working space.
-    pub(crate) fn enter(&self, p: &CallerPixels, cx: &mut EvalCx) -> Result<Value, PixlError> {
-        let img = self.image(p)?;
+    /// `p`, the samples of `window` of this source ([`asked`]) as this node
+    /// describes them, in the working space. Integers go in at their own depth
+    /// when nothing is undone, else the samples go in as `f32`: a buffer the
+    /// caller gives up is moved, not copied.
+    pub(crate) fn enter(
+        &self,
+        p: Cow<'_, CallerPixels>,
+        window: MaskBounds,
+        cx: &mut EvalCx,
+    ) -> Result<Value, PixlError> {
+        let (ch, limited) = self.shape(&p)?;
         let (colour, headroom) = self.colour.entry();
-        let mut value = ingest(Decoded::Image(img), &colour, "colour", cx)?;
+        // A PQ or HLG source enters from its decoded signal, as an `Image`.
+        let hdr = colour.resolve(&Meta::default(), "colour")?.is_hdr();
+        let (width, height, channels) = (p.width, p.height, p.channels);
+        let samples = match p {
+            Cow::Borrowed(p) => Cow::Borrowed(&p.samples),
+            Cow::Owned(p) => Cow::Owned(p.samples),
+        };
+        let samples = match limited || self.alpha == PixelAlpha::Premultiplied {
+            true => Cow::Owned(PixelSamples::F32(self.undone(&samples, ch, limited))),
+            false => samples,
+        };
+        let image = |depth, data| {
+            Decoded::Image(Image {
+                width,
+                height,
+                channels,
+                depth,
+                data,
+                meta: Meta::default(),
+            })
+        };
+        let threads = cx.threads.workers();
+        let floats = |v: Vec<f32>| {
+            if hdr {
+                return image(Depth::F32, crate::resize::f32_bytes(&v));
+            }
+            let colour_ch = crate::resize::colour_channels(channels);
+            let (colour, alpha) = if crate::resize::has_alpha(channels) {
+                // `count` samples a pixel from its sample `from`.
+                let part = |from: usize, count: usize| {
+                    let mut out = vec![0f32; v.len() / ch * count];
+                    crate::par::for_each_run(&mut out, count, threads, |first, run| {
+                        let pixels = v[first * ch..].chunks_exact(ch);
+                        for (o, px) in run.chunks_exact_mut(count).zip(pixels) {
+                            o.copy_from_slice(&px[from..from + count]);
+                        }
+                    });
+                    out
+                };
+                let c = usize::from(colour_ch);
+                (part(0, c), Some(part(c, 1)))
+            } else {
+                (v, None)
+            };
+            Decoded::Float(FloatFrame {
+                width,
+                height,
+                colour_ch,
+                colour,
+                alpha,
+                source_depth: Depth::F32,
+                meta: Meta::default(),
+            })
+        };
+        let decoded = match samples.into_owned() {
+            PixelSamples::U8(v) => image(Depth::Eight, v),
+            PixelSamples::U16(v) => image(
+                Depth::Sixteen,
+                v.iter().flat_map(|s| s.to_ne_bytes()).collect(),
+            ),
+            PixelSamples::F16(v) => floats(
+                v.iter()
+                    .map(|&b| half::f16::from_bits(b).to_f32())
+                    .collect(),
+            ),
+            PixelSamples::F32(v) => floats(v),
+        };
+        let mut value = ingest_window(decoded, window, &colour, "colour", cx)?;
         raise(&mut value.colour, headroom);
         source_value(value, cx)
     }
@@ -314,7 +360,26 @@ impl Op for PixelSource {
 
     fn eval(&self, cx: &mut EvalCx, _inputs: &Inputs) -> Result<Value, PixlError> {
         let p = self.pixels(cx.plan.resources)?;
-        self.enter(p, cx)
+        let (ch, _) = self.shape(p)?;
+        let window = asked((p.width, p.height), cx)?;
+        // Only the samples asked for are converted.
+        let part = if (window.width, window.height) == (p.width, p.height) {
+            Cow::Borrowed(&**p)
+        } else {
+            let (w, at) = (p.width, window);
+            Cow::Owned(CallerPixels {
+                width: window.width,
+                height: window.height,
+                channels: p.channels,
+                samples: match &p.samples {
+                    PixelSamples::U8(v) => PixelSamples::U8(crop_rows(v, ch, w, at)),
+                    PixelSamples::U16(v) => PixelSamples::U16(crop_rows(v, ch, w, at)),
+                    PixelSamples::F16(v) => PixelSamples::F16(crop_rows(v, ch, w, at)),
+                    PixelSamples::F32(v) => PixelSamples::F32(crop_rows(v, ch, w, at)),
+                },
+            })
+        };
+        self.enter(part, window, cx)
     }
 
     fn brings(&self) -> Brings {
