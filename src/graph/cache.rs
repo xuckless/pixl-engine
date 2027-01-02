@@ -284,16 +284,26 @@ impl RenderCache {
 
     /// What a payload's strings `names` (each with its key) name outside it,
     /// for its [`NodeKey`]: the identity
-    /// of every resource whose key (or plug-in id) is one of its strings, and
+    /// of every resource whose key (or plug-in id) is one of its strings, then
     /// the length and modification time of every file it states a path to.
     /// A string that only happens to equal a key costs a recompute, never a
     /// stale value. A file replaced by one of the same length and time is not
-    /// seen.
+    /// seen. The lock is taken once, not at all where the caller holds no
+    /// resource, and no file is read under it.
     pub(crate) fn outside(&self, names: &[(Option<String>, String)], res: &Resources) -> Vec<u8> {
         let mut out = Vec::new();
-        for (key, s) in names {
-            {
-                let mut g = self.lock();
+        let none = res.stills.is_empty()
+            && res.plugins.is_empty()
+            && res.frame_sources.is_empty()
+            && res.audio_sources.is_empty()
+            && res.files.is_empty()
+            && res.fonts.is_empty()
+            && res.gpu_frames.is_empty()
+            && res.meshes.is_empty()
+            && res.pixels.is_empty();
+        if !none && !names.is_empty() {
+            let mut g = self.lock();
+            for (_, s) in names {
                 g.identify(0, &res.stills, s, &mut out);
                 g.identify(1, &res.plugins, s, &mut out);
                 g.identify(2, &res.frame_sources, s, &mut out);
@@ -304,6 +314,8 @@ impl RenderCache {
                 g.identify(7, &res.meshes, s, &mut out);
                 g.identify(8, &res.pixels, s, &mut out);
             }
+        }
+        for (key, s) in names {
             // `FileSource::Path` and the `RasterRef` paths.
             if matches!(key.as_deref(), Some("Path" | "Png" | "Tiff" | "Jxl")) {
                 // A file that cannot be read adds nothing: its node refuses.

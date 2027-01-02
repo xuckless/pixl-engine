@@ -51,7 +51,8 @@ pub(crate) struct Written {
     /// SHA-256 of the JSON.
     pub(crate) digest: [u8; 32],
     /// Each string value of the JSON, with its key when it is an object's
-    /// value: what [`super::RenderCache`] looks up outside the payload.
+    /// value, sorted and each pair once: what [`super::RenderCache`] looks up
+    /// outside the payload.
     pub(crate) names: Vec<(Option<String>, String)>,
 }
 
@@ -66,9 +67,12 @@ impl Written {
         #[cfg(test)]
         WRITES.set(WRITES.get() + 1);
         let json = serde_json::to_vec(kind)?;
+        let mut names = json_strings(&json);
+        names.sort_unstable();
+        names.dedup();
         Ok(Written {
             digest: Sha256::digest(&json).into(),
-            names: json_strings(&json),
+            names,
         })
     }
 

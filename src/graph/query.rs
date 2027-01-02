@@ -2,8 +2,9 @@
 //! picture is (bounds), what is under a point (hit testing), where a drag
 //! should snap, and what rectangle an artboard is. Each is a pure function
 //! of the graph, a time and a point or rectangle; extents come from the
-//! executor's own plan (`plan::plan_only`), so they are the extents a render
-//! would use, including a node's reach through a `Subgraph`.
+//! executor's own plan (`plan::Run::extent`), so they are the extents a
+//! render would use, including a node's reach through a `Subgraph`. No node
+//! is asked its reach.
 //!
 //! A graph has no "layer" concept: the caller names the nodes that are
 //! selectable layers (`layers`, bottom first, each a node whose output is
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::cancel::CancelToken;
 use crate::error::PixlError;
 use crate::graph::edit::{Edit, apply_edits};
-use crate::graph::plan::plan_only;
+use crate::graph::plan::Run;
 use crate::graph::{
     Graph, Placement, Rect, RenderRequest, RenderSpan, Resources, Uid, Value, render,
 };
@@ -112,13 +113,7 @@ impl GraphView {
     /// extent (a parameter, a measurement). Refused by `node` when the graph
     /// has no such node; planning errors come back as the render's would.
     pub fn extent(&self, node: Uid, at: Time) -> Result<Option<Rect>, PixlError> {
-        if !self.request.graph.nodes.iter().any(|n| n.uid == node) {
-            return Err(PixlError::invalid(
-                "node",
-                format!("no node has uid {node}"),
-            ));
-        }
-        Ok(plan_only(&self.request, (node, at), None)?.extent)
+        Run::new(&self.request, None)?.extent((node, at))
     }
 
     /// The value `node` makes at `at`, rendered whole (a measurement or a
@@ -158,12 +153,25 @@ impl GraphView {
 
     /// [`Self::extent`] for a node that must be a picture.
     pub fn bounds(&self, node: Uid, at: Time) -> Result<Rect, PixlError> {
-        self.extent(node, at)?.ok_or_else(|| {
-            PixlError::invalid(
-                "node",
-                format!("{node} makes no picture, so it has no bounds"),
-            )
-        })
+        self.bounds_at(at)(node)
+    }
+
+    /// [`Self::bounds`] of one node after another at `at`, the graph checked
+    /// once, when the first is asked.
+    fn bounds_at(&self, at: Time) -> impl FnMut(Uid) -> Result<Rect, PixlError> + '_ {
+        let mut run = None;
+        move |node| {
+            let run = match &mut run {
+                Some(run) => run,
+                None => run.insert(Run::new(&self.request, None)?),
+            };
+            run.extent((node, at))?.ok_or_else(|| {
+                PixlError::invalid(
+                    "node",
+                    format!("{node} makes no picture, so it has no bounds"),
+                )
+            })
+        }
     }
 }
 
@@ -189,8 +197,9 @@ pub fn hit_test_bounds(
     y: f32,
 ) -> Result<Option<Uid>, PixlError> {
     check_point(x, y)?;
+    let mut bounds = view.bounds_at(at);
     for &layer in layers.iter().rev() {
-        if RectF::of(view.bounds(layer, at)?).contains(x, y) {
+        if RectF::of(bounds(layer)?).contains(x, y) {
             return Ok(Some(layer));
         }
     }
@@ -222,8 +231,9 @@ pub fn hit_test_exact(
 ) -> Result<Option<Uid>, PixlError> {
     check_point(x, y)?;
     let pixel = Rect::new(x.floor() as i64, y.floor() as i64, 1, 1);
+    let mut bounds = view.bounds_at(at);
     for &layer in layers.iter().rev() {
-        if !RectF::of(view.bounds(layer, at)?).contains(x, y) {
+        if !RectF::of(bounds(layer)?).contains(x, y) {
             continue;
         }
         let (graph, _) = apply_edits(
@@ -275,8 +285,9 @@ pub fn snap_candidates(
     canvas: Rect,
 ) -> Result<Vec<SnapLine>, PixlError> {
     let mut rects = vec![RectF::of(canvas)];
+    let mut bounds = view.bounds_at(at);
     for &layer in layers {
-        rects.push(RectF::of(view.bounds(layer, at)?));
+        rects.push(RectF::of(bounds(layer)?));
     }
     Ok(rects
         .into_iter()

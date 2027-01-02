@@ -6,8 +6,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::curve::{Curve, LeafAssign, ParamCurve, TypedPatch, patch_typed_leaf, payload_mut};
-use super::{Graph, Input, Node, NodeKind, Output, Uid};
+use super::curve::{
+    Curve, LeafAssign, ParamCurve, TypedPatch, patch_typed_leaf, payload_mut, typed,
+};
+use super::{Graph, Input, Kind, Node, Output, Uid};
 use crate::error::PixlError;
 
 /// One change to a graph, by uid. A refusal names `edits[i]` and the field.
@@ -145,7 +147,7 @@ fn at(g: &Graph, places: &HashMap<Uid, usize>, uid: Uid, field: &str) -> Result<
 /// old value (the edit's inverse). Refusals name `{field}.path` /
 /// `{field}.value`, as always.
 fn set_param_json(
-    kind: &mut NodeKind,
+    kind: &mut Kind,
     path: &str,
     value: &serde_json::Value,
     field: &str,
@@ -157,7 +159,7 @@ fn set_param_json(
         .pointer_mut(path)
         .ok_or_else(|| bad("names no field of the payload"))?;
     let old = std::mem::replace(leaf, value.clone());
-    *kind = serde_json::from_value::<NodeKind>(doc)
+    *kind = serde_json::from_value::<Kind>(doc)
         .map_err(|e| PixlError::invalid(&format!("{field}.value"), e))?;
     Ok(old)
 }
@@ -181,17 +183,22 @@ fn apply(
             // inverse. `patch_typed_leaf` mutates nothing on `NotTyped` or
             // refusal, so those fall through to the JSON round-trip below,
             // which keeps the original refusals (including a leaf the
-            // typed conversion would not take) byte for byte.
-            let old = match patch_typed_leaf(&mut g.nodes[i].kind, path, LeafAssign::Json(value)) {
-                Ok(TypedPatch::Applied(Some(old))) => old,
-                Ok(TypedPatch::Applied(None)) => {
+            // typed conversion would not take) byte for byte. A path no
+            // shape claims is not borrowed to change: that copies a shared
+            // kind, and the round-trip replaces it whole.
+            let kind = &mut g.nodes[i].kind;
+            let patched = typed(kind, path)
+                .then(|| patch_typed_leaf(kind, path, LeafAssign::Json(value)));
+            let old = match patched {
+                Some(Ok(TypedPatch::Applied(Some(old)))) => old,
+                Some(Ok(TypedPatch::Applied(None))) => {
                     return Err(PixlError::invariant(
                         field,
                         "a JSON assignment captured no old value",
                     ));
                 }
-                Ok(TypedPatch::NotTyped) | Err(_) => {
-                    set_param_json(&mut g.nodes[i].kind, path, value, field)?
+                None | Some(Ok(TypedPatch::NotTyped) | Err(_)) => {
+                    set_param_json(kind, path, value, field)?
                 }
             };
             vec![Edit::SetParam {

@@ -62,8 +62,10 @@ evaluated during resolution). Resolution sets each leaf on a copy of the kind
 (a float takes the value, an integer rounds, a bool is `round(v) ≠ 0`; a
 missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and a
 negative sample on an unsigned field by `…curves[i].curve`). The leaves graphs
-animate and edit are set in place (`patch_typed_leaf` lists them); any other
-goes through JSON and back. A node with no curves is used as written.
+animate and edit are set in place (`patch_typed_leaf` lists them; a
+`GradeOps` op and a `Composite`'s blend go to JSON and back alone); the others
+go through JSON and back, once for a run of them. A node with no curves is
+used as written.
 
 **Editing keys** (`curve_edit.rs`): `Curve::edited(&CurveEdit)` answers a new
 keyed curve; over C it is the call `edit_curve { curve, edit }`.
@@ -205,7 +207,8 @@ payload's digest (SHA-256 of the stated JSON; for a node with curves, of that
 digest and each curve's path and sampled value's bits, so nothing is written
 per frame and `-0.0` is not `0.0`), the identity of every resource it names (the `Arc`,
 not its bytes: new content under a key is a new `Arc` and a miss; a
-`FrameProvider` or plug-in must answer the same for the same request), the
+`FrameProvider` or plug-in must answer the same for the same request; each
+string once, in sorted order), then the
 length and modification time of every file path it states, the inputs'
 `(port, key)`, rect, scale, whether it
 was made on its ink alone, and the
@@ -956,7 +959,7 @@ out. `convert` keeps its own flat decode of PSD and TIFF
 | `design::network_edits(graph, nodes, change)` | a `SetParam` of `/network` per node: move a point (handles with it) or a handle (`Free`, or `Angle` / `AngleAndLength` with a stated second segment), insert a point by de Casteljau, remove a point (`Delete` its segments, or `Join` its two) | — |
 | `design::network_to_nodes` | `VectorNetworkPaths` (+ fills/strokes) in a `LowerBuilder` | `network_to_layers` |
 | `expand::expand_canvas_edits(graph, old_canvas, margins)` | `Vec<Edit>` moving every positioned payload (table `MOVERS`); layer `Transform3`s behind a `Place` take the margins; origin pictures read by a non-`Place` get an inserted `Place`; `Subgraph`s inside (a `TileImage`'s cell keeps its own canvas and the lattice moves); `MaskDepthRange` and an expression-driven `translate` are refused by field | `expand_document` |
-| `query::GraphView`, `hit_test_bounds`, `hit_test_exact`, `snap_candidates`, `snap_point`, `artboard_roi` | bounds, hit tests, snapping and artboard crops from `plan::plan_only` | the session's queries (history, snapshots, project I/O stay with the host, decision D2) |
+| `query::GraphView`, `hit_test_bounds`, `hit_test_exact`, `snap_candidates`, `snap_point`, `artboard_roi` | bounds, hit tests, snapping and artboard crops from `plan::Run::extent`, the graph checked once for all the layers of a question | the session's queries (history, snapshots, project I/O stay with the host, decision D2) |
 
 `layout`'s `Hug` on a vector layer is its shape's box, not its canvas
 (`layout.rs`, "Stated rules"). A token set naming two variables alike is

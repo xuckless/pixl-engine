@@ -75,6 +75,7 @@
 //! arithmetic — those need a context.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::error::PixlError;
 
@@ -693,8 +694,19 @@ fn check_one(node: &Node) -> Result<(), PixlError> {
 /// are eval-time questions, so an unknown variable name passes `validate`
 /// and fails at [`eval`] naming the variable.
 pub fn validate(expr: &str) -> Result<(), PixlError> {
+    parsed(expr).map(drop)
+}
+
+/// An expression that passed [`validate`], kept to be evaluated without
+/// being parsed again.
+#[derive(Clone)]
+pub(crate) struct Parsed(Arc<Node>);
+
+/// `expr` parsed and its calls checked.
+pub(crate) fn parsed(expr: &str) -> Result<Parsed, PixlError> {
     let node = parse(expr)?;
-    check_functions(&node)
+    check_functions(&node)?;
+    Ok(Parsed(Arc::new(node)))
 }
 
 // ── Evaluation ──────────────────────────────────────────────────────────────
@@ -1015,23 +1027,28 @@ fn eval_call(name: &str, args: &[Node], pos: usize, ctx: &ExprCtx) -> Result<f64
 /// non-finite intermediate are all `PixlError::invalid("expr", …)` carrying
 /// the byte position of the offending construct.
 pub fn eval(expr: &str, ctx: &ExprCtx) -> Result<f64, PixlError> {
-    let node = parse(expr)?;
-    check_functions(&node)?;
-    if !ctx.time_secs.is_finite() {
-        return Err(fail(0, "ctx.time_secs is not finite"));
-    }
-    if let Some((dur, start, end)) = ctx.cycle {
-        // Checked on use by loopIn/loopOut as well; a bad cycle is a context
-        // error worth naming even before a loop call reads it.
-        if !dur.is_finite() || !start.is_finite() || !end.is_finite() {
-            return Err(fail(
-                0,
-                "ctx.cycle duration and endpoint values must be finite",
-            ));
+    parsed(expr)?.eval(ctx)
+}
+
+impl Parsed {
+    /// [`eval`] of the expression parsed.
+    pub(crate) fn eval(&self, ctx: &ExprCtx) -> Result<f64, PixlError> {
+        if !ctx.time_secs.is_finite() {
+            return Err(fail(0, "ctx.time_secs is not finite"));
         }
+        if let Some((dur, start, end)) = ctx.cycle {
+            // Checked on use by loopIn/loopOut as well; a bad cycle is a
+            // context error worth naming even before a loop call reads it.
+            if !dur.is_finite() || !start.is_finite() || !end.is_finite() {
+                return Err(fail(
+                    0,
+                    "ctx.cycle duration and endpoint values must be finite",
+                ));
+            }
+        }
+        let v = eval_node(&self.0, ctx)?;
+        finite(v, 0, "result")
     }
-    let v = eval_node(&node, ctx)?;
-    finite(v, 0, "result")
 }
 
 #[cfg(test)]

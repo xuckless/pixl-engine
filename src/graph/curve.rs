@@ -120,55 +120,72 @@ impl Curve {
     /// Every number finite, keys strictly increasing with handles inside
     /// their segments, the expression parsed; refusals name `field`.
     pub fn validate(&self, field: &str) -> Result<(), PixlError> {
-        let finite = |f: String, v: f64| {
+        self.check(&|| field.to_owned()).map(drop)
+    }
+
+    /// [`Self::validate`], the field's name made on a refusal only, giving
+    /// back an expression as parsed for [`Self::sample_with`].
+    pub(crate) fn check(
+        &self,
+        field: &dyn Fn() -> String,
+    ) -> Result<Option<expr::Parsed>, PixlError> {
+        let finite = |name: &dyn Fn() -> String, v: f64| {
             if v.is_finite() {
                 Ok(())
             } else {
-                Err(PixlError::invalid(&f, format!("must be finite, got {v}")))
+                Err(PixlError::invalid(
+                    &name(),
+                    format!("must be finite, got {v}"),
+                ))
             }
         };
         match self {
-            Curve::Constant(v) => finite(format!("{field}.Constant"), *v),
-            Curve::Driven(_) => Ok(()),
+            Curve::Constant(v) => {
+                finite(&|| format!("{}.Constant", field()), *v)?;
+                Ok(None)
+            }
+            Curve::Driven(_) => Ok(None),
             Curve::Expr { source, inputs, .. } => {
-                expr::validate(source).map_err(|e| refield(e, &format!("{field}.Expr.source")))?;
+                let parsed = expr::parsed(source)
+                    .map_err(|e| refield(e, &format!("{}.Expr.source", field())))?;
                 for (i, (name, _)) in inputs.iter().enumerate() {
                     if inputs[..i].iter().any(|(n, _)| n == name) || name == "time" {
                         return Err(PixlError::invalid(
-                            &format!("{field}.Expr.inputs[{i}]"),
+                            &format!("{}.Expr.inputs[{i}]", field()),
                             format!("the variable {name:?} is named twice (or is `time`)"),
                         ));
                     }
                 }
-                Ok(())
+                Ok(Some(parsed))
             }
             Curve::Keys(keys) => {
                 if keys.is_empty() {
-                    return Err(PixlError::invalid(field, "a keyed curve needs a key"));
+                    return Err(PixlError::invalid(&field(), "a keyed curve needs a key"));
                 }
                 for (i, k) in keys.iter().enumerate() {
-                    let kf = format!("{field}.Keys[{i}]");
-                    k.at.validate(&format!("{kf}.at"))?;
-                    finite(format!("{kf}.value"), k.value)?;
+                    let kf = || format!("{}.Keys[{i}]", field());
+                    k.at.validate("")
+                        .map_err(|e| refield(e, &format!("{}.at", kf())))?;
+                    finite(&|| format!("{}.value", kf()), k.value)?;
                     let Some(next) = keys.get(i + 1) else {
                         continue;
                     };
                     if next.at <= k.at {
                         return Err(PixlError::invalid(
-                            &format!("{field}.Keys[{}].at", i + 1),
+                            &format!("{}.Keys[{}].at", field(), i + 1),
                             "key times must be strictly increasing",
                         ));
                     }
                     if let Interp::Bezier { out, in_ } = k.interp {
                         let seg = (next.at - k.at).to_f64();
                         for (j, v) in out.iter().chain(&in_).enumerate() {
-                            finite(format!("{kf}.interp.Bezier[{j}]"), *v)?;
+                            finite(&|| format!("{}.interp.Bezier[{j}]", kf()), *v)?;
                         }
                         if !(-1e-9..=seg + 1e-9).contains(&out[0])
                             || !(-seg - 1e-9..=1e-9).contains(&in_[0])
                         {
                             return Err(PixlError::invalid(
-                                &format!("{kf}.interp"),
+                                &format!("{}.interp", kf()),
                                 format!(
                                     "handle times must lie inside the segment of {seg} s (out in [0, seg], in_ in [-seg, 0])"
                                 ),
@@ -176,7 +193,7 @@ impl Curve {
                         }
                     }
                 }
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -187,6 +204,18 @@ impl Curve {
         &self,
         t: Time,
         field: &str,
+        scalar: &mut dyn FnMut(Uid) -> Result<f64, PixlError>,
+    ) -> Result<f64, PixlError> {
+        self.sample_with(None, t, &|| field.to_owned(), scalar)
+    }
+
+    /// [`Self::sample`], the field's name made on a refusal only, an
+    /// expression taken as `parsed` where [`Self::check`] gave it.
+    pub(crate) fn sample_with(
+        &self,
+        parsed: Option<&expr::Parsed>,
+        t: Time,
+        field: &dyn Fn() -> String,
         scalar: &mut dyn FnMut(Uid) -> Result<f64, PixlError>,
     ) -> Result<f64, PixlError> {
         match self {
@@ -201,7 +230,11 @@ impl Curve {
                 for (name, u) in inputs {
                     vars.push((name.clone(), scalar(*u)?));
                 }
-                eval_expr(source, *seed, t, vars, &format!("{field}.Expr.source"))
+                match parsed {
+                    Some(p) => run_expr(p, *seed, t, vars),
+                    None => expr::parsed(source).and_then(|p| run_expr(&p, *seed, t, vars)),
+                }
+                .map_err(|e| refield(e, &format!("{}.Expr.source", field())))
             }
             Curve::Keys(keys) => {
                 let i = keys.partition_point(|k| k.at <= t);
@@ -242,10 +275,22 @@ pub fn eval_expr(
     vars: Vec<(String, f64)>,
     field: &str,
 ) -> Result<f64, PixlError> {
+    expr::parsed(source)
+        .and_then(|p| run_expr(&p, seed, t, vars))
+        .map_err(|e| refield(e, field))
+}
+
+/// A parsed expression at `t` with `vars` (and `time`).
+fn run_expr(
+    parsed: &expr::Parsed,
+    seed: u32,
+    t: Time,
+    vars: Vec<(String, f64)>,
+) -> Result<f64, PixlError> {
     let mut ctx = ExprCtx::new(t.to_f64(), seed);
     ctx.vars.extend(vars);
     ctx.vars.insert("time".to_string(), t.to_f64());
-    expr::eval(source, &ctx).map_err(|e| refield(e, field))
+    parsed.eval(&ctx)
 }
 
 /// An `InvalidRequest`'s field replaced by `field` (the expression module
@@ -446,6 +491,29 @@ fn assign_whole<T: Serialize + DeserializeOwned>(
     }
 }
 
+/// The leaf at `segs` of one part of a payload (an op, a blend), that part
+/// alone to JSON and back: what the whole payload's round trip does to it,
+/// without the rest. Where the leaf is not there or the part does not read
+/// back, `NotTyped`: the whole payload's round trip refuses it.
+fn assign_part<T: Serialize + DeserializeOwned>(
+    slot: &mut T,
+    segs: &[String],
+    assign: LeafAssign<'_>,
+) -> Result<TypedPatch, LeafRefusal> {
+    let mut doc = serde_json::to_value(&*slot).map_err(LeafRefusal::BadJson)?;
+    let Some(leaf) = json_leaf_mut(&mut doc, segs) else {
+        return Ok(TypedPatch::NotTyped);
+    };
+    let patched = assign_json_leaf(leaf, assign)?;
+    match T::deserialize(doc) {
+        Ok(new) => {
+            *slot = new;
+            Ok(patched)
+        }
+        Err(_) => Ok(TypedPatch::NotTyped),
+    }
+}
+
 /// The array `slot` whole (`rest` empty), or its element `rest` names.
 fn assign_array<T, const N: usize>(
     slot: &mut [T; N],
@@ -502,11 +570,50 @@ impl NodeKind {
     }
 }
 
-/// Set the leaf at `path` in `kind` on the typed fast path: clone-free, no
-/// serialisation. The claimed shapes are the ones graphs animate and edit —
+/// Each kind [`patch_typed_leaf`] claims, by name, with the fields it claims
+/// there: a new arm is a row here too, or it never runs.
+const TYPED: &[(&str, &[&str])] = &[
+    ("Constant", &["value"]),
+    ("Transform3", &["translate", "rotate", "scale", "anchor"]),
+    ("Matrix4", &["matrix"]),
+    ("Composite", &["opacity", "blend"]),
+    ("LayerMix", &["opacity"]),
+    ("SceneImagePlane", &["opacity"]),
+    ("Switch", &["selector"]),
+    ("Solid", &["rgb"]),
+    ("GradeOps", &["ops"]),
+    ("VectorFill", &["paint"]),
+    ("VectorStroke", &["stroke"]),
+    ("PathOutlineStroke", &["stroke"]),
+    ("PathLiteral", &["path"]),
+    ("PlaneOpacity", &["opacity"]),
+    ("PlaneBlur", &["sigma"]),
+    ("PathOffset", &["distance"]),
+    ("PathAlong", &["distance"]),
+    ("TrimPath", &["start", "end"]),
+    ("TimeRemap", &["seconds"]),
+    ("Sequence", &["clips"]),
+    ("Plugin", &["params"]),
+];
+
+/// Whether [`patch_typed_leaf`] may take `path` of `kind`: asked before a
+/// shared kind is borrowed to change, which copies it.
+pub(crate) fn typed(kind: &NodeKind, path: &str) -> bool {
+    let Some(head) = path.strip_prefix('/').and_then(|p| p.split('/').next()) else {
+        return false;
+    };
+    TYPED
+        .iter()
+        .any(|(name, fields)| *name == kind.name() && fields.contains(&head))
+}
+
+/// Set the leaf at `path` in `kind` on the typed fast path: no clone or
+/// serialisation of the payload (a `GradeOps` op or a blend goes to JSON and
+/// back alone). The claimed shapes are the ones graphs animate and edit —
 /// `Constant` `/value`; `Transform3` `/translate|rotate|scale|anchor`, whole
-/// or `/{i}`; `Composite`, `LayerMix`, `SceneImagePlane` and `PlaneOpacity`
-/// `/opacity`; `Switch` `/selector`; `Sequence` `/clips/{i}/opacity`; `Solid`
+/// or `/{i}`; `Matrix4` `/matrix` or `/matrix/{i}`; `Composite` `/blend/…`;
+/// `GradeOps` `/ops/{i}/…`; `Composite`, `LayerMix`, `SceneImagePlane` and
+/// `PlaneOpacity` `/opacity`; `Switch` `/selector`; `Sequence` `/clips/{i}/opacity`; `Solid`
 /// `/rgb` or `/rgb/{i}`; `VectorFill` `/paint/Solid[/{i}]`; `VectorStroke`
 /// and `PathOutlineStroke` `/stroke/width|opacity|paint/Solid[/{i}]`;
 /// `PathLiteral` `/path/subpaths/{s}/knots/{k}/anchor|in_ctrl|out_ctrl[/{i}]`;
@@ -516,8 +623,7 @@ impl NodeKind {
 /// other paths on these kinds, out-of-range or non-canonical indices —
 /// answers [`TypedPatch::NotTyped`] unmutated, and the caller falls back
 /// to the JSON round-trip, which preserves every other addressable leaf
-/// (a `GradeOps` `/ops/{i}/{Variant}/{field}` among them) with the
-/// original refusals. A claimed leaf refuses [`LeafRefusal::NonFinite`] /
+/// with the original refusals. A claimed leaf refuses [`LeafRefusal::NonFinite`] /
 /// [`LeafRefusal::NotNumberOrBool`] / [`LeafRefusal::BadJson`] as its
 /// assignment requires, likewise unmutated.
 pub(crate) fn patch_typed_leaf(
@@ -549,8 +655,15 @@ pub(crate) fn patch_typed_leaf(
             }
             _ => Ok(TypedPatch::NotTyped),
         },
+        NodeKind::Matrix4(p) => match segs.as_slice() {
+            [head, rest @ ..] if head == "matrix" => {
+                assign_array(&mut p.matrix, rest, assign, assign_f64)
+            }
+            _ => Ok(TypedPatch::NotTyped),
+        },
         NodeKind::Composite(p) => match segs.as_slice() {
             [only] if only == "opacity" => assign_f32(&mut p.opacity, assign),
+            [head, rest @ ..] if head == "blend" => assign_part(&mut p.blend, rest, assign),
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::LayerMix(p) => match segs.as_slice() {
@@ -568,6 +681,12 @@ pub(crate) fn patch_typed_leaf(
         NodeKind::Solid(p) => match segs.as_slice() {
             [only, rest @ ..] if only == "rgb" => {
                 assign_array(&mut p.rgb, rest, assign, assign_f32)
+            }
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::GradeOps(p) => match segs.as_slice() {
+            [head, i, rest @ ..] if head == "ops" => {
+                assign_indexed(&mut p.ops, i, assign, |op, a| assign_part(op, rest, a))
             }
             _ => Ok(TypedPatch::NotTyped),
         },
@@ -651,57 +770,70 @@ pub(crate) fn patch_typed_leaf(
     }
 }
 
-/// One curve through the JSON round-trip (the demoted fallback of
-/// [`resolve`]): serialise `kind`, set the leaf at `path` to the sample
-/// `v` by [`assign_json_leaf`]'s conversions, deserialise. Refusals name
-/// curve `i` under `field`, as [`resolve`] always has.
-fn resolve_one_json(
+/// `leaves` (each a curve's index, path and sample) set in one JSON
+/// round-trip (the fallback of [`resolve`]): serialise `kind`, set each by
+/// [`assign_json_leaf`]'s conversions, deserialise once. A refusal names the
+/// first curve that setting them one at a time refuses, under `field`.
+fn resolve_json(
     kind: &NodeKind,
-    path: &str,
-    v: f64,
-    i: usize,
+    leaves: &[(usize, &str, f64)],
     field: &str,
 ) -> Result<NodeKind, PixlError> {
-    let bad = |d: &str| PixlError::invalid(&format!("{field}.curves[{i}].path"), d);
-    let mut doc = serde_json::to_value(kind).map_err(|e| PixlError::invalid(field, e))?;
-    let payload = payload_mut(&mut doc).ok_or_else(|| bad("the payload is not an object"))?;
-    let leaf = payload
-        .pointer_mut(path)
-        .ok_or_else(|| bad("names no field of the payload"))?;
-    match assign_json_leaf(leaf, LeafAssign::Sample(v)) {
-        Ok(_) => {}
-        Err(LeafRefusal::NonFinite(sampled)) => {
-            return Err(PixlError::invalid(
+    let at_once = || -> Result<NodeKind, PixlError> {
+        let mut doc = serde_json::to_value(kind).map_err(|e| PixlError::invalid(field, e))?;
+        for &(i, path, v) in leaves {
+            let bad = |d: &str| PixlError::invalid(&format!("{field}.curves[{i}].path"), d);
+            let payload =
+                payload_mut(&mut doc).ok_or_else(|| bad("the payload is not an object"))?;
+            let leaf = payload
+                .pointer_mut(path)
+                .ok_or_else(|| bad("names no field of the payload"))?;
+            assign_json_leaf(leaf, LeafAssign::Sample(v))
+                .map_err(|e| refused(e, i, v, field))?;
+        }
+        serde_json::from_value(doc).map_err(|e| {
+            // Named by the curve when it is the only one; else replaced below.
+            let (i, _, v) = leaves[0];
+            PixlError::invalid(
                 &format!("{field}.curves[{i}].curve"),
-                format!("sampled {sampled}, not a finite number"),
-            ));
-        }
-        Err(LeafRefusal::NotNumberOrBool) => {
-            return Err(bad("names a leaf that is not a number or a bool"));
-        }
-        Err(LeafRefusal::BadJson(e)) => {
-            return Err(PixlError::invalid(
-                &format!("{field}.curves[{i}].curve"),
-                format!("sampled {v}, not a finite number: {e}"),
-            ));
-        }
-    }
-    serde_json::from_value(doc).map_err(|e| {
-        PixlError::invalid(
-            &format!("{field}.curves[{i}].curve"),
-            format!("sampled {v}, the resolved payload: {e}"),
-        )
+                format!("sampled {v}, the resolved payload: {e}"),
+            )
+        })
+    };
+    at_once().or_else(|e| match leaves {
+        [_] => Err(e),
+        _ => leaves.iter().try_fold(kind.clone(), |k, leaf| {
+            resolve_json(&k, std::slice::from_ref(leaf), field)
+        }),
     })
+}
+
+/// A leaf's refusal, naming curve `i` under `field`, its sample `v`.
+fn refused(e: LeafRefusal, i: usize, v: f64, field: &str) -> PixlError {
+    match e {
+        LeafRefusal::NonFinite(sampled) => PixlError::invalid(
+            &format!("{field}.curves[{i}].curve"),
+            format!("sampled {sampled}, not a finite number"),
+        ),
+        LeafRefusal::NotNumberOrBool => PixlError::invalid(
+            &format!("{field}.curves[{i}].path"),
+            "names a leaf that is not a number or a bool",
+        ),
+        LeafRefusal::BadJson(e) => PixlError::invalid(
+            &format!("{field}.curves[{i}].curve"),
+            format!("sampled {v}, not a finite number: {e}"),
+        ),
+    }
 }
 
 /// `kind` with each curve's leaf set to `values[i]`. A number leaf takes the
 /// value (an integer leaf rounded), a bool leaf `round(v) != 0`; a path that
 /// names nothing, or names something else, is refused by
 /// `{field}.curves[i].path`. Curves apply in slice order on one typed
-/// clone: the shapes [`patch_typed_leaf`] claims patch in place, and any
-/// other leaf round-trips through JSON one curve at a time (the fallback
-/// that preserves every other addressable leaf), so order and refusals
-/// match the serialising original exactly.
+/// clone: the shapes [`patch_typed_leaf`] claims patch in place, and each run
+/// of other leaves round-trips through JSON once (the fallback that preserves
+/// every other addressable leaf), so order and refusals match setting them
+/// one at a time.
 pub(crate) fn resolve(
     kind: &NodeKind,
     curves: &[ParamCurve],
@@ -709,31 +841,27 @@ pub(crate) fn resolve(
     field: &str,
 ) -> Result<NodeKind, PixlError> {
     let mut resolved = kind.clone();
+    // The untyped leaves not yet set.
+    let mut waiting = Vec::new();
     for (i, (c, &v)) in curves.iter().zip(values).enumerate() {
+        let leaf = (i, c.path.as_str(), v);
+        if !typed(&resolved, &c.path) {
+            waiting.push(leaf);
+            continue;
+        }
+        // Set in the curves' order, so the first refused is the one named.
+        if !waiting.is_empty() {
+            resolved = resolve_json(&resolved, &waiting, field)?;
+            waiting.clear();
+        }
         match patch_typed_leaf(&mut resolved, &c.path, LeafAssign::Sample(v)) {
             Ok(TypedPatch::Applied(_)) => {}
-            Ok(TypedPatch::NotTyped) => {
-                resolved = resolve_one_json(&resolved, &c.path, v, i, field)?;
-            }
-            Err(LeafRefusal::NonFinite(sampled)) => {
-                return Err(PixlError::invalid(
-                    &format!("{field}.curves[{i}].curve"),
-                    format!("sampled {sampled}, not a finite number"),
-                ));
-            }
-            Err(LeafRefusal::NotNumberOrBool) => {
-                return Err(PixlError::invalid(
-                    &format!("{field}.curves[{i}].path"),
-                    "names a leaf that is not a number or a bool",
-                ));
-            }
-            Err(LeafRefusal::BadJson(e)) => {
-                return Err(PixlError::invalid(
-                    &format!("{field}.curves[{i}].curve"),
-                    format!("sampled {v}, not a finite number: {e}"),
-                ));
-            }
+            Ok(TypedPatch::NotTyped) => waiting.push(leaf),
+            Err(e) => return Err(refused(e, i, v, field)),
         }
+    }
+    if !waiting.is_empty() {
+        resolved = resolve_json(&resolved, &waiting, field)?;
     }
     Ok(resolved)
 }
@@ -838,8 +966,7 @@ mod tests {
 
     /// Every claimed shape patches from the sample, and a plug-in's JSON
     /// leaves convert by kind (bool / unsigned / signed / float, with
-    /// `~1` / `~0` escapes); a `GradeOps` op leaf resolves identically
-    /// through the retained JSON fallback.
+    /// `~1` / `~0` escapes); a `GradeOps` op leaf resolves identically.
     #[test]
     fn typed_shapes_and_conversions_apply() {
         let mut t = transform3();
@@ -1009,7 +1136,7 @@ mod tests {
                 plugin(json!({ "a~b": 9.0 })),
             ),
             (
-                "GradeOps fallback /ops/0/Primary/exposure",
+                "GradeOps /ops/0/Primary/exposure",
                 NodeKind::GradeOps(GradeOps {
                     space: GradeSpace::LinearWorking,
                     ops: vec![GradeOp::Primary(Primary::IDENTITY)],
@@ -1187,7 +1314,34 @@ mod tests {
         let outline = json!({ "stroke": stroke });
         let stroked = json!({ "canvas": [4, 4], "stroke": stroke });
         let trim = json!({ "start": 0.0, "end": 1.0 });
+        let composite = json!({
+            "blend": { "mode": "Normal", "space": "LinearWorking" }, "opacity": 1.0
+        });
+        let matrix = json!({ "matrix": [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0
+        ] });
+        let white = json!({ "r": 1.0, "g": 1.0, "b": 1.0 });
+        let grade = json!({ "space": "LinearWorking", "ops": [{ "Primary": {
+            "exposure": 0.0, "lift": { "r": -0.0, "g": 0.1, "b": 0.0 }, "gamma": white,
+            "gain": white, "contrast": 1.0, "contrast_pivot": 0.18, "saturation": 1.0,
+            "hue_shift": 0.0
+        } }] });
         let rows = [
+            ("Composite", &composite, "/blend/mode", json!("Multiply")),
+            (
+                "Composite",
+                &composite,
+                "/blend",
+                json!({ "mode": "Screen", "space": "LinearWorking" }),
+            ),
+            ("Matrix4", &matrix, "/matrix/12", json!(3.5)),
+            (
+                "GradeOps",
+                &grade,
+                "/ops/0/Primary/exposure",
+                json!(0.1),
+            ),
+            ("GradeOps", &grade, "/ops/0/Primary/gain/g", json!(1.3)),
             ("VectorFill", &fill, "/paint/Solid", json!([1.0, 0.5, 0.25])),
             ("VectorFill", &fill, "/paint/Solid/1", json!(0.5)),
             ("VectorStroke", &stroked, "/stroke/width", json!(3.5)),
@@ -1269,6 +1423,22 @@ mod tests {
             ..grey(0.0, 0.5)
         };
         assert_eq!(got, NodeKind::Solid(want));
+    }
+
+    /// Untyped leaves set in one round trip come out as each alone would,
+    /// and the refusal names the curve at fault.
+    #[test]
+    fn untyped_curves_share_one_round_trip() {
+        let crop = |x, y, width| {
+            NodeKind::Crop(Crop {
+                rect: crate::graph::Rect::new(x, y, width, 100),
+            })
+        };
+        let curves = [leaf("/rect/x"), leaf("/rect/y"), leaf("/rect/width")];
+        let got = resolve(&crop(0, 0, 100), &curves, &[3.0, -4.0, 7.0], FIELD);
+        assert_eq!(got.ok(), Some(crop(3, -4, 7)));
+        let e = resolve(&crop(0, 0, 100), &curves, &[3.0, -4.0, -7.0], FIELD).expect_err("width");
+        assert_eq!(refusal(&e).0, format!("{FIELD}.curves[2].curve"));
     }
 
     /// `Edit::SetParam` shares the core: claimed shapes patch typed (the

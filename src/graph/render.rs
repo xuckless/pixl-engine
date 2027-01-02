@@ -5,11 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::edit::apply_edits;
 use super::plan::Run;
 use super::{AudioValue, Graph, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, Value, ValueType};
 use crate::cancel::CancelToken;
-use crate::design::on_graph::detach_instance;
+use crate::design::on_graph::instance_nodes;
 use crate::error::PixlError;
 use crate::image::Image;
 use crate::limits::Limits;
@@ -301,27 +300,50 @@ pub struct RenderReport {
 }
 
 /// `graph` with every `Subgraph` a device render reaches made its inner nodes
-/// (`detach_instance`'s ids), so a group or a nested comp is part of the one
-/// pass. One in `cpu_nodes`, pinned in `cache`, or with curves of its own,
-/// stays a node. One not valid is refused as the CPU render refuses it.
+/// (`detach_instance`'s ids and order), so a group or a nested comp is part of
+/// the one pass. One in `cpu_nodes`, pinned in `cache`, or with curves of its
+/// own, stays a node. One not valid is refused as the CPU render refuses it.
 fn inline(
     graph: &mut Graph,
     cpu_nodes: &[Uid],
     cache: Option<&RenderCache>,
 ) -> Result<(), PixlError> {
-    while let Some((uid, sub)) = graph.nodes.iter().find_map(|n| {
+    // Each group's nodes go after the last, so one walk meets those nested.
+    let mut i = 0;
+    while let Some(n) = graph.nodes.get(i) {
+        let uid = n.uid;
         let NodeKind::Subgraph(sub) = &*n.kind else {
-            return None;
+            i += 1;
+            continue;
         };
-        let stays = !n.curves.is_empty()
-            || cpu_nodes.contains(&n.uid)
-            || cache.is_some_and(|c| c.pinned(n.uid).is_some());
-        (!stays).then_some((n.uid, sub))
-    }) {
+        if !n.curves.is_empty()
+            || cpu_nodes.contains(&uid)
+            || cache.is_some_and(|c| c.pinned(uid).is_some())
+        {
+            i += 1;
+            continue;
+        }
         let field = format!("nodes[{uid}]");
         sub.validate().map_err(|e| super::under(e, &field))?;
-        let edits = detach_instance(graph, uid).map_err(|e| super::under(e, &field))?;
-        *graph = apply_edits(graph, &edits)?.0;
+        let (inner, result) = instance_nodes(n).map_err(|e| super::under(e, &field))?;
+        graph.nodes.remove(i);
+        graph.nodes.extend(inner);
+        // What read the group reads what it made. A group wired to itself is
+        // left naming a node that is gone, which the check refuses.
+        let to_result = |u: Uid| if u == uid { result } else { u };
+        for n in &mut graph.nodes {
+            for input in &mut n.inputs {
+                input.from = to_result(input.from);
+            }
+            for c in &mut n.curves {
+                if c.curve.refs().contains(&uid) {
+                    c.curve = c.curve.remapped(&to_result);
+                }
+            }
+        }
+        for o in &mut graph.outputs {
+            o.from = to_result(o.from);
+        }
     }
     Ok(())
 }
@@ -407,8 +429,10 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::edit::apply_edits;
     use super::super::{ColourState, Input, Node, Output, Referred};
     use super::*;
+    use crate::design::on_graph::detach_instance;
     use crate::graph::nodes::comp::luma_to_plane::LumaToPlane;
     use crate::graph::nodes::solid::Solid;
     use crate::graph::nodes::subgraph::Subgraph;
@@ -465,6 +489,78 @@ mod tests {
         let mut kept = once.clone();
         assert!(inline(&mut kept, &[], Some(&cache)).is_ok());
         assert_eq!(kept, once);
+    }
+
+    /// Inlined in place, nested and one group reading another, a graph is the
+    /// one that detaching them one at a time gives, node order and all.
+    #[test]
+    fn inlining_is_detaching_each_in_turn() {
+        let node = |uid, kind: NodeKind, from: &[u128]| Node {
+            uid: Uid(uid),
+            name: uid.to_string(),
+            kind: kind.into(),
+            curves: Vec::new(),
+            inputs: from
+                .iter()
+                .map(|&f| Input {
+                    port: "a".into(),
+                    from: Uid(f),
+                })
+                .collect(),
+        };
+        let graph = |nodes, from| Graph {
+            nodes,
+            outputs: vec![Output {
+                name: "out".into(),
+                from: Uid(from),
+            }],
+        };
+        let hole = || {
+            NodeKind::SubgraphInput(SubgraphInput {
+                name: "a".into(),
+                value_type: ValueType::Scalar,
+            })
+        };
+        let group = |inner| {
+            NodeKind::Subgraph(Subgraph {
+                graph: Box::new(inner),
+                output: "out".into(),
+            })
+        };
+        // A wire in, a wire out; then that inside another.
+        let wire = graph(vec![node(1, hole(), &[])], 1);
+        let nest = graph(vec![node(1, hole(), &[]), node(2, group(wire), &[1])], 2);
+        let solid = NodeKind::Solid(Solid {
+            rect: Rect::new(0, 0, 2, 2),
+            rgb: [0.5; 3],
+            alpha: 1.0,
+            colour: ColourState {
+                headroom_nits: None,
+                referred: Referred::Display,
+                unbounded: false,
+            },
+        });
+        let outer = graph(
+            vec![
+                node(8, solid, &[]),
+                node(9, group(nest.clone()), &[8]),
+                node(10, group(nest), &[9]),
+            ],
+            10,
+        );
+        let mut want = outer.clone();
+        while let Some(uid) = want
+            .nodes
+            .iter()
+            .find(|n| matches!(*n.kind, NodeKind::Subgraph(_)))
+            .map(|n| n.uid)
+        {
+            let edits = detach_instance(&want, uid).expect("detached");
+            want = apply_edits(&want, &edits).expect("applied").0;
+        }
+        let mut got = outer;
+        inline(&mut got, &[], None).expect("inlined");
+        assert_eq!(got, want);
     }
 
     #[test]
