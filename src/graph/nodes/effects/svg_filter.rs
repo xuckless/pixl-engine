@@ -1561,8 +1561,8 @@ impl Op for SvgFilter {
         let line = move |y: i64| {
             let there = !inner.is_empty() && y >= inner.y && y < inner.bottom();
             let (lead, part) = if there {
-                let at = (y - whole.y) as usize * whole.width as usize
-                    + (inner.x - whole.x) as usize;
+                let at =
+                    (y - whole.y) as usize * whole.width as usize + (inner.x - whole.x) as usize;
                 (
                     (inner.x - out.x) as usize,
                     &held[at..][..inner.width as usize],
@@ -1651,7 +1651,9 @@ mod tests {
             9..=12 => -0.0,
             _ => (i % 17) as f32 / 13.0,
         };
-        let rgb: Vec<f32> = (0..n * 3).map(|i| of(i / 3) + (i % 3) as f32 * 0.1).collect();
+        let rgb: Vec<f32> = (0..n * 3)
+            .map(|i| of(i / 3) + (i % 3) as f32 * 0.1)
+            .collect();
         let alpha: Vec<f32> = (0..n).map(|i| of(i).min(1.0)).collect();
         let threads = par::Threads::Scoped(3);
         let grid = Grid {

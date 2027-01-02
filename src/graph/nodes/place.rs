@@ -263,8 +263,7 @@ impl Inverse {
         // Its border begins a pixel left of and above the window.
         let from = ((window.x - 1) as f64, (window.y - 1) as f64);
         let (xs, ys) = self.tables(axes, out, from);
-        let (rgb, alpha) =
-            warp::warp_axes(source, (resampler, support), threads, axes, &xs, &ys);
+        let (rgb, alpha) = warp::warp_axes(source, (resampler, support), threads, axes, &xs, &ys);
         let alpha = Some(Pixels::Cpu(alpha));
         ImageValue::new(out, source.ch as u8, Pixels::Cpu(rgb), alpha, colour)
     }

@@ -3050,7 +3050,7 @@ mod tests {
     /// A scene's dispatch takes the least build that holds what its words state.
     #[test]
     fn a_scenes_words_choose_its_build() {
-        let cases: [(&[&str], Build); 14] = [
+        let cases: [(&[&str], Build); 15] = [
             (&[], Build::Bare),
             (&["effects"], Build::SolidUntextured),
             (&["blended"], Build::Untextured),

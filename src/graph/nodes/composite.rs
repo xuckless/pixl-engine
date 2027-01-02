@@ -119,9 +119,8 @@ pub(crate) fn lay_over_run(
     // Over an alpha of 0 or 1, opaque, the source-over is the colour to the
     // bit, but for a -0.0.
     let minus_zero = (-0.0f32).to_bits();
-    let sound_px = |px: &[f32; 3], a: f32| {
-        px.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)
-    };
+    let sound_px =
+        |px: &[f32; 3], a: f32| px.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a);
     let (mut laid, mut sound) = (0, true);
     let (px, px_rest) = px.as_chunks_mut::<LANES>();
     let (alpha, alpha_rest) = alpha.as_chunks_mut::<LANES>();

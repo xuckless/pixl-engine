@@ -575,7 +575,12 @@ impl Tile<'_, '_, '_> {
             each[..len].fill(0.0);
             let (lo, hi) = (view.x.max(x), view.right().min(x + len as i64));
             if y >= view.y && y < view.bottom() && lo < hi {
-                covered(cover, lo, y, &mut each[(lo - x) as usize..(hi - x) as usize]);
+                covered(
+                    cover,
+                    lo,
+                    y,
+                    &mut each[(lo - x) as usize..(hi - x) as usize],
+                );
             }
             for (held, &v) in clipped[..len].iter_mut().zip(&each) {
                 let v = if v <= 0.0 { 0.0 } else { v };
@@ -1004,7 +1009,11 @@ mod tests {
             ))
         };
         let threads = par::Threads::Scoped(2);
-        for out in [Rect::new(2, 1, 5, 4), Rect::new(0, 0, 9, 7), Rect::new(3, 2, 2, 2)] {
+        for out in [
+            Rect::new(2, 1, 5, 4),
+            Rect::new(0, 0, 9, 7),
+            Rect::new(3, 2, 2, 2),
+        ] {
             let want = ImageValue::cut(&image(), out).expect("cut");
             let held = image();
             for under in [image(), held.clone()] {
@@ -1269,8 +1278,8 @@ mod tests {
                             rect,
                             channels,
                         } => {
-                            let k = (y - rect.y) as usize * rect.width as usize
-                                + (x - rect.x) as usize;
+                            let k =
+                                (y - rect.y) as usize * rect.width as usize + (x - rect.x) as usize;
                             let c = match channels {
                                 1 => [rgb[k]; 3],
                                 _ => [rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]],

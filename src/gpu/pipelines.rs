@@ -429,10 +429,7 @@ impl Pipelines {
             .flat_map(|s| s.builds().iter().map(move |b| (*s, *b)))
             .collect();
         specs.sort_by_cached_key(|(s, b)| {
-            (
-                b.fast(),
-                std::cmp::Reverse(spec::graph_module(s, *b).len()),
-            )
+            (b.fast(), std::cmp::Reverse(spec::graph_module(s, *b).len()))
         });
         let specs = specs
             .into_iter()

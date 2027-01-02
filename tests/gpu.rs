@@ -12106,7 +12106,14 @@ fn a_scene_lays_itself_on_its_ground() {
             Some(Rect::new(8, 4, 60, 40)),
         ),
     ] {
-        let nodes = shade_scene(antialiasing.clone(), shadows, reflections, true, false, true);
+        let nodes = shade_scene(
+            antialiasing.clone(),
+            shadows,
+            reflections,
+            true,
+            false,
+            true,
+        );
         let drawn = |apart: bool| {
             let mut g = graph(nodes.clone(), 12);
             if apart {

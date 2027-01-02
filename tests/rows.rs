@@ -143,8 +143,7 @@ fn a_picture_read_by_rows_is_the_picture_made_then_placed() {
                     let (want, said) = placed(&image, map, resampler, roi, 1, true, None);
                     assert_ne!(said.as_deref(), Some(ROWS), "{what}");
                     for threads in [1, 7] {
-                        let (got, said) =
-                            placed(&image, map, resampler, roi, threads, false, None);
+                        let (got, said) = placed(&image, map, resampler, roi, threads, false, None);
                         assert_eq!(got, want, "{what}, {threads} threads");
                         if channels != 4 {
                             assert_eq!(said.as_deref(), Some(ROWS), "{what}");
