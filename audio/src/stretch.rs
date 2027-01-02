@@ -33,16 +33,18 @@ pub fn stretch_to(
     let rate = f64::from(rate);
     let hop = ((HOP * rate).round() as usize).max(2);
     let search = (SEARCH * rate).round() as i64;
-    let mono: Vec<f32> = samples
-        .chunks_exact(channels)
-        .map(|f| f.iter().sum::<f32>() / channels as f32)
-        .collect();
-    let mono_at = |k: i64| {
-        usize::try_from(k)
-            .ok()
-            .and_then(|k| mono.get(k))
-            .copied()
-            .unwrap_or(0.0)
+    // The channels' mean, with a hop of silence before and after it.
+    let mut mono = vec![0.0f32; hop];
+    mono.extend(
+        samples
+            .chunks_exact(channels)
+            .map(|f| f.iter().sum::<f32>() / channels as f32),
+    );
+    mono.resize(mono.len() + hop, 0.0);
+    // The hop of it that ends before source frame `end`.
+    let before = |end: i64| {
+        let from = end.clamp(0, held + hop as i64) as usize;
+        &mono[from..from + hop]
     };
     // Two of these a hop apart add to 1.
     let window: Vec<f64> = (0..2 * hop)
@@ -65,11 +67,8 @@ pub fn stretch_to(
                 let next = last + hop as i64;
                 let likeness = |shift: i64| {
                     let (mut dot, mut energy) = (0.0f64, 1e-9f64);
-                    for i in -(hop as i64)..0 {
-                        let (a, b) = (
-                            f64::from(mono_at(next + i)),
-                            f64::from(mono_at(ideal + shift + i)),
-                        );
+                    for (a, b) in before(next).iter().zip(before(ideal + shift)) {
+                        let (a, b) = (f64::from(*a), f64::from(*b));
                         dot += a * b;
                         energy += b * b;
                     }
