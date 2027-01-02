@@ -121,6 +121,24 @@ pub(crate) fn hexagons(cfa: &Cfa) -> Option<Hexagons> {
     Some((hex, solitary))
 }
 
+/// The filter's 6 × 6 tile laid out, so that a photosite's colour is two
+/// remainders by a constant, not [`Cfa::colour`]'s divisions.
+#[derive(Clone, Copy)]
+struct Colours([[u8; 6]; 6]);
+
+impl Colours {
+    fn new(cfa: &Cfa) -> Self {
+        Colours(std::array::from_fn(|row| {
+            std::array::from_fn(|col| cfa.colour(row, col) as u8)
+        }))
+    }
+
+    #[inline]
+    fn of(&self, row: usize, col: usize) -> usize {
+        usize::from(self.0[row % 6][col % 6])
+    }
+}
+
 /// The mosaic as dcraw's four-channel image holds it before the tiles run:
 /// a photosite's own channel is its value; a red or blue photosite's green
 /// channel is its hexagon's smallest green and its fourth channel the
@@ -131,14 +149,14 @@ struct Image<'a> {
     width: usize,
     /// The frame row the buffers' first row is.
     top: usize,
-    cfa: &'a Cfa,
+    colours: Colours,
 }
 
 impl Image<'_> {
     #[inline]
     fn chan(&self, row: usize, col: usize, ch: usize) -> f32 {
         let i = (row - self.top) * self.width + col;
-        let own = self.cfa.colour(row, col);
+        let own = self.colours.of(row, col);
         if ch == own {
             self.mosaic[i]
         } else if own != 1 && ch == 1 {
@@ -287,6 +305,7 @@ pub(crate) fn markesteijn_rows(
     }
 
     // ── step 1: each red and blue photosite's green bounds ──────────────────
+    let colours = Colours::new(cfa);
     let mut bounds = vec![[0f32; 2]; width * held];
     par::for_each_run_min(
         &mut bounds,
@@ -301,7 +320,7 @@ pub(crate) fn markesteijn_rows(
                     continue;
                 }
                 for (col, b) in line.iter_mut().enumerate().take(width - 2).skip(2) {
-                    if cfa.colour(row, col) == 1 {
+                    if colours.of(row, col) == 1 {
                         continue;
                     }
                     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -324,7 +343,7 @@ pub(crate) fn markesteijn_rows(
         bounds: &bounds,
         width,
         top,
-        cfa,
+        colours,
     };
     let tiles: Vec<(usize, usize)> = tile_rows(height)
         .into_iter()
@@ -452,7 +471,7 @@ fn tile(
     b: &mut Buffers,
 ) -> Block {
     let width = image.width;
-    let cfa = image.cfa;
+    let colours = image.colours;
     let ts = TS as isize;
     let mrow = (top + TS).min(height - 3);
     let mcol = (left + TS).min(width - 3);
@@ -482,7 +501,7 @@ fn tile(
     // ── step 2: green along both axes and both diagonals ─────────────────────
     for row in top..mrow {
         for col in left..mcol {
-            let f = cfa.colour(row, col);
+            let f = colours.of(row, col);
             if f == 1 {
                 continue;
             }
@@ -509,7 +528,7 @@ fn tile(
     for row in (first(top, sgrow)..mrow - 2).step_by(3) {
         for col in (first(left, sgcol)..mcol - 2).step_by(3) {
             let base = idx(row, col) as isize;
-            let mut h = cfa.colour(row, col + 1);
+            let mut h = colours.of(row, col + 1);
             let mut diff = [0f32; 6];
             let mut colour = [[0f32; 6]; 3];
             let mut buffer = 0usize;
@@ -545,7 +564,7 @@ fn tile(
     // ── step 3b: blue at red photosites and red at blue ──────────────────────
     for row in top + 3..mrow - 3 {
         for col in left + 3..mcol - 3 {
-            let f = 2 - cfa.colour(row, col);
+            let f = 2 - colours.of(row, col);
             if f == 1 {
                 continue;
             }
@@ -678,7 +697,7 @@ fn tile(
                 }
             }
             let (frow, fcol) = (row + top, col + left);
-            let own = cfa.colour(frow, fcol);
+            let own = colours.of(frow, fcol);
             for (c, v) in avg.iter().enumerate() {
                 samples.push(if c == own {
                     image.chan(frow, fcol, own)
@@ -713,6 +732,11 @@ mod tests {
                 for (dr, dc) in [(1, 0), (0, 1), (5, 0), (0, 5)] {
                     assert_ne!(shifted.colour(sr + dr, sc + dc), 1, "{x},{y}");
                 }
+                // The tile laid out answers as the filter does.
+                let colours = Colours::new(&shifted);
+                assert!(
+                    (0..13).all(|r| (0..13).all(|c| colours.of(r, c) == shifted.colour(r, c)))
+                );
             }
         }
     }

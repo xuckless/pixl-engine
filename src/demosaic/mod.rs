@@ -220,7 +220,9 @@ pub(crate) fn demosaic(
 /// [`demosaic`] of a frame `height` tall, for its rows `rows` only, from
 /// `mosaic` holding frame rows `top..` (with `cfa` anchored at the frame's
 /// first row): what the whole frame's demosaic gives those rows, bit for
-/// bit, as `rows.len() × width × 3` samples. `mosaic` must hold the rows the
+/// bit. Returns `width × 3` samples a row and the frame rows they are, which
+/// hold `rows` (PPG and AHD hand out every row they were given, so nothing is
+/// copied out; only `rows` are the whole frame's). `mosaic` must hold the rows the
 /// demosaic reads: [`Bayer::reach`] beyond `rows` for a Bayer sensor; for
 /// X-Trans every row of the tiles that write `rows` ([`xtrans_tile_rows`])
 /// and 8 more.
@@ -236,7 +238,7 @@ pub(crate) fn demosaic_rows(
     rows: std::ops::Range<usize>,
     threads: usize,
     cancel: Cancel,
-) -> Result<Vec<f32>, PixlError> {
+) -> Result<(Vec<f32>, std::ops::Range<usize>), PixlError> {
     let held = mosaic.len() / width.max(1);
     match cfa.layout() {
         Some(Layout::XTrans) => markesteijn::markesteijn_rows(
@@ -246,10 +248,11 @@ pub(crate) fn demosaic_rows(
             height,
             cfa,
             camera_to_xyz,
-            rows,
+            rows.clone(),
             threads,
             cancel,
-        ),
+        )
+        .map(|rgb| (rgb, rows)),
         _ => {
             // PPG and AHD read only the mosaic within their reach, so the
             // held rows demosaiced as a frame of their own give these rows
@@ -265,7 +268,7 @@ pub(crate) fn demosaic_rows(
                 threads,
                 cancel,
             )?;
-            Ok(rgb[3 * width * (rows.start - top)..3 * width * (rows.end - top)].to_vec())
+            Ok((rgb, top..top + held))
         }
     }
 }

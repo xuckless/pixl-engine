@@ -46,6 +46,14 @@ repaired mosaic too. A scene develop is decided whole before a photosite is
 read (`raw_scene::decide`), once for the CPU and the GPU
 ([graph.md](graph.md), "RAW").
 
+The CPU's mosaic loops walk rows by the filter's phase (2027-01-02), and the
+samples are the same to the bit (each held to its plain form by a test): the
+repair lists same-colour offsets once per phase of the tile, stops a photosite
+at the first neighbour within the deviation and keeps only the replacements
+(no copy of the mosaic); scaling, white balance and the opposed inpaint read
+levels, gains and colours from rows laid out beside the mosaic; PPG works out
+every column of a row's interior and selects by phase.
+
 **Half size** (`RawResolution`, on Develop and Scene, no default): `Full`, or
 `Cell` — one pixel per cell of the filter array, each colour the mean of its
 photosites, no demosaic. The cell is the smallest square dividing the tile in
