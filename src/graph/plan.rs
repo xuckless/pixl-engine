@@ -2601,6 +2601,17 @@ impl<'r> Run<'r> {
                                         };
                                         // A source brings its picture at its own size.
                                         let own = brought[n].or(ext[n]);
+                                        // A fill's or a stroke's key as a
+                                        // leaf's words are filed under it.
+                                        let path = matches!(
+                                            self.kind(i),
+                                            NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
+                                        )
+                                        .then(|| {
+                                            reads(n, &|k| keys[k], &mut read);
+                                            let (s, full) = (&stood[n], Rational::raw(1, 1));
+                                            key_on(s.device_id, i, s, &read, None, full, None)
+                                        });
                                         let gcx = GpuCx {
                                             plan: plan_cx(i.at.1, &inputs, own, req),
                                             field: &field,
@@ -2622,6 +2633,7 @@ impl<'r> Run<'r> {
                                                 })
                                             })),
                                             cache: req.cache.as_ref(),
+                                            own: path,
                                         };
                                         let kind = self.kind(i);
                                         if leaf[n] {
