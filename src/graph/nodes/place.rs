@@ -430,9 +430,7 @@ mod tests {
         let rgb = (0..src.pixels() * 3)
             .map(|i| (i % 251) as f32 / 251.0)
             .collect();
-        let alpha = (0..src.pixels())
-            .map(|i| (i % 7) as f32 / 6.0)
-            .collect();
+        let alpha = (0..src.pixels()).map(|i| (i % 7) as f32 / 6.0).collect();
         let img = Arc::new(ImageValue::new(
             src,
             3,

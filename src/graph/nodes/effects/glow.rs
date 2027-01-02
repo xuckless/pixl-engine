@@ -63,12 +63,18 @@ impl FrameEffect for Glow {
         let r = src.rect;
         let (pixels, _) = src.px.as_chunks::<4>();
         let mut rgb = vec![0f32; pixels.len() * 3];
-        par::for_each_run_min(&mut rgb, 3, par::MIN_UNITS_PER_RUN, &cx.threads, |first, run| {
-            let (run, _) = run.as_chunks_mut::<3>();
-            for (o, p) in run.iter_mut().zip(&pixels[first..]) {
-                o.copy_from_slice(&p[..3]);
-            }
-        });
+        par::for_each_run_min(
+            &mut rgb,
+            3,
+            par::MIN_UNITS_PER_RUN,
+            &cx.threads,
+            |first, run| {
+                let (run, _) = run.as_chunks_mut::<3>();
+                for (o, p) in run.iter_mut().zip(&pixels[first..]) {
+                    o.copy_from_slice(&p[..3]);
+                }
+            },
+        );
         let blur = blurred(
             &rgb,
             3,

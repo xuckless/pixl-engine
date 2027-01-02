@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         GpuTarget, Graph, Placement, RenderRequest, RenderSpan, Resources, Value, render,
     };
     use pixl_engine::wgpu;
-    use pixl_engine::{GpuSession, GpuTexture, Rational, Threads, TextureSignal, Time};
+    use pixl_engine::{GpuSession, GpuTexture, Rational, TextureSignal, Threads, Time};
     use std::sync::Arc;
 
     const WIDTH: u32 = 640;
@@ -65,9 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }},
             })
         };
-        let input = |port: &str, from: u32| {
-            serde_json::json!({"port": port, "from": format!("{from:032x}")})
-        };
+        let input = |port: &str, from: u32| serde_json::json!({"port": port, "from": format!("{from:032x}")});
         serde_json::from_value(serde_json::json!({
             "nodes": [
                 solid(1, [0, 0, i64::from(WIDTH), i64::from(HEIGHT)], [0.05, 0.05, 0.06]),

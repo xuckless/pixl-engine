@@ -1038,6 +1038,7 @@ dependencies = [
 name = "pixl-engine"
 version = "0.23.0"
 dependencies = [
+ "ash",
  "brotli-decompressor",
  "bytemuck",
  "colorfit",

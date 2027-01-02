@@ -276,7 +276,11 @@ fn edge_mask(src: &[f32], dst: &mut [f32], w: usize, h: usize, lo: f32, hi: f32,
             for (x, o) in out.iter_mut().enumerate() {
                 // Only the two end columns have a tap to mirror.
                 let xl = if x > 0 { x - 1 } else { reflect(-1, w) };
-                let xr = if x + 1 < w { x + 1 } else { reflect(w as isize, w) };
+                let xr = if x + 1 < w {
+                    x + 1
+                } else {
+                    reflect(w as isize, w)
+                };
                 let (left, right) = (row[xl], row[xr]);
                 let gx = 0.5 * (right - left);
                 let gy = 0.5 * (down[x] - up[x]);
@@ -3000,10 +3004,7 @@ mod tests {
         let (guide, p) = (random_plane(w, h, 5), random_plane(w, h, 6));
         let one = centred_coefficients(&guide, &p, w, h, 3, 1e-3, 1);
         let many = centred_coefficients(&guide, &p, w, h, 3, 1e-3, 3);
-        assert_eq!(
-            (bits(&one.0), bits(&one.1)),
-            (bits(&many.0), bits(&many.1))
-        );
+        assert_eq!((bits(&one.0), bits(&one.1)), (bits(&many.0), bits(&many.1)));
     }
 
     #[test]

@@ -187,10 +187,9 @@ impl GpuSession {
 
         let started = std::time::Instant::now();
         // SAFETY: the caller's promise: a live `MTLDevice`.
-        let device = unsafe {
-            Retained::retain(device.cast::<ProtocolObject<dyn MTLDevice>>().as_ptr())
-        }
-        .ok_or_else(|| PixlError::invalid("device", "is null"))?;
+        let device =
+            unsafe { Retained::retain(device.cast::<ProtocolObject<dyn MTLDevice>>().as_ptr()) }
+                .ok_or_else(|| PixlError::invalid("device", "is null"))?;
         // SAFETY: the caller's promise: a live `MTLCommandQueue`.
         let queue = unsafe {
             Retained::retain(queue.cast::<ProtocolObject<dyn MTLCommandQueue>>().as_ptr())
@@ -225,13 +224,7 @@ impl GpuSession {
             }
         };
         // SAFETY: made just above from this adapter's device.
-        unsafe {
-            wrapped(
-                (super::GpuBackend::Metal, started),
-                &adapter,
-                open,
-            )
-        }
+        unsafe { wrapped((super::GpuBackend::Metal, started), &adapter, open) }
     }
 }
 
@@ -331,7 +324,9 @@ impl GpuSession {
         }
         let has = |name: &&CStr| host.device_extensions.iter().any(|have| have == name);
         // All wgpu would enable where the driver has it.
-        let known = exposed.adapter.required_device_extensions(wgpu::Features::empty());
+        let known = exposed
+            .adapter
+            .required_device_extensions(wgpu::Features::empty());
         let missing: Vec<String> = known
             .iter()
             .filter(|name| !has(name) && !SPARE.contains(name))
@@ -345,12 +340,8 @@ impl GpuSession {
         }
         let enabled: Vec<&'static CStr> = known.into_iter().filter(has).collect();
         // SAFETY: the caller's promise: a live device of `physical`.
-        let device = unsafe {
-            ash::Device::load(
-                raw.fp_v1_0(),
-                vk::Device::from_raw(handle(host.device)),
-            )
-        };
+        let device =
+            unsafe { ash::Device::load(raw.fp_v1_0(), vk::Device::from_raw(handle(host.device))) };
         // SAFETY: the caller's promise of the device, its extensions, features
         // and queue, checked above where Vulkan can be asked; the callback
         // keeps wgpu from destroying the host's device.
@@ -379,13 +370,7 @@ impl GpuSession {
             whole.create_adapter_from_hal(exposed)
         };
         // SAFETY: made above from this adapter's device.
-        unsafe {
-            wrapped(
-                (super::GpuBackend::Vulkan, started),
-                &adapter,
-                open,
-            )
-        }
+        unsafe { wrapped((super::GpuBackend::Vulkan, started), &adapter, open) }
     }
 }
 

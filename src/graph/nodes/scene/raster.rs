@@ -355,11 +355,7 @@ fn grow([low, high]: [V3; 2], [a, b]: [V3; 2]) -> [V3; 2] {
 
 /// The box round `positions`, each where `at` puts it, `[low, high]`, on
 /// `threads`.
-fn extent(
-    positions: &[[f32; 3]],
-    at: impl Fn(V3) -> V3 + Sync,
-    threads: &par::Threads,
-) -> [V3; 2] {
+fn extent(positions: &[[f32; 3]], at: impl Fn(V3) -> V3 + Sync, threads: &par::Threads) -> [V3; 2] {
     let count = positions.len();
     par::map_ranges_min(count, par::MIN_UNITS_PER_RUN, threads, |first, n| {
         positions[first..first + n].iter().fold(NOWHERE, |held, p| {

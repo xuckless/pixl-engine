@@ -263,11 +263,7 @@ impl Op for Composite {
                     let y = (k as u64 / u64::from(out.width)) as i64;
                     let at = (out.y + y - frame.y) as u64 * u64::from(frame.width);
                     let at = at + (out.x + x - frame.x) as u64;
-                    if dissolve_fraction(at) < w {
-                        1.0
-                    } else {
-                        0.0
-                    }
+                    if dissolve_fraction(at) < w { 1.0 } else { 0.0 }
                 }
                 _ => w,
             }

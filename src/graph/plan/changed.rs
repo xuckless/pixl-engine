@@ -54,13 +54,19 @@ impl<'r> Side<'r> {
         let targets: Vec<_> = found.iter().flatten().copied().collect();
         let of = run.extents(&targets)?;
         let mut wanted = of.wanted.iter().copied();
-        let outputs = found.iter().map(|f| f.and_then(|_| wanted.next())).collect();
+        let outputs = found
+            .iter()
+            .map(|f| f.and_then(|_| wanted.next()))
+            .collect();
 
         let mut outside: Vec<Vec<u8>> = Vec::with_capacity(run.insts.len());
         let mut keys: Vec<Option<NodeKey>> = Vec::with_capacity(run.insts.len());
         for i in &run.insts {
             let named = seen.outside(&run.g.written[i.node].names, &req.resources);
-            let pinned = req.cache.as_ref().is_some_and(|c| c.pinned(i.at.0).is_some());
+            let pinned = req
+                .cache
+                .as_ref()
+                .is_some_and(|c| c.pinned(i.at.0).is_some());
             let read: Option<Vec<(usize, NodeKey)>> = i
                 .srcs
                 .iter()
@@ -119,11 +125,7 @@ impl<'r> Side<'r> {
     /// Where the composite at `n` can differ from what lies under it: where
     /// its layer, and its mask if it has one, both mark.
     fn laid(&self, n: usize) -> Rect {
-        let on = |port| {
-            self.on(n, port)
-                .map(|m| self.bound[m])
-                .reduce(Rect::union)
-        };
+        let on = |port| self.on(n, port).map(|m| self.bound[m]).reduce(Rect::union);
         let over = on(composite::OVER).unwrap_or(NOTHING);
         on(composite::MASK).map_or(over, |mask| over.intersect(mask))
     }
@@ -133,8 +135,7 @@ impl<'r> Side<'r> {
     fn under(&self, n: usize) -> Option<usize> {
         let i = &self.of.order[n];
         let lays = i.op.ink() == Some(Ink::Laid) && self.key(n).is_some();
-        lays.then(|| self.on(n, composite::UNDER).next())
-            .flatten()
+        lays.then(|| self.on(n, composite::UNDER).next()).flatten()
     }
 }
 
@@ -546,8 +547,8 @@ mod tests {
                 }
             }
             let one = Rational::raw(1, 1);
-            let rect = changed_rect(&request(&drawing, one), &request(&after, one))
-                .expect("two drawings");
+            let rect =
+                changed_rect(&request(&drawing, one), &request(&after, one)).expect("two drawings");
             let (old, new) = (shown(&drawing), shown(&after));
             for (i, (a, b)) in old.iter().zip(&new).enumerate() {
                 let at = Rect::new(i as i64 % 64, i as i64 / 64, 1, 1);
@@ -559,7 +560,10 @@ mod tests {
             parts += usize::from(rect.pixels() < CANVAS.pixels() / 2);
             drawing = after;
         }
-        assert!(parts > edits / 2, "{parts} of {edits} under half the canvas");
+        assert!(
+            parts > edits / 2,
+            "{parts} of {edits} under half the canvas"
+        );
     }
 
     /// Nothing changed is nothing to draw; another scale is everything.

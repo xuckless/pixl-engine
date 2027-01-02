@@ -17,8 +17,8 @@ use super::pipelines::{Layouts, Pipelines, Runs};
 use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
 use super::texture::GpuTexel;
 use super::{
-    COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSession, GpuSpec,
-    Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
+    COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSession, GpuSpec, Graded,
+    Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
 };
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;

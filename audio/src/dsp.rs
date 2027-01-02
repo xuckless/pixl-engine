@@ -326,9 +326,7 @@ impl EnvelopeState {
                     self.stage = Stage::Decay;
                 }
             }
-            Stage::Decay => {
-                self.level = flushed(self.level + e.decay * (e.sustain - self.level))
-            }
+            Stage::Decay => self.level = flushed(self.level + e.decay * (e.sustain - self.level)),
             Stage::Release => {
                 self.level -= e.release * self.level;
                 // −100 dB: silent.

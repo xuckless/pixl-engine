@@ -668,8 +668,7 @@ pub unsafe extern "C" fn pixl_gpu_from_metal(
     queue: *mut c_void,
 ) -> *mut PixlReply {
     let made = || -> Result<Reply, PixlError> {
-        let device =
-            NonNull::new(device).ok_or_else(|| PixlError::invalid("device", "is null"))?;
+        let device = NonNull::new(device).ok_or_else(|| PixlError::invalid("device", "is null"))?;
         let queue = NonNull::new(queue).ok_or_else(|| PixlError::invalid("queue", "is null"))?;
         // SAFETY: the caller's promise is this function's own.
         Ok(session_reply(unsafe {

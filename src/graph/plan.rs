@@ -1332,11 +1332,7 @@ impl<'r> Run<'r> {
     /// Forward over `of`'s instances: where each picture can be anything but
     /// clear (`Op::ink`), and whether a part of it is the whole's, cut, all the
     /// way down.
-    fn marks(
-        &self,
-        of: &Extents<'r>,
-        known: &Rows<PlanIn<'_>>,
-    ) -> (Vec<Option<Rect>>, Vec<bool>) {
+    fn marks(&self, of: &Extents<'r>, known: &Rows<PlanIn<'_>>) -> (Vec<Option<Rect>>, Vec<bool>) {
         let Extents {
             order, places, ext, ..
         } = of;

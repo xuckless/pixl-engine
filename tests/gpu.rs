@@ -9043,12 +9043,9 @@ fn a_display_write_is_premultiplied_and_lies_at_its_place() {
         }),
         &[],
     );
-    let report = pixl_engine::graph::render(request_at(
-        graph(vec![grey], 1),
-        Placement::Cpu,
-        Time::ZERO,
-    ))
-    .expect("render");
+    let report =
+        pixl_engine::graph::render(request_at(graph(vec![grey], 1), Placement::Cpu, Time::ZERO))
+            .expect("render");
     let Value::Image(image) = &report.outputs[0].1 else {
         panic!("a solid is a picture");
     };
