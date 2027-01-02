@@ -745,6 +745,8 @@ pub struct SceneNode {
     pub world: [f64; 16],
     /// What is there.
     pub content: SceneContent,
+    /// What it throws on the shadow maps, and whether shadows fall on it.
+    pub shadow: crate::graph::nodes::scene::scene_shadow::ShadowRole,
 }
 
 /// What a scene node holds.

@@ -4,12 +4,15 @@
 //! is in the frame `(x, −y, z)` of the path's pixels, front at `z = 0`
 //! facing +Z, back at `z = −depth`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::extrude::{Bevel, Sides, extrude};
+use super::flatness::at_flatness;
 use super::{MaterialSpec, one_node, placement, texture_ports};
+use crate::document::VectorPath;
 use crate::error::PixlError;
 use crate::graph::value::SceneContent;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
@@ -28,6 +31,10 @@ pub struct SceneExtrude {
     pub sides: Sides,
     /// What the solid's surface is made of.
     pub material: MaterialSpec,
+    /// The most, in the path's pixels, a chord of the solid's outline lies off
+    /// its curve, above 0. `None` cuts the outline as a fill of the path does
+    /// (chords of about two pixels).
+    pub flatness: Option<f64>,
 }
 
 const GEOMETRY: usize = 0;
@@ -55,6 +62,9 @@ impl Op for SceneExtrude {
         }
         self.bevel.validate(self.depth)?;
         self.sides.validate()?;
+        if self.flatness.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+            return Err(PixlError::invalid("flatness", "must be finite and above 0"));
+        }
         self.material.validate("material")
     }
 
@@ -70,8 +80,12 @@ impl Op for SceneExtrude {
         let Some(Value::Geometry(path)) = inputs.one(GEOMETRY) else {
             return Err(PixlError::invariant(&cx.field, "no geometry"));
         };
+        let path: Cow<VectorPath> = match self.flatness {
+            Some(t) => Cow::Owned(at_flatness(path, t, &format!("{}.flatness", cx.field))?),
+            None => Cow::Borrowed(path),
+        };
         let mesh = extrude(
-            path,
+            &path,
             self.depth,
             &self.bevel,
             &self.sides,

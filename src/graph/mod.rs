@@ -942,6 +942,7 @@ node_kinds! {
     SceneEnvironment(nodes::scene::scene_environment::SceneEnvironment),
     SceneMerge(nodes::scene::scene_merge::SceneMerge),
     SceneTransform(nodes::scene::scene_transform::SceneTransform),
+    SceneShadow(nodes::scene::scene_shadow::SceneShadow),
     SceneRender(nodes::scene::scene_render::SceneRender) => crate::gpu::scene::scene_render,
     SceneDepth(nodes::scene::scene_depth::SceneDepth) => crate::gpu::scene::scene_depth,
     SceneDeep(nodes::deep::scene_deep::SceneDeep),

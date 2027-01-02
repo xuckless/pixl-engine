@@ -55,6 +55,7 @@ impl Op for SceneMerge {
             out.materials.extend(s.materials.iter().cloned());
             out.nodes.extend(s.nodes.iter().map(|n| SceneNode {
                 world: n.world,
+                shadow: n.shadow,
                 content: match &n.content {
                     SceneContent::Mesh { geometry, material } => SceneContent::Mesh {
                         geometry: geometry.clone(),
