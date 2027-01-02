@@ -449,12 +449,31 @@ where
         return (out, None);
     }
     let n = out_w as usize * out_h as usize;
-    let mut colour = Vec::with_capacity(n * ch);
-    let mut alpha = Vec::with_capacity(n);
-    for px in out.chunks_exact(unit) {
-        colour.extend_from_slice(&px[..ch]);
-        alpha.push(px[ch]);
-    }
+    let mut colour = vec![0f32; n * ch];
+    par::for_each_run_min(
+        &mut colour,
+        ch,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            let from = out[first * unit..].chunks_exact(unit);
+            for (px, both) in run.chunks_exact_mut(ch).zip(from) {
+                px.copy_from_slice(&both[..ch]);
+            }
+        },
+    );
+    let mut alpha = vec![0f32; n];
+    par::for_each_run_min(
+        &mut alpha,
+        1,
+        par::MIN_UNITS_PER_RUN,
+        threads,
+        |first, run| {
+            for (a, both) in run.iter_mut().zip(out[first * unit..].chunks_exact(unit)) {
+                *a = both[ch];
+            }
+        },
+    );
     (colour, Some(alpha))
 }
 

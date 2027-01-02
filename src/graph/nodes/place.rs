@@ -27,6 +27,7 @@ use crate::graph::{
     Arity, EvalCx, ImageValue, Ink, Inputs, Op, Pixels, PlanCx, PortSpec, Reach, Rect, Value,
     ValueType,
 };
+use crate::par;
 use crate::request::Resampler;
 use crate::time::Rational;
 use crate::warp::{self, Sample, WarpSource};
@@ -132,8 +133,18 @@ impl PlaneMap {
             .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
         let (depth, (near, far)) = (self.depth, self.clip);
         let far_point = ((-1e9, -1e9), (1.0, 1.0));
+        // An affine map minifies alike everywhere. Where that is not at all,
+        // the sampler widens nothing (with room for each pixel's rounding
+        // under its 1 + 10⁻⁶), so the picture's one scale serves.
+        let unit = source_at(&inv, 0.0, 0.0)
+            .map(|s| s.1)
+            .filter(|s| inv[6] == 0.0 && inv[7] == 0.0 && s.0.max(s.1) <= 1.0 + 0.5e-6);
         warp_image(img, out, resampler, threads, move |x, y| {
-            match source_at(&inv, x, y) {
+            let at = match unit {
+                Some(scale) => apply(&inv, x, y).map(|p| (p, scale)),
+                None => source_at(&inv, x, y),
+            };
+            match at {
                 Some(s) => {
                     let d = depth[0] * s.0.0 + depth[1] * s.0.1 + depth[2];
                     if (near..=far).contains(&d) {
@@ -229,16 +240,40 @@ pub(crate) fn warp_image(
         Some(a) => Some(a.cpu()?),
         None => None,
     };
-    for y in 0..r.height as usize {
-        for x in 0..r.width as usize {
-            let (s, d) = (y * r.width as usize + x, (y + 1) * w + x + 1);
-            let av = a.map_or(1.0, |a| a[s]);
-            alpha[d] = av;
-            for c in 0..ch {
-                colour[d * ch + c] = rgb[s * ch + c] * av;
+    // The rows inside the border, each written inside it.
+    let (inner_w, inner_h) = (r.width as usize, r.height as usize);
+    par::for_each_run_min(
+        &mut colour,
+        w * ch,
+        par::min_rows(w),
+        threads,
+        |first, run| {
+            for (k, row) in run.chunks_exact_mut(w * ch).enumerate() {
+                let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
+                    continue;
+                };
+                for x in 0..inner_w {
+                    let (s, d) = (y * inner_w + x, x + 1);
+                    let av = a.map_or(1.0, |a| a[s]);
+                    for c in 0..ch {
+                        row[d * ch + c] = rgb[s * ch + c] * av;
+                    }
+                }
+            }
+        },
+    );
+    par::for_each_run_min(&mut alpha, w, par::min_rows(w), threads, |first, run| {
+        for (k, row) in run.chunks_exact_mut(w).enumerate() {
+            let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
+                continue;
+            };
+            let inner = &mut row[1..=inner_w];
+            match a {
+                Some(a) => inner.copy_from_slice(&a[y * inner_w..(y + 1) * inner_w]),
+                None => inner.fill(1.0),
             }
         }
-    }
+    });
     let source = WarpSource {
         colour: &colour,
         alpha: Some(&alpha),
@@ -373,5 +408,64 @@ impl Op for Place {
             self.resampler,
             &cx.threads,
         )?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{ColourState, Referred};
+    use crate::par::Threads;
+
+    /// A turned and moved picture, placed on several threads, is bit for bit
+    /// what each pixel's own source point and scale give on one.
+    #[test]
+    fn a_turned_place_is_every_pixels_own_map() {
+        let colour = ColourState {
+            headroom_nits: None,
+            referred: Referred::Display,
+            unbounded: false,
+        };
+        let src = Rect::new(2, -3, 180, 140);
+        let rgb = (0..src.pixels() * 3)
+            .map(|i| (i % 251) as f32 / 251.0)
+            .collect();
+        let alpha = (0..src.pixels())
+            .map(|i| (i % 7) as f32 / 6.0)
+            .collect();
+        let img = Arc::new(ImageValue::new(
+            src,
+            3,
+            Pixels::Cpu(rgb),
+            Some(Pixels::Cpu(alpha)),
+            colour,
+        ));
+        let (sin, cos) = 0.3f64.sin_cos();
+        let mut model = IDENTITY;
+        (model[0], model[1], model[4], model[5]) = (cos, sin, -sin, cos);
+        (model[12], model[13]) = (40.25, 7.5);
+        let map = PlaneMap::canvas(&model);
+        let out = map.extent(src).unwrap();
+        let placed = map
+            .place(&img, out, Resampler::Lanczos3, &Threads::Scoped(7))
+            .unwrap();
+        let inv = inv3(&map.h).unwrap();
+        let plain = warp_image(
+            &img,
+            out,
+            Resampler::Lanczos3,
+            &Threads::Scoped(1),
+            |x, y| source_at(&inv, x, y).unwrap(),
+        )
+        .unwrap();
+        let bits = |p: &Pixels| -> Vec<u32> {
+            let samples = p.cpu().unwrap().iter();
+            samples.map(|v| v.to_bits()).collect()
+        };
+        assert_eq!(bits(&placed.rgb), bits(&plain.rgb));
+        assert_eq!(
+            bits(placed.alpha.as_ref().unwrap()),
+            bits(plain.alpha.as_ref().unwrap())
+        );
     }
 }
