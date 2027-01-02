@@ -272,6 +272,8 @@ struct Keyed {
     rect: Option<Rect>,
     inked: Option<usize>,
     key: NodeKey,
+    /// Made naming nothing outside its payload.
+    bare: bool,
 }
 
 /// An instance resolved as far as its edges, until what they read is built.
@@ -1672,6 +1674,7 @@ impl<'r> Run<'r> {
             places,
             ext,
             brought,
+            same,
             outside,
             pins,
             ..
@@ -1882,7 +1885,9 @@ impl<'r> Run<'r> {
         // key: its key but for its rectangle and its inputs' (their still
         // keys), a pinned one's being its pin's. A pan or a dab leaves it.
         // What the last render had of node `n`, where its facts are from there
-        // and its place, device and time say the same of it.
+        // and its place, device and time say the same of it. One that names
+        // something outside its payload names what it did where the plan found
+        // it the same (`Extents::same`).
         let had: Vec<Option<&Keyed>> = (0..len)
             .map(|n| {
                 let Stop::Stood(_, Some(k)) = before_run.as_ref()?.stops.get(ids[n])? else {
@@ -1891,7 +1896,7 @@ impl<'r> Run<'r> {
                 let s = &stood[n];
                 let same = self.stood[ids[n]]
                     && s.pinned.is_none()
-                    && s.outside.is_empty()
+                    && (same[n] || k.bare && s.outside.is_empty())
                     && (s.varies, s.scales, s.device_id) == (k.varies, k.scales, k.device_id);
                 same.then_some(k)
             })
@@ -2083,23 +2088,19 @@ impl<'r> Run<'r> {
                     let full = Rational::raw(1, 1);
                     key_on(device, i, s, &read, Some(all), full, None)
                 });
-            // Not where something past the graph is in them: a pin, or what
-            // the payload names.
-            if let Some(&still) = stills.get(n)
-                && whole[n].is_none()
-                && s.pinned.is_none()
-                && s.outside.is_empty()
-            {
-                self.keyed[ids[n]] = Some(Keyed {
-                    varies: s.varies,
-                    scales: s.scales,
-                    device_id: s.device_id,
-                    still,
-                    rect: rect[n],
-                    inked,
-                    key,
-                });
-            }
+            // Not where a pin is in them, nor a key made whole.
+            let kept_of = stills.get(n).copied();
+            let kept_of = kept_of.filter(|_| whole[n].is_none() && s.pinned.is_none());
+            self.keyed[ids[n]] = kept_of.map(|still| Keyed {
+                varies: s.varies,
+                scales: s.scales,
+                device_id: s.device_id,
+                still,
+                rect: rect[n],
+                inked,
+                key,
+                bare: s.outside.is_empty(),
+            });
             keys.push(key);
             full_keys.push(full);
         }
