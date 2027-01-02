@@ -273,6 +273,18 @@ pub struct NodeReport {
     pub parity: crate::gpu::spec::ParityClass,
 }
 
+/// What a render of a `roi` says of its own exactness.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RegionReport {
+    /// The nodes the outputs stand on that measure what they see
+    /// (`Op::exact`), in evaluation order, each once: one served from the
+    /// cache, or lying under one that was, included; one under a pinned value,
+    /// or hidden under an opaque picture, not. Empty: the region is the full
+    /// render, cut. A node of an inlined group is named by the id it was
+    /// given there, as in `RenderReport::nodes`.
+    pub inexact: Vec<Uid>,
+}
+
 /// What a render made and how.
 #[derive(Debug)]
 pub struct RenderReport {
@@ -284,6 +296,8 @@ pub struct RenderReport {
     pub checks: Vec<CheckReport>,
     /// Every move of a value between the CPU and the device, in order.
     pub transfers: Vec<crate::gpu::exec::Transfer>,
+    /// Given exactly when the request stated a `roi`.
+    pub region: Option<RegionReport>,
 }
 
 /// `graph` with every `Subgraph` a device render reaches made its inner nodes
@@ -381,12 +395,13 @@ pub fn render(request: RenderRequest) -> Result<RenderReport, PixlError> {
     if let Some(c) = cache {
         c.leave(run.trail(&targets));
     }
-    let (nodes, checks, transfers) = run.finish();
+    let (nodes, checks, transfers, region) = run.finish();
     Ok(RenderReport {
         outputs: request.outputs.iter().cloned().zip(done).collect(),
         nodes,
         checks,
         transfers,
+        region,
     })
 }
 

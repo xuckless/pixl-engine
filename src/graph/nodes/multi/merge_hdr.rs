@@ -44,6 +44,24 @@ pub struct MergeHdr {
     pub headroom_nits: f32,
 }
 
+/// The frames as [`merge_linear`] reads them: colour, and one geometry.
+pub(super) fn merge_views<'a>(
+    images: &[&'a Arc<ImageValue>],
+    rect: Rect,
+) -> Result<Vec<(&'a [f32], u32, u32)>, PixlError> {
+    same_rect(images, rect, "frames")?;
+    if let Some(k) = images.iter().position(|i| i.channels != 3) {
+        return Err(PixlError::invalid(
+            &format!("frames[{k}]"),
+            "a grey picture cannot be merged — this node needs colour",
+        ));
+    }
+    images
+        .iter()
+        .map(|i| Ok((i.rgb.cpu()?, i.rect.width, i.rect.height)))
+        .collect()
+}
+
 impl Op for MergeHdr {
     fn ports(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("frames", ValueType::Image, Arity::Variadic)]
@@ -103,17 +121,7 @@ impl Op for MergeHdr {
         let (Some(first), Some(rect)) = (images.first(), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no frames"));
         };
-        same_rect(&images, first.rect, "frames")?;
-        if let Some(k) = images.iter().position(|i| i.channels != 3) {
-            return Err(PixlError::invalid(
-                &format!("frames[{k}]"),
-                "a grey picture cannot be merged — this node needs colour",
-            ));
-        }
-        let views = images
-            .iter()
-            .map(|i| Ok((i.rgb.cpu()?, i.rect.width, i.rect.height)))
-            .collect::<Result<Vec<_>, PixlError>>()?;
+        let views = merge_views(&images, first.rect)?;
         let evs: Vec<f32> = self.frames.iter().map(|f| f.exposure_ev).collect();
         let shifts: Vec<[i32; 2]> = self.frames.iter().map(|f| f.shift_px).collect();
         let merged = merge_linear(

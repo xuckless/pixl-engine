@@ -7,6 +7,7 @@
 
 pub mod align_translation;
 pub mod focus_stack;
+pub mod frame_use;
 pub mod merge_hdr;
 
 use crate::color::pixlrgb;

@@ -41,6 +41,7 @@ const SECTIONS = [
     ['Grading', 'docs/engine/grading.md', 'Every grade op, masks, overlays and sharpening'],
     ['Geometry and retouch', 'docs/engine/geometry.md', 'Lens, upright, framing, clone, heal and fill'],
     ['RAW', 'docs/engine/raw.md', 'From the sensor to colour, and the camera database'],
+    ['Camera colour accuracy', 'docs/engine/camera-colour-accuracy.md', 'What each camera profile measures'],
     ['DNG', 'docs/engine/dng.md', 'The reader, opcode lists and the writers'],
     ['AVIF measured', 'docs/avif/README.md', 'Quality, size and speed tables'],
   ]],

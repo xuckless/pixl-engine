@@ -34,8 +34,8 @@ pub use edit::{Edit, apply_edits};
 pub use kind::Kind;
 pub(crate) use kind::json_strings;
 pub use render::{
-    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
-    RenderRequest, RenderSpan, Resources, render,
+    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RegionReport,
+    RenderReport, RenderRequest, RenderSpan, Resources, render,
 };
 pub use value::{
     AudioValue, CfaPattern, ColourState, Geometry, ImagePlanes, ImageValue, MosaicValue, Pixels,
@@ -855,6 +855,7 @@ node_kinds! {
     AlignTranslation(nodes::multi::align_translation::AlignTranslation),
     MergeHdr(nodes::multi::merge_hdr::MergeHdr) => crate::gpu::frame::merge_hdr,
     FocusStack(nodes::multi::focus_stack::FocusStack) => crate::gpu::frame::focus_stack,
+    FrameUse(nodes::multi::frame_use::FrameUse),
     CmykSeparations(nodes::print::cmyk_separations::CmykSeparations),
     Preflight(nodes::print::preflight::Preflight),
     PlateTrap(nodes::print::plate_trap::PlateTrap),

@@ -234,7 +234,8 @@ pub struct LaidLine {
     /// Index of the box that holds it (0 for a point and a path).
     pub frame: usize,
     /// Bytes of the text on the line (line-break characters excluded
-    /// when they end it).
+    /// when they end it). An empty line's is the empty range at its line
+    /// break.
     pub text: Range<usize>,
     /// Entries of `Laid::placed`, visual order.
     pub placed: Range<usize>,
@@ -887,10 +888,18 @@ pub fn lay_out_flow(
             });
             x += adv[i];
         }
-        let text_start =
+        let ahead =
             s.g.glyphs
                 .get(cursor)
                 .map_or(s.g.text.len(), |x| x.cluster.start);
+        // An empty line begins at its own break, which is after the one before
+        // it; the glyph ahead of it is the next line's.
+        let text_start = if pending_blank > 0 {
+            let own = s.mandatory.partition_point(|&p| p <= ahead) - pending_blank;
+            own.checked_sub(1).map_or(0, |i| s.mandatory[i])
+        } else {
+            ahead
+        };
         let text_end = if vis_end > cursor {
             s.g.glyphs[vis_end - 1].cluster.end
         } else {

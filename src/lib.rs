@@ -203,6 +203,9 @@ pub use ai::{
     ModelEncoding, ModelIdentity, ModelInput, ModelRan, ModelRef, ModelSpace, OnnxModel,
     SessionSpec, TensorElement, TensorLayout, TensorSpec,
 };
+pub use analyze::cull::{
+    FocusReport, LookAlikeReport, MotionBlurReport, MotionEstimate, MotionLength,
+};
 pub use analyze::scopes::{
     ChromaticityReport, ChromaticitySpec, ScopeReport, ScopeSpec, VectorscopeReport,
     VectorscopeSpec, WaveformPlanes, WaveformReport, WaveformSpec,
@@ -279,7 +282,7 @@ pub use mask_measure::{
 };
 pub use master_cache::MasterCacheInfo;
 pub use metadata::{CameraPlanes, Meta};
-pub use multi::AlignReport;
+pub use multi::{AlignReport, FrameShare, FrameUseReport};
 /// The audio runtime and FLAC, whose types `graph::audio` speaks.
 pub use pixl_audio;
 pub use print::{Ink, PlateStats, PreflightReport, PreflightVerdict};

@@ -895,6 +895,8 @@ profile PIXL fitted for its body, from the named version of the database.
 - **Credits**: `data/camera-colour/NOTICE.txt` and rawtoaces-data's Apache-2.0
   text are in every package's THIRD-PARTY-NOTICES.txt. The matrices are
   PIXL's fits.
+- **Per camera**, what each fit measured is in
+  [camera-colour-accuracy.md](camera-colour-accuracy.md).
 
 **What LibRaw is not asked to do, refused by name** (`Unsupported "raw
 decode"`, `raw::sensor::refuse_unsupported_frames`, before any photosite is

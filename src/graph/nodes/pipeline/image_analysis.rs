@@ -1,6 +1,7 @@
 //! `ImageAnalysis`: one of PIXL's measurements and suggestions run on the
 //! graph's image — `segment`, a prompt segmenter's embedding, `faces`,
-//! `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` — its
+//! `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source`, and the
+//! culling measures (`focus`, `motion blur`, `look-alike`) — its
 //! report (or the embedding) the node's `Measurement`. The image is the
 //! frame each call would read off a file once decoded, oriented and
 //! through the lens: whole, at the canvas origin and SDR (refused by
@@ -19,6 +20,7 @@ use super::image_in;
 use crate::ai::segment::Segmenter;
 use crate::ai::session::serving;
 use crate::analysis_frame::LinearFrame;
+use crate::analyze::cull::{self, Luma};
 use crate::error::PixlError;
 use crate::graph::{Arity, EvalCx, Inputs, Op, PlanCx, PortSpec, Reach, Rect, Value, ValueType};
 
@@ -66,6 +68,19 @@ pub enum ImageAnalysisKind {
         /// What candidates are compared on.
         score: crate::retouch::suggest::HealSourceScore,
     },
+    /// How sharp the picture is (`FocusReport`).
+    Focus {
+        /// The band measured: two Gaussian sigmas in pixels, `0 < fine <
+        /// coarse <= 100`.
+        band: [f32; 2],
+    },
+    /// Which way and how far the picture moved (`MotionBlurReport`).
+    MotionBlur {
+        /// The longest motion looked for, `2..=500` pixels.
+        max_length: u32,
+    },
+    /// The picture's look-alike hash (`LookAlikeReport`).
+    LookAlike,
 }
 
 /// One analysis of the image on port `image`.
@@ -91,6 +106,21 @@ impl Op for ImageAnalysis {
         ValueType::Measurement
     }
 
+    // The rest are checked by the call each one makes.
+    fn validate(&self) -> Result<(), PixlError> {
+        match &self.analysis {
+            ImageAnalysisKind::Focus { band } => cull::check_band(*band),
+            ImageAnalysisKind::MotionBlur { max_length } => cull::check_length(*max_length),
+            ImageAnalysisKind::Segment(_)
+            | ImageAnalysisKind::PromptEmbedding { .. }
+            | ImageAnalysisKind::Faces(_)
+            | ImageAnalysisKind::Upright { .. }
+            | ImageAnalysisKind::LateralCa { .. }
+            | ImageAnalysisKind::HealSource { .. }
+            | ImageAnalysisKind::LookAlike => Ok(()),
+        }
+    }
+
     fn extent(&self, _cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(None)
     }
@@ -114,6 +144,9 @@ impl Op for ImageAnalysis {
             ImageAnalysisKind::Upright { .. } => "upright",
             ImageAnalysisKind::LateralCa { .. } => "lateral ca",
             ImageAnalysisKind::HealSource { .. } => "heal source",
+            ImageAnalysisKind::Focus { .. } => "focus",
+            ImageAnalysisKind::MotionBlur { .. } => "motion blur",
+            ImageAnalysisKind::LookAlike => "a look-alike hash",
         };
         let frame = LinearFrame::of_image(img, what)?;
         Ok(match &self.analysis {
@@ -180,6 +213,17 @@ impl Op for ImageAnalysis {
                 *score,
                 threads,
             )?),
+            ImageAnalysisKind::Focus { band } => {
+                measured(cull::focus(&Luma::of(&frame, threads)?, *band, threads)?)
+            }
+            ImageAnalysisKind::MotionBlur { max_length } => measured(cull::motion(
+                &Luma::of(&frame, threads)?,
+                *max_length,
+                threads,
+            )?),
+            ImageAnalysisKind::LookAlike => {
+                measured(cull::look_alike(&Luma::of(&frame, threads)?))
+            }
         })
     }
 }

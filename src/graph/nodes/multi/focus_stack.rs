@@ -24,6 +24,39 @@ use crate::multi::{stack_energy, winning_frame};
 #[serde(deny_unknown_fields)]
 pub struct FocusStack {}
 
+/// Which frame each pixel of the stack is taken from; the frames are one
+/// geometry and channel count, `first`'s.
+pub(super) fn stack_wins(
+    images: &[&Arc<ImageValue>],
+    first: &ImageValue,
+    cx: &EvalCx,
+) -> Result<Vec<usize>, PixlError> {
+    same_rect(images, first.rect, "frames")?;
+    if let Some(k) = images.iter().position(|i| i.channels != first.channels) {
+        return Err(PixlError::invalid(
+            &format!("frames[{k}]"),
+            format!(
+                "has {} channels and frame 0 has {}",
+                images[k].channels, first.channels
+            ),
+        ));
+    }
+    let (w, h) = (first.rect.width, first.rect.height);
+    let mut energies = Vec::with_capacity(images.len());
+    for img in images {
+        energies.push(stack_energy(
+            &luma_of(img, &cx.threads)?,
+            w,
+            h,
+            cx.threads.workers(),
+        ));
+        cx.cancel.check(&cx.field)?;
+    }
+    Ok((0..first.rect.pixels())
+        .map(|p| winning_frame(&energies, p))
+        .collect())
+}
+
 impl Op for FocusStack {
     fn ports(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("frames", ValueType::Image, Arity::Variadic)]
@@ -55,30 +88,9 @@ impl Op for FocusStack {
         let (Some(first), Some(rect)) = (images.first(), cx.rect) else {
             return Err(PixlError::invariant(&cx.field, "no frames"));
         };
-        same_rect(&images, first.rect, "frames")?;
-        if let Some(k) = images.iter().position(|i| i.channels != first.channels) {
-            return Err(PixlError::invalid(
-                &format!("frames[{k}]"),
-                format!(
-                    "has {} channels and frame 0 has {}",
-                    images[k].channels, first.channels
-                ),
-            ));
-        }
-        let (w, h) = (first.rect.width, first.rect.height);
-        let mut energies = Vec::with_capacity(images.len());
-        for img in &images {
-            energies.push(stack_energy(
-                &luma_of(img, &cx.threads)?,
-                w,
-                h,
-                cx.threads.workers(),
-            ));
-            cx.cancel.check(&cx.field)?;
-        }
+        let wins = stack_wins(&images, first, cx)?;
         let ch = first.channels as usize;
         let n = first.rect.pixels();
-        let wins: Vec<usize> = (0..n).map(|p| winning_frame(&energies, p)).collect();
         let rgbs = images
             .iter()
             .map(|i| i.rgb.cpu())

@@ -133,6 +133,12 @@ the graph directly.
 Synchronous, pure in its inputs, keeps nothing. `roi` applies to every
 raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, rect, cache_hit, exact, detail, device, parity }`;
 `RenderReport::transfers` lists every move between the CPU and a device.
+`RenderReport::region` is given exactly when `roi` is: `RegionReport {
+inexact }` names, in evaluation order and each once, the nodes the outputs
+stand on that measure what they see (`Op::exact`), one served from the cache
+included and one under a pinned value or hidden under an opaque picture left
+out. Empty: the region is the full render, cut. Nodes a driver reads are not
+in it: a driver is made over its whole picture.
 `placement` is `Cpu`, `Gpu(GpuTarget)` or `PerNode { gpu, cpu_nodes }`
 (see "The GPU executor").
 
@@ -303,12 +309,6 @@ matrix, range and siting), each plane's offset and stride, and its colour.
 arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
 `Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run
 where their placement says; `MemoryFrameRead` is made on the CPU. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
-
-## Not yet
-
-Region exactness is per node (`exact`); the report does not yet name the
-measured nodes on a region's cone. There are no culling measures (focus per region, motion structure, perceptual hash) or `weights` plane; `Measure` carries the
-histograms, noise and scopes.
 
 ## Planes, masks, Subgraph and document content (nodes)
 
@@ -804,11 +804,11 @@ whole sensor (LibRaw's unpack has no window).
 | `MasterGuard` | before, image → Image | — | per pixel | yes | the master's guard after each grade stage and layer composite ([colour.md](colour.md)) |
 | `HeadroomCeiling`, `DisplayToneMap`, `GamutCompression` | image → Image | peak, ceiling / peak / target, reach | per pixel; Whole when measured | as reach | the master's egress steps; `GamutCompression` with a `Stated { primaries }` target is `ConvertTo`'s `Compress` (the final guard first, its count on the line) |
 | `Framing`, `Resample` | image → Image | framing / width, height, resampler (not `Ai`) | the warp's source rect; the kernel's support | yes | `framing`, `PixelSpec`'s resize |
-| `Measure` | image, metadata? → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
+| `Measure` | image, metadata?, weights? (plane, on the image's rectangle, `0..=1`) → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
 | `InspectPlane` | image → Plane (Weight) | inspect (`Headroom { stops }`, `GamutWarning {…}`) | per pixel | yes | `Inspect::Headroom`, `GamutWarning` |
 | `GradeProbe` | image → Plane (Coverage, Key) | stages, plane (`Group { group }`, `Qualifier { qualifier }`) | the grade's reach | yes | `Inspect::GroupMask`, `QualifierKey`, the grade probe |
 | `PlaneImage` | plane → Image | — | per pixel | yes | a plane shown beside the render |
-| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image |
+| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`, `Focus { band }`, `MotionBlur { max_length }`, `LookAlike`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image; the culling measures ([below](#culling-measures)) |
 | `PromptSegment` | embedding → Measurement(`PromptSegmentReport`) | request | Whole | no | `segment_prompt` |
 | `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
 | `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
@@ -925,6 +925,34 @@ Components are `Graph`s; an instance is a `Subgraph` node, overrides are
 `Edit`s on its inner graph (`ProjectFile`/`Page` I/O is not migrated). Variants
 are separate component graphs or a `Switch`; slots are `SubgraphInput`s.
 
+### Culling measures
+
+`ImageAnalysis`'s `Focus`, `MotionBlur` and `LookAlike` (`src/analyze/cull.rs`)
+are numbers of one luma plane, BT.709's weights on the sRGB-encoded values of
+the frame (whole, SDR, at the canvas origin, as every analysis reads it). None
+holds a threshold: the caller says what is sharp, blurred or alike.
+
+- **`Focus { band: [fine, coarse] }`** → `FocusReport`: the variance of the
+  4-neighbour Laplacian over the pixels with four neighbours, and the mean
+  square of `G_fine − G_coarse` (the engine's Gaussian, mirrored edges,
+  `0 < fine < coarse <= 100` px). Both rise with contrast and noise too: they
+  rank frames of one scene.
+- **`MotionBlur { max_length }`** → `MotionBlurReport`: from **gradients**,
+  not the spectrum. The angle is the direction of least gradient energy
+  (structure tensor), in the grade's `MotionBlur` convention, with its
+  `coherence`; the length is the lag in `1..=max_length` (`2..=500`) where the
+  autocorrelation of the derivative along that direction is lowest (Yitzhaky
+  and Kopeika), with the dip's `depth` (at or below 0: no dip). Limits: one
+  straight, even motion of the whole frame on detail in every direction; a
+  scene's own one-way edges read as motion along them, a repeating pattern puts
+  its period in the length, and under 2 px cannot be told from none. A flat
+  picture has no estimate.
+- **`LookAlike`** → `LookAlikeReport { hash: [u32; 2] }`: the picture averaged
+  by area to 32 × 32, each mean rounded to 2⁻²⁴, their mean taken away, the
+  8 × 8 lowest frequencies of the DCT-II, bit `u + 8·v` set where a
+  coefficient is above the median of the 64. `LookAlikeReport::distance` is the
+  Hamming distance, `0..=64`. A flat picture is all zeros.
+
 ### Multi-still and print nodes (`nodes/multi/`, `nodes/print/`)
 
 Inputs are the graph's linear PixlRGB `f32` images (`FocusStack` therefore compares linear luma and
@@ -936,12 +964,20 @@ copies `f32`, not the file's codes). The maths is the `multi`/`print` modules' k
 | `AlignTranslation` | reference, moving → Measurement(`AlignReport`) | max_shift | Whole | no | `align_translation` |
 | `MergeHdr` | frames (variadic) → Image | frames `[HdrExposure { exposure_ev, shift_px }]`, headroom_nits | Whole | yes | `merge_hdr` |
 | `FocusStack` | frames (variadic, at least two) → Image | — | Whole | yes | `focus_stack` |
+| `FrameUse` | frames (variadic) → Measurement(`FrameUseReport`) | of (`MergeHdr(…)` or `FocusStack({})`, the merge's own payload) | Whole | yes | — |
 | `CmykSeparations` | image, spots (variadic Plane) → Plates | profile (`FileSource`), spots `[SpotColour { name, alternate: Cmyk([f32;4]) \| Lab { l, a, b } }]` | Whole | yes | `separations` |
 | `PlateTrap` | plates → Plates | width (final px), scale (render px per final px), min_step (density) | Whole | no | — |
 | `PlateOverprint` | under, over (Plates), mask (optional Plane) → Plates | meeting (`Knockout`, `Overprint { inks, zero: Clears \| Leaves }`) | Whole | yes | — |
 | `PlateProof` | plates → Image | canvas, profile (`FileSource`) | Whole | yes | — |
 | `EncodePlates` | plates → Encoded | — | Whole | yes | — |
 | `Preflight` | image → Measurement(`PreflightReport`) | profile, total_ink_limit, min_dot, resolution (`NotChecked`, `Check { effective_ppi, ppi_minimum }`) | Whole | no | `preflight` |
+
+`FrameUse` says how much of each frame a merge or a stack of the same frames
+and payload uses: its share of all the weight, and the share of pixels where it
+weighs most (ties to the earliest; a pixel no frame weighs is no one's, so the
+shares can sum below 1). A merge's weights are the triangle weights of the
+samples it adds, over the three channels; a stack gives each pixel whole to one
+frame, so both shares are that frame's share of the pixels.
 
 `Value::Plates` holds named 8-bit plates at one rectangle (C, M, Y, K, then
 spots). A spot is the caller's `SpotColour`: a name and a CMYK or Lab
@@ -1356,7 +1392,7 @@ case of theirs has run.
 **CPU-only by nature** (no raster output, or the work is a codec, a
 library, a model or a serial algorithm): Constant, Math, Matrix4,
 Transform3, Camera, SubgraphInput, SourceMetadata,
-ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
+ImageAnalysis, Measure, MaskMeasure, FrameUse, RawNoise, Preflight; the nine Audio
 kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,
 PathLiveShape, PathSimplify, PathRoundedCorners, PathOutlineStroke,
 PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint,
