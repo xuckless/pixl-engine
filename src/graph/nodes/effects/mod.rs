@@ -15,6 +15,8 @@ pub mod glow;
 pub mod lens_flare;
 pub mod light_rays;
 pub mod mesh_warp;
+pub mod svg_filter;
+pub mod svg_light;
 
 use std::sync::Arc;
 

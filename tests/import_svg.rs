@@ -743,3 +743,459 @@ fn an_svg_is_refused_by_field() {
         "{refused:?}"
     );
 }
+
+// ── Filters ─────────────────────────────────────────────────────────────────
+
+/// sRGB code values in linear light (IEC 61966-2-1); a grey is the same
+/// numbers in linear sRGB and in PixlRGB.
+fn linear(code: f64) -> f32 {
+    if code <= 0.040_45 {
+        (code / 12.92) as f32
+    } else {
+        ((code + 0.055) / 1.055).powf(2.4) as f32
+    }
+}
+
+/// A rectangle of `fill` at 4..12 both ways through a filter of `primitives`
+/// over the canvas, computing in `space`.
+fn filtered(space: &str, fill: &str, primitives: &str) -> Arc<ImageValue> {
+    svg(&format!(
+        r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="20" height="20" color-interpolation-filters="{space}">{primitives}</filter><rect x="4" y="4" width="8" height="8" fill="{fill}" filter="url(#f)"/>"#
+    ))
+}
+
+/// The alpha, and the grey where one is stated, at each place.
+fn assert_pixels(i: &ImageValue, rows: &[(usize, usize, f32, Option<f32>)], of: &str) {
+    for &(x, y, a, grey) in rows {
+        let got = alpha(i, x, y);
+        assert!((got - a).abs() < 2e-3, "alpha ({x}, {y}) of {of}: {got}, not {a}");
+        if let Some(grey) = grey {
+            for got in &i.rgb.cpu().unwrap()[(y * 20 + x) * 3..][..3] {
+                assert!(
+                    (got - grey).abs() < 2e-3,
+                    "grey ({x}, {y}) of {of}: {got}, not {grey}"
+                );
+            }
+        }
+    }
+}
+
+/// Each primitive against its formula in Filter Effects 1.
+#[test]
+fn an_svg_filter_primitive_follows_its_formula() {
+    let code = 128.0 / 255.0;
+    // A Gaussian of σ 1 cut at three, and what of it falls in 4..12.
+    let weight = |j: i64| (-((j * j) as f64) / 2.0).exp();
+    let total: f64 = (-3..=3).map(weight).sum();
+    let inside = |x: i64| {
+        (-3..=3)
+            .filter(|j| (4..12).contains(&(x + j)))
+            .map(weight)
+            .sum::<f64>()
+            / total
+    };
+    let blur = |x: i64, y: i64| (inside(x) * inside(y)) as f32;
+    let rows: [(&str, &str, &str, &str, Vec<(usize, usize, f32, Option<f32>)>); 16] = [
+        (
+            "flood",
+            "sRGB",
+            "black",
+            r##"<feFlood flood-color="#808080" flood-opacity="0.5"/>"##,
+            vec![(1, 1, 0.5, Some(linear(code)))],
+        ),
+        (
+            "offset",
+            "sRGB",
+            "black",
+            r#"<feOffset dx="3" dy="1"/>"#,
+            vec![(5, 4, 0.0, None), (14, 12, 1.0, None), (7, 5, 1.0, None)],
+        ),
+        (
+            "drop shadow",
+            "sRGB",
+            "white",
+            r#"<feDropShadow dx="6" dy="0" stdDeviation="0"/>"#,
+            vec![
+                (2, 8, 0.0, None),
+                (8, 8, 1.0, Some(1.0)),
+                (16, 8, 1.0, Some(0.0)),
+            ],
+        ),
+        (
+            "luminance to alpha, in linear light",
+            "linearRGB",
+            "#808080",
+            r#"<feColorMatrix type="luminanceToAlpha"/>"#,
+            vec![(8, 8, linear(code) * (0.2125 + 0.7154 + 0.0721), Some(0.0))],
+        ),
+        (
+            "linear and table transfer",
+            "sRGB",
+            "white",
+            r#"<feComponentTransfer><feFuncR type="linear" slope="0.5"/><feFuncG type="linear" slope="0.5"/><feFuncB type="linear" slope="0.5"/><feFuncA type="table" tableValues="0 0.5"/></feComponentTransfer>"#,
+            vec![(8, 8, 0.5, Some(linear(0.5))), (1, 1, 0.0, None)],
+        ),
+        (
+            "gamma transfer",
+            "sRGB",
+            "#808080",
+            r#"<feComponentTransfer><feFuncR type="gamma" exponent="2"/><feFuncG type="gamma" exponent="2"/><feFuncB type="gamma" exponent="2"/></feComponentTransfer>"#,
+            vec![(8, 8, 1.0, Some(linear(code * code)))],
+        ),
+        (
+            "arithmetic",
+            "sRGB",
+            "white",
+            r##"<feFlood flood-color="#808080" result="g"/><feComposite in="g" in2="SourceGraphic" operator="arithmetic" k1="1" k4="0.2"/>"##,
+            // k1·g·1 + k4 inside, k4 alone (colour held to it) outside.
+            vec![
+                (8, 8, 1.0, Some(linear(code + 0.2))),
+                (1, 1, 0.2, Some(1.0)),
+            ],
+        ),
+        (
+            "out",
+            "sRGB",
+            "black",
+            r#"<feFlood result="g"/><feComposite in="g" in2="SourceGraphic" operator="out"/>"#,
+            vec![(8, 8, 0.0, None), (1, 1, 1.0, Some(0.0))],
+        ),
+        (
+            "multiply",
+            "sRGB",
+            "#808080",
+            r##"<feFlood flood-color="#808080"/><feBlend in2="SourceGraphic" mode="multiply"/>"##,
+            vec![(8, 8, 1.0, Some(linear(code * code)))],
+        ),
+        (
+            "blur",
+            "sRGB",
+            "black",
+            r#"<feGaussianBlur stdDeviation="1"/>"#,
+            vec![
+                (3, 8, blur(3, 8), None),
+                (4, 4, blur(4, 4), None),
+                (12, 13, blur(12, 13), None),
+            ],
+        ),
+        (
+            "dilate",
+            "sRGB",
+            "black",
+            r#"<feMorphology operator="dilate" radius="2"/>"#,
+            vec![(1, 8, 0.0, None), (2, 8, 1.0, None), (13, 8, 1.0, None)],
+        ),
+        (
+            "erode",
+            "sRGB",
+            "black",
+            r#"<feMorphology radius="2"/>"#,
+            vec![(5, 8, 0.0, None), (6, 8, 1.0, None), (10, 8, 0.0, None)],
+        ),
+        (
+            "tile",
+            "sRGB",
+            "black",
+            r#"<feFlood x="0" y="0" width="1" height="1"/><feOffset x="0" y="0" width="2" height="2"/><feTile/>"#,
+            vec![
+                (0, 0, 1.0, None),
+                (1, 0, 0.0, None),
+                (2, 2, 1.0, None),
+                (3, 2, 0.0, None),
+            ],
+        ),
+        (
+            // A red map moves by scale·(1 − ½) across and, its alpha being ½,
+            // not at all down.
+            "displacement",
+            "sRGB",
+            "black",
+            r#"<feFlood flood-color="red" flood-opacity="0.5" result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="8" xChannelSelector="R"/>"#,
+            vec![(1, 8, 1.0, None), (7, 8, 1.0, None), (9, 8, 0.0, None)],
+        ),
+        (
+            // The kernel is turned half round: the 1 right of the target
+            // reads one to the left.
+            "convolve",
+            "sRGB",
+            "black",
+            r#"<feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 1 0 0 0"/>"#,
+            vec![(4, 8, 0.0, None), (5, 8, 1.0, None), (12, 8, 1.0, None)],
+        ),
+        (
+            // Noise at frequency 0 is 0, so fractal noise is ½ everywhere.
+            "flat turbulence",
+            "sRGB",
+            "black",
+            r#"<feTurbulence type="fractalNoise"/>"#,
+            vec![(3, 3, 0.5, Some(linear(0.5)))],
+        ),
+    ];
+    for (name, space, fill, primitives, want) in rows {
+        assert_pixels(&filtered(space, fill, primitives), &want, name);
+    }
+}
+
+/// The surface's normal is the Sobel kernels', the light's direction each
+/// source's.
+#[test]
+fn an_svg_filter_lights_a_surface() {
+    let flat = r#"<feFlood result="s"/>"#;
+    let diffuse = |input: &str, light: &str| {
+        format!(r#"<feDiffuseLighting in="{input}" surfaceScale="0">{light}</feDiffuseLighting>"#)
+    };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let rows: [(&str, String, Vec<(usize, usize, f32, Option<f32>)>); 5] = [
+        (
+            "distant at 30 degrees",
+            format!(
+                "{flat}{}",
+                diffuse("s", r#"<feDistantLight elevation="30"/>"#)
+            ),
+            vec![
+                (0, 0, 1.0, Some(linear(0.5))),
+                (9, 9, 1.0, Some(linear(0.5))),
+            ],
+        ),
+        (
+            // Beside the rectangle the alpha climbs by 1 in a pixel: the
+            // interior kernel gives a slope of 1, so N·L is 1/√2.
+            "a step in the surface",
+            r#"<feDiffuseLighting in="SourceAlpha" surfaceScale="1"><feDistantLight elevation="90"/></feDiffuseLighting>"#.to_string(),
+            vec![(3, 8, 1.0, Some(linear(half))), (8, 8, 1.0, Some(1.0))],
+        ),
+        (
+            "specular from above",
+            format!(
+                r#"{flat}<feSpecularLighting in="s" surfaceScale="0" specularConstant="0.5" specularExponent="4"><feDistantLight elevation="90"/></feSpecularLighting>"#
+            ),
+            vec![(9, 9, 0.5, Some(1.0))],
+        ),
+        (
+            "a point",
+            format!(
+                "{flat}{}",
+                diffuse("s", r#"<fePointLight x="10.5" y="10.5" z="10"/>"#)
+            ),
+            vec![
+                (10, 10, 1.0, Some(1.0)),
+                (0, 10, 1.0, Some(linear(half))),
+            ],
+        ),
+        (
+            "a spot's cone",
+            format!(
+                "{flat}{}",
+                diffuse(
+                    "s",
+                    r#"<feSpotLight x="10.5" y="10.5" z="10" pointsAtX="10.5" pointsAtY="10.5" limitingConeAngle="30"/>"#
+                )
+            ),
+            vec![(10, 10, 1.0, Some(1.0)), (0, 10, 1.0, Some(0.0))],
+        ),
+    ];
+    for (name, primitives, want) in rows {
+        assert_pixels(&filtered("sRGB", "black", &primitives), &want, name);
+    }
+}
+
+/// The specification's reference turbulence, for the alpha channel at `point`.
+fn reference_noise(
+    seed: i64,
+    mut frequency: f64,
+    octaves: u32,
+    fractal: bool,
+    stitch: Option<f64>,
+    point: [f64; 2],
+) -> f64 {
+    let (m, a, q, r) = (2_147_483_647i64, 16_807, 127_773, 2_836);
+    let next = |s: i64| {
+        let v = a * (s % q) - r * (s / q);
+        if v <= 0 { v + m } else { v }
+    };
+    let mut seed = seed;
+    let mut lattice = vec![0usize; 514];
+    let mut gradient = vec![[[0.0f64; 2]; 4]; 514];
+    for k in 0..4 {
+        for i in 0..256 {
+            lattice[i] = i;
+            let mut g = [0.0; 2];
+            for v in &mut g {
+                seed = next(seed);
+                *v = ((seed % 512) - 256) as f64 / 256.0;
+            }
+            let s = f64::hypot(g[0], g[1]);
+            gradient[i][k] = [g[0] / s, g[1] / s];
+        }
+    }
+    let mut i = 255;
+    while i > 0 {
+        seed = next(seed);
+        lattice.swap(i, (seed % 256) as usize);
+        i -= 1;
+    }
+    for i in 0..258 {
+        lattice[256 + i] = lattice[i];
+        gradient[256 + i] = gradient[i];
+    }
+    // A stitched tile of `size` from 0: the nearer whole number of periods.
+    let mut wrap = stitch.map(|size| {
+        let low = (size * frequency).floor() / size;
+        let high = (size * frequency).ceil() / size;
+        frequency = if frequency / low < high / frequency {
+            low
+        } else {
+            high
+        };
+        let width = (size * frequency + 0.5) as i64;
+        (width, 4096 + width)
+    });
+    let mut at = [point[0] * frequency, point[1] * frequency];
+    let (mut sum, mut ratio) = (0.0, 1.0);
+    for _ in 0..octaves {
+        let axis = |v: f64| {
+            let t = v + 4096.0;
+            let (mut b0, mut b1) = (t as i64, t as i64 + 1);
+            if let Some((width, edge)) = wrap {
+                b0 -= if b0 >= edge { width } else { 0 };
+                b1 -= if b1 >= edge { width } else { 0 };
+            }
+            let r0 = t - (t as i64) as f64;
+            ((b0 & 255) as usize, (b1 & 255) as usize, r0, r0 - 1.0)
+        };
+        let ((x0, x1, rx0, rx1), (y0, y1, ry0, ry1)) = (axis(at[0]), axis(at[1]));
+        let (i, j) = (lattice[x0], lattice[x1]);
+        let dot = |b: usize, x: f64, y: f64| {
+            let g = gradient[lattice[b]][3];
+            x * g[0] + y * g[1]
+        };
+        let (sx, sy) = (
+            rx0 * rx0 * (3.0 - 2.0 * rx0),
+            ry0 * ry0 * (3.0 - 2.0 * ry0),
+        );
+        let (u, v) = (dot(i + y0, rx0, ry0), dot(j + y0, rx1, ry0));
+        let top = u + sx * (v - u);
+        let (u, v) = (dot(i + y1, rx0, ry1), dot(j + y1, rx1, ry1));
+        let noise = top + sy * (u + sx * (v - u) - top);
+        sum += if fractal { noise } else { noise.abs() } / ratio;
+        at = [at[0] * 2.0, at[1] * 2.0];
+        ratio *= 2.0;
+        wrap = wrap.map(|(width, edge)| (width * 2, edge * 2 - 4096));
+    }
+    (if fractal { (sum + 1.0) / 2.0 } else { sum }).clamp(0.0, 1.0)
+}
+
+#[test]
+fn an_svg_filter_makes_the_specifications_noise() {
+    for (kind, stitch) in [
+        ("fractalNoise", false),
+        ("turbulence", false),
+        ("turbulence", true),
+    ] {
+        let tiles = if stitch { "stitch" } else { "noStitch" };
+        let i = filtered(
+            "sRGB",
+            "black",
+            &format!(
+                r#"<feTurbulence type="{kind}" baseFrequency="0.13" numOctaves="3" seed="7" stitchTiles="{tiles}"/>"#
+            ),
+        );
+        for (x, y) in [(0, 0), (5, 9), (19, 13)] {
+            let want = reference_noise(
+                7,
+                0.13,
+                3,
+                kind == "fractalNoise",
+                stitch.then_some(20.0),
+                [x as f64 + 0.5, y as f64 + 0.5],
+            );
+            let got = alpha(&i, x, y);
+            assert!(
+                (f64::from(got) - want).abs() < 1e-5,
+                "{kind} {tiles} ({x}, {y}): {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// `color-interpolation-filters` is where a half-covered white meets black;
+/// the CSS functions work on sRGB codes; and the filter comes before the clip
+/// and the opacity.
+#[test]
+fn an_svg_filter_space_functions_and_order() {
+    let half = r#"<feFlood result="k"/><feFlood flood-color="white" flood-opacity="0.5"/><feComposite in2="k"/>"#;
+    for (space, want) in [("linearRGB", 0.5), ("sRGB", linear(0.5))] {
+        let i = filtered(space, "black", half);
+        assert_pixels(&i, &[(2, 2, 1.0, Some(want))], space);
+    }
+    let code = 128.0 / 255.0;
+    let grey = |filter: &str| {
+        svg(&format!(
+            r##"<rect x="4" y="4" width="8" height="8" fill="#808080" filter="{filter}"/>"##
+        ))
+    };
+    for (filter, x, a, want) in [
+        ("brightness(50%)", 8, 1.0, Some(linear(code * 0.5))),
+        ("invert(1)", 8, 1.0, Some(linear(1.0 - code))),
+        ("contrast(0)", 8, 1.0, Some(linear(0.5))),
+        ("grayscale(1) sepia(0)", 8, 1.0, Some(linear(code))),
+        ("opacity(0.25)", 8, 0.25, Some(linear(code))),
+        ("drop-shadow(6px 0px black)", 16, 1.0, Some(0.0)),
+    ] {
+        assert_pixels(&grey(filter), &[(x, 8, a, want)], filter);
+    }
+    let i = svg(
+        r##"<filter id="d"><feMorphology operator="dilate" radius="1"/></filter>
+        <clipPath id="c"><rect width="10" height="20"/></clipPath>
+        <rect x="4" y="4" width="8" height="8" filter="url(#d)" clip-path="url(#c)" opacity="0.5"/>"##,
+    );
+    assert_alpha(&i, &[(3, 8, 0.5), (9, 8, 0.5), (10, 8, 0.0)], "order");
+}
+
+/// The region is the element's box, a tenth out each side, where none is
+/// stated, and `feImage` draws a file in its subregion.
+#[test]
+fn an_svg_filter_region_and_image() {
+    let i = svg(
+        r#"<filter id="f"><feFlood/></filter><rect x="4" y="4" width="8" height="8" filter="url(#f)"/>"#,
+    );
+    // 3.2..12.8 holds the centres of 3..=12.
+    let alphas = [(2, 8, 0.0), (3, 8, 1.0), (12, 8, 1.0), (13, 8, 0.0)];
+    assert_alpha(&i, &alphas, "the default region");
+    let image = format!(
+        r#"<feImage x="2" y="3" width="4" height="4" href="data:image/png;base64,{BLACK_PNG}"/>"#
+    );
+    let i = filtered("sRGB", "white", &image);
+    assert_pixels(
+        &i,
+        &[(3, 4, 1.0, Some(0.0)), (7, 4, 0.0, None), (8, 8, 0.0, None)],
+        "feImage",
+    );
+}
+
+/// What a filter cannot be, the element is drawn without.
+#[test]
+fn an_svg_filter_not_taken_is_listed() {
+    for (filter, element, want) in [
+        ("<feOffset/>", r#"transform="rotate(30 8 8)""#, "rotation"),
+        (r#"<feOffset in="FillPaint"/>"#, "", "FillPaint"),
+        ("<feSharpen/>", "", "feSharpen"),
+        (r#"<feImage href="a.png"/>"#, "", "not fetched"),
+        (
+            r#"<feConvolveMatrix order="99" kernelMatrix="1"/>"#,
+            "",
+            "order",
+        ),
+    ] {
+        let body = format!(
+            r#"<filter id="f">{filter}</filter><rect x="4" y="4" width="8" height="8" {element} filter="url(#f)"/>"#
+        );
+        let report = read_svg("0 0 20 20", &body).unwrap();
+        assert!(
+            report.skipped.len() == 1 && report.skipped[0].contains(want),
+            "{body}: {:?}",
+            report.skipped
+        );
+        assert_eq!(alpha(&drawn_svg(report), 8, 8), 1.0, "{body}");
+    }
+}

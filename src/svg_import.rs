@@ -34,6 +34,7 @@
 //! | `<text>`, `<tspan>` | `TextShape` → `TextLayout` (along a level line whose baseline is `y`, `text-anchor` at `x`; a `<textPath>` along its path from `startOffset`) → `GlyphOutlines` → `VectorFill`; `font-family` maps through the request's `fonts` table (the first listed family with a row of its `font-weight` and `font-style`; the weight goes on the `wght` axis where the row says so), `font-size`, `letter-spacing` and `word-spacing` in px, `em` or `%`, `fill` a colour, or a gradient or pattern in user space. A `<tspan>` with its own `x` or `y` is its own block; one without is a span of the block it stands in, in document order, with its own font, size and spacing but the block's paint. White space collapses unless `xml:space="preserve"`. The outlines are moved by the transform, then filled on the canvas. A tspan's own paint or anchor, a paint measured by the text's box, a stroke and `text-decoration` are noted, not applied; a family with no row is refused or noted per `fonts.unknown`. |
 //! | `<style>` element | rules of type, `.class`, `#id`, `*`, `[attribute]` (all six comparisons), `:root`, `:empty`, `:not()` and the `:first-`/`:last-`/`:only-`/`:nth-` child and of-type classes, compounds of them, and all four combinators, by specificity and order, with `!important`. A selector with anything else (`:hover`, `::before`, an escape) and every at-rule is noted. |
 //! | `clip-path`, `mask` | `url(#id)` to a `<clipPath>` (its children's silhouettes under `clip-rule`) or a `<mask>` (its luminance, or its alpha under `mask-type: alpha`, inside its own box), both kinds of units, met as coverage planes over the isolated element. A basic shape, and units of a bounding box that is not known (a `<text>`), are noted. |
+//! | `filter` | `<filter>` and the CSS filter functions, as `SvgFilter` nodes, before the clip, mask and opacity (see `docs/engine/import.md`). |
 //! | everything else (`foreignObject`, `script`, unknown elements) | skipped with a note; an unknown element's subtree is not walked. |
 //!
 //! Element order is document order: in SVG the first child paints first
@@ -66,6 +67,8 @@
 //! checked every 64 elements. `resampler` is required — it is the kernel the
 //! imported image layers sample with — and `Ai` is refused by `resampler`:
 //! an image layer is sampled through a kernel, not a model.
+
+mod filter;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -134,7 +137,7 @@ const MAX_COPIED: usize = 512 << 20;
 
 /// The properties read nowhere, noted where they are stated. `transform` here
 /// is CSS's; the attribute of that name is read.
-const UNREAD: &[&str] = &["filter", "transform"];
+const UNREAD: &[&str] = &["transform"];
 
 /// `refX` and `refY` with the keywords for the near and far sides.
 const REFERENCE: [(&str, [&str; 2]); 2] =
@@ -439,7 +442,8 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
             aff: root_aff,
             style: root_style,
         };
-        let whole = mask.is_none() && opacity == 1.0;
+        let filter = root_props.filter();
+        let whole = mask.is_none() && filter.is_none() && opacity == 1.0;
         let draw = |imp: &mut Imp| -> Result<Option<Uid>, PixlError> {
             let mut top = None;
             for child in imp.children_of(root) {
@@ -450,8 +454,11 @@ pub fn import_svg(request: SvgImportRequest, namespace: Uid) -> Result<SvgImport
         top = if whole {
             draw(&mut imp)?
         } else {
-            imp.group(draw)?
-                .map(|c| imp.composite(c, None, mask, (Blend::NORMAL, opacity)))
+            let mut content = imp.group(draw)?;
+            if let Some(value) = filter {
+                content = imp.filtered(root, value, &ctx.style, root_aff, content)?;
+            }
+            content.map(|c| imp.composite(c, None, mask, (Blend::NORMAL, opacity)))
         };
     }
     // A path past the budget is not drawn by `bounds`; refuse it here.
@@ -2053,8 +2060,17 @@ fn after_at_rule(rest: &str) -> &str {
 impl Props {
     /// These, but for how the element as a whole meets what is under it.
     fn bare(&self) -> Props {
-        let own = |(k, _): &&(String, String)| k != "opacity" && k != "mix-blend-mode";
+        let own = |(k, _): &&(String, String)| {
+            !matches!(k.as_str(), "opacity" | "mix-blend-mode" | "filter")
+        };
         Props(self.0.iter().filter(own).cloned().collect())
+    }
+
+    /// The `filter` value, where there is one.
+    fn filter(&self) -> Option<&str> {
+        self.get("filter")
+            .map(str::trim)
+            .filter(|v| !matches!(*v, "" | "none"))
     }
 
     fn get(&self, name: &str) -> Option<&str> {
@@ -2991,14 +3007,10 @@ impl<'a> Imp<'a> {
                 continue;
             };
             if !matches!(value.trim(), "" | "none" | "normal") {
-                let msg = if *name == "transform" {
-                    format!(
-                        "{}: a CSS transform is not imported (only the attribute is)",
-                        self.desc(idx)
-                    )
-                } else {
-                    format!("{}: {name} is not imported", self.desc(idx))
-                };
+                let msg = format!(
+                    "{}: a CSS {name} is not imported (only the attribute is)",
+                    self.desc(idx)
+                );
                 self.note_once(&format!("unread:{idx}:{name}"), msg);
             }
         }
@@ -3120,6 +3132,10 @@ impl<'a> Imp<'a> {
             "offset",
             "overflow",
             "filter",
+            "color-interpolation-filters",
+            "flood-color",
+            "flood-opacity",
+            "lighting-color",
             "marker-start",
             "marker-mid",
             "marker-end",
@@ -3807,11 +3823,16 @@ impl<'a> Imp<'a> {
         let several = matches!(name.as_str(), "g" | "a" | "svg" | "symbol" | "use")
             || style.in_two()
             || style.markers.iter().any(Option::is_some);
-        if mask.is_none() && !(whole && several) {
+        let filter = props.filter();
+        if mask.is_none() && filter.is_none() && !(whole && several) {
             return self.element(idx, &props, &child_ctx, use_stack, under);
         }
-        let content =
+        let mut content =
             self.group(|this| this.element(idx, &props.bare(), &child_ctx, use_stack, None))?;
+        // The filter comes before the clip, the mask and the opacity.
+        if let Some(value) = filter {
+            content = self.filtered(idx, value, &style, aff, content)?;
+        }
         Ok(match content {
             Some(content) => Some(self.composite(content, under, mask, (blend, opacity))),
             None => under,
@@ -3846,10 +3867,17 @@ impl<'a> Imp<'a> {
                 self.view_element(idx, by, ctx, use_stack, under)
             }
             "defs" | "title" | "desc" | "metadata" | "linearGradient" | "radialGradient"
-            | "pattern" | "clipPath" | "mask" | "style" | "marker" => Ok(under),
+            | "pattern" | "clipPath" | "mask" | "style" | "marker" | "filter" => Ok(under),
             "script" => {
                 self.note(format!(
                     "{} skipped: scripts are not imported",
+                    self.desc(idx)
+                ));
+                Ok(under)
+            }
+            "foreignObject" => {
+                self.note(format!(
+                    "{} skipped: it holds another language's document, which PIXL does not lay out",
                     self.desc(idx)
                 ));
                 Ok(under)
@@ -4146,6 +4174,10 @@ impl<'a> Imp<'a> {
                 continue;
             }
             self.note_unread(c, &props);
+            if props.filter().is_some() {
+                let msg = format!("{}: a filter on part of a text is not imported", self.desc(c));
+                self.note(msg);
+            }
             self.note_positions(c, idx);
             if props
                 .get("text-decoration")
