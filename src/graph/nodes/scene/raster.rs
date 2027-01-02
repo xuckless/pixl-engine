@@ -138,7 +138,7 @@ pub(crate) enum Output {
 /// A material as the rasteriser reads it, its textures as `T` has them: the
 /// CPU's texels, or the device's [`Picture`]s.
 #[derive(Clone)]
-struct Mat<'a, T = Arc<Texels>> {
+struct Mat<'a, T = Arc<Texels<'a>>> {
     base: [f32; 3],
     alpha: f32,
     textures: Vec<(T, TextureSampler)>,
@@ -380,9 +380,17 @@ fn picture_key((image, data): Picture) -> (usize, bool) {
 }
 
 /// The CPU's texels of a picture.
-fn texels(image: &Arc<ImageValue>, data: bool) -> Result<Arc<Texels>, PixlError> {
-    let read = if data { Texels::data } else { Texels::of };
-    read(image).map(Arc::new)
+fn texels<'a>(
+    image: &'a Arc<ImageValue>,
+    data: bool,
+    threads: &par::Threads,
+) -> Result<Arc<Texels<'a>>, PixlError> {
+    let read = if data {
+        Texels::data(image)
+    } else {
+        Texels::of(image, threads)
+    };
+    read.map(Arc::new)
 }
 
 /// What `read` made of each picture.
@@ -1288,7 +1296,7 @@ pub(crate) fn render(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
-    let (mats, draws) = gather(scene, threads, texels)?;
+    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
     // No camera is in the faces: every view and the reflections read one table.
     let standing = Arc::new(faces(&draws, threads));
     let lighting = lit(
@@ -1479,7 +1487,7 @@ pub(crate) fn deep(
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeepSamples, PixlError> {
-    let (mats, draws) = gather(scene, threads, texels)?;
+    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
     let standing = Arc::new(faces(&draws, threads));
     let lighting = lit(
         scene,
@@ -3117,7 +3125,7 @@ pub(crate) mod tests {
             assert!(end > 0, "{name}");
             // Records, then the clipped ones' own surfaces, up to the lists.
             let three = Threads::Scoped(3);
-            let mats = gather(&scene, &three, texels).unwrap();
+            let mats = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
             let view = camera(0.0, far);
             let p = view.projector([0.0, 0.0]).unwrap();
             let (tris, carded) = triangles(&mats.1, &mats.0, &p, view.frame, &three, true);
@@ -3276,7 +3284,7 @@ pub(crate) mod tests {
             },
         };
         let three = Threads::Scoped(3);
-        let (mats, draws) = gather(&scene, &three, texels).unwrap();
+        let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
         for (name, view) in [("perspective", camera(0.0, 9.0)), ("flat", flat)] {
             let p = view.projector([0.0, 0.0]).unwrap();
             let kept = triangles(&draws, &mats, &p, view.frame, &three, false).0;
@@ -3556,7 +3564,7 @@ pub(crate) mod tests {
             let mut on = on_device(&scene, &camera, rect, 3, false);
             let view = on.views.remove(0);
             let three = Threads::Scoped(3);
-            let (mats, draws) = gather(&scene, &three, texels).unwrap();
+            let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
             let p = camera.projector([0.0, 0.0]).unwrap();
             let tris = triangles(&draws, &mats, &p, rect, &three, true).0;
             let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
@@ -3686,7 +3694,7 @@ pub(crate) mod tests {
             nodes: Vec::new(),
         };
         let two = Threads::Scoped(2);
-        let (mats, _) = gather(&scene, &two, texels).unwrap();
+        let (mats, _) = gather(&scene, &two, |i, d| texels(i, d, &two)).unwrap();
         for k in 0..2 {
             assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
         }

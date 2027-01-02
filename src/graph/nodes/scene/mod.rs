@@ -36,6 +36,7 @@ pub mod scene_transform;
 pub mod shade;
 pub mod shadow;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,7 @@ use crate::graph::value::{
     SceneNode, SceneTexture, SceneValue, Shading, TextureSampler,
 };
 use crate::graph::{Arity, ImageValue, Inputs, PlanCx, PortSpec, Value, ValueType};
+use crate::par;
 use crate::request::Resampler;
 use crate::warp;
 
@@ -393,19 +395,20 @@ pub(crate) fn camera_at(cx: &PlanCx, port: usize) -> Result<CameraValue, PixlErr
 
 /// An image's texels as the sampler reads them: colour premultiplied by
 /// alpha (when there is alpha), on the picture's own grid from `(0, 0)`.
-pub(crate) struct Texels {
-    pub colour: Vec<f32>,
-    pub alpha: Option<Vec<f32>>,
+/// What needs no premultiplying is the picture's own samples.
+pub(crate) struct Texels<'a> {
+    pub colour: Cow<'a, [f32]>,
+    pub alpha: Option<&'a [f32]>,
     pub ch: usize,
     pub width: u32,
     pub height: u32,
 }
 
-impl Texels {
+impl<'a> Texels<'a> {
     /// A map's numbers as they are, any alpha ignored.
-    pub(crate) fn data(img: &ImageValue) -> Result<Texels, PixlError> {
+    pub(crate) fn data(img: &'a ImageValue) -> Result<Texels<'a>, PixlError> {
         Ok(Texels {
-            colour: img.rgb.cpu()?.to_vec(),
+            colour: Cow::Borrowed(img.rgb.cpu()?),
             alpha: None,
             ch: img.channels as usize,
             width: img.rect.width,
@@ -413,20 +416,29 @@ impl Texels {
         })
     }
 
-    pub(crate) fn of(img: &ImageValue) -> Result<Texels, PixlError> {
+    pub(crate) fn of(img: &'a ImageValue, threads: &par::Threads) -> Result<Texels<'a>, PixlError> {
         let ch = img.channels as usize;
-        let mut colour = img.rgb.cpu()?.to_vec();
-        let alpha = match &img.alpha {
+        let rgb = img.rgb.cpu()?;
+        let (colour, alpha) = match &img.alpha {
             Some(a) => {
-                let a = a.cpu()?.to_vec();
-                for (px, a) in colour.chunks_exact_mut(ch).zip(&a) {
-                    for c in px {
-                        *c *= a;
-                    }
-                }
-                Some(a)
+                let a = a.cpu()?;
+                let mut colour = vec![0.0; rgb.len()];
+                par::for_each_run_min(
+                    &mut colour,
+                    ch,
+                    par::MIN_UNITS_PER_RUN,
+                    threads,
+                    |first, run| {
+                        for (k, to) in (first..).zip(run.chunks_exact_mut(ch)) {
+                            for (to, v) in to.iter_mut().zip(&rgb[k * ch..][..ch]) {
+                                *to = v * a[k];
+                            }
+                        }
+                    },
+                );
+                (Cow::Owned(colour), Some(a))
             }
-            None => None,
+            None => (Cow::Borrowed(rgb), None),
         };
         Ok(Texels {
             colour,
@@ -440,7 +452,7 @@ impl Texels {
     pub(crate) fn source(&self) -> warp::WarpSource<'_> {
         warp::WarpSource {
             colour: &self.colour,
-            alpha: self.alpha.as_deref(),
+            alpha: self.alpha,
             ch: self.ch,
             rect: crate::color::mask::MaskBounds {
                 x: 0,
