@@ -215,6 +215,12 @@ takes 31 words a triangle and 9 a vertex, and four samples' planes of numbers
 is more than the device's texture side, every triangle is listed.
 `SceneDepth` keeps the host's path.
 
+**What a pixel's samples share is read once** (GPU). The kernel holds the
+triangle it last saw in the pixel: its edges (for the card's, worked out in
+double-single), its record and its material's words, used again by each sample
+that sees the same one. The textures' words and the lights' are read where they
+are used.
+
 **A shadow map's casters by the card** (GPU). Where a map is no larger than the
 device's texture side, and its numbers fit the scratch after the maps, each map
 is a view like the camera's: the same meshes, a table of draws of its own that

@@ -39,10 +39,10 @@ fn scene_covers(g: SceneEdges, d: vec2<f32>, v: ptr<function, vec3<f32>>) -> boo
     return true;
 }
 
-// The perspective-correct weights of the record at `t` where its edges are
-// `v`, and what they were divided by.
-fn scene_weights(t: u32, v: vec3<f32>) -> vec4<f32> {
-    let w = v * scene_v3(t + 2u);
+// The perspective-correct weights where a triangle's edges are `v` and its
+// corners' 1 / w are `iw`, and what they were divided by.
+fn scene_weights(iw: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
+    let w = v * iw;
     let sum = w.x + w.y + w.z;
     return vec4<f32>(w / sum, sum);
 }

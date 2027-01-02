@@ -179,7 +179,7 @@ fn tested(record: u32, at: vec2<f32>, o: vec2<f32>) -> f32 {
     if (!scene_covers(scene_card_edges(r, vec2<f32>(tile)), d, &v)) {
         discard;
     }
-    let depth = dot(scene_weights(r, v).xyz, scene_v3(r + 5u));
+    let depth = dot(scene_weights(scene_v3(r + 2u), v).xyz, scene_v3(r + 5u));
     return (depth - bitcast<f32>(p[5])) * bitcast<f32>(p[6]);
 }
 
