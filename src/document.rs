@@ -91,7 +91,7 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use sha2::{Digest, Sha256};
 
@@ -2564,6 +2564,12 @@ pub(crate) fn union([a, b]: Bounds, [c, d]: Bounds) -> Bounds {
     ]
 }
 
+/// `bounds` holding `p` too.
+fn boxed(bounds: Bounds, p: [f64; 2]) -> Bounds {
+    let finite = p[0].is_finite() && p[1].is_finite();
+    union(bounds, if finite { [p, p] } else { ANYWHERE })
+}
+
 /// The control points of each segment of a subpath.
 fn cubics(sp: &Subpath) -> impl Iterator<Item = [[f64; 2]; 4]> + '_ {
     let n = sp.knots.len();
@@ -2592,8 +2598,28 @@ fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
     });
     let clear = (near - near.round()).abs() > near * 1e-12;
     let half = if clear { near } else { half(dist) };
-    (half.ceil() as i64).clamp(1, 64) as usize
+    (half.ceil() as i64).clamp(1, MOST_CHORDS as i64) as usize
 }
+
+/// The most chords a segment is flattened into.
+const MOST_CHORDS: usize = 64;
+
+/// What the point `k` of `steps` chords takes of each of a cubic's four control
+/// points: those of one chord, then of two, and so on, those of `steps`
+/// beginning at `steps (steps − 1) / 2`. Each is the product the Bernstein
+/// formula made from the left before it met the point (`3.0 * u * u * t` is
+/// `((3.0 * u) * u) * t`, and `* p` comes last), so a point is the same bits.
+static CHORD_WEIGHTS: LazyLock<Vec<[f64; 4]>> = LazyLock::new(|| {
+    (1..=MOST_CHORDS)
+        .flat_map(|steps| {
+            (1..=steps).map(move |k| {
+                let t = k as f64 / steps as f64;
+                let u = 1.0 - t;
+                [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+            })
+        })
+        .collect()
+});
 
 /// The most points [`flatten`] makes of a subpath.
 fn flat_points(sp: &Subpath) -> usize {
@@ -2611,45 +2637,46 @@ pub(crate) fn outline_bytes(path: &VectorPath) -> usize {
 /// Every subpath of `path` as a polyline: a straight segment whole, any other
 /// cubic cut into chords of about two pixels, 1 to 64 of them. A [`crate::graph::Geometry`] keeps it.
 pub(crate) fn flatten(path: &VectorPath) -> Vec<Flat> {
+    let weights = CHORD_WEIGHTS.as_slice();
+    // Each segment's chords, counted once: for the room, then for the points.
+    let mut counts = Vec::new();
     path.subpaths
         .iter()
         .enumerate()
         .map(|(i, sp)| {
-            let mut pts: Vec<[f64; 2]> = Vec::with_capacity(flat_points(sp));
-            for [p0, c1, c2, p1] in cubics(sp) {
-                let steps = chords([p0, c1, c2, p1]);
+            counts.clear();
+            counts.extend(cubics(sp).map(chords));
+            let mut pts: Vec<[f64; 2]> = Vec::with_capacity(counts.iter().sum::<usize>() + 1);
+            // The box of every point but the last made, which a closed loop
+            // may yet drop.
+            let mut bounds = NOWHERE;
+            for ([p0, c1, c2, p1], &steps) in cubics(sp).zip(&counts) {
                 if pts.is_empty() {
                     pts.push(p0);
                 }
-                for k in 1..=steps {
-                    let t = k as f64 / steps as f64;
-                    let u = 1.0 - t;
+                for &[a, b, c, d] in &weights[steps * (steps - 1) / 2..][..steps] {
+                    if let Some(&made) = pts.last() {
+                        bounds = boxed(bounds, made);
+                    }
                     pts.push([
-                        u * u * u * p0[0]
-                            + 3.0 * u * u * t * c1[0]
-                            + 3.0 * u * t * t * c2[0]
-                            + t * t * t * p1[0],
-                        u * u * u * p0[1]
-                            + 3.0 * u * u * t * c1[1]
-                            + 3.0 * u * t * t * c2[1]
-                            + t * t * t * p1[1],
+                        a * p0[0] + b * c1[0] + c * c2[0] + d * p1[0],
+                        a * p0[1] + b * c1[1] + c * c2[1] + d * p1[1],
                     ]);
                 }
             }
-            if pts.len() > 1 {
+            if let Some(&last) = pts.last() {
                 let first = pts[0];
-                let last = *pts.last().unwrap_or(&first);
                 if sp.closed
+                    && pts.len() > 1
                     && (last[0] - first[0]).abs() < 1e-12
                     && (last[1] - first[1]).abs() < 1e-12
                 {
+                    // The point before it is in the box already.
                     pts.pop();
+                } else {
+                    bounds = boxed(bounds, last);
                 }
             }
-            let bounds = pts.iter().fold(NOWHERE, |b, &p| {
-                let finite = p[0].is_finite() && p[1].is_finite();
-                union(b, if finite { [p, p] } else { ANYWHERE })
-            });
             Flat {
                 pts,
                 closed: sp.closed,
@@ -3825,6 +3852,75 @@ mod tests {
         let (a, b, c) = ([0.0, 0.0], [3.0, 4.0], [6.0, 8.0]);
         assert_eq!(chords([a, b, c, [6.0, 8.0]]), 5);
         assert_eq!(chords([a, b, c, [9.0, 12.0]]), 8);
+    }
+
+    /// The tabled weights and the box folded with the points give, to the bit,
+    /// the Bernstein formula at `k / steps` and the box of the points kept.
+    #[test]
+    fn a_flattened_curve_is_the_formulas_points() {
+        // Handles far enough apart to reach every count up to 64, an end on
+        // its start, one a hair off it (dropped), and a point that is no
+        // number.
+        let knot = |a: [f32; 2], i: [f32; 2], o: [f32; 2]| Knot {
+            anchor: a,
+            in_ctrl: i,
+            out_ctrl: o,
+        };
+        let mut paths: Vec<Vec<Knot>> = (1..=70u16)
+            .map(|k| {
+                let s = f32::from(k) * 1.37;
+                vec![
+                    knot([0.1, 0.2], [0.1, 0.2], [s, -0.3]),
+                    knot([s, s * 0.7], [s * 0.9, 0.4], [s, s]),
+                    knot([-s, 0.5], [0.3, s], [-s, 0.5]),
+                ]
+            })
+            .collect();
+        let at = |x: f32, y: f32| knot([x, y], [x, y], [x, y]);
+        paths.push(vec![at(1.0, 1.0), at(5.0, 1.0), at(1.0, 1.0)]);
+        paths.push(vec![at(3.0, 4.0)]);
+        paths.push(vec![at(0.0, 0.0), at(f32::NAN, 2.0), at(7.0, 9.0)]);
+        for (knots, closed) in paths.iter().flat_map(|k| [(k, false), (k, true)]) {
+            let sp = Subpath {
+                closed,
+                knots: knots.clone(),
+                op: PathOp::Combine,
+            };
+            let mut want: Vec<[f64; 2]> = Vec::new();
+            for [p0, c1, c2, p1] in cubics(&sp) {
+                let steps = chords([p0, c1, c2, p1]);
+                if want.is_empty() {
+                    want.push(p0);
+                }
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let u = 1.0 - t;
+                    want.push([0, 1].map(|a| {
+                        u * u * u * p0[a]
+                            + 3.0 * u * u * t * c1[a]
+                            + 3.0 * u * t * t * c2[a]
+                            + t * t * t * p1[a]
+                    }));
+                }
+            }
+            let near = |a: [f64; 2], b: [f64; 2]| [0, 1].iter().all(|&i| (a[i] - b[i]).abs() < 1e-12);
+            if closed && want.len() > 1 && near(want[0], want[want.len() - 1]) {
+                want.pop();
+            }
+            let bounds = want.iter().fold(NOWHERE, |b, &p| boxed(b, p));
+            let flat = &flatten(&VectorPath {
+                subpaths: vec![sp],
+                fill_rule: FillRule::NonZero,
+                inverted: false,
+            })[0];
+            // Any NaN for another: the bits of one are the processor's own.
+            let bits = |v: &[[f64; 2]]| -> Vec<u64> {
+                let one = |x: f64| if x.is_nan() { u64::MAX } else { x.to_bits() };
+                v.as_flattened().iter().map(|&x| one(x)).collect()
+            };
+            assert_eq!(bits(&flat.pts), bits(&want), "{knots:?} {closed}");
+            assert_eq!(bits(&flat.bounds), bits(&bounds), "{knots:?} {closed}");
+        }
     }
 
     /// A name takes every coordinate of a knot by its bits; text keeps the

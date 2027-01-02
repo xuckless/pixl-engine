@@ -159,7 +159,8 @@ impl Grid {
         let pixel = 2f64
             .powi((1.0 / least).log2().ceil() as i32)
             .max(side / 8.0);
-        let tile = |v: f64| (v / side).floor();
+        let per_side = side.recip();
+        let tile = |v: f64| (v * per_side).floor();
         // The first and last tiles of the pixel centres asked.
         let asked = [
             [
@@ -259,6 +260,19 @@ impl Grid {
 /// The segments from which the lists are filed on the caller's threads.
 const PARALLEL_EDGES: usize = 4096;
 
+/// The most segments times tiles of a path whose rows are listed by walking a
+/// row's segments once a column; a larger one's are filed in [`Buckets`].
+const FEW: usize = 1024;
+
+/// How a row of tiles finds each column's segments. Both give the same words.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// By walking the row's segments once a column.
+    Walked,
+    /// By filing them in [`Buckets`] by column first.
+    Bucketed,
+}
+
 /// A step reference whose step is downwards (`−1`).
 const DOWN: u32 = 1 << 31;
 
@@ -303,6 +317,87 @@ struct Rows {
     enter: Buckets,
     /// The steps level with the row: height, count, reference.
     steps: Vec<(u64, i32, u32)>,
+}
+
+/// One group's part of one row of tiles.
+struct Row<'a> {
+    group: usize,
+    counts: Counts,
+    edges: &'a [Edge],
+    /// A step below the first height is not listed, one past the second is
+    /// winding for the whole row.
+    level: [f64; 2],
+    /// The number of the row's first tile.
+    tile: usize,
+    /// The columns walked.
+    columns: Range<usize>,
+}
+
+impl Row<'_> {
+    /// The row's entries, column by column from the right, onto `body` and
+    /// `parts`, and how many words they are. `near` gives the segments near a
+    /// column; `enter` those that are wholly to the right of it and not of the
+    /// one after.
+    fn list<N, E>(
+        self,
+        near: impl Fn(usize) -> N,
+        enter: impl Fn(usize) -> E,
+        steps: &mut Vec<(u64, i32, u32)>,
+        body: &mut Vec<u32>,
+        parts: &mut Vec<(usize, u32)>,
+    ) -> u64
+    where
+        N: Iterator<Item = u32> + Clone,
+        E: Iterator<Item = u32>,
+    {
+        let [under, over] = self.level;
+        let from = body.len();
+        let mut winding = 0i32;
+        steps.clear();
+        for column in self.columns.rev() {
+            for s in enter(column) {
+                for (end, sign) in [(1, 1), (0, -1)] {
+                    let y = self.edges[s as usize].pts[end][1];
+                    if y > over {
+                        winding += sign;
+                    } else if y >= under {
+                        let bits = y.to_bits();
+                        match steps.iter().position(|t| t.0 == bits) {
+                            Some(k) => {
+                                steps[k].1 += sign;
+                                if steps[k].1 == 0 {
+                                    steps.swap_remove(k);
+                                }
+                            }
+                            None => steps.push((bits, sign, s << 1 | end as u32)),
+                        }
+                    }
+                }
+            }
+            let listed = near(column);
+            let any = listed.clone().next().is_some();
+            let needed = match self.counts {
+                Counts::Loop | Counts::Open => any,
+                Counts::Fill { rule, intersect } => {
+                    any || !steps.is_empty() || inside(rule, winding) != intersect
+                }
+            };
+            if needed {
+                let before = body.len();
+                let count: u32 = steps.iter().map(|t| t.1.unsigned_abs()).sum();
+                // The segments are counted as they are written.
+                body.extend([self.group as u32, winding as u32, 0, count]);
+                body.extend(listed);
+                body[before + 2] = (body.len() - before - 4) as u32;
+                for &(_, n, r) in steps.iter() {
+                    let r = if n < 0 { r | DOWN } else { r };
+                    body.extend((0..n.unsigned_abs()).map(|_| r));
+                }
+                parts.push((self.tile + column, (body.len() - before) as u32));
+            }
+        }
+        (body.len() - from) as u64
+    }
 }
 
 /// Lists by key in one buffer: counted, then filled, each list in the order
@@ -364,14 +459,18 @@ fn margin(largest: f64) -> f64 {
     1.0 / 16.0 + 32.0 * f64::from(f32::EPSILON) * largest
 }
 
+/// The largest of `from` and the coordinates of `points`, signs aside.
+fn greatest(from: f64, points: &[[f64; 2]]) -> f64 {
+    points
+        .as_flattened()
+        .iter()
+        .fold(from, |l, v| l.max(v.abs()))
+}
+
 /// Whether a subpath in `bounds`, whose segments change no coverage further
 /// than `reach` from them, can change a point of `area`.
 fn meets(bounds: Bounds, reach: f64, [first, last]: Bounds) -> bool {
-    let largest = [bounds[0], bounds[1], first, last]
-        .as_flattened()
-        .iter()
-        .fold(0.0f64, |l, v| l.max(v.abs()));
-    let r = reach + margin(largest);
+    let r = reach + margin(greatest(0.0, &[bounds[0], bounds[1], first, last]));
     (0..2).all(|axis| bounds[0][axis] - r <= last[axis] && bounds[1][axis] + r >= first[axis])
 }
 
@@ -404,6 +503,13 @@ fn inside(rule: FillRule, winding: i32) -> bool {
 /// steps (`2 segment + end`, [`DOWN`] for `−1`).
 struct Tiles {
     grid: Grid,
+    /// `1 / grid.side`. The side is a power of two, so this is one too,
+    /// exactly, and `v * per_side` and `v / side` round the same exact number:
+    /// the same bits, subnormal and overflowing ones too. No finite scale
+    /// makes a side below `2⁻¹⁰²³`, the one whose reciprocal is not exact; a
+    /// side of 0 or infinity differs only in which NaN it gives, and every
+    /// reader's `floor`, `max` and `as` pass that by.
+    per_side: f64,
     words: Vec<u32>,
 }
 
@@ -452,13 +558,23 @@ pub(crate) struct Packed {
 }
 
 impl Tiles {
+    /// The tiles of `grid`, nothing filed.
+    fn over(grid: Grid) -> Tiles {
+        Tiles {
+            grid,
+            per_side: grid.side.recip(),
+            words: Vec::new(),
+        }
+    }
+
     /// The lists over `grid`, its side doubled where they are too long, with
     /// room after them for the `tail` words [`Tiles::packed`] appends.
+    /// `largest` is the [`greatest`] coordinate of `edges`.
     fn of(
         grid: Grid,
         edges: &[Edge],
         groups: &[Group],
-        tail: usize,
+        (largest, tail): (f64, usize),
         work: (&Threads, Cancel),
         field: &str,
         scratch: &mut Scratch,
@@ -469,27 +585,21 @@ impl Tiles {
                 "more path segments than a GPU word counts",
             ));
         }
-        let largest = edges
-            .iter()
-            .flat_map(|e| e.pts.into_iter().flatten())
-            .chain(grid.area().into_iter().flatten())
-            .fold(0.0f64, |l, v| l.max(v.abs()));
-        let margin = margin(largest);
+        let margin = margin(greatest(largest, &grid.area()));
         // Of the tiles' own pixels, not the scale's: one octave, one answer.
         let [across, down] = grid.count.map(u64::from);
         let budget = (across * down)
             .saturating_mul(u64::from(TILE * TILE))
             .max(LEAST_BUDGET);
-        let mut tiles = Tiles {
-            grid,
-            words: Vec::new(),
-        };
+        let mut tiles = Tiles::over(grid);
         loop {
             // Two tiles an axis may straddle a multiple of any side.
             let whole = tiles.grid.count.iter().all(|&n| n <= 2);
             let budget = if whole { u64::MAX } else { budget };
             let bounds = (margin, budget, tail);
-            if tiles.file(edges, groups, bounds, work, field, scratch)? {
+            let few = (edges.len() as u64).saturating_mul(tiles.grid.tiles()) <= FEW as u64;
+            let way = if few { Way::Walked } else { Way::Bucketed };
+            if tiles.file(edges, groups, bounds, way, work, field, scratch)? {
                 return Ok(tiles);
             }
             let Grid {
@@ -499,7 +609,7 @@ impl Tiles {
                 pixel,
             } = tiles.grid;
             let wider = first.map(|f| f.div_euclid(2));
-            tiles.grid = Grid {
+            tiles = Tiles::over(Grid {
                 pixel,
                 side: 2.0 * side,
                 first: wider,
@@ -507,19 +617,17 @@ impl Tiles {
                     let last = (first[a] + i64::from(count[a]) - 1).div_euclid(2);
                     (last - wider[a] + 1) as u32
                 }),
-            };
+            });
         }
     }
 
     /// The tiles of the region along `axis` whose closed square meets
     /// `lo..=hi` canvas pixels.
     fn span(&self, lo: f64, hi: f64, axis: usize) -> Range<usize> {
-        let Grid {
-            side, first, count, ..
-        } = self.grid;
+        let Grid { first, count, .. } = self.grid;
         let (origin, count) = (first[axis] as f64, count[axis] as usize);
-        let from = ((lo / side).ceil() - 1.0 - origin).max(0.0);
-        let last = (hi / side).floor() - origin;
+        let from = ((lo * self.per_side).ceil() - 1.0 - origin).max(0.0);
+        let last = (hi * self.per_side).floor() - origin;
         let end = if last < 0.0 {
             0
         } else {
@@ -543,6 +651,7 @@ impl Tiles {
         edges: &[Edge],
         groups: &[Group],
         (margin, budget, tail): (f64, u64, usize),
+        way: Way,
         (threads, cancel): (&Threads, Cancel),
         field: &str,
         scratch: &mut Scratch,
@@ -611,18 +720,25 @@ impl Tiles {
                 if from >= to {
                     continue;
                 }
-                let by_row = met[part.clone()].iter().flat_map(|(s, found)| {
-                    let found = found.start.max(from)..found.end.min(to);
-                    found.map(move |row| (row - from, *s))
-                });
-                in_row.fill(to - from, by_row);
+                let of_group = &met[part.clone()];
+                if let Way::Bucketed = way {
+                    let by_row = of_group.iter().flat_map(|(s, found)| {
+                        let found = found.start.max(from)..found.end.min(to);
+                        found.map(move |row| (row - from, *s))
+                    });
+                    in_row.fill(to - from, by_row);
+                }
+                let winds = match group.counts {
+                    Counts::Fill { .. } | Counts::Loop => true,
+                    Counts::Open => false,
+                };
                 for row in from..to {
                     let [top, bottom] = tiles.band(row, 1);
                     // Left of every listed column the loops' windings and
                     // steps add up to nothing.
                     let (mut lo, mut hi) = (cols, 0);
                     spans.clear();
-                    for &s in in_row.get(row - from) {
+                    let mut span = |s: u32| {
                         let edge = &edges[s as usize];
                         let r = edge.reach + margin;
                         let [left, right] = x_within(edge.pts, top - r, bottom + r);
@@ -630,83 +746,85 @@ impl Tiles {
                         lo = lo.min(columns.start);
                         hi = hi.max(columns.start.max(columns.end));
                         spans.push((s, columns));
-                    }
-                    // The buckets hold the columns `lo..=hi` alone.
-                    let width = hi.saturating_sub(lo);
-                    let listed = spans.iter().flat_map(|(s, columns)| {
-                        columns.clone().map(move |column| (column - lo, *s))
-                    });
-                    near.fill(width, listed);
-                    let winds = match group.counts {
-                        Counts::Fill { .. } | Counts::Loop => true,
-                        Counts::Open => false,
                     };
-                    let entering = spans
-                        .iter()
-                        .filter(|(_, columns)| winds && columns.start > 0)
-                        .map(|(s, columns)| (columns.start - lo, *s));
-                    enter.fill(width + 1, entering);
+                    match way {
+                        Way::Walked => of_group
+                            .iter()
+                            .filter(|(_, found)| found.contains(&row))
+                            .for_each(|&(s, _)| span(s)),
+                        Way::Bucketed => in_row.get(row - from).iter().for_each(|&s| span(s)),
+                    }
                     let walked = match group.counts {
                         Counts::Fill {
                             intersect: true, ..
                         } => 0..cols,
                         Counts::Fill { .. } | Counts::Loop | Counts::Open => lo..hi,
                     };
-                    let mut winding = 0i32;
-                    steps.clear();
-                    for column in walked.rev() {
-                        let right = if (lo..=hi).contains(&(column + 1)) {
-                            enter.get(column + 1 - lo)
-                        } else {
-                            &[]
-                        };
-                        for &s in right {
-                            for (end, sign) in [(1, 1), (0, -1)] {
-                                let y = edges[s as usize].pts[end][1];
-                                if y > bottom + rise + margin {
-                                    winding += sign;
-                                } else if y >= top - rise - margin {
-                                    let bits = y.to_bits();
-                                    match steps.iter().position(|t| t.0 == bits) {
-                                        Some(k) => {
-                                            steps[k].1 += sign;
-                                            if steps[k].1 == 0 {
-                                                steps.swap_remove(k);
-                                            }
-                                        }
-                                        None => steps.push((bits, sign, s << 1 | end as u32)),
-                                    }
-                                }
-                            }
+                    let lists = Row {
+                        group: g,
+                        counts: group.counts,
+                        edges,
+                        level: [top - rise - margin, bottom + rise + margin],
+                        tile: row * cols,
+                        columns: walked,
+                    };
+                    let spans: &[(u32, Range<usize>)] = spans;
+                    let made = match way {
+                        Way::Walked => lists.list(
+                            |column: usize| {
+                                let near = spans.iter().filter(move |(_, c)| c.contains(&column));
+                                near.map(|t| t.0)
+                            },
+                            |column: usize| {
+                                let enter = spans
+                                    .iter()
+                                    .filter(move |(_, c)| winds && c.start == column + 1);
+                                enter.map(|t| t.0)
+                            },
+                            steps,
+                            body,
+                            parts,
+                        ),
+                        Way::Bucketed => {
+                            // The buckets hold the columns `lo..=hi` alone.
+                            let width = hi.saturating_sub(lo);
+                            let listed = spans.iter().flat_map(|(s, columns)| {
+                                columns.clone().map(move |column| (column - lo, *s))
+                            });
+                            near.fill(width, listed);
+                            let entering = spans
+                                .iter()
+                                .filter(|(_, columns)| winds && columns.start > 0)
+                                .map(|(s, columns)| (columns.start - lo, *s));
+                            enter.fill(width + 1, entering);
+                            let (near, enter) = (&*near, &*enter);
+                            lists.list(
+                                |column: usize| {
+                                    let found: &[u32] = if (lo..hi).contains(&column) {
+                                        near.get(column - lo)
+                                    } else {
+                                        &[]
+                                    };
+                                    found.iter().copied()
+                                },
+                                |column: usize| {
+                                    let found: &[u32] = if (lo..=hi).contains(&(column + 1)) {
+                                        enter.get(column + 1 - lo)
+                                    } else {
+                                        &[]
+                                    };
+                                    found.iter().copied()
+                                },
+                                steps,
+                                body,
+                                parts,
+                            )
                         }
-                        let listed = if (lo..hi).contains(&column) {
-                            near.get(column - lo)
-                        } else {
-                            &[]
-                        };
-                        let needed = match group.counts {
-                            Counts::Loop | Counts::Open => !listed.is_empty(),
-                            Counts::Fill { rule, intersect } => {
-                                !listed.is_empty()
-                                    || !steps.is_empty()
-                                    || inside(rule, winding) != intersect
-                            }
-                        };
-                        if needed {
-                            let before = body.len();
-                            let count: u32 = steps.iter().map(|t| t.1.unsigned_abs()).sum();
-                            body.extend([g as u32, winding as u32, listed.len() as u32, count]);
-                            body.extend_from_slice(listed);
-                            for &(_, n, r) in steps.iter() {
-                                let r = if n < 0 { r | DOWN } else { r };
-                                body.extend((0..n.unsigned_abs()).map(|_| r));
-                            }
-                            let len = (body.len() - before) as u64;
-                            parts.push((row * cols + column, len as u32));
-                            if held.fetch_add(len, Ordering::Relaxed) + len > budget {
-                                return Ok(false);
-                            }
-                        }
+                    };
+                    // Whoever adds the last words sees them all, so the lists
+                    // are refused exactly when they pass the budget.
+                    if made > 0 && held.fetch_add(made, Ordering::Relaxed) + made > budget {
+                        return Ok(false);
                     }
                 }
             }
@@ -774,11 +892,9 @@ impl Tiles {
 
     /// The number of that tile.
     fn tile(&self, p: [f64; 2]) -> usize {
-        let Grid {
-            side, first, count, ..
-        } = self.grid;
+        let Grid { first, count, .. } = self.grid;
         let tile = |axis: usize| {
-            let k = (p[axis] / side).floor() as i64 - first[axis];
+            let k = (p[axis] * self.per_side).floor() as i64 - first[axis];
             k.clamp(0, i64::from(count[axis]) - 1) as usize
         };
         tile(1) * count[0] as usize + tile(0)
@@ -876,8 +992,14 @@ impl Tiles {
 /// it must meet.
 fn x_within([a, b]: [[f64; 2]; 2], lo: f64, hi: f64) -> [f64; 2] {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let held = |y: f64| lo <= y && y <= hi;
     let (u, v) = if dy == 0.0 {
         (a[0], b[0])
+    } else if held(a[1]) && held(b[1]) {
+        // What `at` gives with no division: a bound past one end is 0 of the
+        // way (`a`) and past the other 1, and `a + dx`, not `b`, is the number
+        // that makes. `0.0 * dx` stays so that a `dx` that is no number does.
+        (a[0] + 0.0 * dx, a[0] + dx)
     } else {
         let at = |y: f64| a[0] + ((y - a[1]) / dy).clamp(0.0, 1.0) * dx;
         (at(lo), at(hi))
@@ -938,6 +1060,7 @@ impl Fill {
         edges.reserve(points);
         ops.clear();
         groups.clear();
+        let mut largest = 0.0;
         for comp in components(flats) {
             let first = edges.len();
             let op = flats[comp.start].op;
@@ -947,9 +1070,12 @@ impl Fill {
                 if n >= 2 {
                     drawn = true;
                     if meets(f.bounds, reach, grid.area()) {
-                        edges.extend((0..n).map(|i| Edge {
-                            pts: [f.pts[i], f.pts[(i + 1) % n]],
-                            reach,
+                        // Each point to the next, then the last to the first.
+                        let sides = f.pts.windows(2).map(|w| [w[0], w[1]]);
+                        let sides = sides.chain([[f.pts[n - 1], f.pts[0]]]);
+                        edges.extend(sides.map(|pts| {
+                            largest = greatest(largest, &pts);
+                            Edge { pts, reach }
                         }));
                     }
                 }
@@ -970,7 +1096,7 @@ impl Fill {
         // A group is a word, a segment four.
         let tail = groups.len() + 4 * edges.len();
         let work = (threads, cancel);
-        let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        let tiles = Tiles::of(grid, &edges, &groups, (largest, tail), work, field, scratch)?;
         scratch.groups = groups;
         Ok(Fill {
             edges,
@@ -1181,13 +1307,16 @@ impl<'a> Stroke<'a> {
         along.clear();
         along.reserve(points);
         groups.clear();
+        let mut largest = 0.0;
         for run in &runs {
             let first_edge = edges.len();
             let n = run.pts.len();
             let mut arc = 0.0;
             let counts = if run.closed {
                 for i in 0..n {
-                    let pts = [run.pts[i], run.pts[(i + 1) % n]];
+                    let next = if i + 1 == n { 0 } else { i + 1 };
+                    let pts = [run.pts[i], run.pts[next]];
+                    largest = greatest(largest, &pts);
                     edges.push(Edge {
                         pts,
                         reach: band + past,
@@ -1206,6 +1335,7 @@ impl<'a> Stroke<'a> {
                 Counts::Loop
             } else if n == 1 {
                 if run.caps != [LineCap::Butt; 2] {
+                    largest = greatest(largest, &run.pts);
                     edges.push(Edge {
                         pts: [run.pts[0]; 2],
                         reach: widest / 2.0 + past,
@@ -1233,6 +1363,7 @@ impl<'a> Stroke<'a> {
                         // A square cap's corner is two half widths out.
                         let half = if square { widest } else { widest / 2.0 };
                         let place = edges.len() as u32;
+                        largest = greatest(largest, &[w[0], w[1]]);
                         edges.push(Edge {
                             pts: [w[0], w[1]],
                             reach: half + past,
@@ -1259,7 +1390,7 @@ impl<'a> Stroke<'a> {
         // A run is five words, a segment nine.
         let tail = 5 * runs.len() + 9 * edges.len();
         let work = (threads, cancel);
-        let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        let tiles = Tiles::of(grid, &edges, &groups, (largest, tail), work, field, scratch)?;
         scratch.groups = groups;
         let side = (view.1[0] * view.1[1]).sqrt().recip();
         Ok(Stroke {
@@ -1909,6 +2040,107 @@ mod tests {
             let flats = flats(subpaths);
             let alone = filed(&flats, &mut Scratch::default());
             assert!(filed(&flats, &mut kept) == alone, "{name}");
+        }
+    }
+
+    /// `tiles` filed again each [`Way`]: the same words.
+    fn check_ways(name: &str, mut tiles: Tiles, edges: &[Edge], groups: &[Group]) {
+        let [walked, bucketed] = [Way::Walked, Way::Bucketed].map(|way| {
+            let fits = tiles.file(
+                edges,
+                groups,
+                (margin(100.0), u64::MAX, 0),
+                way,
+                (&Threads::Scoped(1), Cancel::NONE),
+                "path",
+                &mut Scratch::default(),
+            );
+            assert!(fits.expect("lists"));
+            std::mem::take(&mut tiles.words)
+        });
+        assert_eq!(walked, bucketed, "{name}");
+    }
+
+    #[test]
+    fn a_row_walked_by_column_is_the_row_filed_in_buckets() {
+        let mut next = dice(0x6a09_e667_f3bc_c909);
+        let random = (0..60).map(|i| {
+            let ops = [
+                PathOp::Combine,
+                PathOp::Join,
+                PathOp::Subtract,
+                PathOp::Intersect,
+                PathOp::Exclude,
+            ];
+            let subpaths = (0..1 + i % 4)
+                .map(|k| {
+                    let pts: Vec<[f32; 2]> = (0..2 + (i + k) % 11)
+                        .map(|_| [next() as f32 * 130.0 - 20.0, next() as f32 * 110.0 - 20.0])
+                        .collect();
+                    poly((i + k) % 3 != 0, ops[(i * 3 + k) % 5], &pts)
+                })
+                .collect();
+            ("random", subpaths)
+        });
+        let s = VectorStroke {
+            width: 5.0,
+            paint: VectorPaint::Solid([1.0; 3]),
+            opacity: 1.0,
+            align: StrokeAlign::Centre,
+            cap: LineCap::Square,
+            join: LineJoin::Round,
+            miter_limit: 4.0,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            width_profile: None,
+        };
+        for (name, subpaths) in nasty().into_iter().chain(random) {
+            let flats = flats(subpaths);
+            for ([x, y], [w, h], per) in VIEWS {
+                let view = (Rect::new(x, y, w, h), per);
+                let one = Threads::Scoped(1);
+                let scratch = &mut Scratch::default();
+                let rule = FillRule::NonZero;
+                let fill = Fill::new(
+                    &flats,
+                    rule,
+                    false,
+                    view,
+                    &one,
+                    Cancel::NONE,
+                    "fill",
+                    scratch,
+                )
+                .expect("lists");
+                check_ways(name, fill.tiles, &fill.edges, &scratch.groups);
+                let stroke = Stroke::new(&flats, &s, view, &one, Cancel::NONE, "stroke", scratch)
+                    .expect("lists");
+                check_ways(name, stroke.tiles, &stroke.edges, &scratch.groups);
+            }
+        }
+    }
+
+    #[test]
+    fn an_extent_within_a_band_is_the_divided_one() {
+        let mut next = dice(0xbb67_ae85_84ca_a73b);
+        for _ in 0..100_000 {
+            let mut point = || [next() * 900.0 - 100.0, next() * 8.0 - 4.0];
+            let [a, b] = [point(), point()];
+            let [lo, hi] = [a[1].min(b[1]), a[1].max(b[1])];
+            // Bands the segment lies within, on its ends and past them.
+            for past in [0.0, 0.25, 7.0] {
+                let [lo, hi] = [lo - past, hi + past];
+                let at = |y: f64| {
+                    let t = ((y - a[1]) / (b[1] - a[1])).clamp(0.0, 1.0);
+                    a[0] + t * (b[0] - a[0])
+                };
+                let (u, v) = (at(lo), at(hi));
+                assert_eq!(
+                    x_within([a, b], lo, hi).map(f64::to_bits),
+                    [u.min(v), u.max(v)].map(f64::to_bits),
+                    "{a:?} {b:?} {past}"
+                );
+            }
         }
     }
 

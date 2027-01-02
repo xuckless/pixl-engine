@@ -4,6 +4,10 @@
 
 ### New
 
+* **Paths and letters are quicker to draw the first time.** A curve's chords
+  are counted once and its points weighed from a table; a small path's tile
+  lists are made with no buckets; and the filing divides and adds to its shared
+  count less. The same words, the same bits, on both devices.
 * **A 3D scene with nothing see-through has its own kernel on the card.** With
   shadows or environments, textured or not, it no longer carries the walk of
   see-through surfaces. The same sums in the same order. With
