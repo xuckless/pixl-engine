@@ -17,6 +17,7 @@ use pixl_engine::Time;
 use pixl_engine::frame::{FrameLayout, MemoryFrame};
 use pixl_engine::graph::nodes::pixel_source::PixelColour;
 use pixl_engine::graph::{Frame, FrameProvider};
+use pixl_engine::pixl_audio::unit::FadeShape;
 use pixl_engine::pixl_audio::{Event, EventKind, LoopRange, Program, Runtime};
 use pixl_host::{Object, Objects, Reply, error_json};
 use serde::Deserialize;
@@ -833,11 +834,11 @@ pub unsafe extern "C" fn pixl_player_channels(player: *const PixlPlayer) -> u16 
     unsafe { player.as_ref() }.map_or(0, |p| p.runtime.config().channels)
 }
 
-/// Play `program` from the next block, fading over `fade` frames; units of the
-/// same id keep their state. Null when it was taken; `program` itself, to use
-/// or free later, when the last swap still fades or its program was not
-/// collected (`pixl_player_retired`), or the rate or the channels differ. It
-/// allocates and frees nothing.
+/// Play `program` from the next block, fading over `fade` frames by a line;
+/// units of the same id keep their state. Null when it was taken; `program`
+/// itself, to use or free later, when the last swap still fades or its program
+/// was not collected (`pixl_player_retired`), or the rate or the channels
+/// differ. It allocates and frees nothing.
 ///
 /// # Safety
 /// `player` is live and no other thread uses it; `program` is live.
@@ -848,6 +849,35 @@ pub unsafe extern "C" fn pixl_player_swap(
     fade: u32,
 ) -> *mut PixlProgram {
     // SAFETY: the caller's promise.
+    unsafe { swap(player, program, fade, FadeShape::Linear) }
+}
+
+/// [`pixl_player_swap`], fading by quarter sines: the two programs' gains keep
+/// their squares at 1, which keeps the power of unrelated sounds.
+///
+/// # Safety
+/// As [`pixl_player_swap`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pixl_player_swap_equal_power(
+    player: *mut PixlPlayer,
+    program: *mut PixlProgram,
+    fade: u32,
+) -> *mut PixlProgram {
+    // SAFETY: the caller's promise.
+    unsafe { swap(player, program, fade, FadeShape::EqualPower) }
+}
+
+/// Both swaps.
+///
+/// # Safety
+/// As [`pixl_player_swap`].
+unsafe fn swap(
+    player: *mut PixlPlayer,
+    program: *mut PixlProgram,
+    fade: u32,
+    shape: FadeShape,
+) -> *mut PixlProgram {
+    // SAFETY: the caller's promise.
     let Some(p) = (unsafe { player.as_mut() }) else {
         return program;
     };
@@ -855,7 +885,7 @@ pub unsafe extern "C" fn pixl_player_swap(
     let Some(next) = (unsafe { handed_back(program) }) else {
         return ptr::null_mut();
     };
-    match p.runtime.swap(next, fade) {
+    match p.runtime.swap(next, fade, shape) {
         Ok(()) => ptr::null_mut(),
         Err(refused) => handed_out(refused.program),
     }

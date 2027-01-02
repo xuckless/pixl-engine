@@ -384,7 +384,7 @@ impl Anim {
                 Interp::Bezier { out, in_ } => {
                     near(&[a.value, a.value + out[1], b.value + in_[1], b.value])
                 }
-                Interp::Linear => near(&[a.value, b.value]),
+                Interp::Linear | Interp::EqualPower => near(&[a.value, b.value]),
                 Interp::Step => w.iter().any(|k| k.value.abs() < NOTHING),
             }),
         }
@@ -405,6 +405,7 @@ impl Anim {
                             },
                             Interp::Step => Interp::Step,
                             Interp::Linear => Interp::Linear,
+                            Interp::EqualPower => Interp::EqualPower,
                         },
                     })
                     .collect(),

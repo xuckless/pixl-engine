@@ -67,6 +67,7 @@ use crate::video::{
     Between, Clip, ClipSource, ExportManifest, MAX_RANGE_FRAMES, ManifestEntry, Param, Timeline,
     Transition, TransitionKind, clip_at, identity_transform,
 };
+use pixl_audio::unit::FadeShape;
 
 const DISPLAY: ColourState = ColourState {
     headroom_nits: None,
@@ -533,12 +534,16 @@ fn lower_audio(
                 );
             }
             if clip.fade_in.is_some() || clip.fade_out.is_some() {
-                cur = gain_stage(
-                    b,
-                    "fade",
-                    cur,
-                    fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out),
-                );
+                let mut ramps =
+                    fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out);
+                let shaped = match clip.fade_shape {
+                    FadeShape::Linear => Interp::Linear,
+                    FadeShape::EqualPower => Interp::EqualPower,
+                };
+                if let Curve::Keys(keys) = &mut ramps {
+                    keys.iter_mut().for_each(|k| k.interp = shaped.clone());
+                }
+                cur = gain_stage(b, "fade", cur, ramps);
             }
             mixed.push(cur);
         }

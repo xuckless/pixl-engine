@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pixl_audio::dsp::{Band, Envelope, FilterKind, Wave};
 use pixl_audio::unit::{
-    Clip, ClipPitch, DelayTime, Lfo, Oscillator, Sampler, Shape, Synth, VoiceFilter, Zone, ZonePlay,
+    Clip, ClipPitch, DelayTime, FadeShape, Lfo, Oscillator, Sampler, Shape, Synth, VoiceFilter,
+    Zone, ZonePlay,
 };
 use pixl_audio::*;
 
@@ -152,6 +153,7 @@ fn patch() -> Patch {
             gain: 0.5,
             fade_in: 0.01,
             fade_out: 0.01,
+            fade_shape: FadeShape::EqualPower,
         }],
     };
     let chain = [
@@ -319,7 +321,7 @@ fn playing_allocates_nothing() {
     r.stop();
     r.process(&input, 2, &[], &mut output);
     r.play();
-    let swapped = r.swap(next, 256).is_ok();
+    let swapped = r.swap(next, 256, FadeShape::EqualPower).is_ok();
     r.process(&input, 2, &[], &mut output);
     let retired = r.retired();
     ARMED.with(|a| a.set(false));

@@ -11,6 +11,7 @@
 pub mod audio;
 pub mod cache;
 pub mod curve;
+pub mod curve_edit;
 pub mod edit;
 mod kind;
 pub mod live;
@@ -30,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
+pub use curve_edit::CurveEdit;
 pub use edit::{Edit, apply_edits};
 pub use kind::Kind;
 pub(crate) use kind::json_strings;
@@ -930,6 +932,7 @@ node_kinds! {
     TextAnimatorOpacity(nodes::anim::text_animator_opacity::TextAnimatorOpacity),
     MorphPath(nodes::anim::morph_path::MorphPath),
     PathPoint(nodes::anim::path_point::PathPoint),
+    PathAlong(nodes::anim::path_point::PathAlong),
     RepeaterTransform(nodes::anim::repeater_transform::RepeaterTransform),
     GpuFrameRead(nodes::gpu_frame_read::GpuFrameRead) => crate::gpu::kernels::gpu_frame_read,
     Particles(nodes::sim::particles::Particles),

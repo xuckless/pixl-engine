@@ -36,7 +36,7 @@ pub fn engine_schema() -> Value {
         crate::framing::Framing, crate::request::Encode, crate::error::PixlError,
         crate::document::Document, crate::comp::Comp, crate::video::Timeline,
         crate::svg_import::SvgImportRequest, crate::lottie::LottieExportRequest,
-        crate::graph::Graph, crate::graph::Edit,
+        crate::graph::Graph, crate::graph::Edit, crate::graph::CurveEdit,
     );
     let mut defs = Value::Object(generator.take_definitions(true));
     for hint in hints::HINTS {

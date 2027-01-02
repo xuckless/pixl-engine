@@ -7,7 +7,7 @@ use crate::dsp::{
 };
 use crate::instrument::{SamplerState, SynthState};
 use crate::notes::Event;
-use crate::unit::Shape;
+use crate::unit::{FadeShape, Shape};
 
 /// The most frames a unit is run for at once. A program's slices end at the
 /// multiples of it, so automation moves on a fixed grid.
@@ -100,6 +100,7 @@ pub(crate) struct Track {
     pub(crate) gain: f32,
     pub(crate) fade_in: f32,
     pub(crate) fade_out: f32,
+    pub(crate) fade_shape: FadeShape,
 }
 
 /// The least of the last `n` values, in constant time a value (Lemire,
@@ -423,8 +424,16 @@ impl State {
                         let up = ((k as f32 + 0.5) / t.fade_in.max(1.0)).min(1.0);
                         let down = (((t.frames - k) as f32 - 0.5) / t.fade_out.max(1.0)).min(1.0);
                         let level = t.gain
-                            * if t.fade_in > 0.0 { up } else { 1.0 }
-                            * if t.fade_out > 0.0 { down } else { 1.0 };
+                            * if t.fade_in > 0.0 {
+                                t.fade_shape.gain(up)
+                            } else {
+                                1.0
+                            }
+                            * if t.fade_out > 0.0 {
+                                t.fade_shape.gain(down)
+                            } else {
+                                1.0
+                            };
                         for c in 0..slice.channels {
                             out[c * SLICE + i] += level * t.samples[c * t.frames + k];
                         }

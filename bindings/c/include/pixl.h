@@ -187,12 +187,15 @@ int64_t pixl_player_position(const PixlPlayer *player);
 size_t pixl_player_latency(const PixlPlayer *player);
 // The program's channels, which `output` of pixl_player_process has.
 uint16_t pixl_player_channels(const PixlPlayer *player);
-// Play `program` from the next block, fading over `fade` frames; units of the
-// same id keep their state. Null when it was taken (and for a null program,
+// Play `program` from the next block, fading over `fade` frames by a line;
+// units of the same id keep their state. Null when it was taken (and for a null program,
 // which does nothing). `program` itself, still the caller's, when the player is
 // null, the last swap still fades or was not collected, or the rate or the
 // channels differ.
 PixlProgram *pixl_player_swap(PixlPlayer *player, PixlProgram *program, uint32_t fade);
+// pixl_player_swap, fading by quarter sines: the two gains' squares add to 1,
+// which keeps the power of unrelated sounds.
+PixlProgram *pixl_player_swap_equal_power(PixlPlayer *player, PixlProgram *program, uint32_t fade);
 // The program the last swap replaced, once faded out, now the caller's to free
 // on another thread; null until then.
 PixlProgram *pixl_player_retired(PixlPlayer *player);

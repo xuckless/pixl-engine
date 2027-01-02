@@ -18,7 +18,7 @@ use crate::notes::Event;
 use crate::resample::{read_at, resample};
 use crate::stretch::stretch_to;
 use crate::tempo::{LoopRange, TempoMap};
-use crate::unit::{Clip, ClipPitch, DelayTime, PortEdges, Unit, ZonePlay};
+use crate::unit::{Clip, ClipPitch, DelayTime, FadeShape, PortEdges, Unit, ZonePlay};
 use crate::{AudioError, Pcm, Samples};
 
 /// What a program is compiled for.
@@ -639,6 +639,7 @@ fn make_track(
         gain: c.gain,
         fade_in: (c.fade_in * rate) as f32,
         fade_out: (c.fade_out * rate) as f32,
+        fade_shape: c.fade_shape,
     })
 }
 
@@ -823,6 +824,7 @@ struct Leaving {
     /// Frames faded, of `length`.
     done: u32,
     length: u32,
+    shape: FadeShape,
 }
 
 enum Previous {
@@ -907,9 +909,17 @@ impl Runtime {
 
     /// Play `next` from the next block on. Units with the same id and shape
     /// keep their state, and the old program fades into the new one over
-    /// `fade` frames, so nothing clicks. Both run until then; take the old
-    /// one with [`Runtime::retired`] and drop it on another thread.
-    pub fn swap(&mut self, mut next: Box<Program>, fade: u32) -> Result<(), SwapRefused> {
+    /// `fade` frames by `shape`, so nothing clicks. `Linear` leaves a sound
+    /// both play as it was; `EqualPower` keeps the power of two that are
+    /// unrelated, and lifts one they share by up to 3 dB half way. Both run
+    /// until then; take the old one with [`Runtime::retired`] and drop it on
+    /// another thread.
+    pub fn swap(
+        &mut self,
+        mut next: Box<Program>,
+        fade: u32,
+        shape: FadeShape,
+    ) -> Result<(), SwapRefused> {
         let why = match &self.previous {
             Previous::Leaving(_) | Previous::Retired(_) => Some(SwapRefusal::Busy),
             Previous::None => {
@@ -928,6 +938,7 @@ impl Runtime {
                 program,
                 done: 0,
                 length,
+                shape,
             }),
         };
         Ok(())
@@ -1004,7 +1015,7 @@ impl Runtime {
                 for (k, frame) in block.chunks_exact_mut(channels).enumerate() {
                     let t = ((l.done + k as u32) as f32 / l.length as f32).min(1.0);
                     for (c, y) in frame.iter_mut().enumerate() {
-                        *y = old[c * SLICE + k] + t * (*y - old[c * SLICE + k]);
+                        *y = l.shape.mix(old[c * SLICE + k], *y, t);
                     }
                 }
                 l.done += len as u32;
