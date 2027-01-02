@@ -1,18 +1,22 @@
-//! On the CPU a chain of composites of paths is laid as one (`plan::folded`).
-//! With every raster node an output as well none is folded: those nodes, made
-//! one at a time, are the expected values.
+//! On the CPU a chain of layers is laid on one canvas (`plan::folded`). With
+//! every raster node an output as well none is folded: those nodes, made one
+//! at a time, are the expected values.
 
 use std::sync::Arc;
 
 use pixl_engine::graph::nodes::comp::alpha_to_plane::AlphaToPlane;
 use pixl_engine::graph::nodes::composite::Composite;
 use pixl_engine::graph::nodes::document::path_literal::PathLiteral;
+use pixl_engine::graph::nodes::document::ramp_fill::{RampFill, RampShape, RampSpread, RampStop};
 use pixl_engine::graph::nodes::document::vector_fill::VectorFill;
 use pixl_engine::graph::nodes::document::vector_stroke::VectorStroke as StrokeNode;
+use pixl_engine::graph::nodes::place::Place;
 use pixl_engine::graph::nodes::planes::plane_combine::PlaneCombine;
+use pixl_engine::graph::nodes::shapes::{Shape, Shapes};
 use pixl_engine::graph::nodes::solid::Solid;
 use pixl_engine::graph::nodes::text::glyph_outlines::GlyphOutlines;
 use pixl_engine::graph::nodes::text::glyph_run::{GlyphRun, RunGlyph};
+use pixl_engine::graph::nodes::transform3::Transform3;
 use pixl_engine::graph::{
     ColourState, Graph, Input, Node, NodeKind, Output, Placement, Rect, Referred, RenderReport,
     RenderRequest, RenderSpan, Resources, Uid, Value, render,
@@ -93,11 +97,18 @@ impl Made {
     }
 
     fn lay(&mut self, under: u128, over: u128, opacity: f32, mask: Option<u128>) -> u128 {
-        let (mode, space) = (BlendMode::Normal, GradeSpace::LinearWorking);
-        let lay = NodeKind::Composite(Composite {
-            blend: Blend { mode, space },
-            opacity,
-        });
+        self.blend(under, over, Blend::NORMAL, opacity, mask)
+    }
+
+    fn blend(
+        &mut self,
+        under: u128,
+        over: u128,
+        blend: Blend,
+        opacity: f32,
+        mask: Option<u128>,
+    ) -> u128 {
+        let lay = NodeKind::Composite(Composite { blend, opacity });
         let mut inputs = vec![("under", under), ("over", over)];
         inputs.extend(mask.map(|m| ("mask", m)));
         self.add(lay, &inputs)
@@ -112,7 +123,10 @@ impl Made {
         let raster = |n: &Node| {
             !matches!(
                 &*n.kind,
-                NodeKind::PathLiteral(_) | NodeKind::GlyphRun(_) | NodeKind::GlyphOutlines(_)
+                NodeKind::PathLiteral(_)
+                    | NodeKind::GlyphRun(_)
+                    | NodeKind::GlyphOutlines(_)
+                    | NodeKind::Transform3(_)
             )
         };
         let mut outputs = vec![Output {
@@ -248,6 +262,116 @@ fn drawing(alpha: f32) -> (Made, u128) {
     (m, top)
 }
 
+/// Ramps seen through shapes, blend modes, a `Shapes` in the middle, a placed
+/// picture, a group's picture, a mask that is no path's, and a picture two
+/// layers lie on.
+fn layered(alpha: f32) -> (Made, u128) {
+    let mut m = Made::default();
+    let mut top = m.solid([0.2, 0.3, 0.4], alpha);
+    let a = m.path(square(6.3, 5.7, 60.2, 3.0));
+    let b = m.path(square(30.5, 20.25, 45.0, 8.0));
+    let of = |mode| Blend {
+        mode,
+        space: GradeSpace::LinearWorking,
+    };
+    let encoded = Blend {
+        mode: BlendMode::Overlay,
+        space: GradeSpace::Encoded {
+            space: ColourSpaceRef::Srgb,
+            intent: RenderingIntent::RelativeColorimetric,
+            black_point_compensation: false,
+        },
+    };
+    let stop = |position, colour, alpha| RampStop {
+        position,
+        colour,
+        alpha,
+    };
+    let ramp = m.add(
+        NodeKind::RampFill(RampFill {
+            canvas: [W, H],
+            to_ramp: [[1.0 / 90.0, 0.0, 0.0], [0.0, 1.0 / 70.0, 0.0]],
+            shape: RampShape::Linear {
+                from: [0.0, 0.0],
+                to: [1.0, 1.0],
+            },
+            spread: RampSpread::Reflect,
+            stops: vec![
+                stop(0.0, [0.9, 0.2, 0.05], 1.0),
+                stop(1.0, [0.05, 0.1, 0.7], 0.3),
+            ],
+        }),
+        &[],
+    );
+    let shape = m.fill(a, VectorPaint::Solid([1.0; 3]));
+    let through = m.matte(shape);
+    top = m.lay(top, ramp, 0.8, Some(through));
+
+    // Every layer a mode: a path's, and a clipped one.
+    for (blend, opacity) in [
+        (of(BlendMode::Multiply), 1.0),
+        (of(BlendMode::Screen), 0.6),
+        (of(BlendMode::Hue), 0.9),
+        (of(BlendMode::Dissolve), 0.5),
+        (encoded.clone(), 0.7),
+    ] {
+        let over = m.fill(b, gradient());
+        top = m.blend(top, over, blend, opacity, None);
+    }
+
+    let shapes = [0.7, 0.35].map(|opacity| Shape {
+        path: square(12.0, 9.0, 50.0 * opacity, 4.0),
+        fill: Some(VectorPaint::Solid([0.1, 0.8, 0.6])),
+        stroke: Some(pen(gradient())),
+        opacity,
+    });
+    let shapes = NodeKind::Shapes(Shapes {
+        width: W,
+        height: H,
+        shapes: shapes.into_iter().map(Into::into).collect(),
+    });
+    top = m.add(shapes, &[("under", top)]);
+    let over = m.fill(a, VectorPaint::Solid([0.4, 0.1, 0.5]));
+    top = m.lay(top, over, 0.5, None);
+
+    // A placed picture, plainly and by a mode, and a mask from its alpha.
+    let card = m.solid([0.7, 0.6, 0.1], 0.65);
+    let turn = m.add(
+        NodeKind::Transform3(Transform3 {
+            translate: [21.5, 11.25, 0.0],
+            rotate: [0.0, 0.0, 17.0],
+            scale: [0.4, 0.5, 1.0],
+            anchor: [0.0; 3],
+        }),
+        &[],
+    );
+    let placed = m.add(
+        NodeKind::Place(Place {
+            resampler: Resampler::Bilinear,
+        }),
+        &[("image", card), ("transform", turn)],
+    );
+    let soft = m.matte(placed);
+    top = m.lay(top, placed, 0.9, None);
+    top = m.blend(top, placed, encoded, 1.0, None);
+
+    // A group drawn by itself, laid through that mask, and a path through it.
+    let clear = m.solid([0.0; 3], 0.0);
+    let over = m.fill(b, VectorPaint::Solid([0.2, 0.9, 0.2]));
+    let group = m.lay(clear, over, 0.75, None);
+    top = m.blend(top, group, of(BlendMode::Multiply), 0.8, Some(soft));
+    let over = m.fill(a, gradient());
+    top = m.lay(top, over, 0.4, Some(soft));
+
+    // Two layers over one picture: neither may write on it.
+    let over = m.fill(a, VectorPaint::Solid([0.9, 0.9, 0.1]));
+    let one = m.lay(top, over, 0.3, None);
+    let over = m.fill(b, VectorPaint::Solid([0.1, 0.2, 0.9]));
+    let other = m.lay(top, over, 0.3, None);
+    top = m.lay(one, other, 0.5, None);
+    (m, top)
+}
+
 fn rendered(
     graph: Graph,
     roi: Rect,
@@ -306,8 +430,10 @@ fn a_folded_chain_is_its_nodes_one_at_a_time() {
         (2, whole(2), 7),
         (2, Rect::new(5, 13, 21, 22), 1),
     ];
-    for alpha in [0.0, 0.5, 1.0] {
-        let (m, top) = drawing(alpha);
+    let grounds = [0.0, 0.5, 1.0];
+    let cases = grounds.map(|a| (a, drawing(a)));
+    let more = grounds.map(|a| (a, layered(a)));
+    for (alpha, (m, top)) in cases.into_iter().chain(more) {
         for (den, roi, threads) in renders {
             let scale = Rational { num: 1, den };
             let (rgb, cover, made) = bits(m.graph(top, true), roi, scale, 1);

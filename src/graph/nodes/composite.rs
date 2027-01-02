@@ -53,19 +53,36 @@ fn check_opacity(opacity: f32) -> Result<(), PixlError> {
     Ok(())
 }
 
-/// The mask on port [`MASK`] over `out`, refused unless it is coverage.
-fn coverage(inputs: &Inputs, out: Rect) -> Result<Option<Arc<PlaneValue>>, PixlError> {
-    match inputs.plane(MASK) {
-        Some(m) if m.role != PlaneRole::Coverage => Err(PixlError::invalid(
+/// `Dissolve`'s `s` at canvas pixel `(x, y)` of `frame`, from `w`: 0 or 1, by
+/// the pixel's place in the frame. A fraction only where `over` is, inside the
+/// frame: a step of a stack is made past it, where `w` is 0.
+pub(crate) fn dissolved(w: f32, frame: Rect, x: i64, y: i64) -> f32 {
+    if !(w > 0.0 && w < 1.0) {
+        return w;
+    }
+    let at = (y - frame.y) as u64 * u64::from(frame.width) + (x - frame.x) as u64;
+    if dissolve_fraction(at) < w { 1.0 } else { 0.0 }
+}
+
+/// Refused unless the mask is coverage.
+pub(crate) fn check_coverage(m: &PlaneValue) -> Result<(), PixlError> {
+    if m.role != PlaneRole::Coverage {
+        return Err(PixlError::invalid(
             "inputs",
             format!(
                 "the mask is a {:?} plane; a composite takes Coverage",
                 m.role
             ),
-        )),
-        Some(m) => Ok(Some(PlaneValue::cut(m, out))),
-        None => Ok(None),
+        ));
     }
+    Ok(())
+}
+
+/// The mask on port [`MASK`] over `out`, refused unless it is coverage.
+fn coverage(inputs: &Inputs, out: Rect) -> Result<Option<Arc<PlaneValue>>, PixlError> {
+    let mask = inputs.plane(MASK);
+    mask.map(|m| check_coverage(m).map(|()| PlaneValue::cut(m, out)))
+        .transpose()
 }
 
 /// One pixel of source-over (the module's formula) of `cs`, blended `bl`, by
@@ -278,16 +295,12 @@ impl Op for Composite {
                 w *= m[k];
             }
             match dissolve {
-                // A fraction only where `over` is, inside the frame: a step of
-                // a stack is made past it, where `w` is 0.
-                Some(frame) if w > 0.0 && w < 1.0 => {
+                Some(frame) => {
                     let x = (k as u64 % u64::from(out.width)) as i64;
                     let y = (k as u64 / u64::from(out.width)) as i64;
-                    let at = (out.y + y - frame.y) as u64 * u64::from(frame.width);
-                    let at = at + (out.x + x - frame.x) as u64;
-                    if dissolve_fraction(at) < w { 1.0 } else { 0.0 }
+                    dissolved(w, frame, out.x + x, out.y + y)
                 }
-                _ => w,
+                None => w,
             }
         };
         let below = under

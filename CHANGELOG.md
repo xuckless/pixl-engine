@@ -37,9 +37,11 @@
   a changed colour or a changed light no longer remakes the whole scene's
   tables: the meshes' geometry, the faces' table, the materials and the shadow
   maps are each kept by what they are made from.
-* **Drawings are quicker on the CPU.** A chain of composites of fills, strokes
-  and text is one evaluation: each path is laid where it lies, with no picture of
-  its own and no copy of the canvas a layer. The same bits.
+* **Drawings are quicker on the CPU.** A chain of layers is laid on one canvas:
+  fills, strokes, text and gradient ramps where they lie, with no picture of
+  their own, and pictures, groups and filter results in any blend mode, with no
+  copy of the canvas a layer. Each sample is checked as it is written. The same
+  bits.
 * **Less host work before the card draws paths.** A worker files path after
   path in the same arrays and writes each segment's words at once, and a path
   is flattened and named for the cache with less arithmetic and hashing. The
