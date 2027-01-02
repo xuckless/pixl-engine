@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Content, LiquifyStroke, VectorPath, liquify_displacement, validate_liquify};
+use crate::color::mask_stroke::TILE;
+use crate::document::{
+    Content, LiquifyDab, LiquifyStroke, VectorPath, liquify_displacement, validate_liquify,
+};
 use crate::error::PixlError;
 use crate::graph::nodes::place::warp_image;
 use crate::graph::{
@@ -36,6 +39,62 @@ impl Liquify {
             .map(|d| f64::from(d.push[0]).hypot(f64::from(d.push[1])))
             .sum::<f64>()
             .ceil() as usize
+    }
+}
+
+/// The output's tiles, each with the dabs that can reach a pixel of it, in
+/// stroke order.
+struct DabTiles<'a> {
+    out: Rect,
+    /// Pixels a tile is on a side: at most 16 tiles a side, which bounds the
+    /// lists of dabs that each reach the whole picture.
+    side: usize,
+    across: usize,
+    tiles: Vec<Vec<&'a LiquifyDab>>,
+}
+
+impl<'a> DabTiles<'a> {
+    fn new(strokes: &'a [LiquifyStroke], content: &Content, out: Rect) -> DabTiles<'a> {
+        let side = TILE.max(out.width.max(out.height).div_ceil(16)) as usize;
+        let across = (out.width as usize).div_ceil(side);
+        let down = (out.height as usize).div_ceil(side);
+        let mut tiles = vec![Vec::new(); across * down];
+        // The tiles along one axis whose pixel centres a dab at `c`, out to
+        // `r`, can reach; a pixel to spare either side.
+        let span = |c: f64, r: f64, origin: i64, len: u32| {
+            let lo = (c - r - origin as f64 - 0.5).floor().max(0.0);
+            let hi = (c + r - origin as f64 - 0.5)
+                .ceil()
+                .min(f64::from(len) - 1.0);
+            (lo <= hi).then(|| lo as usize / side..=hi as usize / side)
+        };
+        for d in strokes.iter().flat_map(|s| &s.dabs) {
+            let (c, r) = d.circle(content.rect());
+            let (Some(xs), Some(ys)) = (
+                span(c[0], r, out.x, out.width),
+                span(c[1], r, out.y, out.height),
+            ) else {
+                continue;
+            };
+            for ty in ys {
+                for tx in xs.clone() {
+                    tiles[ty * across + tx].push(d);
+                }
+            }
+        }
+        DabTiles {
+            out,
+            side,
+            across,
+            tiles,
+        }
+    }
+
+    /// The dabs for the output pixel whose centre is `(x, y)`.
+    fn at(&self, x: f64, y: f64) -> &[&'a LiquifyDab] {
+        let tx = (x - self.out.x as f64) as usize / self.side;
+        let ty = (y - self.out.y as f64) as usize / self.side;
+        &self.tiles[ty * self.across + tx]
     }
 }
 
@@ -127,16 +186,53 @@ impl Op for Liquify {
         else {
             return Err(PixlError::invariant(&cx.field, "no image to liquify"));
         };
-        let strokes = &self.strokes;
+        let dabs = DabTiles::new(&self.strokes, &content, out);
         Ok(Value::Image(warp_image(
             img,
             out,
             self.resampler,
             &cx.threads,
             |x, y| {
-                let d = liquify_displacement([x, y], &content, strokes);
+                let d = liquify_displacement([x, y], &content, dabs.at(x, y));
                 ((x - d[0], y - d[1]), (1.0, 1.0))
             },
         )?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pixel's tile gives the displacement every dab together gives, over
+    /// dabs inside, across and outside the picture.
+    #[test]
+    fn a_tiles_dabs_displace_as_all_the_dabs_do() {
+        let dabs = (0..60)
+            .map(|i| LiquifyDab {
+                x: (i * 7 % 23) as f32 / 16.0 - 0.2,
+                y: (i * 11 % 19) as f32 / 14.0 - 0.2,
+                radius: 0.02 + (i % 9) as f32 * 0.07,
+                push: [(i % 5) as f32 - 2.0, (i % 3) as f32 - 1.0],
+            })
+            .collect();
+        let strokes = [LiquifyStroke { dabs }];
+        let content = Content {
+            width: 300,
+            height: 200,
+            origin: [-10.0, 5.0],
+            data: Vec::new(),
+        };
+        let all: Vec<&LiquifyDab> = strokes.iter().flat_map(|s| &s.dabs).collect();
+        let out = Rect::new(-20, -5, 330, 220);
+        let tiles = DabTiles::new(&strokes, &content, out);
+        for j in 0..220 {
+            for i in 0..330 {
+                let p = [f64::from(i - 20) + 0.5, f64::from(j - 5) + 0.5];
+                let near = liquify_displacement(p, &content, tiles.at(p[0], p[1]));
+                let every = liquify_displacement(p, &content, &all);
+                assert_eq!(near.map(f64::to_bits), every.map(f64::to_bits), "{p:?}");
+            }
+        }
     }
 }
