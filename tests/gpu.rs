@@ -7383,20 +7383,21 @@ fn the_cards_choice_is_the_cpus_triangle() {
         ("front faces", &turned, "Front", &flat, None, close),
         ("perspective", &deep, "Both", &wide, None, close),
     ];
-    // With each, whether its places are binary fractions.
+    // With each, whether its places are binary fractions, and how many times a
+    // picture of four samples' close calls it may have.
     let grid = |n: u32| json!({"OrderedGrid": {"per_side": n}});
     let patterns = [
-        (json!("Centre"), true),
-        (json!("RotatedGrid4"), true),
-        (grid(2), true),
-        (grid(3), false),
-        (grid(4), true),
+        (json!("Centre"), true, 1),
+        (json!("RotatedGrid4"), true, 1),
+        (grid(2), true, 1),
+        (grid(3), false, 2),
+        (grid(4), true, 2),
     ];
-    for ((name, triangles, faces, projection, roi, allowed), (pattern, binary)) in cases
+    for ((name, triangles, faces, projection, roi, allowed), (pattern, binary, more)) in cases
         .into_iter()
         .flat_map(|case| patterns.iter().map(move |p| (case, p.clone())))
     {
-        let allowed = if binary { allowed } else { 2 * close };
+        let allowed = more * if binary { allowed } else { close };
         let name = &format!("{name}, {pattern}");
         let n = triangles.len();
         // Texel `k` is triangle `k`'s: its number in red and green.
@@ -9971,7 +9972,15 @@ fn a_still_s_profile_is_read_on_the_device() {
                 height: PH,
                 channels,
                 depth: Depth::Eight,
-                data: eight(channels),
+                data: match channels {
+                    // A grey and its alpha, out of a picture of four.
+                    2 => {
+                        let four = eight(4);
+                        let px = four.as_chunks::<4>().0.iter();
+                        px.flat_map(|p| [p[0], p[3]]).collect()
+                    }
+                    _ => eight(channels),
+                },
                 meta: Meta {
                     icc: Some(icc.clone()),
                     ..Meta::default()

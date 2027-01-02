@@ -2549,12 +2549,15 @@ pub(crate) mod tests {
     #[test]
     fn the_kernels_parse_and_validate() {
         use wgpu::naga;
+        // The one module made only where the device takes it (`takes_four`).
+        const FOUR: &str = "card of four";
         let modules = [
             (
                 "grade".to_string(),
                 super::spec::grade_module(super::Kernel::EVERY),
             ),
-            ("card".to_string(), super::super::card::WGSL.to_string()),
+            ("card".to_string(), super::super::card::ONE.to_string()),
+            (FOUR.to_string(), super::super::card::WGSL.to_string()),
             ("spread".to_string(), super::super::card::SPREAD.to_string()),
         ]
         .into_iter()
@@ -2569,7 +2572,10 @@ pub(crate) mod tests {
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
+                match name == FOUR {
+                    true => naga::valid::Capabilities::MULTISAMPLED_SHADING,
+                    false => naga::valid::Capabilities::empty(),
+                },
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));

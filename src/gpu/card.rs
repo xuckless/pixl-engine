@@ -6,7 +6,7 @@
 use super::kernels::Edges;
 
 /// The pass's module, a sample a pass.
-const ONE: &str = concat!(
+pub(super) const ONE: &str = concat!(
     include_str!("ds.wgsl"),
     include_str!("ops/scene_edge.wgsl"),
     include_str!("ops/scene_solid.wgsl"),
