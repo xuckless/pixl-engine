@@ -852,6 +852,7 @@ node_kinds! {
     AlphaToPlane(nodes::comp::alpha_to_plane::AlphaToPlane) => crate::gpu::kernels::alpha_to_plane,
     EncodedLumaToPlane(nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane) => crate::gpu::kernels::encoded_luma_to_plane,
     LumaToPlane(nodes::comp::luma_to_plane::LumaToPlane) => crate::gpu::kernels::luma_to_plane,
+    BlendRange(nodes::comp::blend_range::BlendRange),
     Matrix4(nodes::comp::matrix4::Matrix4),
     Subgraph(nodes::subgraph::Subgraph),
     AlignTranslation(nodes::multi::align_translation::AlignTranslation),

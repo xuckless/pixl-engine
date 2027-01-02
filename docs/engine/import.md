@@ -245,6 +245,52 @@ What is held at once counts together against `limits.max_pixels`: a GIF's
 frames; a PSD graph's layers, mask planes, canvas and profile copies (four
 bytes a pixel); a TIFF's pages and their metadata.
 
+### PSD in full
+
+**Samples.** 8, 16 and 32-bit (float, linear: state a linear `colour`) RGB and
+grey; 8 and 16-bit CMYK and Lab. CMYK goes through the file's CMYK ICC
+profile, else the ICC profile `colour` states, else it is refused by
+`colour`; Lab is read against D50. CMYK and Lab pictures are converted to
+linear PixlRGB (perceptual with black point compensation for CMYK) and blend
+as RGB, not in their own channels. A 16 or 32-bit document's layers are in its
+`Lr16` or `Lr32` block. `convert`'s flat decode composites 8-bit RGB and grey
+layers only, and reads a file without layers at any depth.
+
+**Masks.** The user mask and the vector mask (`vmsk`, `vsms`: its path as a
+`PathLiteral` filled by `VectorFill`, even-odd within a shape), each with its
+density (`PlaneCurve`) and feather (`PlaneBlur`). They shape the layer's
+effects unless the file says they hide them.
+
+**Fill opacity** thins the layer's paint, not its effects. In the eight modes
+where Photoshop's fill differs from opacity it is taken as opacity, and noted.
+
+**Blend If.** A `BlendRange` per channel stated: this layer's and the
+underlying picture's values in `blend_space`, composite grey as
+`0.3 R + 0.59 G + 0.11 B`. RGB and grey files; not on adjustments or
+pass-through groups.
+
+**Knockout.** The layer replaces, inside its shape, what lies below with its
+paint over what it cuts to: what is below its pass-through group (shallow),
+else transparency (a Background layer is not told apart). Not with effects.
+
+**Fill layers** (`SoCo`, `GdFl`, `PtFl`) are `PaintFill`s over the canvas,
+shaped by their masks. One PIXL cannot paint is drawn from the pixels the file
+keeps beside it, and noted.
+
+**Effects** (`lfx2`, `lmfx`) as [layer styles](graph.md): drop shadow, outer
+and inner glow, inner shadow with no distance (the inner glow's sum), inner
+bevel, colour, gradient and pattern overlay, stroke. A size or feather of `s`
+pixels is a Gaussian of sigma `s / 2` (CSS Backgrounds 3; Photoshop publishes
+none). Effects are laid as Normal, gradients mix in light with straight stops,
+a linear gradient's line is CSS Images 3's and a radial one reaches half of it.
+Noted and not applied: other blend modes, spread and choke, noise, contours,
+midpoints, soften, bevel depth and altitude, shape strokes. Noted and left out:
+satin, an inner shadow with a distance, other bevel styles, glows from the
+centre or of a gradient, noise gradients, angle, reflected and diamond ones,
+transparency stops, patterns other than 8-bit grey or RGB without alpha.
+
+**Text and smart objects** stay their pixels, and the notes say so.
+
 ## glTF
 
 [scene.md](scene.md): `lower::gltf` builds a scene graph (meshes, TRS tree,

@@ -1,4 +1,4 @@
-//! PSD/PSB decoding (8BPS versions 1 and 2, 8-bit only).
+//! PSD/PSB decoding (8BPS versions 1 and 2).
 //!
 //! Semantics (layer-record parsing, PackBits RLE, ZIP, the hidden flag,
 //! channel ids, group section dividers, user-mask channels, the merged
@@ -15,16 +15,22 @@
 //! group, its folder record closes it), which both the flat composite and
 //! the layered reader walk.
 //!
-//! Supported: depth 8; colour modes RGB (3) and Grayscale (1); compression
-//! 0 Raw, 1 RLE (PackBits), 2 ZIP and 3 ZIP-with-prediction (8-bit
-//! per-row horizontal differencing, reversed in `unpredict`). Version 2
-//! (PSB) length fields are 8 bytes where craft-psd's
+//! Supported: depths 8, 16 and 32 (float); colour modes RGB (3),
+//! Grayscale (1), CMYK (4) and Lab (9), CMYK and Lab only as the layer tree,
+//! converted to linear PixlRGB; 32-bit only RGB and grey. Compression
+//! 0 Raw, 1 RLE (PackBits), 2 ZIP and 3 ZIP-with-prediction (per row:
+//! differences of bytes at 8 bits and of words at 16; at 32 of bytes, the
+//! floats' bytes then gathered back from their four planes). Samples are
+//! big-endian in the file and native-endian out of `decode_planes`. A 16 or
+//! 32-bit document keeps its layer records in the `Lr16` and `Lr32` blocks.
+//! The flat composite reads 8-bit RGB and grey layers and refuses the rest
+//! by name. Version 2 (PSB) length fields are 8 bytes where craft-psd's
 //! `Reader::len_field(long)` widens them — the layer/mask section length,
 //! the layer-info length, layer channel lengths, tagged-block lengths for
 //! its `PSB_LONG_KEYS`, and the RLE row counts (u32) — while the
 //! colour-mode, image-resources, layer-extra, mask and blending-ranges
 //! lengths stay u32 in both versions. Refused by name: any other version,
-//! any other depth, any other colour mode, any other compression, an
+//! depth, colour mode or compression, and an
 //! unknown blend key. The merged image's first extra
 //! channel is its alpha only under craft-psd's `merged_has_alpha` rules
 //! (negative layer count, a merged-transparency global marker, or the
@@ -33,9 +39,16 @@
 
 use std::io::Read as _;
 
+use lcms2::{ColorSpaceSignature, Profile};
+
 use super::psd_adjust;
 pub(crate) use super::psd_adjust::PsdAdjust;
+use super::psd_look::{self, EffectsIn, Patterns, tag};
+pub(crate) use super::psd_look::{
+    PsdColour, PsdEffect, PsdGradient, PsdKnockout, PsdPaint, PsdRamp, PsdRange,
+};
 use crate::color::grade::{BlendMode, dissolve_fraction};
+use crate::document::VectorPath;
 use crate::error::PixlError;
 use crate::image::Image;
 use crate::limits::Cap;
@@ -73,6 +86,8 @@ fn uses_long_block(is_psb: bool, key: &[u8; 4]) -> bool {
 }
 /// Resource id of the ICC profile in the image-resource section.
 const ICC_RESOURCE: u16 = 1039;
+/// Resource id of the global light's angle.
+const GLOBAL_ANGLE_RESOURCE: u16 = 1037;
 /// Channel id of the transparency (alpha) mask in a layer.
 const CHANNEL_TRANSPARENCY: i16 = -1;
 /// Channel id of the user-supplied layer mask.
@@ -97,7 +112,7 @@ const UNICODE_ALPHA_NAMES_RESOURCE: u16 = 1045;
 /// The name Photoshop gives the merged transparency among alpha names.
 const TRANSPARENCY_NAME: &str = "Transparency";
 
-fn err(detail: impl std::fmt::Display) -> PixlError {
+pub(super) fn err(detail: impl std::fmt::Display) -> PixlError {
     PixlError::decode(FORMAT, detail)
 }
 
@@ -200,12 +215,23 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The colour modes read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Grey,
+    Rgb,
+    Cmyk,
+    Lab,
+}
+
 /// The file header's facts PIXL acts on.
 struct Header {
+    mode: Mode,
+    depth: Depth,
     channels: u16,
     width: u32,
     height: u32,
-    /// Colour channels of the colour mode: 3 for RGB, 1 for grayscale.
+    /// Colour channels of the colour mode: 1, 3 or 4.
     colour_channels: usize,
     /// Version 2 (PSB): the widened u64 length fields.
     is_psb: bool,
@@ -245,20 +271,32 @@ fn parse_header(r: &mut Reader<'_>) -> Result<Header, PixlError> {
     let width = r.u32("the image width")?;
     let depth = r.u16("the bit depth")?;
     let colour_mode = r.u16("the colour mode")?;
-    if depth != 8 {
-        return Err(err(format!(
-            "unsupported depth {depth}: PIXL reads 8-bit PSD (depth 8)"
-        )));
-    }
-    let colour_channels = match colour_mode {
-        1 => 1,
-        3 => 3,
+    let depth = match depth {
+        8 => Depth::Eight,
+        16 => Depth::Sixteen,
+        32 => Depth::F32,
         other => {
             return Err(err(format!(
-                "unsupported colour mode {other}: PIXL reads colour mode 1 (grayscale) and 3 (RGB)"
+                "unsupported depth {other}: PIXL reads 8, 16 and 32-bit PSD"
             )));
         }
     };
+    let (mode, colour_channels) = match colour_mode {
+        1 => (Mode::Grey, 1),
+        3 => (Mode::Rgb, 3),
+        4 => (Mode::Cmyk, 4),
+        9 => (Mode::Lab, 3),
+        other => {
+            return Err(err(format!(
+                "unsupported colour mode {other}: PIXL reads colour mode 1 (grayscale), 3 (RGB), 4 (CMYK) and 9 (Lab)"
+            )));
+        }
+    };
+    if depth == Depth::F32 && matches!(mode, Mode::Cmyk | Mode::Lab) {
+        return Err(err(format!(
+            "unsupported depth 32 in colour mode {colour_mode}: 32-bit PSD is RGB or grayscale"
+        )));
+    }
     if !(1..=56).contains(&channels) {
         return Err(err(format!(
             "channel count {channels} is out of range: a PSD carries 1 to 56 channels"
@@ -290,6 +328,8 @@ fn parse_header(r: &mut Reader<'_>) -> Result<Header, PixlError> {
         )));
     }
     Ok(Header {
+        mode,
+        depth,
         channels,
         width,
         height,
@@ -310,6 +350,8 @@ struct Head<'a> {
     layer_section: &'a [u8],
     /// Offset of the merged image data's compression field.
     merged_at: usize,
+    /// The global light's angle, when the file states one.
+    global_angle: Option<f32>,
 }
 
 fn parse_head(data: &[u8]) -> Result<Head<'_>, PixlError> {
@@ -322,6 +364,7 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>, PixlError> {
     let resources_len = r.u32("the image-resources length")? as usize;
     let mut res = r.sub(resources_len, "the image resources")?;
     let mut icc = None;
+    let mut global_angle = None;
     let mut alpha_names: Vec<String> = Vec::new();
     let mut unicode_names: Option<Vec<String>> = None;
     while res.remaining() > 0 {
@@ -349,6 +392,11 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>, PixlError> {
         if id == ICC_RESOURCE && !body.is_empty() {
             icc = Some(body.to_vec());
         }
+        if id == GLOBAL_ANGLE_RESOURCE
+            && let &[a, b, c, d] = body
+        {
+            global_angle = Some(i32::from_be_bytes([a, b, c, d]) as f32);
+        }
         if id == UNICODE_ALPHA_NAMES_RESOURCE {
             unicode_names = Some(parse_unicode_names(body));
         } else if id == ALPHA_NAMES_RESOURCE && unicode_names.is_none() {
@@ -374,10 +422,11 @@ fn parse_head(data: &[u8]) -> Result<Head<'_>, PixlError> {
         alpha_names,
         layer_section,
         merged_at,
+        global_angle,
     })
 }
 
-fn meta(icc: Option<Vec<u8>>) -> Meta {
+pub(super) fn meta(icc: Option<Vec<u8>>) -> Meta {
     Meta {
         exif: None,
         icc,
@@ -392,23 +441,76 @@ fn meta(icc: Option<Vec<u8>>) -> Meta {
     }
 }
 
+/// The layer info: the section's first block, or for a 16 or 32-bit document
+/// the `Lr16` or `Lr32` block after it. `None` when there are no records.
+fn layer_info(section: &[u8], is_psb: bool) -> Result<Option<&[u8]>, PixlError> {
+    if section.is_empty() {
+        return Ok(None);
+    }
+    let mut r = Reader::new(section);
+    let info_len = r.len_field(is_psb, "the layer-info length")?;
+    if info_len > 0 {
+        return Ok(Some(r.bytes(info_len, "the layer info")?));
+    }
+    Ok(global_blocks(section, is_psb)
+        .into_iter()
+        .find(|(key, data)| matches!(key, b"Lr16" | b"Lr32" | b"Layr") && !data.is_empty())
+        .map(|(_, data)| data))
+}
+
+/// The tagged blocks that follow the layer info and the global mask, each
+/// padded to a multiple of 4. Damage ends the list.
+fn global_blocks(section: &[u8], is_psb: bool) -> Vec<([u8; 4], &[u8])> {
+    let mut blocks = Vec::new();
+    let mut r = Reader::new(section);
+    let Ok(info_len) = r.len_field(is_psb, "the layer-info length") else {
+        return blocks;
+    };
+    if r.skip(info_len, "the layer info").is_err() {
+        return blocks;
+    }
+    let Ok(mask_len) = r.u32("the global layer-mask length") else {
+        return blocks;
+    };
+    if r.skip(mask_len as usize, "the global layer mask").is_err() {
+        return blocks;
+    }
+    while r.remaining() >= 12 {
+        let Ok(sig) = r.array4("a global block signature") else {
+            break;
+        };
+        if &sig != b"8BIM" && &sig != b"8B64" {
+            break;
+        }
+        let Ok(key) = r.array4("a global block key") else {
+            break;
+        };
+        let Ok(len) = r.len_field(uses_long_block(is_psb, &key), "a global block length") else {
+            break;
+        };
+        let Ok(data) = r.bytes(len, "a global block's data") else {
+            break;
+        };
+        blocks.push((key, data));
+        let pad = (4 - (len % 4)) % 4;
+        if r.skip(pad, "a global block pad").is_err() {
+            break;
+        }
+    }
+    blocks
+}
+
 /// Whether the layer-and-mask section holds layer records at all, and so
 /// whether the decode composites layers (always RGBA) or reads the merged
 /// image. A present-but-empty layer-info section is the merged image.
 fn has_layers(layer_section: &[u8], is_psb: bool) -> Result<bool, PixlError> {
-    if layer_section.is_empty() {
+    let Some(info) = layer_info(layer_section, is_psb)? else {
+        return Ok(false);
+    };
+    if info.len() < 2 {
         return Ok(false);
     }
-    let mut r = Reader::new(layer_section);
-    let info_len = r.len_field(is_psb, "the layer-info length")?;
-    if info_len == 0 {
-        return Ok(false);
-    }
-    let mut info = r.sub(info_len, "the layer info")?;
-    if info.remaining() < 2 {
-        return Ok(false);
-    }
-    let count = info.i16("the layer count")?;
+    let count = Reader::new(info).i16("the layer count")?;
     Ok(count.unsigned_abs() > 0)
 }
 
@@ -461,69 +563,18 @@ fn parse_pascal_names(data: &[u8]) -> Vec<String> {
 /// merged image's first alpha channel is the merged transparency
 /// (craft-psd `LayerInfo::merged_alpha`). Zero when there is no layer info.
 fn signed_layer_count(layer_section: &[u8], is_psb: bool) -> i16 {
-    let mut r = Reader::new(layer_section);
-    let Ok(info_len) = r.len_field(is_psb, "the layer-info length") else {
+    let Ok(Some(info)) = layer_info(layer_section, is_psb) else {
         return 0;
     };
-    if info_len == 0 {
-        return 0;
-    }
-    let Ok(mut info) = r.sub(info_len, "the layer info") else {
-        return 0;
-    };
-    if info.remaining() < 2 {
-        return 0;
-    }
-    info.i16("the layer count").unwrap_or(0)
+    Reader::new(info).i16("the layer count").unwrap_or(0)
 }
 
 /// Whether the layer-and-mask section's global blocks carry a
 /// "Saving Merged Transparency" marker (`Mtrn`/`MTrn`/`Mt16`/`Mt32`).
-/// The global area follows the layer info: a global-mask length + bytes,
-/// then tagged blocks padded to a multiple of 4. A damaged walk simply
-/// finds no marker.
 fn global_merged_transparency_marker(layer_section: &[u8], is_psb: bool) -> bool {
-    let mut r = Reader::new(layer_section);
-    let Ok(info_len) = r.len_field(is_psb, "the layer-info length") else {
-        return false;
-    };
-    if r.skip(info_len, "the layer info").is_err() {
-        return false;
-    }
-    if r.remaining() < 4 {
-        return false;
-    }
-    let Ok(mask_len) = r.u32("the global layer-mask length") else {
-        return false;
-    };
-    if r.skip(mask_len as usize, "the global layer mask").is_err() {
-        return false;
-    }
-    while r.remaining() >= 12 {
-        let Ok(sig) = r.array4("a global block signature") else {
-            return false;
-        };
-        if &sig != b"8BIM" && &sig != b"8B64" {
-            return false;
-        }
-        let Ok(key) = r.array4("a global block key") else {
-            return false;
-        };
-        let Ok(len) = r.len_field(uses_long_block(is_psb, &key), "a global block length") else {
-            return false;
-        };
-        if matches!(&key, b"Mtrn" | b"MTrn" | b"Mt16" | b"Mt32") {
-            return true;
-        }
-        if r.skip(len, "a global block's data").is_err() {
-            return false;
-        }
-        let pad = (4 - (len % 4)) % 4;
-        if pad > 0 && r.skip(pad, "a global block pad").is_err() {
-            return false;
-        }
-    }
-    false
+    global_blocks(layer_section, is_psb)
+        .iter()
+        .any(|(key, _)| matches!(key, b"Mtrn" | b"MTrn" | b"Mt16" | b"Mt32"))
 }
 
 /// Whether the merged image's first extra channel is its transparency,
@@ -572,6 +623,7 @@ fn layered_channels(colour_channels: usize) -> u8 {
 /// and the ICC profile the image resources carry.
 pub fn probe_psd(data: &[u8]) -> Result<(u32, u32, u8, Depth, u8, Meta), PixlError> {
     let head = parse_head(data)?;
+    flat_mode(&head.header)?;
     let channels = if has_layers(head.layer_section, head.header.is_psb)? {
         layered_channels(head.header.colour_channels)
     } else {
@@ -581,10 +633,22 @@ pub fn probe_psd(data: &[u8]) -> Result<(u32, u32, u8, Depth, u8, Meta), PixlErr
         head.header.width,
         head.header.height,
         channels,
-        Depth::Eight,
-        8,
+        head.header.depth,
+        (head.header.depth.bytes() * 8) as u8,
         meta(head.icc),
     ))
+}
+
+/// The flat decode and the probe read RGB and grey: the other modes need a
+/// conversion the layer tree makes.
+fn flat_mode(header: &Header) -> Result<(), PixlError> {
+    match header.mode {
+        Mode::Grey | Mode::Rgb => Ok(()),
+        Mode::Cmyk | Mode::Lab => Err(PixlError::unsupported(
+            "psd colour mode",
+            "a CMYK or Lab PSD is read with graph_from_psd",
+        )),
+    }
 }
 
 // ── Layer records ─────────────────────────────────────────────────────────────
@@ -639,6 +703,51 @@ struct MaskInfo {
     real_background: Option<u8>,
     real_rect: Option<Rect>,
     disabled: bool,
+    /// The mask channel was made by rendering other data (the vector mask).
+    rendered: bool,
+    /// The user mask's and the vector mask's density and feather.
+    params: [MaskParams; 2],
+}
+
+/// A mask's density, `0..=1`, and feather in pixels.
+#[derive(Debug, Clone, Copy)]
+struct MaskParams {
+    density: f32,
+    feather: f32,
+}
+
+const WHOLE: MaskParams = MaskParams {
+    density: 1.0,
+    feather: 0.0,
+};
+
+/// The parameters at `at`: a flags byte, then the user mask's density and
+/// feather and the vector mask's, each where its flag says.
+fn mask_params(data: &[u8], at: usize) -> [MaskParams; 2] {
+    let mut out = [WHOLE; 2];
+    let Some(rest) = data.get(at..) else {
+        return out;
+    };
+    let mut r = Reader::new(rest);
+    let Ok(flags) = r.u8("mask parameter flags") else {
+        return out;
+    };
+    for (i, params) in out.iter_mut().enumerate() {
+        if flags & (1 << (2 * i)) != 0
+            && let Ok(density) = r.u8("a mask density")
+        {
+            params.density = f32::from(density) / 255.0;
+        }
+        if flags & (2 << (2 * i)) != 0
+            && let Ok(feather) = r.u64("a mask feather")
+        {
+            let feather = f64::from_bits(feather) as f32;
+            if feather.is_finite() && feather > 0.0 {
+                params.feather = feather;
+            }
+        }
+    }
+    out
 }
 
 /// Bytes the mask-parameter values occupy for parameter-flags byte `pf`
@@ -656,14 +765,15 @@ fn mask_parameter_bytes(pf: u8) -> usize {
 /// the 18-byte base record directly; with them, Photoshop's order (real
 /// fields at 18, parameters at 36) is taken unless it does not fit or is
 /// implausible while the spec's order (parameters at 18, real fields
-/// after) fits and is plausible.
-fn real_mask_fields(data: &[u8], flags: u8) -> (Option<u8>, Option<Rect>) {
-    let at = |off: usize| -> (Option<u8>, Option<Rect>) {
+/// after) fits and is plausible. Also where the parameters are, when there
+/// are any.
+fn real_mask_fields(data: &[u8], flags: u8) -> (Option<u8>, Option<Rect>, Option<usize>) {
+    let at = |off: usize, params: Option<usize>| {
         let background = data.get(off + 1).copied();
         let rect = data
             .get(off + 2..off + 18)
             .and_then(|s| Rect::read(&mut Reader::new(s)).ok());
-        (background, rect)
+        (background, rect, params)
     };
     // Parameters at `pf_at`, then 0..=3 bytes of padding, and nothing else.
     let fits = |pf_at: usize| {
@@ -675,17 +785,16 @@ fn real_mask_fields(data: &[u8], flags: u8) -> (Option<u8>, Option<Rect>) {
     if flags & (1 << 4) == 0 {
         // No parameters: real fields at 18 when 18 more bytes are present.
         return if data.len() >= 36 {
-            at(18)
+            at(18, None)
         } else {
-            (None, None)
+            (None, None, None)
         };
     }
     if fits(18) {
-        return (None, None);
+        return (None, None, Some(18));
     }
-    let photoshop_fits = fits(36);
-    if !photoshop_fits {
-        return (None, None);
+    if !fits(36) {
+        return (None, None, None);
     }
     let known_flags = |pf: u8| pf & 0xF0 == 0;
     let background_ok = |off: usize| data.get(off + 1).is_some_and(|&bg| bg == 0 || bg == 255);
@@ -697,9 +806,9 @@ fn real_mask_fields(data: &[u8], flags: u8) -> (Option<u8>, Option<Rect>) {
             && background_ok(real_at)
     });
     if photoshop_plausible || !spec_plausible {
-        at(18)
+        at(18, Some(36))
     } else {
-        at(19 + mask_parameter_bytes(data[18]))
+        at(19 + mask_parameter_bytes(data[18]), Some(18))
     }
 }
 
@@ -717,13 +826,15 @@ fn parse_mask(data: &[u8]) -> Option<MaskInfo> {
     // parameters first; craft-psd's `real_before_parameters` heuristic
     // decides by which reading fits the record's length and is plausible
     // (a background of 0 or 255, parameter flags with no undefined bits).
-    let (real_background, real_rect) = real_mask_fields(data, flags);
+    let (real_background, real_rect, params_at) = real_mask_fields(data, flags);
     Some(MaskInfo {
         rect,
         default_colour,
         real_background,
         real_rect,
         disabled: flags & (1 << 1) != 0,
+        rendered: flags & (1 << 3) != 0,
+        params: params_at.map_or([WHOLE; 2], |at| mask_params(data, at)),
     })
 }
 
@@ -755,8 +866,10 @@ struct Layer<'a> {
     clips_as_group: bool,
     /// What an adjustment layer does, or the name of one that is not read.
     adjust: Option<Result<PsdAdjust, String>>,
-    /// What the record states that no reader applies.
-    unapplied: Vec<&'static str>,
+    /// The Blend If ranges, as stored.
+    ranges: &'a [u8],
+    /// Every tagged block.
+    tags: Vec<([u8; 4], &'a [u8])>,
 }
 
 impl Layer<'_> {
@@ -777,6 +890,25 @@ impl Layer<'_> {
         [CHANNEL_REAL_USER_MASK, CHANNEL_USER_MASK]
             .into_iter()
             .find(|&id| self.channel(id).is_some())
+    }
+
+    fn vector_block(&self) -> Option<&[u8]> {
+        tag(&self.tags, b"vmsk").or_else(|| tag(&self.tags, b"vsms"))
+    }
+
+    /// The user mask beside a vector mask that is drawn from its path: not
+    /// the channel that is the path's own rendering.
+    fn tree_mask_channel(&self) -> Option<i16> {
+        let rendering = self.vector_block().is_some() && self.mask.is_some_and(|m| m.rendered);
+        self.mask_channel()
+            .filter(|&id| !(rendering && id == CHANNEL_USER_MASK))
+    }
+
+    /// The block of a fill layer, by its key.
+    fn fill_block(&self) -> Option<([u8; 4], &[u8])> {
+        [*b"SoCo", *b"GdFl", *b"PtFl"]
+            .into_iter()
+            .find_map(|key| Some((key, tag(&self.tags, &key)?)))
     }
 
     /// The rectangle a channel's pixels cover: the layer rectangle for
@@ -806,12 +938,10 @@ fn parse_layers<'a>(
     is_psb: bool,
     cap: Cap<'_>,
 ) -> Result<Vec<Layer<'a>>, PixlError> {
-    let mut r = Reader::new(section);
-    let info_len = r.len_field(is_psb, "the layer-info length")?;
-    if info_len == 0 {
+    let Some(info) = layer_info(section, is_psb)? else {
         return Ok(Vec::new());
-    }
-    let mut info = r.sub(info_len, "the layer info")?;
+    };
+    let mut info = Reader::new(info);
     let count = info.i16("the layer count")?;
     let n = count.unsigned_abs() as usize;
     if n > MAX_LAYERS {
@@ -865,28 +995,16 @@ fn parse_layers<'a>(
         let mask = parse_mask(mask_data);
         let ranges_len = extra.u32("a layer's blending-ranges length")? as usize;
         let ranges = extra.bytes(ranges_len, "a layer's blending ranges")?;
-        let mut unapplied: Vec<&'static str> = Vec::new();
-        if ranges
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|c| *c != OPEN_BLEND_RANGE)
-        {
-            unapplied.push("Blend If ranges");
-        }
-        // Flag bit 4: the record carries mask density or feather.
-        if mask_data.get(17).is_some_and(|f| f & (1 << 4) != 0) {
-            unapplied.push("mask density or feather");
-        }
         skip_pascal(&mut extra, 4, "a layer name")?;
 
         // Tagged blocks to the end of the extra data: a section divider and
-        // an adjustment are read; the rest are stepped over (signature, key,
-        // length, data padded to an even length).
+        // an adjustment are read here, the rest kept for the layer tree
+        // (signature, key, length, data padded to an even length).
         let mut section_type = None;
         let mut section_blend_key = None;
         let mut adjust = None;
         let mut clips_as_group = true;
+        let mut tags = Vec::new();
         while extra.remaining() >= 12 {
             let bsig = extra.array4("a tagged block signature")?;
             if &bsig != b"8BIM" && &bsig != b"8B64" {
@@ -895,13 +1013,10 @@ fn parse_layers<'a>(
             let key = extra.array4("a tagged block key")?;
             let blen = extra.len_field(uses_long_block(is_psb, &key), "a tagged block length")?;
             let bdata = extra.bytes(blen, "a tagged block's data")?;
-            match &key {
-                b"clbl" => clips_as_group = bdata.first() != Some(&0),
-                b"vmsk" | b"vsms" => unapplied.push("vector mask"),
-                b"iOpa" if bdata.first() != Some(&255) => unapplied.push("fill opacity"),
-                b"lfx2" | b"lrFX" | b"lmfx" => unapplied.push("layer effects"),
-                _ => {}
+            if &key == b"clbl" {
+                clips_as_group = bdata.first() != Some(&0);
             }
+            tags.push((key, bdata));
             if adjust.is_none() {
                 adjust = psd_adjust::read(&key, bdata)?;
             }
@@ -929,7 +1044,8 @@ fn parse_layers<'a>(
             clipped: clipping != 0,
             clips_as_group,
             adjust,
-            unapplied,
+            ranges,
+            tags,
         });
     }
 
@@ -981,21 +1097,24 @@ fn plane_len(width: usize, height: usize, planes: usize) -> Result<usize, PixlEr
         .ok_or_else(|| err("a channel plane's size overflows memory"))
 }
 
-/// Decode planar 8-bit data (`planes` × `height` × `width`) under a PSD
-/// compression. RLE counts are `planes * height` entries at the front of
+/// Decode planar data (`planes` × `height` × `width` samples of `bytes`
+/// bytes) under a PSD compression, native-endian out. RLE counts are
+/// `planes * height` entries at the front of
 /// `data` — u16 per row for PSD (version 1), u32 for PSB (craft-psd
 /// `PlaneLayout::count_size`: `if version.is_psb() { 4 } else { 2 }`);
 /// ZIP is a single zlib stream over all planes.
-fn decode_planes(
+pub(super) fn decode_planes(
     compression: u16,
     data: &[u8],
     planes: usize,
     width: usize,
     height: usize,
+    bytes: usize,
     is_psb: bool,
 ) -> Result<Vec<u8>, PixlError> {
-    let total = plane_len(width, height, planes)?;
-    match compression {
+    let row_bytes = plane_len(width, bytes, 1)?;
+    let total = plane_len(row_bytes, height, planes)?;
+    let mut out = match compression {
         0 => {
             if data.len() < total {
                 return Err(err(format!(
@@ -1003,7 +1122,7 @@ fn decode_planes(
                     data.len()
                 )));
             }
-            Ok(data[..total].to_vec())
+            data[..total].to_vec()
         }
         1 => {
             let rows = planes
@@ -1037,10 +1156,10 @@ fn decode_planes(
                         payload.len()
                     ))
                 })?;
-                decode_packbits_row(row_data, width, &mut out)?;
+                decode_packbits_row(row_data, row_bytes, &mut out)?;
                 payload = &payload[count..];
             }
-            Ok(out)
+            out
         }
         2 | 3 => {
             let mut out = Vec::new();
@@ -1061,14 +1180,30 @@ fn decode_planes(
                 )));
             }
             if compression == 3 {
-                unpredict(&mut out, planes, width, height);
+                unpredict(&mut out, row_bytes, bytes);
             }
-            Ok(out)
+            out
         }
-        other => Err(err(format!(
-            "unsupported compression {other}: PIXL reads 0 (raw), 1 (RLE), 2 (ZIP) and 3 (ZIP with prediction)"
-        ))),
+        other => {
+            return Err(err(format!(
+                "unsupported compression {other}: PIXL reads 0 (raw), 1 (RLE), 2 (ZIP) and 3 (ZIP with prediction)"
+            )));
+        }
+    };
+    match bytes {
+        2 => {
+            for w in out.as_chunks_mut::<2>().0 {
+                *w = u16::from_be_bytes(*w).to_ne_bytes();
+            }
+        }
+        4 => {
+            for w in out.as_chunks_mut::<4>().0 {
+                *w = u32::from_be_bytes(*w).to_ne_bytes();
+            }
+        }
+        _ => {}
     }
+    Ok(out)
 }
 
 /// One PackBits row decoded to exactly `width` bytes appended to `out`.
@@ -1108,16 +1243,55 @@ fn decode_packbits_row(src: &[u8], width: usize, out: &mut Vec<u8>) -> Result<()
     Ok(())
 }
 
-/// Reverse 8-bit horizontal prediction row by row (craft-psd's
-/// `unpredict` at depth 8: each byte accumulates the previous decoded byte).
-fn unpredict(data: &mut [u8], _planes: usize, width: usize, _height: usize) {
-    if width == 0 {
+/// Reverse horizontal prediction row by row, the samples still big-endian
+/// (craft-psd's `unpredict`): at 16 bits each word accumulates the one
+/// before, else each byte does; a 32-bit row is then stored as its floats'
+/// first bytes, then their second, and so on.
+fn unpredict(data: &mut [u8], row_bytes: usize, bytes: usize) {
+    if row_bytes == 0 {
         return;
     }
-    for row in data.chunks_exact_mut(width) {
+    for row in data.chunks_exact_mut(row_bytes) {
+        if bytes == 2 {
+            let mut sum = 0u16;
+            for w in row.as_chunks_mut::<2>().0 {
+                sum = sum.wrapping_add(u16::from_be_bytes(*w));
+                *w = sum.to_be_bytes();
+            }
+            continue;
+        }
         for i in 1..row.len() {
             row[i] = row[i].wrapping_add(row[i - 1]);
         }
+        if bytes == 4 {
+            let planes = row.to_vec();
+            let n = row.len() / 4;
+            for (i, w) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *w = [0, 1, 2, 3].map(|k| planes[k * n + i]);
+            }
+        }
+    }
+}
+
+/// Sample `i` of native-endian `data`, `1.0` full scale.
+fn sample(data: &[u8], i: usize, depth: Depth) -> f32 {
+    match depth {
+        Depth::Eight => f32::from(data[i]) / 255.0,
+        Depth::Sixteen => f32::from(u16::from_ne_bytes([data[2 * i], data[2 * i + 1]])) / 65535.0,
+        Depth::F32 => f32::from_ne_bytes([
+            data[4 * i],
+            data[4 * i + 1],
+            data[4 * i + 2],
+            data[4 * i + 3],
+        ]),
+    }
+}
+
+/// `n` samples at full scale.
+fn full(depth: Depth, n: usize) -> Vec<u8> {
+    match depth {
+        Depth::Eight | Depth::Sixteen => vec![255; n * depth.bytes()],
+        Depth::F32 => 1.0f32.to_ne_bytes().repeat(n),
     }
 }
 
@@ -1197,13 +1371,12 @@ fn folder_blend(layer: &Layer<'_>) -> Result<BlendMode, PixlError> {
 fn channel_plane(
     layer: &Layer<'_>,
     id: i16,
-    max_dimension: u32,
-    is_psb: bool,
+    header: &Header,
 ) -> Result<Option<Vec<u8>>, PixlError> {
     let Some(ch) = layer.channel(id) else {
         return Ok(None);
     };
-    let (w, h) = layer.channel_rect(id).size(max_dimension)?;
+    let (w, h) = layer.channel_rect(id).size(header.max_dimension())?;
     let Some(compression) = ch.compression else {
         if w == 0 || h == 0 {
             return Ok(Some(Vec::new()));
@@ -1212,7 +1385,16 @@ fn channel_plane(
             "channel {id} declares no data but its rectangle is {w}x{h}"
         )));
     };
-    Ok(Some(decode_planes(compression, ch.data, 1, w, h, is_psb)?))
+    let bytes = header.depth.bytes();
+    Ok(Some(decode_planes(
+        compression,
+        ch.data,
+        1,
+        w,
+        h,
+        bytes,
+        header.is_psb,
+    )?))
 }
 
 /// A layer's user mask: its plane, the rectangle the plane covers and the
@@ -1220,22 +1402,22 @@ fn channel_plane(
 /// disables it.
 struct LayerMask {
     plane: Vec<u8>,
+    depth: Depth,
     rect: Rect,
     default: u8,
 }
 
 impl LayerMask {
-    /// The mask: channel -3 (the real mask) else -2, unless the mask record
-    /// disables it.
+    /// The mask in channel `id`: -3 (the real mask) or -2.
     fn read(
         layer: &Layer<'_>,
-        max_dimension: u32,
-        is_psb: bool,
+        id: Option<i16>,
+        header: &Header,
     ) -> Result<Option<LayerMask>, PixlError> {
-        let Some(id) = layer.mask_channel() else {
+        let Some(id) = id else {
             return Ok(None);
         };
-        let Some(plane) = channel_plane(layer, id, max_dimension, is_psb)? else {
+        let Some(plane) = channel_plane(layer, id, header)? else {
             return Ok(None);
         };
         let default = match (id, layer.mask) {
@@ -1245,6 +1427,7 @@ impl LayerMask {
         };
         Ok(Some(LayerMask {
             plane,
+            depth: header.depth,
             rect: layer.channel_rect(id),
             default,
         }))
@@ -1259,31 +1442,35 @@ impl LayerMask {
         }
         let (mw, _) = r.size(max_dimension)?;
         let at = (y - r.top) as usize * mw + (x - r.left) as usize;
-        Ok(f32::from(self.plane[at]) / 255.0)
+        Ok(sample(&self.plane, at, self.depth))
     }
 }
 
-/// A layer's colour planes and straight alpha, each `lw * lh` bytes. A
-/// missing colour channel is 0, a missing alpha opaque; some writers store
-/// the alpha under the first extra channel id instead of -1.
+/// A layer's colour planes and straight alpha, each `lw * lh` samples. A
+/// missing colour channel is 0 (no ink for CMYK), a missing alpha opaque;
+/// some writers store the alpha under the first extra channel id instead
+/// of -1.
 fn layer_planes(
     layer: &Layer<'_>,
-    colour_channels: usize,
+    header: &Header,
     lw: usize,
     lh: usize,
-    max_dimension: u32,
-    is_psb: bool,
 ) -> Result<(Vec<Vec<u8>>, Vec<u8>), PixlError> {
-    let mut colour: Vec<Vec<u8>> = Vec::with_capacity(colour_channels);
-    for id in 0..colour_channels as i16 {
+    let mut colour: Vec<Vec<u8>> = Vec::with_capacity(header.colour_channels);
+    for id in 0..header.colour_channels as i16 {
         colour.push(
-            channel_plane(layer, id, max_dimension, is_psb)?.unwrap_or_else(|| vec![0u8; lw * lh]),
+            channel_plane(layer, id, header)?.unwrap_or_else(|| match header.mode {
+                Mode::Cmyk => full(header.depth, lw * lh),
+                Mode::Grey | Mode::Rgb | Mode::Lab => {
+                    vec![0u8; lw * lh * header.depth.bytes()]
+                }
+            }),
         );
     }
-    let alpha = match channel_plane(layer, CHANNEL_TRANSPARENCY, max_dimension, is_psb)? {
+    let alpha = match channel_plane(layer, CHANNEL_TRANSPARENCY, header)? {
         Some(plane) => plane,
-        None => channel_plane(layer, colour_channels as i16, max_dimension, is_psb)?
-            .unwrap_or_else(|| vec![255u8; lw * lh]),
+        None => channel_plane(layer, header.colour_channels as i16, header)?
+            .unwrap_or_else(|| full(header.depth, lw * lh)),
     };
     Ok((colour, alpha))
 }
@@ -1328,15 +1515,14 @@ fn composite_layer(
     let header = &head.header;
     let (width, height) = (header.width, header.height);
     let (colour_channels, max_dimension) = (header.colour_channels, header.max_dimension());
-    let is_psb = header.is_psb;
     let (lw, lh) = layer.rect.size(max_dimension)?;
     if lw == 0 || lh == 0 {
         return Ok(());
     }
     let w = width as usize;
-    let (colour, alpha) = layer_planes(layer, colour_channels, lw, lh, max_dimension, is_psb)?;
+    let (colour, alpha) = layer_planes(layer, header, lw, lh)?;
     let mask = if lay.masked {
-        LayerMask::read(layer, max_dimension, is_psb)?
+        LayerMask::read(layer, layer.mask_channel(), header)?
     } else {
         None
     };
@@ -1452,6 +1638,13 @@ fn tree_leaf(
         Some(Ok(_)) => {
             blend_mode_of(layer)?;
             return Ok(Some(TreeNode::Adjustment(index)));
+        }
+        // A fill layer is made from its settings by the layer tree; the flat
+        // composite needs pixels.
+        Some(Err(name)) if (lw == 0 || lh == 0) && layer.fill_block().is_some() => {
+            blend_mode_of(layer)?;
+            tree.unread.get_or_insert((index, name.clone()));
+            return Ok(Some(TreeNode::Layer(index)));
         }
         // One that keeps its pixels beside its settings is drawn from them.
         Some(Err(name)) if lw == 0 || lh == 0 => {
@@ -1577,12 +1770,6 @@ fn layer_tree(layers: &[Layer<'_>], max_dimension: u32) -> Result<Tree, PixlErro
             }
             continue;
         };
-        if !layer.unapplied.is_empty() {
-            tree.notes.push(format!(
-                "layer {index}: not applied: {}",
-                layer.unapplied.join(", ")
-            ));
-        }
         let on = if layer.clipped { Some(top.base) } else { None };
         match (on, top.entries.last_mut()) {
             (Some(Base::Last), Some(below)) => below.clipped.push(node),
@@ -1657,7 +1844,7 @@ impl Flat<'_> {
         mode: BlendMode,
     ) -> Result<(), PixlError> {
         let header = &self.head.header;
-        let mask = LayerMask::read(layer, header.max_dimension(), header.is_psb)?;
+        let mask = LayerMask::read(layer, layer.mask_channel(), header)?;
         let opacity = f32::from(layer.opacity) / 255.0;
         let w = header.width as usize;
         for (gp, (px, s)) in canvas
@@ -1687,7 +1874,7 @@ impl Flat<'_> {
     /// the backdrop before it and the result, by opacity × mask.
     fn mix(&self, before: &[f32], after: &mut [f32], folder: &Layer<'_>) -> Result<(), PixlError> {
         let header = &self.head.header;
-        let mask = LayerMask::read(folder, header.max_dimension(), header.is_psb)?;
+        let mask = LayerMask::read(folder, folder.mask_channel(), header)?;
         let opacity = f32::from(folder.opacity) / 255.0;
         let w = header.width as usize;
         for (gp, (b, a)) in before
@@ -1839,113 +2026,247 @@ fn composite_layers(
     Ok(out)
 }
 
-/// The merged image: planar channels interleaved, the first extra channel
-/// (when the header carries one) as alpha.
-fn decode_merged(head: &Head<'_>, data: &[u8]) -> Result<(Vec<u8>, u8), PixlError> {
+/// How the stored samples become a picture's.
+enum Space {
+    /// As stored, beside the file's profile.
+    Stored,
+    /// Inks through this profile into linear PixlRGB.
+    Cmyk(Profile),
+    /// Against D50 into linear PixlRGB.
+    Lab,
+}
+
+impl Space {
+    /// The conversion the file's mode needs: CMYK goes through the file's
+    /// own CMYK profile, else the one the caller states.
+    fn of(head: &Head<'_>, stated: Option<&[u8]>) -> Result<Space, PixlError> {
+        Ok(match head.header.mode {
+            Mode::Grey | Mode::Rgb => Space::Stored,
+            Mode::Lab => Space::Lab,
+            Mode::Cmyk => [head.icc.as_deref(), stated]
+                .into_iter()
+                .flatten()
+                .find_map(|icc| {
+                    Profile::new_icc(icc)
+                        .ok()
+                        .filter(|p| p.color_space() == ColorSpaceSignature::CmykData)
+                })
+                .map(Space::Cmyk)
+                .ok_or_else(|| {
+                    PixlError::invalid(
+                        "colour",
+                        "a CMYK PSD goes through a CMYK ICC profile and the file carries none: state one with SourceColour::Stated { space: ColourSpaceRef::Icc }",
+                    )
+                })?,
+        })
+    }
+
+    /// Colour planes and an alpha plane as one picture: the stored samples
+    /// interleaved, or linear PixlRGB floats tagged with its profile.
+    fn picture(
+        &self,
+        head: &Head<'_>,
+        colour: &[Vec<u8>],
+        alpha: Option<&[u8]>,
+        width: usize,
+        height: usize,
+    ) -> Result<Image, PixlError> {
+        let (n, depth) = (width * height, head.header.depth);
+        let at = |plane: usize, i: usize| sample(&colour[plane], i, depth);
+        let linear = match self {
+            Space::Stored => None,
+            // Stored CMYK is inverted: full scale is no ink.
+            Space::Cmyk(profile) => {
+                let inks: Vec<f32> = (0..n)
+                    .flat_map(|i| [0, 1, 2, 3].map(|c| 1.0 - at(c, i)))
+                    .collect();
+                Some(crate::print::inks_to_linear(&inks, profile, 1)?)
+            }
+            Space::Lab => {
+                let lab: Vec<f64> = (0..n)
+                    .flat_map(|i| {
+                        [
+                            f64::from(at(0, i)) * 100.0,
+                            f64::from(at(1, i)) * 255.0 - 128.0,
+                            f64::from(at(2, i)) * 255.0 - 128.0,
+                        ]
+                    })
+                    .collect();
+                Some(crate::print::lab_to_linear(&lab)?)
+            }
+        };
+        let colour_channels = linear.as_ref().map_or(colour.len(), |_| 3);
+        let channels = (colour_channels + usize::from(alpha.is_some())) as u8;
+        let out_depth = match linear {
+            Some(_) => Depth::F32,
+            None => depth,
+        };
+        let size = out_depth.bytes();
+        let mut data = Vec::with_capacity(n * usize::from(channels) * size);
+        for i in 0..n {
+            match &linear {
+                Some(rgb) => {
+                    for v in &rgb[3 * i..3 * i + 3] {
+                        data.extend(v.to_ne_bytes());
+                    }
+                    if let Some(a) = alpha {
+                        data.extend(sample(a, i, depth).to_ne_bytes());
+                    }
+                }
+                None => {
+                    for plane in colour.iter().map(Vec::as_slice).chain(alpha) {
+                        data.extend_from_slice(&plane[i * size..(i + 1) * size]);
+                    }
+                }
+            }
+        }
+        let icc = match linear {
+            Some(_) => Some(crate::color::cms::pixlrgb_icc(true)?),
+            None => head.icc.clone(),
+        };
+        Ok(Image {
+            width: width as u32,
+            height: height as u32,
+            channels,
+            depth: out_depth,
+            data,
+            meta: meta(icc),
+        })
+    }
+}
+
+/// The merged image: its colour planes and, when it has one, the first extra
+/// channel as alpha.
+fn decode_merged(head: &Head<'_>, data: &[u8], space: &Space) -> Result<Image, PixlError> {
     let header = &head.header;
     let mut r = Reader::new(&data[head.merged_at..]);
     let compression = r.u16("the merged image compression")?;
     let rest = r.bytes(r.remaining(), "the merged image data")?;
+    let (width, height) = (header.width as usize, header.height as usize);
     let planes = decode_planes(
         compression,
         rest,
         usize::from(header.channels),
-        header.width as usize,
-        header.height as usize,
+        width,
+        height,
+        header.depth.bytes(),
         header.is_psb,
     )?;
-    let plane = plane_len(header.width as usize, header.height as usize, 1)?;
-    let colour = header.colour_channels;
-    let has_alpha = merged_has_alpha(head);
-    let channels = merged_channels_of(head);
-    let mut out = Vec::with_capacity(out_len(&planes, header, channels)?);
-    for i in 0..plane {
-        if colour == 1 {
-            out.push(planes[i]);
-            if has_alpha {
-                out.push(planes[plane + i]);
-            }
-        } else {
-            out.push(planes[i]);
-            out.push(planes[plane + i]);
-            out.push(planes[2 * plane + i]);
-            if has_alpha {
-                out.push(planes[3 * plane + i]);
-            }
-        }
-    }
-    Ok((out, channels))
-}
-
-fn out_len(planes: &[u8], header: &Header, channels: u8) -> Result<usize, PixlError> {
-    let _ = (planes, header);
-    plane_len(
-        header.width as usize,
-        header.height as usize,
-        usize::from(channels),
-    )
-    .map_err(|_| err("the merged image size overflows memory"))
+    let plane = plane_len(width, height, header.depth.bytes())?;
+    let colour: Vec<Vec<u8>> = planes
+        .chunks_exact(plane)
+        .take(header.colour_channels)
+        .map(<[u8]>::to_vec)
+        .collect();
+    let alpha = merged_has_alpha(head)
+        .then(|| &planes[header.colour_channels * plane..(header.colour_channels + 1) * plane]);
+    space.picture(head, &colour, alpha, width, height)
 }
 
 pub(crate) fn decode_psd_capped(data: &[u8], cap: Cap<'_>) -> Result<Image, PixlError> {
     let head = parse_head(data)?;
+    flat_mode(&head.header)?;
     cap.check(u64::from(head.header.width), u64::from(head.header.height))?;
-    let (pixel_data, channels) = if has_layers(head.layer_section, head.header.is_psb)? {
-        let layers = parse_layers(head.layer_section, head.header.is_psb, cap)?;
-        if layers.is_empty() {
-            decode_merged(&head, data)?
-        } else {
-            (
-                composite_layers(&head, &layers, cap)?,
-                layered_channels(head.header.colour_channels),
-            )
-        }
+    let layers = if has_layers(head.layer_section, head.header.is_psb)? {
+        parse_layers(head.layer_section, head.header.is_psb, cap)?
     } else {
-        decode_merged(&head, data)?
+        Vec::new()
     };
-    super::complete(
+    let image = if layers.is_empty() {
+        decode_merged(&head, data, &Space::Stored)?
+    } else {
+        if head.header.depth != Depth::Eight {
+            return Err(PixlError::unsupported(
+                "psd layers",
+                "the flat PSD decode composites 8-bit layers: read the file's layers with graph_from_psd",
+            ));
+        }
         Image {
             width: head.header.width,
             height: head.header.height,
-            channels,
+            channels: layered_channels(head.header.colour_channels),
             depth: Depth::Eight,
-            data: pixel_data,
+            data: composite_layers(&head, &layers, cap)?,
             meta: meta(head.icc),
-        },
-        FORMAT,
-    )
+        }
+    };
+    super::complete(image, FORMAT)
 }
 
 // ── The layer tree ───────────────────────────────────────────────────────────
 
-/// One ordinary layer: its pixels at its own size, placed at `(left, top)`
-/// of the document, with the blend, opacity and mask the file states. The
-/// pixels are straight-alpha 8-bit RGBA, grey+alpha for a greyscale file,
-/// carrying the file's ICC profile; nothing is composited.
+/// What a layer paints.
+pub(crate) enum PsdPicture {
+    /// Its pixels at its own size, placed at `(left, top)` of the document:
+    /// straight alpha, grey+alpha for a greyscale file and RGBA otherwise,
+    /// carrying their profile.
+    Pixels {
+        left: i32,
+        top: i32,
+        image: Image,
+    },
+    /// A fill layer's paint over the whole document.
+    Fill(PsdPaint),
+}
+
+/// One layer with the blend, opacity, masks and looks the file states;
+/// nothing is composited.
 pub(crate) struct PsdLayer {
-    pub left: i32,
-    pub top: i32,
-    pub image: Image,
+    pub picture: PsdPicture,
     pub blend: BlendMode,
     /// `0..=1`.
     pub opacity: f32,
-    pub mask: Option<PsdMask>,
+    pub masks: PsdMasks,
+    /// Opacity of the layer's own paint, not of its effects, `0..=1`.
+    pub fill: f32,
+    /// Bottom first.
+    pub effects: Vec<PsdEffect>,
+    pub blend_if: PsdBlendIf,
+    pub knockout: PsdKnockout,
 }
 
 /// An adjustment layer: what it does to everything below it, with the blend,
-/// opacity and mask the file states.
+/// opacity and masks the file states.
 pub(crate) struct PsdAdjustment {
     pub adjust: PsdAdjust,
     pub blend: BlendMode,
     /// `0..=1`.
     pub opacity: f32,
-    pub mask: Option<PsdMask>,
+    pub masks: PsdMasks,
 }
 
-/// A layer mask as a grey 8-bit plane over the whole document: the file's
-/// mask where it has one, its default colour elsewhere.
+/// Blend If: what of the layer shows by its own values, and by those below.
+#[derive(Default)]
+pub(crate) struct PsdBlendIf {
+    pub this: Vec<PsdRange>,
+    pub under: Vec<PsdRange>,
+}
+
+#[derive(Default)]
+pub(crate) struct PsdMasks {
+    pub raster: Option<PsdMask>,
+    pub vector: Option<PsdVector>,
+}
+
+/// A layer mask as a grey plane over the whole document (8 bits for an 8-bit
+/// file, else 16): the file's mask where it has one, its default colour
+/// elsewhere.
 pub(crate) struct PsdMask {
-    pub plane: Vec<u8>,
+    pub plane: Image,
+    /// How much of the mask is felt, `0..=1`.
+    pub density: f32,
+    /// Pixels.
+    pub feather: f32,
+    /// It cuts the layer's effects too, instead of shaping them.
+    pub hides_effects: bool,
+}
+
+/// A vector mask, its path in document pixels.
+pub(crate) struct PsdVector {
+    pub path: VectorPath,
+    pub density: f32,
+    pub feather: f32,
+    pub hides_effects: bool,
 }
 
 /// How a group's children meet what is below it.
@@ -1962,7 +2283,9 @@ pub(crate) struct PsdGroup {
     pub kind: PsdGroupKind,
     pub blend: BlendMode,
     pub opacity: f32,
-    pub mask: Option<PsdMask>,
+    pub masks: PsdMasks,
+    /// Applied to an isolated group only.
+    pub blend_if: PsdBlendIf,
     pub children: Vec<PsdEntry>,
 }
 
@@ -1983,24 +2306,26 @@ pub(crate) enum PsdItem {
 /// A PSD/PSB as its layer tree, nothing composited: every layer with its
 /// blend, opacity and mask, group structure kept. `notes` names whatever
 /// the tree could not carry (hidden layers, empty layers, a group left
-/// open); `merged` is a file with no layer records, its merged image being
-/// the picture.
+/// open); `merged` is the picture of a file with no layer records.
 pub(crate) struct PsdLayers {
     pub width: u32,
     pub height: u32,
     pub items: Vec<PsdEntry>,
-    pub merged: bool,
+    pub merged: Option<Image>,
+    /// The pictures were converted to linear PixlRGB and carry its profile:
+    /// the caller's colour statement has been used.
+    pub converted: bool,
     pub notes: Vec<String>,
 }
 
 /// The pixels the tree holds at once, each plane counted before it is made.
-struct Held<'a> {
+pub(super) struct Held<'a> {
     cap: Cap<'a>,
     pixels: u64,
 }
 
 impl Held<'_> {
-    fn take(&mut self, pixels: u64, width: u64, height: u64) -> Result<(), PixlError> {
+    pub(super) fn take(&mut self, pixels: u64, width: u64, height: u64) -> Result<(), PixlError> {
         self.pixels = self.pixels.saturating_add(pixels);
         self.cap.check_held(self.pixels, width, height)
     }
@@ -2011,6 +2336,9 @@ struct Loader<'a> {
     head: &'a Head<'a>,
     layers: &'a [Layer<'a>],
     held: Held<'a>,
+    space: Space,
+    patterns: Patterns<'a>,
+    notes: Vec<String>,
 }
 
 impl Loader<'_> {
@@ -2021,78 +2349,226 @@ impl Loader<'_> {
         self.held.take(w * h, w, h)
     }
 
-    fn mask(&mut self, layer: &Layer<'_>) -> Result<Option<PsdMask>, PixlError> {
+    fn note(&mut self, layer: usize, what: impl std::fmt::Display) {
+        self.notes.push(format!("layer {layer}: {what}"));
+    }
+
+    fn masks(&mut self, layer: &Layer<'_>) -> Result<PsdMasks, PixlError> {
         let head = self.head;
         let header = &head.header;
         let (width, height, max_dimension) = (header.width, header.height, header.max_dimension());
-        if layer.mask_channel().is_none() {
-            return Ok(None);
-        }
-        self.take_canvas()?;
-        let Some(mask) = LayerMask::read(layer, max_dimension, header.is_psb)? else {
-            return Ok(None);
-        };
-        let mut plane = Vec::with_capacity(width as usize * height as usize);
-        for y in 0..height as i32 {
-            for x in 0..width as i32 {
-                plane.push((mask.at(x, y, max_dimension)? * 255.0).round() as u8);
+        let [user, vector] = layer.mask.map_or([WHOLE; 2], |m| m.params);
+        // "Layer mask hides effects" and "vector mask hides effects".
+        let hides = |key| tag(&layer.tags, key).is_some_and(|d| d.first() == Some(&1));
+        let mut masks = PsdMasks::default();
+        if let Some(id) = layer.tree_mask_channel() {
+            self.take_canvas()?;
+            if let Some(mask) = LayerMask::read(layer, Some(id), header)? {
+                let depth = match header.depth {
+                    Depth::Eight => Depth::Eight,
+                    Depth::Sixteen | Depth::F32 => Depth::Sixteen,
+                };
+                let mut data =
+                    Vec::with_capacity(width as usize * height as usize * depth.bytes());
+                for y in 0..height as i32 {
+                    for x in 0..width as i32 {
+                        let v = mask.at(x, y, max_dimension)?.clamp(0.0, 1.0);
+                        match depth {
+                            Depth::Eight => data.push((v * 255.0).round() as u8),
+                            Depth::Sixteen | Depth::F32 => {
+                                data.extend(((v * 65535.0).round() as u16).to_ne_bytes());
+                            }
+                        }
+                    }
+                }
+                masks.raster = Some(PsdMask {
+                    plane: Image {
+                        width,
+                        height,
+                        channels: 1,
+                        depth,
+                        data,
+                        meta: meta(None),
+                    },
+                    density: user.density,
+                    feather: user.feather,
+                    hides_effects: hides(b"lmgm"),
+                });
             }
         }
-        Ok(Some(PsdMask { plane }))
+        if let Some(block) = layer.vector_block()
+            && let Some((path, false)) = psd_look::vector_mask(block, width, height)?
+        {
+            self.take_canvas()?;
+            masks.vector = Some(PsdVector {
+                path,
+                density: vector.density,
+                feather: vector.feather,
+                hides_effects: hides(b"vmgm"),
+            });
+        }
+        Ok(masks)
     }
 
-    fn picture(&mut self, layer: &Layer<'_>) -> Result<PsdLayer, PixlError> {
+    fn blend_if(&mut self, index: usize, layer: &Layer<'_>) -> PsdBlendIf {
+        let header = &self.head.header;
+        let converted = matches!(header.mode, Mode::Cmyk | Mode::Lab);
+        let mut left = Vec::new();
+        let (this, under) =
+            psd_look::blend_if(layer.ranges, header.colour_channels, converted, &mut left);
+        for what in left {
+            self.note(index, format_args!("not applied: {what}"));
+        }
+        PsdBlendIf { this, under }
+    }
+
+    /// The layer's pixels, `None` for a fill layer left out.
+    fn picture(
+        &mut self,
+        index: usize,
+        layer: &Layer<'_>,
+    ) -> Result<Option<PsdPicture>, PixlError> {
         let head = self.head;
         let header = &head.header;
         let (lw, lh) = layer.rect.size(header.max_dimension())?;
+        if let Some((key, data)) = layer.fill_block() {
+            let mut left = Vec::new();
+            let paint = match psd_look::block(data, 1) {
+                Ok(d) => psd_look::paint(&key, &d, &self.patterns, &mut self.held, &mut left)?,
+                Err(_) => Err("settings that cannot be read"),
+            };
+            for what in left {
+                self.note(index, format_args!("not applied: {what}"));
+            }
+            match paint {
+                Ok(paint) => return Ok(Some(PsdPicture::Fill(paint))),
+                Err(why) if lw == 0 || lh == 0 => {
+                    self.note(index, format_args!("a fill of {why}: left out"));
+                    return Ok(None);
+                }
+                Err(why) => {
+                    self.note(index, format_args!("a fill of {why}: drawn from its pixels"));
+                }
+            }
+        }
         // The profile is copied into every layer: four bytes are a pixel.
-        let icc_bytes = self.head.icc.as_ref().map_or(0, Vec::len) as u64;
+        let icc_bytes = head.icc.as_ref().map_or(0, Vec::len) as u64;
         let pixels = (lw as u64 * lh as u64).saturating_add(icc_bytes.div_ceil(4));
         self.held.take(pixels, lw as u64, lh as u64)?;
-        let (colour, alpha) = layer_planes(
-            layer,
-            header.colour_channels,
-            lw,
-            lh,
-            header.max_dimension(),
-            header.is_psb,
-        )?;
-        let channels = layered_channels(header.colour_channels);
-        let mut data = Vec::with_capacity(lw * lh * usize::from(channels));
-        for i in 0..lw * lh {
-            data.extend(colour.iter().map(|plane| plane[i]));
-            data.push(alpha[i]);
-        }
-        Ok(PsdLayer {
+        let (colour, alpha) = layer_planes(layer, header, lw, lh)?;
+        Ok(Some(PsdPicture::Pixels {
             left: layer.rect.left,
             top: layer.rect.top,
-            image: Image {
-                width: lw as u32,
-                height: lh as u32,
-                channels,
-                depth: Depth::Eight,
-                data,
-                meta: meta(self.head.icc.clone()),
-            },
-            blend: blend_mode_of(layer)?,
+            image: self.space.picture(head, &colour, Some(&alpha), lw, lh)?,
+        }))
+    }
+
+    fn layer(&mut self, index: usize) -> Result<Option<PsdItem>, PixlError> {
+        let layers = self.layers;
+        let head = self.head;
+        let layer = &layers[index];
+        let Some(picture) = self.picture(index, layer)? else {
+            return Ok(None);
+        };
+        let blend = blend_mode_of(layer)?;
+        let fill = tag(&layer.tags, b"iOpa")
+            .and_then(|d| d.first())
+            .map_or(1.0, |&v| f32::from(v) / 255.0);
+        let knockout = match tag(&layer.tags, b"knko").and_then(|d| d.first()) {
+            Some(1) => PsdKnockout::Shallow,
+            Some(2) => PsdKnockout::Deep,
+            _ => PsdKnockout::None,
+        };
+        let mut left = Vec::new();
+        let input = EffectsIn {
+            global_angle: head.global_angle,
+            patterns: &self.patterns,
+        };
+        let effects = psd_look::effects(&layer.tags, &input, &mut self.held, &mut left)?;
+        for what in left {
+            self.note(index, format_args!("not applied: {what}"));
+        }
+        // The modes whose fill opacity is not their opacity.
+        if fill < 1.0
+            && matches!(
+                blend,
+                BlendMode::ColourBurn
+                    | BlendMode::LinearBurn
+                    | BlendMode::ColourDodge
+                    | BlendMode::Add
+                    | BlendMode::VividLight
+                    | BlendMode::LinearLight
+                    | BlendMode::HardMix
+                    | BlendMode::Difference
+            )
+        {
+            self.note(index, "not applied: this mode's own fill opacity (taken as opacity)");
+        }
+        let stroked = tag(&layer.tags, b"vstk").is_some_and(|d| {
+            psd_look::block(d, 1).is_ok_and(|d| d.flag("strokeEnabled") == Some(true))
+        });
+        if stroked {
+            self.note(index, "not applied: the shape's stroke");
+        }
+        if tag(&layer.tags, b"TySh").is_some() {
+            self.note(index, "text, kept as its pixels");
+        }
+        if [b"SoLd", b"PlLd", b"SoLE"]
+            .into_iter()
+            .any(|key| tag(&layer.tags, key).is_some())
+        {
+            self.note(index, "a smart object, kept as its pixels");
+        }
+        Ok(Some(PsdItem::Layer(PsdLayer {
+            picture,
+            blend,
             opacity: f32::from(layer.opacity) / 255.0,
-            mask: self.mask(layer)?,
-        })
+            masks: self.masks(layer)?,
+            fill,
+            effects,
+            blend_if: self.blend_if(index, layer),
+            knockout,
+        })))
+    }
+
+    /// What a group or an adjustment states that only a layer is given.
+    fn layer_only(&mut self, index: usize, layer: &Layer<'_>, of: &str) {
+        let block = |key| tag(&layer.tags, key).and_then(|d| d.first().copied());
+        let stated = [
+            (
+                "layer effects",
+                block(b"lfx2").or_else(|| block(b"lmfx")).is_some(),
+            ),
+            ("fill opacity", block(b"iOpa").is_some_and(|v| v != 255)),
+            ("knockout", block(b"knko").is_some_and(|v| v != 0)),
+        ];
+        for (what, stated) in stated {
+            if stated {
+                self.note(index, format_args!("not applied: {what} on {of}"));
+            }
+        }
     }
 
     fn item(&mut self, node: TreeNode) -> Result<Option<PsdItem>, PixlError> {
         let layers = self.layers;
         Ok(match node {
-            TreeNode::Layer(i) => Some(PsdItem::Layer(self.picture(&layers[i])?)),
+            TreeNode::Layer(i) => self.layer(i)?,
             TreeNode::Adjustment(i) => {
                 let layer = &layers[i];
                 match &layer.adjust {
-                    Some(Ok(adjust)) => Some(PsdItem::Adjustment(PsdAdjustment {
-                        adjust: adjust.clone(),
-                        blend: blend_mode_of(layer)?,
-                        opacity: f32::from(layer.opacity) / 255.0,
-                        mask: self.mask(layer)?,
-                    })),
+                    Some(Ok(adjust)) => {
+                        self.layer_only(i, layer, "an adjustment");
+                        let ranges = self.blend_if(i, layer);
+                        if !ranges.this.is_empty() || !ranges.under.is_empty() {
+                            self.note(i, "not applied: Blend If on an adjustment");
+                        }
+                        Some(PsdItem::Adjustment(PsdAdjustment {
+                            adjust: adjust.clone(),
+                            blend: blend_mode_of(layer)?,
+                            opacity: f32::from(layer.opacity) / 255.0,
+                            masks: self.masks(layer)?,
+                        }))
+                    }
                     Some(Err(_)) | None => None,
                 }
             }
@@ -2102,11 +2578,20 @@ impl Loader<'_> {
                 children,
             } => {
                 let layer = &layers[folder];
+                self.layer_only(folder, layer, "a group");
+                let mut blend_if = self.blend_if(folder, layer);
+                if kind == PsdGroupKind::PassThrough
+                    && (!blend_if.this.is_empty() || !blend_if.under.is_empty())
+                {
+                    self.note(folder, "not applied: Blend If on a pass-through group");
+                    blend_if = PsdBlendIf::default();
+                }
                 Some(PsdItem::Group(PsdGroup {
                     kind,
                     blend: folder_blend(layer)?,
                     opacity: f32::from(layer.opacity) / 255.0,
-                    mask: self.mask(layer)?,
+                    masks: self.masks(layer)?,
+                    blend_if,
                     children: self.entries(children)?,
                 }))
             }
@@ -2130,21 +2615,42 @@ impl Loader<'_> {
 }
 
 /// Read a PSD/PSB as its layer tree (see [`PsdLayers`]). Every layer, mask
-/// plane and the canvas are held at once, so together they count against
-/// `max_pixels`.
-pub(crate) fn decode_psd_layers(data: &[u8], cap: Cap<'_>) -> Result<PsdLayers, PixlError> {
+/// plane, pattern tile and the canvas are held at once, so together they count
+/// against `max_pixels`. `stated_cmyk` is the caller's ICC profile, used for a
+/// CMYK file that carries none.
+pub(crate) fn decode_psd_layers(
+    data: &[u8],
+    cap: Cap<'_>,
+    stated_cmyk: Option<&[u8]>,
+) -> Result<PsdLayers, PixlError> {
     let head = parse_head(data)?;
     cap.check(u64::from(head.header.width), u64::from(head.header.height))?;
-    let layers = if has_layers(head.layer_section, head.header.is_psb)? {
-        parse_layers(head.layer_section, head.header.is_psb, cap)?
+    let is_psb = head.header.is_psb;
+    let layers = if has_layers(head.layer_section, is_psb)? {
+        parse_layers(head.layer_section, is_psb, cap)?
     } else {
         Vec::new()
     };
+    let space = Space::of(&head, stated_cmyk)?;
+    let converted = !matches!(space, Space::Stored);
+    let merged = match layers.is_empty() {
+        true => Some(decode_merged(&head, data, &space)?),
+        false => None,
+    };
     let tree = layer_tree(&layers, head.header.max_dimension())?;
+    let mut patterns = Patterns::default();
+    for (key, block) in global_blocks(head.layer_section, is_psb) {
+        if matches!(&key, b"Patt" | b"Pat2" | b"Pat3") {
+            patterns.add(block);
+        }
+    }
     let mut load = Loader {
         head: &head,
         layers: &layers,
         held: Held { cap, pixels: 0 },
+        space,
+        patterns,
+        notes: tree.notes,
     };
     load.take_canvas()?;
     let items = load.entries(tree.entries)?;
@@ -2152,8 +2658,9 @@ pub(crate) fn decode_psd_layers(data: &[u8], cap: Cap<'_>) -> Result<PsdLayers, 
         width: head.header.width,
         height: head.header.height,
         items,
-        merged: layers.is_empty(),
-        notes: tree.notes,
+        merged,
+        converted,
+        notes: load.notes,
     })
 }
 
@@ -2183,11 +2690,11 @@ mod tests {
     #[test]
     fn zip_and_zip_prediction_decode_planes() {
         let raw: Vec<u8> = (0..8u8).collect();
-        assert_eq!(decode_planes(2, &zlib(&raw), 1, 4, 2, false).unwrap(), raw);
+        assert_eq!(decode_planes(2, &zlib(&raw), 1, 4, 2, 1, false).unwrap(), raw);
         // Predicted rows: row delta(10, 15, 30) -> (10, 5, 15); unpredict
         // accumulates back. Width 3, one plane, one row of 3 plus a second.
         let predicted = [10u8, 5, 15, 7, 1, 2];
-        let decoded = decode_planes(3, &zlib(&predicted), 1, 3, 2, false).unwrap();
+        let decoded = decode_planes(3, &zlib(&predicted), 1, 3, 2, 1, false).unwrap();
         assert_eq!(decoded, [10, 15, 30, 7, 8, 10]);
     }
 
@@ -2198,15 +2705,43 @@ mod tests {
             0, 0, 0, 4, // u32 row count (PSB)
             2, b'a', b'b', b'c',
         ];
-        assert_eq!(decode_planes(1, &data, 1, 3, 1, true).unwrap(), b"abc");
+        assert_eq!(decode_planes(1, &data, 1, 3, 1, 1, true).unwrap(), b"abc");
         // The same bytes read as PSD (u16 counts) refuse: count 0 decodes
         // an empty row payload, then the row is short.
-        assert!(decode_planes(1, &data, 1, 3, 1, false).is_err());
+        assert!(decode_planes(1, &data, 1, 3, 1, 1, false).is_err());
+    }
+
+    /// Predicted rows as their writer makes them: words' differences at 16
+    /// bits; at 32 the floats' bytes split into four planes, then bytes'
+    /// differences.
+    #[test]
+    fn deep_predicted_rows_decode_to_native_samples() {
+        let words = [1000u16, 1001, 500];
+        let mut stored = Vec::new();
+        let mut before = 0u16;
+        for w in words {
+            stored.extend(w.wrapping_sub(before).to_be_bytes());
+            before = w;
+        }
+        let want: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let got = decode_planes(3, &zlib(&stored), 1, 3, 1, 2, false).unwrap();
+        assert_eq!(got, want);
+
+        let floats = [0.5f32, -2.0, 1.25];
+        let split: Vec<u8> = (0..4)
+            .flat_map(|k| floats.map(|f| f.to_be_bytes()[k]))
+            .collect();
+        let stored: Vec<u8> = (0..split.len())
+            .map(|i| split[i].wrapping_sub(if i == 0 { 0 } else { split[i - 1] }))
+            .collect();
+        let want: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
+        let got = decode_planes(3, &zlib(&stored), 1, 3, 1, 4, false).unwrap();
+        assert_eq!(got, want);
     }
 
     #[test]
     fn unknown_compression_is_refused_by_value() {
-        match decode_planes(9, &[0; 4], 1, 2, 2, false) {
+        match decode_planes(9, &[0; 4], 1, 2, 2, 1, false) {
             Err(PixlError::Decode { detail, .. }) => {
                 assert!(detail.contains("compression 9"), "{detail}")
             }

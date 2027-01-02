@@ -103,7 +103,7 @@ fn plane<K: Into<NodeKind>>(
     b.add(path, kind.into(), inputs, Vec::new())
 }
 
-/// A band of `paint` against `sil`'s edge, over `under`.
+/// A band of `paint` against `sil`'s edge, over `under` at `opacity`.
 #[expect(clippy::too_many_arguments)]
 fn band(
     b: &mut LowerBuilder,
@@ -114,6 +114,7 @@ fn band(
     width: f32,
     align: StrokeAlign,
     paint: &VectorPaint,
+    opacity: f32,
 ) -> Uid {
     let cover = plane(
         b,
@@ -122,13 +123,13 @@ fn band(
         &[("plane", sil)],
     );
     let fill = painted(b, &format!("{path}/paint"), canvas, paint, cover);
-    over(b, path, under, fill, None, 1.0)
+    over(b, path, under, fill, None, opacity)
 }
 
 /// How far past the content's rectangle `style` needs the silhouette to be
 /// zeros (blur `⌈3σ⌉`, a band its width, a bevel's gradient one more), its
 /// lengths refused by `field` outside their bounds.
-fn reach_of(style: &LayerStyle, field: &str) -> Result<usize, PixlError> {
+pub(super) fn reach_of(style: &LayerStyle, field: &str) -> Result<usize, PixlError> {
     let length = |name: &str, v: f32, most: f32| {
         if (0.0..=most).contains(&v) {
             Ok(v)
@@ -163,15 +164,34 @@ fn reach_of(style: &LayerStyle, field: &str) -> Result<usize, PixlError> {
     })
 }
 
+/// A style and how strongly its own paint is laid, where the style itself
+/// states no opacity: a stroke's band and an overlay take the first, a bevel's
+/// highlight and shadow both. A document's styles are laid whole.
+pub(crate) struct Laid {
+    pub style: LayerStyle,
+    pub strength: [f32; 2],
+}
+
+impl Laid {
+    pub(crate) fn whole(style: &LayerStyle) -> Laid {
+        Laid {
+            style: style.clone(),
+            strength: [1.0; 2],
+        }
+    }
+}
+
 /// The styled picture of `content` (an Image node's output, covering
 /// `covers`): under styles in listed order, the content, then over styles in
-/// listed order (the document's stated order). `path` names the nodes. The
+/// listed order (the document's stated order). `fill` is how strongly the
+/// content itself is laid, its styles staying. `path` names the nodes. The
 /// silhouette the styles are made from is the content's alpha with zeros as
 /// far past `covers` as the widest style reaches, so a glow, band or shadow
 /// paints outside a small picture. Returns the styled picture and the
 /// rectangle its styles reach: `covers` grown by the widest's.
 pub(crate) fn styles_to_nodes(
-    styles: &[LayerStyle],
+    styles: &[Laid],
+    fill: f32,
     (content, covers): (Uid, Rect),
     canvas: (u32, u32),
     path: &str,
@@ -182,8 +202,8 @@ pub(crate) fn styles_to_nodes(
     }
     let field = field_of(path);
     let mut reach = 0;
-    for (j, style) in styles.iter().enumerate() {
-        reach = reach.max(reach_of(style, &format!("{field}[{j}]"))?);
+    for (j, laid) in styles.iter().enumerate() {
+        reach = reach.max(reach_of(&laid.style, &format!("{field}[{j}]"))?);
     }
     let grown = if reach == 0 {
         content
@@ -216,7 +236,7 @@ pub(crate) fn styles_to_nodes(
         )
     };
     let mut acc: Option<Uid> = None;
-    for (j, style) in styles.iter().enumerate() {
+    for (j, Laid { style, strength }) in styles.iter().enumerate() {
         let at = format!("{path}/styles[{j}]");
         acc = match style {
             LayerStyle::DropShadow {
@@ -255,6 +275,7 @@ pub(crate) fn styles_to_nodes(
                 *width,
                 StrokeAlign::Outside,
                 paint,
+                strength[0],
             )),
             // Painted over the content after it, in the second pass.
             LayerStyle::InnerGlow { .. }
@@ -266,8 +287,8 @@ pub(crate) fn styles_to_nodes(
             | LayerStyle::OverlayFill { .. } => acc,
         };
     }
-    let mut out = over(b, &format!("{path}/content"), acc, content, None, 1.0);
-    for (j, style) in styles.iter().enumerate() {
+    let mut out = over(b, &format!("{path}/content"), acc, content, None, fill);
+    for (j, Laid { style, strength }) in styles.iter().enumerate() {
         let at = format!("{path}/styles[{j}]");
         out = match style {
             LayerStyle::Stroke {
@@ -275,7 +296,17 @@ pub(crate) fn styles_to_nodes(
                 paint,
                 align,
             } if *align != StrokeAlign::Outside => {
-                band(b, &at, canvas, Some(out), sil, *width, *align, paint)
+                band(
+                    b,
+                    &at,
+                    canvas,
+                    Some(out),
+                    sil,
+                    *width,
+                    *align,
+                    paint,
+                    strength[0],
+                )
             }
             LayerStyle::InnerGlow {
                 colour,
@@ -311,9 +342,9 @@ pub(crate) fn styles_to_nodes(
             } => {
                 let blur = blurred(b, &format!("{at}/blur"), *size);
                 let mut out = out;
-                for (side, colour, name) in [
-                    (BevelSide::Highlight, highlight, "highlight"),
-                    (BevelSide::Shadow, shadow, "shadow"),
+                for (side, colour, name, opacity) in [
+                    (BevelSide::Highlight, highlight, "highlight", strength[0]),
+                    (BevelSide::Shadow, shadow, "shadow", strength[1]),
                 ] {
                     let amount = plane(
                         b,
@@ -332,14 +363,14 @@ pub(crate) fn styles_to_nodes(
                         Some(out),
                         *colour,
                         amount,
-                        1.0,
+                        opacity,
                     );
                 }
                 out
             }
             LayerStyle::OverlayFill { paint } => {
                 let fill = painted(b, &format!("{at}/paint"), canvas, paint, sil);
-                over(b, &at, Some(out), fill, None, 1.0)
+                over(b, &at, Some(out), fill, None, strength[0])
             }
             LayerStyle::DropShadow { .. }
             | LayerStyle::OuterGlow { .. }
@@ -348,7 +379,7 @@ pub(crate) fn styles_to_nodes(
     }
     // A shadow is the silhouette moved.
     let near = covers.grow(reach);
-    let styled = styles.iter().fold(near, |all, style| match style {
+    let styled = styles.iter().fold(near, |all, laid| match &laid.style {
         LayerStyle::DropShadow { offset, .. } => all.union(Rect::around(
             near.x as f64 + f64::from(offset[0]),
             near.y as f64 + f64::from(offset[1]),
