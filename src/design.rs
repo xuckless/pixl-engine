@@ -1327,21 +1327,14 @@ pub mod on_graph {
         apply_overrides(main, overrides)
     }
 
-    /// The edits that turn the instance `instance` (a `Subgraph` node of
-    /// `outer`) into ordinary nodes of `outer`: its inner nodes are added
-    /// (ids derived from the instance's and their own), each inner
-    /// `SubgraphInput` becomes a wire to what the instance's port was
-    /// connected to, whatever read the instance now reads the inner output,
-    /// and the instance is removed. Refused by `instance` when it is not a
-    /// `Subgraph`, has curves of its own or an input port with no edge, or its
-    /// output is missing.
-    pub fn detach_instance(outer: &Graph, instance: Uid) -> Result<Vec<Edit>, PixlError> {
+    /// What stands in place of the `Subgraph` node `node`: its inner nodes
+    /// (ids derived from the instance's and their own), each reading of a
+    /// `SubgraphInput` wired to what the instance's port reads, and the uid
+    /// that then makes the instance's output. Refused as [`detach_instance`]
+    /// says.
+    pub(crate) fn instance_nodes(node: &Node) -> Result<(Vec<Node>, Uid), PixlError> {
+        let instance = node.uid;
         let bad = |d: String| PixlError::invalid("instance", d);
-        let node = outer
-            .nodes
-            .iter()
-            .find(|n| n.uid == instance)
-            .ok_or_else(|| bad(format!("no node has uid {instance}")))?;
         let NodeKind::Subgraph(sub) = &*node.kind else {
             return Err(bad(format!(
                 "{instance} is a {}, not a Subgraph",
@@ -1378,39 +1371,56 @@ pub mod on_graph {
                 .copied()
                 .unwrap_or_else(|| Uid::derive(instance, &u.to_string()))
         };
-        let mut edits = Vec::new();
         let added = sub
             .graph
             .nodes
             .iter()
-            .filter(|n| !wires.contains_key(&n.uid));
-        for (index, n) in (outer.nodes.len()..).zip(added) {
-            edits.push(Edit::AddNode {
-                node: Node {
-                    uid: renamed(n.uid),
-                    name: n.name.clone(),
-                    kind: n.kind.clone(),
-                    curves: n
-                        .curves
-                        .iter()
-                        .map(|c| crate::graph::ParamCurve {
-                            path: c.path.clone(),
-                            curve: c.curve.remapped(&renamed),
-                        })
-                        .collect(),
-                    inputs: n
-                        .inputs
-                        .iter()
-                        .map(|i| crate::graph::Input {
-                            port: i.port.clone(),
-                            from: renamed(i.from),
-                        })
-                        .collect(),
-                },
-                index,
-            });
-        }
-        let result = renamed(inner_out);
+            .filter(|n| !wires.contains_key(&n.uid))
+            .map(|n| Node {
+                uid: renamed(n.uid),
+                name: n.name.clone(),
+                kind: n.kind.clone(),
+                curves: n
+                    .curves
+                    .iter()
+                    .map(|c| crate::graph::ParamCurve {
+                        path: c.path.clone(),
+                        curve: c.curve.remapped(&renamed),
+                    })
+                    .collect(),
+                inputs: n
+                    .inputs
+                    .iter()
+                    .map(|i| crate::graph::Input {
+                        port: i.port.clone(),
+                        from: renamed(i.from),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok((added, renamed(inner_out)))
+    }
+
+    /// The edits that turn the instance `instance` (a `Subgraph` node of
+    /// `outer`) into ordinary nodes of `outer`: its inner nodes are added
+    /// (ids derived from the instance's and their own), each inner
+    /// `SubgraphInput` becomes a wire to what the instance's port was
+    /// connected to, whatever read the instance now reads the inner output,
+    /// and the instance is removed. Refused by `instance` when it is not a
+    /// `Subgraph`, has curves of its own or an input port with no edge, or its
+    /// output is missing.
+    pub fn detach_instance(outer: &Graph, instance: Uid) -> Result<Vec<Edit>, PixlError> {
+        let bad = |d: String| PixlError::invalid("instance", d);
+        let node = outer
+            .nodes
+            .iter()
+            .find(|n| n.uid == instance)
+            .ok_or_else(|| bad(format!("no node has uid {instance}")))?;
+        let (added, result) = instance_nodes(node)?;
+        let mut edits: Vec<Edit> = (outer.nodes.len()..)
+            .zip(added)
+            .map(|(index, node)| Edit::AddNode { node, index })
+            .collect();
         let to_result = |u: Uid| if u == instance { result } else { u };
         for n in outer.nodes.iter().filter(|n| n.uid != instance) {
             let reads = n.inputs.iter().any(|i| i.from == instance)

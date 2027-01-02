@@ -176,13 +176,13 @@ impl Subgraph {
             .map(|o| o.from)
     }
 
-    /// The inner ops of every node, `None` for a plug-in (unknown here).
-    fn ops(&self) -> impl Iterator<Item = Option<Arc<dyn Op>>> + '_ {
-        let none = HashMap::new();
-        self.graph
-            .nodes
-            .iter()
-            .map(move |n| n.kind.op(&none, "graph").ok())
+    /// The inner ops of every node, borrowed, `None` for a plug-in (unknown
+    /// here). A group inside answers for its own.
+    fn ops(&self) -> impl Iterator<Item = Option<&dyn Op>> {
+        self.graph.nodes.iter().map(|n| match &*n.kind {
+            NodeKind::Subgraph(s) => Some(s as &dyn Op),
+            kind => kind.stated().map(|op| op as &dyn Op),
+        })
     }
 
     /// The inner graph with every `SubgraphInput` replaced by its held
@@ -267,8 +267,11 @@ impl Subgraph {
             // Walked, not built: building a nested one asks this again.
             Some(NodeKind::Subgraph(s)) => s.output_type(plugins),
             kind => kind
-                .and_then(|k| k.op(plugins, "graph").ok())
-                .map_or(ValueType::Image, |op| op.output()),
+                .and_then(|k| match k.stated() {
+                    Some(op) => Some(op.output()),
+                    None => k.op(plugins, "graph").ok().map(|op| op.output()),
+                })
+                .unwrap_or(ValueType::Image),
         }
     }
 
