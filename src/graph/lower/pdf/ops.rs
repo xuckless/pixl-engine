@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::annot;
 use super::colour::{self, Converter, Cs, Fail};
 use super::font::{self, Code, PdfFont, Type3};
 use super::image::{self, Picture};
 use super::shading::Shading;
-use super::{Mat, PdfImportRequest, PdfOverprint, object_number};
+use super::{Mat, PdfAnnotations, PdfImportRequest, PdfOverprint, object_number};
 use crate::cancel::Cancel;
 use crate::color::grade::{Blend, BlendMode, GradeSpace};
 use crate::color::mask::MaskMode;
@@ -55,6 +56,8 @@ const MAX_FORM_DEPTH: usize = 12;
 const MAX_ARGS: usize = 4096;
 /// The most dashes one stroke is cut into so that each takes its caps.
 const MAX_DASHES: f64 = 65_536.0;
+/// The most annotations read from one page.
+const MAX_ANNOTATIONS: usize = 65_536;
 
 /// A cached image XObject.
 enum ImageRef {
@@ -80,6 +83,7 @@ pub(super) struct Shared {
     /// Fonts written in place, by what they say.
     direct: Vec<(Dict, Rc<PdfFont>)>,
     images: HashMap<u32, Rc<ImageRef>>,
+    pub asked: font::Asked,
 }
 
 /// What lies under a painted shape.
@@ -404,13 +408,57 @@ impl<'a> Interp<'a> {
 
     pub(super) fn run_page(&mut self, page: &Page) -> Result<Option<Uid>, PixlError> {
         let content = self.file.page_content(page)?;
+        let mut gs = self.initial();
+        self.interpret(&content, &page.resources, &mut gs, 0)?;
+        match self.req.annotations {
+            PdfAnnotations::Leave => {}
+            PdfAnnotations::Draw => self.annotations(page)?,
+        }
+        Ok(self.top)
+    }
+
+    /// The page's annotations over its content, in the order it lists them,
+    /// each a form placed on its rectangle.
+    fn annotations(&mut self, page: &Page) -> Result<(), PixlError> {
+        let Some(Object::Array(list)) = self.file.get_key(&page.dict, "Annots")? else {
+            return Ok(());
+        };
+        if list.len() > MAX_ANNOTATIONS {
+            self.note("the page's annotations past the first 65536 are not drawn");
+        }
+        for item in list.iter().take(MAX_ANNOTATIONS) {
+            self.cancel.check("pdf import")?;
+            let Object::Dict(d) = self.file.resolve(item)? else {
+                self.note("an entry of /Annots that is no dictionary is not drawn");
+                continue;
+            };
+            match annot::appearance(self.file, &d)? {
+                Ok(Some(a)) => {
+                    if a.upright && page.rotate != 0 {
+                        self.note(
+                            "an annotation that does not turn with its page (NoRotate) is turned",
+                        );
+                    }
+                    let mut gs = self.initial();
+                    gs.ctm = a.place.then(self.base);
+                    self.draw_form(&mut gs, &a.stream, &Dict::default(), 0)?;
+                }
+                Ok(None) => {}
+                Err(why) => self.note(why),
+            }
+        }
+        Ok(())
+    }
+
+    /// The graphics state a page, or an annotation on it, starts in.
+    fn initial(&self) -> Gs {
         let gray = Rc::new(Cs::Gray);
         let colour = Colour {
             cs: gray.clone(),
             comps: gray.initial(),
             pattern: None,
         };
-        let mut gs = Gs {
+        Gs {
             ctm: self.base,
             fill: colour.clone(),
             stroke: colour,
@@ -440,9 +488,7 @@ impl<'a> Interp<'a> {
                 tm: Mat::IDENTITY,
                 tlm: Mat::IDENTITY,
             },
-        };
-        self.interpret(&content, &page.resources, &mut gs, 0)?;
-        Ok(self.top)
+        }
     }
 
     fn interpret(
@@ -1901,7 +1947,14 @@ impl<'a> Interp<'a> {
                 format!("{}/font/d{}", self.root_ns, self.shared.direct.len())
             }
         };
-        let f = Rc::new(font::load(self.file, &d, key, &mut self.shared.programs)?);
+        let f = Rc::new(font::load(
+            self.file,
+            &d,
+            key,
+            self.req,
+            &mut self.shared.programs,
+            &mut self.shared.asked,
+        )?);
         match num {
             Some(n) => {
                 self.shared.fonts.insert(n, f.clone());

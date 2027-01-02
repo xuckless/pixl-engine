@@ -185,3 +185,37 @@ pub(super) fn character(name: &str) -> Option<char> {
     }
     NAMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
 }
+
+/// PDFDocEncoding (ISO 32000-2, table D.2) where it is not Latin-1: the bytes
+/// from 0x18 and from 0x80. U+FFFD is a byte it leaves undefined.
+const DOC_LOW: &str = "\u{2D8}\u{2C7}\u{2C6}\u{2D9}\u{2DD}\u{2DB}\u{2DA}\u{2DC}";
+const DOC_HIGH: &str = "\u{2022}\u{2020}\u{2021}\u{2026}\u{2014}\u{2013}\u{192}\u{2044}\
+\u{2039}\u{203A}\u{2212}\u{2030}\u{201E}\u{201C}\u{201D}\u{2018}\u{2019}\u{201A}\u{2122}\
+\u{FB01}\u{FB02}\u{141}\u{152}\u{160}\u{178}\u{17D}\u{131}\u{142}\u{153}\u{161}\u{17E}\
+\u{FFFD}\u{20AC}";
+
+/// A text string (§7.9.2.2): UTF-16BE or UTF-8 by its mark, else
+/// PDFDocEncoding.
+pub(super) fn text_string(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFE, 0xFF, rest @ ..] => {
+            let units = rest.as_chunks::<2>().0.iter();
+            char::decode_utf16(units.map(|p| u16::from_be_bytes(*p)))
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
+        }
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => {
+            let of = |b: u8| {
+                let special = match b {
+                    0x18..=0x1F => DOC_LOW.chars().nth(usize::from(b - 0x18)),
+                    0x80..=0xA0 => DOC_HIGH.chars().nth(usize::from(b - 0x80)),
+                    0x7F | 0xAD => Some(char::REPLACEMENT_CHARACTER),
+                    _ => None,
+                };
+                special.unwrap_or(char::from(b))
+            };
+            bytes.iter().map(|b| of(*b)).collect()
+        }
+    }
+}
